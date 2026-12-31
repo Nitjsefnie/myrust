@@ -11,6 +11,7 @@ use errors::*;
 use item::{QueryBlockId, QueryExpressionId, TableId};
 use parser::{PtSelectStmt, ViewCheck};
 use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Sqlcom, Thd};
+use std::sync::Arc;
 
 /// What a `Table_ref` knows of the view that it names.
 #[derive(Clone, Debug, Default)]
@@ -58,7 +59,7 @@ impl Resolver<'_> {
         table: TableId,
         view: ViewRef,
         select: PtSelectStmt,
-        text: Box<[u8]>,
+        text: Arc<[u8]>,
     ) -> Result<(), Reported> {
         let first_table = self.lex.table_refs.len();
         let first_query_table = self.lex.query_tables.len();

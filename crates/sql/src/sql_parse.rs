@@ -4,23 +4,23 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
+use crate::sp_head::release_locks;
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
     Sql, lock_tables, set_var, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load, sql_prepare, sql_reload,
     sql_select, sql_show, sql_table, sql_update,
 };
+use crate::{sp, sql_get_diagnostics, sql_signal, sql_trigger};
 use errors::ER_NOT_SUPPORTED_YET;
 use item::UserLocks;
 use item::item_func_var::UserVars;
+use parser::EnumSpType;
 use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
-use session::{
-    KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS, Sqlcom, Thd,
-    next_query_id,
-};
+use session::{KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
 use std::sync::Arc;
 
 /// A statement on its way: MySQL finds all of it through `thd`.
@@ -28,7 +28,7 @@ pub struct Command<'a> {
     pub thd: &'a mut Thd,
     pub protocol: &'a mut Protocol,
     /// The text without version comments, in which `Pos::cpp` counts.
-    pub text: Box<[u8]>,
+    pub text: Arc<[u8]>,
     /// Where each `?` stands.
     pub param_list: Vec<u32>,
     /// What EXECUTE gives them.
@@ -42,6 +42,8 @@ impl Dispatcher for Sql {
         let mut rest = query;
         loop {
             // Its error is in the diagnostics area, where the answer is made from.
+            // The stack of the session is measured from here.
+            session::stack_overrun(0);
             let next = dispatch_sql_command(thd, protocol, rest);
             let Some(next) = next.filter(|_| thd.shared.killed() == KilledState::NotKilled && !thd.da().is_error())
             else {
@@ -127,25 +129,70 @@ pub fn mysql_execute_command(
     keep_conditions: bool,
     params: Vec<ParamValue>,
 ) -> Result<(), Reported> {
-    thd.da().reset_status();
-    // `DA_KEEP_DIAGNOSTICS`: these show the conditions of the statement before.
-    let shows_conditions = matches!(&parsed.statement, Statement::Show(show) if matches!(**show,
-        PtShow::Warnings { .. } | PtShow::Errors { .. } | PtShow::CountWarnings | PtShow::CountErrors));
-    if !keep_conditions && !shows_conditions {
-        thd.da().reset_conditions();
-    }
-    if let Some(place) = sql_command(&parsed.statement).and_then(Sqlcom::com_index) {
-        thd.shared.status.com[place].add(1);
+    // `CREATE` of a stored program keeps the text with its comments, too.
+    let cpp: Arc<[u8]> = parsed.cpp.text(text).into();
+    if let Statement::CreateRoutine(_) | Statement::CreateTrigger(_) = &parsed.statement {
+        return create_program(thd, text, cpp, parsed.statement, keep_conditions);
     }
     let command = Command {
         thd,
         protocol,
-        text: parsed.cpp.text(text).into(),
+        text: cpp,
         param_list: parsed.param_list,
         params,
         only_prepare: None,
     };
-    let result = match parsed.statement {
+    execute_command(command, parsed.statement, keep_conditions)
+}
+
+fn create_program(
+    thd: &mut Thd,
+    raw: &[u8],
+    text: Arc<[u8]>,
+    statement: Statement,
+    keep_conditions: bool,
+) -> Result<(), Reported> {
+    begin_statement(thd, &statement, keep_conditions);
+    let result = match statement {
+        Statement::CreateRoutine(create) => sp::create_routine(thd, raw, text, *create),
+        Statement::CreateTrigger(create) => sql_trigger::create_trigger(thd, raw, text, *create),
+        _ => unreachable!("the caller looked"),
+    };
+    thd.cleanup_after_query();
+    MdlContext::release_transactional_locks(thd);
+    result
+}
+
+/// The start of `mysql_execute_command`.
+fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) {
+    thd.da().reset_status();
+    // `DA_KEEP_DIAGNOSTICS`: these show the conditions of the statement before.
+    let shows_conditions = match statement {
+        Statement::Show(show) => matches!(
+            **show,
+            PtShow::Warnings { .. } | PtShow::Errors { .. } | PtShow::CountWarnings | PtShow::CountErrors
+        ),
+        Statement::Signal(signal) => signal.is_resignal,
+        Statement::GetDiagnostics(_) => true,
+        _ => false,
+    };
+    if !keep_conditions && !shows_conditions {
+        thd.da().reset_conditions();
+    }
+    if let Some(place) = sql_command(statement).and_then(Sqlcom::com_index) {
+        thd.shared.status.com[place].add(1);
+    }
+}
+
+/// `mysql_execute_command` of a statement of the client or of a stored program.
+pub(crate) fn execute_command(command: Command, statement: Statement, keep_conditions: bool) -> Result<(), Reported> {
+    let thd = command.thd;
+    begin_statement(thd, &statement, keep_conditions);
+    let command = Command {
+        thd: &mut *thd,
+        ..command
+    };
+    let result = match statement {
         Statement::Empty => {
             command.thd.my_ok(0, 0, b"");
             Ok(())
@@ -188,16 +235,27 @@ pub fn mysql_execute_command(
             })
         }
         admin if sql_reload::is_reload(&admin) => sql_reload::execute(command, admin),
+        Statement::Call {
+            proc_name,
+            opt_expr_list,
+        } => sp::call(command, &proc_name, opt_expr_list),
+        Statement::AlterRoutine(alter) => sp::alter_routine(command.thd, &alter),
+        Statement::DropRoutine {
+            type_,
+            drop_if_exists,
+            name,
+        } => sp::drop_routine(command.thd, type_, drop_if_exists, &name),
+        Statement::DropTrigger { drop_if_exists, name } => {
+            sql_trigger::drop_trigger(command.thd, drop_if_exists, &name)
+        }
+        Statement::Signal(signal) => sql_signal::execute(command, *signal),
+        Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
     };
     thd.cleanup_after_query();
-    MdlContext::release_statement_locks(thd);
-    // Without a transaction each statement is one of its own.
-    if thd.server_status & (SERVER_STATUS_IN_TRANS | SERVER_STATUS_AUTOCOMMIT) == SERVER_STATUS_AUTOCOMMIT {
-        MdlContext::release_transactional_locks(thd);
-    }
+    release_locks(thd);
     if thd.shared.killed() != KilledState::NotKilled {
         thd.check_killed()?;
     }
@@ -246,6 +304,24 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Shutdown => Sqlcom::Shutdown,
         Statement::Flush { .. } => Sqlcom::Flush,
         Statement::ResetPersist { .. } => Sqlcom::Reset,
+        Statement::Call { .. } => Sqlcom::Call,
+        Statement::CreateRoutine(create) => match create.type_ {
+            EnumSpType::Function => Sqlcom::CreateSpfunction,
+            _ => Sqlcom::CreateProcedure,
+        },
+        Statement::AlterRoutine(alter) => match alter.type_ {
+            EnumSpType::Function => Sqlcom::AlterFunction,
+            _ => Sqlcom::AlterProcedure,
+        },
+        Statement::DropRoutine { type_, .. } => match type_ {
+            EnumSpType::Function => Sqlcom::DropFunction,
+            _ => Sqlcom::DropProcedure,
+        },
+        Statement::CreateTrigger(_) => Sqlcom::CreateTrigger,
+        Statement::DropTrigger { .. } => Sqlcom::DropTrigger,
+        Statement::Signal(signal) if signal.is_resignal => Sqlcom::Resignal,
+        Statement::Signal(_) => Sqlcom::Signal,
+        Statement::GetDiagnostics(_) => Sqlcom::GetDiagnostics,
         ddl => return sql_cmd_ddl::sql_command(ddl),
     })
 }

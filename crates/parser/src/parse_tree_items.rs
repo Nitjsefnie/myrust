@@ -20,7 +20,7 @@ pub type Expr = Node<PtExpr>;
 /// `PT_item_list *`, and the arguments of a function.
 pub type Args = SmallVec<Expr, 2>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtExpr {
     pub pos: Pos,
     pub kind: PtExprKind,
@@ -333,7 +333,7 @@ impl CastType {
 }
 
 /// `Json_on_response`: what `JSON_VALUE` and `JSON_TABLE` give when there is nothing, or no good value.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub enum JsonOnResponse {
     Error,
     NullValue,
@@ -354,7 +354,7 @@ pub enum TextLiteralClass {
 }
 
 /// `PTI_text_literal`. `'a' 'b'` is `PTI_text_literal_concat`: a head and a `tail`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtiTextLiteral {
     pub class: TextLiteralClass,
     pub is_7bit: bool,
@@ -390,7 +390,7 @@ pub const DVT_NOUPDATE: u32 = 16;
 pub const DVT_NODELETE: u32 = 32;
 
 /// `PT_jdv_name_value`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtJdvNameValue {
     pub pos: Pos,
     pub name: LexString,
@@ -399,7 +399,7 @@ pub struct PtJdvNameValue {
 }
 
 /// `Item_func_json_value`; the constructor makes `Item_null` of a response without a default.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ItemFuncJsonValue {
     pub arg: Expr,
     pub path: Expr,
@@ -411,7 +411,7 @@ pub struct ItemFuncJsonValue {
 }
 
 /// `Item_func_group_concat`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ItemFuncGroupConcat {
     pub distinct: bool,
     pub select_list: Args,
@@ -433,10 +433,20 @@ impl PtString {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtExprKind {
     // Names.
-    /// `PTI_simple_ident_ident`: a column, or a variable of the stored program around it.
+    /// `Item_splocal`: a variable of the stored program around it, by its offset. The parser knows which names are one.
+    SpLocal {
+        name: LexString,
+        offset: u32,
+    },
+    /// `Item_trigger_field`: `NEW.x`, `OLD.x`
+    TriggerField {
+        new_row: bool,
+        name: LexString,
+    },
+    /// `PTI_simple_ident_ident`: a column.
     SimpleIdentIdent {
         ident: LexString,
     },
@@ -444,7 +454,7 @@ pub enum PtExprKind {
     SimpleIdentNospvarIdent {
         ident: LexString,
     },
-    /// `PTI_simple_ident_q_2d` without `db`, `PTI_simple_ident_q_3d` with it. In a trigger, `NEW.x` and `OLD.x`.
+    /// `PTI_simple_ident_q_2d` without `db`, `PTI_simple_ident_q_3d` with it.
     SimpleIdentQ {
         db: Option<LexString>,
         table: LexString,
@@ -535,14 +545,6 @@ pub enum PtExprKind {
         scope: VarType,
         name_pos: Pos,
         opt_prefix: Option<LexString>,
-        name: LexString,
-    },
-    /// `PTI_int_splocal(name)`: an integer variable of a stored program.
-    IntSplocal {
-        name: LexString,
-    },
-    /// `PTI_limit_option_ident(name)`: the same as a limit.
-    LimitOptionIdent {
         name: LexString,
     },
     /// `PTI_limit_option_param_marker(param)`
@@ -798,7 +800,9 @@ impl PtExpr {
     pub fn for_each_child<'a>(&'a self, mut f: impl FnMut(&'a Expr)) {
         use PtExprKind::*;
         match &self.kind {
-            SimpleIdentIdent { .. }
+            SpLocal { .. }
+            | TriggerField { .. }
+            | SimpleIdentIdent { .. }
             | SimpleIdentNospvarIdent { .. }
             | SimpleIdentQ { .. }
             | Asterisk { .. }
@@ -819,8 +823,6 @@ impl PtExpr {
             | UserVariable { .. }
             | UserVarAsOutParam { .. }
             | GetSystemVariable { .. }
-            | IntSplocal { .. }
-            | LimitOptionIdent { .. }
             | SinglerowSubselect { .. }
             | ExistsSubselect { .. } => {}
             NegLiteral { literal: expr }

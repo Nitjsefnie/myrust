@@ -16,10 +16,11 @@ use crate::parse_tree_replication::{LexReplicaConnection, LexSourceInfo, Replica
 use crate::parse_tree_server::*;
 use crate::parse_tree_set::PtSet;
 use crate::parse_tree_show::{PtExplain, PtShow};
+use crate::parse_tree_sp::*;
 use crate::sp_name::SpName;
 
 /// A statement as a tree. MySQL has a `Parse_tree_root` for some, and writes the others into `LEX`; here each has a node.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub enum Statement {
     /// `SQLCOM_EMPTY_QUERY`: nothing, or a comment only.
     #[default]
@@ -289,13 +290,51 @@ pub enum Statement {
     },
     Shutdown,
     RestartServer,
+
+    // Stored programs.
+    CreateRoutine(Box<CreateRoutine>),
+    AlterRoutine(Box<AlterRoutine>),
+    DropRoutine {
+        type_: EnumSpType,
+        drop_if_exists: bool,
+        name: Box<SpName>,
+    },
+    CreateTrigger(Box<CreateTrigger>),
+    DropTrigger {
+        drop_if_exists: bool,
+        name: Box<SpName>,
+    },
+    /// `CREATE EVENT`, `ALTER EVENT`
+    Event(Box<EventStatement>),
+    DropEvent {
+        drop_if_exists: bool,
+        name: Box<SpName>,
+    },
+    CreateUdf(Box<CreateUdf>),
+    CreateLibrary(Box<CreateLibrary>),
+    AlterLibrary {
+        name: Box<SpName>,
+        comment: LexString,
+    },
+    DropLibrary {
+        if_exists: bool,
+        name: Box<SpName>,
+    },
+    CreateMaskingPolicy(Box<CreateMaskingPolicy>),
+    DropMaskingPolicy {
+        if_exists: bool,
+        name: LexString,
+    },
+    /// `SIGNAL`, `RESIGNAL`
+    Signal(Box<SignalStatement>),
+    GetDiagnostics(Box<GetDiagnostics>),
     Help {
         help_arg: LexString,
     },
 }
 
 /// What the parts of statements become that the server stores.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PartialTree {
     /// `GrammarSelector::Expression`, `DerivedExpr`, `MaskingExpr`, and `GeneratedColumn`.
     Expression(Expr),

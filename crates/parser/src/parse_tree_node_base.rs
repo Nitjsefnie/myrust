@@ -30,6 +30,12 @@ impl<T> Node<T> {
     }
 }
 
+impl<T: Clone> Clone for Node<T> {
+    fn clone(&self) -> Node<T> {
+        Node(self.0.clone())
+    }
+}
+
 impl<T> Deref for Node<T> {
     type Target = T;
     fn deref(&self) -> &T {

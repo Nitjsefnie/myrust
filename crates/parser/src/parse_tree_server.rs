@@ -170,7 +170,7 @@ pub enum HaRkeyFunction {
 }
 
 /// `PT_handler_*`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum HandlerStatement {
     Open {
         table: Box<TableIdent>,
@@ -203,7 +203,7 @@ pub enum HandlerStatement {
 }
 
 /// `PT_install_component_set_element`: `SET [GLOBAL|PERSIST] a.b = value`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct InstallComponentSetElement {
     pub type_: VarType,
     pub opt_prefix: Option<LexString>,
@@ -212,7 +212,7 @@ pub struct InstallComponentSetElement {
 }
 
 /// `Sql_cmd_clone`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum CloneStatement {
     /// In `character_set_filesystem`, like the other directory.
     Local { data_dir: LexString },

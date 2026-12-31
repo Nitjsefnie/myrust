@@ -10,9 +10,11 @@ pub use create::{ha_row_type, show_create, show_create_database, store_create_in
 
 use crate::sql_error;
 use crate::sql_parse::Command;
+use crate::{sp, sql_trigger};
 use errors::ER_NOT_SUPPORTED_YET;
 use handler::FieldType;
 use item::{Items, Printer, QT_ORDINARY};
+use parser::EnumSpType;
 use parser::{PtShow, WildOrWhere};
 use protocol::SendField;
 use session::{Reported, Sqlcom, Thd};
@@ -76,6 +78,9 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::Errors { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, true),
         PtShow::CreateTable(table) => show_create(command, &table, false),
         PtShow::CreateView(table) => show_create(command, &table, true),
+        PtShow::CreateProcedure(name) => sp::show_create_routine(command, EnumSpType::Procedure, &name),
+        PtShow::CreateFunction(name) => sp::show_create_routine(command, EnumSpType::Function, &name),
+        PtShow::CreateTrigger(name) => sql_trigger::show_create_trigger(command, &name),
         PtShow::CreateDatabase { if_not_exists, name } => show_create_database(command, &name, if_not_exists),
         PtShow::Charsets(filter) => info::show_charsets(command, filter),
         PtShow::Collations(filter) => info::show_collations(command, filter),

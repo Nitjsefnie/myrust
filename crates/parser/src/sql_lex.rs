@@ -111,6 +111,8 @@ pub struct LexInputStream<'a> {
     pub yylineno: u32,
     next_state: LexState,
     lookahead: Option<(u32, Value)>,
+    /// `yylloc`: the place of the token read last.
+    pub yylloc: Pos,
     in_comment: InComment,
     /// `m_echo_saved`, `in_comment_saved`
     saved: (bool, InComment),
@@ -165,6 +167,7 @@ impl<'a> LexInputStream<'a> {
             yylineno: 1,
             next_state: LexState::Start,
             lookahead: options.selector.token().map(|t| (t, Value::None)),
+            yylloc: Pos::default(),
             in_comment: InComment::No,
             saved: (true, InComment::No),
             cpp_text_start: 0,
@@ -369,6 +372,13 @@ impl<'a> LexInputStream<'a> {
     pub fn push_warning(&mut self, message: Message) {
         self.warnings.push(Warning {
             level: Level::Warning,
+            message,
+        });
+    }
+
+    pub fn push_note(&mut self, message: Message) {
+        self.warnings.push(Warning {
+            level: Level::Note,
             message,
         });
     }
@@ -721,6 +731,12 @@ impl<'a> LexInputStream<'a> {
 
     /// `my_sql_parser_lex`: the next token with its value and place.
     pub fn lex(&mut self) -> (u32, Value, Pos) {
+        let token = self.next_token();
+        self.yylloc = token.2;
+        token
+    }
+
+    fn next_token(&mut self) -> (u32, Value, Pos) {
         if let Some((token, value)) = self.lookahead.take() {
             return (token, value, self.token_place(self.tok_start, self.cpp_tok_start));
         }

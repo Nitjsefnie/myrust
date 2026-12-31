@@ -21,7 +21,7 @@ pub enum ShowCmdType {
 }
 
 /// `LIKE 'x'` or `WHERE x`
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct WildOrWhere {
     pub wild: Option<LexString>,
     pub where_: Option<Expr>,
@@ -39,7 +39,7 @@ pub const PROFILE_SOURCE: u32 = 1 << 16;
 pub const PROFILE_ALL: u32 = !0;
 
 /// `PT_show_base` and the classes made from it: `PT_show_databases` is `Databases`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtShow {
     BinaryLogStatus,
     BinlogEvents {
@@ -190,7 +190,7 @@ pub struct ExplainOptions {
 }
 
 /// `PT_explain`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtExplain {
     pub pos: Pos,
     pub options: ExplainOptions,
@@ -199,7 +199,7 @@ pub struct PtExplain {
     pub schema_name_for_explain: Option<LexString>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Explainable {
     /// `SELECT`, `INSERT`, `REPLACE`, `UPDATE`, `DELETE`
     Statement(Box<Statement>),

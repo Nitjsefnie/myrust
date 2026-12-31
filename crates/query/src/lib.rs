@@ -47,6 +47,7 @@ pub use sql_opt_exec_shared::*;
 pub use sql_optimizer::*;
 pub use sql_tmp_table::*;
 pub use sql_union::Executor;
+pub use tmp_engine::share_of_columns;
 pub use view::{ViewErrorHandler, ViewRef};
 
 use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};

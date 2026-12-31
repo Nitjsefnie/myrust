@@ -259,10 +259,4 @@ impl ExprServices for Executor<'_> {
         debug_assert!(self.lex[query].uncacheable & UNCACHEABLE_DEPENDENT == 0 || !subselect.assigned.get());
         Ok(found)
     }
-
-    fn call_function(&self, cx: &mut EvalContext, _: ItemId) -> Val<()> {
-        Err(cx
-            .thd
-            .my_error(errors::ER_NOT_SUPPORTED_YET, &["a stored function".into()]))
-    }
 }

@@ -15,7 +15,7 @@ use strings::CharsetInfo;
 
 /// `PT_set`. In a stored program every value is an instruction of its own, whose text begins at the end of `set_pos` or of
 /// the value's `delimiter_pos`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSet {
     pub pos: Pos,
     pub set_pos: Pos,
@@ -23,7 +23,7 @@ pub struct PtSet {
 }
 
 /// `PT_start_option_value_list`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtStartOptionValueList {
     /// `PT_start_option_value_list_no_type`, `PT_start_option_value_list_type`, `PT_option_value_list`: from left to right.
     Values(Vec<PtOptionValue>),
@@ -36,7 +36,7 @@ pub enum PtStartOptionValueList {
 }
 
 /// An element of the list: `PT_option_value_type`, or `PT_option_value_no_option_type` without a type.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtOptionValue {
     /// `value_pos`, `head_pos`
     pub pos: Pos,
@@ -48,7 +48,7 @@ pub struct PtOptionValue {
 }
 
 /// `PT_option_value_no_option_type` and `PT_set_scoped_system_variable`. An `expr` of `None` is `DEFAULT`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum OptionValueKind {
     /// `PT_set_scoped_system_variable`: after a type.
     ScopedSystemVariable {
@@ -105,7 +105,7 @@ pub struct PtTransactionCharacteristics {
 }
 
 /// `PT_option_value_no_option_type_password`, `PT_option_value_no_option_type_password_for`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSetPassword {
     pub pos: Pos,
     /// `None`: `SET PASSWORD = ...`, for the account that the session uses.
@@ -131,7 +131,7 @@ impl Parser<'_> {
             },
             PtStartOptionValueList::Password(password) => {
                 self.contains_plaintext_password = true;
-                match password.user.is_none() && self.find_sp_variable(b"password") {
+                match password.user.is_none() && self.find_sp_variable(b"password").is_some() {
                     true => Err(reported!(ER_SP_BAD_VAR_SHADOW, "password")),
                     false => Ok(()),
                 }
@@ -148,7 +148,7 @@ impl Parser<'_> {
                 ..
             } => match opt_prefix {
                 Some(prefix) if self.is_transition_variable_prefix(prefix) => Err(self.syntax_error_at(*varpos)),
-                None if self.find_sp_variable(name) => Err(self.syntax_error_at(*varpos)),
+                None if self.find_sp_variable(name).is_some() => Err(self.syntax_error_at(*varpos)),
                 _ => Ok(()),
             },
             OptionValueKind::Variable {
@@ -161,7 +161,9 @@ impl Parser<'_> {
                 Some(prefix) if self.is_transition_variable_prefix(prefix) => {
                     self.check_transition_variable(prefix, *expr_pos, opt_expr.is_some())
                 }
-                None if opt_expr.is_none() && self.find_sp_variable(name) => Err(self.syntax_error_at(*expr_pos)),
+                None if opt_expr.is_none() && self.find_sp_variable(name).is_some() => {
+                    Err(self.syntax_error_at(*expr_pos))
+                }
                 _ => Ok(()),
             },
             OptionValueKind::SystemVariable {
@@ -177,7 +179,7 @@ impl Parser<'_> {
                 collation.m_coll_name,
                 cs.csname
             )),
-            OptionValueKind::WrongNames { error_pos } => match self.find_sp_variable(b"names") {
+            OptionValueKind::WrongNames { error_pos } => match self.find_sp_variable(b"names").is_some() {
                 true => Err(reported!(ER_SP_BAD_VAR_SHADOW, "names")),
                 false => Err(self.syntax_error_at(*error_pos)),
             },

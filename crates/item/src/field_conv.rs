@@ -14,6 +14,7 @@ pub use handler::{
 use handler::{read_field, store_default};
 use mysys::my_time::*;
 use session::{CheckFields, Reported};
+use std::cell::RefCell;
 
 /// The record a value is stored in.
 pub enum Place<'r> {
@@ -21,6 +22,8 @@ pub enum Place<'r> {
     Table(TableId, usize),
     /// One that no item reads: the buffer of a key.
     Row(&'r mut Record),
+    /// That of a variable of a stored program, which the value may read, too.
+    Cell(&'r RefCell<Record>),
 }
 
 impl EvalContext<'_> {
@@ -29,7 +32,7 @@ impl EvalContext<'_> {
         let mut buf = Buf::new();
         let target = match place {
             Place::Table(table, record) => Some((table, record)),
-            Place::Row(_) => None,
+            Place::Row(_) | Place::Cell(_) => None,
         };
         let value = match self.read_to_save(id, to, target, &mut buf) {
             Ok(value) => value,
@@ -47,11 +50,13 @@ impl EvalContext<'_> {
                 &share.default_values,
             )
         } else {
-            let row = match place {
-                Place::Table(table, record) => &mut self.tables[table].record[record],
-                Place::Row(row) => row,
-            };
-            value.store(self.thd, to, row, &buf, how)
+            match place {
+                Place::Table(table, record) => {
+                    value.store(self.thd, to, &mut self.tables[table].record[record], &buf, how)
+                }
+                Place::Row(row) => value.store(self.thd, to, row, &buf, how),
+                Place::Cell(row) => value.store(self.thd, to, &mut row.borrow_mut(), &buf, how),
+            }
         };
         let status = if status == Status::Ok && self.is_error() {
             Status::ErrBadValue
@@ -94,6 +99,11 @@ impl EvalContext<'_> {
         status
     }
 
+    /// What of the item goes into the field, to be stored by the caller.
+    pub(crate) fn value_to_save(&mut self, id: ItemId, to: &Field, buf: &mut SqlString) -> Result<ToStore, Reported> {
+        self.read_to_save(id, to, None, buf)
+    }
+
     /// The first half of `save_in_field_inner`. `target`: which record of which table the field stands in.
     fn read_to_save(
         &mut self,
@@ -105,10 +115,7 @@ impl EvalContext<'_> {
         let items = self.items;
         let Item { base: me, kind } = &items[id];
         match kind {
-            ItemKind::Field(_)
-            | ItemKind::DefaultValue(Some(_))
-            | ItemKind::InsertValue(_)
-            | ItemKind::TriggerField { .. } => {
+            ItemKind::Field(_) | ItemKind::DefaultValue(Some(_)) | ItemKind::InsertValue(_) => {
                 let Some((from, row)) = column(self.tables, self.services, items, kind) else {
                     return Ok(ToStore::Null);
                 };
@@ -119,6 +126,14 @@ impl EvalContext<'_> {
                     return Ok(ToStore::Same);
                 }
                 read_field(self.thd, to, from, row, buf)
+            }
+            ItemKind::SpLocal { .. } | ItemKind::TriggerField { .. } => {
+                let frame = SpFrame::of(self.thd).expect("a stored program runs");
+                let (from, row) = frame.column(kind);
+                match from.is_null(&row) {
+                    true => Ok(ToStore::Null),
+                    false => read_field(self.thd, to, from, &row, buf),
+                }
             }
             ItemKind::DefaultValue(None) => Ok(ToStore::Default),
             ItemKind::Null => Ok(ToStore::Null),

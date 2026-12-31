@@ -644,21 +644,6 @@ impl Parser<'_> {
         }
     }
 
-    /// `sp_pcontext::find_variable` in the stored program around.
-    pub(crate) fn find_sp_variable(&self, _name: &[u8]) -> bool {
-        false
-    }
-
-    /// `is_any_transition_variable_prefix`: `NEW` or `OLD` in a trigger.
-    pub(crate) fn is_transition_variable_prefix(&self, _prefix: &[u8]) -> bool {
-        false
-    }
-
-    /// `SET NEW.x = ...`, `SET OLD.x = ...` in a trigger.
-    pub(crate) fn check_transition_variable(&self, _prefix: &[u8], _expr_pos: Pos, _has_expr: bool) -> Result<()> {
-        Ok(())
-    }
-
     /// `view_tail`: what is checked before the query.
     pub(crate) fn view_name(&self, pos: Pos, if_not_exists: bool, column_names: &[LexString]) -> Result<()> {
         if if_not_exists && self.create_view.mode != ViewCreateMode::CreateNew {
@@ -848,7 +833,8 @@ impl Parser<'_> {
 
     /// The text of a keyword as the name that it is here.
     pub(crate) fn keyword(&self, pos: Pos) -> LexString {
-        LexString::new(self.lip.raw(pos.raw))
+        // With IGNORE_SPACE the scanner has gone over the spaces behind it.
+        LexString::new(crate::lex_user::trim_whitespace(self.lip.raw(pos.raw)))
     }
 
     /// `THD::convert_string`
@@ -1043,9 +1029,9 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether a stored program is being parsed; its blocks have no nodes yet.
+    /// Whether a stored program is being parsed.
     pub(crate) fn in_stored_program(&self) -> bool {
-        false
+        self.sphead.is_some()
     }
 
     /// `validate_cast_type_and_extract_length`: the length and the precision.
@@ -1298,7 +1284,7 @@ impl Parser<'_> {
 }
 
 /// `ON EMPTY` and `ON ERROR`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct JsonResponses {
     pub empty: JsonOnResponse,
     pub error: JsonOnResponse,

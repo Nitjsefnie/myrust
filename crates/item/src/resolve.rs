@@ -115,8 +115,9 @@ impl ResolveContext<'_> {
                 Ok(())
             }
             ItemKind::DefaultValue(Some(_)) => self.fix_default_value(*id),
-            ItemKind::InsertValue(_) | ItemKind::TriggerField { .. } | ItemKind::SpLocal { .. } => {
-                self.names.resolve_field(self.thd, self.items, self.tables, id)
+            ItemKind::InsertValue(_) => self.names.resolve_field(self.thd, self.items, self.tables, id),
+            ItemKind::TriggerField { .. } | ItemKind::SpLocal { .. } | ItemKind::CaseExpr { .. } => {
+                crate::sp_frame::fix_sp_variable(self.thd, self.items, *id)
             }
             _ => {
                 self.items[*id].base.fixed = true;

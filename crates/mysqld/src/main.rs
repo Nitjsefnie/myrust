@@ -13,6 +13,7 @@ use std::sync::Arc;
 struct Hooks;
 impl ServerHooks for Hooks {
     fn init_server_components(&self, initialize: bool) -> Result<(), Logged> {
+        sql::init();
         ha_initialize_handlerton(Arc::new(heap::HeapHton));
         ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
         ha_initialize_handlerton(Arc::new(csv::TinaHton));

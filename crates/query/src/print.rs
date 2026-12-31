@@ -9,7 +9,6 @@ use item::{
     EvalContext, ExprServices, Functype, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
     QT_DERIVED_TABLE_ONLY_ALIAS, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB, QT_NORMALIZED_FORMAT,
     QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId, QueryExpressionId, SubselectKind, TableId,
-    Val,
 };
 use parser::{
     INDEX_HINT_MASK_ALL, INDEX_HINT_MASK_GROUP, INDEX_HINT_MASK_JOIN, INDEX_HINT_MASK_ORDER, IndexHint, IndexHintType,
@@ -25,10 +24,6 @@ struct OfLex<'a>(&'a Lex);
 impl ExprServices for OfLex<'_> {
     fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported> {
         NoServices.exec_subquery(cx, query, item)
-    }
-
-    fn call_function(&self, cx: &mut EvalContext, item: ItemId) -> Val<()> {
-        NoServices.call_function(cx, item)
     }
 
     /// `Item_subselect::print` and those of its subclasses

@@ -123,7 +123,7 @@ impl LexReplicaConnection {
 }
 
 /// `START REPLICA`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StartReplica {
     /// Bits `REPLICA_IO`, `REPLICA_SQL`; 0 is both.
     pub thread_options: u32,

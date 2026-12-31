@@ -1,7 +1,7 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/table.h.
 
-use crate::{CachedValue, ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, Val};
+use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId};
 use handler::{Record, Table};
 use session::{Reported, Thd};
 
@@ -45,20 +45,10 @@ pub trait ExprServices {
     /// Runs a subquery until its first row (or all of it, when it is materialized) and leaves the values in its `ItemSubselect`.
     /// `Ok(false)`: it had no row.
     fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported>;
-    /// Calls a stored function with its arguments; the value lands in the item's result field.
-    fn call_function(&self, cx: &mut EvalContext, item: ItemId) -> Val<()>;
-    /// The value of a variable of the stored program that runs (`Item_splocal::this_item`).
-    fn sp_local(&self, _cx: &mut EvalContext, _offset: u32) -> Result<CachedValue, Reported> {
-        unreachable!("a variable of a stored program is only read in one")
-    }
     /// The row that `VALUES(col)` reads (`TABLE::insert_values`).
     fn insert_values<'a>(&'a self, tables: &'a OpenTables, table: TableId) -> &'a Record {
         let row = tables[table].insert_values.as_deref();
         row.expect("VALUES() is only read in ON DUPLICATE KEY UPDATE")
-    }
-    /// The table a trigger belongs to, and its row after the change (`NEW`) or before it (`OLD`).
-    fn trigger_row<'a>(&'a self, _tables: &'a OpenTables, _new_row: bool) -> (&'a Table, &'a Record) {
-        unreachable!("NEW and OLD are only read in a trigger")
     }
     /// Writes the value of a column of a table that was found to be constant, in quotes, instead of its name.
     fn print_const_field(&self, _p: &mut Printer, _field: &ItemField) -> bool {
@@ -71,15 +61,12 @@ pub trait ExprServices {
     fn print_window(&self, _p: &mut Printer, _window: u32) {}
 }
 
-/// For constants that are evaluated while resolving: a subquery or a stored function is no constant then.
+/// For constants that are evaluated while resolving: a subquery is no constant then.
 pub struct NoServices;
 
 impl ExprServices for NoServices {
     fn exec_subquery(&self, _: &mut EvalContext, _: QueryExpressionId, _: ItemId) -> Result<bool, Reported> {
         unreachable!("a subquery is not evaluated while resolving")
-    }
-    fn call_function(&self, _: &mut EvalContext, _: ItemId) -> Val<()> {
-        unreachable!("a stored function is not evaluated while resolving")
     }
 }
 

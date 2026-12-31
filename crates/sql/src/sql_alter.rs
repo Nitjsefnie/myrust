@@ -296,7 +296,7 @@ fn algorithm(alg: HaKeyAlg) -> KeyAlgorithm {
     }
 }
 
-fn field_type(t: FieldTypes) -> FieldType {
+pub(crate) fn field_type(t: FieldTypes) -> FieldType {
     match t {
         FieldTypes::Tiny => FieldType::Tiny,
         FieldTypes::Short => FieldType::Short,
@@ -326,7 +326,7 @@ fn field_type(t: FieldTypes) -> FieldType {
     }
 }
 
-fn geometry_type(t: parser::GeometryType) -> GeometryType {
+pub(crate) fn geometry_type(t: parser::GeometryType) -> GeometryType {
     match t {
         parser::GeometryType::Geometry => GeometryType::Geometry,
         parser::GeometryType::Point => GeometryType::Point,

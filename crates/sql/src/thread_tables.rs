@@ -9,13 +9,13 @@ use crate::sql_view::open_view;
 use crate::system_tables;
 use crate::table::TableName;
 use errors::{
-    ER_CANT_REOPEN_TABLE, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS,
-    ER_UPDATE_TABLE_USED,
+    ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK,
+    ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_UPDATE_TABLE_USED,
 };
 use handler::{ExternalLock, MdlType, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
 use query::{Lex, Resolver, ViewErrorHandler};
-use session::{Reported, Sqlcom, Thd};
+use session::{Reported, Slot, Sqlcom, Thd};
 
 /// The base tables that the statement names, in its order.
 fn base_tables(lex: &Lex) -> Vec<TableId> {
@@ -80,6 +80,8 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
             ];
             return Err(resolver.thd.my_error(ER_NO_SYSTEM_TABLE_ACCESS, &args));
         }
+        // `ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG`
+        note_used_table(resolver.thd, &name, is_write)?;
         let is_own = system_tables::find(&name.db, &name.table_name).is_some()
             || name.db == dd::bootstrapper::INFORMATION_SCHEMA_NAME;
         // LOCK TABLES leaves the server's own tables open to everybody.
@@ -118,6 +120,25 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
 fn is_temporary_in_use(thd: &mut Thd, name: &TableName) -> bool {
     let place = find_temporary_table(thd, &name.db, &name.table_name);
     place.is_some_and(|i| thd.slot::<TemporaryTables>().tables[i].table.is_none())
+}
+
+/// The tables that the statement of the client and those of its functions and triggers have open.
+#[derive(Default)]
+struct UsedTables(Vec<(u32, String, String)>);
+
+impl Slot for UsedTables {}
+
+/// A function or trigger does not change a table that a statement around it uses.
+fn note_used_table(thd: &mut Thd, name: &TableName, changes: bool) -> Result<(), Reported> {
+    let level = thd.in_sub_stmt;
+    let used = &mut thd.slot::<UsedTables>().0;
+    let is_used = |(of, db, table): &(u32, String, String)| *of < level && db == &name.db && table == &name.table_name;
+    if changes && used.iter().any(is_used) {
+        let args = [(&name.table_name).into()];
+        return Err(thd.my_error(ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, &args));
+    }
+    used.push((level, name.db.clone(), name.table_name.clone()));
+    Ok(())
 }
 
 /// What `open_tables` makes of the lock that the statement asks for.
@@ -182,6 +203,8 @@ pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
 
 /// `close_thread_tables`
 pub fn close_thread_tables(thd: &mut Thd, tables: &mut OpenTables) {
+    let level = thd.in_sub_stmt;
+    thd.slot::<UsedTables>().0.retain(|(of, ..)| *of < level);
     for (i, table) in tables.tables.drain(..).enumerate() {
         let Some(mut table) = table.and_then(|table| lock_tables::give_back(thd, i, table)) else {
             continue;

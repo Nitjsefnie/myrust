@@ -60,6 +60,11 @@ pub fn is_keyword(name: &[u8]) -> bool {
 }
 
 /// `Lex_hash::sql_keywords_and_funcs`
+/// `is_lex_native_function`
+pub fn is_lex_native_function(name: &[u8]) -> bool {
+    sql_keyword_or_func(name).is_some()
+}
+
 pub fn sql_keyword_or_func(name: &[u8]) -> Option<&'static Symbol> {
     get(false, name)
 }

@@ -12,6 +12,8 @@ use parser::PtSelectStmt;
 use protocol::Protocol;
 use query::{Executor, Lex, QueryResult, QueryResultDo, QueryResultSend, Resolver};
 use session::{Reported, Sqlcom};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// `Sql_cmd_dml`: a statement on rows, taken apart. Its items, tables and query blocks are in the `Resolver`.
 pub trait SqlCmdDml {
@@ -107,12 +109,29 @@ fn execute_prepared(
 }
 
 /// `Sql_cmd_select`
-struct SqlCmdSelect;
+#[derive(Default)]
+struct SqlCmdSelect {
+    /// Where a cursor keeps the rows.
+    result: Option<Rc<RefCell<dyn QueryResult>>>,
+}
+
+/// The query of a cursor, whose rows go to `result`.
+pub fn execute_into(
+    command: Command,
+    select: PtSelectStmt,
+    result: Rc<RefCell<dyn QueryResult>>,
+) -> Result<(), Reported> {
+    let make_cmd: MakeCmd = Box::new(|r| {
+        r.contextualize_select(select)?;
+        Ok(Box::new(SqlCmdSelect { result: Some(result) }))
+    });
+    execute(command, Sqlcom::Select, make_cmd)
+}
 
 /// `PT_select_stmt::make_cmd`
 pub fn make_cmd(r: &mut Resolver, select: PtSelectStmt) -> Result<Box<dyn SqlCmdDml>, Reported> {
     r.contextualize_select(select)?;
-    Ok(Box::new(SqlCmdSelect))
+    Ok(Box::new(SqlCmdSelect::default()))
 }
 
 impl SqlCmdDml for SqlCmdSelect {
@@ -132,6 +151,9 @@ impl SqlCmdDml for SqlCmdSelect {
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
         let unit = r.lex.unit.expect("a query was made");
         r.optimize_expression(unit)?;
+        if let Some(result) = &self.result {
+            return Executor::new(r.lex).execute(r.thd, r.items, r.tables, &mut *result.borrow_mut());
+        }
         if let Some(into) = r.lex.result.take() {
             let fields = r.visible_fields(r.lex.global_parameters(unit));
             let mut result = crate::select_into::new_result(r, *into, &fields)?;

@@ -32,6 +32,7 @@ pub fn parser_options(thd: &mut Thd) -> Result<ParserOptions<'static>, Reported>
         character_set_filesystem: collation(v.character_set_filesystem),
         lower_case_table_names: GLOBAL.lower_case_table_names.get() as u8,
         bootstrap_system_thread,
+        is_native_function: |name| item::item_create::find_native_function_builder(name).is_some(),
         ..Default::default()
     })
 }
@@ -55,7 +56,13 @@ pub fn parse_sql(thd: &mut Thd, text: &[u8], options: &ParserOptions) -> Result<
     }
     match result {
         Ok(parsed) => Ok((parsed, has_conditions)),
-        Err(message) => {
+        Err(mut message) => {
+            // `m_qname`: the parser does not know the current database.
+            if message.code == errors::ER_SP_NORETURN
+                && let (Some(db), [parser::error::ErrorArg::Str(name)]) = (thd.db(), &mut message.args[..])
+            {
+                *name = [db, &b"."[..], name].concat().into();
+            }
             let text = message.text_in(thd.message_language);
             Err(thd.my_message(message.code, text))
         }

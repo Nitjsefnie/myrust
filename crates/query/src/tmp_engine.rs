@@ -6,7 +6,7 @@
 
 use errors::HaError;
 use handler::*;
-use session::Thd;
+use session::{Reported, Thd};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -80,6 +80,20 @@ impl Handler for Rows {
     fn stats(&self) -> &HaStatistics {
         &self.stats
     }
+}
+
+/// The definition of a table that lives in its record only: the variables of a stored program, the value of a function.
+pub fn share_of_columns(thd: &mut Thd, columns: &[CreateField]) -> Result<Arc<TableShare>, Reported> {
+    let share = TableShare {
+        tmp_table: TmpTableType::Internal,
+        ..TableShare::new(Arc::new(RowsEngine))
+    };
+    if columns.is_empty() {
+        return Ok(Arc::new(share));
+    }
+    let definitions = columns.iter().map(|c| ColumnDefinition::from_create_field(thd, c));
+    let definitions = definitions.collect::<Result<Vec<_>, _>>()?;
+    Ok(Arc::new(share.from_definition(thd, definitions, &[])?))
 }
 
 impl Handlerton for RowsEngine {

@@ -4,7 +4,7 @@
 //! `itemize()`: makes the items of an expression from its parse tree, and counts in the query block what the resolver has to make room for.
 
 use crate::Resolver;
-use crate::parse_tree_nodes::{IdentNameCheck, ParseContext, check_column_name, check_table_name};
+use crate::parse_tree_nodes::{ParseContext, check_column_name};
 use crate::sql_lex::*;
 use errors::*;
 use handler::FieldType;
@@ -206,6 +206,33 @@ impl Resolver<'_> {
                     || b.parsing_place == Qualify && b.in_window_expr == 0;
                 return Ok(self.new_name(pc, [Option::None; 2], &ident, is_ref));
             }
+            PtExprKind::SpLocal { name, offset } => Item {
+                base: ItemBase {
+                    used_tables: INNER_TABLE_BIT,
+                    nullable: true,
+                    ..Default::default()
+                },
+                kind: ItemKind::SpLocal {
+                    name: name.as_bytes().into(),
+                    offset,
+                },
+            },
+            PtExprKind::TriggerField { new_row, name } => {
+                SpFrame::check_trigger_field(self.thd, new_row, &name)?;
+                let mut base = ItemBase {
+                    used_tables: INNER_TABLE_BIT,
+                    ..Default::default()
+                };
+                base.item_name.set(&name);
+                Item {
+                    base,
+                    kind: ItemKind::TriggerField {
+                        new_row,
+                        name: name.as_bytes().into(),
+                        field_index: 0,
+                    },
+                }
+            }
             PtExprKind::SimpleIdentNospvarIdent { ident } => {
                 let is_ref = self.is_having_name(pc);
                 return Ok(self.new_name(pc, [Option::None; 2], &ident, is_ref));
@@ -300,9 +327,6 @@ impl Resolver<'_> {
             PtExprKind::LimitOptionParamMarker { param_marker } => {
                 let param = self.itemize(pc, param_marker)?;
                 return self.check_limit_param(param);
-            }
-            PtExprKind::IntSplocal { name } | PtExprKind::LimitOptionIdent { name } => {
-                return Err(self.thd.my_error(ER_SP_UNDECLARED_VAR, &[name.as_bytes().into()]));
             }
 
             // Variables.
@@ -440,10 +464,15 @@ impl Resolver<'_> {
 
             // Functions.
             PtExprKind::Func { class, args } => return self.itemize_func(pc, class, args),
-            PtExprKind::DefaultValue { expr } => Item {
-                kind: ItemKind::DefaultValue(expr.map(|e| self.itemize(pc, e)).transpose()?),
-                base: ItemBase::default(),
-            },
+            PtExprKind::DefaultValue { expr } => {
+                if let Some(PtExprKind::SpLocal { name, .. }) = expr.as_ref().map(|e| &e.kind) {
+                    return Err(self.thd.my_error(ER_WRONG_COLUMN_NAME, &[name.as_bytes().into()]));
+                }
+                Item {
+                    kind: ItemKind::DefaultValue(expr.map(|e| self.itemize(pc, e)).transpose()?),
+                    base: ItemBase::default(),
+                }
+            }
             PtExprKind::InsertValue { expr } => Item {
                 kind: ItemKind::InsertValue(self.itemize(pc, expr)?),
                 base: ItemBase::default(),
@@ -581,7 +610,12 @@ impl Resolver<'_> {
             } => {
                 self.sp_check_name(&ident)?;
                 let Some(builder) = find_native_function_builder(&ident) else {
-                    return Err(self.not_supported("stored and loadable functions"));
+                    let Some(db) = self.thd.db().cloned() else {
+                        return Err(self
+                            .thd
+                            .my_error(ER_SP_DOES_NOT_EXIST, &["FUNCTION".into(), ident.as_bytes().into()]));
+                    };
+                    return self.stored_function(pc, &db, &ident, opt_udf_expr_list);
                 };
                 let args = self.itemize_args(pc, opt_udf_expr_list, builder.name)?;
                 self.lex.note_function(pc.select, builder.name);
@@ -590,10 +624,14 @@ impl Resolver<'_> {
                     create_native(&mut self.items_context(), builder, &ident, &args, of_system_view)
                 };
             }
-            PtExprKind::FunctionCallGeneric2d { db, func, .. } => {
-                self.check_and_convert_db_name(&db)?;
+            PtExprKind::FunctionCallGeneric2d {
+                db,
+                func,
+                opt_expr_list,
+            } => {
+                let db = self.check_and_convert_db_name(&db)?;
                 self.sp_check_name(&func)?;
-                return Err(self.not_supported("stored functions"));
+                return self.stored_function(pc, &db, &func, opt_expr_list);
             }
             PtExprKind::UdfExpr {
                 expr,
@@ -689,6 +727,24 @@ impl Resolver<'_> {
             }
             Some(_) => Err(self.thd.my_error(ER_WRONG_ARGUMENTS, &["EXECUTE".into()])),
         }
+    }
+
+    /// `Create_sp_func::create`
+    fn stored_function(
+        &mut self,
+        pc: &mut ParseContext,
+        db: &[u8],
+        name: &[u8],
+        args: parser::Args,
+    ) -> Result<ItemId, Reported> {
+        let name_text = String::from_utf8_lossy(name).into_owned();
+        let args = self.itemize_args(pc, args, &name_text)?;
+        self.lex[pc.select].n_stored_func_calls += 1;
+        self.lex.safe_to_cache_query = false;
+        self.lex.set_uncacheable(pc.select, UNCACHEABLE_SIDEEFFECT);
+        self.lex.add_sroutine(RoutineType::Function, db, name);
+        let function = item_func_sp::ItemFuncSp::new(db, name);
+        Ok(self.items.add(Item::func(Box::new(function), args)))
     }
 
     /// `get_system_variable`, `PTI_get_system_variable`
@@ -881,10 +937,13 @@ impl Resolver<'_> {
 
     /// `sp_check_name`
     fn sp_check_name(&mut self, name: &LexString) -> Result<(), Reported> {
-        let error = match check_table_name(name) {
-            IdentNameCheck::Ok => return Ok(()),
-            IdentNameCheck::Wrong => ER_SP_WRONG_NAME,
-            IdentNameCheck::TooLong => ER_TOO_LONG_IDENT,
+        const NAME_CHAR_LEN: usize = 64;
+        let error = if name.is_empty() || name.last() == Some(&b' ') {
+            ER_SP_WRONG_NAME
+        } else if system_charset_info.numchars(name) > NAME_CHAR_LEN {
+            ER_TOO_LONG_IDENT
+        } else {
+            return Ok(());
         };
         Err(self.thd.my_error(error, &[name.as_bytes().into()]))
     }

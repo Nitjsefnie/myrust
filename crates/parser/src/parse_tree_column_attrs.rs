@@ -179,7 +179,7 @@ pub struct Precision {
 }
 
 /// `PT_field_def`, `PT_generated_field_def`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtFieldDef {
     pub pos: Pos,
     pub type_node: PtType,
@@ -189,7 +189,7 @@ pub struct PtFieldDef {
     pub attrs: Vec<PtColumnAttr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtGenerated {
     pub expr: Expr,
     /// `Virtual_or_stored`
@@ -205,14 +205,14 @@ pub enum ColumnFormatType {
 }
 
 /// `PT_column_attr_base`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtColumnAttr {
     pub pos: Pos,
     pub kind: ColumnAttrKind,
 }
 
 /// The classes made from `PT_column_attr_base`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ColumnAttrKind {
     Null,
     NotNull,

@@ -18,7 +18,7 @@ use errors::*;
 use strings::CharsetInfo;
 
 /// `PT_create_table_stmt`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtCreateTableStmt {
     pub pos: Pos,
     pub table_type: TableType,
@@ -36,14 +36,14 @@ pub enum TableType {
     External,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum CreateTableDefinition {
     Elements(Box<CreateTableElements>),
     /// `LIKE t`
     Like(TableIdent),
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CreateTableElements {
     /// `None`: no list, only `SELECT`.
     pub opt_table_element_list: Option<Vec<PtTableElement>>,
@@ -57,14 +57,14 @@ pub struct CreateTableElements {
 }
 
 /// `PT_table_element`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtTableElement {
     Column(Box<PtColumnDef>),
     Constraint(Box<PtTableConstraintDef>),
 }
 
 /// `PT_column_def`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtColumnDef {
     pub pos: Pos,
     pub field_ident: LexString,
@@ -85,7 +85,7 @@ pub enum OptPlace {
 }
 
 /// `PT_table_constraint_def`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtTableConstraintDef {
     InlineIndex(PtInlineIndexDefinition),
     ForeignKey(PtForeignKeyDefinition),
@@ -111,7 +111,7 @@ pub enum HaKeyAlg {
 }
 
 /// `PT_inline_index_definition`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtInlineIndexDefinition {
     pub pos: Pos,
     pub keytype: KeyType,
@@ -122,7 +122,7 @@ pub struct PtInlineIndexDefinition {
 }
 
 /// `PT_key_part_specification`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtKeyPartSpecification {
     pub pos: Pos,
     pub part: KeyPart,
@@ -130,7 +130,7 @@ pub struct PtKeyPartSpecification {
     pub order: EnumOrder,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum KeyPart {
     Column {
         column_name: LexString,
@@ -157,7 +157,7 @@ pub enum PtIndexOption {
 }
 
 /// `PT_foreign_key_definition`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtForeignKeyDefinition {
     pub pos: Pos,
     pub constraint_name: Option<LexString>,
@@ -198,7 +198,7 @@ pub enum FkOption {
 }
 
 /// `PT_check_constraint`, `Sql_check_constraint_spec`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtCheckConstraint {
     pub name: Option<LexString>,
     pub check_expr: Expr,
@@ -242,7 +242,7 @@ pub enum MergeInsert {
 }
 
 /// `PT_create_table_option` and the classes made from it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtCreateTableOption {
     Engine(LexString),
     /// `None`: `NULL`
@@ -288,7 +288,7 @@ pub enum PtCreateTableOption {
 }
 
 /// `PT_create_external_file_format`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ExternalFileFormat {
     pub file_info: FileInformation,
     pub field_term: FieldSeparators,
@@ -297,7 +297,7 @@ pub struct ExternalFileFormat {
 }
 
 /// `PT_file_attributes`
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PtFileAttributes {
     pub uri: Option<Box<PtString>>,
     pub name: Option<Box<PtString>>,
@@ -325,7 +325,7 @@ impl PtFileAttributes {
 }
 
 /// `PT_create_index_stmt`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtCreateIndexStmt {
     pub pos: Pos,
     pub keytype: KeyType,
@@ -338,7 +338,7 @@ pub struct PtCreateIndexStmt {
 }
 
 /// `PT_drop_index_stmt`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtDropIndexStmt {
     pub index_name: LexString,
     pub table_ident: TableIdent,
@@ -406,7 +406,7 @@ impl AlterFlags {
 }
 
 /// `PT_alter_table_stmt`, `PT_alter_table_standalone_stmt`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtAlterTableStmt {
     pub pos: Pos,
     pub table_name: TableIdent,
@@ -414,7 +414,7 @@ pub struct PtAlterTableStmt {
     pub actions: AlterTableActions,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum AlterTableActions {
     List(Vec<PtDdlTableOption>),
     /// An action that goes with no other one.
@@ -422,7 +422,7 @@ pub enum AlterTableActions {
 }
 
 /// `PT_ddl_table_option`: `PT_alter_table_action` or `PT_create_table_option`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtDdlTableOption {
     AddColumn(Box<PtColumnDef>),
     /// `ADD (a INT, b INT, KEY (a))`
@@ -486,7 +486,7 @@ pub enum PtDdlTableOption {
 }
 
 /// `PT_alter_table_change_column`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtAlterTableChangeColumn {
     pub pos: Pos,
     pub old_name: LexString,
@@ -496,7 +496,7 @@ pub struct PtAlterTableChangeColumn {
 }
 
 /// `PT_alter_table_standalone_action` and the classes made from it. `names` of `None` is `ALL`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtAlterTableStandaloneAction {
     DiscardTablespace,
     ImportTablespace,
@@ -572,7 +572,7 @@ pub enum PtAlterTableStandaloneAction {
 }
 
 /// `VALIDATE n ROWS ONLY`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ValidationRows {
     /// `Item_uint(ULLONG_MAX)`
     All,
@@ -580,7 +580,7 @@ pub enum ValidationRows {
 }
 
 /// `CREATE DATABASE`, `ALTER DATABASE`
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DatabaseOptions {
     /// `create_info->default_table_charset`: the collation, or the default one of the character set.
     pub default_table_charset: Option<&'static CharsetInfo>,
@@ -595,7 +595,7 @@ pub struct DatabaseOptions {
 }
 
 /// One option of a database.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum DatabaseOption {
     Collation(&'static CharsetInfo),
     Charset(&'static CharsetInfo),
@@ -710,7 +710,7 @@ pub enum ViewCheck {
 }
 
 /// `CREATE VIEW` and `ALTER VIEW`: what `LEX::create_view_*` hold.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CreateView {
     pub mode: ViewCreateMode,
     pub algorithm: ViewAlgorithm,

@@ -10,6 +10,7 @@ use crate::lex_user::LexUser;
 use crate::parse_tree_ddl::{ViewAlgorithm, ViewCreateMode, ViewSuid};
 use crate::parse_tree_replication::{LexReplicaConnection, LexSourceInfo};
 use crate::parse_tree_server::ServerOptions;
+use crate::sp_head::SpHead;
 use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
 use crate::statement::Statement;
@@ -73,6 +74,8 @@ pub struct ParserOptions<'a> {
     pub parsing_json_duality_view: bool,
     /// The session starts the server (`THD::is_bootstrap_system_thread`): it may send nothing.
     pub bootstrap_system_thread: bool,
+    /// `find_native_function_builder`: whether the server has a function of its own of this name.
+    pub is_native_function: fn(&[u8]) -> bool,
 }
 
 impl Default for ParserOptions<'_> {
@@ -90,6 +93,7 @@ impl Default for ParserOptions<'_> {
             client_no_schema: false,
             parsing_json_duality_view: false,
             bootstrap_system_thread: false,
+            is_native_function: |_| false,
         }
     }
 }
@@ -131,6 +135,10 @@ pub(crate) struct Parser<'a> {
     pub deferred: Option<Reported>,
     /// Where the parameters stand in the raw text.
     pub param_list: Vec<u32>,
+    /// `LEX::sphead`: the stored program that is being parsed.
+    pub sphead: Option<Box<SpHead>>,
+    /// `is_native_function`, for those that are called by name.
+    pub is_native_function: fn(&[u8]) -> bool,
     pub statement: Statement,
 }
 
@@ -172,6 +180,8 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         has_query_tables: false,
         deferred: None,
         param_list: Vec::new(),
+        sphead: None,
+        is_native_function: options.is_native_function,
         statement: Statement::Empty,
     };
     let result = Stack::default().parse(

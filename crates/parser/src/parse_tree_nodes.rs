@@ -24,7 +24,7 @@ pub enum EnumOrder {
 }
 
 /// `PT_order_expr`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtOrderExpr {
     pub pos: Pos,
     pub item: Expr,
@@ -32,7 +32,7 @@ pub struct PtOrderExpr {
 }
 
 /// `PT_order_list`, `PT_gorder_list`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtOrderList {
     pub pos: Pos,
     pub value: Vec<PtOrderExpr>,
@@ -47,7 +47,7 @@ pub struct TableIdent {
 
 /// `PT_select_stmt`. MySQL's `make_cmd()` calls `contextualize_safe` and refuses an `INTO` in the wrong place:
 /// `PtQueryExpressionBody::has_into_clause` and `has_trailing_into_clause` are for that.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSelectStmt {
     pub pos: Pos,
     /// `m_sql_command` is `SQLCOM_DO`: `DO a, b`.
@@ -62,14 +62,14 @@ pub struct PtSelectStmt {
 pub type QueryExpressionBody = Node<PtQueryExpressionBody>;
 
 /// `PT_query_expression_body` and the classes made from it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtQueryExpressionBody {
     /// Parentheses around it count.
     pub pos: Pos,
     pub kind: QueryExpressionBodyKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum QueryExpressionBodyKind {
     /// `PT_query_specification`: one `SELECT`.
     QuerySpecification(PtQuerySpecification),
@@ -89,7 +89,7 @@ pub enum QueryExpressionBodyKind {
 }
 
 /// `PT_query_specification`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtQuerySpecification {
     pub opt_hints: Option<Box<PtHintList>>,
     /// `Query_options::query_spec_options`: bits `SELECT_DISTINCT` and so on.
@@ -122,21 +122,21 @@ pub const SELECT_ALL: u64 = 1 << 24;
 pub const SELECT_HIGH_PRIORITY: u64 = 1 << 34;
 
 /// `PT_select_item_list`: `ExprWithAlias` or `Asterisk`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSelectItemList {
     pub pos: Pos,
     pub value: Vec<Expr>,
 }
 
 /// `PT_insert_values_list`: rows of values.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtInsertValuesList {
     pub pos: Pos,
     pub many_values: Vec<Args>,
 }
 
 /// `PT_query_expression`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtQueryExpression {
     pub with_clause: Option<Box<PtWithClause>>,
     pub body: QueryExpressionBody,
@@ -154,7 +154,7 @@ pub enum SetopType {
 }
 
 /// `PT_union`, `PT_except`, `PT_intersect`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSetOperation {
     pub setop_type: SetopType,
     pub is_distinct: bool,
@@ -164,7 +164,7 @@ pub struct PtSetOperation {
 }
 
 /// `PT_with_clause`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtWithClause {
     pub pos: Pos,
     pub list: Vec<PtCommonTableExpr>,
@@ -172,7 +172,7 @@ pub struct PtWithClause {
 }
 
 /// `PT_common_table_expr`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtCommonTableExpr {
     pub pos: Pos,
     pub name: LexString,
@@ -185,14 +185,14 @@ pub struct PtCommonTableExpr {
 }
 
 /// `PT_subquery`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSubquery {
     pub pos: Pos,
     pub qe: QueryExpressionBody,
 }
 
 /// `PT_limit_clause`, `Limit_options`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtLimitClause {
     pub pos: Pos,
     pub limit: Expr,
@@ -211,7 +211,7 @@ pub enum OlapType {
 }
 
 /// `PT_group`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtGroup {
     pub pos: Pos,
     /// `group_list_vec`: one list, or one for every grouping set. `()` is a list of one `NULL`.
@@ -235,7 +235,7 @@ pub enum LockedRowAction {
 }
 
 /// `PT_locking_clause`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtLockingClause {
     pub pos: Pos,
     pub lock_strength: LockStrength,
@@ -250,13 +250,13 @@ pub struct PtLockingClause {
 pub type TableReference = Node<PtTableReference>;
 
 /// `PT_table_reference` and the classes made from it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtTableReference {
     pub pos: Pos,
     pub kind: TableReferenceKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum TableReferenceKind {
     TableFactorTableIdent(PtTableFactorTableIdent),
     /// `PT_table_factor_function`: `JSON_TABLE(...)`
@@ -274,7 +274,7 @@ pub enum TableReferenceKind {
 }
 
 /// `PT_table_factor_table_ident`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtTableFactorTableIdent {
     pub table_ident: TableIdent,
     pub opt_use_partition: Option<Vec<LexString>>,
@@ -307,7 +307,7 @@ pub struct IndexHint {
 }
 
 /// `PT_tablesample`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtTablesample {
     pub pos: Pos,
     /// `BERNOULLI`, not `SYSTEM`
@@ -316,7 +316,7 @@ pub struct PtTablesample {
 }
 
 /// `PT_derived_table`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtDerivedTable {
     pub lateral: bool,
     pub subquery: Box<PtSubquery>,
@@ -337,7 +337,7 @@ pub const JTT_NATURAL_LEFT: u8 = JTT_NATURAL | JTT_LEFT;
 pub const JTT_NATURAL_RIGHT: u8 = JTT_NATURAL | JTT_RIGHT;
 
 /// `PT_joined_table`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtJoinedTable {
     pub left: TableReference,
     pub join_pos: Pos,
@@ -347,7 +347,7 @@ pub struct PtJoinedTable {
     pub condition: JoinCondition,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum JoinCondition {
     /// `PT_cross_join`
     None,
@@ -360,7 +360,7 @@ pub enum JoinCondition {
 }
 
 /// `PT_table_factor_function`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtTableFactorFunction {
     pub expr: Expr,
     pub path: Expr,
@@ -369,13 +369,13 @@ pub struct PtTableFactorFunction {
 }
 
 /// `PT_json_table_column`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtJsonTableColumn {
     pub pos: Pos,
     pub kind: JsonTableColumnKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum JsonTableColumnKind {
     /// `PT_json_table_column_for_ordinality`
     ForOrdinality { name: LexString },
@@ -388,7 +388,7 @@ pub enum JsonTableColumnKind {
     },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtJsonTableColumnWithPath {
     pub name: LexString,
     pub column_type: PtType,
@@ -403,13 +403,13 @@ pub struct PtJsonTableColumnWithPath {
 // INTO.
 
 /// `PT_into_destination`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtIntoDestination {
     pub pos: Pos,
     pub kind: IntoDestinationKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum IntoDestinationKind {
     /// `PT_into_destination_outfile`
     Outfile(Box<PtIntoDestinationOutfile>),
@@ -419,16 +419,17 @@ pub enum IntoDestinationKind {
     SelectVarList(Vec<PtSelectVar>),
 }
 
-/// `PT_select_var`: `@name`, or `PT_select_sp_var`: a variable of a stored program.
-#[derive(Debug)]
+/// `PT_select_var`: `@name`
+#[derive(Clone, Debug)]
 pub struct PtSelectVar {
     pub pos: Pos,
     pub name: LexString,
-    pub is_local: bool,
+    /// `PT_select_sp_var`: a variable of the stored program, by its offset.
+    pub sp_offset: Option<u32>,
 }
 
 /// Where a file of `INTO OUTFILE` goes.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum OutfileDestination {
     /// In `character_set_filesystem`.
     File(LexString),
@@ -439,7 +440,7 @@ pub enum OutfileDestination {
 }
 
 /// `PT_into_destination_outfile`; a destination but a file is `OBJECT_STORE_DEST`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtIntoDestinationOutfile {
     pub destination: OutfileDestination,
     pub file_info: FileInformation,
@@ -531,6 +532,13 @@ impl PtOrderList {
         self.pos = pos;
         self.value.push(next);
         self
+    }
+}
+
+impl PtSelectStmt {
+    /// It has an `INTO`, wherever it stands.
+    pub fn has_into(&self) -> bool {
+        self.into.is_some() || self.qe.has_into_clause()
     }
 }
 

@@ -25,9 +25,12 @@ use crate::parse_tree_replication::*;
 use crate::parse_tree_server::*;
 use crate::parse_tree_set::*;
 use crate::parse_tree_show::*;
+use crate::parse_tree_sp::*;
 use crate::parse_tree_window::*;
 use crate::reported;
+use crate::sp_head::{EventBody, SpDecls, SpHead, check_function_type, sp_expr, sqlstate};
 use crate::sp_name::SpName;
+use crate::sp_pcontext::*;
 use crate::sql_mode::*;
 use crate::sql_parse::Parser;
 use crate::statement::*;
@@ -55,6 +58,8 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         ascii charset_name collation_name default_charset default_collation old_or_new_charset_name unicode
 %type <(FkOption, FkOption)>
         opt_on_update_delete
+%type <(Option<Box<EventSchedule>>, Option<bool>)>
+        ev_alter_on_schedule_completion
 %type <(Option<LexString>, Option<HaKeyAlg>)>
         opt_index_name_and_type
 %type <(QueryExpressionBody, bool)>
@@ -87,10 +92,16 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         insert_from_constructor
 %type <Box<(Args, QueryExpressionBody)>>
         insert_query_expression
+%type <Box<(DiagnosticsTarget, ConditionItemName)>>
+        condition_information_item
+%type <Box<(DiagnosticsTarget, bool)>>
+        statement_information_item
 %type <Box<(Explainable, Option<LexString>)>>
         explainable_stmt
 %type <Box<(Expr, Expr)>>
         update_elem
+%type <Box<(LexString, bool)>>
+        library_string
 %type <Box<(Option<LexString>, SslType)>>
         opt_datadir_ssl
 %type <Box<(PtBorder, PtBorder)>>
@@ -115,6 +126,14 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         alter_database_option create_database_option
 %type <Box<DatabaseOptions>>
         alter_database_options create_database_options opt_create_database_options
+%type <Box<DiagnosticsInformation>>
+        diagnostics_information
+%type <Box<DiagnosticsTarget>>
+        simple_target_specification
+%type <Box<EventBody>>
+        ev_sql_stmt
+%type <Box<EventSchedule>>
+        ev_schedule_time
 %type <Box<ExplainOptions>>
         opt_explain_options
 %type <Box<FieldSeparators>>
@@ -142,6 +161,8 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         opt_initial_auth opt_user_registration
 %type <Box<LexUser>>
         alter_user create_user role user user_func user_ident_or_text
+%type <Box<LibraryWithAlias>>
+        library_name
 %type <Box<LineSeparators>>
         line_term line_term_list opt_line_term
 %type <Box<LoadDataSetElem>>
@@ -264,20 +285,30 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         require_clause require_list
 %type <Box<ResetOptions>>
         reset_option reset_options
+%type <Box<SpBody>>
+        stored_routine_body
+%type <Box<SpChistic>>
+        lib_chistic sp_a_chistic sp_c_chistic sp_chistic
+%type <Box<SpChistics>>
+        lib_chistics sp_a_chistics sp_c_chistics
 %type <Box<SpName>>
         sp_name
 %type <Box<SrsAttributes>>
         srs_attributes
 %type <Box<Statement>>
-        alter_database_stmt alter_instance_stmt alter_resource_group_stmt alter_server_stmt alter_user_stmt
-        alter_view_stmt analyze_table_stmt begin_stmt binlog_base64_event call_stmt change_replication_stmt
-        check_table_stmt checksum clone_stmt commit create create_resource_group_stmt create_role_stmt create_srs_stmt
-        deallocate definer_tail do_stmt drop_database_stmt drop_index_stmt drop_resource_group_stmt drop_role_stmt
-        drop_server_stmt drop_srs_stmt drop_table_stmt drop_user_stmt drop_view_stmt execute flush group_replication
-        help import_stmt install_stmt keycache_stmt kill lock no_definer_tail optimize_table_stmt preload_stmt prepare
-        purge purge_option purge_options release rename repair_table_stmt reset restart_server_stmt rollback savepoint
-        set_resource_group_stmt set_role_stmt shutdown_stmt simple_statement start start_replica_stmt
-        stop_replica_stmt truncate_stmt uninstall unlock use view_or_trigger_or_sp_or_event view_tail xa
+        alter_database_stmt alter_event_stmt alter_function_stmt alter_instance_stmt alter_library_stmt
+        alter_procedure_stmt alter_resource_group_stmt alter_server_stmt alter_user_stmt alter_view_stmt
+        analyze_table_stmt begin_stmt binlog_base64_event call_stmt change_replication_stmt check_table_stmt checksum
+        clone_stmt commit create create_library_stmt create_masking_policy_stmt create_resource_group_stmt
+        create_role_stmt create_srs_stmt deallocate definer_tail do_stmt drop_database_stmt drop_event_stmt
+        drop_function_stmt drop_index_stmt drop_library_stmt drop_masking_policy_stmt drop_procedure_stmt
+        drop_resource_group_stmt drop_role_stmt drop_server_stmt drop_srs_stmt drop_table_stmt drop_trigger_stmt
+        drop_user_stmt drop_view_stmt event_tail execute flush get_diagnostics group_replication help import_stmt
+        install_stmt keycache_stmt kill lock no_definer_tail optimize_table_stmt preload_stmt prepare purge
+        purge_option purge_options release rename repair_table_stmt reset resignal_stmt restart_server_stmt rollback
+        savepoint set_resource_group_stmt set_role_stmt sf_tail shutdown_stmt signal_stmt simple_statement sp_tail
+        start start_replica_stmt stop_replica_stmt trigger_tail truncate_stmt udf_tail uninstall unlock use
+        view_or_trigger_or_sp_or_event view_tail xa
 %type <Box<TableIdent>>
         table_ident table_ident_opt_wild
 %type <Box<TableLock>>
@@ -301,16 +332,19 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         column_format
 %type <CompCreator>
         comp_op
+%type <ConditionItemName>
+        condition_information_item_name signal_condition_information_item_name
 %type <EnumOrder>
         opt_ordering_direction ordering_direction
 %type <Expr>
-        NUM_literal bit_expr bool_pri check_constraint expr expr_or_default field_or_var function_call_conflict
-        function_call_generic function_call_keyword function_call_nonkeyword geometry_function grouping_operation
-        in_expression_user_variable_assignment in_sum_expr insert_column install_set_rvalue int64_literal limit_option
-        literal literal_or_null now_or_signed_literal null_as_literal param_marker param_or_var predicate
-        rvalue_system_or_user_variable sampling_percentage select_item set_function_specification signed_literal
-        signed_literal_or_null simple_expr simple_ident simple_ident_nospvar simple_ident_q stable_integer sum_expr
-        table_wild temporal_literal udf_expr where_clause window_func_call
+        NUM_literal bit_expr bool_pri check_constraint condition_number expr expr_or_default field_or_var
+        function_call_conflict function_call_generic function_call_keyword function_call_nonkeyword geometry_function
+        grouping_operation in_expression_user_variable_assignment in_sum_expr insert_column install_set_rvalue
+        int64_literal limit_option literal literal_or_null now_or_signed_literal null_as_literal param_marker
+        param_or_var predicate rvalue_system_or_user_variable sampling_percentage select_item
+        set_function_specification signal_allowed_expr signed_literal signed_literal_or_null simple_expr simple_ident
+        simple_ident_nospvar simple_ident_q stable_integer sum_expr table_wild temporal_literal udf_expr where_clause
+        window_func_call
 %type <FieldTypes>
         int_type numeric_type real_type
 %type <FileType>
@@ -346,7 +380,7 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         TEXT_STRING_sys_nonewline TEXT_STRING_validated default_encryption execute_var_ident field_length
         filter_db_ident filter_string filter_table_ident filter_wild_db_table_string ident ident_or_text
         json_attribute key_cache_name key_usage_element label_ident lg_undofile lvalue_ident persisted_variable_ident
-        role_ident role_ident_or_text schema ts_datafile window_name
+        role_ident role_ident_or_text routine_string schema ts_datafile window_name
 %type <LoadDataLock>
         load_data_lock
 %type <LoadSourceType>
@@ -373,6 +407,10 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         old_or_new_charset_name_or_default opt_collate opt_load_data_charset
 %type <Option<Box<(LexString, Vec<LexString>)>>>
         opt_values_reference
+%type <Option<Box<(bool, LexString)>>>
+        trigger_follows_precedes_clause
+%type <Option<Box<EventBody>>>
+        opt_ev_sql_stmt
 %type <Option<Box<GrantAs>>>
         opt_grant_as
 %type <Option<Box<PtForeignKeyDefinition>>>
@@ -397,20 +435,26 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         opt_windowing_clause
 %type <Option<Box<PtWithClause>>>
         opt_with_clause
+%type <Option<Box<SpName>>>
+        opt_ev_rename_to
 %type <Option<Box<UpdateList>>>
         opt_insert_update_list
+%type <Option<EventStatus>>
+        opt_ev_status
 %type <Option<ExplainFormatType>>
         opt_explain_format
 %type <Option<Expr>>
-        opt_else opt_expr opt_having_clause opt_ll_default opt_qualify_clause opt_simple_limit opt_where_clause
-        set_expr_or_default
+        ev_ends ev_starts opt_else opt_expr opt_having_clause opt_ll_default opt_qualify_clause opt_simple_limit
+        opt_where_clause set_expr_or_default
 %type <Option<HaKeyAlg>>
         opt_index_type_clause
 %type <Option<LexString>>
         engine_or_all ident_or_empty opt_binlog_in opt_channel opt_compression_algorithm opt_constraint_name opt_db
-        opt_describe_column opt_existing_window_name opt_explain_for_schema opt_explain_into opt_field_length
-        opt_ident opt_logfile_group_name opt_replace_password opt_table_alias opt_ts_datafile_name select_alias
-        type_datetime_precision
+        opt_describe_column opt_ev_comment opt_existing_window_name opt_explain_for_schema opt_explain_into
+        opt_field_length opt_ident opt_library_alias opt_logfile_group_name opt_replace_password opt_table_alias
+        opt_ts_datafile_name select_alias sp_opt_label type_datetime_precision
+%type <Option<SpConditionValue>>
+        opt_signal_value
 %type <Option<TxIsolation>>
         opt_isolation_level
 %type <Option<ValidationRows>>
@@ -426,7 +470,7 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
 %type <Option<WindowFrameExclusion>>
         opt_window_frame_exclusion
 %type <Option<bool>>
-        opt_chain opt_release opt_resource_group_enable_disable opt_transaction_access_mode
+        opt_chain opt_ev_on_completion opt_release opt_resource_group_enable_disable opt_transaction_access_mode
 %type <Option<i32>>
         opt_resource_group_priority
 %type <Option<u64>>
@@ -448,6 +492,16 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         row_types
 %type <ShowCmdType>
         opt_show_cmd_type
+%type <SignalItems>
+        opt_set_signal_information signal_information_item_list
+%type <SpConditionValue>
+        signal_value sp_cond sp_hcond sqlstate
+%type <SpDecls>
+        sp_decl sp_decls
+%type <SpDefault>
+        sp_opt_default
+%type <SpVariableMode>
+        sp_opt_inout
 %type <SslType>
         opt_ssl
 %type <StorageMedia>
@@ -466,14 +520,22 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         ternary_option
 %type <TimestampType>
         date_time_type
+%type <TriggerEvent>
+        trg_event
 %type <TxIsolation>
         isolation_level isolation_types
+%type <UdfType>
+        udf_type
 %type <UserAttribute>
         opt_user_attribute
 %type <ValidationRows>
         opt_validation_row_limit
 %type <VarType>
         install_option_type opt_rvalue_system_variable_type opt_set_var_ident_type opt_var_type option_type
+%type <Vec<(DiagnosticsTarget, ConditionItemName)>>
+        condition_information
+%type <Vec<(DiagnosticsTarget, bool)>>
+        statement_information
 %type <Vec<(LexString, LexString)>>
         filter_db_pair_list opt_filter_db_pair_list
 %type <Vec<(LexUser, LexUser)>>
@@ -499,6 +561,8 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         using_list
 %type <Vec<LexUser>>
         alter_user_list create_user_list default_role_clause opt_except_role_list role_list user_list
+%type <Vec<LibraryWithAlias>>
+        library_list
 %type <Vec<Option<LexString>>>
         key_usage_list opt_key_usage_list
 %type <Vec<PtColumnAttr>>
@@ -556,6 +620,8 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         alter_logfile_group_option_list alter_tablespace_option_list drop_ts_option_list logfile_group_option_list
         opt_alter_logfile_group_options opt_alter_tablespace_options opt_drop_ts_options opt_logfile_group_options
         opt_tablespace_options opt_undo_tablespace_options tablespace_option_list undo_tablespace_option_list
+%type <Vec<u32>>
+        sp_fetch_list
 %type <Vec<u64>>
         ignore_server_id_list thread_id_list thread_id_list_options
 %type <ViewCheck>
@@ -567,14 +633,15 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
 %type <XaOption>
         opt_join_or_resume opt_one_phase opt_suspend
 %type <bool>
-        all_or_any alter_user_command constraint_enforcement grant_options if_exists jt_column_type kill_option
-        opt_array_cast opt_bin_mod opt_constraint_enforcement opt_convert_xid opt_discard_old_password opt_distinct
-        opt_extended opt_force opt_from_first_last opt_full opt_grant_option opt_histogram_auto_update
+        all_or_any alter_user_command constraint_enforcement ev_on_completion grant_options if_exists jt_column_type
+        kill_option opt_array_cast opt_bin_mod opt_constraint_enforcement opt_convert_xid opt_discard_old_password
+        opt_distinct opt_extended opt_force opt_from_first_last opt_full opt_grant_option opt_histogram_auto_update
         opt_if_not_exists opt_ignore opt_ignore_leaves opt_ignore_unknown_user opt_interval opt_linear
         opt_load_algorithm opt_local opt_low_priority opt_no_write_to_binlog opt_not opt_replica_reset_options
         opt_replica_until opt_retain_current_password opt_source_order opt_stored_attribute opt_temporary
-        opt_with_admin_option resource_group_types sampling_method transaction_access_mode
-        transaction_access_mode_types undo_tablespace_state union_option visibility
+        opt_with_admin_option resource_group_types sampling_method sp_handler_type sp_suid
+        statement_information_item_name transaction_access_mode transaction_access_mode_types trg_action_time
+        trigger_action_order undo_tablespace_state union_option visibility which_area
 %type <i32>
         signed_num
 %type <u32>
@@ -589,6 +656,8 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
 %type <u8>
         fulltext_options func_datetime_precision index_hint_clause inner_join_type natural_join_type now
         opt_delete_option opt_delete_options opt_natural_language_mode opt_query_expansion outer_join_type
+%type <usize>
+        sp_decl_idents
 
 %expect 37
 %token ABORT_SYM 258
@@ -1489,12 +1558,12 @@ simple_statement_or_begin:
 
 simple_statement:
           alter_database_stmt
-        | alter_event_stmt { $$ = Box::new(Statement::Todo("alter_event_stmt")); }
-        | alter_function_stmt { $$ = Box::new(Statement::Todo("alter_function_stmt")); }
+        | alter_event_stmt
+        | alter_function_stmt
         | alter_instance_stmt
-        | alter_library_stmt { $$ = Box::new(Statement::Todo("alter_library_stmt")); }
+        | alter_library_stmt
         | alter_logfile_stmt { $$ = Box::new(Statement::Tablespace($1)); }
-        | alter_procedure_stmt { $$ = Box::new(Statement::Todo("alter_procedure_stmt")); }
+        | alter_procedure_stmt
         | alter_resource_group_stmt
         | alter_server_stmt
         | alter_tablespace_stmt { $$ = Box::new(Statement::Tablespace($1)); }
@@ -1512,8 +1581,8 @@ simple_statement:
         | commit
         | create
         | create_index_stmt { $$ = Box::new(Statement::CreateIndex($1)); }
-        | create_library_stmt { $$ = Box::new(Statement::Todo("create_library_stmt")); }
-        | create_masking_policy_stmt { $$ = Box::new(Statement::Todo("create_masking_policy_stmt")); }
+        | create_library_stmt
+        | create_masking_policy_stmt
         | create_resource_group_stmt
         | create_role_stmt
         | create_srs_stmt
@@ -1523,13 +1592,13 @@ simple_statement:
         | describe_stmt { $$ = Box::new(Statement::Show($1)); }
         | do_stmt
         | drop_database_stmt
-        | drop_event_stmt { $$ = Box::new(Statement::Todo("drop_event_stmt")); }
-        | drop_function_stmt { $$ = Box::new(Statement::Todo("drop_function_stmt")); }
+        | drop_event_stmt
+        | drop_function_stmt
         | drop_index_stmt
-        | drop_library_stmt { $$ = Box::new(Statement::Todo("drop_library_stmt")); }
+        | drop_library_stmt
         | drop_logfile_stmt { $$ = Box::new(Statement::Tablespace($1)); }
-        | drop_masking_policy_stmt { $$ = Box::new(Statement::Todo("drop_masking_policy_stmt")); }
-        | drop_procedure_stmt { $$ = Box::new(Statement::Todo("drop_procedure_stmt")); }
+        | drop_masking_policy_stmt
+        | drop_procedure_stmt
         | drop_resource_group_stmt
         | drop_role_stmt
         | drop_server_stmt
@@ -1537,13 +1606,13 @@ simple_statement:
         | drop_tablespace_stmt { $$ = Box::new(Statement::Tablespace($1)); }
         | drop_undo_tablespace_stmt { $$ = Box::new(Statement::Tablespace($1)); }
         | drop_table_stmt
-        | drop_trigger_stmt { $$ = Box::new(Statement::Todo("drop_trigger_stmt")); }
+        | drop_trigger_stmt
         | drop_user_stmt
         | drop_view_stmt
         | execute
         | explain_stmt { $$ = Box::new(Statement::Explain($1)); }
         | flush
-        | get_diagnostics { $$ = Box::new(Statement::Todo("get_diagnostics")); }
+        | get_diagnostics
         | group_replication
         | grant { $$ = Box::new(Statement::Grant($1)); }
         | handler_stmt { $$ = Box::new(Statement::Handler($1)); }
@@ -1564,7 +1633,7 @@ simple_statement:
         | repair_table_stmt
         | replace_stmt { $$ = Box::new(Statement::Insert($1)); }
         | reset
-        | resignal_stmt { $$ = Box::new(Statement::Todo("resignal_stmt")); }
+        | resignal_stmt
         | restart_server_stmt
         | revoke { $$ = Box::new(Statement::Grant($1)); }
         | rollback
@@ -1622,7 +1691,7 @@ simple_statement:
         | show_variables_stmt { $$ = Box::new(Statement::Show($1)); }
         | show_warnings_stmt { $$ = Box::new(Statement::Show($1)); }
         | shutdown_stmt
-        | signal_stmt { $$ = Box::new(Statement::Todo("signal_stmt")); }
+        | signal_stmt
         | start
         | start_replica_stmt
         | stop_replica_stmt
@@ -2079,48 +2148,88 @@ server_option:
 
 event_tail:
           EVENT_SYM opt_if_not_exists sp_name {} ON_SYM SCHEDULE_SYM ev_schedule_time opt_ev_on_completion opt_ev_status opt_ev_comment DO_SYM ev_sql_stmt
+          {
+            let (definer, body) = *$12;
+            $$ = Box::new(Statement::Event(Box::new(EventStatement {
+                is_alter: false,
+                definer,
+                if_not_exists: $2,
+                name: $3,
+                schedule: Some($7),
+                on_completion_preserve: $8,
+                rename_to: None,
+                status: $9,
+                comment: $10,
+                body: Some(Box::new(body)),
+                definition_begin: @1.cpp.start,
+            })));
+          }
         ;
 
 ev_schedule_time:
-          EVERY_SYM expr interval {} ev_starts ev_ends
+          EVERY_SYM expr interval { p.raise_deferred()?; } ev_starts ev_ends
+          { $$ = Box::new(EventSchedule::Every { expression: $2, interval: $3, starts: $5, ends: $6 }); }
         | AT_SYM expr
+          {
+            p.raise_deferred()?;
+            $$ = Box::new(EventSchedule::At($2));
+          }
         ;
 
 opt_ev_status:
-          %empty
-        | ENABLE_SYM
+          %empty { $$ = None; }
+        | ENABLE_SYM { $$ = Some(EventStatus::Enabled); }
         | DISABLE_SYM ON_SYM SLAVE
-        | DISABLE_SYM ON_SYM REPLICA_SYM
-        | DISABLE_SYM
+          {
+            p.lip.push_deprecated_warn(
+                "<CREATE|ALTER> EVENT ... DISABLE ON SLAVE",
+                "<CREATE|ALTER> EVENT ... DISABLE ON REPLICA",
+            );
+            $$ = Some(EventStatus::ReplicaSideDisabled);
+          }
+        | DISABLE_SYM ON_SYM REPLICA_SYM { $$ = Some(EventStatus::ReplicaSideDisabled); }
+        | DISABLE_SYM { $$ = Some(EventStatus::Disabled); }
         ;
 
 ev_starts:
-          %empty
+          %empty { $$ = None; }
         | STARTS_SYM expr
+          {
+            p.raise_deferred()?;
+            $$ = Some($2);
+          }
         ;
 
 ev_ends:
-          %empty
+          %empty { $$ = None; }
         | ENDS_SYM expr
+          {
+            p.raise_deferred()?;
+            $$ = Some($2);
+          }
         ;
 
 opt_ev_on_completion:
-          %empty
-        | ev_on_completion
+          %empty { $$ = None; }
+        | ev_on_completion { $$ = Some($1); }
         ;
 
 ev_on_completion:
-          ON_SYM COMPLETION_SYM PRESERVE_SYM
-        | ON_SYM COMPLETION_SYM NOT_SYM PRESERVE_SYM
+          ON_SYM COMPLETION_SYM PRESERVE_SYM { $$ = true; }
+        | ON_SYM COMPLETION_SYM NOT_SYM PRESERVE_SYM { $$ = false; }
         ;
 
 opt_ev_comment:
-          %empty
-        | COMMENT_SYM TEXT_STRING_sys
+          %empty { $$ = None; }
+        | COMMENT_SYM TEXT_STRING_sys { $$ = Some($2); }
         ;
 
 ev_sql_stmt:
-          {} ev_sql_stmt_inner
+          { p.start_event_body(@$.cpp.start)?; } ev_sql_stmt_inner
+          {
+            let body = p.sp_finish_parsing();
+            $$ = Box::new((p.take_sp().definer, body));
+          }
         ;
 
 ev_sql_stmt_inner:
@@ -2145,56 +2254,68 @@ sp_name:
         ;
 
 sp_a_chistics:
-          %empty
+          %empty { $$ = Box::default(); }
         | sp_a_chistics sp_a_chistic
+          {
+            $$ = $1;
+            p.add_chistic(&mut $$, @2, *$2)?;
+          }
         ;
 
 sp_c_chistics:
-          %empty
+          %empty { $$ = Box::default(); }
         | sp_c_chistics sp_c_chistic
+          {
+            $$ = $1;
+            p.add_chistic(&mut $$, @2, *$2)?;
+          }
         ;
 
 sp_chistic:
-          COMMENT_SYM TEXT_STRING_sys
-        | LANGUAGE_SYM SQL_SYM
-        | LANGUAGE_SYM ident
-        | NO_SYM SQL_SYM
-        | CONTAINS_SYM SQL_SYM
-        | READS_SYM SQL_SYM DATA_SYM
-        | MODIFIES_SYM SQL_SYM DATA_SYM
-        | sp_suid
-        | USING '(' library_list ')'
+          COMMENT_SYM TEXT_STRING_sys { $$ = Box::new(SpChistic::Comment($2)); }
+        | LANGUAGE_SYM SQL_SYM { $$ = Box::new(SpChistic::Language("SQL".into())); }
+        | LANGUAGE_SYM ident { $$ = Box::new(SpChistic::Language($2)); }
+        | NO_SYM SQL_SYM { $$ = Box::new(SpChistic::DataAccess(SpDataAccess::NoSql)); }
+        | CONTAINS_SYM SQL_SYM { $$ = Box::new(SpChistic::DataAccess(SpDataAccess::ContainsSql)); }
+        | READS_SYM SQL_SYM DATA_SYM { $$ = Box::new(SpChistic::DataAccess(SpDataAccess::ReadsSqlData)); }
+        | MODIFIES_SYM SQL_SYM DATA_SYM { $$ = Box::new(SpChistic::DataAccess(SpDataAccess::ModifiesSqlData)); }
+        | sp_suid { $$ = Box::new(SpChistic::Suid($1)); }
+        | USING '(' library_list ')' { $$ = Box::new(SpChistic::Using($3)); }
         ;
 
 sp_a_chistic:
           sp_chistic
-        | USING '(' ')'
+        | USING '(' ')' { $$ = Box::new(SpChistic::Using(Vec::new())); }
         ;
 
 sp_c_chistic:
           sp_chistic
-        | DETERMINISTIC_SYM
-        | not DETERMINISTIC_SYM
+        | DETERMINISTIC_SYM { $$ = Box::new(SpChistic::Deterministic(true)); }
+        | not DETERMINISTIC_SYM { $$ = Box::new(SpChistic::Deterministic(false)); }
         ;
 
 library_list:
           library_list ',' library_name
-        | library_name
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
+        | library_name { $$ = vec![*$1]; }
         ;
 
 library_name:
-          sp_name opt_library_alias
+          sp_name opt_library_alias { $$ = Box::new(LibraryWithAlias { name: *$1, alias: $2 }); }
         ;
 
 opt_library_alias:
-          %empty
-        | AS ident
-        | ident
+          %empty { $$ = None; }
+        | AS ident { $$ = Some($2); }
+        | ident { $$ = Some($1); }
         ;
 
 sp_suid:
-          SQL_SYM SECURITY_SYM DEFINER_SYM
-        | SQL_SYM SECURITY_SYM INVOKER_SYM
+          SQL_SYM SECURITY_SYM DEFINER_SYM { $$ = true; }
+        | SQL_SYM SECURITY_SYM INVOKER_SYM { $$ = false; }
         ;
 
 call_stmt:
@@ -2217,7 +2338,7 @@ sp_fdparams:
         ;
 
 sp_fdparam:
-          ident type opt_collate
+          ident type opt_collate { p.sp_param(SpVariableMode::In, $1, $2, $3)?; }
         ;
 
 sp_pdparam_list:
@@ -2231,14 +2352,14 @@ sp_pdparams:
         ;
 
 sp_pdparam:
-          sp_opt_inout ident type opt_collate
+          sp_opt_inout ident type opt_collate { p.sp_param($1, $2, $3, $4)?; }
         ;
 
 sp_opt_inout:
-          %empty
-        | IN_SYM
-        | OUT_SYM
-        | INOUT_SYM
+          %empty { $$ = SpVariableMode::In; }
+        | IN_SYM { $$ = SpVariableMode::In; }
+        | OUT_SYM { $$ = SpVariableMode::Out; }
+        | INOUT_SYM { $$ = SpVariableMode::Inout; }
         ;
 
 sp_proc_stmts:
@@ -2252,20 +2373,25 @@ sp_proc_stmts1:
         ;
 
 sp_decls:
-          %empty
-        | sp_decls sp_decl ';'
+          %empty { $$ = SpDecls::default(); }
+        | sp_decls sp_decl ';' { $$ = $1.and($2)?; }
         ;
 
 sp_decl:
-          DECLARE_SYM sp_decl_idents type opt_collate sp_opt_default
-        | DECLARE_SYM ident CONDITION_SYM FOR_SYM sp_cond
-        | DECLARE_SYM sp_handler_type HANDLER_SYM FOR_SYM {} sp_hcond_list sp_proc_stmt
-        | DECLARE_SYM ident CURSOR_SYM FOR_SYM {} select_stmt
+          DECLARE_SYM sp_decl_idents type opt_collate sp_opt_default { $$ = p.sp_decl_vars($2, $3, $4, $5)?; }
+        | DECLARE_SYM ident CONDITION_SYM FOR_SYM sp_cond { $$ = p.sp_decl_condition($2, $5)?; }
+        | DECLARE_SYM sp_handler_type HANDLER_SYM FOR_SYM { p.begin_handler(*$2); } sp_hcond_list sp_proc_stmt
+          { $$ = p.end_handler($2); }
+        | DECLARE_SYM ident CURSOR_SYM FOR_SYM { p.reset_lex(); } select_stmt
+          {
+            let query = SymbolLocation { start: @4.raw.end, end: @6.raw.end };
+            $$ = p.sp_decl_cursor($2, $6, query)?;
+          }
         ;
 
 sp_handler_type:
-          EXIT_SYM
-        | CONTINUE_SYM
+          EXIT_SYM { $$ = false; }
+        | CONTINUE_SYM { $$ = true; }
         ;
 
 sp_hcond_list:
@@ -2274,16 +2400,22 @@ sp_hcond_list:
         ;
 
 sp_hcond_element:
-          sp_hcond
+          sp_hcond { p.sp_hcond_element($1)?; }
         ;
 
 sp_cond:
           ulong_num
+          {
+            if $1 == 0 {
+                return Err(reported!(ER_WRONG_VALUE, "CONDITION", "0").into());
+            }
+            $$ = SpConditionValue::ErrorCode($1 as u32);
+          }
         | sqlstate
         ;
 
 sqlstate:
-          SQLSTATE_SYM opt_value TEXT_STRING_literal
+          SQLSTATE_SYM opt_value TEXT_STRING_literal { $$ = sqlstate(&$3)?; }
         ;
 
 opt_value:
@@ -2293,93 +2425,126 @@ opt_value:
 
 sp_hcond:
           sp_cond
-        | ident
-        | SQLWARNING_SYM
-        | not FOUND_SYM
-        | SQLEXCEPTION_SYM
+        | ident { $$ = p.sp_condition(&$1)?; }
+        | SQLWARNING_SYM { $$ = SpConditionValue::Warning; }
+        | not FOUND_SYM { $$ = SpConditionValue::NotFound; }
+        | SQLEXCEPTION_SYM { $$ = SpConditionValue::Exception; }
         ;
 
 signal_stmt:
           SIGNAL_SYM signal_value opt_set_signal_information
+          {
+            let signal = SignalStatement { is_resignal: false, condition: Some($2), set: $3 };
+            $$ = Box::new(Statement::Signal(Box::new(signal)));
+          }
         ;
 
 signal_value:
-          ident
+          ident { $$ = p.signal_condition(&$1)?; }
         | sqlstate
         ;
 
 opt_signal_value:
-          %empty
-        | signal_value
+          %empty { $$ = None; }
+        | signal_value { $$ = Some($1); }
         ;
 
 opt_set_signal_information:
-          %empty
-        | SET_SYM signal_information_item_list
+          %empty { $$ = Vec::new(); }
+        | SET_SYM signal_information_item_list { $$ = $2; }
         ;
 
 signal_information_item_list:
-          signal_condition_information_item_name EQ signal_allowed_expr
+          signal_condition_information_item_name EQ signal_allowed_expr { $$ = vec![($1, $3)]; }
         | signal_information_item_list ',' signal_condition_information_item_name EQ signal_allowed_expr
+          {
+            $$ = $1;
+            if $$.iter().any(|item| item.0 == $3) {
+                return Err(reported!(ER_DUP_SIGNAL_SET, $3.name()).into());
+            }
+            $$.push(($3, $5));
+          }
         ;
 
 signal_allowed_expr:
           literal_or_null
+          {
+            p.raise_deferred()?;
+            $$ = $1;
+          }
         | rvalue_system_or_user_variable
+          {
+            p.raise_deferred()?;
+            $$ = $1;
+          }
         | simple_ident
+          {
+            p.raise_deferred()?;
+            $$ = $1;
+          }
         ;
 
 signal_condition_information_item_name:
-          CLASS_ORIGIN_SYM
-        | SUBCLASS_ORIGIN_SYM
-        | CONSTRAINT_CATALOG_SYM
-        | CONSTRAINT_SCHEMA_SYM
-        | CONSTRAINT_NAME_SYM
-        | CATALOG_NAME_SYM
-        | SCHEMA_NAME_SYM
-        | TABLE_NAME_SYM
-        | COLUMN_NAME_SYM
-        | CURSOR_NAME_SYM
-        | MESSAGE_TEXT_SYM
-        | MYSQL_ERRNO_SYM
+          CLASS_ORIGIN_SYM { $$ = ConditionItemName::ClassOrigin; }
+        | SUBCLASS_ORIGIN_SYM { $$ = ConditionItemName::SubclassOrigin; }
+        | CONSTRAINT_CATALOG_SYM { $$ = ConditionItemName::ConstraintCatalog; }
+        | CONSTRAINT_SCHEMA_SYM { $$ = ConditionItemName::ConstraintSchema; }
+        | CONSTRAINT_NAME_SYM { $$ = ConditionItemName::ConstraintName; }
+        | CATALOG_NAME_SYM { $$ = ConditionItemName::CatalogName; }
+        | SCHEMA_NAME_SYM { $$ = ConditionItemName::SchemaName; }
+        | TABLE_NAME_SYM { $$ = ConditionItemName::TableName; }
+        | COLUMN_NAME_SYM { $$ = ConditionItemName::ColumnName; }
+        | CURSOR_NAME_SYM { $$ = ConditionItemName::CursorName; }
+        | MESSAGE_TEXT_SYM { $$ = ConditionItemName::MessageText; }
+        | MYSQL_ERRNO_SYM { $$ = ConditionItemName::MysqlErrno; }
         ;
 
 resignal_stmt:
           RESIGNAL_SYM opt_signal_value opt_set_signal_information
+          {
+            let signal = SignalStatement { is_resignal: true, condition: $2, set: $3 };
+            $$ = Box::new(Statement::Signal(Box::new(signal)));
+          }
         ;
 
 get_diagnostics:
           GET_SYM which_area DIAGNOSTICS_SYM diagnostics_information
+          { $$ = Box::new(Statement::GetDiagnostics(Box::new(GetDiagnostics { is_stacked: $2, information: *$4 }))); }
         ;
 
 which_area:
-          %empty
-        | CURRENT_SYM
-        | STACKED_SYM
+          %empty { $$ = false; }
+        | CURRENT_SYM { $$ = false; }
+        | STACKED_SYM { $$ = true; }
         ;
 
 diagnostics_information:
-          statement_information
+          statement_information { $$ = Box::new(DiagnosticsInformation::Statement($1)); }
         | CONDITION_SYM condition_number condition_information
+          { $$ = Box::new(DiagnosticsInformation::Condition { number: $2, items: $3 }); }
         ;
 
 statement_information:
-          statement_information_item
+          statement_information_item { $$ = vec![*$1]; }
         | statement_information ',' statement_information_item
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 statement_information_item:
-          simple_target_specification EQ statement_information_item_name
+          simple_target_specification EQ statement_information_item_name { $$ = Box::new((*$1, $3)); }
         ;
 
 simple_target_specification:
-          ident
-        | '@' ident_or_text
+          ident { $$ = Box::new(DiagnosticsTarget::SpVar(p.sp_variable(&$1)?)); }
+        | '@' ident_or_text { $$ = Box::new(DiagnosticsTarget::UserVar($2)); }
         ;
 
 statement_information_item_name:
-          NUMBER_SYM
-        | ROW_COUNT_SYM
+          NUMBER_SYM { $$ = false; }
+        | ROW_COUNT_SYM { $$ = true; }
         ;
 
 condition_number:
@@ -2387,38 +2552,50 @@ condition_number:
         ;
 
 condition_information:
-          condition_information_item
+          condition_information_item { $$ = vec![*$1]; }
         | condition_information ',' condition_information_item
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 condition_information_item:
-          simple_target_specification EQ condition_information_item_name
+          simple_target_specification EQ condition_information_item_name { $$ = Box::new((*$1, $3)); }
         ;
 
 condition_information_item_name:
-          CLASS_ORIGIN_SYM
-        | SUBCLASS_ORIGIN_SYM
-        | CONSTRAINT_CATALOG_SYM
-        | CONSTRAINT_SCHEMA_SYM
-        | CONSTRAINT_NAME_SYM
-        | CATALOG_NAME_SYM
-        | SCHEMA_NAME_SYM
-        | TABLE_NAME_SYM
-        | COLUMN_NAME_SYM
-        | CURSOR_NAME_SYM
-        | MESSAGE_TEXT_SYM
-        | MYSQL_ERRNO_SYM
-        | RETURNED_SQLSTATE_SYM
+          CLASS_ORIGIN_SYM { $$ = ConditionItemName::ClassOrigin; }
+        | SUBCLASS_ORIGIN_SYM { $$ = ConditionItemName::SubclassOrigin; }
+        | CONSTRAINT_CATALOG_SYM { $$ = ConditionItemName::ConstraintCatalog; }
+        | CONSTRAINT_SCHEMA_SYM { $$ = ConditionItemName::ConstraintSchema; }
+        | CONSTRAINT_NAME_SYM { $$ = ConditionItemName::ConstraintName; }
+        | CATALOG_NAME_SYM { $$ = ConditionItemName::CatalogName; }
+        | SCHEMA_NAME_SYM { $$ = ConditionItemName::SchemaName; }
+        | TABLE_NAME_SYM { $$ = ConditionItemName::TableName; }
+        | COLUMN_NAME_SYM { $$ = ConditionItemName::ColumnName; }
+        | CURSOR_NAME_SYM { $$ = ConditionItemName::CursorName; }
+        | MESSAGE_TEXT_SYM { $$ = ConditionItemName::MessageText; }
+        | MYSQL_ERRNO_SYM { $$ = ConditionItemName::MysqlErrno; }
+        | RETURNED_SQLSTATE_SYM { $$ = ConditionItemName::ReturnedSqlstate; }
         ;
 
 sp_decl_idents:
           ident
+          {
+            p.sp_decl_ident(&$1)?;
+            $$ = 1;
+          }
         | sp_decl_idents ',' ident
+          {
+            p.sp_decl_ident(&$3)?;
+            $$ = $1 + 1;
+          }
         ;
 
 sp_opt_default:
-          %empty
-        | DEFAULT_SYM expr
+          %empty { $$ = None; }
+        | DEFAULT_SYM expr { $$ = Some(Box::new(sp_expr(@1, @2, $2))); }
         ;
 
 sp_proc_stmt:
@@ -2438,39 +2615,51 @@ sp_proc_stmt:
         ;
 
 sp_proc_stmt_if:
-          IF {} sp_if END IF
+          IF { p.new_cont_backpatch(); } sp_if END IF { p.do_cont_backpatch(); }
         ;
 
 sp_proc_stmt_statement:
-          {} simple_statement
+          { p.reset_lex(); } simple_statement { p.sp_statement(@2, $2)?; }
         ;
 
 sp_proc_stmt_return:
-          RETURN_SYM {} expr
+          RETURN_SYM { p.reset_lex(); } expr { p.sp_return(sp_expr(@1, @3, $3))?; }
         ;
 
 sp_proc_stmt_unlabeled:
-          {} sp_unlabeled_control
+          { p.push_secret_label(SpLabelType::Implicit); } sp_unlabeled_control { p.pop_label(None)?; }
         ;
 
 sp_proc_stmt_leave:
-          LEAVE_SYM label_ident
+          LEAVE_SYM label_ident { p.leave_or_iterate(&$2, false)?; }
         ;
 
 sp_proc_stmt_iterate:
-          ITERATE_SYM label_ident
+          ITERATE_SYM label_ident { p.leave_or_iterate(&$2, true)?; }
         ;
 
 sp_proc_stmt_open:
           OPEN_SYM ident
+          {
+            let cursor_idx = p.cursor(&$2)?;
+            p.sp().add_instr(SpInstrKind::Copen { cursor_idx });
+          }
         ;
 
 sp_proc_stmt_fetch:
-          FETCH_SYM sp_opt_fetch_noise ident INTO {} sp_fetch_list
+          FETCH_SYM sp_opt_fetch_noise ident INTO { p.cursor(&$3)?; } sp_fetch_list
+          {
+            let (cursor_idx, vars) = (p.cursor(&$3)?, $6);
+            p.sp().add_instr(SpInstrKind::Cfetch { cursor_idx, vars });
+          }
         ;
 
 sp_proc_stmt_close:
           CLOSE_SYM ident
+          {
+            let cursor_idx = p.cursor(&$2)?;
+            p.sp().add_instr(SpInstrKind::Cclose { cursor_idx });
+          }
         ;
 
 sp_opt_fetch_noise:
@@ -2480,12 +2669,18 @@ sp_opt_fetch_noise:
         ;
 
 sp_fetch_list:
-          ident
+          ident { $$ = vec![p.sp_variable(&$1)?]; }
         | sp_fetch_list ',' ident
+          {
+            let offset = p.sp_variable(&$3)?;
+            $$ = $1;
+            $$.push(offset);
+          }
         ;
 
 sp_if:
-          {} expr {} THEN_SYM sp_proc_stmts1 {} sp_elseifs
+          { p.reset_lex(); } expr { p.if_condition(sp_expr(@1, @2, $<take>2))?; } THEN_SYM sp_proc_stmts1 { p.if_then(); } sp_elseifs
+          { p.end_else(); }
         ;
 
 sp_elseifs:
@@ -2500,11 +2695,15 @@ case_stmt_specification:
         ;
 
 simple_case_stmt:
-          CASE_SYM {} expr {} simple_when_clause_list else_clause_opt END CASE_SYM
+          CASE_SYM {
+            p.begin_case();
+            p.reset_lex();
+          } expr { p.case_expr(sp_expr(@1, @3, $<take>3))?; } simple_when_clause_list else_clause_opt END CASE_SYM
+          { p.end_case(true); }
         ;
 
 searched_case_stmt:
-          CASE_SYM {} searched_when_clause_list else_clause_opt END CASE_SYM
+          CASE_SYM { p.begin_case(); } searched_when_clause_list else_clause_opt END CASE_SYM { p.end_case(false); }
         ;
 
 simple_when_clause_list:
@@ -2518,54 +2717,62 @@ searched_when_clause_list:
         ;
 
 simple_when_clause:
-          WHEN_SYM {} expr {} THEN_SYM sp_proc_stmts1
+          WHEN_SYM { p.reset_lex(); } expr { p.case_when(sp_expr(@1, @3, $<take>3), true)?; } THEN_SYM sp_proc_stmts1
+          { p.case_then(); }
         ;
 
 searched_when_clause:
-          WHEN_SYM {} expr {} THEN_SYM sp_proc_stmts1
+          WHEN_SYM { p.reset_lex(); } expr { p.case_when(sp_expr(@1, @3, $<take>3), false)?; } THEN_SYM sp_proc_stmts1
+          { p.case_then(); }
         ;
 
 else_clause_opt:
-          %empty
+          %empty { p.case_not_found(); }
         | ELSE sp_proc_stmts1
         ;
 
 sp_labeled_control:
-          label_ident ':' {} sp_unlabeled_control sp_opt_label
+          label_ident ':' { p.push_label(&$1, SpLabelType::Iteration)?; } sp_unlabeled_control sp_opt_label
+          { p.pop_label($5)?; }
         ;
 
 sp_opt_label:
-          %empty
-        | label_ident
+          %empty { $$ = None; }
+        | label_ident { $$ = Some($1); }
         ;
 
 sp_labeled_block:
-          label_ident ':' {} sp_block_content sp_opt_label
+          label_ident ':' { p.push_label(&$1, SpLabelType::Begin)?; } sp_block_content sp_opt_label
+          { p.pop_label($5)?; }
         ;
 
 sp_unlabeled_block:
-          {} sp_block_content
+          { p.push_secret_label(SpLabelType::Begin); } sp_block_content { p.pop_label(None)?; }
         ;
 
 sp_block_content:
-          BEGIN_SYM {} sp_decls sp_proc_stmts END
+          BEGIN_SYM { p.begin_block(); } sp_decls sp_proc_stmts END { p.end_block($3); }
         ;
 
 sp_unlabeled_control:
-          LOOP_SYM sp_proc_stmts1 END LOOP_SYM
-        | WHILE_SYM {} expr {} DO_SYM sp_proc_stmts1 END WHILE_SYM
-        | REPEAT_SYM sp_proc_stmts1 UNTIL_SYM {} expr {} END REPEAT_SYM
+          LOOP_SYM sp_proc_stmts1 END LOOP_SYM { p.loop_back(); }
+        | WHILE_SYM { p.reset_lex(); } expr { p.while_condition(sp_expr(@1, @3, $<take>3))?; } DO_SYM sp_proc_stmts1 END WHILE_SYM
+          {
+            p.loop_back();
+            p.do_cont_backpatch();
+          }
+        | REPEAT_SYM sp_proc_stmts1 UNTIL_SYM { p.reset_lex(); } expr { p.until_condition(sp_expr(@3, @5, $<take>5))?; } END REPEAT_SYM
         ;
 
 trg_action_time:
-          BEFORE_SYM
-        | AFTER_SYM
+          BEFORE_SYM { $$ = true; }
+        | AFTER_SYM { $$ = false; }
         ;
 
 trg_event:
-          INSERT_SYM
-        | UPDATE_SYM
-        | DELETE_SYM
+          INSERT_SYM { $$ = TriggerEvent::Insert; }
+        | UPDATE_SYM { $$ = TriggerEvent::Update; }
+        | DELETE_SYM { $$ = TriggerEvent::Delete; }
         ;
 
 opt_ts_datafile_name:
@@ -3242,10 +3449,10 @@ merge_insert_types:
         ;
 
 udf_type:
-          STRING_SYM
-        | REAL_SYM
-        | DECIMAL_SYM
-        | INT_SYM
+          STRING_SYM { $$ = UdfType::String; }
+        | REAL_SYM { $$ = UdfType::Real; }
+        | DECIMAL_SYM { $$ = UdfType::Decimal; }
+        | INT_SYM { $$ = UdfType::Int; }
         ;
 
 table_element_list:
@@ -3978,15 +4185,24 @@ alter_database_stmt:
         ;
 
 alter_procedure_stmt:
-          ALTER PROCEDURE_SYM sp_name {} sp_a_chistics
+          ALTER PROCEDURE_SYM sp_name { p.no_drop_sp("PROCEDURE")?; } sp_a_chistics
+          {
+            let alter = AlterRoutine { type_: EnumSpType::Procedure, name: $3, chistics: $5 };
+            $$ = Box::new(Statement::AlterRoutine(Box::new(alter)));
+          }
         ;
 
 alter_function_stmt:
-          ALTER FUNCTION_SYM sp_name {} sp_a_chistics
+          ALTER FUNCTION_SYM sp_name { p.no_drop_sp("FUNCTION")?; } sp_a_chistics
+          {
+            let alter = AlterRoutine { type_: EnumSpType::Function, name: $3, chistics: $5 };
+            $$ = Box::new(Statement::AlterRoutine(Box::new(alter)));
+          }
         ;
 
 alter_library_stmt:
           ALTER LIBRARY_SYM sp_name COMMENT_SYM TEXT_STRING_sys
+          { $$ = Box::new(Statement::AlterLibrary { name: $3, comment: $5 }); }
         ;
 
 alter_view_stmt:
@@ -4005,6 +4221,35 @@ alter_view_stmt:
 
 alter_event_stmt:
           ALTER definer_opt EVENT_SYM sp_name {} ev_alter_on_schedule_completion opt_ev_rename_to opt_ev_status opt_ev_comment opt_ev_sql_stmt
+          {
+            let (schedule, on_completion_preserve) = $6;
+            if schedule.is_none()
+                && on_completion_preserve.is_none()
+                && $7.is_none()
+                && $8.is_none()
+                && $9.is_none()
+                && $10.is_none()
+            {
+                return Err(p.syntax_error().into());
+            }
+            let (definer, body) = match $10 {
+                Some(event) => (event.0, Some(Box::new(event.1))),
+                None => (p.definer.take(), None),
+            };
+            $$ = Box::new(Statement::Event(Box::new(EventStatement {
+                is_alter: true,
+                definer,
+                if_not_exists: false,
+                name: $4,
+                schedule,
+                on_completion_preserve,
+                rename_to: $7,
+                status: $8,
+                comment: $9,
+                body,
+                definition_begin: @3.cpp.start,
+            })));
+          }
         ;
 
 alter_logfile_stmt:
@@ -4184,20 +4429,20 @@ user_func:
         ;
 
 ev_alter_on_schedule_completion:
-          %empty
-        | ON_SYM SCHEDULE_SYM ev_schedule_time
-        | ev_on_completion
-        | ON_SYM SCHEDULE_SYM ev_schedule_time ev_on_completion
+          %empty { $$ = (None, None); }
+        | ON_SYM SCHEDULE_SYM ev_schedule_time { $$ = (Some($3), None); }
+        | ev_on_completion { $$ = (None, Some($1)); }
+        | ON_SYM SCHEDULE_SYM ev_schedule_time ev_on_completion { $$ = (Some($3), Some($4)); }
         ;
 
 opt_ev_rename_to:
-          %empty
-        | RENAME TO_SYM sp_name
+          %empty { $$ = None; }
+        | RENAME TO_SYM sp_name { $$ = Some($3); }
         ;
 
 opt_ev_sql_stmt:
-          %empty
-        | DO_SYM ev_sql_stmt
+          %empty { $$ = None; }
+        | DO_SYM ev_sql_stmt { $$ = Some($2); }
         ;
 
 ident_or_empty:
@@ -5653,7 +5898,7 @@ stable_integer:
 
 param_or_var:
           param_marker
-        | ident { $$ = expr(@$, PtExprKind::IntSplocal { name: $1 }); }
+        | ident { $$ = p.int_splocal(@$, $1); }
         | '@' ident_or_text { $$ = expr(@$, PtExprKind::UserVariable { name: $2 }); }
         ;
 
@@ -6463,7 +6708,7 @@ limit_options:
         ;
 
 limit_option:
-          ident { $$ = expr(@$, PtExprKind::LimitOptionIdent { name: $1 }); }
+          ident { $$ = p.int_splocal(@$, $1); }
         | param_marker { $$ = expr(@$, PtExprKind::LimitOptionParamMarker { param_marker: $1 }); }
         | ULONGLONG_NUM { $$ = expr(@$, PtExprKind::Uint { num: $1 }); }
         | LONG_NUM { $$ = expr(@$, PtExprKind::Uint { num: $1 }); }
@@ -6527,8 +6772,15 @@ select_var_list:
         ;
 
 select_var_ident:
-          '@' ident_or_text { $$ = Box::new(PtSelectVar { pos: @$, name: $2, is_local: false }); }
-        | ident_or_text { $$ = Box::new(PtSelectVar { pos: @$, name: $1, is_local: true }); }
+          '@' ident_or_text { $$ = Box::new(PtSelectVar { pos: @$, name: $2, sp_offset: None }); }
+        | ident_or_text
+          {
+            let sp_offset = p.sp_variable(&$1).unwrap_or_else(|error| {
+                p.defer_error(error);
+                0
+            });
+            $$ = Box::new(PtSelectVar { pos: @$, name: $1, sp_offset: Some(sp_offset) });
+          }
         ;
 
 into_clause:
@@ -6604,7 +6856,17 @@ drop_database_stmt:
 
 drop_function_stmt:
           DROP FUNCTION_SYM if_exists ident '.' ident
+          {
+            let name = p.sp_name(Some($4), $6)?;
+            p.no_drop_sp("FUNCTION")?;
+            $$ = Box::new(Statement::DropRoutine { type_: EnumSpType::Function, drop_if_exists: $3, name });
+          }
         | DROP FUNCTION_SYM if_exists ident
+          {
+            p.no_drop_sp("FUNCTION")?;
+            let name = p.sp_name(None, $4)?;
+            $$ = Box::new(Statement::DropRoutine { type_: EnumSpType::Function, drop_if_exists: $3, name });
+          }
         ;
 
 drop_resource_group_stmt:
@@ -6614,6 +6876,10 @@ drop_resource_group_stmt:
 
 drop_procedure_stmt:
           DROP PROCEDURE_SYM if_exists sp_name
+          {
+            p.no_drop_sp("PROCEDURE")?;
+            $$ = Box::new(Statement::DropRoutine { type_: EnumSpType::Procedure, drop_if_exists: $3, name: $4 });
+          }
         ;
 
 drop_user_stmt:
@@ -6626,11 +6892,11 @@ drop_view_stmt:
         ;
 
 drop_event_stmt:
-          DROP EVENT_SYM if_exists sp_name
+          DROP EVENT_SYM if_exists sp_name { $$ = Box::new(Statement::DropEvent { drop_if_exists: $3, name: $4 }); }
         ;
 
 drop_trigger_stmt:
-          DROP TRIGGER_SYM if_exists sp_name
+          DROP TRIGGER_SYM if_exists sp_name { $$ = Box::new(Statement::DropTrigger { drop_if_exists: $3, name: $4 }); }
         ;
 
 drop_tablespace_stmt:
@@ -6664,6 +6930,7 @@ drop_role_stmt:
 
 drop_masking_policy_stmt:
           DROP MASKING_SYM POLICY_SYM if_exists ident
+          { $$ = Box::new(Statement::DropMaskingPolicy { if_exists: $4, name: $5 }); }
         ;
 
 table_list:
@@ -7904,7 +8171,7 @@ grouping_expr:
         ;
 
 simple_ident:
-          ident { $$ = expr(@$, PtExprKind::SimpleIdentIdent { ident: $1 }); }
+          ident { $$ = p.simple_ident(@$, $1); }
         | simple_ident_q
         ;
 
@@ -7914,7 +8181,7 @@ simple_ident_nospvar:
         ;
 
 simple_ident_q:
-          ident '.' ident { $$ = expr(@$, PtExprKind::SimpleIdentQ { db: None, table: $1, field: $3 }); }
+          ident '.' ident { $$ = p.simple_ident_q(@$, $1, $3); }
         | ident '.' ident '.' ident { $$ = p.simple_ident_q_3d(@$, $1, $3, $5)?; }
         ;
 
@@ -9522,19 +9789,19 @@ view_or_trigger_or_sp_or_event:
 
 definer_tail:
           view_tail
-        | trigger_tail { $$ = Box::new(Statement::Todo("trigger_tail")); }
-        | sp_tail { $$ = Box::new(Statement::Todo("sp_tail")); }
-        | sf_tail { $$ = Box::new(Statement::Todo("sf_tail")); }
-        | event_tail { $$ = Box::new(Statement::Todo("event_tail")); }
+        | trigger_tail
+        | sp_tail
+        | sf_tail
+        | event_tail
         ;
 
 no_definer_tail:
           view_tail
-        | trigger_tail { $$ = Box::new(Statement::Todo("trigger_tail")); }
-        | sp_tail { $$ = Box::new(Statement::Todo("sp_tail")); }
-        | sf_tail { $$ = Box::new(Statement::Todo("sf_tail")); }
-        | udf_tail { $$ = Box::new(Statement::Todo("udf_tail")); }
-        | event_tail { $$ = Box::new(Statement::Todo("event_tail")); }
+        | trigger_tail
+        | sp_tail
+        | sf_tail
+        | udf_tail
+        | event_tail
         ;
 
 definer_opt:
@@ -9641,26 +9908,78 @@ view_check_option:
         ;
 
 trigger_action_order:
-          FOLLOWS_SYM
-        | PRECEDES_SYM
+          FOLLOWS_SYM { $$ = true; }
+        | PRECEDES_SYM { $$ = false; }
         ;
 
 trigger_follows_precedes_clause:
-          %empty
-        | trigger_action_order ident_or_text
+          %empty { $$ = None; }
+        | trigger_action_order ident_or_text { $$ = Some(Box::new(($1, $2))); }
         ;
 
 trigger_tail:
-          TRIGGER_SYM opt_if_not_exists sp_name trg_action_time trg_event ON_SYM table_ident FOR_SYM EACH_SYM ROW_SYM trigger_follows_precedes_clause {} sp_proc_stmt
+          TRIGGER_SYM opt_if_not_exists sp_name trg_action_time trg_event ON_SYM table_ident FOR_SYM EACH_SYM ROW_SYM trigger_follows_precedes_clause {
+            let sp = SpHead::of_trigger(p.definer.take(), *$5, *$4);
+            p.sp_start_parsing(sp, "TRIGGER")?;
+            p.set_body_start(@11.cpp.end);
+          } sp_proc_stmt
+          {
+            let body = p.sp_finish_parsing();
+            let sp = p.take_sp();
+            p.check_trigger(&sp)?;
+            $$ = Box::new(Statement::CreateTrigger(Box::new(CreateTrigger {
+                definer: sp.definer,
+                if_not_exists: $2,
+                name: $3,
+                is_before: $4,
+                event: $5,
+                table_ident: *$7,
+                on_table: SymbolLocation { start: @7.cpp.start, end: @9.cpp.start },
+                ordering: $11.map(|ordering| *ordering),
+                body,
+                definition_begin: @1.cpp.start,
+            })));
+          }
         ;
 
 udf_tail:
           AGGREGATE_SYM FUNCTION_SYM opt_if_not_exists ident RETURNS_SYM udf_type SONAME_SYM TEXT_STRING_sys
+          {
+            p.check_udf_name(&$4, $3)?;
+            let udf = CreateUdf { is_aggregate: true, if_not_exists: $3, name: $4, returns: $6, dl: $8 };
+            $$ = Box::new(Statement::CreateUdf(Box::new(udf)));
+          }
         | FUNCTION_SYM opt_if_not_exists ident RETURNS_SYM udf_type SONAME_SYM TEXT_STRING_sys
+          {
+            p.check_udf_name(&$3, $2)?;
+            let udf = CreateUdf { is_aggregate: false, if_not_exists: $2, name: $3, returns: $5, dl: $7 };
+            $$ = Box::new(Statement::CreateUdf(Box::new(udf)));
+          }
         ;
 
 sf_tail:
-          FUNCTION_SYM opt_if_not_exists sp_name '(' {} sp_fdparam_list ')' {} RETURNS_SYM type opt_collate {} sp_c_chistics {} stored_routine_body
+          FUNCTION_SYM opt_if_not_exists sp_name '(' {
+            let sp = SpHead::new(EnumSpType::Function, p.definer.take());
+            p.sp_start_parsing(sp, "FUNCTION")?;
+          } sp_fdparam_list ')' {} RETURNS_SYM type opt_collate { check_function_type($10, *$11)?; } sp_c_chistics {
+            p.set_chistics($<take>13);
+            p.set_body_start(p.lip.yylloc.cpp.start);
+          } stored_routine_body
+          {
+            let sp = p.take_sp();
+            p.check_function(&sp, &$3.name)?;
+            $$ = Box::new(Statement::CreateRoutine(Box::new(CreateRoutine {
+                type_: EnumSpType::Function,
+                definer: sp.definer,
+                if_not_exists: $2,
+                name: $3,
+                params_text: SymbolLocation { start: @4.cpp.end, end: @7.cpp.start },
+                returns: Some(($10, $11)),
+                chistics: sp.chistics,
+                body: *$15,
+                definition_begin: @1.cpp.start,
+            })));
+          }
         ;
 
 routine_string:
@@ -9669,42 +9988,80 @@ routine_string:
         ;
 
 stored_routine_body:
-          AS routine_string
-        | sp_proc_stmt
+          AS routine_string { $$ = p.external_routine_body($2)?; }
+        | sp_proc_stmt { $$ = p.sql_routine_body()?; }
         ;
 
 sp_tail:
-          PROCEDURE_SYM opt_if_not_exists sp_name {} '(' {} sp_pdparam_list ')' {} sp_c_chistics {} stored_routine_body
+          PROCEDURE_SYM opt_if_not_exists sp_name {
+            let sp = SpHead::new(EnumSpType::Procedure, p.definer.take());
+            p.sp_start_parsing(sp, "PROCEDURE")?;
+          } '(' {} sp_pdparam_list ')' {} sp_c_chistics {
+            p.set_chistics($<take>10);
+            p.set_body_start(p.lip.yylloc.cpp.start);
+          } stored_routine_body
+          {
+            let sp = p.take_sp();
+            $$ = Box::new(Statement::CreateRoutine(Box::new(CreateRoutine {
+                type_: EnumSpType::Procedure,
+                definer: sp.definer,
+                if_not_exists: $2,
+                name: $3,
+                params_text: SymbolLocation { start: @5.cpp.end, end: @8.cpp.start },
+                returns: None,
+                chistics: sp.chistics,
+                body: *$12,
+                definition_begin: @1.cpp.start,
+            })));
+          }
         ;
 
 lib_chistics:
-          %empty
+          %empty { $$ = Box::default(); }
         | lib_chistics lib_chistic
+          {
+            $$ = $1;
+            p.add_chistic(&mut $$, @2, *$2)?;
+          }
         ;
 
 lib_chistic:
-          LANGUAGE_SYM ident
-        | COMMENT_SYM TEXT_STRING_sys
+          LANGUAGE_SYM ident { $$ = Box::new(SpChistic::Language($2)); }
+        | COMMENT_SYM TEXT_STRING_sys { $$ = Box::new(SpChistic::Comment($2)); }
         ;
 
 library_string:
-          routine_string
-        | HEX_NUM
-        | BIN_NUM
-        | UNDERSCORE_CHARSET HEX_NUM
-        | UNDERSCORE_CHARSET BIN_NUM
+          routine_string { $$ = Box::new(($1, false)); }
+        | HEX_NUM { $$ = Box::new((make_hex_str(&$1), true)); }
+        | BIN_NUM { $$ = Box::new((make_bin_str(&$1), true)); }
+        | UNDERSCORE_CHARSET HEX_NUM { $$ = Box::new((make_hex_str(&$2), true)); }
+        | UNDERSCORE_CHARSET BIN_NUM { $$ = Box::new((make_bin_str(&$2), true)); }
         ;
 
 create_library_stmt:
           CREATE LIBRARY_SYM opt_if_not_exists sp_name lib_chistics AS library_string
+          {
+            let Some(language) = $5.language else {
+                return Err(p.syntax_error_text(@6, "Language is not specified for library.").into());
+            };
+            let (source_code, is_binary) = *$7;
+            let library = CreateLibrary { if_not_exists: $3, name: $4, comment: $5.comment, language, source_code, is_binary };
+            $$ = Box::new(Statement::CreateLibrary(Box::new(library)));
+          }
         ;
 
 drop_library_stmt:
-          DROP LIBRARY_SYM if_exists sp_name
+          DROP LIBRARY_SYM if_exists sp_name { $$ = Box::new(Statement::DropLibrary { if_exists: $3, name: $4 }); }
         ;
 
 create_masking_policy_stmt:
           CREATE MASKING_SYM POLICY_SYM opt_if_not_exists ident '(' ident ')' expr
+          {
+            p.masking_policy_name(&$5);
+            p.masking_policy_name(&$7);
+            let policy = CreateMaskingPolicy { if_not_exists: $4, policy_name: $5, argument_name: $7, expr: $9 };
+            $$ = Box::new(Statement::CreateMaskingPolicy(Box::new(policy)));
+          }
         ;
 
 xa:

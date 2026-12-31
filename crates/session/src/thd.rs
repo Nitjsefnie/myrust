@@ -12,6 +12,7 @@ use crate::system_variables::SystemVariables;
 use errors::Arg;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -235,6 +236,10 @@ pub struct Thd {
     pub server_status: u32,
     /// In a stored function or a trigger when it is not 0.
     pub in_sub_stmt: u32,
+    /// `sp_runtime_ctx`: the variables of the stored program that runs; `item` knows their type.
+    pub sp_runtime_ctx: Option<Rc<dyn Any>>,
+    /// The client was told the columns of a result set, and not its end.
+    pub result_set_started: bool,
     /// The statement stands in a stored program (`thd->lex->sphead`).
     pub in_stored_program: bool,
     pub query_id: u64,
@@ -354,6 +359,8 @@ impl Thd {
             system_thread: ThreadType::NonSystem,
             server_status: SERVER_STATUS_AUTOCOMMIT,
             in_sub_stmt: 0,
+            sp_runtime_ctx: None,
+            result_set_started: false,
             in_stored_program: false,
             query_id: 0,
             start_time: 0,
@@ -410,6 +417,29 @@ impl Thd {
     pub fn pop_diagnostics_area(&mut self) -> DiagnosticsArea {
         assert!(self.da.len() > 1);
         self.da.pop().expect("checked")
+    }
+
+    /// `push_diagnostics_area(da, copy_conditions)`, with the conditions of the one that is current now.
+    pub fn push_copied_diagnostics_area(&mut self) {
+        let max = self.variables.max_error_count;
+        let from = self.da();
+        let mut da = DiagnosticsArea {
+            saved_counts: from.saved_counts,
+            ..Default::default()
+        };
+        da.copy_conditions_from(from, false, max);
+        self.da.push(da);
+    }
+
+    /// How many diagnostics areas lie on each other.
+    pub fn da_depth(&self) -> usize {
+        self.da.len()
+    }
+
+    /// `get_stacked_da`: the one below the current one, or itself.
+    pub fn stacked_da(&mut self) -> &mut DiagnosticsArea {
+        let place = self.da.len().saturating_sub(2);
+        &mut self.da[place]
     }
 
     pub fn push_internal_handler(&mut self, handler: Box<dyn InternalErrorHandler>) {

@@ -12,11 +12,11 @@ use errors::*;
 use handler::{MdlType, ThrLockType, ThrLockedRowAction, mdl_type_for_dml};
 use item::*;
 use parser::{
-    IntoDestinationKind, JoinCondition, LexString, LockStrength, LockedRowAction, PtBorder, PtDerivedTable, PtGroup,
-    PtInsertValuesList, PtIntoDestination, PtJoinedTable, PtLimitClause, PtLockingClause, PtOrderList,
-    PtQueryExpression, PtQueryExpressionBody, PtQuerySpecification, PtSelectStmt, PtSetOperation, PtSubquery,
-    PtTableFactorTableIdent, PtTableReference, PtWindow, PtWithClause, QueryExpressionBody, QueryExpressionBodyKind,
-    SetopType, TableIdent, TableReference, TableReferenceKind,
+    JoinCondition, LexString, LockStrength, LockedRowAction, PtBorder, PtDerivedTable, PtGroup, PtInsertValuesList,
+    PtIntoDestination, PtJoinedTable, PtLimitClause, PtLockingClause, PtOrderList, PtQueryExpression,
+    PtQueryExpressionBody, PtQuerySpecification, PtSelectStmt, PtSetOperation, PtSubquery, PtTableFactorTableIdent,
+    PtTableReference, PtWindow, PtWithClause, QueryExpressionBody, QueryExpressionBodyKind, SetopType, TableIdent,
+    TableReference, TableReferenceKind,
 };
 use session::query_options::*;
 use session::{GLOBAL, Reported, Severity, Sqlcom};
@@ -363,6 +363,7 @@ impl Resolver<'_> {
         let block = self.new_query(None)?;
         self.lex.unit = self.lex[block].master;
         self.lex.current_query_block = Some(block);
+        self.lex.where_ = crate::sql_resolver::DEFAULT_WHERE;
         Ok(block)
     }
 
@@ -915,12 +916,6 @@ impl Resolver<'_> {
                 return Err(self.thd.my_error(ER_VIEW_SELECT_CLAUSE, &["INTO".into()]));
             }
             return Err(self.syntax_error_at(into.pos));
-        }
-        if let IntoDestinationKind::SelectVarList(list) = &into.kind
-            && let Some(var) = list.iter().find(|var| var.is_local)
-        {
-            let name = var.name.as_bytes();
-            return Err(self.thd.my_error(ER_SP_UNDECLARED_VAR, &[name.into()]));
         }
         self.lex.set_uncacheable(pc.select, UNCACHEABLE_SIDEEFFECT);
         self.lex.result = Some(into);

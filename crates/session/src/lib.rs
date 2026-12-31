@@ -23,6 +23,7 @@ pub mod sql_locale;
 pub mod sql_mode;
 pub mod sql_plugin;
 pub mod sql_time;
+mod stack;
 pub mod stages;
 pub mod status_vars;
 mod status_vars_def;
@@ -51,3 +52,5 @@ pub use thd::*;
 pub mod sys_var_names {
     pub use crate::sys_vars_def::*;
 }
+pub use stack::stack_overrun;
+pub use sys_vars_def::SQL_MODE_NAMES;

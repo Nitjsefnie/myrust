@@ -71,6 +71,10 @@ pub enum ItemKind {
         name: Box<[u8]>,
         offset: u32,
     },
+    /// `Item_case_expr`: the value of `CASE x` that its `WHEN` compare with.
+    CaseExpr {
+        id: u32,
+    },
     /// `Item_trigger_field`
     TriggerField {
         new_row: bool,

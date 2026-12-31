@@ -1,0 +1,235 @@
+a
+1
+x	2
+x	2
+a
+1
+x	2
+x	2
+a	b	c	x	y	z
+3	8	abc-8	5	7	14
+@b	@c	@z
+8	abc-8	14
+a	b	c	x	y	z
+4	9	abc-8-9	5	7	14
+@b	@c
+9	abc-8-9
+ERROR 1414 (42000) at line 14: OUT or INOUT argument 2 for routine programs.p2 is not a variable or NEW pseudo-variable in BEFORE trigger
+ERROR 1318 (42000) at line 15: Incorrect number of arguments for PROCEDURE programs.p2; expected 3, got 1
+ERROR 1305 (42000) at line 16: PROCEDURE programs.nosuch does not exist
+ERROR 1304 (42000) at line 17: PROCEDURE p1 already exists
+Level	Code	Message
+Note	1304	PROCEDURE p1 already exists
+i	s
+5	12
+i
+2
+i
+7
+i	s
+9	33
+i
+2
+i
+7
+one
+one
+eq
+eq
+two
+two
+gt
+gt
+many
+many
+ERROR 1339 (20000) at line 26: Case not found for CASE statement
+@m	@e	@s
+Unknown table 'programs.nosuch'	1051	42S02
+caught
+caught
+after
+after
+ERROR 1337 (42000) at line 29: Variable or condition declaration after cursor or handler declaration
+x
+5
+nf
+nf
+a	b
+1	2
+a	b
+3	4
+a	b
+1	2
+a	b
+3	4
+ERROR 1234 (45000) at line 36: my error
+Level	Code	Message
+Error	1234	my error
+ERROR 1234 (45000) at line 39: again
+Level	Code	Message
+Error	1234	again
+w
+w
+end
+end
+f1(3)	f1(f1(4))
+6	16
+ERROR 1418 (HY000) at line 45: This function has none of DETERMINISTIC, NO SQL, or READS SQL DATA in its declaration and binary logging is enabled (you *might* want to use the less safe log_bin_trust_function_creators variable)
+ERROR 1305 (42000) at line 46: FUNCTION programs.f2 does not exist
+ERROR 1320 (42000) at line 47: No RETURN found in FUNCTION programs.f3
+ERROR 1418 (HY000) at line 48: This function has none of DETERMINISTIC, NO SQL, or READS SQL DATA in its declaration and binary logging is enabled (you *might* want to use the less safe log_bin_trust_function_creators variable)
+ERROR 1305 (42000) at line 49: FUNCTION programs.f4 does not exist
+ERROR 1305 (42000) at line 50: FUNCTION programs.f5 does not exist
+ERROR 1456 (HY000) at line 52: Recursive limit 0 (as set by the max_sp_recursion_depth variable) was exceeded for routine pr
+n
+0
+n
+1
+n
+2
+Procedure	sql_mode	Create Procedure	character_set_client	collation_connection	Database Collation
+p2	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`%` PROCEDURE `p2`(in a int, out b int, inout c varchar(20))\nbegin declare x int default 5; declare y, z int; set b = a + x; set c = concat(c, '-', b); set y = 7, z = y * 2, @z = z; select a, b, c, x, y, z; end	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci
+ERROR 1305 (42000) at line 56: FUNCTION f2 does not exist
+ERROR 1305 (42000) at line 58: PROCEDURE programs.p1 does not exist
+Level	Code	Message
+Note	1305	PROCEDURE programs.p1 does not exist
+ERROR 1305 (42000) at line 61: PROCEDURE programs.p1 does not exist
+ERROR 1582 (42000) at line 62: Incorrect parameter count in the call to native function 'concat'
+ERROR 1331 (42000) at line 63: Duplicate variable: x
+ERROR 1308 (42000) at line 64: LEAVE with no matching label: foo
+ERROR 1193 (HY000) at line 65: Unknown system variable 'nosuch'
+ERROR 1064 (42000) at line 66: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+ERROR 1330 (42000) at line 67: Duplicate parameter: a
+ERROR 1313 (42000) at line 68: RETURN is only allowed in a FUNCTION
+ERROR 1645 (0K000) at line 70: RESIGNAL when handler not active
+@n
+2
+a	b	c
+1	d	2
+2	d	4
+3	null!	6
+id	what
+1	ins 1d2
+2	ins 2d4
+3	ins 3null!6
+ERROR 1359 (HY000) at line 84: Trigger already exists
+ERROR 3011 (HY000) at line 85: Referenced trigger 'nosuch' for the given action time and event type does not exist.
+a	b	c
+1	d	2
+2	d	4
+3	null!	6
+105	d	210
+ERROR 1054 (42S22) at line 89: Unknown column 'zz' in 'NEW'
+ERROR 1054 (42S22) at line 90: Unknown column 'zz' in 'NEW'
+ERROR 1363 (HY000) at line 91: There is no OLD row in on INSERT trigger
+ERROR 1362 (HY000) at line 92: Updating of NEW row is not allowed in after trigger
+ERROR 1415 (0A000) at line 93: Not allowed to return a result set from a trigger
+ERROR 1146 (42S02) at line 94: Table 'programs.nosuch' doesn't exist
+ERROR 1422 (HY000) at line 95: Explicit or implicit commit is not allowed in stored function or trigger.
+Trigger	sql_mode	SQL Original Statement	character_set_client	collation_connection	Database Collation	Created
+bi	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`%` TRIGGER `bi` BEFORE INSERT ON `t` FOR EACH ROW begin set new.c = new.a * 2; if new.b is null then set new.b = 'null!'; end if; end	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci	2026-12-31 22:18:46.48
+ERROR 1360 (HY000) at line 99: Trigger does not exist
+Level	Code	Message
+Note	1360	Trigger does not exist
+ERROR 1442 (HY000) at line 103: Can't update table 'log' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.
+cnt()
+5
+a	cnt()
+1	5
+2	5
+3	5
+6	5
+105	5
+a	b	c
+1	d	2
+2	d	4
+3	null!	6
+105	d	210
+6	d	12
+5	d	10
+ins(4)
+4
+ins(a)
+1
+2
+3
+5
+6
+105
+id	what
+1	ins 1d2
+2	ins 2d4
+3	ins 3null!6
+4	ins 105d210
+5	ins 6d12
+6	y
+7	ins 5d10
+8	f4
+9	f1
+10	f2
+11	f3
+12	f5
+13	f6
+14	f105
+ERROR 1442 (HY000) at line 115: Can't update table 'log' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.
+v	w
+1	d
+v	w
+2	d
+v	w
+3	null!
+v	w
+5	d
+v	w
+6	d
+v	w
+105	d
+v	w
+1	d
+v	w
+2	d
+v	w
+3	null!
+v	w
+5	d
+v	w
+6	d
+v	w
+105	d
+count(*)	max(a)
+11	1004
+count(*)	max(a)
+14	1004
+a
+1
+2
+a
+1
+2
+a
+2
+3
+5
+yes
+yes
+a
+2
+3
+5
+6
+105
+yes
+yes
+a
+1
+2
+a
+1
+2
+3
+@p	@q
+1	d
+ERROR 1172 (42000) at line 134: Result consisted of more than one row
+ERROR 1222 (21000) at line 135: The used SELECT statements have a different number of columns
+Level	Code	Message
+Warning	1329	No data - zero rows fetched, selected, or processed

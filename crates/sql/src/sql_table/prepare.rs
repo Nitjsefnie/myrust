@@ -160,6 +160,20 @@ fn prepare_enum_or_set(thd: &mut Thd, field: &mut CreateField) -> Result<(), Rep
     Ok(())
 }
 
+/// `prepare_sp_create_field`: a variable of a stored program.
+pub fn prepare_sp_create_field(thd: &mut Thd, field: &mut CreateField) -> Result<(), Reported> {
+    match field.sql_type {
+        FieldType::Set | FieldType::Enum => prepare_enum_or_set(thd, field)?,
+        FieldType::Bit => field.treat_bit_as_char = true,
+        t if t.is_numeric() => {
+            field.is_unsigned = field.flags & UNSIGNED_FLAG != 0;
+            field.is_zerofill = field.flags & ZEROFILL_FLAG != 0;
+        }
+        _ => {}
+    }
+    prepare_blob_field(thd, field, true)
+}
+
 /// `check_duplicates_in_interval`: how often a value stands twice.
 fn check_duplicates_in_interval(thd: &mut Thd, field: &CreateField, what: &str) -> Result<usize, Reported> {
     let typelib = field.interval.clone().expect("the values are there");

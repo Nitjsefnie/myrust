@@ -53,6 +53,7 @@ impl QueryResult for QueryResultSend<'_> {
         fields: &[ItemId],
         flags: u32,
     ) -> Result<(), Reported> {
+        thd.result_set_started = true;
         items.send_result_metadata(thd, self.protocol, fields, flags)
     }
     fn send_data(&mut self, cx: &mut EvalContext, fields: &[ItemId]) -> Result<(), Reported> {
@@ -60,6 +61,7 @@ impl QueryResult for QueryResultSend<'_> {
     }
     fn send_eof(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         thd.check_error()?;
+        thd.result_set_started = false;
         thd.my_eof();
         Ok(())
     }

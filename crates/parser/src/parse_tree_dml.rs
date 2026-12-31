@@ -28,7 +28,7 @@ pub enum LockOption {
 }
 
 /// `PT_insert`: `INSERT` and `REPLACE`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtInsert {
     pub pos: Pos,
     pub is_replace: bool,
@@ -47,7 +47,7 @@ pub struct PtInsert {
     pub opt_on_duplicate: Option<UpdateList>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum InsertSource {
     /// `row_value_list`: `VALUES (...), ...`, and `SET a = 1` as one row. An empty row is `()`.
     Values(PtInsertValuesList),
@@ -56,7 +56,7 @@ pub enum InsertSource {
 }
 
 /// `update_list`: `column_list` and `value_list`, of one length.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UpdateList {
     pub pos: Pos,
     pub columns: Args,
@@ -64,7 +64,7 @@ pub struct UpdateList {
 }
 
 /// `PT_update`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtUpdate {
     pub pos: Pos,
     pub with_clause: Option<Box<PtWithClause>>,
@@ -85,7 +85,7 @@ pub const DELETE_LOW_PRIORITY: u8 = 1 << 1;
 pub const DELETE_IGNORE: u8 = 1 << 2;
 
 /// `PT_delete`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtDelete {
     pub pos: Pos,
     pub with_clause: Option<Box<PtWithClause>>,
@@ -98,7 +98,7 @@ pub struct PtDelete {
     pub opt_delete_limit_clause: Option<Expr>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum DeleteTables {
     Single {
         table_ident: TableIdent,
@@ -165,7 +165,7 @@ pub enum LoadDataLock {
 }
 
 /// `PT_load_table`, `Sql_cmd_load_table`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtLoadTable {
     pub pos: Pos,
     pub filetype: FileType,
@@ -198,7 +198,7 @@ pub struct PtLoadTable {
 }
 
 /// `opt_load_data_set_spec`
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LoadDataSetList {
     pub set_vars: Args,
     pub set_exprs: Args,

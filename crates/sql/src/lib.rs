@@ -19,10 +19,17 @@ pub mod sql_base;
 pub mod sql_cmd_ddl;
 pub mod sql_db;
 
+mod sp;
+mod sp_check;
+mod sp_head;
+mod sp_instr;
+mod sp_rcontext;
 mod sql_create_select;
+mod sql_cursor;
 mod sql_data_change;
 mod sql_delete;
 mod sql_error;
+mod sql_get_diagnostics;
 mod sql_insert;
 mod sql_load;
 mod sql_parse;
@@ -30,7 +37,10 @@ mod sql_prepare;
 pub mod sql_reload;
 mod sql_select;
 pub mod sql_show;
+mod sql_show_program;
+mod sql_signal;
 pub mod sql_table;
+pub mod sql_trigger;
 mod sql_update;
 mod sql_view;
 pub mod system_tables;
@@ -38,6 +48,11 @@ pub mod table;
 mod table_generators;
 mod thread_tables;
 pub mod value_generator;
+
+/// Tells the lower crates what they ask of this one. Called once, at the start of the server.
+pub fn init() {
+    item::item_func_sp::set_stored_functions(&sp::Functions);
+}
 
 /// The statements of all sessions are answered by it.
 pub struct Sql;

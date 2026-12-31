@@ -91,7 +91,7 @@ impl LexUser {
 }
 
 /// `trim_whitespace`: the space of `utf8mb3`, which has the vertical tab besides that of Rust.
-fn trim_whitespace(s: &[u8]) -> &[u8] {
+pub(crate) fn trim_whitespace(s: &[u8]) -> &[u8] {
     let space = |c: &u8| matches!(c, b' ' | b'\t'..=b'\r');
     let start = s.iter().position(|c| !space(c)).unwrap_or(s.len());
     let end = s.iter().rposition(|c| !space(c)).map_or(start, |last| last + 1);

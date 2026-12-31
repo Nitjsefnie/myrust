@@ -196,6 +196,7 @@ impl<'a> Printer<'a> {
                 self.out.extend_from_slice(name);
                 self.text(&format!("@{offset}"));
             }
+            ItemKind::CaseExpr { id } => self.text(&format!("case_expr@{id}")),
             ItemKind::TriggerField { new_row, name, .. } => {
                 self.text(if *new_row { "NEW." } else { "OLD." });
                 self.out.extend_from_slice(name);

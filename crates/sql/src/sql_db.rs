@@ -260,6 +260,7 @@ fn drop_schema_objects(thd: &mut Thd, schema: &Schema, tables: &[TableName]) -> 
             DictionaryClient::drop(thd, kind, object.id());
         }
     }
+    crate::sp::sp_cache_invalidate();
     DictionaryClient::drop(thd, Kind::Schema, schema.id);
     Ok(())
 }

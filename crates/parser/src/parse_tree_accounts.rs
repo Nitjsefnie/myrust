@@ -49,13 +49,13 @@ pub const CREATE_ROLE_ACL: u32 = 1 << 29;
 pub const DROP_ROLE_ACL: u32 = 1 << 30;
 
 /// `PT_role_or_privilege`: which of the two it is shows only behind the list.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtRoleOrPrivilege {
     pub errpos: Pos,
     pub kind: RoleOrPrivilege,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum RoleOrPrivilege {
     RoleAtHost {
         role: LexString,
@@ -122,7 +122,7 @@ pub struct GrantAs {
 pub(crate) type WithRoles = (RoleEnum, Vec<LexUser>);
 
 /// `GRANT` or `REVOKE` of privileges.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GrantPrivileges {
     pub privileges: Privileges,
     pub acl_type: AclType,
@@ -138,7 +138,7 @@ pub struct RevokeOptions {
 }
 
 /// The statements `GRANT` and `REVOKE`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum GrantStatement {
     /// `PT_grant_roles`
     GrantRoles {
@@ -298,7 +298,7 @@ pub enum UserAttribute {
 }
 
 /// `CREATE USER`, `ALTER USER`
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UserStatement {
     /// `IF NOT EXISTS`, `IF EXISTS`
     pub if_exists: bool,

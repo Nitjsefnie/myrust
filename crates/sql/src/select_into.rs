@@ -6,9 +6,10 @@
 use errors::*;
 use handler::ItemResult;
 use item::item_func_var::ItemFuncSetUserVar;
-use item::{EvalContext, ItemId, Items};
+use item::{EvalContext, ItemId, Items, SpFrame};
 use parser::{
-    IntoDestinationKind, LexString, OutfileDestination, PtIntoDestination, PtIntoDestinationOutfile, PtString,
+    IntoDestinationKind, LexString, OutfileDestination, PtIntoDestination, PtIntoDestinationOutfile, PtSelectVar,
+    PtString,
 };
 use query::{QueryResult, Resolver};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
@@ -86,11 +87,7 @@ pub fn new_result(
             if vars.len() != fields.len() {
                 return Err(r.thd.my_error(ER_WRONG_NUMBER_OF_COLUMNS_IN_SELECT, &[]));
             }
-            let vars = vars.iter().map(|v| ItemFuncSetUserVar::new(&v.name));
-            Ok(Box::new(QueryDumpvar {
-                vars: vars.collect(),
-                row_count: 0,
-            }))
+            Ok(Box::new(QueryDumpvar { vars, row_count: 0 }))
         }
         IntoDestinationKind::Dumpfile { file_name } => Ok(Box::new(QueryResultDump {
             file: create_file(r.thd, &file_name)?,
@@ -102,7 +99,7 @@ pub fn new_result(
 
 /// `Query_dumpvar`
 struct QueryDumpvar {
-    vars: Vec<ItemFuncSetUserVar>,
+    vars: Vec<PtSelectVar>,
     row_count: u64,
 }
 
@@ -117,8 +114,13 @@ impl QueryResult for QueryDumpvar {
         }
         let shown = fields.iter().filter(|&&f| !cx.items[f].base.hidden);
         for (&field, var) in shown.zip(&self.vars) {
-            let update = var.check(cx, &[field])?;
-            update.update(cx.thd)?;
+            let Some(offset) = var.sp_offset else {
+                let update = ItemFuncSetUserVar::new(&var.name).check(cx, &[field])?;
+                update.update(cx.thd)?;
+                continue;
+            };
+            let frame = SpFrame::of(cx.thd).expect("the variable is one of the program that runs");
+            cx.sp_eval_expr(field, &frame.share.fields[offset as usize], &frame.variables)?;
         }
         cx.thd.check_error()
     }

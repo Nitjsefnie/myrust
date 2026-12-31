@@ -8,7 +8,9 @@ use crate::sql_data_change::{
     records_are_comparable, store_default, update_generated_write_fields,
 };
 use crate::sql_select::SqlCmdDml;
+use crate::sql_trigger::{mark_fields, process_triggers};
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
 use item::{EvalContext, ItemId, ItemKind, Items, OpenTables, Place, TableId};
@@ -811,6 +813,7 @@ impl InsertTarget {
         table.state.bulk_insert_row_cnt = rows;
         table.ha_start_bulk_insert(rows);
         // `prepare_triggers_for_insert_stmt`
+        mark_fields(table, EnumEventType::Insert);
         table.mark_columns_needed_for_insert();
         table.record[0].reset_states();
     }
@@ -906,6 +909,11 @@ impl InsertTarget {
         if changed && info.function_defaults_apply_on_columns(&table.write_set) {
             info.set_function_defaults(cx, self.id)?;
         }
+        let event = match optype {
+            OperationType::Insert => EnumEventType::Insert,
+            OperationType::Update => EnumEventType::Update,
+        };
+        process_triggers(cx.thd, &mut cx.tables[self.id], event, EnumActionTiming::Before, true)?;
         Ok(changed)
     }
 
@@ -946,6 +954,8 @@ impl InsertTarget {
             cx.tables[self.id].restore_auto_increment(prev_insert_id);
             return result;
         }
+        let (event, after) = (EnumEventType::Insert, EnumActionTiming::After);
+        process_triggers(cx.thd, &mut cx.tables[self.id], event, after, true)?;
         // `ok_or_after_trg_err`
         if cx.tables[self.id].state.cached_table_flags & HA_NO_TRANSACTIONS != 0 {
             cx.thd.cannot_safely_rollback_stmt = true;

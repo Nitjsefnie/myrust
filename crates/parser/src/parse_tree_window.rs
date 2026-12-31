@@ -10,7 +10,7 @@ use crate::parse_tree_nodes::PtOrderList;
 use mysys::my_time::IntervalType;
 
 /// `PT_window`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtWindow {
     pub pos: Pos,
     /// `m_name`: given by `WINDOW name AS`, or a reference: `OVER name`, where nothing else is set.
@@ -53,7 +53,7 @@ pub enum WindowFrameExclusion {
 }
 
 /// `PT_border`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtBorder {
     pub pos: Pos,
     pub border_type: WindowBorderType,
@@ -63,7 +63,7 @@ pub struct PtBorder {
 }
 
 /// `PT_frame`, with its `PT_borders` and `PT_exclusion`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtFrame {
     pub pos: Pos,
     pub unit: WindowFrameUnit,

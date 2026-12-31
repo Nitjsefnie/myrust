@@ -3,7 +3,7 @@
 //!
 //! In an action `$$`, `$1`, `$<T>1`, `@$` and `@1` mean what they mean in Bison. A type in `<...>` is a Rust type. A
 //! value is moved into the action that names it; an action in the middle of a rule sees references, because the
-//! values still belong to the rule. An action may `return Err(...)` with a `Stop`.
+//! values still belong to the rule, unless it takes one with `$<take>1`, which no later one may name. An action may `return Err(...)` with a `Stop`.
 
 use super::lalr;
 use super::lr0;
@@ -16,6 +16,8 @@ use std::fmt::Write;
 struct Body {
     text: String,
     values: BTreeSet<usize>,
+    /// Those that an action in the middle moves out.
+    taken: BTreeSet<usize>,
     locations: BTreeSet<usize>,
     /// `@$`
     location: bool,
@@ -42,6 +44,7 @@ fn body(rule: &Rule, action: &str, tags: &[Option<&str>]) -> Body {
     let mut b = Body {
         text: String::with_capacity(action.len()),
         values: BTreeSet::new(),
+        taken: BTreeSet::new(),
         locations: BTreeSet::new(),
         location: false,
         result: None,
@@ -84,10 +87,11 @@ fn body(rule: &Rule, action: &str, tags: &[Option<&str>]) -> Body {
                 let Some(known) = tags[n - 1] else {
                     fail(&format!("${n} has no type"))
                 };
-                if tag.is_some_and(|t| t != known) {
-                    fail(&format!("${n} is a {known}"));
-                }
-                b.values.insert(n);
+                match tag {
+                    Some("take") => b.taken.insert(n),
+                    Some(t) if t != known => fail(&format!("${n} is a {known}")),
+                    _ => b.values.insert(n),
+                };
                 write!(b.text, "yy{n}").unwrap();
             } else {
                 b.locations.insert(n);
@@ -202,9 +206,9 @@ pub fn emit(g: &Grammar) -> String {
         actions.push(format!("a{i}"));
         let before = rule.midrule.as_ref().unwrap_or(&rule.rhs);
         let (mut head, mut call) = (String::new(), String::new());
-        for &n in &b.values {
+        for &n in b.taken.iter().chain(&b.values) {
             let tag = tags[before[n - 1]].as_deref().unwrap();
-            if rule.midrule.is_some() {
+            if rule.midrule.is_some() && !b.taken.contains(&n) {
                 write!(head, ", yy{n}: &{tag}").unwrap();
                 write!(call, ", see!(v, {}, {})", n - 1, variant(tag)).unwrap();
             } else {

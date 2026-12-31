@@ -441,12 +441,6 @@ pub(crate) fn column<'t>(
             let (table, field_index) = of(*id);
             (&tables[table], field_index, services.insert_values(tables, table))
         }
-        ItemKind::TriggerField {
-            new_row, field_index, ..
-        } => {
-            let (table, row) = services.trigger_row(tables, *new_row);
-            (table, *field_index, row)
-        }
         _ => unreachable!("no column"),
     };
     let field = &table.share.fields[field_index as usize];
@@ -519,7 +513,7 @@ macro_rules! by_class {
                 $value
             }
             ItemKind::Null => Ok(None),
-            ItemKind::Subselect(_) | ItemKind::SpLocal { .. } | ItemKind::Cond(_) => {
+            ItemKind::Subselect(_) | ItemKind::CaseExpr { .. } | ItemKind::Cond(_) => {
                 let v = $cx.computed_value($id)?;
                 let $v = &v;
                 $value
@@ -528,13 +522,21 @@ macro_rules! by_class {
             ItemKind::TypeHolder(_) | ItemKind::Asterisk { .. } | ItemKind::DefaultValue(None) => {
                 unreachable!("{} of an item without a value", $what)
             }
-            kind @ (ItemKind::Field(_)
-            | ItemKind::DefaultValue(Some(_))
-            | ItemKind::InsertValue(_)
-            | ItemKind::TriggerField { .. }) => match column($cx.tables, $cx.services, items, kind) {
-                Some(($field, $row)) => $column,
-                None => Ok(None),
-            },
+            kind @ (ItemKind::Field(_) | ItemKind::DefaultValue(Some(_)) | ItemKind::InsertValue(_)) => {
+                match column($cx.tables, $cx.services, items, kind) {
+                    Some(($field, $row)) => $column,
+                    None => Ok(None),
+                }
+            }
+            kind @ (ItemKind::SpLocal { .. } | ItemKind::TriggerField { .. }) => {
+                let frame = SpFrame::of($cx.thd).expect("a stored program runs");
+                let ($field, held) = frame.column(kind);
+                let $row = &*held;
+                match $field.is_null($row) {
+                    true => Ok(None),
+                    false => $column,
+                }
+            }
         }
     }};
 }
@@ -695,7 +697,7 @@ impl EvalContext<'_> {
         Ok((!null).then_some(c.is_and))
     }
 
-    /// The value of a class that computes it as a whole: a subquery, a variable of a stored program.
+    /// The value of a class that computes it as a whole: a subquery, the value of a CASE.
     fn computed_value(&mut self, id: ItemId) -> Result<CachedValue, Reported> {
         let items = self.items;
         match &items[id].kind {
@@ -708,9 +710,12 @@ impl EvalContext<'_> {
                     _ => s.row.borrow().first().cloned().unwrap_or(CachedValue::Null),
                 })
             }
-            ItemKind::SpLocal { offset, .. } => {
-                let services = self.services;
-                services.sp_local(self, *offset)
+            ItemKind::CaseExpr { id } => {
+                let frame = SpFrame::of(self.thd).expect("a stored program runs");
+                let held = frame.case_exprs.borrow();
+                Ok(held[*id as usize]
+                    .as_ref()
+                    .map_or(CachedValue::Null, |(_, value)| value.clone()))
             }
             _ => unreachable!("the caller looked"),
         }
@@ -743,6 +748,11 @@ impl EvalContext<'_> {
             }
             ItemKind::Row(_) => Ok(false),
             kind @ ItemKind::Field(_) => Ok(column(self.tables, self.services, items, kind).is_none()),
+            kind @ (ItemKind::SpLocal { .. } | ItemKind::TriggerField { .. }) => {
+                let frame = SpFrame::of(self.thd).expect("a stored program runs");
+                let (field, row) = frame.column(kind);
+                Ok(field.is_null(&row))
+            }
             _ => Ok(matches!(self.val_native(id)?, CachedValue::Null)),
         }
     }

@@ -12,6 +12,7 @@ use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
 use session::Sqlcom;
 use std::ops::{Index, IndexMut};
+use std::sync::Arc;
 
 /// A `Name_resolution_context` of the statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -660,13 +661,15 @@ pub struct Lex {
     /// `keep_diagnostics == DA_KEEP_COUNTS`: it reads `@@warning_count`, so the last statement's conditions stay.
     pub keep_diagnostics: bool,
     /// The text `Pos::cpp` counts in.
-    pub text: Box<[u8]>,
+    pub text: Arc<[u8]>,
     /// What tables in FROM are locked with: `Yacc_state::m_lock_type`, `m_mdl_type`.
     pub yacc_lock_type: ThrLockType,
     pub yacc_mdl_type: MdlType,
     pub execute_only_in_secondary_engine: bool,
     /// UPDATE and DELETE: rows that are put aside keep the positions of the tables' rows (`tables_to_get_rowid_for`).
     pub needs_row_ids: bool,
+    /// `sroutines`: the stored programs that the statement calls itself, each once.
+    pub sroutines: Vec<Sroutine>,
 }
 
 /// What EXECUTE gives a parameter.
@@ -686,6 +689,20 @@ impl ParamValue {
             derived: None,
         }
     }
+}
+
+/// `Sroutine_hash_entry`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sroutine {
+    pub routine_type: RoutineType,
+    pub db: Box<[u8]>,
+    pub name: Box<[u8]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineType {
+    Function,
+    Procedure,
 }
 
 /// `st_parsing_options`: what may stand in the statement; a view allows less.
@@ -747,6 +764,18 @@ indexed! {
 }
 
 impl Lex {
+    /// `sp_add_used_routine`
+    pub fn add_sroutine(&mut self, routine_type: RoutineType, db: &[u8], name: &[u8]) {
+        let routine = Sroutine {
+            routine_type,
+            db: db.into(),
+            name: name.into(),
+        };
+        if !self.sroutines.contains(&routine) {
+            self.sroutines.push(routine);
+        }
+    }
+
     pub fn add_context(&mut self, context: NameResolutionContext) -> ContextId {
         self.contexts.push(context);
         ContextId(self.contexts.len() as u32 - 1)

@@ -16,7 +16,7 @@ const NAME_CHAR_LEN: usize = 64;
 const MAX_REF_PARTS: usize = 16;
 
 /// `PT_partition`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtPartition {
     pub pos: Pos,
     pub part_type_def: PtPartTypeDef,
@@ -28,7 +28,7 @@ pub struct PtPartition {
 }
 
 /// `PT_part_type_def` and the classes made from it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PtPartTypeDef {
     Key {
         is_linear: bool,
@@ -68,7 +68,7 @@ pub enum KeyAlgorithm {
 }
 
 /// `PT_sub_partition`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSubPartition {
     pub pos: Pos,
     pub is_linear: bool,
@@ -77,7 +77,7 @@ pub struct PtSubPartition {
     pub opt_num_subparts: u64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum SubPartitionBy {
     /// `PT_sub_partition_by_hash`
     Hash { hash_pos: Pos, hash: Expr },
@@ -89,7 +89,7 @@ pub enum SubPartitionBy {
 }
 
 /// `PT_part_definition`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtPartDefinition {
     pub pos: Pos,
     /// Of the name; MySQL takes the symbol before the definition (`errpos`).
@@ -103,7 +103,7 @@ pub struct PtPartDefinition {
 }
 
 /// `opt_part_values`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum PartValues {
     /// No `VALUES`: `partition_type::HASH`
     None,
@@ -122,7 +122,7 @@ pub enum PartValues {
 }
 
 /// `PT_part_value_item_list_paren`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtPartValueItemListParen {
     pub pos: Pos,
     pub values: Vec<PtPartValueItem>,
@@ -130,7 +130,7 @@ pub struct PtPartValueItemListParen {
 }
 
 /// `PT_part_value_item`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtPartValueItem {
     pub pos: Pos,
     /// `None`: `MAXVALUE`
@@ -138,7 +138,7 @@ pub struct PtPartValueItem {
 }
 
 /// `PT_subpartition`
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PtSubpartition {
     pub pos: Pos,
     pub errpos: Pos,
@@ -475,7 +475,7 @@ fn is_safe_to_cache(e: &PtExpr) -> bool {
         ),
         PtExprKind::UserVariable { .. }
         | PtExprKind::VariableAuxSetVar { .. }
-        | PtExprKind::IntSplocal { .. }
+        | PtExprKind::SpLocal { .. }
         | PtExprKind::FunctionCallGeneric2d { .. } => false,
         PtExprKind::FunctionCallGenericIdentSys {
             ident,

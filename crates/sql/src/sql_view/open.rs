@@ -47,7 +47,7 @@ pub fn open_view(r: &mut Resolver, table: TableId, view: &View) -> Result<(), Re
     };
     in_db(r, &db, |r| {
         let (text, select) = parse_view(r.thd, view)?;
-        r.contextualize_view(table, reference, select, text)
+        r.contextualize_view(table, reference, select, text.into())
     })?;
     if !names.is_empty() {
         r.lex[table].derived_column_names = Some(names);
@@ -68,7 +68,7 @@ fn in_db<R>(r: &mut Resolver, db: &[u8], f: impl FnOnce(&mut Resolver) -> R) -> 
 pub fn resolve_view(r: &mut Resolver, view: &View) -> Result<(), Reported> {
     let block = in_db(r, view.schema_ref.as_bytes(), |r| {
         let (text, select) = parse_view(r.thd, view)?;
-        r.lex.text = text;
+        r.lex.text = text.into();
         r.lex.parsing_system_view = is_system_view_name(&view.schema_ref, &view.name);
         let block = r.new_top_level_query()?;
         let mut pc = ParseContext::new(block);

@@ -36,7 +36,17 @@ impl SqlCondition {
     pub fn new(mysql_errno: u32, severity: Severity, message_text: Vec<u8>) -> SqlCondition {
         let mut sqlstate = [0; 5];
         sqlstate.copy_from_slice(errors::sqlstate(mysql_errno).as_bytes());
-        SqlCondition {
+        SqlCondition::new_with_state(mysql_errno, sqlstate, severity, message_text)
+    }
+
+    /// `Sql_condition(..., returned_sqlstate, ...)`: with an SQLSTATE that is not the one of the number.
+    pub fn new_with_state(
+        mysql_errno: u32,
+        sqlstate: [u8; 5],
+        severity: Severity,
+        message_text: Vec<u8>,
+    ) -> SqlCondition {
+        let mut new = SqlCondition {
             mysql_errno,
             sqlstate,
             severity,
@@ -51,7 +61,19 @@ impl SqlCondition {
             table_name: Vec::new(),
             column_name: Vec::new(),
             cursor_name: Vec::new(),
-        }
+        };
+        new.set_class_origins();
+        new
+    }
+
+    /// `set_class_origins`: whether the class and the subclass of the SQLSTATE are those of the standard.
+    pub fn set_class_origins(&mut self) {
+        const ISO: &[u8] = b"ISO 9075";
+        const MYSQL: &[u8] = b"MySQL";
+        let is_iso = matches!(self.sqlstate[0], b'0'..=b'4' | b'A'..=b'H');
+        self.class_origin = if is_iso { ISO } else { MYSQL }.into();
+        let subclass_is_iso = is_iso || &self.sqlstate[2..] == b"000";
+        self.subclass_origin = if subclass_is_iso { ISO } else { MYSQL }.into();
     }
 }
 
@@ -92,6 +114,8 @@ pub struct DiagnosticsArea {
     pub last_statement_cond_count: u32,
     /// The answer went out.
     pub is_sent: bool,
+    /// `m_preexisting_sql_conditions`: so many of the first conditions were there when a handler of a stored program began.
+    pub(crate) preexisting: usize,
 }
 
 impl DiagnosticsArea {
@@ -150,9 +174,35 @@ impl DiagnosticsArea {
     /// `reset_condition_info`
     pub fn reset_conditions(&mut self) {
         self.conditions.clear();
+        self.preexisting = 0;
         self.saved_counts = std::mem::take(&mut self.counts);
         self.current_statement_cond_count = 0;
         self.current_row_for_condition = 1;
+    }
+
+    /// `set_error_status`: unless there is an error already.
+    pub fn set_error_status(&mut self, error: SqlCondition) {
+        if self.may_end_well() {
+            self.status = DiagnosticsStatus::Error(Box::new(error));
+        }
+    }
+
+    /// `mark_preexisting_sql_conditions`
+    pub fn mark_preexisting_conditions(&mut self) {
+        self.preexisting = self.conditions.len();
+    }
+
+    /// `copy_sql_conditions_from_da`, or with `new_only` `copy_new_sql_conditions`. No handler sees them.
+    pub fn copy_conditions_from(&mut self, from: &DiagnosticsArea, new_only: bool, max: u64) {
+        let first = if new_only { from.preexisting } else { 0 };
+        for condition in &from.conditions[first.min(from.conditions.len())..] {
+            self.push(condition.clone(), max);
+        }
+    }
+
+    /// `push_warning`: past the handlers.
+    pub fn push_condition(&mut self, condition: SqlCondition, max: u64) {
+        self.push(condition, max);
     }
 
     pub fn warn_count(&self) -> u64 {
