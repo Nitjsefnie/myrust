@@ -148,6 +148,7 @@ dependencies = [
  "protocol",
  "session",
  "sha2",
+ "sql",
  "strings",
 ]
 
@@ -214,6 +215,7 @@ dependencies = [
  "item",
  "mysys",
  "parser",
+ "protocol",
  "session",
  "strings",
 ]
@@ -274,6 +276,19 @@ name = "smallvec"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
+
+[[package]]
+name = "sql"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "handler",
+ "item",
+ "parser",
+ "protocol",
+ "query",
+ "session",
+]
 
 [[package]]
 name = "strings"

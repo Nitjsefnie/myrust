@@ -21,6 +21,8 @@ session = { path = "crates/session" }
 smallvec = "2.0"
 item = { path = "crates/item" }
 protocol = { path = "crates/protocol" }
+query = { path = "crates/query" }
+sql = { path = "crates/sql" }
 ruzstd = "0.9.1"
 sha2 = "0.10"
 strings = { path = "crates/strings" }

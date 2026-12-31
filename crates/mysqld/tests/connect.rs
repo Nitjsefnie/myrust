@@ -4,41 +4,10 @@
 
 use mysqld::auth::{Account, AclLookup};
 use mysqld::{Server, ServerHooks, connection::kill_mysql, mysqld_main};
-use protocol::{Dispatcher, Protocol, PsParam, SEND_EOF, SEND_NUM_ROWS, SendField};
-use session::Thd;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
-
-/// Answers every statement with a row of the number 1.
-struct SelectOne;
-impl Dispatcher for SelectOne {
-    fn query(&self, thd: &mut Thd, protocol: &mut Protocol, _: &[u8], _: &[PsParam<'_>]) -> bool {
-        thd.reset_for_next_command();
-        thd.da().reset_conditions();
-        let column = SendField {
-            db_name: b"",
-            table_name: b"",
-            org_table_name: b"",
-            col_name: b"1",
-            org_col_name: b"",
-            length: 2,
-            // NOT_NULL_FLAG, BINARY_FLAG
-            flags: 129,
-            decimals: 0,
-            field_type: handler::FieldType::Longlong,
-        };
-        let columns = [(column, strings::my_charset_bin)].into_iter();
-        let sent = protocol.send_result_metadata(thd, columns, SEND_NUM_ROWS | SEND_EOF);
-        protocol.start_row();
-        protocol.store_longlong(1, false, 0);
-        if sent.is_ok() && protocol.end_row(thd).is_ok() {
-            thd.my_eof();
-        }
-        false
-    }
-}
 
 struct NoEngines;
 impl ServerHooks for NoEngines {}
@@ -139,7 +108,7 @@ fn packets_are_those_of_mysql() {
             .map(|a| a.into())
             .to_vec();
         let brought = Server {
-            dispatcher: Box::new(SelectOne),
+            dispatcher: Box::new(sql::Sql),
             accounts: Box::new(Two),
             hooks: Box::new(NoEngines),
         };

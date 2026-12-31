@@ -13,6 +13,7 @@ libc.workspace = true
 protocol.workspace = true
 session.workspace = true
 sha2.workspace = true
+sql.workspace = true
 
 [dev-dependencies]
 handler.workspace = true

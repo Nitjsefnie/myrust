@@ -6,16 +6,27 @@
 //! A statement has its items (`item::Items`), its tables (`item::OpenTables`) and a [`Lex`]: query blocks, query expressions and table references,
 //! each named by its index. [`Resolver`] borrows them together with the session while names and types are settled.
 
+mod access_path;
+pub mod iterators;
 mod names;
+mod parse_sql;
 mod parse_tree_items;
 mod parse_tree_nodes;
+mod query_result;
 mod sql_base;
 mod sql_lex;
+mod sql_optimizer;
 mod sql_resolver;
+mod sql_union;
 
+pub use access_path::*;
+pub use parse_sql::*;
 pub use parse_tree_nodes::*;
+pub use query_result::*;
 pub use sql_base::{MarkColumns, same_name, same_table_name};
 pub use sql_lex::*;
+pub use sql_optimizer::*;
+pub use sql_union::Executor;
 
 use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};
 use session::{Reported, Thd};

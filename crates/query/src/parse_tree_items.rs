@@ -663,20 +663,13 @@ impl Resolver<'_> {
         first_param: Option<u32>,
     ) -> Result<(PtSubquery, u32), Reported> {
         let options = parser::ParserOptions {
-            sql_mode: self.thd.variables.sql_mode,
             selector: GrammarSelector::CommonTableExpr,
             prepare: first_param.is_some(),
-            ..Default::default()
+            ..crate::parser_options(self.thd)?
         };
-        match parser::parse(text, &options) {
-            Ok(parsed) => match parsed.statement {
-                Statement::Partial(PartialTree::CommonTableExpr(node)) => Ok((node, first_param.unwrap_or(0))),
-                _ => unreachable!("the selector asks for a subquery"),
-            },
-            Err(e) => {
-                let text = e.message.text_in(self.thd.message_language);
-                Err(self.thd.my_message(e.message.code, text))
-            }
+        match crate::parse_sql(self.thd, text, &options)?.0.statement {
+            Statement::Partial(PartialTree::CommonTableExpr(node)) => Ok((node, first_param.unwrap_or(0))),
+            _ => unreachable!("the selector asks for a subquery"),
         }
     }
 }

@@ -117,10 +117,12 @@ fn a_statement_that_fails_ends_it() {
     };
     let (code, errors) = run();
     assert_eq!(code, Some(1));
+    // Which statement is the first that is not ported changes.
+    let first = "[ERROR] [MY-000061] [Server] 1235  This version of MySQL doesn't yet support '";
+    assert!(errors[0].starts_with(first), "{errors:?}");
     assert_eq!(
-        errors,
+        errors[1..],
         [
-            "[ERROR] [MY-000061] [Server] 1235  This version of MySQL doesn't yet support 'this statement'.",
             "[ERROR] [MY-013455] [Server] The newly created data directory DIR/ by --initialize is unusable. You can remove it.",
             "[ERROR] [MY-010119] [Server] Aborting",
             "[System] [MY-015018] [Server] MySQL Server Initialization - end.",

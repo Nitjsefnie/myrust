@@ -12,6 +12,7 @@ handler.workspace = true
 item.workspace = true
 mysys.workspace = true
 parser.workspace = true
+protocol.workspace = true
 session.workspace = true
 strings.workspace = true
 

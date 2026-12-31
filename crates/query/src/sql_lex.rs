@@ -6,6 +6,7 @@
 //! vector of its own and is named by its index, so that the resolver and the optimizer can change the graph in place.
 
 use crate::sql_base::MarkColumns;
+use crate::{AccessPath, Join};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
@@ -320,6 +321,7 @@ pub struct QueryExpression {
     pub subquery_used_tables: TableMap,
     /// `m_with_clause`: the common table expressions it defines, by their place in `Lex::with_clauses`.
     pub with_clause: Option<u32>,
+    pub root_access_path: Option<AccessPath>,
 }
 
 /// `PT_with_clause`: `WITH ...` once its query is being taken apart.
@@ -528,6 +530,8 @@ pub struct QueryBlock {
     pub number_of_grouping_sets: u32,
     /// The hints behind SELECT, not applied yet.
     pub opt_hints: Option<Box<PtHintList>>,
+    /// Once it is optimized.
+    pub join: Option<Box<Join>>,
 }
 
 impl QueryBlock {

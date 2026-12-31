@@ -9,10 +9,6 @@ use std::os::unix::ffi::OsStringExt;
 struct NoEngines;
 impl ServerHooks for NoEngines {}
 
-/// Until `sql` is there: every statement is not supported yet.
-struct NoStatements;
-impl protocol::Dispatcher for NoStatements {}
-
 /// Until the tables in `mysql` are there: the one account of `--initialize-insecure`.
 struct RootOnly;
 impl AclLookup for RootOnly {
@@ -31,7 +27,7 @@ impl AclLookup for RootOnly {
 fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {
-        dispatcher: Box::new(NoStatements),
+        dispatcher: Box::new(sql::Sql),
         accounts: Box::new(RootOnly),
         hooks: Box::new(NoEngines),
     };

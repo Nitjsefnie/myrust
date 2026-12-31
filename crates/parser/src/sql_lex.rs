@@ -48,6 +48,13 @@ impl CppText {
         self.gaps.is_empty()
     }
 
+    /// The whole text without comments.
+    pub fn text(&self, raw: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(raw.len());
+        self.append(raw, 0, u32::MAX, &mut out);
+        out
+    }
+
     /// Appends the part from `from` to `to`, offsets in the text without comments.
     pub fn append(&self, raw: &[u8], from: u32, to: u32, out: &mut Vec<u8>) {
         // Where the piece begins, in both texts.

@@ -250,6 +250,9 @@ pub struct Thd {
     pub is_fatal_error: bool,
     /// `ROW_COUNT()`
     pub row_count_func: i64,
+    /// `current_found_rows`, and `previous_found_rows`, which FOUND_ROWS() shows: of the statement before.
+    pub current_found_rows: u64,
+    pub previous_found_rows: u64,
     pub first_successful_insert_id_in_prev_stmt: u64,
     /// `SET insert_id`: the first value the next AUTO_INCREMENT gives; 0 is not set.
     pub forced_insert_id: u64,
@@ -352,6 +355,8 @@ impl Thd {
             query: None,
             is_fatal_error: false,
             row_count_func: 0,
+            current_found_rows: 0,
+            previous_found_rows: 0,
             first_successful_insert_id_in_prev_stmt: 0,
             forced_insert_id: 0,
             rand_seeds: [0; 2],
