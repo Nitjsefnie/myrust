@@ -347,6 +347,16 @@ impl Table {
         Ok(())
     }
 
+    pub fn ha_check(&mut self, thd: &mut Thd, flags: u32) -> HaAdmin {
+        let (file, mut cx, _) = self.parts(thd);
+        file.check(&mut cx, flags)
+    }
+
+    pub fn ha_repair(&mut self, thd: &mut Thd, flags: u32) -> HaAdmin {
+        let (file, mut cx, _) = self.parts(thd);
+        file.repair(&mut cx, flags)
+    }
+
     /// `ha_reset`: the statement is over.
     pub fn ha_reset(&mut self) -> HaResult<()> {
         let _ = self.file.extra(HaExtra::NoIgnoreDupKey);

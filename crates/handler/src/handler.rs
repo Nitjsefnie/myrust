@@ -448,6 +448,28 @@ pub trait Handler: Send {
         None
     }
 
+    /// `check`: CHECK TABLE; `flags` are `T_…`.
+    fn check(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
+        HaAdmin::NotImplemented
+    }
+    /// `repair`: REPAIR TABLE.
+    fn repair(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
+        HaAdmin::NotImplemented
+    }
+    fn analyze(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
+        HaAdmin::NotImplemented
+    }
+    fn optimize(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
+        HaAdmin::NotImplemented
+    }
+    /// The table was left in the middle of a change; the server repairs it when it opens it, if `auto_repair` says so.
+    fn is_crashed(&self) -> bool {
+        false
+    }
+    fn auto_repair(&self) -> bool {
+        false
+    }
+
     /// What reading the whole table costs, in reads of a page.
     fn scan_time(&self) -> f64 {
         self.stats().data_file_length as f64 / 4096.0 + 2.0
@@ -460,6 +482,28 @@ pub trait Handler: Send {
     fn get_memory_buffer_size(&self) -> Option<u64> {
         None
     }
+}
+
+/// `HA_ADMIN_…`: how CHECK TABLE and its kind ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i8)]
+pub enum HaAdmin {
+    AlreadyDone = 1,
+    Ok = 0,
+    NotImplemented = -1,
+    Failed = -2,
+    Corrupt = -3,
+    InternalError = -4,
+    Invalid = -5,
+    Reject = -6,
+    TryAlter = -7,
+    WrongChecksum = -8,
+    NotBaseTable = -9,
+    NeedsUpgrade = -10,
+    NeedsAlter = -11,
+    NeedsCheck = -12,
+    StatsUpdErr = -13,
+    NeedsDumpUpgrade = -14,
 }
 
 /// `HA_MAX_REC_LENGTH`
