@@ -11,6 +11,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::time::Instant;
 
 use parking_lot::{Mutex, RwLock};
 
@@ -103,6 +104,11 @@ impl PageSource for Datafile {
     }
 }
 
+/// `UNDO_INITIAL_SIZE_IN_PAGES`
+pub fn undo_initial_size_in_pages() -> page_no_t {
+    (16 << 20) / srv_page_size() as page_no_t
+}
+
 pub const FIL_IBD_FILE_INITIAL_SIZE: page_no_t = 7;
 pub const DD_SPACE_CURRENT_SRV_VERSION: u32 = 90704;
 pub const DD_SPACE_CURRENT_SPACE_VERSION: u32 = 1;
@@ -145,6 +151,9 @@ pub struct fil_space_t {
     /// Extents that running operations will need
     pub n_reserved_extents: AtomicU32,
     pub autoextend_size_in_bytes: AtomicU64,
+    /// Pages by which an undo tablespace grows, and when it last did; 0 for others
+    pub undo_extend: AtomicU32,
+    pub last_extended: Mutex<Option<Instant>>,
     /// The tablespace is being dropped: nothing new may be read or written.
     pub stop_new_ops: AtomicBool,
 }
@@ -355,6 +364,12 @@ pub fn fil_space_create(name: &str, id: space_id_t, flags: u32, purpose: fil_typ
         free_len: AtomicU32::new(0),
         n_reserved_extents: AtomicU32::new(0),
         autoextend_size_in_bytes: AtomicU64::new(0),
+        undo_extend: AtomicU32::new(if fsp_is_undo_tablespace(id) && id != TRX_SYS_SPACE {
+            undo_initial_size_in_pages()
+        } else {
+            0
+        }),
+        last_extended: Mutex::new(None),
         stop_new_ops: AtomicBool::new(false),
     });
     let mut m = fil_system().spaces.write();

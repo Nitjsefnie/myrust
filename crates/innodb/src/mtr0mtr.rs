@@ -15,15 +15,41 @@ use crate::buf0buf::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::fil0fil::*;
+use crate::fil0types::*;
 use crate::log0log::*;
+use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
 use crate::sync0rw::*;
+use crate::sync0types::*;
 use crate::univ::*;
 
 /// A page held by a mini-transaction
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct block_t(u32);
+
+/// A place in a page held by a mini-transaction: what C++ has as a pointer into a frame
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ptr_t {
+    pub b: block_t,
+    pub o: usize,
+}
+
+impl ptr_t {
+    #[inline]
+    pub const fn new(b: block_t, o: usize) -> Self {
+        ptr_t { b, o }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn at(self, field: usize) -> Self {
+        ptr_t {
+            b: self.b,
+            o: self.o + field,
+        }
+    }
+}
 
 enum mtr_memo_slot_t {
     Page {
@@ -136,6 +162,80 @@ impl mtr_t {
             .ok_or(dberr_t::DB_ERROR)
     }
 
+    /// The same for a page of a known kind, for the check of the latching order
+    pub fn page_get_level(&mut self, id: page_id_t, latch: u32, level: latch_level_t) -> DbResult<block_t> {
+        let held = self.find(id).is_some();
+        let b = self.page_get(id, latch)?;
+        if !held {
+            self.dbg_add_level(b, level);
+        }
+        Ok(b)
+    }
+
+    /// `fut_get_ptr`
+    pub fn fut_get_ptr(&mut self, space: space_id_t, addr: fil_addr_t, latch: u32) -> DbResult<ptr_t> {
+        if addr.page == FIL_NULL || addr.boffset >= srv_page_size() {
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+        Ok(ptr_t::new(
+            self.page_get(page_id_t::new(space, addr.page), latch)?,
+            addr.boffset,
+        ))
+    }
+
+    /// `buf_ptr_get_fsp_addr`
+    pub fn fsp_addr(&self, p: ptr_t) -> fil_addr_t {
+        fil_addr_t {
+            page: self.id(p.b).page_no,
+            boffset: p.o,
+        }
+    }
+
+    #[inline]
+    pub fn read_1(&self, p: ptr_t) -> usize {
+        mach_read_from_1(self.page(p.b), p.o)
+    }
+
+    #[inline]
+    pub fn read_2(&self, p: ptr_t) -> usize {
+        mach_read_from_2(self.page(p.b), p.o)
+    }
+
+    #[inline]
+    pub fn read_4(&self, p: ptr_t) -> u32 {
+        mach_read_from_4(self.page(p.b), p.o)
+    }
+
+    #[inline]
+    pub fn read_8(&self, p: ptr_t) -> u64 {
+        mach_read_from_8(self.page(p.b), p.o)
+    }
+
+    pub fn write_1(&mut self, p: ptr_t, v: usize) {
+        let (page, log) = self.page_mut(p.b);
+        mlog_write_1(page, p.o, v, log);
+    }
+
+    pub fn write_2(&mut self, p: ptr_t, v: usize) {
+        let (page, log) = self.page_mut(p.b);
+        mlog_write_2(page, p.o, v, log);
+    }
+
+    pub fn write_4(&mut self, p: ptr_t, v: u32) {
+        let (page, log) = self.page_mut(p.b);
+        mlog_write_4(page, p.o, v, log);
+    }
+
+    pub fn write_8(&mut self, p: ptr_t, v: u64) {
+        let (page, log) = self.page_mut(p.b);
+        mlog_write_ull(page, p.o, v, log);
+    }
+
+    pub fn write_bytes(&mut self, p: ptr_t, v: &[u8]) {
+        let (page, log) = self.page_mut(p.b);
+        mlog_write_string(page, p.o, v, log);
+    }
+
     /// `buf_page_optimistic_get`
     pub fn page_optimistic_get(&mut self, id: page_id_t, latch: u32, hint: buf_hint_t) -> Option<block_t> {
         if self.find(id).is_some() {
@@ -205,7 +305,7 @@ impl mtr_t {
         self.guard_mut(b).modify_clock_inc();
     }
 
-    pub fn dbg_add_level(&self, b: block_t, level: crate::sync0types::latch_level_t) {
+    pub fn dbg_add_level(&self, b: block_t, level: latch_level_t) {
         self.guard(b).dbg_add_level(level);
     }
 
