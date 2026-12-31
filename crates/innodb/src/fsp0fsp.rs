@@ -9,6 +9,8 @@ use crate::fil0types::*;
 use crate::fsp0types::*;
 use crate::fut0lst::*;
 use crate::mach0data::*;
+use crate::mtr0log::*;
+use crate::mtr0types::*;
 use crate::univ::*;
 
 pub const FSP_HEADER_OFFSET: usize = FIL_PAGE_DATA;
@@ -183,4 +185,21 @@ pub fn fseg_n_reserved_pages<S: PageSource>(src: &S, header: fseg_header_t) -> D
             n_frags + full + mach_read_from_4(p, inode + FSEG_NOT_FULL_N_USED),
         ))
     })?
+}
+
+/// `fsp_init_file_page`: a page that is given out anew. In the temporary tablespace it is not cleared.
+pub fn fsp_init_file_page(page: &mut [u8], id: page_id_t, log: &mut mlog_t) {
+    if !fsp_is_system_temporary(id.space) {
+        page.fill(0);
+    }
+    mach_write_to_4(page, FIL_PAGE_OFFSET, id.page_no);
+    mach_write_to_4(page, FIL_PAGE_SPACE_ID, id.space);
+    mach_write_to_8(page, FIL_PAGE_LSN, 0);
+    mlog_open(log, page, MLOG_INIT_FILE_PAGE2);
+}
+
+/// `fsp_header_init_fields`
+pub fn fsp_header_init_fields(page: &mut [u8], space_id: space_id_t, flags: u32) {
+    mach_write_to_4(page, FSP_HEADER_OFFSET + FSP_SPACE_ID, space_id);
+    mach_write_to_4(page, FSP_HEADER_OFFSET + FSP_SPACE_FLAGS, flags);
 }

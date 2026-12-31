@@ -4,9 +4,11 @@
 //! Tables, columns and indexes in memory. What a table is made of never changes once it is built, so any thread reads
 //! it without a lock; a DDL statement builds a new [`dict_table_t`]. Fields of an index hold copies of their columns.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::data0type::*;
+use crate::sync0rw::*;
+use crate::sync0types::*;
 use crate::univ::*;
 
 pub const DICT_CLUSTERED: u32 = 1;
@@ -228,8 +230,31 @@ impl dict_table_def {
     }
 }
 
+/// What changes of an index while it is in use. Versions of the index made by DDL share it.
+pub struct dict_index_state {
+    /// Guards the tree above its leaves.
+    pub lock: rw_lock_t,
+}
+
+impl Default for dict_index_state {
+    fn default() -> Self {
+        dict_index_state {
+            lock: rw_lock_t::new(SYNC_INDEX_TREE),
+        }
+    }
+}
+
+impl std::fmt::Debug for dict_index_state {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dict_index_state")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct dict_index_t {
+    pub state: Arc<dict_index_state>,
+    /// What a redo record says of the index: see `mlog_open_and_write_index()`
+    pub log_index: OnceLock<Vec<u8>>,
     pub id: index_id_t,
     pub name: String,
     pub table: Arc<dict_table_def>,
@@ -269,6 +294,11 @@ impl dict_index_t {
 
     pub fn is_spatial(&self) -> bool {
         self.typ & DICT_SPATIAL != 0
+    }
+
+    /// `dict_index_is_sec_or_ibuf`
+    pub fn is_sec_or_ibuf(&self) -> bool {
+        self.typ & (DICT_CLUSTERED | DICT_IBUF) != DICT_CLUSTERED
     }
 
     pub fn is_ibuf(&self) -> bool {

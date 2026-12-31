@@ -19,6 +19,12 @@ use crate::db0err::*;
 use crate::fil0types::*;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
+use crate::log0log::*;
+use crate::log0recv::*;
+use crate::mach0data::*;
+use crate::mtr0log::*;
+use crate::mtr0mtr::*;
+use crate::mtr0types::*;
 use crate::os0file::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
@@ -97,6 +103,10 @@ impl PageSource for Datafile {
     }
 }
 
+pub const FIL_IBD_FILE_INITIAL_SIZE: page_no_t = 7;
+pub const DD_SPACE_CURRENT_SRV_VERSION: u32 = 90704;
+pub const DD_SPACE_CURRENT_SPACE_VERSION: u32 = 1;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum fil_type_t {
     /// No redo, no doublewrite, gone at the next start
@@ -115,6 +125,7 @@ pub struct fil_node_t {
     /// Writes to the file, and how many of them the last fsync covered
     modification_counter: AtomicU64,
     flush_counter: Mutex<u64>,
+    is_being_extended: Mutex<()>,
 }
 
 pub struct fil_space_t {
@@ -131,6 +142,9 @@ pub struct fil_space_t {
     pub size_in_header: AtomicU32,
     pub free_limit: AtomicU32,
     pub free_len: AtomicU32,
+    /// Extents that running operations will need
+    pub n_reserved_extents: AtomicU32,
+    pub autoextend_size_in_bytes: AtomicU64,
     /// The tablespace is being dropped: nothing new may be read or written.
     pub stop_new_ops: AtomicBool,
 }
@@ -243,7 +257,12 @@ impl fil_system_t {
         while open.len() > self.max_n_open.load(Relaxed) && left > 0 {
             left -= 1;
             let Some(old) = open.pop_front() else { break };
-            if *old.flush_counter.lock() != old.modification_counter.load(Acquire) || Arc::ptr_eq(&old, node) {
+            // Who syncs a file holds its counter and comes here for the file.
+            let synced = old
+                .flush_counter
+                .try_lock()
+                .is_some_and(|c| *c == old.modification_counter.load(Acquire));
+            if !synced || Arc::ptr_eq(&old, node) {
                 open.push_back(old);
             } else if let Some(mut h) = old.handle.try_lock() {
                 *h = None;
@@ -334,6 +353,8 @@ pub fn fil_space_create(name: &str, id: space_id_t, flags: u32, purpose: fil_typ
         size_in_header: AtomicU32::new(0),
         free_limit: AtomicU32::new(0),
         free_len: AtomicU32::new(0),
+        n_reserved_extents: AtomicU32::new(0),
+        autoextend_size_in_bytes: AtomicU64::new(0),
         stop_new_ops: AtomicBool::new(false),
     });
     let mut m = fil_system().spaces.write();
@@ -352,6 +373,7 @@ pub fn fil_node_create(space: &fil_space_t, name: &str, size: page_no_t) {
         handle: Mutex::new(None),
         modification_counter: AtomicU64::new(0),
         flush_counter: Mutex::new(0),
+        is_being_extended: Mutex::new(()),
     }));
     space.size.fetch_add(size, AcqRel);
 }
@@ -368,8 +390,9 @@ pub fn fil_io_write(id: page_id_t, buf: &[u8]) -> DbResult<()> {
     let space = fil_space_get(id.space).ok_or(dberr_t::DB_TABLESPACE_DELETED)?;
     let (node, n) = space.node(id.page_no).ok_or(dberr_t::DB_ERROR)?;
     let file = fil_system().file(&node)?;
-    node.modification_counter.fetch_add(1, AcqRel);
     os_file_write(&file, buf, n as u64 * buf.len() as u64)?;
+    // After the write: an fsync covers what is counted when it begins.
+    node.modification_counter.fetch_add(1, AcqRel);
     if !space.is_temporary() {
         fil_system().unflushed.lock().insert(space.id);
     }
@@ -379,13 +402,14 @@ pub fn fil_io_write(id: page_id_t, buf: &[u8]) -> DbResult<()> {
 /// Brings the writes to the tablespace so far to the disk.
 pub fn fil_flush(id: space_id_t) {
     use srv_unix_flush_t::*;
-    fil_system().unflushed.lock().remove(&id);
-    if matches!(srv_unix_file_flush_method(), NOSYNC | O_DIRECT_NO_FSYNC) {
+    let unflushed = &fil_system().unflushed;
+    let space = fil_space_get(id);
+    let Some(space) = space.filter(|_| !matches!(srv_unix_file_flush_method(), NOSYNC | O_DIRECT_NO_FSYNC)) else {
+        unflushed.lock().remove(&id);
         return;
-    }
-    let Some(space) = fil_space_get(id) else { return };
+    };
     let files = space.files.read().clone();
-    for node in files {
+    for node in &files {
         let want = node.modification_counter.load(Acquire);
         // Who comes while another thread syncs waits for it, and may find its own writes covered.
         let mut done = node.flush_counter.lock();
@@ -393,16 +417,91 @@ pub fn fil_flush(id: space_id_t) {
             continue;
         }
         let upto = node.modification_counter.load(Acquire);
-        if let Ok(f) = fil_system().file(&node) {
+        if let Ok(f) = fil_system().file(node) {
             os_file_flush(&f);
         }
         *done = upto;
+    }
+    // Who looks for unflushed files must not miss one whose fsync has not ended.
+    let mut unflushed = unflushed.lock();
+    if files
+        .iter()
+        .all(|n| *n.flush_counter.lock() == n.modification_counter.load(Acquire))
+    {
+        unflushed.remove(&id);
     }
 }
 
 pub fn fil_flush_file_spaces() {
     let ids: Vec<_> = fil_system().unflushed.lock().iter().copied().collect();
     ids.into_iter().for_each(fil_flush);
+}
+
+/// `fil_op_write_log`
+fn fil_op_write_log(typ: u8, space_id: space_id_t, path: &str, new_path: Option<&str>, flags: u32) -> lsn_t {
+    let mut mtr = mtr_t::start();
+    mlog_write_initial_log_record_low(&mut mtr.log, typ, space_id, 0);
+    let log = &mut mtr.log.buf;
+    if typ == MLOG_FILE_CREATE {
+        log.extend_from_slice(&flags.to_be_bytes());
+    }
+    for p in std::iter::once(path).chain(new_path) {
+        log.extend_from_slice(&(p.len() as u16 + 1).to_be_bytes());
+        log.extend_from_slice(p.as_bytes());
+        log.push(0);
+    }
+    mtr.commit();
+    mtr.commit_lsn()
+}
+
+/// `fil_write_initial_pages`: page 0 of a new file; the other pages are zeros.
+fn fil_write_initial_pages(file: &File, size: page_no_t, space_id: space_id_t, flags: u32) -> DbResult<()> {
+    let page_size = page_size_t::from_flags(flags);
+    os_file_set_size(file, 0, size as u64 * page_size.physical as u64)?;
+    let mut page = aligned_buf_t::new(page_size.physical);
+    fsp_header_init_fields(&mut page, space_id, flags);
+    mach_write_to_4(&mut page, FIL_PAGE_SPACE_ID, space_id);
+    mach_write_to_4(&mut page, FIL_PAGE_SRV_VERSION, DD_SPACE_CURRENT_SRV_VERSION);
+    mach_write_to_4(&mut page, FIL_PAGE_SPACE_VERSION, DD_SPACE_CURRENT_SPACE_VERSION);
+    buf_flush_init_for_writing(&mut page, 0, srv_checksum_algorithm_t::CRC32, false);
+    os_file_write(file, &page, 0)?;
+    os_file_flush(file);
+    Ok(())
+}
+
+/// `fil_ibd_create`, `fil_ibt_create`: a new tablespace with its file. The caller makes the header with
+/// `fsp_header_init()`.
+pub fn fil_create_tablespace(
+    space_id: space_id_t,
+    name: &str,
+    path: &str,
+    flags: u32,
+    size: page_no_t,
+    typ: fil_type_t,
+) -> DbResult<Arc<fil_space_t>> {
+    if page_size_t::from_flags(flags).is_compressed || flags & FSP_FLAGS_MASK_ENCRYPTION != 0 {
+        return Err(dberr_t::DB_UNSUPPORTED);
+    }
+    let full = fil_system().path(path);
+    if let Some(d) = full.parent() {
+        std::fs::create_dir_all(d).map_err(|e| os_file_error(&e))?;
+    }
+    let file = os_file_create(&full, true, OS_DATA_FILE, false).map_err(|e| os_file_error(&e))?;
+    let made = fil_write_initial_pages(&file, size, space_id, flags)
+        .and_then(|()| fil_space_create(name, space_id, flags, typ).ok_or(dberr_t::DB_TABLESPACE_EXISTS));
+    let space = match made {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&full);
+            return Err(e);
+        }
+    };
+    os_dir_flush(&full);
+    fil_node_create(&space, path, size);
+    if typ != FIL_TYPE_TEMPORARY {
+        fil_op_write_log(MLOG_FILE_CREATE, space_id, path, None, flags);
+    }
+    Ok(space)
 }
 
 /// `fil_ibd_open`: makes a tablespace known whose file is there.
@@ -475,4 +574,123 @@ pub fn fil_space_free(space_id: space_id_t) -> Option<Arc<fil_space_t>> {
     s.open.lock().retain(|n| !files.iter().any(|f| Arc::ptr_eq(f, n)));
     drop(files);
     Some(space)
+}
+
+/// `fil_delete_tablespace`
+pub fn fil_delete_tablespace(space_id: space_id_t) -> DbResult<()> {
+    let space = fil_space_get(space_id).ok_or(dberr_t::DB_TABLESPACE_NOT_FOUND)?;
+    space.stop_new_ops.store(true, Release);
+    crate::buf0buf::buf_pool().LRU_remove_pages(space_id);
+    let path = space.path();
+    if space.purpose != FIL_TYPE_TEMPORARY {
+        // The file must not go before the log says so.
+        log_write_up_to(fil_op_write_log(MLOG_FILE_DELETE, space_id, &path, None, 0));
+    }
+    fil_space_free(space_id);
+    let full = fil_system().path(&path);
+    std::fs::remove_file(&full).map_err(|e| os_file_error(&e))?;
+    os_dir_flush(&full);
+    Ok(())
+}
+
+/// `fil_rename_tablespace`
+pub fn fil_rename_tablespace(space_id: space_id_t, new_name: &str, new_path: &str) -> DbResult<()> {
+    let space = fil_space_acquire(space_id)?;
+    let (from, to) = (space.path(), fil_system().path(new_path));
+    if to.exists() {
+        return Err(dberr_t::DB_TABLESPACE_EXISTS);
+    }
+    if let Some(d) = to.parent() {
+        std::fs::create_dir_all(d).map_err(|e| os_file_error(&e))?;
+    }
+    if !space.is_temporary() {
+        log_write_up_to(fil_op_write_log(MLOG_FILE_RENAME, space_id, &from, Some(new_path), 0));
+    }
+    // An open handle stays good through a rename.
+    let files = space.files.read();
+    let mut name = files[0].name.lock();
+    std::fs::rename(fil_system().path(&from), &to).map_err(|e| os_file_error(&e))?;
+    os_dir_flush(&to);
+    *name = new_path.to_owned();
+    *space.name.lock() = new_name.to_owned();
+    Ok(())
+}
+
+/// `fil_space_extend`: until the tablespace has `size` pages. False if the disk is full.
+pub fn fil_space_extend(space: &fil_space_t, size: page_no_t) -> bool {
+    let node = space.files.read().last().expect("a tablespace has a file").clone();
+    let _g = node.is_being_extended.lock();
+    if size <= space.size() {
+        return true;
+    }
+    let phy = space.page_size().physical as u64;
+    let Ok(file) = fil_system().file(&node) else {
+        return false;
+    };
+    let Ok(start) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let node_size = node.size.load(Relaxed) + (size - space.size());
+    let want = node_size as u64 * phy;
+    if want > start {
+        if !recv_recovery_is_on() && !space.is_temporary() {
+            let mut mtr = mtr_t::start();
+            mlog_write_initial_log_record_low(&mut mtr.log, MLOG_FILE_EXTEND, space.id, 0);
+            mtr.log.buf.extend_from_slice(&start.to_be_bytes());
+            mtr.log.buf.extend_from_slice(&(want - start).to_be_bytes());
+            mtr.commit();
+        }
+        if os_file_set_size(&file, start, want - start).is_err() {
+            return false;
+        }
+        node.modification_counter.fetch_add(1, AcqRel);
+        if !space.is_temporary() {
+            os_file_flush(&file);
+        }
+    }
+    node.size.store(node_size, Release);
+    space.size.store(size, Release);
+    true
+}
+
+/// Makes the tablespace as large as its last file is: recovery extends files before it reads their pages.
+pub fn fil_space_extend_file(space: &fil_space_t, offset: u64, len: u64) -> DbResult<()> {
+    let node = space.files.read().last().expect("a tablespace has a file").clone();
+    let phy = space.page_size().physical as u64;
+    let file = fil_system().file(&node)?;
+    let now = file.metadata().map_err(|e| os_file_error(&e))?.len();
+    if offset + len > now {
+        os_file_set_size(&file, now, offset + len - now)?;
+        os_file_flush(&file);
+    }
+    let pages = (now.max(offset + len) / phy) as page_no_t;
+    let old = node.size.swap(pages, AcqRel);
+    space.size.fetch_add(pages.wrapping_sub(old), AcqRel);
+    Ok(())
+}
+
+/// `fil_space_reserve_free_extents`
+pub fn fil_space_reserve_free_extents(space: &fil_space_t, n_free_now: u32, n_to_reserve: u32) -> bool {
+    space
+        .n_reserved_extents
+        .try_update(AcqRel, Acquire, |n| {
+            (n + n_to_reserve <= n_free_now).then_some(n + n_to_reserve)
+        })
+        .is_ok()
+}
+
+pub fn fil_space_release_free_extents(space: &fil_space_t, n: u32) {
+    space.n_reserved_extents.fetch_sub(n, AcqRel);
+}
+
+/// `fil_write_flushed_lsn`: marks the system tablespace as closed cleanly at `lsn`.
+pub fn fil_write_flushed_lsn(lsn: lsn_t) -> DbResult<()> {
+    let id = page_id_t::new(TRX_SYS_SPACE, 0);
+    let mut page = aligned_buf_t::new(srv_page_size());
+    fil_io_read(id, &mut page)?;
+    mach_write_to_8(&mut page, FIL_PAGE_FILE_FLUSH_LSN, lsn);
+    // The checksum does not cover the field.
+    fil_io_write(id, &page)?;
+    fil_flush(TRX_SYS_SPACE);
+    Ok(())
 }

@@ -1,0 +1,333 @@
+// Copyright (c) 1995, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/mtr/mtr0mtr.cc, storage/innobase/include/mtr0mtr.h,
+// storage/innobase/include/mtr0mtr.ic.
+//! Mini-transactions: a group of page changes that recovery makes all or not at all. A [`mtr_t`] keeps the pages and
+//! latches it takes until it commits; then its redo records go to the log as one piece and the changed pages to the
+//! flush list. Dropping it commits: what was changed in memory must reach the log, also when an error ends the work.
+//!
+//! A page is named by its [`block_t`], its place in the mini-transaction's memo. A page asked for twice is latched once.
+
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use crate::buf0buf::*;
+use crate::db0err::*;
+use crate::dict0mem::*;
+use crate::fil0fil::*;
+use crate::log0log::*;
+use crate::mtr0log::*;
+use crate::mtr0types::*;
+use crate::sync0rw::*;
+use crate::univ::*;
+
+/// A page held by a mini-transaction
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct block_t(u32);
+
+enum mtr_memo_slot_t {
+    Page {
+        guard: buf_page_guard,
+        /// How often it was asked for and not released
+        fix: u32,
+    },
+    Index(Arc<dict_index_state>, u32),
+    Space(Arc<fil_space_t>, u32),
+    Released,
+}
+use mtr_memo_slot_t::*;
+
+thread_local! {
+    /// Buffers of finished mini-transactions, for the next ones of the thread
+    static SPARE: RefCell<Vec<(Vec<u8>, Vec<mtr_memo_slot_t>)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub struct mtr_t {
+    pub log: mlog_t,
+    memo: Vec<mtr_memo_slot_t>,
+    commit_lsn: lsn_t,
+    active: bool,
+    not_send: PhantomData<*const ()>,
+}
+
+impl mtr_t {
+    pub fn start() -> Self {
+        let (buf, memo) = SPARE.with_borrow_mut(Vec::pop).unwrap_or_default();
+        mtr_t {
+            log: mlog_t::new(buf, MTR_LOG_ALL),
+            memo,
+            commit_lsn: 0,
+            active: true,
+            not_send: PhantomData,
+        }
+    }
+
+    /// For pages of a tablespace without redo if `temporary`
+    pub fn start_for(temporary: bool) -> Self {
+        let mut mtr = Self::start();
+        if temporary {
+            mtr.log.mode = MTR_LOG_NO_REDO;
+        }
+        mtr
+    }
+
+    /// Commits and begins anew with the same logging.
+    pub fn restart(&mut self) {
+        let mode = self.log.mode;
+        self.commit();
+        *self = Self::start();
+        self.log.mode = mode;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// End of the redo of the committed mini-transaction, 0 if it wrote none
+    pub fn commit_lsn(&self) -> lsn_t {
+        self.commit_lsn
+    }
+
+    fn find(&self, id: page_id_t) -> Option<usize> {
+        self.memo
+            .iter()
+            .position(|s| matches!(s, Page { guard, .. } if guard.id() == id))
+    }
+
+    /// The page, if the mini-transaction holds it
+    pub fn memo_contains_page(&self, id: page_id_t) -> Option<block_t> {
+        self.find(id).map(|i| block_t(i as u32))
+    }
+
+    pub fn latch_of(&self, b: block_t) -> u32 {
+        self.guard(b).latch()
+    }
+
+    fn push_page(&mut self, guard: buf_page_guard) -> block_t {
+        self.memo.push(Page { guard, fix: 1 });
+        block_t(self.memo.len() as u32 - 1)
+    }
+
+    /// `buf_page_get_gen`. A page held in S cannot be asked for in X: another reader could be waiting for the same.
+    pub fn page_get_gen(&mut self, id: page_id_t, latch: u32, mode: Page_fetch) -> DbResult<Option<block_t>> {
+        debug_assert!(self.active);
+        if let Some(i) = self.find(id) {
+            let Page { guard, fix } = &mut self.memo[i] else {
+                unreachable!()
+            };
+            match (guard.latch(), latch) {
+                (RW_X_LATCH, _)
+                | (_, RW_NO_LATCH)
+                | (RW_S_LATCH | RW_SX_LATCH, RW_S_LATCH)
+                | (RW_SX_LATCH, RW_SX_LATCH) => (),
+                (RW_SX_LATCH, RW_X_LATCH) => guard.upgrade_to_x(),
+                (have, want) => panic!("{id} held with latch {have} and asked for with {want}"),
+            }
+            *fix += 1;
+            return Ok(Some(block_t(i as u32)));
+        }
+        Ok(buf_pool().page_get_gen(id, latch, mode)?.map(|g| self.push_page(g)))
+    }
+
+    /// `buf_page_get`
+    #[inline]
+    pub fn page_get(&mut self, id: page_id_t, latch: u32) -> DbResult<block_t> {
+        self.page_get_gen(id, latch, Page_fetch::NORMAL)?
+            .ok_or(dberr_t::DB_ERROR)
+    }
+
+    /// `buf_page_optimistic_get`
+    pub fn page_optimistic_get(&mut self, id: page_id_t, latch: u32, hint: buf_hint_t) -> Option<block_t> {
+        if self.find(id).is_some() {
+            return None;
+        }
+        let g = buf_pool().page_optimistic_get(id, latch, hint)?;
+        Some(self.push_page(g))
+    }
+
+    /// `buf_page_create`: a page whose contents the caller makes. X-latched.
+    pub fn page_create(&mut self, id: page_id_t) -> DbResult<block_t> {
+        if self.find(id).is_some() {
+            return self.page_get(id, RW_X_LATCH);
+        }
+        let g = buf_pool().page_create(id)?;
+        Ok(self.push_page(g))
+    }
+
+    #[inline]
+    fn guard(&self, b: block_t) -> &buf_page_guard {
+        match &self.memo[b.0 as usize] {
+            Page { guard, .. } => guard,
+            _ => panic!("a page used after its release"),
+        }
+    }
+
+    fn guard_mut(&mut self, b: block_t) -> &mut buf_page_guard {
+        match &mut self.memo[b.0 as usize] {
+            Page { guard, .. } => guard,
+            _ => panic!("a page used after its release"),
+        }
+    }
+
+    pub fn id(&self, b: block_t) -> page_id_t {
+        self.guard(b).id()
+    }
+
+    pub fn hint(&self, b: block_t) -> buf_hint_t {
+        self.guard(b).hint()
+    }
+
+    #[inline]
+    pub fn page(&self, b: block_t) -> &[u8] {
+        self.guard(b).data()
+    }
+
+    /// The page to be changed, and the log to say so to
+    #[inline]
+    pub fn page_mut(&mut self, b: block_t) -> (&mut [u8], &mut mlog_t) {
+        match &mut self.memo[b.0 as usize] {
+            Page { guard, .. } => (guard.data_mut(), &mut self.log),
+            _ => panic!("a page used after its release"),
+        }
+    }
+
+    /// Two different pages, the second to be changed
+    pub fn pages(&mut self, from: block_t, to: block_t) -> (&[u8], &mut [u8], &mut mlog_t) {
+        let slots = self.memo.get_disjoint_mut([from.0 as usize, to.0 as usize]);
+        match slots {
+            Ok([Page { guard: f, .. }, Page { guard: t, .. }]) => (f.data(), t.data_mut(), &mut self.log),
+            _ => panic!("the same page twice, or a released one"),
+        }
+    }
+
+    /// `buf_block_modify_clock_inc`: records of the page have moved or gone.
+    pub fn modify_clock_inc(&mut self, b: block_t) {
+        self.guard_mut(b).modify_clock_inc();
+    }
+
+    pub fn dbg_add_level(&self, b: block_t, level: crate::sync0types::latch_level_t) {
+        self.guard(b).dbg_add_level(level);
+    }
+
+    fn index_lock(&mut self, index: &dict_index_t, latch: u32) {
+        index.state.lock.lock(latch);
+        self.memo.push(Index(index.state.clone(), latch));
+    }
+
+    /// `mtr_s_lock(dict_index_get_lock(index))`
+    pub fn s_lock_index(&mut self, index: &dict_index_t) {
+        self.index_lock(index, RW_S_LATCH);
+    }
+
+    pub fn x_lock_index(&mut self, index: &dict_index_t) {
+        self.index_lock(index, RW_X_LATCH);
+    }
+
+    pub fn sx_lock_index(&mut self, index: &dict_index_t) {
+        self.index_lock(index, RW_SX_LATCH);
+    }
+
+    /// `mtr_memo_contains_flagged(dict_index_get_lock(index), SX | X)`
+    pub fn owns_index(&self, index: &dict_index_t) -> bool {
+        index.state.lock.own(RW_X_LATCH) || index.state.lock.own(RW_SX_LATCH)
+    }
+
+    pub fn x_lock_space(&mut self, space: &Arc<fil_space_t>) {
+        space.latch.x_lock();
+        self.memo.push(Space(space.clone(), RW_X_LATCH));
+    }
+
+    pub fn s_lock_space(&mut self, space: &Arc<fil_space_t>) {
+        space.latch.s_lock();
+        self.memo.push(Space(space.clone(), RW_S_LATCH));
+    }
+
+    /// A place in the memo to release to
+    pub fn get_savepoint(&self) -> usize {
+        self.memo.len()
+    }
+
+    fn release_slot(&mut self, i: usize, start: lsn_t, end: lsn_t) {
+        match std::mem::replace(&mut self.memo[i], Released) {
+            Page { mut guard, .. } => {
+                if guard.is_modified() {
+                    guard.note_modification(start, end);
+                }
+            }
+            Index(l, latch) => l.lock.unlock(latch),
+            Space(s, latch) => s.latch.unlock(latch),
+            Released => (),
+        }
+    }
+
+    /// `release_block_at_savepoint`, `btr_leaf_page_release`: gives up one use of the page. It stays latched while there
+    /// are others, and until the commit if it was changed.
+    pub fn release_page(&mut self, b: block_t) {
+        let i = b.0 as usize;
+        let Page { guard, fix } = &mut self.memo[i] else {
+            panic!("a page released twice")
+        };
+        *fix = fix.saturating_sub(1);
+        if *fix == 0 && !guard.is_modified() {
+            self.memo[i] = Released;
+        }
+    }
+
+    /// `release_s_latch_at_savepoint`: everything from `from` up to `to` that was not changed
+    pub fn release_between(&mut self, from: usize, to: usize) {
+        for i in (from..to).rev() {
+            if !matches!(&self.memo[i], Page { guard, .. } if guard.is_modified()) {
+                self.release_slot(i, 0, 0);
+            }
+        }
+    }
+
+    /// `mtr_t::commit`
+    pub fn commit(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let modified = |s: &mtr_memo_slot_t| matches!(s, Page { guard, .. } if guard.is_modified());
+        if self.log.is_empty() {
+            debug_assert!(
+                self.log.mode != MTR_LOG_ALL || !self.memo.iter().any(modified) || std::thread::panicking(),
+                "a page was changed without redo"
+            );
+        } else {
+            if self.log.n_recs <= 1 {
+                self.log.buf[0] |= MLOG_SINGLE_REC_FLAG;
+            } else {
+                self.log.buf.push(MLOG_MULTI_REC_END);
+            }
+            let written = log_sys().append(&self.log.buf);
+            self.commit_lsn = written.end_lsn;
+            for i in (0..self.memo.len()).rev() {
+                if let Page { guard, .. } = &mut self.memo[i]
+                    && guard.is_modified()
+                {
+                    guard.note_modification(written.start_lsn, written.end_lsn);
+                }
+            }
+            drop(written);
+        }
+        for i in (0..self.memo.len()).rev() {
+            self.release_slot(i, 0, 0);
+        }
+        self.memo.clear();
+        let spare = (std::mem::take(&mut self.log.buf), std::mem::take(&mut self.memo));
+        if spare.0.capacity() <= 256 * 1024 {
+            SPARE.with_borrow_mut(|s| {
+                if s.len() < 4 {
+                    s.push(spare);
+                }
+            });
+        }
+    }
+}
+
+impl Drop for mtr_t {
+    fn drop(&mut self) {
+        self.commit();
+    }
+}

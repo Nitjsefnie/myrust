@@ -2,9 +2,12 @@
 // Ported from MySQL 9.7.4, storage/innobase/include/trx0undo.h, storage/innobase/include/trx0undo.ic.
 //! Layout of undo log pages, and what a roll pointer consists of.
 
+use crate::fil0types::*;
 use crate::fsp0fsp::FSEG_PAGE_DATA;
 use crate::fut0lst::*;
 use crate::mach0data::*;
+use crate::mtr0log::*;
+use crate::mtr0types::*;
 use crate::page0page::FSEG_HEADER_SIZE;
 use crate::univ::*;
 
@@ -95,4 +98,61 @@ pub fn trx_undo_logs(page: &[u8]) -> Vec<usize> {
         o = mach_read_from_2(page, o + TRX_UNDO_PREV_LOG);
     }
     logs
+}
+
+/// `trx_undo_page_init`
+pub fn trx_undo_page_init(page: &mut [u8], typ: usize, log: &mut mlog_t) {
+    let start = TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_HDR_SIZE;
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_TYPE, typ);
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_START, start);
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_FREE, start);
+    fil_page_set_type(page, FIL_PAGE_UNDO_LOG);
+    if let Some(b) = mlog_open(log, page, MLOG_UNDO_INIT) {
+        mach_write_compressed(b, typ as u32);
+    }
+}
+
+fn trx_undo_header_log(page: &[u8], typ: mlog_id_t, trx_id: trx_id_t, log: &mut mlog_t) {
+    if let Some(b) = mlog_open(log, page, typ) {
+        mach_u64_write_compressed(b, trx_id);
+    }
+}
+
+/// `trx_undo_header_create`: a header for the log of a transaction behind the logs on the segment's first page
+pub fn trx_undo_header_create(page: &mut [u8], trx_id: trx_id_t, log: &mut mlog_t) -> usize {
+    let free = mach_read_from_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_FREE);
+    let new_free = free + TRX_UNDO_LOG_OLD_HDR_SIZE;
+    assert!(free + TRX_UNDO_LOG_GTID_XA_HDR_SIZE < page.len() - 100);
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_START, new_free);
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_FREE, new_free);
+    mach_write_to_2(page, TRX_UNDO_SEG_HDR + TRX_UNDO_STATE, TRX_UNDO_ACTIVE);
+    let prev_log = mach_read_from_2(page, TRX_UNDO_SEG_HDR + TRX_UNDO_LAST_LOG);
+    if prev_log != 0 {
+        mach_write_to_2(page, prev_log + TRX_UNDO_NEXT_LOG, free);
+    }
+    mach_write_to_2(page, TRX_UNDO_SEG_HDR + TRX_UNDO_LAST_LOG, free);
+    mach_write_to_2(page, free + TRX_UNDO_DEL_MARKS, 1);
+    mach_write_to_8(page, free + TRX_UNDO_TRX_ID, trx_id);
+    mach_write_to_2(page, free + TRX_UNDO_LOG_START, new_free);
+    page[free + TRX_UNDO_FLAGS] = 0;
+    page[free + TRX_UNDO_DICT_TRANS] = 0;
+    mach_write_to_2(page, free + TRX_UNDO_NEXT_LOG, 0);
+    mach_write_to_2(page, free + TRX_UNDO_PREV_LOG, prev_log);
+    trx_undo_header_log(page, MLOG_UNDO_HDR_CREATE, trx_id, log);
+    free
+}
+
+/// `trx_undo_insert_header_reuse`: the one header of a segment of inserts, whose old log nobody needs
+pub fn trx_undo_insert_header_reuse(page: &mut [u8], trx_id: trx_id_t, log: &mut mlog_t) -> usize {
+    let free = TRX_UNDO_SEG_HDR + TRX_UNDO_SEG_HDR_SIZE;
+    let new_free = free + TRX_UNDO_LOG_OLD_HDR_SIZE;
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_START, new_free);
+    mach_write_to_2(page, TRX_UNDO_PAGE_HDR + TRX_UNDO_PAGE_FREE, new_free);
+    mach_write_to_2(page, TRX_UNDO_SEG_HDR + TRX_UNDO_STATE, TRX_UNDO_ACTIVE);
+    mach_write_to_8(page, free + TRX_UNDO_TRX_ID, trx_id);
+    mach_write_to_2(page, free + TRX_UNDO_LOG_START, new_free);
+    page[free + TRX_UNDO_FLAGS] = 0;
+    page[free + TRX_UNDO_DICT_TRANS] = 0;
+    trx_undo_header_log(page, MLOG_UNDO_HDR_REUSE, trx_id, log);
+    free
 }

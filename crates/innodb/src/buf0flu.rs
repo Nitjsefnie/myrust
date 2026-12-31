@@ -17,6 +17,7 @@ use crate::buf0dblwr::*;
 use crate::buf0lru::*;
 use crate::db0err::*;
 use crate::fil0fil::*;
+use crate::fsp0types::*;
 use crate::sync0debug::*;
 use crate::sync0rw::*;
 use crate::univ::*;
@@ -237,11 +238,6 @@ impl buf_pool_t {
         }
         fil_flush_file_spaces();
     }
-}
-
-/// `fsp_is_system_temporary`: the tablespace whose pages have no checksum
-fn fsp_is_system_temporary(space: space_id_t) -> bool {
-    space == 0xFFFF_FFFD
 }
 
 struct page_cleaner_t {

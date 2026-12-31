@@ -183,6 +183,11 @@ impl Pages {
         self.pages.is_empty()
     }
 
+    /// The tablespaces that have copies
+    pub fn space_ids(&self) -> std::collections::BTreeSet<space_id_t> {
+        self.pages.keys().map(|id| id.space).collect()
+    }
+
     /// `recv::Pages::recover`: writes the copy over each page of the tablespace that is damaged, or still zeros. Returns
     /// how many. Before the buffer pool reads any of them.
     pub fn recover(&self, space: &fil_space_t) -> DbResult<usize> {

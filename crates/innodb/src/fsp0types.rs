@@ -58,6 +58,23 @@ pub fn fsp_is_shared_tablespace(flags: u32) -> bool {
     flags & FSP_FLAGS_MASK_SHARED != 0
 }
 
+/// `dict_sys_t::s_temp_space_id`
+pub const SRV_TMP_SPACE_ID: space_id_t = 0xFFFF_FFFD;
+/// `dict_sys_t::s_dict_space_id`: `mysql.ibd`
+pub const DICT_SPACE_ID: space_id_t = 0xFFFF_FFFE;
+/// `dict_sys_t::s_log_space_id`
+pub const DICT_LOG_SPACE_ID: space_id_t = 0xFFFF_FFF0;
+/// Undo tablespaces take their numbers downwards from here: `dict_sys_t::s_min_undo_space_id`
+pub const DICT_MIN_UNDO_SPACE_ID: space_id_t = DICT_LOG_SPACE_ID - FSP_MAX_UNDO_TABLESPACES as u32 * 400000;
+
+pub fn fsp_is_system_temporary(space: space_id_t) -> bool {
+    space == SRV_TMP_SPACE_ID
+}
+
+pub fn fsp_is_undo_tablespace(space: space_id_t) -> bool {
+    space == TRX_SYS_SPACE || (DICT_MIN_UNDO_SPACE_ID..DICT_LOG_SPACE_ID).contains(&space)
+}
+
 fn page_size_to_ssize(page_size: usize) -> u32 {
     page_size
         .next_power_of_two()

@@ -14,15 +14,17 @@
 //!    [`row0sel::row_sel_field_store_in_mysql_format`] and [`row0mysql::row_mysql_store_col_in_innobase_format`]
 //!    convert single values from and to the form of MySQL's record buffer.
 //!
-//! 5. Pages in memory: `fil0fil::fil_init`, `buf0dblwr::Pages` to mend torn pages after a crash, `buf0buf::buf_pool_init`,
-//!    then `buf0flu::buf_flush_page_cleaner::start`. From then on any thread gets a page with
-//!    [`buf0buf::buf_pool_t::page_get`], as a guard that holds its latch. To stop: stop the cleaner, `flush_sync`,
-//!    `buf_pool_free`, `fil_close_all_files`.
+//! 5. `srv0start::srv_start` opens a data directory, applies its redo log if it was not closed cleanly, and starts the
+//!    buffer pool, the page cleaner and the checkpointer; `srv_t::shutdown` closes the directory. Nothing is rolled back.
+//! 6. Pages are read and changed through a [`mtr0mtr::mtr_t`], which logs the changes. Before one that changes pages,
+//!    and without any latch, comes `log_sys().free_check()`.
 //!
-//! The redo log, B-tree changes and transactions come on top.
+//! B-tree changes, the allocation of pages and transactions come on top.
 
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
+pub mod btr0btr;
+pub mod btr0cur;
 pub mod buf0buf;
 pub mod buf0checksum;
 pub mod buf0dblwr;
@@ -39,19 +41,30 @@ pub mod fil0types;
 pub mod fsp0fsp;
 pub mod fsp0types;
 pub mod fut0lst;
+pub mod ibuf0ibuf;
 pub mod lob0lob;
+pub mod log0files_io;
+pub mod log0log;
+pub mod log0recv;
 pub mod mach0data;
+pub mod mtr0log;
+pub mod mtr0mtr;
+pub mod mtr0types;
 pub mod os0file;
+pub mod page0cur;
 pub mod page0page;
 pub mod rem0cmp;
 pub mod rem0rec;
 pub mod row0mysql;
 pub mod row0row;
 pub mod row0sel;
+pub mod row0upd;
+pub mod srv0start;
 pub mod sync0debug;
 pub mod sync0rw;
 pub mod sync0sync;
 pub mod sync0types;
+pub mod trx0rec;
 pub mod trx0sys;
 pub mod trx0undo;
 pub mod univ;

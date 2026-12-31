@@ -56,6 +56,8 @@ fn key_col<'a>(table: &'a dict_table_def, k: &(usize, bool, u32, bool)) -> &'a d
 
 fn dict_mem_index_create(table: &Arc<dict_table_def>, spec: &IndexSpec) -> dict_index_t {
     dict_index_t {
+        state: Default::default(),
+        log_index: Default::default(),
         id: spec.id,
         name: spec.name.clone(),
         table: table.clone(),
@@ -287,4 +289,88 @@ pub fn dict_index_build_data_tuple(index: &dict_index_t, p: &[u8], rec: usize, n
     dict_index_copy_types(&mut tuple, index, n_fields);
     rec_copy_prefix_to_dtuple(&mut tuple, p, rec, index, n_fields);
     tuple
+}
+
+/// The index of a redo record (`mlog_parse_index_v1`): `n` fields without names, those with a known place in `phy`.
+pub(crate) fn dict_index_build_for_recovery(
+    cols: Vec<dict_col_t>,
+    mut phy: Vec<Option<u16>>,
+    n: usize,
+    n_uniq: usize,
+    inst_cols: usize,
+    is_comp: bool,
+    is_versioned: bool,
+) -> Option<Arc<dict_index_t>> {
+    let count = |f: fn(&dict_col_t) -> bool| cols.iter().filter(|c| f(c)).count();
+    let (n_added, n_dropped) = (
+        count(dict_col_t::is_instant_added),
+        count(dict_col_t::is_instant_dropped),
+    );
+    let versions = cols.iter().flat_map(|c| [c.version_added, c.version_dropped]);
+    let mut def = dict_table_def {
+        flags: is_comp as u32 * DICT_TF_COMPACT,
+        n_cols: n + DATA_N_SYS_COLS - n_dropped,
+        current_row_version: versions.filter(|&v| v != INVALID_ROW_VERSION).max().unwrap_or(0),
+        initial_col_count: n - n_added,
+        current_col_count: n - n_dropped,
+        total_col_count: n,
+        m_upgraded_instant: inst_cols > 0,
+        ..Default::default()
+    };
+    def.n_instant_cols = if inst_cols > 0 {
+        inst_cols + DATA_N_SYS_COLS
+    } else {
+        def.n_cols
+    };
+    let clustered = n_uniq != n || is_versioned || inst_cols > 0;
+    let spec = IndexSpec {
+        id: 0,
+        name: String::new(),
+        typ: if clustered { DICT_CLUSTERED } else { 0 },
+        space: 0,
+        page: 0,
+        key: Vec::new(),
+    };
+    let version = def.current_row_version;
+    let mut index = dict_mem_index_create(&Arc::new(def), &spec);
+    index.n_uniq = n_uniq;
+    for c in &cols {
+        dict_index_add_col(&mut index, c, 0, true);
+    }
+    index.n_fields = n - n_dropped;
+    if is_versioned {
+        let mut taken = vec![false; n];
+        for &p in phy.iter().flatten() {
+            *taken.get_mut(p as usize)? = true;
+        }
+        let mut shift = 0isize;
+        for (i, p) in phy.iter_mut().enumerate() {
+            if p.is_some() {
+                shift -= (cols[i].is_instant_added() && !cols[i].is_instant_dropped()) as isize;
+                continue;
+            }
+            let mut pos = i.checked_add_signed(shift)?;
+            while *taken.get(pos)? {
+                pos += 1;
+            }
+            taken[pos] = true;
+            *p = Some(pos as u16);
+        }
+        index.row_versions = true;
+        index.fields_array = vec![0; n];
+        for (i, p) in phy.iter().enumerate() {
+            let p = (*p)?;
+            index.fields[i].phy_pos = p;
+            index.fields_array[p as usize] = i as u16;
+        }
+    }
+    if clustered && (is_versioned || inst_cols > 0) {
+        index.create_nullables(version);
+    }
+    index.n_instant_nullable = index.n_nullable;
+    if inst_cols > 0 {
+        index.instant_cols = true;
+        index.n_instant_nullable = index.calculate_n_instant_nullable(index.get_instant_fields());
+    }
+    Some(Arc::new(index))
 }

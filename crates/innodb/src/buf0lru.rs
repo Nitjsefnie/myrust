@@ -262,7 +262,6 @@ impl buf_pool_t {
     }
 
     pub(crate) fn evict_all(&self) {
-        assert_eq!(self.flush_list.enter().len(), 0, "dirty pages at shutdown");
         self.remove_pages(|_| true);
     }
 

@@ -194,6 +194,12 @@ pub fn buf_pool_init(size: usize, dblwr: dblwr_t, log_write_up_to: fn(lsn_t)) ->
 
 /// `buf_pool_free_all`: gives the memory back. Every page must be clean and nobody have a guard.
 pub fn buf_pool_free() {
+    assert_eq!(buf_pool().n_dirty(), 0, "dirty pages at shutdown");
+    buf_pool_discard();
+}
+
+/// The same with changes thrown away, as a crash does
+pub fn buf_pool_discard() {
     let pool = buf_pool();
     buf_pool_global.clear();
     pool.evict_all();
@@ -571,6 +577,11 @@ impl buf_page_guard {
 
     pub fn is_dirty(&self) -> bool {
         self.block.is_dirty()
+    }
+
+    /// `buf_page_get_newest_modification`: up to where the log is in the page
+    pub fn newest_modification(&self) -> lsn_t {
+        self.block.newest_modification.load(Relaxed)
     }
 
     /// `buf_block_get_frame`

@@ -37,6 +37,13 @@ impl aligned_buf_t {
     }
 }
 
+/// `buf_frame_copy` to a buffer of its own
+pub fn aligned_copy(from: &[u8]) -> aligned_buf_t {
+    let mut b = aligned_buf_t::new(from.len());
+    b.copy_from_slice(from);
+    b
+}
+
 impl Drop for aligned_buf_t {
     fn drop(&mut self) {
         // SAFETY: allocated in new() with this layout.

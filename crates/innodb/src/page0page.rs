@@ -4,10 +4,14 @@
 //! Index pages: the header, the heap of records linked in key order, and the directory at the end, each slot of which
 //! points at a record that owns 4 to 8 records before it.
 //!
-//! Nothing here writes redo: a caller that changes a page logs the whole operation.
+//! The small functions write no redo: the operation they belong to is logged as a whole.
 
+use crate::dict0mem::*;
 use crate::fil0types::*;
 use crate::mach0data::*;
+use crate::mtr0log::*;
+use crate::mtr0types::*;
+use crate::page0cur::*;
 use crate::rem0rec::*;
 use crate::univ::*;
 
@@ -439,6 +443,175 @@ pub fn page_dir_balance_slot(page: &mut [u8], slot_no: usize) {
         page_dir_slot_set_n_owned(page, slot_no + 1, up_n_owned - 1);
     } else {
         page_dir_delete_slot(page, slot_no);
+    }
+}
+
+/// `page_set_max_trx_id`
+pub fn page_set_max_trx_id(page: &mut [u8], trx_id: trx_id_t, log: &mut mlog_t) {
+    mlog_write_ull(page, PAGE_HEADER + PAGE_MAX_TRX_ID, trx_id, log);
+}
+
+/// `page_update_max_trx_id`
+pub fn page_update_max_trx_id(page: &mut [u8], trx_id: trx_id_t, log: &mut mlog_t) {
+    if page_get_max_trx_id(page) < trx_id {
+        page_set_max_trx_id(page, trx_id, log);
+    }
+}
+
+/// `page_create`: makes an empty index page and logs it.
+pub fn page_create(page: &mut [u8], comp: bool, page_type: page_type_t, log: &mut mlog_t) {
+    let typ = match (page_type, comp) {
+        (FIL_PAGE_RTREE, false) => MLOG_PAGE_CREATE_RTREE,
+        (FIL_PAGE_RTREE, true) => MLOG_COMP_PAGE_CREATE_RTREE,
+        (FIL_PAGE_SDI, false) => MLOG_PAGE_CREATE_SDI,
+        (FIL_PAGE_SDI, true) => MLOG_COMP_PAGE_CREATE_SDI,
+        (_, false) => MLOG_PAGE_CREATE,
+        (_, true) => MLOG_COMP_PAGE_CREATE,
+    };
+    mlog_open(log, page, typ);
+    page_create_low(page, comp, page_type);
+}
+
+/// `page_create_empty`: throws away all records.
+pub fn page_create_empty(page: &mut [u8], index: &dict_index_t, log: &mut mlog_t) {
+    let max_trx_id = if index.is_sec_or_ibuf() && !index.table.is_temporary() && page_is_leaf(page) {
+        page_get_max_trx_id(page)
+    } else {
+        0
+    };
+    let (comp, typ) = (page_is_comp(page), fil_page_get_type(page));
+    page_create(page, comp, typ, log);
+    if max_trx_id != 0 {
+        page_update_max_trx_id(page, max_trx_id, log);
+    }
+}
+
+fn page_delete_rec_list_write_log(page: &[u8], rec: usize, index: &dict_index_t, typ: mlog_id_t, log: &mut mlog_t) {
+    if let Some(b) = mlog_open_and_write_index(log, page, index, typ) {
+        b.extend_from_slice(&(rec as u16).to_be_bytes());
+    }
+}
+
+/// `page_delete_rec_list_end`: deletes the records from `rec` on. `recovery`: the page may not be made anew, since the
+/// log did not say so.
+pub fn page_delete_rec_list_end(page: &mut [u8], rec: usize, index: &dict_index_t, recovery: bool, log: &mut mlog_t) {
+    let supremum = page_get_supremum_offset(page);
+    if rec == supremum {
+        return;
+    }
+    let infimum = page_get_infimum_offset(page);
+    if !recovery && (rec == infimum || page_rec_get_next(page, infimum) == rec) {
+        return page_create_empty(page, index, log);
+    }
+    page_header_set_field(page, PAGE_LAST_INSERT, 0);
+    page_delete_rec_list_write_log(page, rec, index, MLOG_LIST_END_DELETE, log);
+    let comp = page_is_comp(page);
+    let prev_rec = page_rec_get_prev(page, rec);
+    let last_rec = page_rec_get_prev(page, supremum);
+    let (mut size, mut n_recs, mut r) = (0, 0, rec);
+    let mut offsets = Offsets::new();
+    while r != supremum {
+        rec_get_offsets(page, r, index, &mut offsets, ULINT_UNDEFINED);
+        size += offsets.size();
+        n_recs += 1;
+        r = page_rec_get_next(page, r);
+    }
+    // The records before `rec` that its owner owns now belong to the supremum.
+    let (mut owner, mut count) = (rec, 0);
+    while rec_get_n_owned(page, owner, comp) == 0 {
+        count += 1;
+        owner = page_rec_get_next(page, owner);
+    }
+    let n_owned = rec_get_n_owned(page, owner, comp) - count;
+    let slot = page_dir_find_owner_slot(page, owner);
+    page_dir_slot_set_rec(page, slot, supremum);
+    page_dir_slot_set_n_owned(page, slot, n_owned);
+    page_header_set_field(page, PAGE_N_DIR_SLOTS, slot + 1);
+    page_rec_set_next(page, prev_rec, supremum);
+    let free = page_header_get_field(page, PAGE_FREE);
+    page_rec_set_next(page, last_rec, free);
+    page_header_set_field(page, PAGE_FREE, rec);
+    let garbage = page_header_get_field(page, PAGE_GARBAGE);
+    page_header_set_field(page, PAGE_GARBAGE, garbage + size);
+    let n = page_get_n_recs(page);
+    page_header_set_field(page, PAGE_N_RECS, n - n_recs);
+}
+
+/// `page_delete_rec_list_start`: deletes the records before `rec`.
+pub fn page_delete_rec_list_start(page: &mut [u8], rec: usize, index: &dict_index_t, recovery: bool, log: &mut mlog_t) {
+    if page_rec_is_infimum(rec) {
+        return;
+    }
+    if page_rec_is_supremum(rec) {
+        return page_create_empty(page, index, log);
+    }
+    page_delete_rec_list_write_log(page, rec, index, MLOG_LIST_START_DELETE, log);
+    let mut offsets = Offsets::new();
+    loop {
+        let r = page_rec_get_next(page, page_get_infimum_offset(page));
+        if r == rec {
+            break;
+        }
+        rec_get_offsets(page, r, index, &mut offsets, ULINT_UNDEFINED);
+        page_cur_delete_rec(page, r, index, &offsets, recovery, &mut mlog_t::none());
+    }
+}
+
+/// `page_copy_rec_list_end_no_locks`: copies the records from `rec` on to the start of page `new_page`.
+pub fn page_copy_rec_list_end_no_locks(
+    new_page: &mut [u8],
+    page: &[u8],
+    rec: usize,
+    index: &dict_index_t,
+    log: &mut mlog_t,
+) -> bool {
+    let mut cur1 = if page_rec_is_infimum(rec) {
+        page_rec_get_next(page, rec)
+    } else {
+        rec
+    };
+    let mut cur2 = page_get_infimum_offset(new_page);
+    let mut offsets = Offsets::new();
+    while !page_rec_is_supremum(cur1) {
+        rec_get_offsets(page, cur1, index, &mut offsets, ULINT_UNDEFINED);
+        match page_cur_insert_rec_low(new_page, cur2, index, page, cur1, &offsets, log) {
+            Some(r) => cur2 = r,
+            None => return false,
+        }
+        cur1 = page_rec_get_next(page, cur1);
+    }
+    true
+}
+
+/// `page_copy_rec_list_end`: the same, by way of one record if the new page is empty
+pub fn page_copy_rec_list_end(new_page: &mut [u8], page: &[u8], rec: usize, index: &dict_index_t, log: &mut mlog_t) {
+    if page_dir_get_n_heap(new_page) == PAGE_HEAP_NO_USER_LOW {
+        page_copy_rec_list_end_to_created_page(new_page, page, rec, index, log);
+    } else {
+        let ok = page_copy_rec_list_end_no_locks(new_page, page, rec, index, log);
+        assert!(ok, "records do not fit page {}", page_get_page_id(new_page));
+    }
+    if index.is_sec_or_ibuf() && page_is_leaf(page) && !index.table.is_temporary() {
+        page_update_max_trx_id(new_page, page_get_max_trx_id(page), log);
+    }
+}
+
+/// `page_copy_rec_list_start`: copies the records before `rec` to the end of page `new_page`.
+pub fn page_copy_rec_list_start(new_page: &mut [u8], page: &[u8], rec: usize, index: &dict_index_t, log: &mut mlog_t) {
+    if page_rec_is_infimum(rec) {
+        return;
+    }
+    let mut cur1 = page_rec_get_next(page, page_get_infimum_offset(page));
+    let mut cur2 = page_rec_get_prev(new_page, page_get_supremum_offset(new_page));
+    let mut offsets = Offsets::new();
+    while cur1 != rec {
+        rec_get_offsets(page, cur1, index, &mut offsets, ULINT_UNDEFINED);
+        cur2 = page_cur_insert_rec_low(new_page, cur2, index, page, cur1, &offsets, log)
+            .unwrap_or_else(|| panic!("records do not fit page {}", page_get_page_id(new_page)));
+        cur1 = page_rec_get_next(page, cur1);
+    }
+    if index.is_sec_or_ibuf() && page_is_leaf(page) && !index.table.is_temporary() {
+        page_update_max_trx_id(new_page, page_get_max_trx_id(page), log);
     }
 }
 
