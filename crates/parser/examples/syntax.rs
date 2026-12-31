@@ -1,17 +1,19 @@
-//! Says what the parser says to statements: `syntax FILE`, a statement between NUL and NUL, each after its `sql_mode`
-//! (a number) and a tab. Writes for each one line: `ok`, or the error's number and message.
+//! Says what the parser says to statements: `syntax FILE [prepare]`, a statement between NUL and NUL, each after its
+//! `sql_mode` (a number) and a tab; `prepare` reads them as statements to be prepared. Writes for each one line: `ok`, or the error's number and message.
 
 use parser::{ParserOptions, parse};
 use std::io::Write;
 
 fn main() {
     let file = std::fs::read(std::env::args().nth(1).expect("a file")).unwrap();
+    let prepare = std::env::args().nth(2).is_some();
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for entry in file.split(|&c| c == 0).filter(|entry| !entry.is_empty()) {
         let tab = entry.iter().position(|&c| c == b'\t').expect("a tab");
         let options = ParserOptions {
             sql_mode: std::str::from_utf8(&entry[..tab]).unwrap().parse().unwrap(),
-            multi_statements: true,
+            multi_statements: !prepare,
+            prepare,
             ..Default::default()
         };
         let text = match parse(&entry[tab + 1..], &options) {
