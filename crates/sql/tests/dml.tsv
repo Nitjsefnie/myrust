@@ -780,3 +780,19 @@ select count(*), sum(b) from v	('10','94')
 insert into v select a + 20, sum(b) from (select a, b from v) d group by a	OK 10 0 0 'Records: 10  Duplicates: 0  Warnings: 0'
 select count(*), sum(b) from v	('20','188')
 drop database const_t	OK 2 0 0 ''
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set lock_wait_timeout = 1	OK 0 0 0 ''
+create table t (a int, b int) engine=memory	OK 0 0 0 ''
+insert into t values (1,1),(1,2),(2,3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+create view v1 as select a, count(*) c from t group by a	OK 0 0 0 ''
+create view v2 as select distinct a from t	OK 0 0 0 ''
+create view v3 as select a from t union select b from t	OK 0 0 0 ''
+select * from v1	('1','2')('2','1')
+update t set b=b+1	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+select * from v2	('1')('2')
+update t set b=b+1	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+select * from v3	('1')('2')('3')('4')('5')
+update t set b=b+1	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+drop database dml	OK 4 0 0 ''

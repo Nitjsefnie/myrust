@@ -171,6 +171,7 @@ fn thd_prepare_connection(thd: &mut Thd, protocol: &mut Protocol, peer: Peer, se
     let Ok(compress) = compress else { return false };
     protocol.net.timeout_on_full_packet = false;
     protocol.net.set_write_timeout(thd.variables.net_write_timeout);
+    thd.shared.data().compression = compress.as_ref().map(|c| (c.algorithm.name(), c.level));
     protocol.net.set_compress(compress);
     thd.client_capabilities = protocol.get_client_capabilities();
     set_protocol_dependent_variables(thd, protocol);
@@ -209,6 +210,23 @@ fn check_connection(
     acl_authenticate(thd, protocol, server)
 }
 
+/// The status variables that tell of the connection: `show_net_compression` and its like
+pub(crate) fn register_status_readers() {
+    use session::Value;
+    use session::status_vars::register_status;
+    register_status("Compression", |thd| {
+        Value::Bool(thd.shared.data().compression.is_some())
+    });
+    register_status("Compression_algorithm", |thd| {
+        Value::Str(session::Str::Static(
+            thd.shared.data().compression.map_or("", |(name, _)| name),
+        ))
+    });
+    register_status("Compression_level", |thd| {
+        Value::Uint(thd.shared.data().compression.map_or(0, |(_, level)| level.into()))
+    });
+}
+
 /// `set_protocol_dependent_variables`
 pub(crate) fn set_protocol_dependent_variables(thd: &mut Thd, protocol: &Protocol) {
     if protocol.has_client_capability(CLIENT_INTERACTIVE) {
@@ -225,4 +243,23 @@ pub(crate) fn default_zlib() -> CompressContext {
         algorithm: CompressionAlgorithm::Zlib,
         level: 6,
     }
+}
+
+#[test]
+fn the_status_tells_of_the_compression() {
+    register_status_readers();
+    let mut thd = Thd::new(1);
+    let mut values = |compression| {
+        thd.shared.data().compression = compression;
+        let rows = session::status_vars::show_status(&mut thd, None).into_iter();
+        let rows = rows.filter(|(name, _)| name.starts_with("Compression"));
+        rows.map(|(_, value)| format!("{value:?}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // As MySQL: ON zlib 6, and OFF, an empty text and 0.
+    let on = values(Some(("zlib", 6)));
+    assert!(on.contains("Bool(true)") && on.contains("Uint(6)"), "{on}");
+    let off = values(None);
+    assert!(off.contains("Bool(false)") && off.contains("Uint(0)"), "{off}");
 }

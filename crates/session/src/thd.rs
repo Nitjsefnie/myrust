@@ -70,6 +70,8 @@ pub struct ThdData {
     pub host: Vec<u8>,
     pub ip: Vec<u8>,
     pub peer_port: u16,
+    /// How the packets of the connection are compressed: algorithm and level.
+    pub compression: Option<(&'static str, u32)>,
     pub priv_user: Vec<u8>,
     pub priv_host: Vec<u8>,
     /// The global privileges, which decide who may kill the session.

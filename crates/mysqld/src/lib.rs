@@ -280,6 +280,7 @@ fn start_and_serve(
         log_err!(INFORMATION_LEVEL, ER_PLUGIN_DISABLED, plugin.name);
     }
     PLUGINS_INITIALIZED.store(true, Relaxed);
+    connection::register_status_readers();
     server.hooks.init_server_components(opt_initialize()).map_err(abort)?;
     if !is_specified("server_id") {
         log_err!(INFORMATION_LEVEL, ER_WARN_NO_SERVERID_SPECIFIED);
