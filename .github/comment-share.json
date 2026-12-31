@@ -15,6 +15,18 @@
     932,
     2960
   ],
+  "crates/innodb/src/lib.rs": [
+    946,
+    1372
+  ],
+  "crates/innodb/src/rem0cmp.rs": [
+    620,
+    1332
+  ],
+  "crates/innodb/src/row0row.rs": [
+    231,
+    729
+  ],
   "crates/item/src/context.rs": [
     775,
     1942
