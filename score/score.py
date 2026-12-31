@@ -29,6 +29,7 @@ PACKAGES = {
     f"mysql-test-{VERSION}-linux-glibc2.28-x86_64-minimal.tar.xz": "ed801cc956ce018df0af0c06059040d8b4512484d3499d2291d9f015ed0ed783",
 }
 IMAGE = "myrust-mtr"
+NO_RESULT = "the runner gave no result"
 RESULT = re.compile(
     r"^\[\s*\d+%\]\s+(?P<test>[\w\-/]+\.[\w.\-]+)(?:\s+(?P<combination>'[^']*'))?\s+(?:w\d+\s+)?"
     r"\[ (?P<status>[\w-]+) \]\s*(?P<ms>\d+)?\s*(?P<comment>.*)$")
@@ -75,7 +76,8 @@ def mtr(base, lists, memory, *options):
                # MySQL warns about a container's limits and a refused NUMA policy, and a warning fails a test.
                "--cap-add", "SYS_NICE", "--mount", "type=tmpfs,destination=/sys/fs/cgroup,ro"]
     command += ["-v", f"{lists}:/lists:ro", "-w", "/base/mysql-test", IMAGE, "./mtr", "--vardir=/var/mtr/v"]
-    return subprocess.Popen([*command, *options], stdout=subprocess.PIPE, text=True, errors="replace")
+    return subprocess.Popen([*command, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            errors="replace")
 
 
 def every_test(base):
@@ -108,7 +110,7 @@ def selections(tests, lists):
         yield [f"--suite={suite}", "--do-test=^(" + "|".join(names) + ")$"]
 
 
-def run(base, out, shard, tests, parallel, memory):
+def run(base, out, shard, tests, parallel, memory, timeout):
     if not tests:
         i, n = map(int, shard.split("/"))
         tests = [t for t in every_test(base) if int(hashlib.sha256(t.encode()).hexdigest(), 16) % n == i]
@@ -117,24 +119,32 @@ def run(base, out, shard, tests, parallel, memory):
     lists = out.parent / f"{out.name}.lists"
     lists.mkdir(exist_ok=True)
     results = {}
-    with open(f"{out}.log", "w") as log:
-        for chosen in selections(tests, lists):
-            p = mtr(base, lists, memory, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
-                    f"--parallel={parallel}", "--testcase-timeout=30", "--suite-timeout=330")
-            assert p.stdout  # a pipe, as mtr() asks for one
-            for line in p.stdout:
-                log.write(line)
-                m = RESULT.match(line)
-                if m and m["status"] in STATUS:
-                    key = m["test"], (m["combination"] or "").strip("'")
-                    # A test the runner tried again is written once for every try: one pass is a pass.
-                    if results.get(key, ("",))[0] != "pass":
-                        results[key] = STATUS[m["status"]], m["ms"] or "0", m["comment"].strip()
-            p.wait()
-    seen = {test for test, _ in results}
-    for t in tests:
-        if t not in seen:
-            results[t, ""] = "fail", "0", "the runner gave no result"
+    with open(f"{out}.log", "w", buffering=1) as log:
+        left = tests
+        while left:
+            for chosen in selections(left, lists):
+                p = mtr(base, lists, memory, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
+                        # What it keeps of failed tests fills the memory that the servers need.
+                        "--max-save-datadir=1", "--max-save-core=0",
+                        f"--parallel={parallel}", f"--testcase-timeout={timeout}", "--suite-timeout=330")
+                assert p.stdout  # a pipe, as mtr() asks for one
+                for line in p.stdout:
+                    log.write(line)
+                    m = RESULT.match(line)
+                    if m and m["status"] in STATUS:
+                        key = m["test"], (m["combination"] or "").strip("'")
+                        # A test the runner tried again is written once for every try: one pass is a pass.
+                        if results.get(key, ("",))[0] != "pass":
+                            results[key] = STATUS[m["status"]], m["ms"] or "0", m["comment"].strip()
+                p.wait()
+            # A runner that lost a worker leaves tests out: they get another one, as long as that brings results.
+            seen = {test for test, _ in results}
+            again = [t for t in left if t not in seen]
+            if len(again) == len(left):
+                break
+            left = again
+    for t in left:
+        results[t, ""] = "fail", "0", NO_RESULT
     with open(out, "w") as f:
         for (test, combination), rest in sorted(results.items()):
             print(test, combination, *rest, sep="\t", file=f)
@@ -147,10 +157,12 @@ def read(directory):
     for path in sorted(directory.glob("**/*.tsv")):
         for line in path.read_text().splitlines():
             test, combination, status, ms, comment = line.split("\t", 4)
-            rows[test, combination] = status, int(ms), comment
+            if rows.get((test, combination), ("",))[0] != "pass":
+                rows[test, combination] = status, int(ms), comment
     if not rows:
         sys.exit(f"{directory}: no results")
-    return rows
+    known = {test for (test, _), row in rows.items() if row[2] != NO_RESULT}
+    return {k: row for k, row in rows.items() if row[2] != NO_RESULT or k[0] not in known}
 
 
 def denominator():
@@ -199,6 +211,7 @@ def main():
     p.add_argument("--shard", default="0/1")
     p.add_argument("--parallel", type=int, default=4)
     p.add_argument("--memory", default="12g")
+    p.add_argument("--timeout", type=int, default=30, help="minutes for one test")
     p = sub.add_parser("reference")
     p.add_argument("directory", type=pathlib.Path)
     p = sub.add_parser("record")
@@ -209,7 +222,7 @@ def main():
     if a.command == "prepare":
         prepare(a.base.resolve(), a.mysqld)
     elif a.command == "run":
-        run(a.base.resolve(), a.out, a.shard, a.tests, a.parallel, a.memory)
+        run(a.base.resolve(), a.out, a.shard, a.tests, a.parallel, a.memory, a.timeout)
     elif a.command == "reference":
         reference(a.directory)
     else:
