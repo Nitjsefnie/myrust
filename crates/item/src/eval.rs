@@ -1,0 +1,468 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/item.cc.
+
+//! Evaluating items: `val_int` and the others for every class, and the conversions between the types with their warnings.
+//!
+//! In MySQL a value function that fails returns something and leaves the error in the session. Here it returns `Err`. A statement with IGNORE has a
+//! handler that turns some errors into warnings; then `Err` comes back although `thd.da().is_error()` is false, and the loop over the rows takes
+//! the value as NULL and goes on.
+
+use crate::*;
+use handler::{FieldType, ItemResult};
+use mysys::my_decimal::*;
+use mysys::my_time::*;
+use session::sql_time::*;
+use session::{Reported, Severity};
+use strings::CharsetInfo;
+
+#[inline]
+pub fn int_as_double(v: i64, unsigned_flag: bool) -> f64 {
+    if unsigned_flag { v as u64 as f64 } else { v as f64 }
+}
+
+/// `llrint_with_overflow_check`: `None` when it does not fit.
+#[inline]
+pub fn round_to_i64(v: f64) -> Option<i64> {
+    // `i64::MAX as f64` is 2^63, which does not fit; it is let through as MySQL's LLONG_MAX_DOUBLE is the number below it.
+    (v >= i64::MIN as f64 && v < i64::MAX as f64).then(|| v.round_ties_even() as i64)
+}
+
+/// The conversions of a value that has been read already. A warning goes to the session.
+impl EvalContext<'_> {
+    pub fn decimal_to_int(&mut self, v: &MyDecimal, unsigned_flag: bool) -> i64 {
+        my_decimal2int(self.thd, mysys::decimal::E_DEC_FATAL_ERROR, v, unsigned_flag).1
+    }
+
+    pub fn int_to_decimal(&mut self, v: i64, unsigned_flag: bool) -> MyDecimal {
+        let mut d = MyDecimal::default();
+        int2my_decimal(v, unsigned_flag, &mut d);
+        d
+    }
+
+    pub fn double_to_decimal(&mut self, v: f64) -> MyDecimal {
+        let mut d = MyDecimal::default();
+        double2my_decimal(self.thd, mysys::decimal::E_DEC_FATAL_ERROR, v, &mut d);
+        d
+    }
+
+    pub fn round_decimal(&mut self, v: &MyDecimal, decimals: u8) -> MyDecimal {
+        let mut d = MyDecimal::default();
+        my_decimal_round(
+            self.thd,
+            mysys::decimal::E_DEC_FATAL_ERROR,
+            v,
+            decimals as i32,
+            false,
+            &mut d,
+        );
+        d
+    }
+
+    pub fn decimal_to_string(&mut self, v: &MyDecimal, decimals: u8, cs: &'static CharsetInfo, out: &mut SqlString) {
+        let rounded = self.round_decimal(v, decimals);
+        strings::my_decimal2string(self.thd, mysys::decimal::E_DEC_FATAL_ERROR, &rounded, 0, 0, out);
+        out.set_charset(cs);
+    }
+
+    pub fn date_to_decimal(&mut self, d: DateVal) -> MyDecimal {
+        let mut out = MyDecimal::default();
+        mysys::my_decimal::date_to_decimal(d, &mut out);
+        out
+    }
+
+    pub fn time_to_decimal(&mut self, t: TimeVal) -> MyDecimal {
+        let mut out = MyDecimal::default();
+        mysys::my_decimal::time_to_decimal(t, &mut out);
+        out
+    }
+
+    pub fn datetime_to_decimal(&mut self, dt: &DatetimeVal) -> MyDecimal {
+        let mut out = MyDecimal::default();
+        mysys::my_decimal::datetime_to_decimal(dt, &mut out);
+        out
+    }
+
+    /// `val_int_from_time`
+    pub fn time_to_int(&mut self, t: TimeVal) -> i64 {
+        if self.thd.is_fsp_truncate_mode() {
+            t.to_int_truncated()
+        } else {
+            t.to_int_rounded()
+        }
+    }
+
+    /// `val_int_from_datetime`: rounding may go beyond the last second there is.
+    pub fn datetime_to_int(&mut self, dt: &DatetimeVal) -> Val<i64> {
+        if self.thd.is_fsp_truncate_mode() {
+            return Ok(Some(TIME_to_ulonglong_datetime(dt) as i64));
+        }
+        let mut warnings = 0;
+        let v = TIME_to_ulonglong_datetime_round(dt, &mut warnings) as i64;
+        propagate_datetime_overflow(self.thd, &mut warnings);
+        Ok(Some(v))
+    }
+
+    pub fn date_to_string(&mut self, d: DateVal, out: &mut SqlString) {
+        let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
+        let len = d.to_string(&mut buf);
+        out.copy_from(&buf[..len], my_charset_numeric);
+    }
+
+    pub fn time_to_string(&mut self, t: TimeVal, decimals: u8, out: &mut SqlString) {
+        let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
+        let len = t.to_string(&mut buf, decimals as u32);
+        out.copy_from(&buf[..len], my_charset_numeric);
+    }
+
+    pub fn datetime_to_string(&mut self, dt: &DatetimeVal, decimals: u8, out: &mut SqlString) {
+        let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
+        let len = my_datetime_to_str(dt, &mut buf, decimals as u32);
+        out.copy_from(&buf[..len], my_charset_numeric);
+    }
+
+    /// `longlong_from_string_with_check`; `unsigned_target` is -1 where the target's sign is not known.
+    pub fn string_to_int(&mut self, s: &SqlString, warn: bool, unsigned_target: i32) -> i64 {
+        let cs = s.charset();
+        let mysys::my_strtoll10::Strtoll10 {
+            value: v,
+            end,
+            error: err,
+        } = cs.strtoll10(s.as_bytes());
+        if !warn {
+            return v;
+        }
+        if err > 0 || !only_spaces(cs, &s.as_bytes()[end..]) {
+            self.warn_truncated("INTEGER", s);
+        }
+        if err < 0 && unsigned_target == 1 {
+            self.warn_text("Cast to unsigned converted negative integer to its positive complement");
+        } else if err == 0 && v < 0 && unsigned_target == 0 {
+            self.warn_text("Cast to signed converted positive out-of-range integer to its negative complement");
+        }
+        v
+    }
+
+    /// `double_from_string_with_check`
+    pub fn string_to_double(&mut self, s: &SqlString, warn: bool) -> f64 {
+        let cs = s.charset();
+        let strings::StrNum {
+            value: v,
+            end,
+            error: err,
+        } = cs.strntod(s.as_bytes());
+        if warn && (err != 0 || !only_spaces(cs, &s.as_bytes()[end..])) {
+            self.warn_truncated("DOUBLE", s);
+        }
+        v
+    }
+
+    /// `val_decimal_from_string`
+    pub fn string_to_decimal(&mut self, s: &SqlString) -> MyDecimal {
+        use mysys::decimal::{E_DEC_BAD_NUM, E_DEC_FATAL_ERROR};
+        let mut d = MyDecimal::default();
+        if strings::str2my_decimal(
+            self.thd,
+            E_DEC_FATAL_ERROR & !E_DEC_BAD_NUM,
+            s.as_bytes(),
+            s.charset(),
+            &mut d,
+        ) != 0
+        {
+            self.warn_truncated("DECIMAL", s);
+        }
+        d
+    }
+
+    /// `Item_str_func::val_decimal`
+    pub fn func_string_to_decimal(&mut self, s: &SqlString) -> MyDecimal {
+        let mut d = MyDecimal::default();
+        strings::str2my_decimal(
+            self.thd,
+            mysys::decimal::E_DEC_FATAL_ERROR,
+            s.as_bytes(),
+            s.charset(),
+            &mut d,
+        );
+        d
+    }
+
+    fn warn_truncated(&mut self, type_name: &'static str, s: &SqlString) {
+        let text = ErrConvString::from_bytes(s.as_bytes(), s.charset());
+        self.thd.push_warning(
+            Severity::Warning,
+            errors::ER_TRUNCATED_WRONG_VALUE,
+            &[type_name.into(), text.as_bytes().into()],
+        );
+    }
+
+    fn warn_text(&mut self, text: &str) {
+        self.thd.raise(session::SqlCondition::new(
+            errors::ER_UNKNOWN_ERROR,
+            Severity::Warning,
+            text.into(),
+        ));
+    }
+
+    pub fn time_to_date(&mut self, t: TimeVal) -> DateVal {
+        session::sql_time::time_to_date(self.thd, t)
+    }
+
+    pub fn time_to_datetime(&mut self, t: TimeVal) -> DatetimeVal {
+        session::sql_time::time_to_datetime(self.thd, t)
+    }
+
+    /// `get_date_from_non_temporal`
+    pub fn value_to_date(&mut self, v: &CachedValue, flags: u32) -> Val<DateVal> {
+        Ok(match v {
+            CachedValue::Int(v) => int_to_date_with_warn(self.thd, *v, flags)?,
+            CachedValue::Real(v) => double_to_date_with_warn(self.thd, *v, flags)?,
+            CachedValue::Decimal(v) => decimal_to_date_with_warn(self.thd, v, flags)?,
+            CachedValue::String(s) => str_to_date_with_warn(self.thd, s, flags)?,
+            _ => None,
+        })
+    }
+
+    /// `get_datetime_from_non_temporal`
+    pub fn value_to_datetime(&mut self, v: &CachedValue, flags: u32) -> Val<DatetimeVal> {
+        Ok(match v {
+            CachedValue::Int(v) => int_to_datetime_with_warn(self.thd, *v, flags)?,
+            CachedValue::Real(v) => double_to_datetime_with_warn(self.thd, *v, flags)?,
+            CachedValue::Decimal(v) => decimal_to_datetime_with_warn(self.thd, v, flags)?,
+            CachedValue::String(s) => str_to_datetime_with_warn(self.thd, s, flags)?,
+            _ => None,
+        })
+    }
+
+    /// `get_time_from_non_temporal`
+    pub fn value_to_time(&mut self, v: &CachedValue) -> Val<TimeVal> {
+        Ok(match v {
+            CachedValue::Int(v) => int_to_time_with_warn(self.thd, *v)?,
+            CachedValue::Real(v) => double_to_time_with_warn(self.thd, *v)?,
+            CachedValue::Decimal(v) => decimal_to_time_with_warn(self.thd, v)?,
+            CachedValue::String(s) => str_to_time_with_warn(self.thd, s)?,
+            _ => None,
+        })
+    }
+}
+
+/// `Item_hex_string::val_int`: the bytes as a big-endian number.
+fn hex_to_int(cx: &mut EvalContext, s: &SqlString) -> i64 {
+    let (lost, low) = s.as_bytes().split_at(s.len().saturating_sub(8));
+    if lost.iter().any(|&b| b != 0) {
+        let mut text = b"x'".to_vec();
+        for b in s.as_bytes() {
+            // As many digits as MySQL's buffer for a message takes.
+            if text.len() > 512 - 4 {
+                break;
+            }
+            text.extend(format!("{b:02x}").bytes());
+        }
+        text.push(b'\'');
+        let args = ["BINARY".into(), (&text).into()];
+        cx.thd
+            .push_warning(Severity::Warning, errors::ER_TRUNCATED_WRONG_VALUE, &args);
+        return 0;
+    }
+    low.iter().fold(0, |v, &b| v << 8 | b as u64) as i64
+}
+
+fn only_spaces(cs: &CharsetInfo, rest: &[u8]) -> bool {
+    rest.is_empty() || cs.scan(rest, strings::Sequence::Spaces) == rest.len()
+}
+
+/// A literal, a kept value or a parameter, read as another type: the methods of `Item_int`, `Item_decimal`, `Item_string`, `Item_cache_…`.
+impl CachedValue {
+    fn to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
+        Ok(Some(match self {
+            CachedValue::Null => return Ok(None),
+            CachedValue::Int(v) => *v,
+            // `Item_float::val_int`: clamped, as the cast does.
+            CachedValue::Real(v) => v.round_ties_even() as i64,
+            CachedValue::Decimal(v) => cx.decimal_to_int(v, me.unsigned_flag),
+            CachedValue::String(s) => cx.string_to_int(s, true, -1),
+            CachedValue::Date(d) => d.to_int() as i64,
+            CachedValue::Time(t) => cx.time_to_int(*t),
+            CachedValue::Datetime(dt) => return cx.datetime_to_int(dt),
+        }))
+    }
+
+    fn to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
+        Some(match self {
+            CachedValue::Null => return None,
+            CachedValue::Int(v) => int_as_double(*v, me.unsigned_flag),
+            CachedValue::Real(v) => *v,
+            CachedValue::String(s) => cx.string_to_double(s, true),
+            _ => my_decimal2double(&self.to_decimal(cx, me)?),
+        })
+    }
+
+    fn to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
+        Some(match self {
+            CachedValue::Null => return None,
+            CachedValue::Int(v) => cx.int_to_decimal(*v, me.unsigned_flag),
+            CachedValue::Real(v) => cx.double_to_decimal(*v),
+            CachedValue::Decimal(v) => *v,
+            CachedValue::String(s) => cx.string_to_decimal(s),
+            CachedValue::Date(d) => cx.date_to_decimal(*d),
+            CachedValue::Time(t) => cx.time_to_decimal(*t),
+            CachedValue::Datetime(dt) => cx.datetime_to_decimal(dt),
+        })
+    }
+
+    fn write(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Option<()> {
+        let cs = me.collation.collation;
+        match self {
+            CachedValue::Null => return None,
+            CachedValue::Int(v) => out.set_int(*v, me.unsigned_flag, cs),
+            CachedValue::Real(v) => out.set_real(*v, me.decimals as u32, my_charset_bin),
+            CachedValue::Decimal(v) => {
+                strings::my_decimal2string(cx.thd, mysys::decimal::E_DEC_FATAL_ERROR, v, 0, 0, out);
+            }
+            CachedValue::String(s) => out.copy_from(s.as_bytes(), s.charset()),
+            CachedValue::Date(d) => cx.date_to_string(*d, out),
+            CachedValue::Time(t) => cx.time_to_string(*t, me.decimals, out),
+            CachedValue::Datetime(dt) => cx.datetime_to_string(dt, me.decimals, out),
+        }
+        Some(())
+    }
+
+    fn to_date(&self, cx: &mut EvalContext, flags: u32) -> Val<DateVal> {
+        match self {
+            CachedValue::Date(d) => Ok(Some(*d)),
+            CachedValue::Datetime(dt) => Ok(Some(DateVal::strip_time(dt))),
+            CachedValue::Time(t) => Ok(Some(cx.time_to_date(*t))),
+            _ => cx.value_to_date(self, flags),
+        }
+    }
+
+    fn to_datetime(&self, cx: &mut EvalContext, flags: u32) -> Val<DatetimeVal> {
+        match self {
+            CachedValue::Date(d) => Ok(Some(d.to_datetime())),
+            CachedValue::Datetime(dt) => Ok(Some(*dt)),
+            CachedValue::Time(t) => Ok(Some(cx.time_to_datetime(*t))),
+            _ => cx.value_to_datetime(self, flags),
+        }
+    }
+
+    fn to_time(&self, cx: &mut EvalContext) -> Val<TimeVal> {
+        match self {
+            CachedValue::Date(_) => Ok(Some(TimeVal::default())),
+            CachedValue::Datetime(dt) => Ok(Some(TimeVal::strip_date(dt))),
+            CachedValue::Time(t) => Ok(Some(*t)),
+            _ => cx.value_to_time(self),
+        }
+    }
+}
+
+/// Each value function: a function's own method, a column's field, or a value that lies in the item.
+macro_rules! by_class {
+    ($cx:ident, $id:ident, $what:literal, $f:ident, $base:ident => $func:expr, $v:ident => $value:expr, $r:ident => $recurse:expr) => {{
+        let items = $cx.items;
+        let Item { base: $base, kind } = &items[$id];
+        match kind {
+            ItemKind::Func($f) => $func,
+            ItemKind::Literal(Literal { value: $v, .. }) => $value,
+            ItemKind::HexBin(s) => {
+                let v = CachedValue::Int(hex_to_int($cx, s));
+                let $v = &v;
+                $value
+            }
+            ItemKind::Ref(ItemRef { target: $r, .. }) => $recurse,
+            ItemKind::Cache(c) => {
+                if c.value.borrow().is_none() {
+                    let v = $cx.val_native(c.example)?;
+                    *c.value.borrow_mut() = Some(v);
+                }
+                let held = c.value.borrow();
+                let $v = held.as_ref().expect("the cache was filled");
+                $value
+            }
+            ItemKind::Param(p) => {
+                let held = p.value.borrow();
+                let $v = &*held;
+                $value
+            }
+            ItemKind::Null => Ok(None),
+            _ => todo!(concat!("sql/item.cc: ", $what)),
+        }
+    }};
+}
+
+/// `Item::val_…`
+impl EvalContext<'_> {
+    pub fn val_int(&mut self, id: ItemId) -> Val<i64> {
+        by_class!(self, id, "val_int", f, me => f.imp.val_int(self, me, &f.args), v => v.to_int(self, me), r => self.val_int(*r))
+    }
+
+    pub fn val_real(&mut self, id: ItemId) -> Val<f64> {
+        by_class!(self, id, "val_real", f, me => f.imp.val_real(self, me, &f.args), v => Ok(v.to_real(self, me)), r => self.val_real(*r))
+    }
+
+    pub fn val_decimal(&mut self, id: ItemId) -> Val<MyDecimal> {
+        by_class!(self, id, "val_decimal", f, me => f.imp.val_decimal(self, me, &f.args), v => Ok(v.to_decimal(self, me)), r => self.val_decimal(*r))
+    }
+
+    /// Writes the value into `out`, with its character set.
+    pub fn val_str(&mut self, id: ItemId, out: &mut SqlString) -> Val<()> {
+        if let ItemKind::HexBin(s) = &self.items[id].kind {
+            out.copy_from(s.as_bytes(), s.charset());
+            return Ok(Some(()));
+        }
+        by_class!(self, id, "val_str", f, me => f.imp.val_str(self, me, &f.args, out), v => Ok(v.write(self, me, out)), r => self.val_str(*r, out))
+    }
+
+    pub fn val_date(&mut self, id: ItemId, flags: u32) -> Val<DateVal> {
+        by_class!(self, id, "val_date", f, me => f.imp.val_date(self, me, &f.args, flags), v => v.to_date(self, flags), r => self.val_date(*r, flags))
+    }
+
+    pub fn val_datetime(&mut self, id: ItemId, flags: u32) -> Val<DatetimeVal> {
+        by_class!(self, id, "val_datetime", f, me => f.imp.val_datetime(self, me, &f.args, flags), v => v.to_datetime(self, flags), r => self.val_datetime(*r, flags))
+    }
+
+    pub fn val_time(&mut self, id: ItemId) -> Val<TimeVal> {
+        by_class!(self, id, "val_time", f, me => f.imp.val_time(self, me, &f.args), v => v.to_time(self), r => self.val_time(*r))
+    }
+
+    pub fn val_bool(&mut self, id: ItemId) -> Val<bool> {
+        let items = self.items;
+        let item = &items[id];
+        if let ItemKind::Func(f) = &item.kind {
+            return f.imp.val_bool(self, &item.base, &f.args);
+        }
+        match item.result_type() {
+            ItemResult::Int => Ok(self.val_int(id)?.map(|v| v != 0)),
+            ItemResult::Decimal => Ok(self.val_decimal(id)?.map(|v| !v.is_zero())),
+            _ => Ok(self.val_real(id)?.map(|v| v != 0.0)),
+        }
+    }
+
+    /// `is_null`
+    pub fn is_null(&mut self, id: ItemId) -> Result<bool, Reported> {
+        Ok(matches!(self.val_native(id)?, CachedValue::Null))
+    }
+
+    /// `Item::evaluate`: the value in the type of the item.
+    pub fn val_native(&mut self, id: ItemId) -> Result<CachedValue, Reported> {
+        let items = self.items;
+        let item = &items[id];
+        let v = match item.base.data_type {
+            FieldType::Date | FieldType::Newdate => self.val_date(id, 0)?.map(CachedValue::Date),
+            FieldType::Time => self.val_time(id)?.map(CachedValue::Time),
+            FieldType::Datetime | FieldType::Timestamp => self.val_datetime(id, 0)?.map(CachedValue::Datetime),
+            FieldType::Bit => self.val_native_string(id)?,
+            _ => match item.result_type() {
+                ItemResult::Int => self.val_int(id)?.map(CachedValue::Int),
+                ItemResult::Real => self.val_real(id)?.map(CachedValue::Real),
+                ItemResult::Decimal => self.val_decimal(id)?.map(CachedValue::Decimal),
+                ItemResult::String => self.val_native_string(id)?,
+                ItemResult::Row => unreachable!("a row has no value"),
+            },
+        };
+        Ok(v.unwrap_or(CachedValue::Null))
+    }
+
+    fn val_native_string(&mut self, id: ItemId) -> Val<CachedValue> {
+        let mut s = SqlString::default();
+        Ok(self.val_str(id, &mut s)?.map(|()| CachedValue::String(s)))
+    }
+}

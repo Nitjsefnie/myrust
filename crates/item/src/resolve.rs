@@ -1,0 +1,521 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/item.cc, sql/item_func.cc.
+
+//! Resolving items: `fix_fields`, the types of parameters, the common type and collation of several items.
+
+use crate::*;
+use handler::{FieldType, ItemResult};
+use session::Reported;
+use strings::*;
+
+pub const MY_COLL_ALLOW_SUPERSET_CONV: u32 = 1;
+pub const MY_COLL_ALLOW_COERCIBLE_CONV: u32 = 2;
+pub const MY_COLL_ALLOW_NONE: u32 = 4;
+pub const MY_COLL_ALLOW_NUMERIC_CONV: u32 = 8;
+pub const MY_COLL_FOR_STRING_RESULT: u32 =
+    MY_COLL_ALLOW_SUPERSET_CONV | MY_COLL_ALLOW_NONE | MY_COLL_ALLOW_COERCIBLE_CONV | MY_COLL_ALLOW_NUMERIC_CONV;
+pub const MY_COLL_FOR_COMPARISON: u32 = MY_COLL_ALLOW_SUPERSET_CONV | MY_COLL_ALLOW_COERCIBLE_CONV;
+
+/// `Type_properties`: what `propagate_type` gives to a parameter.
+#[derive(Clone, Copy, Debug)]
+pub struct TypeProperties {
+    pub data_type: FieldType,
+    pub unsigned_flag: bool,
+    pub collation: DTCollation,
+}
+
+impl From<&ItemBase> for TypeProperties {
+    fn from(item: &ItemBase) -> TypeProperties {
+        TypeProperties {
+            data_type: item.data_type,
+            unsigned_flag: item.unsigned_flag,
+            collation: item.collation,
+        }
+    }
+}
+
+impl Item {
+    pub fn result_type(&self) -> ItemResult {
+        match &self.kind {
+            ItemKind::Func(f) => f.imp.result_type(&self.base),
+            ItemKind::Row(_) => ItemResult::Row,
+            _ => self.base.result_type(),
+        }
+    }
+
+    /// `numeric_context_result_type`
+    pub fn numeric_context_result_type(&self) -> ItemResult {
+        if matches!(self.kind, ItemKind::HexBin(_)) {
+            return ItemResult::Int;
+        }
+        numeric_context_result_type(self.base.data_type, self.result_type(), self.base.decimals)
+    }
+
+    /// `decimal_precision`
+    pub fn decimal_precision(&self) -> u32 {
+        if matches!(self.kind, ItemKind::HexBin(_)) {
+            let largest = u64::MAX.checked_shr(64 - 8 * self.base.max_length.min(8)).unwrap_or(0);
+            return largest.checked_ilog10().map_or(1, |d| d + 1);
+        }
+        self.base.decimal_precision()
+    }
+
+    pub fn decimal_int_part(&self) -> i32 {
+        mysys::my_decimal::my_decimal_int_part(self.decimal_precision(), self.base.decimals as u32)
+    }
+
+    /// `basic_const_item`
+    pub fn basic_const_item(&self) -> bool {
+        matches!(
+            self.kind,
+            ItemKind::Literal(_) | ItemKind::Null | ItemKind::HexBin(_) | ItemKind::Cache(_)
+        )
+    }
+
+    pub fn cols(&self) -> u32 {
+        match &self.kind {
+            ItemKind::Row(items) => items.len() as u32,
+            ItemKind::Subselect(_) => todo!("sql/item_subselect.cc: cols"),
+            _ => 1,
+        }
+    }
+}
+
+impl ResolveContext<'_> {
+    pub fn base(&self, id: ItemId) -> &ItemBase {
+        &self.items[id].base
+    }
+
+    /// `may_evaluate_const`, while resolving.
+    pub fn may_evaluate_const(&self, id: ItemId) -> bool {
+        !self.view_context_analysis && self.items[id].base.const_item()
+    }
+
+    /// `Item::check_cols`
+    pub fn check_cols(&mut self, id: ItemId, cols: u32) -> Result<(), Reported> {
+        if self.items[id].cols() == cols {
+            return Ok(());
+        }
+        Err(self.thd.my_error(errors::ER_OPERAND_COLUMNS, &[cols.into()]))
+    }
+
+    /// `Item::fix_fields`: resolves the item and what it stands on. The item may be replaced by another.
+    pub fn fix_fields(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        if self.items[*id].base.fixed {
+            return Ok(());
+        }
+        match &self.items[*id].kind {
+            ItemKind::Field(_) => self.names.resolve_field(self.thd, self.items, self.tables, *id),
+            ItemKind::Subselect(_) => self.names.resolve_subquery(self.thd, self.items, self.tables, *id),
+            ItemKind::Func(_) => self.fix_func(*id),
+            ItemKind::Param(_) => {
+                self.items[*id].base.fixed = true;
+                Ok(())
+            }
+            _ => todo!("sql/item.cc: fix_fields"),
+        }
+    }
+
+    /// Takes the function out of the arena for `f`, which may change the other items.
+    fn with_func<R>(
+        &mut self,
+        id: ItemId,
+        f: impl FnOnce(&mut Self, &mut ItemBase, &mut ItemFunc) -> Result<R, Reported>,
+    ) -> Result<R, Reported> {
+        let base = self.items[id].base.clone();
+        let hole = Item {
+            base,
+            kind: ItemKind::Null,
+        };
+        let mut item = std::mem::replace(&mut self.items[id], hole);
+        let ItemKind::Func(func) = &mut item.kind else {
+            unreachable!("the caller looked");
+        };
+        let result = f(self, &mut item.base, func);
+        self.items[id] = item;
+        result
+    }
+
+    /// `Item_func::fix_fields`
+    fn fix_func(&mut self, id: ItemId) -> Result<(), Reported> {
+        self.with_func(id, |cx, me, func| {
+            me.used_tables = func.imp.initial_pseudo_tables();
+            me.not_null_tables = 0;
+            let mut cols = func.imp.allowed_arg_cols();
+            for arg in &mut func.args {
+                cx.fix_fields(arg)?;
+                if cols == 0 {
+                    cols = cx.items[*arg].cols();
+                } else {
+                    cx.check_cols(*arg, cols)?;
+                }
+                add_argument(me, &cx.items[*arg].base, func.imp.null_on_null());
+            }
+            func.imp.resolve_type(cx, me, &mut func.args)?;
+            me.fixed = true;
+            Ok(())
+        })
+    }
+
+    /// `Item::propagate_type`: gives a type to a parameter, or to the function whose parameters lack one. Others have theirs.
+    pub fn propagate_type(&mut self, id: ItemId, to: TypeProperties) -> Result<(), Reported> {
+        if self.items[id].base.data_type != FieldType::Invalid {
+            return Ok(());
+        }
+        match &self.items[id].kind {
+            ItemKind::Param(_) => {
+                set_param_type(&mut self.items[id].base, to);
+                Ok(())
+            }
+            ItemKind::Func(_) => self.with_func(id, |cx, me, func| {
+                for &arg in &func.args {
+                    cx.propagate_type(arg, to)?;
+                }
+                func.imp.resolve_type_inner(cx, me, &mut func.args)
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// `propagate_type(thd, default type)`
+    pub fn propagate_default_type(&mut self, id: ItemId, data_type: FieldType) -> Result<(), Reported> {
+        let collation = match data_type {
+            FieldType::Varchar => self.default_charset(),
+            FieldType::Json => strings::my_charset_utf8mb4_bin,
+            _ => my_charset_numeric,
+        };
+        let derivation = if matches!(data_type, FieldType::Varchar | FieldType::Json) {
+            Derivation::Coercible
+        } else {
+            Derivation::Numeric
+        };
+        let to = TypeProperties {
+            data_type,
+            unsigned_flag: false,
+            collation: DTCollation::new(collation, derivation),
+        };
+        self.propagate_type(id, to)
+    }
+
+    /// `param_type_is_default`
+    pub fn param_type_is_default(&mut self, args: &[ItemId], data_type: FieldType) -> Result<(), Reported> {
+        args.iter()
+            .try_for_each(|&arg| self.propagate_default_type(arg, data_type))
+    }
+
+    /// `param_type_uses_non_param`: parameters take the type of the first argument that has one.
+    pub fn param_type_uses_non_param(&mut self, args: &[ItemId], default: FieldType) -> Result<(), Reported> {
+        let Some(&first) = args.first() else {
+            return Ok(());
+        };
+        if self.items[first].cols() > 1 {
+            todo!("sql/item_func.cc: param_type_uses_non_param of rows");
+        }
+        let typed = args.iter().find(|&&a| self.base(a).data_type != FieldType::Invalid);
+        let source = match typed {
+            Some(&arg) => arg,
+            None => {
+                self.propagate_default_type(first, default)?;
+                first
+            }
+        };
+        let to = TypeProperties::from(self.base(source));
+        args.iter().try_for_each(|&arg| self.propagate_type(arg, to))
+    }
+
+    /// `Item_func::reject_geometry_args`, `reject_vector_args`
+    pub fn reject_args(&mut self, name: &'static str, args: &[ItemId], of: FieldType) -> Result<(), Reported> {
+        if args.iter().any(|&a| self.base(a).data_type == of) {
+            return Err(self.thd.my_error(errors::ER_WRONG_ARGUMENTS, &[name.into()]));
+        }
+        Ok(())
+    }
+
+    /// `Item::default_charset`
+    pub fn default_charset(&self) -> &'static CharsetInfo {
+        find_by_id(self.thd.variables.collation_connection.0 as u32).expect("the variable holds a collation")
+    }
+
+    /// `agg_item_collations`: the collation several items have in common.
+    pub fn agg_item_collations(&mut self, name: &str, args: &[ItemId], flags: u32) -> Result<DTCollation, Reported> {
+        let of = |cx: &Self, i: usize| cx.items[args[i]].base.collation;
+        // The strongest come first: a conflict among the weaker does not matter.
+        let strongest = (0..args.len())
+            .map(|i| of(self, i).derivation)
+            .min()
+            .unwrap_or(Derivation::None);
+        let mut result: Option<DTCollation> = None;
+        for i in 0..args.len() {
+            let c = of(self, i);
+            if c.derivation != strongest {
+                continue;
+            }
+            match &mut result {
+                None => result = Some(c),
+                Some(r) => {
+                    if !r.aggregate(&c, flags) {
+                        return Err(self.my_coll_agg_error(name, args));
+                    }
+                }
+            }
+        }
+        let mut result = result.unwrap_or_default();
+        if flags & MY_COLL_ALLOW_NUMERIC_CONV != 0 && result.derivation == Derivation::Numeric {
+            result = DTCollation {
+                collation: self.default_charset(),
+                derivation: Derivation::Coercible,
+                repertoire: MY_REPERTOIRE_NUMERIC,
+            };
+        }
+        Ok(result)
+    }
+
+    fn my_coll_agg_error(&mut self, name: &str, args: &[ItemId]) -> Reported {
+        let code = match args.len() {
+            2 => errors::ER_CANT_AGGREGATE_2COLLATIONS,
+            3 => errors::ER_CANT_AGGREGATE_3COLLATIONS,
+            _ => return self.thd.my_error(errors::ER_CANT_AGGREGATE_NCOLLATIONS, &[name.into()]),
+        };
+        let mut values: Vec<errors::Arg> = Vec::new();
+        for &arg in args {
+            let c = self.items[arg].base.collation;
+            values.push(c.collation.m_coll_name.into());
+            values.push(c.derivation.name().into());
+        }
+        values.push(name.into());
+        self.thd.my_error(code, &values)
+    }
+
+    /// `agg_item_charsets`: as `agg_item_collations`, and constants are converted into it.
+    pub fn agg_item_charsets(&mut self, name: &str, args: &mut [ItemId], flags: u32) -> Result<DTCollation, Reported> {
+        let coll = self.agg_item_collations(name, args, flags)?;
+        self.convert_const_strings(&coll, args)?;
+        Ok(coll)
+    }
+
+    fn convert_const_strings(&mut self, coll: &DTCollation, args: &mut [ItemId]) -> Result<(), Reported> {
+        for arg in args {
+            let from = self.items[*arg].base.collation;
+            if !needs_conversion(1, from.collation, Some(coll.collation)).0 {
+                let same = my_charset_same(coll.collation, from.collation) || coll.collation == my_charset_bin;
+                let item = &mut self.items[*arg];
+                if let ItemKind::Literal(Literal {
+                    value: CachedValue::String(s),
+                    ..
+                }) = &mut item.kind
+                    && same
+                {
+                    item.base.collation.set_collation(coll.collation);
+                    s.set_charset(coll.collation);
+                }
+                continue;
+            }
+            let ascii_number = from.derivation == Derivation::Numeric
+                && from.repertoire == crate::MY_REPERTOIRE_ASCII
+                && from.collation.is_ascii_based()
+                && coll.collation.is_ascii_based();
+            if !ascii_number && self.may_evaluate_const(*arg) {
+                *arg = self.convert_charset(*arg, coll.collation)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Item::convert_charset`: a constant as a literal in another character set.
+    fn convert_charset(&mut self, id: ItemId, to: &'static CharsetInfo) -> Result<ItemId, Reported> {
+        let mut value = SqlString::default();
+        let base = self.items[id].base.clone();
+        if self.eval().val_str(id, &mut value)?.is_none() {
+            let mut null = Item::null();
+            null.base.collation.set_collation(to);
+            return Ok(self.items.add(null));
+        }
+        let mut converted = SqlString::default();
+        if converted.copy_converted(value.as_bytes(), value.charset(), to) != 0 {
+            return Err(self.report_conversion_error(&value, to));
+        }
+        let mut item = Item::string(converted.into_vec(), to, base.collation.derivation);
+        item.base.fix_char_length(base.max_char_length());
+        Ok(self.items.add(item))
+    }
+
+    /// `report_conversion_error`
+    pub fn report_conversion_error(&mut self, value: &SqlString, to: &'static CharsetInfo) -> Reported {
+        let from = value.charset();
+        let printable = strings::convert_to_printable(32, value.as_bytes(), from, 6);
+        let args = [(&printable).into(), from.csname.into(), to.csname.into()];
+        self.thd.my_error(errors::ER_CANNOT_CONVERT_STRING, &args)
+    }
+
+    /// `aggregate_float_properties`
+    pub fn aggregate_float_properties(&self, me: &mut ItemBase, data_type: FieldType, args: &[ItemId]) {
+        me.unsigned_flag = false;
+        if data_type == FieldType::Float {
+            me.set_data_type_float()
+        } else {
+            me.set_data_type_double()
+        }
+        if args.iter().any(|&a| self.base(a).decimals == DECIMAL_NOT_SPECIFIED) {
+            return;
+        }
+        let int_part = args
+            .iter()
+            .map(|&a| self.base(a))
+            .map(|b| b.max_length.wrapping_sub(b.decimals as u32));
+        let int_part = int_part.max().unwrap_or(0);
+        me.decimals = args.iter().map(|&a| self.base(a).decimals).max().unwrap_or(0);
+        me.max_length = int_part.saturating_add(me.decimals as u32);
+    }
+
+    /// `aggregate_decimal_properties`
+    pub fn aggregate_decimal_properties(&self, me: &mut ItemBase, args: &[ItemId]) {
+        let scale = args.iter().map(|&a| self.base(a).decimals).max().unwrap_or(0);
+        let int_part = args
+            .iter()
+            .map(|&a| self.items[a].decimal_int_part() as u8)
+            .max()
+            .unwrap_or(0);
+        me.unsigned_flag = false;
+        me.set_data_type_decimal((int_part as u32 + scale as u32).min(DECIMAL_MAX_PRECISION), scale);
+    }
+
+    /// `aggregate_string_properties`
+    pub fn aggregate_string_properties(
+        &mut self,
+        me: &mut ItemBase,
+        data_type: FieldType,
+        name: &str,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        let coll = self.agg_item_charsets(name, args, MY_COLL_FOR_STRING_RESULT)?;
+        let chars = |b: &ItemBase| {
+            if coll.collation == my_charset_bin {
+                b.max_length
+            } else {
+                b.max_char_length()
+            }
+        };
+        let width = args.iter().map(|&a| chars(self.base(a))).max().unwrap_or(0);
+        me.collation = coll;
+        match data_type {
+            FieldType::String if width <= MAX_FIELD_CHARLENGTH => me.set_data_type_char(width),
+            FieldType::String | FieldType::Varchar => me.set_data_type_string_32(width),
+            FieldType::Vector => me.set_data_type_vector(width),
+            FieldType::Set | FieldType::Enum => {
+                me.data_type = data_type;
+                me.decimals = DECIMAL_NOT_SPECIFIED;
+                me.fix_char_length(width);
+            }
+            _ => me.set_data_type_blob(data_type, width),
+        }
+        Ok(())
+    }
+}
+
+/// What `fix_func_arg` and `update_used_tables` take over from an argument.
+fn add_argument(me: &mut ItemBase, arg: &ItemBase, null_on_null: bool) {
+    me.nullable |= arg.nullable;
+    me.used_tables |= arg.used_tables;
+    if null_on_null {
+        me.not_null_tables |= arg.not_null_tables;
+    }
+    me.accum_properties |= arg.accum_properties;
+}
+
+/// `Item_param::propagate_type`: the widest type of the kind.
+fn set_param_type(me: &mut ItemBase, to: TypeProperties) {
+    use FieldType::*;
+    match to.data_type {
+        Tiny | Short | Int24 | Long | Longlong => {
+            me.set_data_type_longlong();
+            me.unsigned_flag = to.unsigned_flag;
+        }
+        Bit => me.set_data_type_bit(64),
+        Year => me.set_data_type_year(),
+        Newdecimal | Decimal => me.set_data_type_decimal(DECIMAL_MAX_PRECISION, DECIMAL_MAX_SCALE as u8),
+        Float | Double => me.set_data_type_double(),
+        Varchar | VarString | String | Enum | Set | Null => {
+            me.collation = to.collation;
+            me.set_data_type_string_32(65535 / to.collation.collation.mbmaxlen);
+        }
+        Geometry => me.set_data_type_geometry(),
+        Json => me.set_data_type_json(),
+        Vector => todo!("sql/item.cc: Item_param::propagate_type of a vector"),
+        TinyBlob | MediumBlob | LongBlob | Blob => {
+            me.collation = to.collation;
+            me.set_data_type_string_32(MAX_LONG_BLOB_WIDTH);
+        }
+        Datetime | Datetime2 | Timestamp | Timestamp2 => me.set_data_type_datetime(DATETIME_MAX_DECIMALS),
+        Date | Newdate => me.set_data_type_date(),
+        Time | Time2 => me.set_data_type_time(DATETIME_MAX_DECIMALS),
+        Bool | Invalid | TypedArray => unreachable!("no type for a parameter"),
+    }
+}
+
+/// `left_is_superset`: every character of `right` is one of `left`, and `left` is not the weaker.
+fn left_is_superset(left: &DTCollation, right: &DTCollation) -> bool {
+    let (l, r) = (left.collation, right.collation);
+    let stronger = left.derivation < right.derivation;
+    let equal = left.derivation == right.derivation;
+    let has = |cs: &CharsetInfo, bits: u32| cs.state & bits == bits;
+    let wider = has(l, MY_CS_UNICODE_SUPPLEMENT)
+        && !has(r, MY_CS_UNICODE_SUPPLEMENT)
+        && l.mbmaxlen > r.mbmaxlen
+        && l.mbminlen == r.mbminlen;
+    has(l, MY_CS_UNICODE) && (stronger || equal && (!has(r, MY_CS_UNICODE) || wider))
+        || has(l, MY_CS_UNICODE | MY_CS_UNICODE_SUPPLEMENT) && has(r, MY_CS_UNICODE) && equal
+        || has(r, MY_CS_PUREASCII) && (stronger || equal && !has(l, MY_CS_PUREASCII))
+}
+
+impl DTCollation {
+    /// `DTCollation::aggregate`: takes the other in; `false` when they do not go together.
+    pub fn aggregate(&mut self, dt: &DTCollation, flags: u32) -> bool {
+        if self.collation == dt.collation {
+            if dt.derivation < self.derivation {
+                self.set_collation(dt.collation);
+            }
+            return true;
+        }
+        if self.derivation == Derivation::Explicit && dt.derivation == Derivation::Explicit {
+            return false;
+        }
+        let superset = flags & MY_COLL_ALLOW_SUPERSET_CONV != 0;
+        let coercible = flags & MY_COLL_ALLOW_COERCIBLE_CONV != 0;
+        let binary = |c: &DTCollation| c.collation.state & MY_CS_BINSORT != 0;
+        let take_other = if !my_charset_same(self.collation, dt.collation) {
+            if self.collation == my_charset_bin {
+                dt.derivation < self.derivation
+            } else if dt.collation == my_charset_bin {
+                dt.derivation <= self.derivation
+            } else if superset && left_is_superset(self, dt) {
+                false
+            } else if superset && left_is_superset(dt, self) {
+                true
+            } else if coercible && self.derivation < dt.derivation && dt.derivation >= Derivation::Sysconst {
+                false
+            } else if coercible && dt.derivation < self.derivation && self.derivation >= Derivation::Sysconst {
+                true
+            } else {
+                return false;
+            }
+        } else if self.derivation != dt.derivation {
+            dt.derivation < self.derivation
+        } else if binary(self) || binary(dt) {
+            if binary(self) && binary(dt) {
+                return false;
+            }
+            binary(dt)
+        } else if flags & MY_COLL_ALLOW_NONE != 0 {
+            let bin = find_default_binary(self.collation.csname.as_bytes()).expect("it has a binary collation");
+            *self = DTCollation::new(bin, Derivation::None);
+            false
+        } else {
+            return false;
+        };
+        if take_other {
+            *self = *dt;
+        }
+        self.repertoire |= dt.repertoire;
+        true
+    }
+}

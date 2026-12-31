@@ -69,10 +69,11 @@ blocks from the nodes, are the first step of `query`.
 
 ## Items
 
-An `Item` is `ItemBase` (type, length, collation, name, tables used) and an `ItemKind`: an enum of the classes that the resolver and the
-optimizer tell apart (column, reference, condition, subquery, aggregate, literal, …). A function is `ItemKind::Func` with its arguments and a
-value of its own type behind `dyn FuncImpl`: MySQL's `Item_func_length` is `ItemFuncLength`, and it touches its own file and one line of the name
-table. So the set that other code matches on is closed, and the set of functions is open. MySQL's processors (`walk`, `transform`, `compile`) are
+An `Item` is `ItemBase` (type, length, collation, name, tables used) and an `ItemKind`: an enum of the classes that the resolver and the optimizer
+tell apart (column, reference, condition, subquery, aggregate, literal, …). A function is `ItemKind::Func` with its arguments and a value of its own
+type behind `dyn FuncImpl`: MySQL's `Item_func_length` is `ItemFuncLength`, and it touches its own file and one line of the name table. It names the
+class it derives from (`Base::Int` for `Item_int_func`) and implements the operation of that class; the values of the other types follow from that in
+`func.rs`. So the set that other code matches on is closed, and the set of functions is open. MySQL's processors (`walk`, `transform`, `compile`) are
 functions over the arena that match on the kind.
 
 A value is asked for by type (`val_int`, `val_real`, `val_decimal`, `val_str`, `get_date`, `get_time`, `val_json`), as in MySQL: which of

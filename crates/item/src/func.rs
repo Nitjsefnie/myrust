@@ -1,8 +1,14 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item_func.h, sql/item_func.cc.
 
-use crate::{EvalContext, Functype, ItemBase, ItemId, Items, MyDecimal, MysqlTime, ResolveContext, SqlString, Val};
-use handler::ItemResult;
+//! What all functions have in common. A new function is a type with [`FuncImpl`] in the file its C++ class stands in, and a line in the
+//! name table (`item_create.rs`). It says which class of MySQL's it derives from (`base`) and implements the one operation in which that
+//! class computes: `Base::Int` (`Item_int_func`) means `int_op`, and `val_real`, `val_str` and the others are derived from it here, by
+//! the rules of that class. A function that overrides one of these in MySQL overrides it here.
+
+use crate::eval::{int_as_double, round_to_i64};
+use crate::*;
+use handler::{FieldType, ItemResult};
 use session::Reported;
 use smallvec::SmallVec;
 
@@ -12,51 +18,391 @@ pub struct ItemFunc {
     pub imp: Box<dyn FuncImpl>,
 }
 
+/// The class of MySQL's that a function derives from: in what it computes, and so how its other values come about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    /// `Item_int_func`, `Item_bool_func`
+    Int,
+    /// `Item_real_func`
+    Real,
+    /// `Item_str_func`
+    Str,
+    /// `Item_decimal_…`: `decimal_op`
+    Decimal,
+    /// `Item_date_func`, `Item_time_func`, `Item_datetime_func`
+    Date,
+    Time,
+    Datetime,
+    /// `Item_json_func`
+    Json,
+    /// `Item_func_numhybrid`: in what `resolve_type` chose, which is the result type of its data type.
+    Numhybrid,
+}
+
+/// How a function stands in the text of a query (`print`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notation {
+    /// `name(a,b)`
+    Call,
+    /// `(a name b)`: `print_op`
+    Operator,
+}
+
+macro_rules! no_op {
+    ($self:ident, $op:literal) => {
+        unreachable!("{} has no {}", $self.func_name(), $op)
+    };
+}
+
 /// A function: MySQL's `Item_func_…` without what `Item_func` does for all of them.
 ///
-/// `me` is the function's own base, `args` its arguments. A value function is only called on a resolved item. A type of function that
-/// computes in one type (`Item_int_func`, `Item_str_func`, …) implements that `val_…` and lets `convert` derive the others: see
-/// `val_from`.
+/// `me` is the function's own base, `args` its arguments. A value function is only called on a resolved item. What a function remembers
+/// from row to row lies in cells of its own.
 pub trait FuncImpl: Send {
     /// As it is printed: `length`, `+`, …
     fn func_name(&self) -> &'static str;
     fn functype(&self) -> Functype {
         Functype::Unknown
     }
-    /// `resolve_type`: type, length, decimals, collation and nullability from those of the arguments.
+    fn base(&self) -> Base;
+    fn notation(&self) -> Notation {
+        Notation::Call
+    }
+
+    /// What the constructor sets. The base class sets its type first: see `Item::func`.
+    fn init(&mut self, _me: &mut ItemBase) {}
+    /// `null_on_null`: NULL in an argument makes the result NULL.
+    fn null_on_null(&self) -> bool {
+        true
+    }
+    /// `allowed_arg_cols`: 0 means as many as the first argument has.
+    fn allowed_arg_cols(&self) -> u32 {
+        1
+    }
+    /// `get_initial_pseudo_tables`: `RAND_TABLE_BIT` for what differs from row to row, `INNER_TABLE_BIT` from execution to execution.
+    fn initial_pseudo_tables(&self) -> TableMap {
+        0
+    }
+    /// `default_data_type`: what a parameter in its place becomes.
+    fn default_data_type(&self) -> FieldType {
+        if self.base() == Base::Numhybrid {
+            FieldType::Double
+        } else {
+            FieldType::Varchar
+        }
+    }
+    /// `resolve_type`: type, length, decimals, collation and nullability from those of the arguments. An argument may be replaced.
     fn resolve_type(&mut self, cx: &mut ResolveContext, me: &mut ItemBase, args: &mut [ItemId])
     -> Result<(), Reported>;
-    /// `val_int` and the others: `None` is SQL NULL.
-    fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<i64>;
-    fn val_real(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64>;
-    fn val_decimal(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<MyDecimal>;
-    /// Writes into `out`; what was there is gone.
-    fn val_str(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()>;
-    fn get_date(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], flags: u32) -> Val<MysqlTime>;
-    fn get_time(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<MysqlTime>;
-    /// `print`: `name(arg,arg)` unless the function is written otherwise.
+    /// `resolve_type_inner`: the part that `propagate_type` calls once the types of parameters are known.
+    fn resolve_type_inner(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        self.resolve_type(cx, me, args)
+    }
+
+    /// The operation the function computes in: the one its `base` names. `None` is SQL NULL.
+    fn int_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId]) -> Val<i64> {
+        no_op!(self, "int_op")
+    }
+    fn real_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId]) -> Val<f64> {
+        no_op!(self, "real_op")
+    }
+    fn decimal_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId]) -> Val<MyDecimal> {
+        no_op!(self, "decimal_op")
+    }
+    /// Writes into `out`, its collation included; what was there is gone.
+    fn str_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId], _out: &mut SqlString) -> Val<()> {
+        no_op!(self, "str_op")
+    }
+    fn date_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId], _flags: u32) -> Val<DateVal> {
+        no_op!(self, "date_op")
+    }
+    fn time_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId]) -> Val<TimeVal> {
+        no_op!(self, "time_op")
+    }
+    fn datetime_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId], _flags: u32) -> Val<DatetimeVal> {
+        no_op!(self, "datetime_op")
+    }
+
+    /// `result_type`
+    fn result_type(&self, me: &ItemBase) -> ItemResult {
+        match self.base() {
+            Base::Int => ItemResult::Int,
+            Base::Real => ItemResult::Real,
+            Base::Decimal => ItemResult::Decimal,
+            Base::Numhybrid => me.result_type(),
+            _ => ItemResult::String,
+        }
+    }
+
+    /// `val_int`
+    fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        match self.native(me) {
+            Base::Int => self.int_op(cx, me, args),
+            Base::Real => match self.real_op(cx, me, args)? {
+                Some(v) => round_to_i64(v).map(Some).ok_or_else(|| {
+                    raise_overflow(
+                        self,
+                        cx,
+                        args,
+                        if me.unsigned_flag { "BIGINT UNSIGNED" } else { "BIGINT" },
+                    )
+                }),
+                None => Ok(None),
+            },
+            Base::Decimal => {
+                let v = self.val_decimal(cx, me, args)?;
+                Ok(v.map(|v| cx.decimal_to_int(&v, me.unsigned_flag)))
+            }
+            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|d| d.to_int() as i64)),
+            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_int(t))),
+            Base::Datetime => match self.datetime_op(cx, me, args, 0)? {
+                Some(dt) => cx.datetime_to_int(&dt),
+                None => Ok(None),
+            },
+            _ => {
+                let mut buf = SqlString::default();
+                let some = self.str_op(cx, me, args, &mut buf)?.is_some();
+                Ok(some.then(|| cx.string_to_int(&buf, self.base() == Base::Str, me.unsigned_flag as i32)))
+            }
+        }
+    }
+
+    /// `val_real`
+    fn val_real(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64> {
+        match self.native(me) {
+            Base::Int => Ok(self.int_op(cx, me, args)?.map(|v| int_as_double(v, me.unsigned_flag))),
+            Base::Real => self.real_op(cx, me, args),
+            Base::Decimal | Base::Date | Base::Time | Base::Datetime => Ok(self
+                .val_decimal(cx, me, args)?
+                .map(|v| mysys::my_decimal::my_decimal2double(&v))),
+            _ => {
+                let mut buf = SqlString::default();
+                let some = self.str_op(cx, me, args, &mut buf)?.is_some();
+                Ok(some.then(|| cx.string_to_double(&buf, self.base() == Base::Str)))
+            }
+        }
+    }
+
+    /// `val_decimal`
+    fn val_decimal(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<MyDecimal> {
+        match self.native(me) {
+            Base::Int => Ok(self
+                .int_op(cx, me, args)?
+                .map(|v| cx.int_to_decimal(v, me.unsigned_flag))),
+            Base::Real => Ok(self.real_op(cx, me, args)?.map(|v| cx.double_to_decimal(v))),
+            Base::Decimal => {
+                let v = self.decimal_op(cx, me, args)?;
+                Ok(v.map(|v| {
+                    if v.frac > me.decimals as i32 {
+                        cx.round_decimal(&v, me.decimals)
+                    } else {
+                        v
+                    }
+                }))
+            }
+            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|d| cx.date_to_decimal(d))),
+            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_decimal(t))),
+            Base::Datetime => Ok(self.datetime_op(cx, me, args, 0)?.map(|dt| cx.datetime_to_decimal(&dt))),
+            _ => {
+                let mut buf = SqlString::default();
+                let some = self.str_op(cx, me, args, &mut buf)?.is_some();
+                Ok(some.then(|| cx.func_string_to_decimal(&buf)))
+            }
+        }
+    }
+
+    /// `val_str`
+    fn val_str(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
+        let cs = me.collation.collation;
+        match self.native(me) {
+            Base::Int => Ok(self.int_op(cx, me, args)?.map(|v| out.set_int(v, me.unsigned_flag, cs))),
+            Base::Real => Ok(self
+                .real_op(cx, me, args)?
+                .map(|v| out.set_real(v, me.decimals as u32, cs))),
+            Base::Decimal => {
+                let v = self.decimal_op(cx, me, args)?;
+                Ok(v.map(|v| cx.decimal_to_string(&v, me.decimals, cs, out)))
+            }
+            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|d| cx.date_to_string(d, out))),
+            Base::Time => Ok(self
+                .time_op(cx, me, args)?
+                .map(|t| cx.time_to_string(t, me.decimals, out))),
+            Base::Datetime => Ok(self
+                .datetime_op(cx, me, args, 0)?
+                .map(|dt| cx.datetime_to_string(&dt, me.decimals, out))),
+            _ => self.str_op(cx, me, args, out),
+        }
+    }
+
+    /// `val_date`
+    fn val_date(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], flags: u32) -> Val<DateVal> {
+        match self.native(me) {
+            Base::Date => self.date_op(cx, me, args, flags),
+            Base::Datetime => Ok(self
+                .datetime_op(cx, me, args, flags)?
+                .map(|dt| DateVal::strip_time(&dt))),
+            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_date(t))),
+            _ => match self.untyped(cx, me, args)? {
+                Some(v) => cx.value_to_date(&v, flags),
+                None => Ok(None),
+            },
+        }
+    }
+
+    /// `val_datetime`
+    fn val_datetime(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], flags: u32) -> Val<DatetimeVal> {
+        match self.native(me) {
+            Base::Date => Ok(self.date_op(cx, me, args, flags)?.map(DateVal::to_datetime)),
+            Base::Datetime => self.datetime_op(cx, me, args, flags),
+            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_datetime(t))),
+            _ => match self.untyped(cx, me, args)? {
+                Some(v) => cx.value_to_datetime(&v, flags),
+                None => Ok(None),
+            },
+        }
+    }
+
+    /// `val_time`
+    fn val_time(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<TimeVal> {
+        match self.native(me) {
+            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|_| TimeVal::default())),
+            Base::Datetime => Ok(self.datetime_op(cx, me, args, 0)?.map(|dt| TimeVal::strip_date(&dt))),
+            Base::Time => self.time_op(cx, me, args),
+            _ => match self.untyped(cx, me, args)? {
+                Some(v) => cx.value_to_time(&v),
+                None => Ok(None),
+            },
+        }
+    }
+
+    /// `val_bool`
+    fn val_bool(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<bool> {
+        match self.result_type(me) {
+            ItemResult::Int => Ok(self.val_int(cx, me, args)?.map(|v| v != 0)),
+            ItemResult::Decimal => Ok(self.val_decimal(cx, me, args)?.map(|v| !v.is_zero())),
+            _ => Ok(self.val_real(cx, me, args)?.map(|v| v != 0.0)),
+        }
+    }
+
+    /// In what the function computes: `base`, with the choice of a hybrid one made.
+    #[inline(always)]
+    fn native(&self, me: &ItemBase) -> Base {
+        match self.base() {
+            Base::Numhybrid => match me.data_type {
+                FieldType::Date => Base::Date,
+                FieldType::Time => Base::Time,
+                FieldType::Datetime | FieldType::Timestamp => Base::Datetime,
+                _ => match me.result_type() {
+                    ItemResult::Int => Base::Int,
+                    ItemResult::Real => Base::Real,
+                    ItemResult::Decimal => Base::Decimal,
+                    _ => Base::Numhybrid,
+                },
+            },
+            base => base,
+        }
+    }
+
+    /// The value in the type the function computes in, which is no date or time: what `get_date_from_non_temporal` and the like read.
+    fn untyped(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<CachedValue> {
+        Ok(match self.native(me) {
+            Base::Int => self.int_op(cx, me, args)?.map(CachedValue::Int),
+            Base::Real => self.real_op(cx, me, args)?.map(CachedValue::Real),
+            Base::Decimal => self.val_decimal(cx, me, args)?.map(CachedValue::Decimal),
+            _ => {
+                let mut buf = SqlString::default();
+                self.str_op(cx, me, args, &mut buf)?.map(|()| CachedValue::String(buf))
+            }
+        })
+    }
+
+    /// `print`
     fn print(&self, items: &Items, args: &[ItemId], out: &mut Vec<u8>, query_type: u32) {
-        out.extend_from_slice(self.func_name().as_bytes());
+        let (open, separator): (_, &[&[u8]]) = match self.notation() {
+            Notation::Call => (self.func_name(), &[b","]),
+            Notation::Operator => ("", &[b" ", self.func_name().as_bytes(), b" "]),
+        };
+        out.extend_from_slice(open.as_bytes());
         out.push(b'(');
         for (i, &arg) in args.iter().enumerate() {
             if i > 0 {
-                out.push(b',');
+                separator.iter().for_each(|s| out.extend_from_slice(s));
             }
             items.print(arg, out, query_type);
         }
         out.push(b')');
     }
-    fn numeric_result_type(&self, me: &ItemBase) -> ItemResult {
-        me.result_type()
-    }
     /// `eq`'s part beyond name and arguments.
     fn eq_specific(&self, _other: &dyn FuncImpl) -> bool {
         true
     }
-    /// `get_initial_pseudo_tables`: `RAND_TABLE_BIT` for what differs from row to row.
-    fn initial_pseudo_tables(&self) -> u64 {
-        0
-    }
     fn as_any(&self) -> &dyn std::any::Any;
     fn boxed_clone(&self) -> Box<dyn FuncImpl>;
+}
+
+/// The two methods of `FuncImpl` that are the same for every `Clone` type.
+#[macro_export]
+macro_rules! func_boilerplate {
+    () => {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn boxed_clone(&self) -> Box<dyn $crate::FuncImpl> {
+            Box::new(self.clone())
+        }
+    };
+}
+
+impl Item {
+    /// The constructor of `Item_func` and its base classes: a call, not yet resolved.
+    pub fn func(mut imp: Box<dyn FuncImpl>, args: impl IntoIterator<Item = ItemId>) -> Item {
+        let mut me = ItemBase::default();
+        match imp.base() {
+            Base::Int => me.set_data_type_longlong(),
+            Base::Real => me.set_data_type_double(),
+            Base::Numhybrid => me.collation = DTCollation::numeric(),
+            Base::Str => me.decimals = DECIMAL_NOT_SPECIFIED,
+            Base::Date => me.set_data_type_date(),
+            Base::Time => me.set_data_type_time(0),
+            Base::Datetime => me.set_data_type_datetime(0),
+            Base::Json => me.set_data_type_json(),
+            Base::Decimal => {}
+        }
+        imp.init(&mut me);
+        Item {
+            base: me,
+            kind: ItemKind::Func(ItemFunc {
+                args: args.into_iter().collect(),
+                imp,
+            }),
+        }
+    }
+}
+
+/// `raise_numeric_overflow`: ER_DATA_OUT_OF_RANGE with the text of the function.
+pub fn raise_overflow(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    args: &[ItemId],
+    type_name: &'static str,
+) -> Reported {
+    let mut text = Vec::new();
+    f.print(cx.items, args, &mut text, QT_NO_DATA_EXPANSION);
+    cx.thd.my_error(
+        errors::ER_DATA_OUT_OF_RANGE,
+        &[type_name.into(), text.as_slice().into()],
+    )
+}
+
+/// `signal_divide_by_null`: a division by zero gives NULL, with a warning where the SQL mode asks for it.
+pub fn signal_divide_by_null(cx: &mut EvalContext) {
+    if cx.thd.variables.sql_mode & session::MODE_ERROR_FOR_DIVISION_BY_ZERO != 0 {
+        cx.thd
+            .push_warning(session::Severity::Warning, errors::ER_DIVISION_BY_ZERO, &[]);
+    }
 }

@@ -46,6 +46,20 @@ pub enum FieldType {
     Geometry = 255,
 }
 
+impl FieldType {
+    /// `is_temporal_type`, for the types with fractions in their new format as well.
+    pub fn is_temporal(self) -> bool {
+        use FieldType::*;
+        self.is_temporal_with_date() || matches!(self, Time | Time2 | Year)
+    }
+
+    /// `is_temporal_type_with_date`
+    pub fn is_temporal_with_date(self) -> bool {
+        use FieldType::*;
+        matches!(self, Date | Newdate | Datetime | Datetime2 | Timestamp | Timestamp2)
+    }
+}
+
 /// `Item_result`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ItemResult {
