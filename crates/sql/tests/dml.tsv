@@ -755,3 +755,28 @@ create table s3 (z int default (5), chk int check (chk<3)) select 1 as chk union
 select * from s3	1146 'Table 'dml.s3' doesn't exist'
 create table s4 (z int default (5), chk int check (chk<3)) select 1 as chk union all select 7	3774 ''Specified storage engine' is not supported for default value expressions.'
 drop database dml	OK 1 0 0 ''
+-- new session	
+create database const_t	OK 1 0 0 ''
+use const_t	OK 0 0 0 ''
+create table w (x int, y varchar(5)) engine=memory	OK 0 0 0 ''
+insert into w values (1, 'a')	OK 1 0 0 ''
+select * from w, w w2 where w.x = w2.x	('1','a','1','a')
+select * from w, w w2 where w.x = w2.x and w2.y = 'a'	('1','a','1','a')
+select * from w left join w w2 on w.x = w2.x and w2.y = 'b'	('1','a',NULL,NULL)
+select * from w, (select x from w) d where w.x = d.x	('1','a','1')
+select w.x from w where x in (select x from w w3 where w3.y = w.y)	('1')
+create table v (a int, b int, primary key (a) using btree, key b (b) using btree) engine=memory	OK 0 0 0 ''
+insert into v values (1,1),(2,2),(3,3),(4,4),(5,5),(6,6)	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+update v set b = b + 10 where b > 2	OK 4 0 0 'Rows matched: 4  Changed: 4  Warnings: 0'
+select * from v order by a	('1','1')('2','2')('3','13')('4','14')('5','15')('6','16')
+update v set b = b + 1 where b >= 13 order by b desc limit 2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+select * from v order by a	('1','1')('2','2')('3','13')('4','14')('5','16')('6','17')
+delete from v where a > 4 order by b limit 1	OK 1 0 0 ''
+select * from v order by a	('1','1')('2','2')('3','13')('4','14')('6','17')
+delete w from w, w w2 where w.x = w2.x	OK 1 0 0 ''
+select count(*) from w	('0')
+insert into v select a + 10, b from v	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+select count(*), sum(b) from v	('10','94')
+insert into v select a + 20, sum(b) from (select a, b from v) d group by a	OK 10 0 0 'Records: 10  Duplicates: 0  Warnings: 0'
+select count(*), sum(b) from v	('20','188')
+drop database const_t	OK 2 0 0 ''

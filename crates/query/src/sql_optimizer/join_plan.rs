@@ -178,6 +178,12 @@ impl Optimizer<'_, '_> {
 
     /// `mark_const_table`: the table is read now, and first in the plan.
     fn mark_const_table(&mut self, tab: usize, key: Option<usize>) {
+        self.place_const_table(tab, key);
+        self.make_items_const(tab);
+    }
+
+    /// Puts the table before those that are no constants.
+    fn place_const_table(&mut self, tab: usize, key: Option<usize>) {
         let n = self.j.const_tables;
         self.j.positions[n] = Position {
             tab,
@@ -196,7 +202,10 @@ impl Optimizer<'_, '_> {
         };
         self.j.const_table_map |= self.map_of(tab);
         self.j.const_tables += 1;
-        // `Item_field::used_tables` asks `TABLE::const_table`.
+    }
+
+    /// `TABLE::const_table`, which `Item_field::used_tables` asks: its columns can be evaluated from now on.
+    fn make_items_const(&mut self, tab: usize) {
         let table = self.j.tabs[tab].table;
         for id in (0..self.r.items.len()).map(ItemId) {
             let item = &mut self.r.items[id];
@@ -233,11 +242,13 @@ impl Optimizer<'_, '_> {
                 (self.r.tables[table].share.system || records <= 1) && self.j.tabs[tab].dependent == 0
             };
             if is_const {
-                self.mark_const_table(tab, None);
+                self.place_const_table(tab, None);
             }
         }
         for n in 0..self.j.const_tables {
             let tab = self.j.positions[n].tab;
+            // Not before its row is read: a column of another table may be compared with it.
+            self.make_items_const(tab);
             if self.join_read_const_table(tab, n)? {
                 self.j.found_const_table_map |= self.map_of(tab);
             }
