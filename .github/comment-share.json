@@ -71,6 +71,10 @@
     404,
     1154
   ],
+  "crates/parser/src/sql_mode.rs": [
+    193,
+    411
+  ],
   "crates/protocol/src/dispatcher.rs": [
     2094,
     3921
