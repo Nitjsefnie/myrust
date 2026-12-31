@@ -6,6 +6,7 @@
 pub mod charset;
 pub mod command;
 mod locale_tables;
+mod my_decimal;
 pub mod query_options;
 pub mod security_ctx;
 pub mod set_var;
