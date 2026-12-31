@@ -1,7 +1,9 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/sql_class.h, sql/sql_class.cc.
 
+use crate::security_ctx::SecurityContext;
 use crate::sql_error::*;
+use crate::status_vars::SessionStatus;
 use crate::system_variables::SystemVariables;
 use errors::Arg;
 use std::any::{Any, TypeId};
@@ -23,6 +25,7 @@ pub enum KilledState {
 #[derive(Debug, Default)]
 pub struct ThdShared {
     pub thread_id: u32,
+    pub status: SessionStatus,
     killed: AtomicU8,
 }
 
@@ -67,18 +70,73 @@ pub struct Thd {
     slots: HashMap<TypeId, Box<dyn Any>>,
     /// `lc_messages`, as the short name of `errors::LANGUAGES`.
     pub message_language: &'static str,
+    pub security_ctx: SecurityContext,
+    /// The `SERVER_STATUS_…` bits of the next OK or EOF packet.
+    pub server_status: u32,
+    /// In a stored function or a trigger when it is not 0.
+    pub in_sub_stmt: u32,
+    /// The statement stands in a stored program (`thd->lex->sphead`).
+    pub in_stored_program: bool,
+    pub query_id: u64,
+    /// When the statement began, and the time `SET timestamp` asks for, in microseconds since 1970; 0 is not set.
+    pub start_time: u64,
+    pub user_time: u64,
+    pub first_successful_insert_id_in_prev_stmt: u64,
+    /// `SET insert_id`: the first value the next AUTO_INCREMENT gives; 0 is not set.
+    pub forced_insert_id: u64,
+    /// `SET rand_seed1`, `rand_seed2`
+    pub rand_seeds: [u32; 2],
+    /// `SET TRANSACTION` for the next transaction only: isolation level, read only.
+    pub one_shot_tx: (Option<u64>, Option<bool>),
+    /// The variables that the statement has set, for the session tracker of the OK packet, which empties the list.
+    pub changed_sysvars: Vec<&'static str>,
 }
+
+/// `SERVER_STATUS_…` of `include/mysql_com.h`
+pub const SERVER_STATUS_IN_TRANS: u32 = 1;
+pub const SERVER_STATUS_AUTOCOMMIT: u32 = 2;
+pub const SERVER_MORE_RESULTS_EXISTS: u32 = 8;
+pub const SERVER_QUERY_NO_GOOD_INDEX_USED: u32 = 16;
+pub const SERVER_QUERY_NO_INDEX_USED: u32 = 32;
+pub const SERVER_STATUS_CURSOR_EXISTS: u32 = 64;
+pub const SERVER_STATUS_LAST_ROW_SENT: u32 = 128;
+pub const SERVER_STATUS_DB_DROPPED: u32 = 256;
+pub const SERVER_STATUS_NO_BACKSLASH_ESCAPES: u32 = 512;
+pub const SERVER_STATUS_METADATA_CHANGED: u32 = 1024;
+pub const SERVER_QUERY_WAS_SLOW: u32 = 2048;
+pub const SERVER_PS_OUT_PARAMS: u32 = 4096;
+pub const SERVER_STATUS_IN_TRANS_READONLY: u32 = 8192;
+pub const SERVER_SESSION_STATE_CHANGED: u32 = 1 << 14;
 
 impl Thd {
     pub fn new(thread_id: u32) -> Thd {
+        let variables = SystemVariables::default();
+        let locale = crate::sql_locale::my_locale_by_number(variables.lc_messages);
         Thd {
-            variables: SystemVariables::default(),
+            message_language: locale.map_or("eng", |l| l.language()),
+            variables,
             shared: Arc::new(ThdShared::new(thread_id)),
             da: vec![DiagnosticsArea::default()],
             handlers: Vec::new(),
             slots: HashMap::new(),
-            message_language: "eng",
+            security_ctx: SecurityContext::default(),
+            server_status: SERVER_STATUS_AUTOCOMMIT,
+            in_sub_stmt: 0,
+            in_stored_program: false,
+            query_id: 0,
+            start_time: 0,
+            user_time: 0,
+            first_successful_insert_id_in_prev_stmt: 0,
+            forced_insert_id: 0,
+            rand_seeds: [0; 2],
+            one_shot_tx: (None, None),
+            changed_sysvars: Vec::new(),
         }
+    }
+
+    /// `in_active_multi_stmt_transaction`
+    pub fn in_active_multi_stmt_transaction(&self) -> bool {
+        self.server_status & SERVER_STATUS_IN_TRANS != 0
     }
 
     /// `get_stmt_da`

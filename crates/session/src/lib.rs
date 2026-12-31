@@ -3,13 +3,35 @@
 
 //! A session: `Thd`, its diagnostics area, its variables. It knows no table and no statement.
 
+pub mod charset;
+mod charset_tables;
+mod locale_tables;
+pub mod query_options;
+pub mod security_ctx;
+pub mod set_var;
 mod sql_error;
+pub mod sql_locale;
 mod sql_mode;
-mod system_variables;
+pub mod status_vars;
+mod status_vars_def;
+pub mod sys_str;
+pub mod sys_vars;
+#[rustfmt::skip]
+mod sys_vars_def;
+pub mod sys_vars_hooks;
+pub mod system_variables;
 mod thd;
 
 pub use errors;
+pub use security_ctx::SecurityContext;
 pub use sql_error::{DiagnosticsArea, DiagnosticsStatus, OkStatus, Reported, Severity, SqlCondition};
 pub use sql_mode::*;
-pub use system_variables::SystemVariables;
-pub use thd::{InternalErrorHandler, KilledState, Slot, Thd, ThdShared};
+pub use sys_str::{Str, SysStr};
+pub use sys_vars::Value;
+pub use system_variables::{GLOBAL, SystemVariables};
+pub use thd::*;
+
+/// The names of the values of the enumerated variables, and of the bits of the sets.
+pub mod sys_var_names {
+    pub use crate::sys_vars_def::*;
+}
