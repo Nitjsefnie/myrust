@@ -14,7 +14,8 @@
 //!    [`row0sel::row_sel_field_store_in_mysql_format`] and [`row0mysql::row_mysql_store_col_in_innobase_format`]
 //!    convert single values from and to the form of MySQL's record buffer.
 //!
-//! What is here reads and builds the formats. The buffer pool, redo log, B-tree changes and transactions come on top.
+//!
+//! The redo log, B-tree changes and transactions come on top.
 
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
@@ -38,6 +39,10 @@ pub mod rem0rec;
 pub mod row0mysql;
 pub mod row0row;
 pub mod row0sel;
+pub mod sync0debug;
+pub mod sync0rw;
+pub mod sync0sync;
+pub mod sync0types;
 pub mod trx0sys;
 pub mod trx0undo;
 pub mod univ;
