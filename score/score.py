@@ -89,7 +89,11 @@ def every_test(base):
 
 
 def selections(tests, lists):
-    """The runner's options that pick exactly these tests; a suite inside a suite is only reachable by its name."""
+    """The runner's options that pick exactly these tests; a suite inside a suite is only reachable by its name.
+
+    >>> list(selections(["ndb/a.x", "ndb/a.y"], None))
+    [['--suite=ndb/a', '--do-test=^(x|y)$']]
+    """
     nested, flat = {}, []
     for t in tests:
         suite, _, name = t.rpartition(".")
@@ -117,6 +121,7 @@ def run(base, out, shard, tests, parallel, memory):
         for chosen in selections(tests, lists):
             p = mtr(base, lists, memory, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
                     f"--parallel={parallel}", "--testcase-timeout=30", "--suite-timeout=330")
+            assert p.stdout  # a pipe, as mtr() asks for one
             for line in p.stdout:
                 log.write(line)
                 m = RESULT.match(line)
