@@ -59,8 +59,11 @@ jobs:
   comments:
     uses: $/.github/workflows/comment-share.yml
 
+  instructions:
+    uses: $/.github/workflows/instruction-budget.yml
+
   aggregate:
-    needs: [tests, rust, python, types, audit, codeql, actionlint, secrets, size, comments]
+    needs: [tests, rust, python, types, audit, codeql, actionlint, secrets, size, comments, instructions]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -1,0 +1,53 @@
+name: instruction budget
+
+# What the server spends on the workloads of benchmarks/instructions.py, in instructions counted by callgrind, against
+# benchmarks/budget.json. Instructions, never times: they are the same on every runner.
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    # not only sources: build scripts read the message files and the grammar
+    paths: [crates/**, benchmarks/**, Cargo.toml, Cargo.lock, rust-toolchain.toml, .github/workflows/instruction-budget.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+  CARGO_TERM_COLOR: never
+
+concurrency:
+  # On main one at a time and the newest commit next.
+  group: ${{ github.workflow == 'instruction budget' && format('instruction-budget-{0}', github.ref) || format('instruction-budget-called-{0}', github.run_id) }}
+
+defaults:
+  run:
+    # with pipefail
+    shell: bash
+
+jobs:
+  instructions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the commit messages that declare a raise
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+      - run: cargo build --release --locked -p mysqld
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends valgrind mysql-client
+      - run: python3 benchmarks/instructions.py measure target/release/mysqld | tee counts.json
+      - name: Compare with the budget
+        env:
+          # A push is compared with what main was before it, a pull request with its base.
+          MYRUST_BASE: ${{ github.event.before || 'HEAD^1' }}
+        run: python3 benchmarks/instructions.py check counts.json "$MYRUST_BASE" | tee -a "$GITHUB_STEP_SUMMARY"

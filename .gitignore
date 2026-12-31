@@ -26,6 +26,10 @@ score/*
 !score/passed.txt
 !score/image/
 !score/image/Dockerfile
+!benchmarks/
+benchmarks/*
+!benchmarks/*.py
+!benchmarks/budget.json
 !crates/
 !crates/**
 crates/**/target/

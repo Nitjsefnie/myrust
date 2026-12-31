@@ -44,6 +44,7 @@ the same workflows run on their own.
 | secrets | something that looks like a key or a password | |
 | size | a file that is new or grew over 6000 lines under `crates/`, 500 elsewhere | |
 | comments | a file over 30 % comments that is new or whose share rose | |
+| instructions | a workload that costs 5 % more instructions than its budget | see below |
 
 The recorded numbers (`.github/*.json`, `pyright-baseline.json`) move by themselves on `main`: leave them alone in a pull request.
 `aggregate` is also red when a merge-conflict marker is committed, when `main` has a newer commit that defines a check (rebase),
@@ -58,6 +59,19 @@ needs Docker and Python 3.15; put your server in MySQL's place and name the test
 python3 score/score.py prepare /somewhere/base --mysqld target/release/mysqld
 python3 score/score.py run /somewhere/base out.tsv main.select_all
 ```
+
+## The instruction budget
+
+`benchmarks/budget.json` says what each workload of `benchmarks/instructions.py` may cost the release build, counted by callgrind.
+It needs valgrind and a `mysql` client:
+
+```
+python3 benchmarks/instructions.py measure target/release/mysqld > counts.json
+python3 benchmarks/instructions.py check counts.json
+```
+
+Given MySQL's own `mysqld` instead, `measure` says what MySQL spends. When a change has to cost more, raise the number and name it
+in the message of the commit that does, on a line of its own: `Budget-Raise: join 100 -> 120`.
 
 ## Commit messages
 

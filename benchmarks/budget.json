@@ -1,0 +1,13 @@
+{
+  "tolerance": 0.05,
+  "workloads": {
+    "aggregate": 46637534,
+    "expressions": 51477732,
+    "join": 1162496784,
+    "load": 244840935,
+    "lookups": 56406663,
+    "scan": 20973402,
+    "sort": 47327265,
+    "start": 5257299
+  }
+}
