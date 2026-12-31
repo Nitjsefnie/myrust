@@ -290,7 +290,10 @@ fn subject_table(thd: &mut Thd, table: &TableName) -> Result<Arc<TableShare>, Re
             close_table(thd, open);
             Ok(share)
         }
-        OpenedTable::View(_) => Err(thd.my_error(ER_TRG_ON_VIEW_OR_TEMP_TABLE, &[(&table.table_name).into()])),
+        OpenedTable::View(_) => {
+            let args = [(&table.db).into(), (&table.table_name).into(), "BASE TABLE".into()];
+            Err(thd.my_error(ER_WRONG_OBJECT, &args))
+        }
     }
 }
 

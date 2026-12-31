@@ -8,7 +8,7 @@ use crate::sql_data_change::{
     records_are_comparable, store_default, update_generated_write_fields,
 };
 use crate::sql_select::SqlCmdDml;
-use crate::sql_trigger::{mark_fields, process_triggers};
+use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
@@ -813,7 +813,9 @@ impl InsertTarget {
         table.state.bulk_insert_row_cnt = rows;
         table.ha_start_bulk_insert(rows);
         // `prepare_triggers_for_insert_stmt`
-        mark_fields(table, EnumEventType::Insert);
+        for event in [EnumEventType::Insert, EnumEventType::Update, EnumEventType::Delete] {
+            mark_fields(table, event);
+        }
         table.mark_columns_needed_for_insert();
         table.record[0].reset_states();
     }
@@ -913,8 +915,14 @@ impl InsertTarget {
             OperationType::Insert => EnumEventType::Insert,
             OperationType::Update => EnumEventType::Update,
         };
-        process_triggers(cx.thd, &mut cx.tables[self.id], event, EnumActionTiming::Before, true)?;
-        Ok(changed)
+        if !has_triggers(&self.share, event) {
+            return Ok(changed);
+        }
+        let table = &mut cx.tables[self.id];
+        process_triggers(cx.thd, table, event, EnumActionTiming::Before, true)?;
+        Ok(optype == OperationType::Insert
+            || !records_are_comparable(table)
+            || compare_records(table, self.fixed_length))
     }
 
     /// `write_record`
@@ -925,10 +933,7 @@ impl InsertTarget {
             Duplicates::Error => {
                 let table = &mut cx.tables[self.id];
                 match table.ha_write_row(cx.thd) {
-                    Ok(()) => {
-                        self.row_is_written(cx);
-                        Ok(())
-                    }
+                    Ok(()) => self.row_is_written(cx),
                     Err(error) => {
                         let printed = print_error(cx.thd, table, Err(error));
                         if printed.is_ok() {
@@ -954,8 +959,6 @@ impl InsertTarget {
             cx.tables[self.id].restore_auto_increment(prev_insert_id);
             return result;
         }
-        let (event, after) = (EnumEventType::Insert, EnumActionTiming::After);
-        process_triggers(cx.thd, &mut cx.tables[self.id], event, after, true)?;
         // `ok_or_after_trg_err`
         if cx.tables[self.id].state.cached_table_flags & HA_NO_TRANSACTIONS != 0 {
             cx.thd.cannot_safely_rollback_stmt = true;
@@ -964,10 +967,12 @@ impl InsertTarget {
     }
 
     /// `after_trg_n_copied_inc`
-    fn row_is_written(&mut self, cx: &mut EvalContext) {
+    fn row_is_written(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
         self.info.stats.copied += 1;
         let id = cx.tables[self.id].state.insert_id_for_cur_row;
         cx.thd.record_first_successful_insert_id_in_cur_stmt(id);
+        let (event, after) = (EnumEventType::Insert, EnumActionTiming::After);
+        process_triggers(cx.thd, &mut cx.tables[self.id], event, after, true)
     }
 
     /// The loop of `write_record` for REPLACE and ON DUPLICATE KEY UPDATE.
@@ -1011,15 +1016,16 @@ impl InsertTarget {
                 }
                 return self.update_duplicate(cx, prev_insert_id, insert_id_for_cur_row);
             }
-            if last_uniq_key(table, key_nr) {
+            let deletes = EnumEventType::Delete;
+            if last_uniq_key(table, key_nr) && !has_triggers(&self.share, deletes) {
                 match table.ha_update_row(cx.thd) {
                     Ok(()) => self.info.stats.deleted += 1,
                     Err(HaError::RECORD_IS_THE_SAME) => {}
                     Err(error) => return Err(table.print_error(cx.thd, error)),
                 }
-                self.row_is_written(cx);
-                return Ok(());
+                return self.row_is_written(cx);
             }
+            process_triggers(cx.thd, table, deletes, EnumActionTiming::Before, true)?;
             if let Err(error) = table.ha_delete_row(cx.thd, 1) {
                 return Err(table.print_error(cx.thd, error));
             }
@@ -1027,13 +1033,13 @@ impl InsertTarget {
             if !has_transactions {
                 cx.thd.cannot_safely_rollback_stmt = true;
             }
+            process_triggers(cx.thd, table, deletes, EnumActionTiming::After, true)?;
         }
         let table = &mut cx.tables[self.id];
         if table.state.insert_id_for_cur_row == 0 {
             table.state.insert_id_for_cur_row = insert_id_for_cur_row;
         }
-        self.row_is_written(cx);
-        Ok(())
+        self.row_is_written(cx)
     }
 
     /// Reads the row that has the key already into `record[1]`.
@@ -1100,7 +1106,11 @@ impl InsertTarget {
             table.restore_auto_increment(prev_insert_id);
         }
         self.info.stats.touched += 1;
-        if !changed || !check_constraints(cx.thd, table, false)? {
+        let (updates, after) = (EnumEventType::Update, EnumActionTiming::After);
+        if !changed {
+            return process_triggers(cx.thd, table, updates, after, true);
+        }
+        if !check_constraints(cx.thd, table, false)? {
             return Ok(());
         }
         match table.ha_update_row(cx.thd) {
@@ -1110,7 +1120,7 @@ impl InsertTarget {
         }
         table.state.insert_id_for_cur_row = 0;
         self.info.stats.copied += 1;
-        Ok(())
+        process_triggers(cx.thd, table, updates, after, true)
     }
 
     /// After the last row, or the one with an error.

@@ -127,7 +127,7 @@ ERROR 1415 (0A000) at line 93: Not allowed to return a result set from a trigger
 ERROR 1146 (42S02) at line 94: Table 'programs.nosuch' doesn't exist
 ERROR 1422 (HY000) at line 95: Explicit or implicit commit is not allowed in stored function or trigger.
 Trigger	sql_mode	SQL Original Statement	character_set_client	collation_connection	Database Collation	Created
-bi	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`%` TRIGGER `bi` BEFORE INSERT ON `t` FOR EACH ROW begin set new.c = new.a * 2; if new.b is null then set new.b = 'null!'; end if; end	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci	2026-12-31 22:18:46.48
+bi	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	CREATE DEFINER=`root`@`%` TRIGGER `bi` BEFORE INSERT ON `t` FOR EACH ROW begin set new.c = new.a * 2; if new.b is null then set new.b = 'null!'; end if; end	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci	2026-12-31 22:56:32.50
 ERROR 1360 (HY000) at line 99: Trigger does not exist
 Level	Code	Message
 Note	1360	Trigger does not exist
@@ -233,3 +233,58 @@ ERROR 1172 (42000) at line 134: Result consisted of more than one row
 ERROR 1222 (21000) at line 135: The used SELECT statements have a different number of columns
 Level	Code	Message
 Warning	1329	No data - zero rows fetched, selected, or processed
+row_count()
+1
+a	b	c
+11	x	3
+12	two	3
+13	three	4
+a	b	c
+11	10	4
+12	20	4
+13	three	4
+a	b	c
+20	new	8
+id	what
+1	bu 1one>1x
+2	au 1>2
+3	bu 3three>13three
+4	au 3>4
+5	bu 2two>12two
+6	au 2>3
+7	bu 1x>11x
+8	au 2>3
+9	bu 11x>1110
+10	au 3>4
+11	bu 12two>1220
+12	au 3>4
+13	bd 11
+14	ad 10
+15	bi 12
+16	bu 1220>12dup2
+17	au 4>5
+18	bi 12
+19	bu 12dup2>12dup2
+20	au 5>6
+21	bi 12
+22	bd 12
+23	ad dup2
+24	ai 12
+25	bi 20
+26	ai 20
+27	bd 12
+28	ad rep
+29	bd 13
+30	ad three
+ERROR 1363 (HY000) at line 167: There is no NEW row in on DELETE trigger
+ERROR 1644 (45000) at line 169: no
+count(*)
+1
+ERROR 1442 (HY000) at line 172: Can't update table 'u' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.
+row_count()
+1
+row_count()
+1
+ERROR 1347 (HY000) at line 178: 'programs.v' is not BASE TABLE
+ERROR 1054 (42S22) at line 179: Unknown column 'into_nothing' in 'field list'
+ERROR 1360 (HY000) at line 180: Trigger does not exist

@@ -10,7 +10,9 @@ use crate::sql_data_change::{
 use crate::sql_delete::note_modified;
 use crate::sql_insert::{column_numbers, end_scans, fill_record, validate_gc_assignment};
 use crate::sql_select::SqlCmdDml;
+use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
 use item::{EvalContext, ItemId, ItemKind, Items, TableId, Walk};
@@ -145,6 +147,7 @@ impl SqlCmdUpdate {
                 read_set.union(write_set);
             }
             table.mark_columns_needed_for_update(false, merge_keys);
+            mark_fields(table, EnumEventType::Update);
             table.prepare_for_position();
         }
     }
@@ -330,21 +333,45 @@ impl TableUpdate {
 
     /// Writes the new values, if they are others.
     fn write_row(&self, cx: &mut EvalContext, counts: &mut Counts) -> Result<(), Reported> {
-        let table = &cx.tables[self.table];
-        if records_are_comparable(table) && !compare_records(table, self.fixed_length) {
+        let is_changed = |cx: &EvalContext| {
+            let table = &cx.tables[self.table];
+            !records_are_comparable(table) || compare_records(table, self.fixed_length)
+        };
+        let event = EnumEventType::Update;
+        let mut changed = is_changed(cx);
+        if changed {
+            self.info.set_function_defaults(cx, self.table)?;
+        }
+        if has_triggers(&self.share, event) {
+            process_triggers(
+                cx.thd,
+                &mut cx.tables[self.table],
+                event,
+                EnumActionTiming::Before,
+                true,
+            )?;
+            changed = is_changed(cx);
+        }
+        if changed && !self.write_changed_row(cx, counts)? {
             return Ok(());
         }
-        self.info.set_function_defaults(cx, self.table)?;
+        // They run for a row that stayed as it was, too.
+        process_triggers(cx.thd, &mut cx.tables[self.table], event, EnumActionTiming::After, true)
+    }
+
+    /// `false`: a constraint keeps the row from being written, and IGNORE goes on.
+    fn write_changed_row(&self, cx: &mut EvalContext, counts: &mut Counts) -> Result<bool, Reported> {
         let table = &mut cx.tables[self.table];
         if !check_constraints(cx.thd, table, true)? {
-            return Ok(());
+            return Ok(false);
         }
         match table.ha_update_row(cx.thd) {
             Ok(()) => counts.updated += 1,
             Err(HaError::RECORD_IS_THE_SAME) => {}
             Err(error) => print_error(cx.thd, table, Err(error))?,
         }
-        cx.thd.check_error()
+        cx.thd.check_error()?;
+        Ok(true)
     }
 }
 

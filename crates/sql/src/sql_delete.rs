@@ -6,7 +6,9 @@
 use crate::sql_data_change::{check_sql_safe_update, for_each_row, print_error, rows_at, take_plan_apart};
 use crate::sql_insert::end_scans;
 use crate::sql_select::SqlCmdDml;
+use crate::sql_trigger::{mark_fields, process_triggers};
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
 use item::{EvalContext, ItemId, Items, TableId};
@@ -194,6 +196,7 @@ impl SqlCmdDml for SqlCmdDelete {
                 r.lex[t].covering_keys = 0;
                 r.tables[t].prepare_for_position();
                 r.tables[t].mark_columns_needed_for_delete(false);
+                mark_fields(&mut r.tables[t], EnumEventType::Delete);
             }
         }
         let unit = r.lex.unit.expect("the statement has a query");
@@ -235,9 +238,14 @@ pub fn note_modified(thd: &mut Thd, table: &Table, rows: u64) {
 /// `DeleteCurrentRowAndProcessTriggers`
 fn delete_current_row(cx: &mut EvalContext, table: TableId, deleted_rows: &mut u64) -> Result<(), Reported> {
     let table = &mut cx.tables[table];
+    let event = EnumEventType::Delete;
+    process_triggers(cx.thd, table, event, EnumActionTiming::Before, false)?;
     let result = table.ha_delete_row(cx.thd, 0);
-    *deleted_rows += u64::from(result.is_ok());
-    print_error(cx.thd, table, result)
+    if result.is_err() {
+        return print_error(cx.thd, table, result);
+    }
+    *deleted_rows += 1;
+    process_triggers(cx.thd, table, event, EnumActionTiming::After, false)
 }
 
 /// A table that rows are deleted from.

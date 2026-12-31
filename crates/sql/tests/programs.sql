@@ -136,3 +136,47 @@ select a, b into @r from t where a = 1$$
 select a into @r from t where a = -1$$
 show warnings$$
 drop database programs$$
+drop database if exists programs$$
+create database programs$$
+use programs$$
+create table t (a int not null primary key, b varchar(20), c int) engine=memory$$
+create table u (a int, d int) engine=memory$$
+create table log (id int auto_increment, what varchar(80), key(id)) engine=memory$$
+insert into t values (1,'one',1),(2,'two',2),(3,'three',3)$$
+insert into u values (1,10),(2,20)$$
+create trigger bu before update on t for each row begin set new.c = old.c + 1; insert into log(what) values (concat('bu ', old.a, old.b, '>', new.a, new.b)); end$$
+create trigger au after update on t for each row insert into log(what) values (concat('au ', old.c, '>', new.c))$$
+create trigger bd before delete on t for each row insert into log(what) values (concat('bd ', old.a))$$
+create trigger ad after delete on t for each row insert into log(what) values (concat('ad ', old.b))$$
+create trigger bi before insert on t for each row insert into log(what) values (concat('bi ', new.a))$$
+create trigger ai after insert on t for each row insert into log(what) values (concat('ai ', new.a))$$
+update t set b = 'x' where a = 1$$
+select row_count()$$
+update t set a = a + 10 order by a desc$$
+select * from t$$
+update t, u set t.b = u.d, u.d = 5 where t.a = u.a + 10$$
+select * from t order by a$$
+delete from t where a = 11$$
+insert into t values (12, 'dup', 0) on duplicate key update b = 'dup2'$$
+insert into t values (12, 'dup2', 0) on duplicate key update b = 'dup2'$$
+replace into t values (12, 'rep', 7)$$
+replace into t values (20, 'new', 8)$$
+delete t from t join u on t.a = u.a + 11$$
+select * from t order by a$$
+select * from log$$
+create trigger bad before delete on t for each row set new.a = 1$$
+create trigger stop before delete on t for each row signal sqlstate '45000' set message_text = 'no'$$
+delete from t$$
+select count(*) from t$$
+create trigger selfu before update on u for each row update u set d = 1$$
+update u set d = 2$$
+create procedure pu(n int) begin update t set c = c + n; delete from u where a = n; select row_count(); end$$
+drop trigger selfu$$
+call pu(1)$$
+call pu(2)$$
+create view v as select a, b from t where a > 5$$
+create trigger onv before insert on v for each row set @a = 1$$
+create view v2 as select into_nothing from t$$
+show create trigger nosuch$$
+drop table t, u$$
+drop database programs$$
