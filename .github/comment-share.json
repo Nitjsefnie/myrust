@@ -127,6 +127,10 @@
     1759,
     5175
   ],
+  "crates/parser/src/parse_tree_sp.rs": [
+    3377,
+    9054
+  ],
   "crates/parser/src/sql_mode.rs": [
     193,
     411
@@ -162,6 +166,10 @@
   "crates/session/src/sql_locale.rs": [
     418,
     913
+  ],
+  "crates/session/src/stack.rs": [
+    294,
+    658
   ],
   "crates/session/src/sys_str.rs": [
     239,
