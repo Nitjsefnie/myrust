@@ -657,7 +657,7 @@ impl row_prebuilt_t {
             rec = version.as_ref().map_or(rec, |v| v.1);
             if rec_get_deleted_flag(page, rec, self.offsets.comp()) {
                 if !*did_semi {
-                    self.unlock_latched(mtr, index, trx);
+                    self.unlock_latched(mtr, index, &trx.shared);
                 }
                 if index.is_clustered() && s.unique_search && !self.used_in_HANDLER {
                     return Ok(Step::End(dberr_t::DB_RECORD_NOT_FOUND));
@@ -667,7 +667,7 @@ impl row_prebuilt_t {
             match self.check_cond(sink, index, page, rec)? {
                 ICP_NO_MATCH => {
                     if !*did_semi {
-                        self.unlock_latched(mtr, index, trx);
+                        self.unlock_latched(mtr, index, &trx.shared);
                     }
                     return Ok(Step::Next);
                 }
@@ -774,7 +774,7 @@ impl row_prebuilt_t {
             )?;
         if deleted || wrong {
             if deleted && version.is_none() {
-                self.unlock_latched(mtr, index, trx);
+                self.unlock_latched(mtr, index, &trx.shared);
             }
             return Ok(Step::Next);
         }
@@ -783,7 +783,7 @@ impl row_prebuilt_t {
     }
 
     /// `try_unlock`, `row_unlock_for_mysql` while the record of the index is latched
-    fn unlock_latched(&mut self, mtr: &mtr_t, index: &dict_index_t, trx: &trx_t) {
+    fn unlock_latched(&mut self, mtr: &mtr_t, index: &dict_index_t, trx: &Arc<trx_shared_t>) {
         if std::mem::take(&mut self.new_rec_lock[0]) {
             let (b, rec) = (self.pcur.block(), self.pcur.rec());
             let heap_no = page_rec_get_heap_no(mtr.page(b), rec);
@@ -801,7 +801,7 @@ impl row_prebuilt_t {
     }
 
     /// `row_unlock_for_mysql`: the row last read does not match: its locks go, with READ COMMITTED.
-    pub fn row_unlock(&mut self, table: &dict_table_t, trx: &trx_t) -> DbResult<()> {
+    pub fn row_unlock(&mut self, table: &dict_table_t, trx: &Arc<trx_shared_t>) -> DbResult<()> {
         if self.row_read_type == ROW_READ_DID_SEMI_CONSISTENT || self.new_rec_lock == [false; 2] {
             self.new_rec_lock = [false; 2];
             return Ok(());
@@ -871,4 +871,57 @@ fn sec_rec_is_for_clust_rec(
         }
     }
     Ok(true)
+}
+
+/// `row_search_max_autoinc`: the greatest value of an AUTO_INCREMENT column, 0 if there is none above. An index has to begin with
+/// the column; without one every row is looked at.
+pub fn row_search_max_autoinc(table: &dict_table_t, col: usize) -> DbResult<u64> {
+    let by_col = |i: &&Arc<dict_index_t>| i.get_field(0).col.ind as usize == col && !i.get_field(0).col.is_virtual();
+    let index = table.indexes.iter().find(by_col);
+    let (index, first) = (index.unwrap_or(table.first_index()), index.is_some());
+    let pos = index.get_col_pos(col, false, false).ok_or(dberr_t::DB_CORRUPTION)?;
+    let typ = table.cols[col].typ;
+    let mut max = 0;
+    let mut mtr = mtr_t::start();
+    let mut pcur = btr_pcur_t::default();
+    let mut offsets = Offsets::new();
+    // Descending keys have the greatest value first.
+    let forth = !first || !index.get_field(0).is_ascending;
+    pcur.open_at_side(&mut mtr, forth, index, BTR_SEARCH_LEAF)?;
+    while if forth {
+        pcur.move_to_next_user_rec(&mut mtr, index)?
+    } else {
+        pcur.move_to_prev_user_rec(&mut mtr, index)?
+    } {
+        let (p, rec) = (mtr.page(pcur.block()), pcur.rec());
+        if rec_get_deleted_flag(p, rec, table.is_comp()) {
+            continue;
+        }
+        rec_get_offsets(p, rec, index, &mut offsets, ULINT_UNDEFINED);
+        if let Some(v) = rec_get_nth_field(p, rec, &offsets, index, pos) {
+            max = max.max(autoinc_value(&typ, v));
+        }
+        if first {
+            break;
+        }
+    }
+    Ok(max)
+}
+
+/// `row_parse_int`
+fn autoinc_value(typ: &dtype_t, v: &[u8]) -> u64 {
+    match typ.mtype {
+        DATA_INT => {
+            let n = v.iter().fold(0u64, |a, b| a << 8 | *b as u64);
+            if typ.prtype & DATA_UNSIGNED != 0 {
+                return n;
+            }
+            // The sign bit is stored turned round.
+            let sign = 1u64 << (8 * v.len() - 1);
+            if n & sign != 0 { n ^ sign } else { 0 }
+        }
+        DATA_FLOAT => f32::from_le_bytes(v.try_into().unwrap_or_default()).max(0.0) as u64,
+        DATA_DOUBLE => mach_double_read(v).max(0.0) as u64,
+        _ => 0,
+    }
 }

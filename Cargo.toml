@@ -16,8 +16,10 @@ dd = { path = "crates/dd" }
 aes = "0.9"
 error_log = { path = "crates/error_log" }
 errors = { path = "crates/errors" }
+ha_innodb = { path = "crates/ha_innodb" }
 handler = { path = "crates/handler" }
 heap = { path = "crates/heap" }
+innodb = { path = "crates/innodb" }
 libc = "0.2"
 mysys = { path = "crates/mysys" }
 parking_lot = "0.12"

@@ -25,6 +25,7 @@ mod sql_tmp_table;
 mod table;
 mod table_share;
 mod thr_lock;
+mod transaction;
 pub mod tree;
 
 pub use bitmap::Bitmap;
@@ -44,3 +45,4 @@ pub use sql_tmp_table::*;
 pub use table::*;
 pub use table_share::*;
 pub use thr_lock::*;
+pub use transaction::*;

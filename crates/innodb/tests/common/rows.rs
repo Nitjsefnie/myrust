@@ -190,7 +190,7 @@ impl Session {
             let row = rows.0[0];
             direction = ROW_SEL_NEXT;
             if (if by_a { row.1 } else { row.0 }) > hi {
-                self.prebuilt.row_unlock(&table, &self.trx)?;
+                self.prebuilt.row_unlock(&table, &self.trx.shared)?;
                 return Ok(());
             }
             if self.prebuilt.row_read_type == ROW_READ_DID_SEMI_CONSISTENT {

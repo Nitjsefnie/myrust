@@ -1420,3 +1420,134 @@ fn btr_cur_pessimistic_delete_low(
     }
     Ok(done)
 }
+
+/// `rows_in_range_max_retries`, `rows_in_range_arbitrary_ret_val`
+const ROWS_IN_RANGE_MAX_RETRIES: u32 = 4;
+const ROWS_IN_RANGE_ARBITRARY_RET_VAL: u64 = 10;
+
+/// `btr_estimate_n_rows_in_range_on_level`: records of a level between two places, and whether they were counted
+fn btr_estimate_n_rows_in_range_on_level(
+    index: &dict_index_t,
+    slot1: &btr_path_t,
+    slot2: &btr_path_t,
+    n_rows_on_prev_level: u64,
+) -> DbResult<(u64, bool)> {
+    let mut n_rows = slot1.n_recs.saturating_sub(slot1.nth_rec) as u64 + slot2.nth_rec.saturating_sub(1) as u64;
+    let mut n_pages_read = 0;
+    let mut page_no = slot1.page_no;
+    let inexact = |n_rows: u64, n_pages_read: u64| {
+        (n_rows_on_prev_level * n_rows)
+            .checked_div(n_pages_read)
+            .unwrap_or(ROWS_IN_RANGE_ARBITRARY_RET_VAL)
+    };
+    loop {
+        let mut mtr = mtr_t::start();
+        let id = page_id_t::new(index.space, page_no);
+        // The page can have been freed meanwhile, but is still there.
+        let b = mtr.page_get(id, RW_S_LATCH)?;
+        let page = mtr.page(b);
+        if !fil_page_index_page_check(page)
+            || page_get_index_id(page) != index.id
+            || page_get_level(page) != slot1.page_level
+        {
+            return Ok((inexact(n_rows, n_pages_read), false));
+        }
+        n_pages_read += 1;
+        if page_no != slot1.page_no {
+            n_rows += page_get_n_recs(page) as u64;
+        }
+        page_no = btr_page_get_next(page);
+        if n_pages_read == 10 || page_no == FIL_NULL {
+            return Ok((inexact(n_rows, n_pages_read), false));
+        }
+        if page_no == slot2.page_no {
+            return Ok((n_rows, true));
+        }
+    }
+}
+
+/// `btr_estimate_n_rows_in_range`: how many records about are from one key to another. A tuple without fields is the start or
+/// the end of the index.
+pub fn btr_estimate_n_rows_in_range(
+    index: &dict_index_t,
+    (tuple1, mode1): (&dtuple_t, page_cur_mode_t),
+    (tuple2, mode2): (&dtuple_t, page_cur_mode_t),
+    table_n_rows: u64,
+) -> DbResult<u64> {
+    'attempt: for _ in 0..=ROWS_IN_RANGE_MAX_RETRIES {
+        let (mut path1, mut path2) = (Vec::new(), Vec::new());
+        let mut cursor = btr_cur_t::default();
+        let mut mtr = mtr_t::start();
+        let (mut left_border, mut right_border) = (false, false);
+        if tuple1.n_fields() > 0 {
+            let p = Some(&mut path1);
+            btr_cur_search_path(&mut mtr, index, 0, tuple1, mode1, BTR_SEARCH_LEAF, &mut cursor, p)?;
+            left_border = !page_rec_is_supremum(cursor.rec);
+        } else {
+            btr_cur_open_at_index_side(&mut mtr, true, index, 0, BTR_SEARCH_LEAF, &mut cursor, Some(&mut path1))?;
+        }
+        mtr.restart();
+        if tuple2.n_fields() > 0 {
+            let p = Some(&mut path2);
+            btr_cur_search_path(&mut mtr, index, 0, tuple2, mode2, BTR_SEARCH_LEAF, &mut cursor, p)?;
+            right_border = mode2 == PAGE_CUR_LE && cursor.low_match >= tuple2.n_fields()
+                || mode2 == PAGE_CUR_L && !page_rec_is_infimum(cursor.rec);
+        } else {
+            btr_cur_open_at_index_side(
+                &mut mtr,
+                false,
+                index,
+                0,
+                BTR_SEARCH_LEAF,
+                &mut cursor,
+                Some(&mut path2),
+            )?;
+        }
+        drop(mtr);
+        let (mut n_rows, mut exact, mut diverged, mut diverged_lot) = (0, true, false, false);
+        let mut divergence_level = usize::MAX - 1;
+        let levels = path1.len().min(path2.len());
+        for (i, (s1, s2)) in path1.iter().zip(&path2).enumerate() {
+            if !diverged && s1.nth_rec != s2.nth_rec {
+                if (s1.page_no, s1.page_level) != (s2.page_no, s2.page_level) {
+                    // The tree has changed between the two searches.
+                    continue 'attempt;
+                }
+                diverged = true;
+                if s1.nth_rec < s2.nth_rec {
+                    n_rows = (s2.nth_rec - s1.nth_rec - 1) as u64;
+                    if n_rows > 0 {
+                        (diverged_lot, divergence_level) = (true, i);
+                    }
+                } else {
+                    (left_border, right_border) = (false, false);
+                }
+            } else if diverged_lot {
+                (n_rows, exact) = btr_estimate_n_rows_in_range_on_level(index, s1, s2, n_rows)?;
+            } else if diverged && (s1.nth_rec < s1.n_recs || s2.nth_rec > 1) {
+                (diverged_lot, divergence_level) = (true, i);
+                n_rows = s1.n_recs.saturating_sub(s1.nth_rec) as u64 + s2.nth_rec.saturating_sub(1) as u64;
+            }
+        }
+        if exact && let (Some(l1), Some(l2)) = (path1.get(levels - 1), path2.get(levels - 1)) {
+            if (l1.page_no, l1.nth_rec) == (l2.page_no, l2.nth_rec) {
+                n_rows = (left_border && right_border) as u64;
+            } else {
+                n_rows += left_border as u64 + right_border as u64;
+            }
+        }
+        if levels > divergence_level + 1 && !exact {
+            // Pages near the borders are read, and are less full than others.
+            n_rows *= 2;
+        }
+        if n_rows > table_n_rows / 2 && !exact {
+            n_rows = if table_n_rows / 2 == 0 {
+                table_n_rows
+            } else {
+                table_n_rows / 2
+            };
+        }
+        return Ok(n_rows);
+    }
+    Ok(ROWS_IN_RANGE_ARBITRARY_RET_VAL)
+}

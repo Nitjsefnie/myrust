@@ -4,11 +4,15 @@
 //! Tables, columns and indexes in memory. What a table is made of never changes once it is built, so any thread reads
 //! it without a lock; a DDL statement builds a new [`dict_table_t`]. Fields of an index hold copies of their columns.
 
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
+
+use parking_lot::RwLock;
 
 use crate::data0type::*;
 use crate::fsp0fsp::fseg_header_t;
 use crate::sync0rw::*;
+use crate::sync0sync::*;
 use crate::sync0types::*;
 use crate::univ::*;
 
@@ -139,9 +143,65 @@ pub struct dict_field_t {
     pub phy_pos: u16,
 }
 
+/// Of an index, for the optimizer
+#[derive(Clone, Debug, Default)]
+pub struct dict_index_stats_t {
+    pub index_size: page_no_t,
+    pub n_leaf_pages: page_no_t,
+    /// `stat_n_diff_key_vals`: different values of the first 1, 2, … fields
+    pub n_diff: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct dict_stats_t {
+    pub initialized: bool,
+    pub indexes: Vec<dict_index_stats_t>,
+}
+
+/// What changes of a table while it is in use. Versions of the table made by DDL share it.
+pub struct dict_table_state {
+    /// The next AUTO_INCREMENT; 0 if it is not known yet
+    pub autoinc: ib_mutex_t<u64>,
+    pub stats: RwLock<dict_stats_t>,
+    /// `stat_n_rows`: about how many rows there are
+    pub n_rows: AtomicI64,
+    /// `stat_modified_counter`
+    pub n_modified: AtomicU64,
+}
+
+impl Default for dict_table_state {
+    fn default() -> Self {
+        dict_table_state {
+            autoinc: ib_mutex_t::new(SYNC_DICT_AUTOINC_MUTEX, 0),
+            stats: RwLock::default(),
+            n_rows: AtomicI64::new(0),
+            n_modified: AtomicU64::new(0),
+        }
+    }
+}
+
+impl std::fmt::Debug for dict_table_state {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dict_table_state")
+    }
+}
+
+impl dict_table_state {
+    pub fn n_rows(&self) -> u64 {
+        self.n_rows.load(Relaxed).max(0) as u64
+    }
+
+    /// A row more or less, or a changed one
+    pub fn changed(&self, n: i64) {
+        self.n_rows.fetch_add(n, Relaxed);
+        self.n_modified.fetch_add(1, Relaxed);
+    }
+}
+
 /// A table without its indexes, which hold it.
 #[derive(Clone, Debug, Default)]
 pub struct dict_table_def {
+    pub state: Arc<dict_table_state>,
     pub id: table_id_t,
     /// `database/table`
     pub name: String,

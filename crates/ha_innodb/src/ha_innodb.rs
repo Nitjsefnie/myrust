@@ -1,0 +1,1028 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/handler/ha_innodb.cc, storage/innobase/handler/ha_innodb.h.
+
+//! `ha_innobase`: one opening of a table.
+
+use crate::hton::*;
+use dd::Table as DdTable;
+use errors::HaError;
+use handler::*;
+use innodb::btr0cur::btr_estimate_n_rows_in_range;
+use innodb::data0data::*;
+use innodb::data0type::*;
+use innodb::db0err::*;
+use innodb::dict0mem::*;
+use innodb::dict0stats::*;
+use innodb::lob0lob::btr_copy_externally_stored_field;
+use innodb::lock0lock::*;
+use innodb::page0cur::*;
+use innodb::rem0rec::*;
+use innodb::row0ins::*;
+use innodb::row0mysql::*;
+use innodb::row0row::row_init;
+use innodb::row0sel::*;
+use innodb::row0upd::*;
+use innodb::trx0trx::*;
+use session::Thd;
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+/// `mysql_row_templ_t`: a column of the server's row and where it is in a record
+#[derive(Clone, Copy)]
+struct Column {
+    /// Number of the field in the share, and of the column in InnoDB's table
+    field: usize,
+    col: usize,
+    templ: mysql_row_templ_t,
+    blob: usize,
+    clust_pos: usize,
+    /// In the index that is read
+    index_pos: Option<usize>,
+}
+
+pub struct HaInnobase {
+    share: Option<Arc<TableShare>>,
+    table: Option<Arc<dict_table_t>>,
+    /// All columns that InnoDB stores
+    columns: Vec<Column>,
+    /// Those that the statement reads
+    template: Vec<Column>,
+    /// Whether `template` is right for the index and the column sets of the statement
+    built: bool,
+    /// The clustered index is `GEN_CLUST_INDEX`: rows are found by `DB_ROW_ID`.
+    clust_index_was_generated: bool,
+    /// The index of InnoDB for each key of the server
+    key_map: Vec<usize>,
+    prebuilt: row_prebuilt_t,
+    ins: ins_node_t,
+    upd: upd_node_t,
+    old_row: dtuple_t,
+    row_id: [u8; DATA_ROW_ID_LEN],
+    trx: Option<Arc<trx_shared_t>>,
+    /// `m_stored_select_lock_type`: what `store_lock` was told
+    stored_select_lock_type: u32,
+    last_match_mode: row_sel_match_mode_t,
+    start_of_scan: bool,
+    stats: HaStatistics,
+    errkey: Option<u32>,
+    allow_duplicates: bool,
+    autoinc_last_value: u64,
+}
+
+impl Default for HaInnobase {
+    fn default() -> Self {
+        HaInnobase {
+            share: None,
+            table: None,
+            columns: Vec::new(),
+            template: Vec::new(),
+            built: false,
+            clust_index_was_generated: false,
+            key_map: Vec::new(),
+            prebuilt: row_prebuilt_t::default(),
+            ins: ins_node_t::default(),
+            upd: upd_node_t::default(),
+            old_row: dtuple_t::default(),
+            row_id: [0; DATA_ROW_ID_LEN],
+            trx: None,
+            stored_select_lock_type: LOCK_NONE,
+            last_match_mode: ROW_SEL_ANY,
+            start_of_scan: false,
+            stats: HaStatistics::default(),
+            errkey: None,
+            allow_duplicates: false,
+            autoinc_last_value: 0,
+        }
+    }
+}
+
+/// `convert_error_code_to_mysql`
+pub(crate) fn convert_error(e: dberr_t) -> HaError {
+    use dberr_t::*;
+    match e {
+        DB_DUPLICATE_KEY => HaError::FOUND_DUPP_KEY,
+        DB_INTERRUPTED => HaError::QUERY_INTERRUPTED,
+        DB_READ_ONLY => HaError::TABLE_READONLY,
+        DB_DEADLOCK => HaError::LOCK_DEADLOCK,
+        DB_LOCK_WAIT_TIMEOUT => HaError::LOCK_WAIT_TIMEOUT,
+        DB_SKIP_LOCKED | DB_LOCK_NOWAIT => HaError::NO_WAIT_LOCK,
+        DB_NO_REFERENCED_ROW => HaError::NO_REFERENCED_ROW,
+        DB_ROW_IS_REFERENCED => HaError::ROW_IS_REFERENCED,
+        DB_CANNOT_ADD_CONSTRAINT | DB_CHILD_NO_INDEX | DB_PARENT_NO_INDEX => HaError::CANNOT_ADD_FOREIGN,
+        DB_CORRUPTION | DB_INDEX_CORRUPT | DB_TABLE_CORRUPT => HaError::CRASHED,
+        DB_OUT_OF_FILE_SPACE | DB_OUT_OF_DISK_SPACE => HaError::RECORD_FILE_FULL,
+        DB_TABLE_NOT_FOUND | DB_TABLESPACE_DELETED | DB_TABLESPACE_NOT_FOUND => HaError::NO_SUCH_TABLE,
+        DB_TOO_BIG_RECORD => HaError::TOO_BIG_ROW,
+        DB_TOO_BIG_INDEX_COL => HaError::INDEX_COL_TOO_LONG,
+        DB_NO_SAVEPOINT => HaError::NO_SAVEPOINT,
+        DB_LOCK_TABLE_FULL => HaError::LOCK_TABLE_FULL,
+        DB_TABLESPACE_EXISTS => HaError::TABLESPACE_EXISTS,
+        DB_TOO_MANY_CONCURRENT_TRXS => HaError::TOO_MANY_CONCURRENT_TRXS,
+        DB_UNSUPPORTED => HaError::UNSUPPORTED,
+        DB_UNDO_RECORD_TOO_BIG => HaError::UNDO_REC_TOO_BIG,
+        DB_RECORD_NOT_FOUND => HaError::KEY_NOT_FOUND,
+        DB_MISSING_HISTORY => HaError::TABLE_DEF_CHANGED,
+        DB_COMPUTE_VALUE_FAILED => HaError::COMPUTE_FAILED,
+        _ => HaError::GENERIC,
+    }
+}
+
+/// Where rows that are read go: the server's record
+struct ToRecord<'a, 'c> {
+    thd: &'a mut Thd,
+    buf: &'a mut Record,
+    template: &'a [Column],
+    defaults: &'a [u8],
+    row_id: &'a mut [u8; DATA_ROW_ID_LEN],
+    /// The columns of the index, and the condition on them
+    cond: Option<&'a mut (dyn FnMut(&mut Thd, &Record) -> Result<IcpResult, session::Reported> + 'c)>,
+    end_range: Option<(&'a EndRange, &'a Arc<TableShare>, &'a Key)>,
+    blob: Vec<u8>,
+}
+
+impl ToRecord<'_, '_> {
+    /// `row_sel_store_mysql_field`
+    fn put(
+        &mut self,
+        c: &Column,
+        pos: usize,
+        index: &dict_index_t,
+        p: &[u8],
+        rec: usize,
+        offsets: &Offsets,
+    ) -> DbResult<()> {
+        let (t, buf) = (&c.templ, &mut *self.buf);
+        let at = t.mysql_col_offset..t.mysql_col_offset + t.mysql_col_len;
+        let Some(mut v) = rec_get_nth_field(p, rec, offsets, index, pos) else {
+            // The server takes the value of a field that is NULL to be the default.
+            buf.buf[t.mysql_null_byte_offset] |= t.mysql_null_bit_mask;
+            buf.buf[at.clone()].copy_from_slice(&self.defaults[at]);
+            return Ok(());
+        };
+        if t.mysql_null_bit_mask != 0 {
+            buf.buf[t.mysql_null_byte_offset] &= !t.mysql_null_bit_mask;
+        }
+        if offsets.nth_extern(index, pos) {
+            self.blob.clear();
+            btr_copy_externally_stored_field(&innodb::buf0buf::buf_pool(), v, &mut self.blob)?;
+            v = &self.blob;
+        }
+        if !row_sel_field_store_in_mysql_format(&mut buf.buf[at], t, v) {
+            buf.blobs[c.blob].clear();
+            buf.blobs[c.blob].extend_from_slice(v);
+        }
+        Ok(())
+    }
+}
+
+impl RowSink for ToRecord<'_, '_> {
+    /// `row_search_idx_cond_check`
+    fn check_cond(&mut self, index: &dict_index_t, p: &[u8], rec: usize, offsets: &Offsets) -> DbResult<icp_result> {
+        for c in self.template {
+            if let Some(pos) = c.index_pos {
+                self.put(c, pos, index, p, rec, offsets)?;
+            }
+        }
+        // `innobase_index_cond`
+        if let Some((end, share, key)) = self.end_range {
+            let c = end.compare(self.thd.variables.sql_mode, self.buf, share, key);
+            if (if end.descending { c.reverse() } else { c }).is_gt() {
+                return Ok(ICP_OUT_OF_RANGE);
+            }
+        }
+        let Some(cond) = &mut self.cond else {
+            return Ok(ICP_MATCH);
+        };
+        match cond(self.thd, self.buf) {
+            Ok(IcpResult::Match) => Ok(ICP_MATCH),
+            Ok(IcpResult::NoMatch) => Ok(ICP_NO_MATCH),
+            Ok(IcpResult::OutOfRange) => Ok(ICP_OUT_OF_RANGE),
+            Err(_) => Err(dberr_t::DB_ERROR),
+        }
+    }
+
+    /// `row_sel_store_mysql_rec`
+    fn store(&mut self, index: &dict_index_t, p: &[u8], rec: usize, offsets: &Offsets) -> DbResult<()> {
+        for c in self.template {
+            let pos = if index.is_clustered() {
+                Some(c.clust_pos)
+            } else {
+                c.index_pos
+            };
+            if let Some(pos) = pos {
+                self.put(c, pos, index, p, rec, offsets)?;
+            }
+        }
+        if !index.clust_index().is_unique() {
+            let row_id = index.table.sys_col_no(DATA_ROW_ID);
+            if let Some(pos) = index.get_col_pos(row_id, false, false)
+                && let Some(v) = rec_get_nth_field(p, rec, offsets, index, pos)
+            {
+                self.row_id.copy_from_slice(v);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `convert_search_mode_to_innobase`
+fn convert_search_mode(flag: RkeyFunction) -> Option<page_cur_mode_t> {
+    use RkeyFunction::*;
+    match flag {
+        ReadKeyExact | ReadKeyOrNext | ReadPrefix => Some(PAGE_CUR_GE),
+        ReadKeyOrPrev | ReadPrefixLast | ReadPrefixLastOrPrev => Some(PAGE_CUR_LE),
+        ReadAfterKey => Some(PAGE_CUR_G),
+        ReadBeforeKey => Some(PAGE_CUR_L),
+        _ => None,
+    }
+}
+
+/// `row_sel_convert_mysql_key_to_innobase`: a search key of the server for the first fields of an index
+fn convert_key(tuple: &mut dtuple_t, index: &dict_index_t, mut key: &[u8]) {
+    let comp = index.table.is_comp();
+    tuple.reset(0);
+    let mut i = 0;
+    while !key.is_empty() && i < index.n_fields {
+        let (f, typ) = (index.get_field(i), index.get_col(i).typ);
+        tuple.push(typ, None);
+        let null_byte = typ.is_nullable() as usize;
+        let mut is_null = false;
+        if null_byte == 1 {
+            is_null = key[0] != 0;
+            key = &key[1..];
+        }
+        let var = typ.prtype & DATA_MYSQL_TYPE_MASK == DATA_MYSQL_TRUE_VARCHAR && typ.mtype != DATA_INT;
+        let large = DATA_LARGE_MTYPE(typ.mtype) || DATA_GEOMETRY_MTYPE(typ.mtype);
+        let len = if f.prefix_len != 0 { f.prefix_len } else { typ.len } as usize;
+        let field = &key[..key.len().min(len + if var || large { 2 } else { 0 })];
+        key = &key[field.len()..];
+        if !is_null {
+            if large {
+                let n = u16::from_le_bytes([field[0], field[1]]) as usize;
+                tuple.set_field(i, Some(&field[2..2 + n.min(field.len() - 2)]));
+            } else {
+                row_mysql_store_col_in_innobase_format(tuple, i, false, field, None, comp);
+            }
+        }
+        i += 1;
+    }
+}
+
+/// What a scan of an index is asked for
+struct Fetch {
+    mode: page_cur_mode_t,
+    match_mode: row_sel_match_mode_t,
+    direction: row_sel_direction_t,
+}
+
+impl HaInnobase {
+    fn table(&self) -> HaResult<&Arc<dict_table_t>> {
+        self.table.as_ref().ok_or(HaError::NO_SUCH_TABLE)
+    }
+
+    /// All columns that InnoDB stores, for `build_template`
+    fn describe_columns(share: &TableShare, table: &dict_table_t) -> HaResult<Vec<Column>> {
+        let clust = table.first_index();
+        let mut out = Vec::new();
+        let stored = share.fields.iter().enumerate().filter(|(_, f)| f.stored_in_db());
+        for (col, (n, f)) in stored.enumerate() {
+            let c = &table.cols[..table.n_user_cols()]
+                .get(col)
+                .ok_or(HaError::TABLE_DEF_CHANGED)?;
+            let typ = &c.typ;
+            let mysql_type = typ.prtype & DATA_MYSQL_TYPE_MASK;
+            let templ = mysql_row_templ_t {
+                mysql_col_offset: f.offset as usize,
+                mysql_col_len: f.pack_length() as usize,
+                mysql_null_byte_offset: f.null_offset as usize,
+                mysql_null_bit_mask: f.null_bit,
+                typ: typ.mtype,
+                mysql_type,
+                mysql_length_bytes: f.length_bytes(),
+                mbminlen: typ.mbminlen,
+                mbmaxlen: typ.mbmaxlen,
+                is_unsigned: typ.prtype & DATA_UNSIGNED != 0,
+                is_virtual: false,
+            };
+            out.push(Column {
+                field: n,
+                col,
+                templ,
+                blob: f.blob_index as usize,
+                clust_pos: clust.get_col_pos(col, false, false).ok_or(HaError::CRASHED)?,
+                index_pos: None,
+            });
+        }
+        Ok(out)
+    }
+
+    /// `build_template`: which columns to read, and whether the index has them all
+    fn build_template(&mut self, cx: &HaContext) -> HaResult<()> {
+        let table = self.table()?.clone();
+        let index = &table.indexes[self.prebuilt.index];
+        let whole_row = self.prebuilt.select_lock_type == LOCK_X;
+        let in_key = |c: usize| index.fields[..index.n_uniq].iter().any(|f| f.col.ind as usize == c);
+        self.template.clear();
+        self.prebuilt.need_to_access_clustered = index.is_clustered() || whole_row;
+        for c in &self.columns {
+            let wanted = cx.read_set.is_set(c.field as u32) || cx.write_set.is_set(c.field as u32);
+            let index_pos = index.get_col_pos(c.col, false, false);
+            // The columns of the index are wanted for its condition and for the end of the range.
+            if !(whole_row || wanted || cx.index_cond.is_some() && in_key(c.col)) {
+                continue;
+            }
+            self.prebuilt.need_to_access_clustered |= index_pos.is_none() && wanted;
+            self.template.push(Column { index_pos, ..*c });
+        }
+        self.built = true;
+        Ok(())
+    }
+
+    fn change_active_index(&mut self, index: usize) {
+        self.prebuilt.index = index;
+        self.prebuilt.clear_scan();
+        self.built = false;
+    }
+
+    fn fetch(&mut self, cx: &mut HaContext, buf: &mut Record, f: Fetch) -> DbResult<()> {
+        if !self.built {
+            self.build_template(cx).map_err(|_| dberr_t::DB_ERROR)?;
+        }
+        let table = self.table.clone().ok_or(dberr_t::DB_ERROR)?;
+        self.prebuilt.idx_cond = cx.index_cond.is_some();
+        let active = cx.state.active_index as usize;
+        let end_range = cx.state.end_range.as_ref().zip(cx.share.keys.get(active));
+        let mut session = cx.thd.take_slot::<innodb_session_t>();
+        let trx = &mut session.trx;
+        trx.lock_wait_timeout = std::time::Duration::from_secs(cx.thd.variables.innodb_lock_wait_timeout);
+        let killed = cx.thd.shared.killed() != session::KilledState::NotKilled;
+        trx.shared.killed.store(killed, std::sync::atomic::Ordering::Relaxed);
+        let mut sink = ToRecord {
+            thd: cx.thd,
+            buf,
+            template: &self.template,
+            defaults: &cx.share.default_values.buf,
+            row_id: &mut self.row_id,
+            cond: cx.index_cond.as_deref_mut(),
+            end_range: end_range.map(|(e, k)| (e, cx.share, k)),
+            blob: Vec::new(),
+        };
+        let p = &mut self.prebuilt;
+        let mut r = p.row_search_mvcc(&table, trx, f.mode, f.match_mode, f.direction, &mut sink);
+        if r == Err(dberr_t::DB_DEADLOCK) {
+            r = trx.rollback().and(r);
+        }
+        cx.thd.put_slot(session);
+        r
+    }
+
+    /// `ha_innobase::general_fetch`
+    fn general_fetch(
+        &mut self,
+        cx: &mut HaContext,
+        buf: &mut Record,
+        direction: row_sel_direction_t,
+        match_mode: row_sel_match_mode_t,
+    ) -> HaResult<()> {
+        let f = Fetch {
+            mode: PAGE_CUR_GE,
+            match_mode,
+            direction,
+        };
+        self.fetch(cx, buf, f)
+            .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
+    }
+
+    fn read_error(&mut self, cx: &mut HaContext, e: dberr_t, none: HaError) -> HaError {
+        match e {
+            dberr_t::DB_RECORD_NOT_FOUND | dberr_t::DB_END_OF_INDEX => none,
+            e => self.failed(cx.thd, e),
+        }
+    }
+
+    /// What an error of InnoDB means for the server, beside its number
+    fn failed(&mut self, thd: &mut Thd, e: dberr_t) -> HaError {
+        if e == dberr_t::DB_DEADLOCK {
+            mark_transaction_to_rollback(thd, true);
+        }
+        convert_error(e)
+    }
+
+    /// The row in the form of InnoDB, column by column
+    fn row_to_tuple(columns: &[Column], comp: bool, record: &Record, row: &mut dtuple_t) {
+        for c in columns {
+            let t = &c.templ;
+            if t.mysql_null_bit_mask != 0 && record.buf[t.mysql_null_byte_offset] & t.mysql_null_bit_mask != 0 {
+                row.set_field(c.col, None);
+                continue;
+            }
+            let v = &record.buf[t.mysql_col_offset..t.mysql_col_offset + t.mysql_col_len];
+            let blob = record.blobs.get(c.blob).map(|b| &b[..]);
+            row_mysql_store_col_in_innobase_format(row, c.col, true, v, blob, comp);
+        }
+    }
+
+    /// Runs a change with the transaction of the session.
+    fn change(
+        &mut self,
+        cx: &mut HaContext,
+        f: impl FnOnce(&mut Self, &dict_table_t, &mut trx_t) -> DbResult<()>,
+    ) -> HaResult<()> {
+        let table = self.table()?.clone();
+        self.errkey = None;
+        let timeout = cx.thd.variables.innodb_lock_wait_timeout;
+        let trx = &mut cx.thd.slot::<innodb_session_t>().trx;
+        trx.lock_wait_timeout = std::time::Duration::from_secs(timeout);
+        trx.allow_duplicates = self.allow_duplicates;
+        let r = f(self, &table, trx);
+        let error_index = trx.error_index.take();
+        r.map_err(|e| {
+            if e == dberr_t::DB_DUPLICATE_KEY {
+                let i = table.indexes.iter().position(|i| Some(i.id) == error_index);
+                self.errkey = i
+                    .and_then(|i| self.key_map.iter().position(|k| *k == i))
+                    .map(|k| k as u32);
+            }
+            self.failed(cx.thd, e)
+        })
+    }
+
+    /// The largest value of the AUTO_INCREMENT column: `get_int_col_max_value`
+    fn autoinc_max(f: &Field) -> u64 {
+        let bits = 8 * f.pack_length();
+        match (f.real_type(), f.is_unsigned()) {
+            (FieldType::Float, _) => 0x100_0000,
+            (FieldType::Double, _) => 0x20_0000_0000_0000,
+            (_, true) => u64::MAX >> (64 - bits),
+            (_, false) => (u64::MAX >> (64 - bits)) >> 1,
+        }
+    }
+
+    /// `innobase_initialize_autoinc`: behind the greatest value in the table
+    fn initialize_autoinc(&mut self, cx: &mut HaContext) -> HaResult<()> {
+        let share = cx.share.clone();
+        let Some(n) = share.found_next_number_field else {
+            return Ok(());
+        };
+        let table = self.table()?.clone();
+        let mut autoinc = table.state.autoinc.enter();
+        if *autoinc != 0 {
+            return Ok(());
+        }
+        let col = self
+            .columns
+            .iter()
+            .find(|c| c.field == n as usize)
+            .ok_or(HaError::CRASHED)?
+            .col;
+        let max = row_search_max_autoinc(&table, col).map_err(convert_error)?;
+        let options = share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
+        let said = options
+            .and_then(|t| t.se_private_data.get::<u64>("autoinc"))
+            .unwrap_or(0);
+        *autoinc = max.saturating_add(1).max(said + 1);
+        Ok(())
+    }
+}
+
+/// `innobase_next_autoinc`: the first number that `need` numbers after `current` leave
+fn innobase_next_autoinc(current: u64, need: u64, step: u64, offset: u64, max_value: u64) -> u64 {
+    let step = step.max(1) as u128;
+    // An offset greater than the step counts for nothing.
+    let offset = if offset as u128 > step { 0 } else { offset } as u128;
+    if max_value <= current {
+        return max_value;
+    }
+    let block = need as u128 * step;
+    let base = if offset > 1 {
+        let current = current as u128;
+        if current > offset {
+            (current - offset) / step
+        } else {
+            (offset - current) / step
+        }
+    } else {
+        current as u128 / step
+    };
+    let next = base * step
+        + block
+        + if offset > 1 {
+            offset
+        } else if step == 1 {
+            0
+        } else {
+            offset
+        };
+    next.min(max_value as u128).min(u64::MAX as u128) as u64
+}
+
+const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
+    | HA_CAN_INDEX_BLOBS
+    | HA_CAN_SQL_HANDLER
+    | HA_PRIMARY_KEY_REQUIRED_FOR_POSITION
+    | HA_PRIMARY_KEY_IN_READ_INDEX
+    | HA_PARTIAL_COLUMN_READ
+    | HA_TABLE_SCAN_ON_INDEX
+    | HA_NO_READ_LOCAL_LOCK
+    | HA_GENERATED_COLUMNS
+    | HA_ATTACHABLE_TRX_COMPATIBLE
+    | HA_DESCENDING_INDEX
+    | HA_SUPPORTS_DEFAULT_EXPRESSION
+    | HA_BINLOG_ROW_CAPABLE;
+
+impl Handler for HaInnobase {
+    fn table_type(&self) -> &'static str {
+        ENGINE_NAME
+    }
+
+    fn table_flags(&self, thd: &Thd) -> TableFlags {
+        // Statements are repeated from the binary log only where gaps are locked.
+        if tx_isolation(thd) <= READ_COMMITTED {
+            TABLE_FLAGS
+        } else {
+            TABLE_FLAGS | HA_BINLOG_STMT_CAPABLE
+        }
+    }
+
+    fn index_flags(&self, share: &TableShare, idx: u32, _part: u32, _all_parts: bool) -> IndexFlags {
+        let icp = if idx == share.primary_key {
+            0
+        } else {
+            HA_DO_INDEX_COND_PUSHDOWN
+        };
+        HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE | HA_KEYREAD_ONLY | icp
+    }
+
+    fn max_supported_keys(&self) -> u32 {
+        64
+    }
+
+    fn max_supported_key_length(&self) -> u32 {
+        match innodb::univ::srv_page_size() {
+            0x1000 => 768,
+            0x2000 => 1536,
+            _ => 3500,
+        }
+    }
+
+    fn max_supported_key_part_length(&self, info: &HaCreateInfo) -> u32 {
+        if matches!(info.row_type, RowType::Redundant | RowType::Compact) {
+            767
+        } else {
+            3072
+        }
+    }
+
+    fn get_default_index_algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::Btree
+    }
+
+    fn is_index_algorithm_supported(&self, algorithm: KeyAlgorithm) -> bool {
+        algorithm == KeyAlgorithm::Btree
+    }
+
+    fn get_real_row_type(&self, info: &HaCreateInfo) -> RowType {
+        match info.row_type {
+            RowType::Redundant | RowType::Compact | RowType::Compressed => info.row_type,
+            _ => RowType::Dynamic,
+        }
+    }
+
+    fn primary_key_is_clustered(&self) -> bool {
+        true
+    }
+
+    fn ref_length(&self) -> u32 {
+        match &self.share {
+            Some(s) if !self.clust_index_was_generated => s.keys[s.primary_key as usize].key_length,
+            _ => DATA_ROW_ID_LEN as u32,
+        }
+    }
+
+    fn open(&mut self, cx: &mut HaContext, _name: &str, _flags: u32) -> HaResult<()> {
+        let dd = cx.share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
+        let table = open_dict_table(dd.ok_or(HaError::NO_SUCH_TABLE)?).map_err(convert_error)?;
+        self.clust_index_was_generated = !table.first_index().is_unique();
+        self.columns = Self::describe_columns(cx.share, &table)?;
+        let find = |k: &Key| table.indexes.iter().position(|i| i.name.eq_ignore_ascii_case(&k.name));
+        self.key_map = cx.share.keys.iter().map(|k| find(k).unwrap_or(usize::MAX)).collect();
+        self.share = Some(cx.share.clone());
+        self.table = Some(table);
+        self.stats.block_size = innodb::univ::srv_page_size() as u32;
+        self.initialize_autoinc(cx)?;
+        self.info(cx, HA_STATUS_VARIABLE | HA_STATUS_CONST | HA_STATUS_NO_LOCK)
+    }
+
+    fn close(&mut self) -> HaResult<()> {
+        *self = Self::default();
+        Ok(())
+    }
+
+    fn external_lock(&mut self, cx: &mut HaContext, lock: ExternalLock) -> HaResult<()> {
+        self.built = false;
+        self.prebuilt.clear_scan();
+        if lock == ExternalLock::Unlock {
+            return statement_unlocks(cx.thd).map_err(convert_error);
+        }
+        let level = tx_isolation(cx.thd);
+        let s = cx.thd.slot::<innodb_session_t>();
+        s.n_mysql_tables_in_use += 1;
+        if !s.trx.is_started() {
+            s.trx.isolation_level = level;
+        }
+        self.trx = Some(s.trx.shared.clone());
+        self.prebuilt.sql_stat_start = true;
+        self.prebuilt.select_mode = SELECT_ORDINARY;
+        self.prebuilt.select_lock_type = match lock {
+            ExternalLock::Write => LOCK_X,
+            _ if self.stored_select_lock_type == LOCK_NONE && level == SERIALIZABLE && in_transaction(cx.thd) => LOCK_S,
+            _ => self.stored_select_lock_type,
+        };
+        register_trx(cx.thd, &cx.share.db_type);
+        Ok(())
+    }
+
+    fn start_stmt(&mut self, cx: &mut HaContext, lock: ThrLockType) -> HaResult<()> {
+        self.store_lock(cx.thd, lock);
+        self.built = false;
+        self.prebuilt.sql_stat_start = true;
+        self.prebuilt.clear_scan();
+        if cx.state.lock_type == ExternalLock::Write {
+            self.prebuilt.select_lock_type = LOCK_X;
+        } else {
+            self.prebuilt.select_lock_type = self.stored_select_lock_type;
+        }
+        register_trx(cx.thd, &cx.share.db_type);
+        Ok(())
+    }
+
+    /// InnoDB locks rows: the server's lock is not needed.
+    fn store_lock(&mut self, thd: &mut Thd, lock_type: ThrLockType) -> Option<&mut ThrLockData> {
+        self.stored_select_lock_type = match lock_type {
+            ThrLockType::Ignore => self.stored_select_lock_type,
+            ThrLockType::Read | ThrLockType::ReadHighPriority | ThrLockType::ReadDefault => LOCK_NONE,
+            ThrLockType::ReadNoInsert if tx_isolation(thd) <= READ_COMMITTED => LOCK_NONE,
+            _ => LOCK_S,
+        };
+        None
+    }
+
+    fn reset(&mut self) -> HaResult<()> {
+        self.prebuilt.clear_scan();
+        self.prebuilt.row_read_type = ROW_READ_WITH_LOCKS;
+        self.built = false;
+        self.allow_duplicates = false;
+        self.autoinc_last_value = 0;
+        Ok(())
+    }
+
+    fn rnd_init(&mut self, cx: &mut HaContext, _scan: bool) -> HaResult<()> {
+        cx.state.active_index = u32::MAX;
+        self.change_active_index(0);
+        self.start_of_scan = true;
+        Ok(())
+    }
+
+    fn rnd_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        if !std::mem::take(&mut self.start_of_scan) {
+            return self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY);
+        }
+        self.prebuilt.search_tuple.reset(0);
+        self.prebuilt.stop_tuple.reset(0);
+        let f = Fetch {
+            mode: PAGE_CUR_G,
+            match_mode: ROW_SEL_ANY,
+            direction: ROW_SEL_FIRST,
+        };
+        self.fetch(cx, buf, f)
+            .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
+    }
+
+    fn rnd_pos(&mut self, cx: &mut HaContext, buf: &mut Record, pos: &[u8]) -> HaResult<()> {
+        let table = self.table()?.clone();
+        let clust = table.first_index();
+        if self.prebuilt.index != 0 {
+            self.change_active_index(0);
+        }
+        self.prebuilt.stop_tuple.reset(0);
+        if self.clust_index_was_generated {
+            self.prebuilt.search_tuple.reset(0);
+            self.prebuilt.search_tuple.push(clust.get_col(0).typ, Some(pos));
+        } else {
+            convert_key(&mut self.prebuilt.search_tuple, clust, pos);
+        }
+        let f = Fetch {
+            mode: PAGE_CUR_GE,
+            match_mode: ROW_SEL_EXACT,
+            direction: ROW_SEL_FIRST,
+        };
+        self.fetch(cx, buf, f)
+            .map_err(|e| self.read_error(cx, e, HaError::KEY_NOT_FOUND))
+    }
+
+    fn position(&mut self, share: &TableShare, record: &Record, pos: &mut Vec<u8>) {
+        pos.clear();
+        if self.clust_index_was_generated {
+            pos.extend_from_slice(&self.row_id);
+            return;
+        }
+        let key = &share.keys[share.primary_key as usize];
+        pos.resize(key.key_length as usize, 0);
+        key_copy(pos, record, &share.fields, key, key.key_length);
+    }
+
+    fn cmp_ref(&self, a: &[u8], b: &[u8]) -> Ordering {
+        match &self.share {
+            Some(s) if !self.clust_index_was_generated => {
+                let key = &s.keys[s.primary_key as usize];
+                key_cmp2(Default::default(), &s.fields, key.user_parts(), a, b)
+            }
+            _ => a.cmp(b),
+        }
+    }
+
+    fn index_init(&mut self, _cx: &mut HaContext, idx: u32, _sorted: bool) -> HaResult<()> {
+        let index = self.key_map.get(idx as usize).filter(|i| **i != usize::MAX);
+        let index = *index.ok_or(HaError::WRONG_INDEX)?;
+        self.change_active_index(index);
+        Ok(())
+    }
+
+    fn index_read(&mut self, cx: &mut HaContext, buf: &mut Record, key: KeyRange) -> HaResult<()> {
+        let table = self.table()?.clone();
+        let index = &table.indexes[self.prebuilt.index];
+        let mode = convert_search_mode(key.flag).ok_or(HaError::WRONG_COMMAND)?;
+        let match_mode = match key.flag {
+            RkeyFunction::ReadKeyExact => ROW_SEL_EXACT,
+            RkeyFunction::ReadPrefix | RkeyFunction::ReadPrefixLast => ROW_SEL_EXACT_PREFIX,
+            _ => ROW_SEL_ANY,
+        };
+        self.last_match_mode = match_mode;
+        let p = &mut self.prebuilt;
+        convert_key(&mut p.search_tuple, index, key.key);
+        match &cx.state.end_range {
+            Some(e) if !e.descending => {
+                convert_key(&mut p.stop_tuple, index, &e.key);
+                p.stop_before_key = e.on_equal == Some(Ordering::Greater);
+            }
+            _ => p.stop_tuple.reset(0),
+        }
+        let f = Fetch {
+            mode,
+            match_mode,
+            direction: ROW_SEL_FIRST,
+        };
+        self.fetch(cx, buf, f)
+            .map_err(|e| self.read_error(cx, e, HaError::KEY_NOT_FOUND))
+    }
+
+    fn index_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY)
+    }
+
+    fn index_next_same(&mut self, cx: &mut HaContext, buf: &mut Record, _key: &[u8]) -> HaResult<()> {
+        self.general_fetch(cx, buf, ROW_SEL_NEXT, self.last_match_mode)
+    }
+
+    fn index_prev(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        self.general_fetch(cx, buf, ROW_SEL_PREV, ROW_SEL_ANY)
+    }
+
+    fn index_first(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        self.start_of_scan = true;
+        self.rnd_next(cx, buf)
+    }
+
+    fn index_last(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        self.prebuilt.search_tuple.reset(0);
+        self.prebuilt.stop_tuple.reset(0);
+        let f = Fetch {
+            mode: PAGE_CUR_L,
+            match_mode: ROW_SEL_ANY,
+            direction: ROW_SEL_FIRST,
+        };
+        self.fetch(cx, buf, f)
+            .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
+    }
+
+    fn idx_cond_push(&mut self, idx: u32) -> bool {
+        let index = self.key_map.get(idx as usize).copied();
+        index.is_some_and(|i| i != 0 && i != usize::MAX)
+    }
+
+    fn records_in_range(&mut self, _cx: &mut HaContext, idx: u32, min: Option<KeyRange>, max: Option<KeyRange>) -> u64 {
+        let (Some(table), Some(&i)) = (&self.table, self.key_map.get(idx as usize)) else {
+            return HA_POS_ERROR;
+        };
+        let Some(index) = table.indexes.get(i) else {
+            return HA_POS_ERROR;
+        };
+        let side = |k: Option<KeyRange>, default| {
+            let mut t = dtuple_t::default();
+            let Some(k) = k else { return (t, default) };
+            convert_key(&mut t, index, k.key);
+            (t, convert_search_mode(k.flag).unwrap_or(default))
+        };
+        let (min, max) = (side(min, PAGE_CUR_G), side(max, PAGE_CUR_G));
+        // The end of a range is given as the first key behind it.
+        let n = btr_estimate_n_rows_in_range(index, (&min.0, min.1), (&max.0, max.1), table.state.n_rows());
+        // An estimate of no rows would be taken for the truth.
+        n.map_or(HA_POS_ERROR, |n| n.max(1))
+    }
+
+    fn write_row(&mut self, cx: &mut HaContext, row: &mut Record) -> HaResult<()> {
+        let auto = cx.next_number_field;
+        if auto.is_some() {
+            cx.update_auto_increment(self, row)?;
+        }
+        let comp = self.table()?.is_comp();
+        let r = self.change(cx, |h, table, trx| {
+            h.ins.reset(table);
+            Self::row_to_tuple(&h.columns, comp, row, &mut h.ins.row);
+            row_insert_for_mysql(table, &mut h.prebuilt, &mut h.ins, trx)
+        });
+        if let (Some(n), true) = (
+            auto,
+            r.is_ok() || self.allow_duplicates && r == Err(HaError::FOUND_DUPP_KEY),
+        ) {
+            // A value that the statement gave itself moves the counter.
+            let f = &cx.share.fields[n as usize];
+            let (value, max) = (f.val_int(cx.thd, row).unwrap_or(0) as u64, Self::autoinc_max(f));
+            if value <= max && value >= self.autoinc_last_value && (f.is_unsigned() || (value as i64) > 0) {
+                let v = &cx.thd.variables;
+                let (step, offset) = (v.auto_increment_increment, v.auto_increment_offset);
+                let next = innobase_next_autoinc(value, 1, step, offset, max);
+                let mut autoinc = self.table()?.state.autoinc.enter();
+                *autoinc = next.max(*autoinc);
+            }
+        }
+        r
+    }
+
+    fn update_row(&mut self, cx: &mut HaContext, old: &Record, new: &mut Record) -> HaResult<()> {
+        let table = self.table()?.clone();
+        let comp = table.is_comp();
+        // `calc_row_difference`
+        self.upd.reset();
+        self.upd.is_delete = false;
+        for (r, t) in [(old, &mut self.old_row), (&*new, &mut self.ins.row)] {
+            row_init(t, &table);
+            Self::row_to_tuple(&self.columns, comp, r, t);
+        }
+        for c in &self.columns {
+            let v = self.ins.row.field(c.col);
+            if v != self.old_row.field(c.col) {
+                self.upd.update.push(c.clust_pos, table.cols[c.col].typ, v);
+            }
+        }
+        if self.upd.update.is_empty() {
+            return Err(HaError::RECORD_IS_THE_SAME);
+        }
+        self.change(cx, |h, table, trx| {
+            row_update_for_mysql(table, &mut h.prebuilt, &mut h.upd, trx)
+        })
+    }
+
+    fn delete_row(&mut self, cx: &mut HaContext, _row: &Record) -> HaResult<()> {
+        self.upd.reset();
+        self.upd.is_delete = true;
+        self.change(cx, |h, table, trx| {
+            row_update_for_mysql(table, &mut h.prebuilt, &mut h.upd, trx)
+        })
+    }
+
+    fn get_auto_increment(
+        &mut self,
+        cx: &mut HaContext,
+        _row: &Record,
+        offset: u64,
+        increment: u64,
+        nb_desired: u64,
+    ) -> (u64, u64) {
+        let (Some(table), Some(n)) = (&self.table, cx.share.found_next_number_field) else {
+            return (u64::MAX, 0);
+        };
+        let max = Self::autoinc_max(&cx.share.fields[n as usize]);
+        let mut autoinc = table.state.autoinc.enter();
+        let first = *autoinc;
+        let nb = nb_desired.max(1);
+        let current = if first > max { *autoinc } else { first };
+        let next = innobase_next_autoinc(current, nb, increment, offset, max.saturating_add(1));
+        self.autoinc_last_value = next;
+        if next < first {
+            return (u64::MAX, 0);
+        }
+        *autoinc = next.max(*autoinc);
+        (first, nb)
+    }
+
+    fn unlock_row(&mut self) {
+        if let (Some(table), Some(trx)) = (&self.table, &self.trx)
+            && self.prebuilt.select_lock_type != LOCK_NONE
+        {
+            // A lock too many does no harm.
+            let _ = self.prebuilt.row_unlock(table, trx);
+        }
+        if self.prebuilt.row_read_type == ROW_READ_DID_SEMI_CONSISTENT {
+            self.prebuilt.row_read_type = ROW_READ_TRY_SEMI_CONSISTENT;
+        }
+    }
+
+    fn was_semi_consistent_read(&self) -> bool {
+        self.prebuilt.row_read_type == ROW_READ_DID_SEMI_CONSISTENT
+    }
+
+    fn try_semi_consistent_read(&mut self, yes: bool) {
+        let read_committed = |t: &Arc<trx_shared_t>| t.skip_gap_locks.load(std::sync::atomic::Ordering::Relaxed);
+        self.prebuilt.row_read_type = if yes && self.trx.as_ref().is_some_and(read_committed) {
+            ROW_READ_TRY_SEMI_CONSISTENT
+        } else {
+            ROW_READ_WITH_LOCKS
+        };
+    }
+
+    fn column_bitmaps_signal(&mut self) {
+        self.built = false;
+    }
+
+    fn info(&mut self, cx: &mut HaContext, flag: u32) -> HaResult<()> {
+        let table = self.table()?.clone();
+        if flag & (HA_STATUS_VARIABLE | HA_STATUS_CONST) != 0 {
+            dict_stats_update_if_needed(&table).map_err(convert_error)?;
+            let s = table.state.stats.read();
+            let page = innodb::univ::srv_page_size() as u64;
+            let st = &mut self.stats;
+            st.records = table.state.n_rows();
+            // A table that is not known to be empty has rows; a statement that looks may find one.
+            if st.records == 0 && flag & HA_STATUS_TIME == 0 {
+                st.records = 1;
+            }
+            let size = |i: usize| s.indexes.get(i).map_or(0, |i| i.index_size as u64 * page);
+            let mut sizes = (0..table.indexes.len()).map(size);
+            st.data_file_length = sizes.next().unwrap_or(0);
+            st.index_file_length = sizes.sum();
+            st.mean_rec_length = (st.data_file_length / st.records.max(1)) as u32;
+            let rows = table.state.n_rows() as f64;
+            let per_key = |(key, &i): (&Key, &usize)| {
+                let n_diff = s.indexes.get(i).map(|i| &i.n_diff[..]).unwrap_or_default();
+                // `innodb_rec_per_key`
+                (0..key.key_part.len())
+                    .map(|p| match n_diff.get(p) {
+                        Some(&n) if n > 0 => (rows / n as f64).max(1.0) as f32,
+                        _ => rows.max(1.0) as f32,
+                    })
+                    .collect()
+            };
+            st.rec_per_key = cx.share.keys.iter().zip(&self.key_map).map(per_key).collect();
+        }
+        if flag & HA_STATUS_AUTO != 0 && cx.share.found_next_number_field.is_some() {
+            self.stats.auto_increment_value = *table.state.autoinc.enter();
+        }
+        Ok(())
+    }
+
+    fn stats(&self) -> &HaStatistics {
+        &self.stats
+    }
+
+    fn errkey(&self) -> Option<u32> {
+        self.errkey
+    }
+
+    fn extra(&mut self, operation: HaExtra) -> HaResult<()> {
+        match operation {
+            HaExtra::WriteCanReplace | HaExtra::InsertWithUpdate => self.allow_duplicates = true,
+            HaExtra::WriteCannotReplace => self.allow_duplicates = false,
+            HaExtra::Keyread | HaExtra::NoKeyread | HaExtra::ResetState => self.built = false,
+            _ => (),
+        }
+        Ok(())
+    }
+
+    /// `ha_innobase::scan_time`: the pages of the clustered index
+    fn scan_time(&self) -> f64 {
+        (self.stats.data_file_length / innodb::univ::srv_page_size() as u64).max(1) as f64
+    }
+
+    fn read_time(&self, idx: u32, ranges: u32, rows: u64) -> f64 {
+        if self.key_map.get(idx as usize) != Some(&0) {
+            return (ranges as u64 + rows) as f64;
+        }
+        if rows <= 2 {
+            return rows as f64;
+        }
+        let scan = self.scan_time();
+        // `estimate_rows_upper_bound`
+        let total = 2 * self.stats.data_file_length / 26;
+        if total < rows {
+            scan
+        } else {
+            ranges as f64 + rows as f64 / total as f64 * scan
+        }
+    }
+
+    fn get_memory_buffer_size(&self) -> Option<u64> {
+        let pool = innodb::buf0buf::buf_pool();
+        Some(pool.curr_size() as u64 * innodb::univ::srv_page_size() as u64)
+    }
+}

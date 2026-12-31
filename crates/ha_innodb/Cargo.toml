@@ -1,0 +1,20 @@
+[package]
+name = "ha_innodb"
+description = "InnoDB as the server's storage engine: tables of the data dictionary, rows of the server, statements and transactions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dd.workspace = true
+errors.workspace = true
+handler.workspace = true
+innodb.workspace = true
+parking_lot.workspace = true
+session.workspace = true
+strings.workspace = true
+
+[lints]
+workspace = true

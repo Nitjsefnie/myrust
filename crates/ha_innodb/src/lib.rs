@@ -1,0 +1,22 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/handler/.
+
+//! InnoDB behind the traits of `handler`. The engine itself is the crate `innodb`, which knows neither the server's rows nor
+//! its dictionary.
+//!
+//! 1. `innodb::univ::srv_page_size_set`, [`charsets_init`], then [`InnobaseHton::start`] on a data directory; an empty one is
+//!    filled. The loader finds tables of the dictionary that nobody has opened, for rollback and purge.
+//! 2. The engine is given to the server's list of engines.
+//! 3. [`InnobaseHton::shutdown`] when no session is left.
+
+#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
+
+mod charsets;
+mod dict0dd;
+mod ha_innodb;
+mod hton;
+
+pub use charsets::charsets_init;
+pub use dict0dd::{dd_fill_dict_table, get_extra_columns_and_keys};
+pub use ha_innodb::HaInnobase;
+pub use hton::InnobaseHton;

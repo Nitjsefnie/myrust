@@ -153,6 +153,7 @@ pub fn row_insert_for_mysql(
     while let Err(e) = node.row_ins(table, trx) {
         row_mysql_handle_errors(e, trx, Some(savept))?;
     }
+    table.state.changed(1);
     Ok(())
 }
 
@@ -172,6 +173,7 @@ pub fn row_update_for_mysql(
         }
         row_mysql_handle_errors(e, trx, Some(savept))?;
     }
+    table.state.changed(-(node.is_delete as i64));
     Ok(())
 }
 

@@ -845,14 +845,14 @@ pub fn lock_rec_read_check_and_lock(
 }
 
 /// `lock_rec_unlock`: gives up a lock on a record that turned out not to be wanted.
-pub fn lock_rec_unlock(id: page_id_t, heap_no: usize, mode: u32, trx: &trx_t) {
+pub fn lock_rec_unlock(id: page_id_t, heap_no: usize, mode: u32, trx: &Arc<trx_shared_t>) {
     let mut l = LOCKS.enter();
     let locks = l.rec.get_mut(&id).into_iter().flatten();
-    let mut mine = locks.filter(|l| l.is(&trx.shared) && l.has(heap_no) && l.type_mode == mode | LOCK_REC_NOT_GAP);
+    let mut mine = locks.filter(|l| l.is(trx) && l.has(heap_no) && l.type_mode == mode | LOCK_REC_NOT_GAP);
     if let Some(lock) = mine.next() {
         lock.reset(heap_no);
         l.rec.get_mut(&id).unwrap().retain(|l| l.bits.iter().any(|&w| w != 0));
-        l.grant_rec(id, heap_no, &trx.shared);
+        l.grant_rec(id, heap_no, trx);
         l.tidy(id);
     }
 }

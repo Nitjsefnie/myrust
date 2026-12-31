@@ -67,6 +67,7 @@ pub(crate) fn row_undo_ins(node: &mut undo_node_t, table: &dict_table_t) -> DbRe
             leaf_then_tree(&mut |tree| remove_sec(node, index, &entry, tree))?;
         }
     }
+    table.state.changed(-1);
     let clust = table.first_index();
     leaf_then_tree(&mut |tree| remove_clust_rec(node, clust, tree))
 }
