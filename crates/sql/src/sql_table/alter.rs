@@ -169,10 +169,13 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
     end_alter(thd, altered)
 }
 
-/// The answer: how many rows were copied.
-fn end_alter(thd: &mut Thd, altered: Result<u64, Reported>) -> Result<(), Reported> {
-    let copied = *altered.as_ref().unwrap_or(&0);
+/// The answer: how many rows were copied; nothing of it for a new name alone.
+fn end_alter(thd: &mut Thd, altered: Result<Option<u64>, Reported>) -> Result<(), Reported> {
+    let copied = *altered.as_ref().unwrap_or(&None);
     end_statement(thd, altered.map(|_| ()))?;
+    let Some(copied) = copied else {
+        return Ok(());
+    };
     let warnings = thd.da().current_statement_cond_count;
     let args = [(copied as i64).into(), 0i64.into(), i64::from(warnings).into()];
     let info = errors::format(errors::text_in(ER_INSERT_INFO, thd.message_language), &args);
@@ -687,7 +690,7 @@ fn is_description_only(old: &Table, new: &Table) -> bool {
         && keys(old) == keys(new)
 }
 
-/// `mysql_alter_table`: the number of rows that were copied.
+/// `mysql_alter_table`: the number of rows that were copied; `None` if the table only got another name.
 ///
 /// shortcut: every change of rows or keys copies the table; an engine is not asked whether it can do it in place, so ADD INDEX on
 /// InnoDB answers with the number of its rows where MySQL answers 0. Until InnoDB has `inplace_alter_table`.
@@ -699,7 +702,7 @@ fn mysql_alter_table(
     mut alter_info: AlterInfo,
     mut items: StatementItems,
     flags: AlterFlags,
-) -> Result<u64, Reported> {
+) -> Result<Option<u64>, Reported> {
     let target = new_name.unwrap_or_else(|| table.clone());
     let is_renamed = !table.is(&target.db, &target.table_name);
     let mut names = vec![table.clone()];
@@ -741,7 +744,7 @@ fn mysql_alter_table(
         if is_renamed {
             mysql_rename_table(thd, table, &target, &old, &schema, 0)?;
         }
-        return Ok(0);
+        return Ok(None);
     }
     choose_engine_for_alter(thd, &mut create_info, &old_hton)?;
     let hton = create_info.hton().clone();
@@ -847,7 +850,7 @@ fn mysql_alter_table(
                 }),
             );
             mysql_rename_table(thd, table, &target, &new, &schema, 0)?;
-            return Ok(0);
+            return Ok(Some(0));
         }
         0
     };
@@ -855,7 +858,7 @@ fn mysql_alter_table(
     if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
         adjust_fk_children_after_parent_def_change(thd, &target)?;
     }
-    Ok(copied)
+    Ok(Some(copied))
 }
 
 /// `get_viable_handlerton_for_alter`
