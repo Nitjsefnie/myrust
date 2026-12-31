@@ -5,12 +5,15 @@
 
 use crate::lex_string::LexString;
 use crate::lex_user::LexUser;
+use crate::parse_tree_accounts::{GrantStatement, UserStatement};
 use crate::parse_tree_admin::{Histogram, KeycacheTable, MiFlags};
 use crate::parse_tree_ddl::*;
 use crate::parse_tree_dml::*;
 use crate::parse_tree_items::{Args, Expr};
 use crate::parse_tree_nodes::{PtSelectStmt, PtSubquery, TableIdent};
 use crate::parse_tree_partitions::PtPartition;
+use crate::parse_tree_replication::{LexReplicaConnection, LexSourceInfo, ReplicationFilter, StartReplica};
+use crate::parse_tree_server::*;
 use crate::parse_tree_set::PtSet;
 use crate::parse_tree_show::{PtExplain, PtShow};
 use crate::sp_name::SpName;
@@ -163,9 +166,91 @@ pub enum Statement {
     },
 
     // Accounts.
+    CreateUser(Box<UserStatement>),
+    AlterUser(Box<UserStatement>),
+    DropUser {
+        drop_if_exists: bool,
+        users: Vec<LexUser>,
+    },
     RenameUser(Vec<(LexUser, LexUser)>),
+    CreateRole {
+        if_not_exists: bool,
+        roles: Vec<LexUser>,
+    },
+    DropRole {
+        ignore_errors: bool,
+        roles: Vec<LexUser>,
+    },
+    /// `GRANT`, `REVOKE`
+    Grant(Box<GrantStatement>),
+
+    // Replication.
+    ChangeReplicationSource {
+        options: Box<LexSourceInfo>,
+        opt_channel_name: Option<LexString>,
+    },
+    ChangeReplicationFilter {
+        filters: Vec<ReplicationFilter>,
+        opt_channel_name: Option<LexString>,
+    },
+    StartReplica(Box<StartReplica>),
+    StopReplica {
+        /// Bits `REPLICA_IO`, `REPLICA_SQL`; 0 is both.
+        thread_options: u32,
+        opt_channel_name: Option<LexString>,
+    },
+    StartGroupReplication {
+        connection: Box<LexReplicaConnection>,
+    },
+    StopGroupReplication,
 
     // The server.
+    Tablespace(Box<TablespaceStatement>),
+    CreateServer(Box<ServerOptions>),
+    AlterServer(Box<ServerOptions>),
+    DropServer {
+        if_exists: bool,
+        server_name: LexString,
+    },
+    CreateSrs(Box<CreateSrs>),
+    DropSrs {
+        if_exists: bool,
+        srid: u64,
+    },
+    CreateResourceGroup {
+        group: Box<ResourceGroup>,
+        /// `TYPE = SYSTEM`
+        is_system: bool,
+    },
+    AlterResourceGroup {
+        group: Box<ResourceGroup>,
+        use_force: bool,
+    },
+    DropResourceGroup {
+        name: LexString,
+        use_force: bool,
+    },
+    AlterInstance(AlterInstance),
+    Handler(Box<HandlerStatement>),
+    InstallPlugin {
+        name: LexString,
+        /// `SONAME`
+        ident: LexString,
+    },
+    UninstallPlugin {
+        name: LexString,
+    },
+    InstallComponent {
+        urns: Vec<LexString>,
+        set_elements: Vec<InstallComponentSetElement>,
+    },
+    UninstallComponent {
+        urns: Vec<LexString>,
+    },
+    ImportTable {
+        sdi_files: Vec<LexString>,
+    },
+    Clone(CloneStatement),
     /// `BINLOG '...'`
     BinlogBase64Event {
         binlog_stmt_arg: LexString,

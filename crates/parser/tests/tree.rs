@@ -310,3 +310,70 @@ fn nodes_of_ddl() {
         assert!(shown.contains(part), "{text}: {shown}");
     }
 }
+
+#[test]
+fn nodes_of_accounts_and_the_server() {
+    for (text, part) in [
+        (
+            "create user if not exists a@b identified with p as 'x' and identified by 'y' default role r require subject 's' and issuer 'i' with max_user_connections 5 password expire interval 3 day account lock comment 'c'",
+            "ssl_type: Specified, x509_subject: Some(\"s\"), x509_issuer: Some(\"i\"), ssl_cipher: None",
+        ),
+        (
+            "alter user user() identified by 'a' replace 'b' retain current password",
+            "current_auth: Some(\"b\"), retain_current_password: true",
+        ),
+        ("alter user a drop 2 factor drop 3 factor", "nth_factor: 3"),
+        (
+            "alter user a default role all",
+            "AlterUserDefaultRole { if_exists: false",
+        ),
+        (
+            "grant select (a, b), update (A), my_dynamic, delete on d.* to u with grant option as r with role all except x",
+            "privileges: Privileges { all_privileges: false, grant: 1032, columns: [(\"a\", 5), (\"b\", 1)], grant_tot_col: 5, dynamic_privileges: [\"MY_DYNAMIC\"]",
+        ),
+        (
+            "grant r@h, s to u with admin option",
+            "GrantRoles { roles: [LexUser { user: Some(\"r\"), host: Some(\"h\")",
+        ),
+        (
+            "revoke if exists all privileges, grant option from a ignore unknown user",
+            "RevokeOptions { if_exists: true, ignore_unknown_user: true }",
+        ),
+        (
+            "change replication source to source_host='h', source_port=1, source_heartbeat_period=2.5, ignore_server_ids=(1,2), privilege_checks_user=null, source_log_pos=1 for channel 'C'",
+            "heartbeat_period: Some(2.5), repl_ignore_server_ids: Some([1, 2])",
+        ),
+        (
+            "change replication filter replicate_do_table=(a.b), replicate_rewrite_db=((a,b),(c,d))",
+            "[DoTable([\"a.b\"]), RewriteDb([(\"a\", \"b\"), (\"c\", \"d\")])]",
+        ),
+        (
+            "start replica sql_thread until relay_log_file='f', relay_log_pos=2",
+            "relay_log_pos: Some(4)",
+        ),
+        (
+            "create tablespace t add datafile 'f' use logfile group g initial_size 5M wait",
+            "options: [InitialSize(5242880), WaitUntilCompleted(true)]",
+        ),
+        (
+            "create server s foreign data wrapper w options (host 'h', port 5)",
+            "scheme: Some(\"w\"), username: None, host: Some(\"h\")",
+        ),
+        (
+            "create resource group g type = user vcpu 1-3, 5 thread_priority -5 disable",
+            "cpu_list: [(1, 3), (5, 5)], priority: Some(-5), enabled: Some(false)",
+        ),
+        ("handler t read i <= (1, 2) where a limit 3", "mode: ReadKeyOrPrev"),
+        (
+            "install component 'a', 'b' set persist x.y = on",
+            "opt_prefix: Some(\"x\"), name: \"y\", expr: PtExpr",
+        ),
+        (
+            "clone instance from u@h:3306 identified by 'p' require no ssl",
+            "port: 3306, data_dir: None, ssl_type: None",
+        ),
+    ] {
+        let shown = format!("{:?}", statement(text));
+        assert!(shown.contains(part), "{text}: {shown}");
+    }
+}

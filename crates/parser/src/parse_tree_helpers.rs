@@ -9,6 +9,7 @@ use crate::json_syntax_check::{JsonError, check_json_syntax};
 use crate::lex_string::LexString;
 use crate::lex_user::LexUser;
 use crate::parse_location::Pos;
+use crate::parse_tree_accounts::*;
 use crate::parse_tree_column_attrs::*;
 use crate::parse_tree_ddl::*;
 use crate::parse_tree_dml::*;
@@ -17,6 +18,7 @@ use crate::parse_tree_items::*;
 use crate::parse_tree_node_base::Node;
 use crate::parse_tree_nodes::*;
 use crate::parse_tree_partitions::*;
+use crate::parse_tree_server::*;
 use crate::parse_tree_set::*;
 use crate::parse_tree_show::*;
 use crate::parse_tree_window::PtWindow;
@@ -521,6 +523,38 @@ pub(crate) fn inline_index(
     }))
 }
 
+/// `PT_static_privilege`
+pub(crate) fn static_privilege(errpos: Pos, grant: u32, columns: Vec<LexString>) -> Box<PtRoleOrPrivilege> {
+    let kind = RoleOrPrivilege::StaticPrivilege { grant, columns };
+    Box::new(PtRoleOrPrivilege { errpos, kind })
+}
+
+/// `ALTER USER` of one account, without the clauses for all.
+pub(crate) fn alter_one_user(if_exists: bool, user: Box<LexUser>) -> Box<Statement> {
+    Box::new(Statement::AlterUser(Box::new(UserStatement {
+        if_exists,
+        users: vec![*user],
+        ..Default::default()
+    })))
+}
+
+/// `PT_alter_tablespace_option_nodegroup::do_contextualize`
+pub(crate) fn one_nodegroup(options: Vec<TablespaceOption>) -> Result<Vec<TablespaceOption>> {
+    let nodegroups = options.iter().filter(|o| matches!(o, TablespaceOption::Nodegroup(_)));
+    match nodegroups.count() {
+        0 | 1 => Ok(options),
+        _ => Err(reported!(ER_FILEGROUP_OPTION_ONLY_ONCE, "NODEGROUP")),
+    }
+}
+
+/// `srs_attributes`: none twice.
+pub(crate) fn srs_attribute(mine: &mut Option<LexString>, value: LexString, name: &str) -> Result<()> {
+    match mine.replace(value) {
+        Some(_) => Err(reported!(ER_SRS_MULTIPLE_ATTRIBUTE_DEFINITIONS, name)),
+        None => Ok(()),
+    }
+}
+
 /// What the options of one `RESET` add to `LEX`.
 #[derive(Default)]
 pub struct ResetOptions {
@@ -715,6 +749,57 @@ impl Parser<'_> {
             found.is_some()
         });
         found.map_or(Ok(()), |pos| Err(self.syntax_error_at(pos)))
+    }
+
+    /// `ALTER INSTANCE ENABLE INNODB REDO_LOG`
+    pub(crate) fn innodb_redo_log(&self, engine_pos: Pos, engine: &[u8], log_pos: Pos, log: &[u8]) -> Result<()> {
+        match () {
+            _ if !engine.eq_ignore_ascii_case(b"INNODB") => Err(self.syntax_error_at(engine_pos)),
+            _ if !log.eq_ignore_ascii_case(b"REDO_LOG") => Err(self.syntax_error_at(log_pos)),
+            _ => Ok(()),
+        }
+    }
+
+    /// `PT_handler_*::make_cmd`: what they refuse from the tree alone.
+    pub(crate) fn check_handler(&mut self, handler: &HandlerStatement) {
+        let (values, where_, limit) = match handler {
+            HandlerStatement::Open { .. } | HandlerStatement::Close { .. } => (None, None, None),
+            HandlerStatement::TableScan {
+                opt_where_clause,
+                opt_limit_clause,
+                ..
+            }
+            | HandlerStatement::IndexScan {
+                opt_where_clause,
+                opt_limit_clause,
+                ..
+            } => (None, opt_where_clause.as_ref(), opt_limit_clause.as_ref()),
+            HandlerStatement::IndexRangeScan {
+                keypart_values,
+                opt_where_clause,
+                opt_limit_clause,
+                ..
+            } => (
+                Some(keypart_values),
+                opt_where_clause.as_ref(),
+                opt_limit_clause.as_ref(),
+            ),
+        };
+        let limit = limit
+            .into_iter()
+            .flat_map(|clause| [Some(&clause.limit), clause.opt_offset.as_ref()]);
+        let checked = values
+            .into_iter()
+            .flatten()
+            .try_for_each(|e| self.no_subquery(e))
+            .and_then(|()| self.not_in_stored_program("HANDLER"))
+            .and_then(|()| {
+                let rest = where_.into_iter().chain(limit.flatten());
+                rest.into_iter().try_for_each(|e| self.no_subquery(e))
+            });
+        if let Err(error) = checked {
+            self.defer_error(error);
+        }
     }
 
     /// `sql_statement: END_OF_INPUT`

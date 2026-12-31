@@ -8,6 +8,8 @@ use crate::client_charset::ClientCharset;
 use crate::error::{ErrorArg, Message, ParseError, Reported, Warning};
 use crate::lex_user::LexUser;
 use crate::parse_tree_ddl::{ViewAlgorithm, ViewCreateMode, ViewSuid};
+use crate::parse_tree_replication::{LexReplicaConnection, LexSourceInfo};
+use crate::parse_tree_server::ServerOptions;
 use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
 use crate::statement::Statement;
@@ -117,6 +119,12 @@ pub(crate) struct Parser<'a> {
     /// `LEX::definer`, as given.
     pub definer: Option<Box<LexUser>>,
     pub create_view: ViewSettings,
+    /// `LEX::mi`
+    pub mi: LexSourceInfo,
+    /// `LEX::replica_connection`
+    pub replica_connection: LexReplicaConnection,
+    /// `LEX::server_options`
+    pub server_options: ServerOptions,
     /// `LEX::query_tables` is not empty, for `FLUSH TABLES`.
     pub has_query_tables: bool,
     /// The first error of `make_cmd()`, which comes after a syntax error anywhere in the statement.
@@ -158,6 +166,9 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         contains_plaintext_password: false,
         definer: None,
         create_view: ViewSettings::default(),
+        mi: LexSourceInfo::default(),
+        replica_connection: LexReplicaConnection::default(),
+        server_options: ServerOptions::default(),
         has_query_tables: false,
         deferred: None,
         param_list: Vec::new(),
