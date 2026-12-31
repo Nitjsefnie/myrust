@@ -175,7 +175,8 @@ int main(int argc, char **argv) {
     if (!below(4)) t = lsis[below(5)].ls_trans + (long long)below(5) - 2;
     long offset = ((long)below(1700) - 850) * 60; sec_to_TIME(&c, t, offset); show("off", c);
     gmt_sec_to_TIME(&c, t, &zone); if (c.second >= 60) c.second = 59; show("db", c);
-    my_timeval tv{t, (long long)below(1000000)}; rc = my_timeval_round(&tv, dec); char buf[40]; buf[my_timeval_to_str(&tv, buf, dec)] = 0; printf("\ttv %s %d", buf, rc);
+    my_timeval tv{t, (long long)below(1000000)}; rc = my_timeval_round(&tv, dec); char buf[40];
+      buf[my_timeval_to_str(&tv, buf, dec)] = 0; printf("\ttv %s %d", buf, rc);
     if (tv.m_tv_sec >= 0) { uchar bin[8]; my_timestamp_to_binary(&tv, bin, dec); my_timeval back; my_timestamp_from_binary(&back, bin, dec);
       printf(" %s %lld %lld", hex(bin, 4 + (dec + 1) / 2).c_str(), (long long)back.m_tv_sec, (long long)back.m_tv_usec); }
     u64 period = below(1000000);
