@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 error_log.workspace = true
 errors.workspace = true
+handler.workspace = true
+mysys.workspace = true
 parking_lot.workspace = true
 session.workspace = true
 strings.workspace = true

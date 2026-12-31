@@ -77,7 +77,9 @@ pub fn prepare_default_value(thd: &mut Thd, column: &CreateField) -> Result<Opti
         ..FieldPlace::default()
     };
     let field = column.make_field(place).expect("a type of a column");
-    let mut row = Record::new(2 + column.pack_length(false) + 1, 1);
+    // An array is longer as a field than its column says.
+    let length = column.pack_length(false).max(field.pack_length() as usize);
+    let mut row = Record::new(2 + length, 1);
     if column.flags & NOT_NULL_FLAG == 0 {
         field.set_null(thd, &mut row);
     }
