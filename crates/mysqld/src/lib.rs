@@ -35,8 +35,10 @@ use session::sys_vars::SysVar;
 use session::sys_vars_hooks::{CORE_FILE, text_of};
 use session::system_variables::{find_definition, global_system_variables_mut};
 use session::{GLOBAL, Thd, Value};
-use std::sync::Arc;
+use std::fs::File;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 /// What the crates above bring.
 pub struct Server {
@@ -87,11 +89,16 @@ pub fn mysqld_main(args: &[Vec<u8>], server: Server) -> i32 {
                 sql_initialize::log_data_directory_unusable(&datadir());
             }
             error_log::flush_error_log_messages();
+            if IS_LAUNCHER.load(Relaxed) {
+                return exit.0;
+            }
             if OPT.help.get() {
                 usage(&defaults);
             } else if exit != Exit::SUCCESS {
                 log_err!(ERROR_LEVEL, ER_ABORTING);
             }
+            // `--init-file` may have ended the server, and well.
+            signal_parent(exit == Exit::SUCCESS);
             exit
         }
     };
@@ -236,14 +243,14 @@ fn start_and_serve(
         return Err(Exit::SUCCESS);
     }
     // What the start cannot do yet must not look as if it had been done.
-    let missing = [
-        (OPT.daemonize.get(), "--daemonize"),
-        (OPT.chroot.get().is_some(), "--chroot"),
-    ];
-    if let Some((_, option)) = missing.iter().find(|m| m.0) {
-        log_err!(ERROR_LEVEL, ER_NOT_SUPPORTED_YET, *option);
+    if OPT.chroot.get().is_some() {
+        log_err!(ERROR_LEVEL, ER_NOT_SUPPORTED_YET, "--chroot");
         return Err(Exit::ABORT);
     }
+    if OPT.daemonize.get() {
+        daemonize()?;
+    }
+    become_user()?;
 
     sys::my_init_signals(OPT.gdb.get());
     if CORE_FILE.get() && !sys::allow_core_files() {
@@ -308,8 +315,102 @@ fn start_and_serve(
         port,
         &comment
     );
+    signal_parent(true);
     connection::connection_event_loop(listener, server);
     Ok(())
+}
+
+/// The process that started this one waits here for how the start went.
+static LAUNCHER: Mutex<Option<File>> = Mutex::new(None);
+/// This is the process that waits: it has nothing to tell.
+static IS_LAUNCHER: AtomicBool = AtomicBool::new(false);
+
+fn signal_parent(good: bool) {
+    let launcher = LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut pipe) = launcher {
+        if good && std::io::stdout().is_terminal() {
+            println!("mysqld is running as pid {}", std::process::id());
+        }
+        let _ = pipe.write_all(&[good.into()]);
+    }
+}
+
+/// `--daemonize`: this process goes on as a grandchild of the one that was started, which ends when the server is ready.
+fn daemonize() -> Result<(), Exit> {
+    if opt_initialize() {
+        eprintln!("Initialize and daemon options are incompatible.");
+        return Err(Exit::ABORT);
+    }
+    let terminal = std::io::stdout().is_terminal() || std::io::stderr().is_terminal();
+    if GLOBAL.log_error.get().is_none() && terminal {
+        set_text(&GLOBAL.log_error, "");
+    }
+    let failed = |_| {
+        log_err!(ERROR_LEVEL, ER_FAILED_START_MYSQLD_DAEMON);
+        Exit::ABORT
+    };
+    std::env::set_current_dir("/").map_err(|e| {
+        log_err!(ERROR_LEVEL, ER_CANNOT_CHANGE_TO_ROOT_DIR, &error_log::my_strerror(&e));
+        Exit::ABORT
+    })?;
+    match sys::daemonize().map_err(failed)? {
+        sys::Daemonized::Daemon(pipe) => {
+            *LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipe);
+            Ok(())
+        }
+        sys::Daemonized::Launcher(good) => {
+            // The daemon has the messages, too.
+            error_log::discard_error_log_messages();
+            IS_LAUNCHER.store(true, Relaxed);
+            if good {
+                return Err(Exit::SUCCESS);
+            }
+            log_err!(ERROR_LEVEL, ER_FAILED_START_MYSQLD_DAEMON);
+            Err(Exit::ABORT)
+        }
+    }
+}
+
+/// `check_user`, `set_user`: a server that root starts goes on as the user of `--user`, which root has to name.
+fn become_user() -> Result<(), Exit> {
+    let user = OPT.user.get().map(|u| String::from_utf8_lossy(&u).into_owned());
+    let own = sys::effective_user();
+    if own != 0 {
+        if user.is_some_and(|u| sys::find_user(&u).is_none_or(|i| i.uid != own)) {
+            log_err!(WARNING_LEVEL, ER_USER_REQUIRES_ROOT);
+        }
+        return Ok(());
+    }
+    let Some(user) = user else {
+        if opt_initialize() {
+            return Ok(());
+        }
+        log_err!(ERROR_LEVEL, ER_REALLY_RUN_AS_ROOT);
+        return Err(Exit::ABORT);
+    };
+    if user == "root" {
+        return Ok(());
+    }
+    let Some(info) = sys::find_user(&user) else {
+        log_err!(ERROR_LEVEL, ER_USER_WHAT_USER, &user);
+        return Err(Exit::ABORT);
+    };
+    if opt_initialize()
+        && let Err(e) = std::os::unix::fs::chown(datadir(), Some(info.uid), Some(info.gid))
+    {
+        let _ = e;
+        log_err!(ERROR_LEVEL, ER_CANT_CHOWN_DATADIR, &user);
+        return Err(Exit::ABORT);
+    }
+    sys::set_user(&user, info).map_err(|(call, e)| {
+        let code = if call == "setgid" {
+            ER_FAIL_SETGID
+        } else {
+            ER_FAIL_SETUID
+        };
+        log_err!(ERROR_LEVEL, code, &error_log::my_strerror(&e));
+        Exit::ABORT
+    })
 }
 
 /// `set_persisted_options`, in a session of the server's own.

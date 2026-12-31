@@ -172,6 +172,7 @@ fn thd_prepare_connection(thd: &mut Thd, protocol: &mut Protocol, peer: Peer, se
     protocol.net.timeout_on_full_packet = false;
     protocol.net.set_write_timeout(thd.variables.net_write_timeout);
     protocol.net.set_compress(compress);
+    thd.client_capabilities = protocol.get_client_capabilities();
     set_protocol_dependent_variables(thd, protocol);
     thd.leave_stage();
     thd.shared.set_command(EnumServerCommand::Sleep);

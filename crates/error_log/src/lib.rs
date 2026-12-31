@@ -248,6 +248,13 @@ pub fn flush_error_log_messages() {
     }
 }
 
+/// `discard_error_log_messages`: for a process that leaves the lines to its child.
+pub fn discard_error_log_messages() {
+    if let Some(lines) = &mut log().buffered {
+        lines.clear();
+    }
+}
+
 /// Why `log_error_services` is not taken (`log_error_stack_error`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogErrorStackError {

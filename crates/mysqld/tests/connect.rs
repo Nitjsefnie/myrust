@@ -104,9 +104,16 @@ fn packets_are_those_of_mysql() {
     std::fs::create_dir_all(&data).unwrap();
     let datadir = format!("--datadir={}", data.display());
     let server = std::thread::spawn(move || {
-        let args: Vec<Vec<u8>> = ["/bin/mysqld", "--no-defaults", "--skip-networking", &option, &datadir]
-            .map(|a| a.into())
-            .to_vec();
+        let args: Vec<Vec<u8>> = [
+            "/bin/mysqld",
+            "--no-defaults",
+            "--user=root",
+            "--skip-networking",
+            &option,
+            &datadir,
+        ]
+        .map(|a| a.into())
+        .to_vec();
         let brought = Server {
             dispatcher: Box::new(sql::Sql),
             accounts: Box::new(Two),

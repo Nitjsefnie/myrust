@@ -1,5 +1,5 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/mysqld.cc (my_init_signals, signal_hand),
+// Ported from MySQL 9.7.4, sql/mysqld.cc (my_init_signals, signal_hand, set_user), sql/mysqld_daemon.cc,
 // sql/conn_handler/socket_connection.cc, mysys/my_file.cc, mysys/my_system.cc.
 
 //! System calls that the standard library does not have. Each call gets pointers to values on the stack that live as long
@@ -7,8 +7,9 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::CString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 
 fn signal_set(signals: &[i32]) -> libc::sigset_t {
@@ -117,6 +118,93 @@ pub fn physical_memory() -> u64 {
 pub fn set_umask() {
     // SAFETY: takes numbers only.
     unsafe { libc::umask(0o026) };
+}
+
+/// Numbers of a user and its group.
+#[derive(Clone, Copy, Debug)]
+pub struct UserInfo {
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// `geteuid`
+pub fn effective_user() -> u32 {
+    // SAFETY: takes nothing.
+    unsafe { libc::geteuid() }
+}
+
+/// `my_getpwnam`, and for a number `my_getpwuid`. Only the thread of the start asks, so the static result is its own.
+pub fn find_user(name: &str) -> Option<UserInfo> {
+    let c_name = CString::new(name).ok()?;
+    // SAFETY: the name ends with a zero; the result is read before any other call.
+    unsafe {
+        let mut found = libc::getpwnam(c_name.as_ptr());
+        if found.is_null()
+            && let Ok(uid) = name.parse()
+        {
+            found = libc::getpwuid(uid);
+        }
+        found.as_ref().map(|p| UserInfo {
+            uid: p.pw_uid,
+            gid: p.pw_gid,
+        })
+    }
+}
+
+/// `set_user`: the process goes on as this user, for good. The first of the calls that fails is named.
+pub fn set_user(name: &str, user: UserInfo) -> Result<(), (&'static str, io::Error)> {
+    let c_name = CString::new(name).unwrap_or_default();
+    // SAFETY: the name ends with a zero; there is one thread only.
+    unsafe {
+        libc::initgroups(c_name.as_ptr(), user.gid);
+        if libc::setgid(user.gid) == -1 {
+            return Err(("setgid", io::Error::last_os_error()));
+        }
+        if libc::setuid(user.uid) == -1 {
+            return Err(("setuid", io::Error::last_os_error()));
+        }
+        // Without it a process that was another user's writes no file with its memory.
+        libc::prctl(libc::PR_SET_DUMPABLE, 1);
+    }
+    Ok(())
+}
+
+/// `mysqld_daemonize`: a grandchild without a terminal goes on. The process that was started waits until it is told how
+/// the start went (`signal_parent`).
+pub enum Daemonized {
+    /// The first process: `true` when the server runs.
+    Launcher(bool),
+    Daemon(File),
+}
+
+pub fn daemonize() -> io::Result<Daemonized> {
+    let (mut reader, writer) = io::pipe()?;
+    // SAFETY: there is one thread only, so a child has everything the parent had. `_exit` runs no handler twice.
+    unsafe {
+        match libc::fork() {
+            -1 => return Err(io::Error::last_os_error()),
+            0 => {}
+            child => {
+                drop(writer);
+                let mut status = 0;
+                while libc::waitpid(child, &mut status, 0) == -1
+                    && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+                {}
+                let mut answer = [0];
+                return Ok(Daemonized::Launcher(reader.read(&mut answer)? == 1 && answer[0] == 1));
+            }
+        }
+        drop(reader);
+        let null = File::open("/dev/null")?;
+        if libc::dup2(null.as_raw_fd(), 0) != 0 || libc::setsid() == -1 {
+            libc::_exit(1);
+        }
+        match libc::fork() {
+            0 => Ok(Daemonized::Daemon(File::from(std::os::fd::OwnedFd::from(writer)))),
+            -1 => libc::_exit(1),
+            _ => libc::_exit(0),
+        }
+    }
 }
 
 /// Waits until one of the sockets has something to accept or read; returns their places.
