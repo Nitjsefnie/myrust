@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 /// `Item_func`: what every function has. `imp` is what differs.
 pub struct ItemFunc {
-    pub args: SmallVec<[ItemId; 3]>,
+    pub args: SmallVec<ItemId, 3>,
     pub imp: Box<dyn FuncImpl>,
 }
 

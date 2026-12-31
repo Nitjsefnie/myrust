@@ -1,20 +1,20 @@
 // Copyright (c) 2001, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, mysys/my_bitmap.cc.
 
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 /// `MY_BITMAP`: a set of field numbers. Up to 128 fields need no allocation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Bitmap {
     n_bits: u32,
-    words: SmallVec<[u64; 2]>,
+    words: SmallVec<u64, 2>,
 }
 
 impl Bitmap {
     pub fn new(n_bits: u32) -> Bitmap {
         Bitmap {
             n_bits,
-            words: smallvec![0; n_bits.div_ceil(64) as usize],
+            words: std::iter::repeat_n(0, n_bits.div_ceil(64) as usize).collect(),
         }
     }
 
