@@ -10,6 +10,7 @@ repository = "https://github.com/Nitjsefnie/myrust"
 publish = false
 
 [workspace.dependencies]
+error_log = { path = "crates/error_log" }
 errors = { path = "crates/errors" }
 handler = { path = "crates/handler" }
 libc = "0.2"

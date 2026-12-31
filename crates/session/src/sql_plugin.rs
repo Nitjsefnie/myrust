@@ -1,0 +1,500 @@
+// Copyright (c) 2005, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_plugin.cc, sql/sql_builtin.cc.in.
+
+//! The built-in plugins, in the order they start in. What a plugin does belongs to the crate of its engine; here it has
+//! its name, whether it runs, and the option that decides that.
+
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+/// `enum_plugin_load_option`, by the names of `GLOBAL_PLUGIN_TYPELIB_NAMES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LoadOption {
+    Off,
+    On,
+    /// The server does not start without it.
+    Force,
+    ForcePlusPermanent,
+}
+use LoadOption::{Force, Off, On};
+
+pub static GLOBAL_PLUGIN_TYPELIB_NAMES: &[&str] = &["OFF", "ON", "FORCE", "FORCE_PLUS_PERMANENT"];
+
+/// `st_plugin_int` of a built-in plugin.
+pub struct Plugin {
+    pub name: &'static str,
+    pub version: &'static str,
+    /// `INFORMATION_SCHEMA.PLUGINS.PLUGIN_TYPE`
+    pub plugin_type: &'static str,
+    pub type_version: &'static str,
+    pub author: &'static str,
+    pub descr: &'static str,
+    /// Has an option `--NAME`; a mandatory one has none.
+    pub optional: bool,
+    pub default_load_option: LoadOption,
+    load_option: AtomicU8,
+}
+
+const fn p(
+    name: &'static str,
+    version: &'static str,
+    plugin_type: &'static str,
+    type_version: &'static str,
+    author: &'static str,
+    descr: &'static str,
+    load_option: LoadOption,
+) -> Plugin {
+    Plugin {
+        name,
+        version,
+        plugin_type,
+        type_version,
+        author,
+        descr,
+        optional: !matches!(load_option, Force),
+        default_load_option: load_option,
+        load_option: AtomicU8::new(load_option as u8),
+    }
+}
+
+pub static PLUGINS: [Plugin; 46] = [
+    p(
+        "binlog",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "This is a pseudo storage engine to represent the binlog in a transaction",
+        Force,
+    ),
+    p(
+        "sha256_password",
+        "1.1",
+        "AUTHENTICATION",
+        "2.1",
+        "Oracle Corporation",
+        "SHA256 password authentication",
+        Force,
+    ),
+    p(
+        "caching_sha2_password",
+        "1.0",
+        "AUTHENTICATION",
+        "2.1",
+        "Oracle Corporation",
+        "Caching sha2 authentication",
+        Force,
+    ),
+    p(
+        "daemon_keyring_proxy_plugin",
+        "1.0",
+        "DAEMON",
+        "90704.0",
+        "Oracle",
+        "A plugin that implements the keyring component services atop of the keyring plugin",
+        Force,
+    ),
+    p(
+        "CSV",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "CSV storage engine",
+        Force,
+    ),
+    p(
+        "MEMORY",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Hash based, stored in memory, useful for temporary tables",
+        Force,
+    ),
+    p(
+        "InnoDB",
+        "9.7",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Supports transactions, row-level locking, and foreign keys",
+        Force,
+    ),
+    p(
+        "INNODB_TRX",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB transactions",
+        Force,
+    ),
+    p(
+        "INNODB_CMP",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Statistics for the InnoDB compression",
+        Force,
+    ),
+    p(
+        "INNODB_CMP_RESET",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Statistics for the InnoDB compression; reset cumulated counts",
+        Force,
+    ),
+    p(
+        "INNODB_CMPMEM",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Statistics for the InnoDB compressed buffer pool",
+        Force,
+    ),
+    p(
+        "INNODB_CMPMEM_RESET",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Statistics for the InnoDB compressed buffer pool; reset cumulated counts",
+        Force,
+    ),
+    p(
+        "INNODB_CMP_PER_INDEX",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Statistics for the InnoDB compression (per index)",
+        Force,
+    ),
+    p(
+        "INNODB_CMP_PER_INDEX_RESET",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Statistics for the InnoDB compression (per index); reset cumulated counts",
+        Force,
+    ),
+    p(
+        "INNODB_BUFFER_PAGE",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB Buffer Page Information",
+        Force,
+    ),
+    p(
+        "INNODB_BUFFER_PAGE_LRU",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB Buffer Page in LRU",
+        Force,
+    ),
+    p(
+        "INNODB_BUFFER_POOL_STATS",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB Buffer Pool Statistics Information ",
+        Force,
+    ),
+    p(
+        "INNODB_TEMP_TABLE_INFO",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB Temp Table Stats",
+        Force,
+    ),
+    p(
+        "INNODB_METRICS",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB Metrics Info",
+        Force,
+    ),
+    p(
+        "INNODB_FT_DEFAULT_STOPWORD",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Default stopword list for InnDB Full Text Search",
+        Force,
+    ),
+    p(
+        "INNODB_FT_DELETED",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "INNODB AUXILIARY FTS DELETED TABLE",
+        Force,
+    ),
+    p(
+        "INNODB_FT_BEING_DELETED",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "INNODB AUXILIARY FTS BEING DELETED TABLE",
+        Force,
+    ),
+    p(
+        "INNODB_FT_CONFIG",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "INNODB AUXILIARY FTS CONFIG TABLE",
+        Force,
+    ),
+    p(
+        "INNODB_FT_INDEX_CACHE",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "INNODB AUXILIARY FTS INDEX CACHED",
+        Force,
+    ),
+    p(
+        "INNODB_FT_INDEX_TABLE",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "INNODB AUXILIARY FTS INDEX TABLE",
+        Force,
+    ),
+    p(
+        "INNODB_TABLES",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB INNODB_TABLES",
+        Force,
+    ),
+    p(
+        "INNODB_TABLESTATS",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB INNODB_TABLESTATS",
+        Force,
+    ),
+    p(
+        "INNODB_INDEXES",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB INNODB_INDEXES",
+        Force,
+    ),
+    p(
+        "INNODB_TABLESPACES",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB INNODB_TABLESPACES",
+        Force,
+    ),
+    p(
+        "INNODB_COLUMNS",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB INNODB_COLUMNS",
+        Force,
+    ),
+    p(
+        "INNODB_VIRTUAL",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB INNODB_VIRTUAL",
+        Force,
+    ),
+    p(
+        "INNODB_CACHED_INDEXES",
+        "9.2",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB cached indexes",
+        Force,
+    ),
+    p(
+        "INNODB_SESSION_TEMP_TABLESPACES",
+        "9.7",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB Session Temporary tablespaces",
+        Force,
+    ),
+    p(
+        "MyISAM",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "MyISAM storage engine",
+        Force,
+    ),
+    p(
+        "MRG_MYISAM",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Collection of identical MyISAM tables",
+        Force,
+    ),
+    p(
+        "PERFORMANCE_SCHEMA",
+        "0.1",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Performance Schema",
+        Force,
+    ),
+    p(
+        "TempTable",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "InnoDB temporary storage engine",
+        Force,
+    ),
+    p(
+        "ARCHIVE",
+        "3.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Archive storage engine",
+        On,
+    ),
+    p(
+        "BLACKHOLE",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "/dev/null storage engine (anything you write to it disappears)",
+        On,
+    ),
+    p(
+        "FEDERATED",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Federated MySQL storage engine",
+        Off,
+    ),
+    p(
+        "ndbcluster",
+        "1.0",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "Clustered, fault-tolerant tables",
+        Off,
+    ),
+    p(
+        "ndbinfo",
+        "0.1",
+        "STORAGE ENGINE",
+        "90704.0",
+        "Oracle Corporation",
+        "MySQL Cluster system information storage engine",
+        Off,
+    ),
+    p(
+        "ndb_transid_mysql_connection_map",
+        "0.1",
+        "INFORMATION SCHEMA",
+        "90704.0",
+        "Oracle Corporation",
+        "Map between MySQL connection ID and NDB transaction ID",
+        Off,
+    ),
+    p(
+        "ngram",
+        "0.1",
+        "FTPARSER",
+        "1.1",
+        "Oracle Corporation",
+        "Ngram Full-Text Parser",
+        On,
+    ),
+    p(
+        "mysqlx_cache_cleaner",
+        "1.0",
+        "AUDIT",
+        "4.1",
+        "Oracle Corporation",
+        "Cache cleaner for sha2 authentication in X plugin",
+        On,
+    ),
+    p(
+        "mysqlx",
+        "1.0",
+        "DAEMON",
+        "90704.0",
+        "Oracle Corporation",
+        "X Plugin for MySQL",
+        On,
+    ),
+];
+
+impl Plugin {
+    pub fn load_option(&self) -> LoadOption {
+        match self.load_option.load(Relaxed) {
+            0 => Off,
+            1 => On,
+            2 => Force,
+            _ => LoadOption::ForcePlusPermanent,
+        }
+    }
+
+    pub fn set_load_option(&self, option: LoadOption) {
+        self.load_option.store(option as u8, Relaxed);
+    }
+
+    /// `PLUGIN_STATUS` ACTIVE; DISABLED otherwise.
+    pub fn is_active(&self) -> bool {
+        self.load_option() != Off
+    }
+}
+
+/// By the name in any case.
+pub fn find_plugin(name: &str) -> Option<&'static Plugin> {
+    PLUGINS.iter().find(|p| p.name.eq_ignore_ascii_case(name))
+}

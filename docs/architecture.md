@@ -25,6 +25,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | Crate | From | What it holds |
 |---|---|---|
 | `errors` | `share/messages_to_*.txt`, `include/my_base.h` | every error number, SQLSTATE and message, made from MySQL's own files by its build script |
+| `error_log` | `sql/log.cc` (the error log), `sql/server_component/log_*.cc` | `log_err!`, MySQL's `LogErr`: filter, buffer until the options are read, the file |
 | `mysys` | `mysys/`, `strings/decimal.cc`, `strings/dtoa.cc`, `sql-common/my_time.cc` | decimal, dates and times, number formatting, byte order, checksums, hashes |
 | `strings` | `strings/ctype-*.cc` | character sets and collations |
 | `json` | `sql-common/json_*.cc` | JSON values, the binary format, paths, schema |

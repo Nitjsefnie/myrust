@@ -5,14 +5,19 @@
 
 pub mod charset;
 pub mod command;
+pub mod keycaches;
 mod locale_tables;
 mod my_decimal;
+#[rustfmt::skip]
+pub mod mysqld_options;
+pub mod persisted_variable;
 pub mod query_options;
 pub mod security_ctx;
 pub mod set_var;
 mod sql_error;
 pub mod sql_locale;
 mod sql_mode;
+pub mod sql_plugin;
 pub mod sql_time;
 pub mod stages;
 pub mod status_vars;

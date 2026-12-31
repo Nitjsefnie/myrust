@@ -9,10 +9,12 @@ use crate::auth::acl_authenticate;
 use crate::socket_connection::{MysqldSocketListener, SocketVio};
 use crate::sql_parse::do_command;
 use crate::sys::wait_for_signal;
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, SYSTEM_LEVEL, log_err, my_strerror, reopen_error_log};
 use errors::*;
 use protocol::mysql_com::*;
 use protocol::{CompressContext, CompressionAlgorithm, Net, NetErrorState, Protocol, Vio};
 use session::status_vars::GLOBAL_STATUS;
+use session::sys_vars_hooks::text_of;
 use session::thd_manager::THD_MANAGER;
 use session::{EnumServerCommand, GLOBAL, KilledState, SecurityContext, Thd, ThdShared};
 use std::io::Write;
@@ -35,27 +37,42 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
     let _ = ABORT.set(listener.abort_handle.clone());
     let signal_hand = || {
         loop {
-            // SIGHUP and SIGUSR2 reopen logs, of which there are none yet.
-            if matches!(wait_for_signal(), libc::SIGTERM | libc::SIGQUIT) {
-                kill_mysql();
+            match wait_for_signal() {
+                // SIGUSR2 is a restart, for which nothing starts the server again yet.
+                (libc::SIGTERM | libc::SIGQUIT | libc::SIGUSR2, from_outside) => {
+                    if from_outside {
+                        let (version, comment) = (text_of(GLOBAL.version.get()), text_of(GLOBAL.version_comment.get()));
+                        let user = "<via user signal>";
+                        log_err!(SYSTEM_LEVEL, ER_SERVER_SHUTDOWN_INFO, user, &version, &comment);
+                    }
+                    kill_mysql();
+                }
+                // The other things that SIGHUP refreshes are `sql`'s.
+                (libc::SIGHUP | libc::SIGUSR1, _) => {
+                    if let Err((name, e)) = reopen_error_log() {
+                        log_err!(ERROR_LEVEL, ER_CANT_OPEN_ERROR_LOG, &name, ": ", &my_strerror(&e));
+                    }
+                }
+                _ => {}
             }
         }
     };
     if let Err(e) = thread::Builder::new().name("signal_hand".into()).spawn(signal_hand) {
-        eprintln!(
-            "{}",
-            String::from_utf8_lossy(&error!(ER_CANT_CREATE_THREAD, e.raw_os_error().unwrap_or(0)))
-        );
+        let errno = e.raw_os_error().unwrap_or(0);
+        log_err!(ERROR_LEVEL, ER_CANT_CREATE_INTERRUPT_THREAD, errno, errno);
         return;
     }
     while let Some(vio) = listener.accept() {
         process_new_connection(vio, server);
     }
+    log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_START);
     drop(listener);
+    log_err!(INFORMATION_LEVEL, ER_DEPART_WITH_GRACE, THD_MANAGER.get_thd_count());
     for thd in THD_MANAGER.all_thds() {
         thd.disconnect();
     }
     THD_MANAGER.wait_till_no_thd();
+    log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_END);
 }
 
 /// `check_and_incr_conn_count`: one more than `max_connections` may come in, which has to be an administrator.

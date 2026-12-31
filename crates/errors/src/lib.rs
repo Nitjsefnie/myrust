@@ -3,9 +3,11 @@
 
 //! MySQL's error numbers, SQLSTATEs and messages, and the `printf` its messages are written for.
 
+mod ee;
 mod ha_err;
 mod printf;
 
+pub use ee::*;
 pub use ha_err::HaError;
 pub use printf::{Arg, format};
 
@@ -15,6 +17,9 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 }
 pub use generated::*;
+
+/// Messages of the error log have numbers from here on.
+pub const ER_SERVER_RANGE_START: u32 = 10_000;
 
 /// One entry of the message files.
 #[derive(Debug)]
@@ -50,9 +55,31 @@ pub fn text(code: u32) -> &'static str {
 
 /// `ER_THD`: the text in a language of `LANGUAGES` (short name), else the English one.
 pub fn text_in(code: u32, language: &str) -> &'static str {
+    if (EE_ERROR_FIRST..=EE_ERROR_LAST).contains(&code) {
+        return ee::GLOBERRS[(code - EE_ERROR_FIRST) as usize].1;
+    }
     let Some(m) = message(code) else { return "Unknown error" };
     let find = |l: &str| m.texts.iter().find(|t| t.0 == l).map(|t| t.1);
     find(language).or_else(|| find("eng")).unwrap_or("")
+}
+
+/// `mysql_errno_to_symbol`
+pub fn symbol(code: u32) -> Option<&'static str> {
+    match ee::GLOBERRS.get((code.wrapping_sub(EE_ERROR_FIRST)) as usize) {
+        Some(e) => Some(e.0),
+        None => message(code).map(|m| m.name),
+    }
+}
+
+/// `mysql_symbol_to_errno`
+pub fn symbol_to_errno(name: &str) -> Option<u32> {
+    let base = ee::GLOBERRS.iter().position(|e| e.0.eq_ignore_ascii_case(name));
+    base.map(|i| i as u32 + EE_ERROR_FIRST).or_else(|| {
+        MESSAGES
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
+            .map(|m| m.code)
+    })
 }
 
 /// The whole message of an error: `error!(ER_NO_SUCH_TABLE, "test", "t1")`.

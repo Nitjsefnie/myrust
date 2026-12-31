@@ -298,6 +298,7 @@ impl Thd {
 
     /// A session whose shared part is known to others already.
     pub fn from_shared(shared: Arc<ThdShared>) -> Thd {
+        error_log::set_thread_id(shared.thread_id);
         let variables = SystemVariables::default();
         let locale = crate::sql_locale::my_locale_by_number(variables.lc_messages);
         Thd {

@@ -5,6 +5,7 @@
 
 pub use crate::sys_vars_def::{GLOBAL, GlobalVariables, SystemVariables};
 
+use crate::sql_plugin::find_plugin;
 use crate::sys_vars::{Access, Kind, SysVar, Value};
 use crate::sys_vars_def::{ALIASES, DEFINITIONS};
 use crate::sys_vars_hooks::read_special;
@@ -107,28 +108,10 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     Registry { vars, by_name, states }
 });
 
-static DISABLED_PLUGINS: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
-
 /// The variables of a plugin that is not active are options only, as those of the NDB engine, which is not here.
-pub fn disable_plugin(name: &str) {
-    if let Some(v) = REGISTRY.vars.iter().find(|v| v.props.plugin == name) {
-        DISABLED_PLUGINS
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(v.props.plugin);
-    }
-}
-
 fn is_active(var: &SysVar) -> bool {
     let plugin = var.props.plugin;
-    !var.is_option_only()
-        && plugin != "ndbcluster"
-        && plugin != "ndbinfo"
-        && (plugin.is_empty()
-            || !DISABLED_PLUGINS
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&plugin))
+    !var.is_option_only() && (plugin.is_empty() || find_plugin(plugin).is_some_and(|p| p.is_active()))
 }
 
 /// Every definition, hidden ones and options of inactive plugins too, sorted by name: for the command line.

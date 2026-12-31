@@ -128,8 +128,13 @@ fn packets_are_those_of_mysql() {
     let socket = std::env::temp_dir().join(format!("myrust-connect-{}.sock", std::process::id()));
     let socket = socket.to_str().unwrap().to_string();
     let option = format!("--socket={socket}");
+    let data = std::env::temp_dir().join(format!("myrust-connect-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    let datadir = format!("--datadir={}", data.display());
     let server = std::thread::spawn(move || {
-        let args: Vec<Vec<u8>> = ["mysqld", "--skip-networking", &option].map(|a| a.into()).to_vec();
+        let args: Vec<Vec<u8>> = ["/bin/mysqld", "--no-defaults", "--skip-networking", &option, &datadir]
+            .map(|a| a.into())
+            .to_vec();
         let brought = Server {
             dispatcher: Box::new(SelectOne),
             accounts: Box::new(Two),

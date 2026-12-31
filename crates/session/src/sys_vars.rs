@@ -189,6 +189,8 @@ pub enum Kind {
     TimeZone(),
     /// `gtid_next` and the sets of GTIDs: text that a higher crate understands.
     Gtid(),
+    /// An option that takes no value (`GET_NO_ARG`).
+    NoValue(),
 }
 
 pub const HAVE_NAMES: Names = &["YES", "NO", "DISABLED"];
@@ -230,6 +232,7 @@ pub mod kinds {
         Have: u64, CellU64, Uint;
         Locale: u64, CellU64, Uint;
         Bit: bool, CellBool, Bool;
+        NoValue: bool, CellBool, Bool;
     }
     macro_rules! strings {
         ($($name:ident)*) => {$(
@@ -287,6 +290,7 @@ const IN_BINLOG: u32 = 1 << 24;
 const EARLY: u32 = 1 << 25;
 const OS_CHARSET: u32 = 1 << 26;
 const NO_SYSVAR: u32 = 1 << 27;
+const NO_CELL: u32 = 1 << 28;
 /// Set by the macro when the definition says neither: the section decides.
 const SCOPES: u32 = GLOBAL_SCOPE | SESSION_SCOPE | ONLY_SESSION;
 
@@ -345,6 +349,7 @@ impl Props {
         early: EARLY;
         os_charset: OS_CHARSET;
         no_sysvar: NO_SYSVAR | INVISIBLE;
+        no_value: NO_CELL;
     }
     pub(crate) const fn cmd(mut self, arg: ArgType) -> Props {
         self.cmd = Some(arg);
@@ -459,6 +464,10 @@ impl SysVar {
     /// A plugin's option that is no variable.
     pub fn is_option_only(&self) -> bool {
         self.has(NO_SYSVAR)
+    }
+    /// An option whose value goes elsewhere than into `OPT`: it may be given several times, or does something at once.
+    pub fn has_no_place(&self) -> bool {
+        self.has(NO_CELL)
     }
     /// Its text is in `character_set_filesystem`.
     pub fn is_os_charset(&self) -> bool {

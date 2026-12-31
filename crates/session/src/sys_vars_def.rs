@@ -1490,7 +1490,7 @@ sys_vars! {
             "Trigger an immediate dump of the buffer pool into a file named @@innodb_buffer_pool_filename";
         innodb_buffer_pool_dump_at_shutdown: Bool() = true, P.plugin("InnoDB").cmd(ReqArg),
             "Dump the buffer pool into a file named @@innodb_buffer_pool_filename";
-        innodb_buffer_pool_in_core_file: Bool() = true,
+        innodb_buffer_pool_in_core_file: Bool() = false,
             P.plugin("InnoDB").cmd(NoArg).update("innodb_srv_buffer_pool_in_core_file_update"),
             "This option has no effect if @@core_file is OFF. If @@core_file is ON, and this option is OFF, then the \
             core dump file will be generated only if it is possible to exclude buffer pool from it. As soon as it \
@@ -1754,9 +1754,9 @@ sys_vars! {
         ndb_table_temporary: Bool() = false, P.plugin("ndbcluster").cmd(NoArg),
             "";
         ndb_blob_read_batch_bytes: Uint(0, u32::MAX as _, 1) = 65536, P.plugin("ndbcluster").cmd(ReqArg),
-            "Specifies the bytesize large Blob reads should be batched into. 0 == No limit.";
+            "Specifies the bytesize large Blob reads should be batched into.  0 == No limit.";
         ndb_blob_write_batch_bytes: Uint(0, u32::MAX as _, 1) = 65536, P.plugin("ndbcluster").cmd(ReqArg),
-            "Specifies the bytesize large Blob writes should be batched into. 0 == No limit.";
+            "Specifies the bytesize large Blob writes should be batched into.  0 == No limit.";
         ndb_deferred_constraints: Uint(0, 1, 1) = 0, P.plugin("ndbcluster").cmd(ReqArg),
             "Specified that constraints should be checked deferred (when supported)";
         ndb_show_foreign_key_mock_tables: Bool() = false, P.plugin("ndbcluster").cmd(OptArg),
@@ -1903,8 +1903,8 @@ sys_vars! {
             "Enable transaction dependency extraction for NDB changes written to the binlog.";
         ndb_log_row_slice_count: Uint(1, 256, 1) = 1, P.plugin("ndbcluster").read_only().cmd(OptArg),
             "Sets the slicing factor used by this Server when subscribing to NDB table change event streams used for \
-            writing Binlogs. If count > 1 then the stream of change events for a table is logically sliced into \
-            1/count slices. Each Binlogging MySQLD can subscribe to one slice, receiving 100/count percent of the \
+            writing Binlogs.  If count > 1 then the stream of change events for a table is logically sliced into \
+            1/count slices.  Each Binlogging MySQLD can subscribe to one slice, receiving 100/count percent of the \
             changes for each affected table. Max count value is 256.";
         ndb_log_row_slice_id: Uint(0, 255, 1) = 0, P.plugin("ndbcluster").read_only().cmd(OptArg),
             "Specifies the identity of the virtual slice of the NDB table change event streams this Server \

@@ -124,6 +124,7 @@ pub(crate) fn on_update(thd: &mut Thd, set: &SetVar, var_type: VarType) -> Resul
         "lc_messages" if var_type == VarType::Session => {
             thd.message_language = my_locale_by_number(set.save.as_u64()).map_or("eng", Locale::language);
         }
+        "log_timestamps" => error_log::set_local_time(set.save.as_u64() != 0),
         "transaction_isolation" | "transaction_read_only" if var_type != VarType::Global => tx_update(thd, set),
         _ => {}
     }
@@ -482,7 +483,20 @@ fn check_locale(thd: &mut Thd, set: &mut SetVar) -> Checked {
 }
 
 /// `expand_sql_mode`: the modes that stand for others, and the warning about half of the strict mode.
-pub fn expand_sql_mode(mut mode: SqlMode, thd: &mut Thd) -> SqlMode {
+pub fn expand_sql_mode(mode: SqlMode, thd: &mut Thd) -> SqlMode {
+    let (mode, merged) = expansion(mode);
+    if merged {
+        thd.push_warning(Severity::Warning, ER_SQL_MODE_MERGED, &[]);
+    }
+    mode
+}
+
+/// The same for the value of the command line, which nobody can be warned about.
+pub fn expand_sql_mode_silently(mode: SqlMode) -> SqlMode {
+    expansion(mode).0
+}
+
+fn expansion(mut mode: SqlMode) -> (SqlMode, bool) {
     if mode & MODE_ANSI != 0 {
         mode |=
             MODE_REAL_AS_FLOAT | MODE_PIPES_AS_CONCAT | MODE_ANSI_QUOTES | MODE_IGNORE_SPACE | MODE_ONLY_FULL_GROUP_BY;
@@ -492,10 +506,8 @@ pub fn expand_sql_mode(mut mode: SqlMode, thd: &mut Thd) -> SqlMode {
     if mode & MODE_TRADITIONAL != 0 {
         mode |= STRICT | SUB | MODE_NO_ENGINE_SUBSTITUTION;
     }
-    if mode & (STRICT | SUB) != 0 && (mode & SUB != SUB || mode & STRICT == 0) {
-        thd.push_warning(Severity::Warning, ER_SQL_MODE_MERGED, &[]);
-    }
-    mode
+    let merged = mode & (STRICT | SUB) != 0 && (mode & SUB != SUB || mode & STRICT == 0);
+    (mode, merged)
 }
 
 fn check_sql_mode(thd: &mut Thd, set: &mut SetVar) -> Checked {
@@ -532,6 +544,44 @@ fn session_readonly(thd: &mut Thd, set: &mut SetVar) -> Checked {
             &["SESSION".into(), set.var.name.into(), "GLOBAL".into()],
         )
         .into())
+}
+
+fn check_log_error_services(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    use error_log::LogErrorStackError::*;
+    let Some(text) = set.save.as_bytes().map(|t| String::from_utf8_lossy(t).into_owned()) else {
+        return Err(Refusal::WrongValue);
+    };
+    let name = set.var.name;
+    if text.is_empty() {
+        thd.push_warning(
+            Severity::Warning,
+            ER_EMPTY_PIPELINE_FOR_ERROR_LOG_SERVICE,
+            &[name.into()],
+        );
+        return Ok(());
+    }
+    match error_log::check_services(&text) {
+        Ok(()) => {}
+        Err(NoPfsSupport) => thd.push_warning(Severity::Note, ER_DA_ERROR_LOG_TABLE_DISABLED, &[]),
+        Err(MultipleFilters) => thd.push_warning(Severity::Note, ER_DA_ERROR_LOG_MULTIPLE_FILTERS, &[]),
+        Err(Wrong(at)) => {
+            let args = [name.into(), text[at..].into()];
+            thd.push_warning(Severity::Warning, ER_CANT_SET_ERROR_LOG_SERVICE, &args);
+            return Err(Refusal::WrongValue);
+        }
+    }
+    Ok(())
+}
+
+fn check_log_error_suppression_list(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    let Some(text) = set.save.as_bytes().map(|t| String::from_utf8_lossy(t).into_owned()) else {
+        return Err(Refusal::WrongValue);
+    };
+    error_log::parse_suppression_list(&text, false).map_err(|at| {
+        let args = [set.var.name.into(), text[at..].into()];
+        thd.push_warning(Severity::Warning, ER_CANT_SET_ERROR_SUPPRESSION_LIST, &args);
+        Refusal::WrongValue
+    })
 }
 
 fn below_limit(thd: &mut Thd, below: bool) -> Checked {
@@ -843,7 +893,8 @@ fn builtin_check(name: &str) -> Option<CheckFn> {
         check_set_table_encryption_privilege_access check_set_require_row_format
         check_set_protocol_compression_algorithms check_tls_version restrict_fk_on_non_standard_key_check
         enable_cascade_triggers_check event_scheduler_check check_pseudo_replica_mode
-        check_external_table_storage_engine check_storage_engine;
+        check_external_table_storage_engine check_storage_engine check_log_error_services
+        check_log_error_suppression_list;
         "check_cs_filesystem" => check_charset_db,
         "check_collation_db" => check_collation_not_null,
         "check_admin_tls_version" => check_tls_version,
@@ -948,6 +999,27 @@ fn fix_super_read_only(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
     Ok(())
 }
 
+fn fix_log_error_services(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
+    // Checked before.
+    let _ = error_log::set_services(&text_of(GLOBAL.log_error_services.get()));
+    Ok(())
+}
+
+fn fix_log_error_suppression_list(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
+    let _ = error_log::parse_suppression_list(&text_of(GLOBAL.log_error_suppression_list.get()), true);
+    Ok(())
+}
+
+fn update_log_error_verbosity(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
+    error_log::set_verbosity(GLOBAL.log_error_verbosity.get());
+    Ok(())
+}
+
+/// The text of a variable for those who need `str`: names of files and services.
+pub fn text_of(value: crate::sys_str::SysStr) -> String {
+    String::from_utf8_lossy(value.as_deref().unwrap_or(b"")).into_owned()
+}
+
 /// These keep a copy that nothing here has, or a value that is computed when it is asked for.
 fn nothing_to_do(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
     Ok(())
@@ -964,6 +1036,9 @@ fn builtin_update(name: &str) -> Option<UpdateFn> {
         "performance_schema_show_processlist_update" => performance_schema_show_processlist_update,
         "fix_read_only" => fix_read_only,
         "fix_super_read_only" => fix_super_read_only,
+        "fix_log_error_services" => fix_log_error_services,
+        "fix_log_error_suppression_list" => fix_log_error_suppression_list,
+        "update_log_error_verbosity" => update_log_error_verbosity,
         "fix_thd_charset" | "fix_table_cache_size" | "fix_table_cache_triggers" | "fix_thd_mem_root" => nothing_to_do,
         "fix_trans_mem_root" | "partial_revokes_update" | "fix_server_id" => nothing_to_do,
         _ => return None,

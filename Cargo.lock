@@ -59,6 +59,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "error_log"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "libc",
+]
+
+[[package]]
 name = "errors"
 version = "0.0.0"
 
@@ -133,6 +141,7 @@ dependencies = [
 name = "mysqld"
 version = "0.0.0"
 dependencies = [
+ "error_log",
  "errors",
  "handler",
  "libc",
@@ -232,6 +241,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "session"
 version = "0.0.0"
 dependencies = [
+ "error_log",
  "errors",
  "mysys",
  "strings",

@@ -105,6 +105,7 @@ pub fn format(text: &str, args: &[Arg]) -> Vec<u8> {
             (b'X', Some(Arg::Int(n))) => part.extend(format!("{n:X}").bytes()),
             (b'X', Some(Arg::Uint(n))) => part.extend(format!("{n:X}").bytes()),
             (b'f', Some(Arg::Double(n))) => part.extend(format!("{:.*}", precision.unwrap_or(6), n).bytes()),
+            (b'g', Some(Arg::Double(n))) => part.extend(general(*n).bytes()),
             (_, Some(Arg::Int(n))) => part.extend(n.to_string().bytes()),
             (_, Some(Arg::Uint(n))) => part.extend(n.to_string().bytes()),
             (_, Some(Arg::Double(n))) => part.extend(n.to_string().bytes()),
@@ -124,6 +125,25 @@ pub fn format(text: &str, args: &[Arg]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// `%g`: six digits, without zeros at the end, with an exponent when the number is very large or small.
+fn general(n: f64) -> String {
+    if !n.is_finite() {
+        return format!("{n}").to_lowercase();
+    }
+    let scientific = format!("{n:.5e}");
+    let (digits, exponent) = scientific.split_once('e').expect("a number has an exponent");
+    let exponent: i32 = exponent.parse().expect("a number");
+    let strip = |s: &str| match s.contains('.') {
+        true => s.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => s.to_string(),
+    };
+    if (-4..6).contains(&exponent) {
+        return strip(&format!("{n:.*}", (5 - exponent) as usize));
+    }
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{}e{sign}{:02}", strip(digits), exponent.abs())
 }
 
 fn cut(s: &[u8], precision: Option<usize>) -> &[u8] {
@@ -155,5 +175,7 @@ mod tests {
             "a|   42|00042|42   |"
         );
         assert_eq!(f("%.*s %s", &["ab".into()]), "ab (null)");
+        let general = [0.0, 90.0, 0.5, 31536000.0, 1e-5, 123456.7].map(|n| f("%g", &[n.into()]));
+        assert_eq!(general, ["0", "90", "0.5", "3.1536e+07", "1e-05", "123457"]);
     }
 }

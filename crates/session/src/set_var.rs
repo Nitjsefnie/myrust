@@ -4,6 +4,7 @@
 
 //! `SET`: checks a value against its variable and stores it, with MySQL's errors and warnings.
 
+use crate::persisted_variable::persist_variable;
 use crate::sql_error::{Reported, Severity, SqlCondition};
 use crate::sql_mode::MODE_STRICT_ALL_TABLES;
 use crate::sys_str::Str;
@@ -307,7 +308,7 @@ impl SetVar {
                 _ => return Err(Refusal::WrongValue),
             },
             // Their check functions convert the value.
-            Kind::Csname() | Kind::Collation() | Kind::Locale() | Kind::Have() => Value::Null,
+            Kind::Csname() | Kind::Collation() | Kind::Locale() | Kind::Have() | Kind::NoValue() => Value::Null,
         };
         Ok(())
     }
@@ -345,7 +346,7 @@ impl SetVar {
     /// `set_var::update`
     pub fn update(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         if self.var_type == VarType::PersistOnly {
-            return Ok(());
+            return persist_variable(thd, self);
         }
         if self.value == SetValue::Default {
             self.save_default();
@@ -380,6 +381,9 @@ impl SetVar {
             state.host = host;
             state.timestamp = now;
         });
+        if self.var_type == VarType::Persist {
+            persist_variable(thd, self)?;
+        }
         Ok(())
     }
 
@@ -415,7 +419,7 @@ pub fn do_deprecated_warning(thd: &mut Thd, var: &SysVar) {
 }
 
 /// `check_priv`
-fn check_priv(thd: &mut Thd, persist_only: bool) -> Result<(), Reported> {
+pub(crate) fn check_priv(thd: &mut Thd, persist_only: bool) -> Result<(), Reported> {
     let ctx = &thd.security_ctx;
     let admin = ctx.has_global_grant("SYSTEM_VARIABLES_ADMIN");
     if persist_only {
