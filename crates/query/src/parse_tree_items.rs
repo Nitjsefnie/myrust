@@ -14,7 +14,7 @@ use item::item_func::*;
 use item::*;
 use parser::{
     CompCreator, Expr, FuncClass, GrammarSelector, LexString, PartialTree, PtExpr, PtExprKind, PtSubquery,
-    PtiTextLiteral, Statement, TextLiteralClass,
+    PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
 use session::{Reported, Sqlcom};
 use strings::{CharsetInfo, SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
@@ -99,6 +99,25 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
         FuncClass::ItemFuncCoalesce => Box::new(ItemFuncCoalesce("coalesce")),
         FuncClass::ItemFuncIf => Box::new(ItemFuncIf),
         _ => return None,
+    })
+}
+
+/// The aggregate of a class. `None`: `item` does not have it yet.
+fn new_sum(class: SumClass, distinct: bool) -> Option<Box<dyn SumImpl>> {
+    Some(match class {
+        SumClass::Count | SumClass::CountSym => Box::new(ItemSumCount::new(distinct)),
+        SumClass::Sum => Box::new(ItemSumSum::sum(distinct)),
+        SumClass::Avg => Box::new(ItemSumSum::avg(distinct)),
+        SumClass::Min => Box::new(ItemSumHybrid::new(true)),
+        SumClass::Max => Box::new(ItemSumHybrid::new(false)),
+        SumClass::And => Box::new(ItemSumBit::new(BitOp::And)),
+        SumClass::Or => Box::new(ItemSumBit::new(BitOp::Or)),
+        SumClass::Xor => Box::new(ItemSumBit::new(BitOp::Xor)),
+        SumClass::Std => Box::new(ItemSumVariance::new(true, false)),
+        SumClass::StdSamp => Box::new(ItemSumVariance::new(true, true)),
+        SumClass::Variance => Box::new(ItemSumVariance::new(false, false)),
+        SumClass::VarianceSamp => Box::new(ItemSumVariance::new(false, true)),
+        SumClass::Collect | SumClass::JsonArray(_) | SumClass::JsonObject => return None,
     })
 }
 
@@ -402,9 +421,40 @@ impl Resolver<'_> {
                 return Ok(id);
             }
 
-            // Aggregates: `item_sum.cc` first. What `Item_sum::do_itemize` counts is ready in `itemize_sum_args`.
-            PtExprKind::Sum { .. } | PtExprKind::FuncGroupConcat(_) => {
-                return Err(self.not_supported("aggregate functions"));
+            // Aggregates.
+            PtExprKind::Sum { window: Some(_), .. } => return Err(self.not_supported("aggregates over a window")),
+            PtExprKind::Sum {
+                class,
+                distinct,
+                args,
+                window,
+            } => {
+                // MIN and MAX leave DISTINCT out.
+                let distinct = distinct && matches!(class, SumClass::Count | SumClass::Sum | SumClass::Avg);
+                let Some(imp) = new_sum(class, distinct) else {
+                    return Err(self.not_supported(&format!("{class:?}")));
+                };
+                let (mut args, window) = self.itemize_sum_args(pc, args, window)?;
+                if class == SumClass::CountSym {
+                    args.push(self.items.add(Item::int(0, false, 1)));
+                }
+                Item::sum(imp, args, distinct, window)
+            }
+            PtExprKind::FuncGroupConcat(concat) => {
+                if concat.window.is_some() {
+                    return Err(self.not_supported("group_concat as window function"));
+                }
+                let mut args = concat.select_list;
+                let fields = args.len();
+                let mut directions = Vec::new();
+                for order in concat.opt_order_list.into_iter().flat_map(|list| list.value) {
+                    directions.push(order.direction == parser::EnumOrder::Desc);
+                    args.push(order.item);
+                }
+                let separator = SqlString::from_bytes(&concat.separator.str, concat.separator.charset);
+                let (args, window) = self.itemize_sum_args(pc, args, Option::None)?;
+                let imp = ItemFuncGroupConcat::new(fields, &directions, concat.distinct, separator);
+                Item::sum(Box::new(imp), args, concat.distinct, window)
             }
             PtExprKind::WindowFunc { .. } => return Err(self.not_supported("window functions")),
             // Each needs a class that `item` does not have yet.
@@ -477,7 +527,6 @@ impl Resolver<'_> {
     }
 
     /// `Item_sum::do_itemize`: the arguments of an aggregate, or with a window of a window function.
-    #[allow(dead_code)] // the aggregates of `item` are the callers
     fn itemize_sum_args(
         &mut self,
         pc: &mut ParseContext,

@@ -327,14 +327,23 @@ impl<'a> Printer<'a> {
         if self.has(QT_TO_SYSTEM_CHARSET) && introducer {
             let text = session::sql_time::ErrConvString::from_bytes(s.as_bytes(), my_charset_bin);
             self.out.extend_from_slice(text.as_bytes());
-        } else if self.has(QT_TO_SYSTEM_CHARSET | QT_TO_ARGUMENT_CHARSET) && !introducer {
+        } else if introducer {
+            s.print(self.out);
+        } else {
+            self.escaped(s);
+        }
+        self.out.push(b'\'');
+    }
+
+    /// `String::print`, in the character set that is asked for.
+    pub fn escaped(&mut self, s: &SqlString) {
+        if self.has(QT_TO_SYSTEM_CHARSET | QT_TO_ARGUMENT_CHARSET) {
             let mut converted = SqlString::default();
             converted.copy_converted(s.as_bytes(), s.charset(), my_charset_utf8mb3_general_ci);
             converted.print(self.out);
         } else {
             s.print(self.out);
         }
-        self.out.push(b'\'');
     }
 }
 

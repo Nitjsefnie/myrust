@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::table::{field_of, load, open_table};
+use common::table::{TestTable, field_of};
 use handler::{FieldPlace, Record};
 use item::{Items, Place, ResolveContext, Saving};
 use session::{CheckFields, Thd};
@@ -18,13 +18,15 @@ fn columns_are_mysqls() {
     };
     let cases = include_str!("columns.tsv").lines().filter(open).collect::<Vec<_>>();
     assert_eq!(cases.len(), 8584);
-    common::check_file_with(&cases.join("\n"), &mut open_table(), load);
+    let table = TestTable::new(include_str!("columns_table.tsv"));
+    common::check_file(&cases.join("\n"), Some(&table));
 }
 
 /// INSERT ... SELECT of an expression into a column of its own table: the conditions, and the value in hexadecimal.
 #[test]
 fn values_are_saved_as_mysqls() {
-    let mut tables = open_table();
+    let table = TestTable::new(include_str!("columns_table.tsv"));
+    let mut tables = table.open();
     let mut wrong = Vec::new();
     let cases = include_str!("save.tsv");
     for line in cases.lines() {
@@ -40,7 +42,7 @@ fn values_are_saved_as_mysqls() {
             blob_index: 0,
         };
         let field = field_of(thd, "c", sql_type, place);
-        load(thd, &mut tables, row.parse().expect("the number of a row"));
+        table.load(thd, &mut tables, row.parse().expect("the number of a row"));
         thd.variables.sql_mode = match mode {
             "strict" => session::MODE_STRICT_ALL_TABLES | session::MODE_NO_ZERO_DATE | session::MODE_NO_ZERO_IN_DATE,
             _ => 0,

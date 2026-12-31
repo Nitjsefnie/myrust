@@ -125,6 +125,9 @@ impl Resolver<'_> {
         if self.lex[block].has_tables() {
             return Err(self.not_supported("a query that reads tables"));
         }
+        if self.lex[block].is_implicitly_grouped() {
+            return Err(self.not_supported("aggregate functions"));
+        }
         join.best_rowcount = 1;
         let mut path = AccessPath::fake_single_row();
         if let Some(condition) = join.where_cond {

@@ -98,7 +98,8 @@ impl NameResolver for Lex {
         let id = *item;
         let deny_window_func = self.saved_deny_window_func.pop().expect("init_sum_func_check ran");
         if sum_of(items, id).window.is_some() {
-            items.gather_used_tables(id);
+            let base = sum_of(items, id).base_query_block.unwrap();
+            sum_of(items, id).aggr_tables = self[base].all_tables_map();
             self.deny_window_func = deny_window_func;
             return Ok(());
         }
@@ -171,7 +172,11 @@ impl NameResolver for Lex {
         let sum = sum_of(items, id);
         sum.aggr_query_block = Some(aggr);
         sum.aggr_level = aggr_level as i8;
-        items.gather_used_tables(id);
+        sum.aggr_tables = if aggr == base {
+            self[base].all_tables_map()
+        } else {
+            OUTER_REF_TABLE_BIT
+        };
         self.in_sum_func = in_sum_func;
         self.deny_window_func = deny_window_func;
         Ok(())

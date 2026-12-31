@@ -292,7 +292,7 @@ fn only_spaces(cs: &CharsetInfo, rest: &[u8]) -> bool {
 
 /// A literal, a kept value or a parameter, read as another type: the methods of `Item_int`, `Item_decimal`, `Item_string`, `Item_cache_…`.
 impl CachedValue {
-    fn to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
+    pub(crate) fn to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
         Ok(Some(match self {
             CachedValue::Null => return Ok(None),
             CachedValue::Int(v) => *v,
@@ -306,7 +306,7 @@ impl CachedValue {
         }))
     }
 
-    fn to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
+    pub(crate) fn to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
         Some(match self {
             CachedValue::Null => return None,
             CachedValue::Int(v) => int_as_double(*v, me.unsigned_flag),
@@ -316,7 +316,7 @@ impl CachedValue {
         })
     }
 
-    fn to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
+    pub(crate) fn to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
         Some(match self {
             CachedValue::Null => return None,
             CachedValue::Int(v) => cx.int_to_decimal(*v, me.unsigned_flag),
@@ -329,7 +329,7 @@ impl CachedValue {
         })
     }
 
-    fn write(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Option<()> {
+    pub(crate) fn write(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Option<()> {
         let cs = me.collation.collation;
         match self {
             CachedValue::Null => return None,
@@ -372,6 +372,11 @@ impl CachedValue {
 
     fn cached_write(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Option<()> {
         match self {
+            // `Item_cache_bit::val_str`
+            CachedValue::Int(v) if me.data_type == FieldType::Bit => {
+                let length = (me.max_length as usize).div_ceil(8);
+                out.copy_from(&v.to_be_bytes()[8 - length..], me.collation.collation);
+            }
             CachedValue::Int(v) => out.set_int(*v, me.unsigned_flag, cx.default_charset()),
             CachedValue::Real(v) => out.set_real(*v, me.decimals as u32, cx.default_charset()),
             CachedValue::Decimal(v) => cx.decimal_to_string(v, me.decimals, my_charset_numeric, out),
@@ -380,7 +385,7 @@ impl CachedValue {
         Some(())
     }
 
-    fn to_date(&self, cx: &mut EvalContext, flags: u32) -> Val<DateVal> {
+    pub(crate) fn to_date(&self, cx: &mut EvalContext, flags: u32) -> Val<DateVal> {
         match self {
             CachedValue::Date(d) => Ok((d.check_date(flags) == 0).then_some(*d)),
             CachedValue::Datetime(_) => Ok(self.to_datetime(cx, flags)?.map(|dt| DateVal::strip_time(&dt))),
@@ -389,7 +394,7 @@ impl CachedValue {
         }
     }
 
-    fn to_datetime(&self, cx: &mut EvalContext, flags: u32) -> Val<DatetimeVal> {
+    pub(crate) fn to_datetime(&self, cx: &mut EvalContext, flags: u32) -> Val<DatetimeVal> {
         match self {
             CachedValue::Date(d) => Ok((d.check_date(flags) == 0).then(|| d.to_datetime())),
             CachedValue::Datetime(dt) => Ok((!check_date(dt, non_zero_date(dt), flags, &mut 0)).then_some(*dt)),
@@ -398,7 +403,7 @@ impl CachedValue {
         }
     }
 
-    fn to_time(&self, cx: &mut EvalContext) -> Val<TimeVal> {
+    pub(crate) fn to_time(&self, cx: &mut EvalContext) -> Val<TimeVal> {
         match self {
             CachedValue::Date(_) => Ok(Some(TimeVal::default())),
             CachedValue::Datetime(dt) => Ok(Some(TimeVal::strip_date(dt))),
@@ -451,11 +456,12 @@ pub(crate) fn column<'t>(
 /// Each value function: a function's own method, a column's field, or a value that lies in the item.
 macro_rules! by_class {
     ($cx:ident, $id:ident, $what:literal, $f:ident, $base:ident => $func:expr, $v:ident => $value:expr, $kept:ident => $cached:expr, $r:ident => $recurse:expr,
-     $field:ident, $row:ident => $column:expr) => {{
+     $s:ident => $sum:expr, $field:ident, $row:ident => $column:expr) => {{
         let items = $cx.items;
         let Item { base: $base, kind } = &items[$id];
         match kind {
             ItemKind::Func($f) => $func,
+            ItemKind::Sum($s) => $sum,
             ItemKind::Literal(Literal { value: $v, .. }) => $value,
             ItemKind::HexBin(s) => {
                 // Dates and times are read from its bytes as text, numbers from those of the number.
@@ -506,7 +512,7 @@ macro_rules! by_class {
                 $value
             }
             ItemKind::Null => Ok(None),
-            ItemKind::Sum(_) | ItemKind::Subselect(_) | ItemKind::SpLocal { .. } | ItemKind::Cond(_) => {
+            ItemKind::Subselect(_) | ItemKind::SpLocal { .. } | ItemKind::Cond(_) => {
                 let v = $cx.computed_value($id)?;
                 let $v = &v;
                 $value
@@ -531,19 +537,19 @@ impl EvalContext<'_> {
     pub fn val_int(&mut self, id: ItemId) -> Val<i64> {
         by_class!(self, id, "val_int", f, me => f.imp.val_int(self, me, &f.args), v => v.to_int(self, me),
             v => v.cached_to_int(self, me), r => self.val_int(r),
-            field, row => field.val_int(self.thd, row).map(Some))
+            s => s.imp.val_int(self, me, s), field, row => field.val_int(self.thd, row).map(Some))
     }
 
     pub fn val_real(&mut self, id: ItemId) -> Val<f64> {
         by_class!(self, id, "val_real", f, me => f.imp.val_real(self, me, &f.args), v => Ok(v.to_real(self, me)),
             v => Ok(v.cached_to_real(self, me)), r => self.val_real(r),
-            field, row => field.val_real(self.thd, row).map(Some))
+            s => s.imp.val_real(self, me), field, row => field.val_real(self.thd, row).map(Some))
     }
 
     pub fn val_decimal(&mut self, id: ItemId) -> Val<MyDecimal> {
         by_class!(self, id, "val_decimal", f, me => f.imp.val_decimal(self, me, &f.args), v => Ok(v.to_decimal(self, me)),
             v => Ok(v.cached_to_decimal(self, me)), r => self.val_decimal(r),
-            field, row => field.val_decimal(self.thd, row).map(Some))
+            s => s.imp.val_decimal(self, me), field, row => field.val_decimal(self.thd, row).map(Some))
     }
 
     /// Writes the value into `out`, with its character set.
@@ -554,25 +560,25 @@ impl EvalContext<'_> {
         }
         by_class!(self, id, "val_str", f, me => f.imp.val_str(self, me, &f.args, out), v => Ok(v.write(self, me, out)),
             v => Ok(v.cached_write(self, me, out)), r => self.val_str(r, out),
-            field, row => field.val_str_into(self.thd, row, out).map(Some))
+            s => s.imp.val_str(self, me, out), field, row => field.val_str_into(self.thd, row, out).map(Some))
     }
 
     pub fn val_date(&mut self, id: ItemId, flags: u32) -> Val<DateVal> {
         by_class!(self, id, "val_date", f, me => f.imp.val_date(self, me, &f.args, flags), v => v.to_date(self, flags),
             v => v.to_date(self, flags), r => self.val_date(r, flags),
-            field, row => field.val_date(self.thd, row, flags))
+            s => s.imp.val_date(self, me, flags), field, row => field.val_date(self.thd, row, flags))
     }
 
     pub fn val_datetime(&mut self, id: ItemId, flags: u32) -> Val<DatetimeVal> {
         by_class!(self, id, "val_datetime", f, me => f.imp.val_datetime(self, me, &f.args, flags),
             v => v.to_datetime(self, flags), v => v.to_datetime(self, flags), r => self.val_datetime(r, flags),
-            field, row => field.val_datetime(self.thd, row, flags))
+            s => s.imp.val_datetime(self, me, flags), field, row => field.val_datetime(self.thd, row, flags))
     }
 
     pub fn val_time(&mut self, id: ItemId) -> Val<TimeVal> {
         by_class!(self, id, "val_time", f, me => f.imp.val_time(self, me, &f.args), v => v.to_time(self),
             v => v.to_time(self), r => self.val_time(r),
-            field, row => field.val_time(self.thd, row))
+            s => s.imp.val_time(self, me), field, row => field.val_time(self.thd, row))
     }
 
     /// `val_date_temporal`: a date and time as one number that orders as it does; the SQL mode decides which dates are none.
@@ -590,6 +596,13 @@ impl EvalContext<'_> {
                 ..
             }) => return Ok(Some(TIME_to_longlong_datetime_packed(dt))),
             ItemKind::Ref(r) if !self.is_null_row(r) => return self.val_date_temporal(items.ref_item(r)),
+            // What is kept has been looked at when it was read.
+            ItemKind::Cache(c) => {
+                self.fill_cache(&items[id].base, c)?;
+                if let Some(CachedValue::Datetime(dt)) = &*c.value.borrow() {
+                    return Ok(Some(TIME_to_longlong_datetime_packed(dt)));
+                }
+            }
             _ => {}
         }
         let mode = self.thd.variables.sql_mode;
@@ -638,10 +651,18 @@ impl EvalContext<'_> {
     /// `cache_value`
     pub fn fill_cache(&mut self, me: &ItemBase, c: &ItemCache) -> Result<(), Reported> {
         if c.value.borrow().is_none() {
-            let v = self.val_as(c.example, me.data_type, me.result_type())?;
+            let v = self.value_to_cache(c.example, me)?;
             *c.value.borrow_mut() = Some(v);
         }
         Ok(())
+    }
+
+    /// The value as the cache of this type keeps it: a BIT as a number.
+    pub(crate) fn value_to_cache(&mut self, id: ItemId, cache: &ItemBase) -> Result<CachedValue, Reported> {
+        if cache.data_type == FieldType::Bit {
+            return Ok(self.val_int(id)?.map_or(CachedValue::Null, CachedValue::Int));
+        }
+        self.val_as(id, cache.data_type, cache.result_type())
     }
 
     /// `Item_cond_and::val_int`, `Item_cond_or::val_int`: the first operand that decides ends it.
@@ -658,11 +679,10 @@ impl EvalContext<'_> {
         Ok((!null).then_some(c.is_and))
     }
 
-    /// The value of a class that computes it as a whole: an aggregate, a subquery, a variable of a stored program.
+    /// The value of a class that computes it as a whole: a subquery, a variable of a stored program.
     fn computed_value(&mut self, id: ItemId) -> Result<CachedValue, Reported> {
         let items = self.items;
         match &items[id].kind {
-            ItemKind::Sum(s) => s.imp.value(self, &items[id].base),
             ItemKind::Cond(c) => Ok(self.cond(c)?.map_or(CachedValue::Null, |v| CachedValue::Int(v as i64))),
             ItemKind::Subselect(s) => {
                 let services = self.services;

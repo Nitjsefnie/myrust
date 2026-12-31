@@ -125,33 +125,42 @@ pub fn make_table(columns: &[Vec<&str>]) -> Table {
     table
 }
 
-/// The columns with their types and values.
-pub fn columns() -> Vec<Vec<&'static str>> {
-    let lines = include_str!("../columns_table.tsv").lines();
-    lines.map(|line| line.split('\t').collect()).collect()
+/// A table of a file: a line for each column with its name, its type and its value in each row.
+pub struct TestTable {
+    columns: Vec<Vec<&'static str>>,
 }
 
-/// The table alone, open.
-pub fn open_table() -> OpenTables {
-    let mut tables = OpenTables::default();
-    tables.tables.push(Some(Box::new(make_table(&columns()))));
-    tables
-}
-
-/// Puts a row, counted from 1, into `record[0]`.
-pub fn load(thd: &mut Thd, tables: &mut OpenTables, row: usize) {
-    let table = tables.tables[0].as_mut().expect("the table is open");
-    let share = table.share.clone();
-    let mode = std::mem::replace(&mut thd.variables.sql_mode, 0);
-    for (field, column) in share.fields.iter().zip(columns()) {
-        let record = &mut table.record[0];
-        if column[row + 1] == "\\N" {
-            field.set_null(thd, record);
-        } else {
-            field.set_notnull(record);
-            let _ = field.store_str(thd, record, column[row + 1].as_bytes(), my_charset_utf8mb4_0900_ai_ci);
+impl TestTable {
+    pub fn new(text: &'static str) -> TestTable {
+        TestTable {
+            columns: text.lines().map(|line| line.split('\t').collect()).collect(),
         }
     }
-    thd.variables.sql_mode = mode;
-    thd.da().reset_conditions();
+
+    /// The table alone, open.
+    pub fn open(&self) -> OpenTables {
+        let mut tables = OpenTables::default();
+        tables.tables.push(Some(Box::new(make_table(&self.columns))));
+        tables
+    }
+
+    /// Puts a row, counted from 1, into `record[0]`.
+    pub fn load(&self, thd: &mut Thd, tables: &mut OpenTables, row: usize) {
+        let table = tables.tables[0].as_mut().expect("the table is open");
+        let share = table.share.clone();
+        let mode = std::mem::replace(&mut thd.variables.sql_mode, 0);
+        // What storing says is not of the expression.
+        let before = thd.da().conditions.len();
+        for (field, column) in share.fields.iter().zip(&self.columns) {
+            let record = &mut table.record[0];
+            if column[row + 1] == "\\N" {
+                field.set_null(thd, record);
+            } else {
+                field.set_notnull(record);
+                let _ = field.store_str(thd, record, column[row + 1].as_bytes(), my_charset_utf8mb4_0900_ai_ci);
+            }
+        }
+        thd.variables.sql_mode = mode;
+        thd.da().conditions.truncate(before);
+    }
 }

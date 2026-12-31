@@ -67,8 +67,10 @@ def numeric():
     out += [
         "LEAST(3, 2, 5, 1)", "GREATEST('a', 'B', 'c')", "GREATEST(DATE'2020-01-01', TIMESTAMP'2020-01-01 00:00:01.5')", "(5 | 2) + 1", "PI()",
         "-(-5)", "-(1 + 9223372036854775807)", "1 / 3 * 3", "5 / 0.3", "1 / 0", "-9223372036854775809",
-        "GREATEST(DATE'2020-01-01', '2020-01-02') + 0", "LEAST(TIME'10:00:00', '09:00:00.25')", "GREATEST(DATE'2020-01-01', 'x')", "ROUND(1234.5678, 2) + 1",
-        "ROUND(-9223372036854775808, -2)", "ROUND(9223372036854775807, -3)", "ROUND(150, -2)", "ROUND(149, -2)", "ROUND(-150, -2)", "TRUNCATE(1e300, 5)",
+        "GREATEST(DATE'2020-01-01', '2020-01-02') + 0", "LEAST(TIME'10:00:00', '09:00:00.25')", "GREATEST(DATE'2020-01-01', 'x')",
+        "ROUND(1234.5678, 2) + 1",
+        "ROUND(-9223372036854775808, -2)", "ROUND(9223372036854775807, -3)", "ROUND(150, -2)", "ROUND(149, -2)", "ROUND(-150, -2)",
+        "TRUNCATE(1e300, 5)",
         "(-9223372036854775808) DIV -1", "18446744073709551615 DIV -1", "-5 % 3", "5 % -3", "-1 % 0.9", "5.5 DIV 0.0", "RAND(3) + RAND(3)",
     ]
     out += each(("{0} + {1}", "{0} - {1}", "{0} * {1}"), NUMBERS[3:] + OTHERS[:6], NUMBERS[3:] + OTHERS[:6])
@@ -80,7 +82,29 @@ def comparison():
     return each([f"{{0}} {op} {{1}}" for op in BINARY] + list(CALLS), OPERANDS, OPERANDS) + list(CONDITIONS)
 
 
-GROUPS = {"comparison": comparison, "numeric": numeric}
+def aggregates():
+    """`item_sum.cc`, for the columns of sum_table.tsv."""
+    columns = "iucfrgslbwdmtyezk"
+    plain = "COUNT({0})|SUM({0})|AVG({0})|MIN({0})|MAX({0})|COUNT(DISTINCT {0})|SUM(DISTINCT {0})|AVG(DISTINCT {0})|BIT_AND({0})|BIT_OR({0})|BIT_XOR({0})"
+    plain += "|STD({0})|VARIANCE({0})|VAR_SAMP({0})|STDDEV_SAMP({0})|GROUP_CONCAT({0})|GROUP_CONCAT(DISTINCT {0})|GROUP_CONCAT({0} ORDER BY {0})"
+    plain += "|GROUP_CONCAT(i ORDER BY {0} DESC)|GROUP_CONCAT(DISTINCT {0} ORDER BY {0} DESC SEPARATOR '-')"
+    used = "MIN({0}) + 1|MAX({0}) = 'abc'|CAST(MIN({0}) AS SIGNED)|CAST(SUM({0}) AS SIGNED)|CAST(AVG({0}) AS SIGNED)|AVG({0}) + 0e0|COALESCE(SUM({0}), 'none')"
+    used += "|COALESCE(MAX({0}), 'none')|SUM({0} + 1)|-SUM({0})|LEAST(MAX({0}), 5)|IFNULL(VARIANCE({0}), 7)|CAST(BIT_OR({0}) AS DECIMAL(30,2))"
+    return each(plain.split("|") + used.split("|"), columns) + [
+        "COUNT(*)", "COUNT(1)", "COUNT(NULL)", "COUNT(DISTINCT i, u)", "COUNT(DISTINCT s, l)", "COUNT(DISTINCT 1)",
+        "COUNT(DISTINCT 1, NULL)", "SUM(1)", "SUM(NULL)",
+        "SUM('2x')", "SUM(1.5e0)", "AVG(2)", "AVG(1.23456)", "SUM(DISTINCT 2.5)", "MIN('a')", "MAX(NULL)", "SUM(i) / COUNT(*)",
+        "SUM(i) DIV 2", "SUM(i) > 5 AND COUNT(*) > 1",
+        "GROUP_CONCAT(i, ':', s ORDER BY i, s DESC)", "GROUP_CONCAT(s, l)", "GROUP_CONCAT(DISTINCT i, u ORDER BY 2, 1)", "GROUP_CONCAT(i ORDER BY 3)",
+        "GROUP_CONCAT('x' ORDER BY i)", "GROUP_CONCAT(NULL)", "GROUP_CONCAT(i SEPARATOR '')",
+        "GROUP_CONCAT(REPEAT_ ORDER BY i)".replace("REPEAT_", "s"), "SUM(1e308)",
+        "SUM(i = 3)", "MAX(i) IS NULL", "CASE WHEN COUNT(i) THEN MIN(s) ELSE MAX(l) END", "BIT_XOR(1.5)", "BIT_AND('7')", "STD(1e200 * i)",
+        "SUM(18446744073709551615)",
+        "MIN(DATE'2020-01-01')", "MIN(DISTINCT s)", "MAX(DISTINCT i)", "AVG(DISTINCT i + u)", "MIN(i) + MAX(i)", "SUM(CASE WHEN i > 1 THEN 1 END)",
+    ]
+
+
+GROUPS = {"aggregates": aggregates, "comparison": comparison, "numeric": numeric}
 
 
 def main():

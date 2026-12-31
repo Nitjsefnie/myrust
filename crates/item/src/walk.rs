@@ -265,7 +265,18 @@ impl Items {
             ItemKind::DefaultValue(_) | ItemKind::InsertValue(_) => return,
             ItemKind::NameConst { .. } => used = 0,
             ItemKind::Cache(_) | ItemKind::ValuesColumn(_) => {}
-            // A column's belong to its table, an aggregate's and a subquery's to the query: the crate above sets them.
+            // `Item_sum::update_used_tables`
+            ItemKind::Sum(s) if s.forced_const => return,
+            ItemKind::Sum(s) => {
+                used |= s.aggr_tables;
+                if used & !INNER_TABLE_BIT == 0 {
+                    // Never a constant: it has no value before the group is complete.
+                    used |= RAND_TABLE_BIT;
+                }
+                not_null = used;
+                properties |= item.base.accum_properties & (PROP_AGGREGATION | PROP_WINDOW_FUNCTION);
+            }
+            // A column's belong to its table, a subquery's to the query: the crate above sets them.
             _ => return,
         }
         let base = &mut self[id].base;

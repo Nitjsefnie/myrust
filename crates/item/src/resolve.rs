@@ -293,6 +293,7 @@ impl ResolveContext<'_> {
         result?;
         self.thd.check_error()?;
         self.names.check_sum_func(self.thd, self.items, id)?;
+        self.items.gather_used_tables(*id);
         self.items[*id].base.fixed = true;
         Ok(())
     }

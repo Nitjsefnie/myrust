@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Writes what a running MySQL makes of each expression of a file (one in a line): a file of crates/item/tests.
 
-Usage: expression_cases.py [--table COLUMNS] EXPRESSIONS OUTPUT MYSQL_CLIENT_COMMAND...
+Usage: expression_cases.py [--table COLUMNS | --group COLUMNS] EXPRESSIONS OUTPUT MYSQL_CLIENT_COMMAND...
 COLUMNS has a line for each column of a table: name, type and its value in each row; then every expression is asked for each row, and a case is
-written as `expression @row`.
+written as `expression @row`. With --group each is asked for all rows together, for the first three and for none: `expression @first-last`.
 A line is expression, value, error, warning, type, length, decimals and flags of the column.
 """
 import re
@@ -28,16 +28,18 @@ def make_table(path):
 
 def main():
     """Asks MySQL and writes the file."""
-    setup, rows = "", 0
-    if sys.argv[1] == "--table":
+    setup, conditions = "", {}
+    if sys.argv[1] in ("--table", "--group"):
         setup, rows = make_table(sys.argv[2])
+        ranges = [(1, rows), (1, 3), (1, 0)] if sys.argv[1] == "--group" else [(row, row) for row in range(1, rows + 1)]
+        conditions = {f"{a}-{b}" if sys.argv[1] == "--group" else str(a): f"id + 0 BETWEEN {a} AND {b}" for a, b in ranges}
         del sys.argv[1:3]
     with open(sys.argv[1], encoding="utf-8") as file:
         cases = [line for line in file.read().splitlines() if line]
     queries = [f"SELECT {e} AS v" for e in cases]
-    if rows:
-        queries = [f"{q} FROM columns_table WHERE id + 0 = {row + 1}" for q in queries for row in range(rows)]
-        cases = [f"{e} @{row + 1}" for e in cases for row in range(rows)]
+    if conditions:
+        queries = [f"{q} FROM columns_table WHERE {condition}" for q in queries for condition in conditions.values()]
+        cases = [f"{e} @{label}" for e in cases for label in conditions]
     sql = "SET NAMES utf8mb4, time_zone = '+00:00', timestamp = 1600000000;\n" + setup
     sql += "".join(f"SELECT '#' AS m;\n{q};\nSHOW WARNINGS;\n" for q in queries)
     answer = subprocess.run(

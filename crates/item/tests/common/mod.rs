@@ -4,13 +4,16 @@
 
 use handler::{BINARY_FLAG, FieldType, NOT_NULL_FLAG, UNSIGNED_FLAG};
 use item::*;
-use protocol::{Net, Protocol, Vio, VioType};
+use protocol::mysql_com::{CLIENT_DEPRECATE_EOF, CLIENT_PROTOCOL_41};
+use protocol::{Net, Protocol, SEND_NUM_ROWS, Vio, VioType};
 use session::{Reported, Thd};
 use std::io;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub mod table;
+use table::TestTable;
 
 /// The expressions of the tests have no names.
 pub struct NoNames;
@@ -111,29 +114,66 @@ impl Vio for Listener {
     }
 }
 
-/// The value as the client gets it: as the only column of a row.
-fn sent_value(cx: &mut EvalContext, id: ItemId) -> Result<String, Reported> {
+/// Value, type, length, decimals and flags as the client gets them: a result of one column and one row.
+fn sent(cx: &mut EvalContext, id: ItemId) -> Result<[String; 5], Reported> {
     let listener = Listener::default();
     let net = Net::new(Some(Box::new(listener.clone())), cx.thd.shared.clone());
     let mut protocol = Protocol::new(net);
+    protocol.set_client_capabilities(CLIENT_PROTOCOL_41 | CLIENT_DEPRECATE_EOF);
+    cx.items
+        .send_result_metadata(cx.thd, &mut protocol, &[id], SEND_NUM_ROWS)?;
     cx.send_result_set_row(&mut protocol, &[id], &mut SqlString::default())?;
     protocol.flush(cx.thd)?;
-    let packet = listener.0.lock().unwrap();
-    // Behind the header of the packet stand the length of the text and the text.
-    let (length, rest) = (packet[4], &packet[5..]);
-    let text = match length {
-        251 => return Ok("NULL".into()),
-        252 => &rest[2..],
-        253 => &rest[3..],
-        254 => &rest[8..],
-        _ => rest,
+    let bytes = listener.0.lock().unwrap();
+    let mut packets = Vec::new();
+    let mut rest = &bytes[..];
+    while let [a, b, c, _, tail @ ..] = rest {
+        let (packet, tail) = tail.split_at(u32::from_le_bytes([*a, *b, *c, 0]) as usize);
+        packets.push(packet);
+        rest = tail;
+    }
+    let [_, column, row] = packets[..] else {
+        panic!("{} packets", packets.len());
+    };
+    // Behind the names, each with its length before it, and a 12: character set, length, type, flags, decimals.
+    let names = (0..6).fold(0, |at, _| at + 1 + column[at] as usize);
+    let [_, _, _, l0, l1, l2, l3, field_type, f0, f1, decimals, ..] = column[names..] else {
+        panic!("a short description");
+    };
+    let length = u32::from_le_bytes([l0, l1, l2, l3]).to_string();
+    let type_name = format!("{:?}", FieldType::from_number(field_type).expect("a type")).to_uppercase();
+    let type_name = ["VARSTRING", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB"]
+        .iter()
+        .zip(["VAR_STRING", "TINY_BLOB", "MEDIUM_BLOB", "LONG_BLOB"])
+        .find(|(name, _)| **name == type_name)
+        .map_or(type_name.clone(), |(_, name)| name.to_owned());
+    let bits = u32::from(u16::from_le_bytes([f0, f1]));
+    let flags = [
+        (NOT_NULL_FLAG, "NOT_NULL"),
+        (UNSIGNED_FLAG, "UNSIGNED"),
+        (BINARY_FLAG, "BINARY"),
+    ];
+    let flags = flags.iter().filter(|(flag, _)| bits & flag != 0).map(|(_, name)| *name);
+    let flags = flags.collect::<Vec<_>>().join(" ");
+    let text = match row[0] {
+        251 => b"NULL",
+        252 => &row[3..],
+        253 => &row[4..],
+        254 => &row[9..],
+        _ => &row[1..],
     };
     let text = String::from_utf8_lossy(text).replace('\0', " ");
-    Ok(text.trim_matches(' ').to_owned())
+    let text = text.trim_matches(' ').to_owned();
+    Ok([text, type_name, length, decimals.to_string(), flags])
 }
 
 /// Value, error, warnings, type, length, decimals and flags: a line of a file made by `tools/expression_cases.py` without the expression.
-fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String; 7] {
+fn evaluate(
+    thd: &mut Thd,
+    expression: &str,
+    tables: &mut OpenTables,
+    rows: Option<(&TestTable, Range<usize>)>,
+) -> [String; 7] {
     let mut items = Items::default();
     let made = parse(thd, &mut items, tables, expression);
     let mut cx = ResolveContext {
@@ -145,7 +185,24 @@ fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String
     };
     let result = made.and_then(|mut id| {
         cx.fix_fields(&mut id)?;
-        Ok((id, sent_value(&mut cx.eval(), id)?))
+        let mut aggregates = Vec::new();
+        cx.items.aggregates(id, &mut aggregates);
+        let mut cx = cx.eval();
+        for &sum in &aggregates {
+            let ItemKind::Sum(sum) = &cx.items[sum].kind else {
+                unreachable!("only aggregates were asked for");
+            };
+            sum.imp.clear();
+        }
+        if let Some((table, rows)) = rows {
+            for row in rows {
+                table.load(cx.thd, cx.tables, row);
+                for &sum in &aggregates {
+                    cx.add_row(sum)?;
+                }
+            }
+        }
+        sent(&mut cx, id)
     });
     let da = thd.da();
     let of = |severity| {
@@ -156,43 +213,15 @@ fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String
     let (error, warnings) = (of(session::Severity::Error), of(session::Severity::Warning));
     da.reset_status();
     da.reset_conditions();
-    let Ok((id, value)) = result else {
-        return ["".into(), error, warnings, "".into(), "".into(), "".into(), "".into()];
-    };
-    let field = items.make_field(id);
-    let type_name = match field.field_type {
-        FieldType::Varchar => "VAR_STRING".into(),
-        t => format!("{t:?}").to_uppercase(),
-    };
-    let mut flags = Vec::new();
-    for (flag, name) in [
-        (NOT_NULL_FLAG, "NOT_NULL"),
-        (UNSIGNED_FLAG, "UNSIGNED"),
-        (BINARY_FLAG, "BINARY"),
-    ] {
-        if field.flags & flag != 0 {
-            flags.push(name);
-        }
-    }
-    // `Protocol::send_field_metadata`: as long as it can be in the character set of the client.
-    let cs = items.charset_for_protocol(id);
-    let length = if cs == my_charset_bin {
-        field.length
-    } else {
-        field.length / cs.mbmaxlen * 4
-    };
-    let (length, decimals) = (length.to_string(), field.decimals.to_string());
-    [value, error, warnings, type_name, length, decimals, flags.join(" ")]
+    let [value, type_name, length, decimals, flags] = result.unwrap_or_default();
+    [value, error, warnings, type_name, length, decimals, flags]
 }
 
-/// Evaluates every expression of the file and compares with what MySQL said.
-pub fn check_file(cases: &str) {
-    check_file_with(cases, &mut OpenTables::default(), |_, _, _| {});
-}
-
-/// The same for expressions of the columns of a table: `load` puts the row of that number, which stands behind the expression, in its place.
-pub fn check_file_with(cases: &str, tables: &mut OpenTables, load: impl Fn(&mut Thd, &mut OpenTables, usize)) {
+/// Evaluates every expression of the file and compares with what MySQL said. `table`: of its rows those are read that stand behind the
+/// expression, one (`@2`) or a group (`@1-3`).
+pub fn check_file(cases: &str, table: Option<&TestTable>) {
     let mut thd = Thd::new(1);
+    let mut tables = table.map(TestTable::open).unwrap_or_default();
     set_session(&mut thd);
     let mut wrong = Vec::new();
     for line in cases.lines() {
@@ -204,14 +233,13 @@ pub fn check_file_with(cases: &str, tables: &mut OpenTables, load: impl Fn(&mut 
             .filter(|w| ["NOT_NULL", "UNSIGNED", "BINARY"].contains(w));
         let flags = flags.collect::<Vec<_>>().join(" ");
         let expected = [f[1], f[2], f[3], f[4], f[5], f[6], &flags];
-        let expression = match f[0].rsplit_once(" @").filter(|(_, row)| row.parse::<u32>().is_ok()) {
-            Some((expression, row)) => {
-                load(&mut thd, tables, row.parse().expect("the number of a row"));
-                expression
-            }
-            None => f[0],
-        };
-        let got = evaluate(&mut thd, expression, tables);
+        let (mut expression, mut rows) = (f[0], None);
+        if let (Some(table), Some((text, label))) = (table, f[0].rsplit_once(" @")) {
+            let (first, last) = label.split_once('-').unwrap_or((label, label));
+            let number = |text: &str| text.parse::<usize>().expect("the number of a row");
+            (expression, rows) = (text, Some((table, number(first)..number(last) + 1)));
+        }
+        let got = evaluate(&mut thd, expression, &mut tables, rows);
         if got != expected {
             wrong.push(format!("{}\n  MySQL {expected:?}\n  ours  {got:?}", f[0]));
         }
@@ -240,4 +268,5 @@ pub fn set_session(thd: &mut Thd) {
     thd.variables.time_zone = Some(b"+00:00"[..].into());
     thd.user_time = 1_600_000_000_000_000;
     thd.set_time();
+    thd.da().reset_conditions();
 }

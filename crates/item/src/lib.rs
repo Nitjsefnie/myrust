@@ -10,7 +10,7 @@
 //! `items.add(Item::…)` puts an item into the arena and gives its number. Literals: `Item::int_literal`, `decimal_literal`, `float_literal`, `string`, `hex`,
 //! `bin`, `null`, `bool`; a parameter: `Item::param`; a column by its name: `Item::field(ItemIdent)`; a function with syntax of its own:
 //! `Item::func(Box::new(ItemFuncPlus), [a, b])`; one called by its name: `item_create::find_native_function_builder` and `create_native`;
-//! AND and OR: `items.new_cond`; a row: `ItemKind::Row`; an aggregate: `ItemKind::Sum(ItemSum::new(…))`; a reference: `items.new_ref`, to a *slot*.
+//! AND and OR: `items.new_cond`; a row: `ItemKind::Row`; an aggregate: `Item::sum(Box::new(ItemSumSum::sum(false)), [a], …)`; a reference: `items.new_ref`, to a *slot*.
 //! A slot (`SlotId`) is MySQL's `Item **`: a place that holds an item and may be given another (`items.set_slot`).
 //!
 //! # Resolving
@@ -24,6 +24,9 @@
 //! `EvalContext::val_int(id)`, `val_real`, `val_decimal`, `val_str`, `val_date`, `val_datetime`, `val_time`, `val_bool`: a value, `None` for NULL, or
 //! `Err` when an error has been reported. `val_native` gives it in the item's own type. Evaluating takes `&Items`; what an item remembers between rows lies
 //! in cells of its own. A subquery, a stored function and a variable of a stored program are asked of the caller's [`ExprServices`].
+//!
+//! An aggregate is read after its group: `items.aggregates` finds those of an expression; before a group each gets `imp.clear()`, for each of its rows
+//! `EvalContext::add_row(id)`. A group without rows is a `clear` only.
 //!
 //! # Columns
 //!
@@ -55,6 +58,7 @@ mod item;
 pub mod item_cmpfunc;
 pub mod item_create;
 pub mod item_func;
+mod item_sum;
 mod literal;
 mod param;
 mod print;
@@ -72,6 +76,7 @@ pub use eval::{int_as_double, round_to_i64};
 pub use field_conv::*;
 pub use func::*;
 pub use item::*;
+pub use item_sum::*;
 pub use print::*;
 pub use resolve::*;
 pub use strings::my_charset_bin;

@@ -169,7 +169,7 @@ pub enum RefKind {
     NullHelper(ItemId),
 }
 
-/// `Item_sum`. What it has gathered so far is in `state`, whose type belongs to the function.
+/// `Item_sum`. What it has gathered so far lies in its `imp`.
 pub struct ItemSum {
     pub functype: Sumfunctype,
     pub args: Vec<ItemId>,
@@ -183,50 +183,12 @@ pub struct ItemSum {
     pub max_aggr_level: i8,
     pub max_sum_func_level: i8,
     pub in_sum_func: Option<ItemId>,
+    /// The tables of the query whose rows it takes, or `OUTER_REF_TABLE_BIT` (`add_used_tables_for_aggr_func`).
+    pub aggr_tables: TableMap,
     /// `make_const`: its value is known before the execution.
     pub forced_const: bool,
     pub allow_group_via_temp_table: bool,
-    pub imp: Box<dyn SumImpl>,
-}
-
-/// What an aggregate or window function does: `Item_sum_…`.
-pub trait SumImpl: Send {
-    fn func_name(&self) -> &'static str;
-    fn resolve_type(
-        &mut self,
-        cx: &mut crate::ResolveContext,
-        me: &mut ItemBase,
-        args: &mut [ItemId],
-    ) -> Result<(), Reported>;
-    /// Forgets the group.
-    fn clear(&self);
-    /// Takes in one row.
-    fn add(&self, cx: &mut crate::EvalContext, me: &ItemBase, args: &[ItemId]) -> Result<(), Reported>;
-    /// The value of the group, in the type of the result.
-    fn value(&self, cx: &mut crate::EvalContext, me: &ItemBase) -> Result<CachedValue, Reported>;
-    /// `Item_sum::print`, with what follows `OVER` from the crate above.
-    fn print(&self, p: &mut crate::Printer, me: &ItemSum) {
-        p.text(self.func_name());
-        p.text(if me.distinct { "(distinct " } else { "(" });
-        p.args(&me.args);
-        p.text(")");
-        if let Some(window) = me.window {
-            p.text(" OVER ");
-            if let Some(services) = p.services {
-                services.print_window(p, window);
-            }
-        }
-    }
-    /// `eq_specific`
-    fn eq_specific(&self, _other: &dyn SumImpl) -> bool {
-        true
-    }
-    /// `keep_field_type`: it is of the type of the column it takes, ENUM and SET included.
-    fn keep_field_type(&self) -> bool {
-        false
-    }
-    fn as_any(&self) -> &dyn std::any::Any;
-    fn boxed_clone(&self) -> Box<dyn SumImpl>;
+    pub imp: Box<dyn crate::SumImpl>,
 }
 
 /// `Item_subselect` and its subclasses. The query itself belongs to the crate above.
@@ -397,33 +359,6 @@ impl Item {
                 ident,
                 ..Default::default()
             }),
-        }
-    }
-}
-
-impl ItemSum {
-    /// `Item_sum(…)`: not resolved.
-    pub fn new(
-        imp: Box<dyn SumImpl>,
-        functype: Sumfunctype,
-        args: Vec<ItemId>,
-        distinct: bool,
-        window: Option<u32>,
-    ) -> ItemSum {
-        ItemSum {
-            functype,
-            args,
-            distinct,
-            window,
-            base_query_block: None,
-            aggr_query_block: None,
-            aggr_level: -1,
-            max_aggr_level: -1,
-            max_sum_func_level: -1,
-            in_sum_func: None,
-            forced_const: false,
-            allow_group_via_temp_table: !distinct,
-            imp,
         }
     }
 }
