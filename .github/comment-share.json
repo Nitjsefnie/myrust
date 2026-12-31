@@ -115,6 +115,10 @@
     525,
     1223
   ],
+  "crates/query/src/iterators/mod.rs": [
+    526,
+    943
+  ],
   "crates/session/src/keycaches.rs": [
     429,
     1002
@@ -130,6 +134,10 @@
   "crates/session/src/sys_str.rs": [
     239,
     746
+  ],
+  "crates/sql/src/lib.rs": [
+    350,
+    390
   ],
   "crates/strings/src/lib.rs": [
     1488,
