@@ -1,0 +1,6 @@
+# pylint for the Python scripts (.github/workflows/python-checks.yml): it looks for defects, not for style, so the style,
+# refactor and information checks are off.
+[MESSAGES CONTROL]
+disable=C,
+    R,
+    I

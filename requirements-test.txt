@@ -1,0 +1,1 @@
+# type-ratchet (types.yml) installs this file for the packages the checked scripts import: none so far.
