@@ -10,6 +10,7 @@ use session::{GLOBAL, Reported, Severity, SqlCondition, Thd};
 
 /// The settings of the session that decide how a text is read.
 pub fn parser_options(thd: &mut Thd) -> Result<ParserOptions<'static>, Reported> {
+    let bootstrap_system_thread = thd.is_bootstrap_system_thread();
     let v = &thd.variables;
     let client = v.character_set_client.get().expect("it cannot be NULL");
     let charset: &'static dyn parser::client_charset::ClientCharset = match client.csname {
@@ -30,6 +31,7 @@ pub fn parser_options(thd: &mut Thd) -> Result<ParserOptions<'static>, Reported>
         collation_connection: collation(v.collation_connection),
         character_set_filesystem: collation(v.character_set_filesystem),
         lower_case_table_names: GLOBAL.lower_case_table_names.get() as u8,
+        bootstrap_system_thread,
         ..Default::default()
     })
 }

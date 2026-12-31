@@ -5,25 +5,16 @@
 //! SET.
 
 use crate::sql_parse::Command;
-use errors::{ER_COLLATION_CHARSET_MISMATCH, ER_WRONG_VALUE_FOR_VAR};
+use errors::ER_COLLATION_CHARSET_MISMATCH;
 use item::{CachedValue, ItemKind, Items, OpenTables};
 use parser::{Expr, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList, TxIsolation};
 use query::{Lex, ParseContext, Resolver};
 use session::Reported;
 use session::charset::{CharsetInfo, CollationId};
-use session::set_var::{SetValue, SetVar, VarType};
+use session::set_var::{SetValue, SetVar, SetVarBase, SetVarCollationClient, VarType, sql_set_variables};
 use session::system_variables::global_system_variables;
 
-/// `set_var_base`
-enum Assignment {
-    Variable(SetVar),
-    /// `set_var_collation_client`: SET NAMES, SET CHARACTER SET.
-    CollationClient {
-        client: &'static CharsetInfo,
-        connection: CollationId,
-        results: &'static CharsetInfo,
-    },
-}
+type Assignment = Box<dyn SetVarBase>;
 
 /// All values are looked at before the first is stored: a SET with an error changes nothing.
 pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
@@ -40,33 +31,8 @@ pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
         tables: &mut tables,
         lex: &mut lex,
     };
-    let list = assignments(&mut resolver, set.list)?;
-    let mut checked = Vec::new();
-    for mut assignment in list {
-        match &mut assignment {
-            Assignment::Variable(var) => var.check(thd)?,
-            Assignment::CollationClient { client, .. } if client.mbminlen > 1 => {
-                let args = ["character_set_client".into(), client.csname.into()];
-                return Err(thd.my_error(ER_WRONG_VALUE_FOR_VAR, &args));
-            }
-            Assignment::CollationClient { .. } => {}
-        }
-        checked.push(assignment);
-    }
-    for assignment in checked {
-        match assignment {
-            Assignment::Variable(mut var) => var.update(thd)?,
-            Assignment::CollationClient {
-                client,
-                connection,
-                results,
-            } => {
-                thd.variables.character_set_client = id(client);
-                thd.variables.character_set_results = id(results);
-                thd.variables.collation_connection = connection;
-            }
-        }
-    }
+    let mut list = assignments(&mut resolver, set.list)?;
+    sql_set_variables(thd, &mut list)?;
     thd.check_error()?;
     thd.my_ok(0, 0, b"");
     Ok(())
@@ -132,11 +98,11 @@ fn assignment(resolver: &mut Resolver, scope: VarType, value: OptionValueKind) -
         OptionValueKind::UserVar { .. } => Err(resolver.not_supported("SET @variable")),
         OptionValueKind::Charset { opt_charset } => {
             let client = opt_charset.unwrap_or_else(default_client);
-            Ok(Assignment::CollationClient {
-                client,
-                connection: resolver.thd.variables.collation_database,
-                results: client,
-            })
+            Ok(Box::new(SetVarCollationClient {
+                character_set_client: id(client),
+                character_set_results: id(client),
+                collation_connection: resolver.thd.variables.collation_database,
+            }))
         }
         OptionValueKind::Names {
             opt_charset,
@@ -155,11 +121,11 @@ fn assignment(resolver: &mut Resolver, scope: VarType, value: OptionValueKind) -
                 }
                 None => client,
             };
-            Ok(Assignment::CollationClient {
-                client: collation,
-                connection: id(collation),
-                results: collation,
-            })
+            Ok(Box::new(SetVarCollationClient {
+                character_set_client: id(collation),
+                character_set_results: id(collation),
+                collation_connection: id(collation),
+            }))
         }
         OptionValueKind::WrongNames { .. } => unreachable!("the parser refuses it"),
     }
@@ -189,9 +155,7 @@ fn with_value(
 }
 
 fn variable(resolver: &mut Resolver, scope: VarType, name: &[u8], value: SetValue) -> Result<Assignment, Reported> {
-    let var = SetVar::new(resolver.thd, scope, name, value)?;
-    var.resolve(resolver.thd)?;
-    Ok(Assignment::Variable(var))
+    Ok(Box::new(SetVar::new(resolver.thd, scope, name, value)?))
 }
 
 /// The value of the expression, in the type it is computed in.
