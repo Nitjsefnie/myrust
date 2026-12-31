@@ -13,10 +13,12 @@ use mysys::decimal::decimal2string;
 use mysys::dtoa::{DECIMAL_NOT_SPECIFIED, FLOATING_POINT_BUFFER, GcvtArg, my_fcvt, my_gcvt};
 use mysys::int2str::longlong10_to_str;
 use mysys::my_decimal::DECIMAL_MAX_STR_LENGTH;
+use mysys::my_time::{MAX_DATE_STRING_REP_LENGTH, my_date_to_str, my_datetime_to_str, my_time_to_str};
 use mysys::{MyDecimal, MysqlTime};
 use session::{DiagnosticsStatus, EnumServerCommand, MYSQL_ERRMSG_SIZE, Reported, SERVER_MORE_RESULTS_EXISTS, Thd};
 use strings::{
-    CharsetInfo, SqlString, copy_and_convert, my_charset_bin, my_charset_same, my_charset_utf8mb3_general_ci,
+    CharsetInfo, MY_CS_ILSEQ, MY_CS_ILUNI, SqlString, copy_and_convert, my_charset_bin, my_charset_same,
+    my_charset_utf8mb3_general_ci,
 };
 
 /// `enum_protocol_type`
@@ -74,30 +76,38 @@ pub struct Protocol {
     pub(crate) field_text: SqlString,
 }
 
-/// `Date_val`, `Time_val` and datetimes as text; the parts are in their ranges.
-fn my_date_to_str(t: &MysqlTime) -> String {
-    format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
-}
-
-fn my_time_to_str(t: &MysqlTime, precision: u32) -> String {
-    let sign = if t.neg { "-" } else { "" };
-    let mut text = format!("{sign}{:02}:{:02}:{:02}", t.hour, t.minute, t.second);
-    if precision > 0 {
-        let fraction = format!("{:06}", t.second_part);
-        text.push('.');
-        text.push_str(&fraction[..precision.min(6) as usize]);
+/// `convert_error_message`: what the client's character set does not have is written as `\0159`.
+fn convert_error_message(out: &mut Vec<u8>, mut from: &[u8], from_cs: &CharsetInfo, to_cs: &CharsetInfo) {
+    let end = out.len() + MYSQL_ERRMSG_SIZE - 1;
+    while !from.is_empty() {
+        let (read, mut wc) = from_cs.mb_wc(from);
+        match read {
+            1.. if wc == 0 => break,
+            1.. => from = &from[read as usize..],
+            MY_CS_ILSEQ => {
+                wc = from[0] as u32;
+                from = &from[1..];
+            }
+            _ => break,
+        }
+        let mut character = [0; 8];
+        match to_cs.wc_mb(wc, &mut character) {
+            n @ 1.. if out.len() + n as usize <= end => out.extend_from_slice(&character[..n as usize]),
+            MY_CS_ILUNI => {
+                let length = if wc <= 0xFFFF { 6 } else { 9 };
+                if out.len() + length >= end {
+                    break;
+                }
+                let text = if wc <= 0xFFFF {
+                    format!("\\{wc:04X}")
+                } else {
+                    format!("\\+{wc:06X}")
+                };
+                out.extend_from_slice(text.as_bytes());
+            }
+            _ => break,
+        }
     }
-    text
-}
-
-/// `convert_error_message`, for text whose bytes are the same in both character sets.
-fn convert(out: &mut Vec<u8>, from: &[u8], from_cs: &CharsetInfo, to_cs: &CharsetInfo) {
-    let same = from_cs.is_ascii_based() && to_cs.is_ascii_based() && from.is_ascii()
-        || from_cs.csname == "utf8mb3" && to_cs.csname == "utf8mb4";
-    if !same {
-        todo!("sql/sql_error.cc: convert_error_message")
-    }
-    out.extend_from_slice(from);
 }
 
 impl Protocol {
@@ -402,8 +412,9 @@ impl Protocol {
     pub fn store_datetime(&mut self, t: &MysqlTime, precision: u32) {
         self.field_pos += 1;
         if self.is_text() {
-            let text = format!("{} {}", my_date_to_str(t), my_time_to_str(t, precision));
-            return net_store_data(&mut self.packet, text.as_bytes());
+            let mut text = [0; MAX_DATE_STRING_REP_LENGTH];
+            let length = my_datetime_to_str(t, &mut text, precision);
+            return net_store_data(&mut self.packet, &text[..length]);
         }
         let length = match () {
             () if t.second_part != 0 => 11,
@@ -422,7 +433,9 @@ impl Protocol {
     pub fn store_date(&mut self, t: &MysqlTime) {
         self.field_pos += 1;
         if self.is_text() {
-            return net_store_data(&mut self.packet, my_date_to_str(t).as_bytes());
+            let mut text = [0; MAX_DATE_STRING_REP_LENGTH];
+            let length = my_date_to_str(t, &mut text);
+            return net_store_data(&mut self.packet, &text[..length]);
         }
         if (t.year, t.month, t.day) == (0, 0, 0) {
             return self.packet.push(0);
@@ -436,7 +449,9 @@ impl Protocol {
     pub fn store_time(&mut self, t: &MysqlTime, precision: u32) {
         self.field_pos += 1;
         if self.is_text() {
-            return net_store_data(&mut self.packet, my_time_to_str(t, precision).as_bytes());
+            let mut text = [0; MAX_DATE_STRING_REP_LENGTH];
+            let length = my_time_to_str(t, &mut text, precision);
+            return net_store_data(&mut self.packet, &text[..length]);
         }
         let length = match () {
             () if t.second_part != 0 => 12,
@@ -547,7 +562,9 @@ impl Protocol {
         }
         let start = packet.len();
         match thd.variables.character_set_results.get() {
-            Some(cs) if cs != my_charset_bin => convert(&mut packet, text, my_charset_utf8mb3_general_ci, cs),
+            Some(cs) if cs != my_charset_bin => {
+                convert_error_message(&mut packet, text, my_charset_utf8mb3_general_ci, cs)
+            }
             _ => packet.extend_from_slice(text),
         }
         packet.truncate(start + MYSQL_ERRMSG_SIZE - 1);
@@ -574,5 +591,24 @@ impl Protocol {
             packet.push(thd.variables.resultset_metadata as u8);
         }
         self.write_packet(thd, &packet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use strings::my_charset_latin1;
+
+    #[test]
+    fn an_error_message_is_converted() {
+        let mut out = Vec::new();
+        convert_error_message(
+            &mut out,
+            "Table 'é.ł😀' ".as_bytes(),
+            my_charset_utf8mb3_general_ci,
+            my_charset_latin1,
+        );
+        // Four bytes are no character of utf8mb3: each is taken as one.
+        assert_eq!(out, b"Table '\xe9.\\0142\xf0\\009F\\0098\\0080' ");
     }
 }
