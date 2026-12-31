@@ -36,7 +36,7 @@ RESULT = re.compile(
     r"^\[\s*\d+%\]\s+(?P<test>[\w\-/]+\.[\w.\-]+)(?:\s+(?P<combination>'[^']*'))?\s+(?:(?P<worker>w\d+)\s+)?"
     r"\[ (?P<status>[\w-]+) \]\s*(?P<ms>\d+)?\s*(?P<comment>.*)$")
 UNSET = re.compile(r"\.opt file references '(\w+)' which is not set")
-LONG = 300_000  # milliseconds: a test that fails on MySQL after more than this is not run again
+LONG = 300_000  # milliseconds: a test that fails on MySQL after more than this is not run again, and one that passes gets the disk
 FULL = re.compile(r"No space left on device|\berrno: 28\b")
 STATUS = {"pass": "pass", "retry-pass": "pass", "fail": "fail", "retry-fail": "fail", "skipped": "skip",
           "disabled": "skip"}
@@ -171,7 +171,8 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
     lists = out.parent / f"{out.name}.lists"
     lists.mkdir(exist_ok=True)
     with open(f"{out}.log", "w", buffering=1) as log:
-        left, on_disk = tests, False
+        # What runs that long writes more than the memory holds, and would begin again on the disk.
+        left, on_disk = tests, any(times.get(t, 0) >= LONG for t in tests)
         while left:
             full, unset, before = False, set(), len(results)
             for chosen in selections(left, lists):
