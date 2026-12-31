@@ -4,6 +4,7 @@
 //! Comparisons, conditions, and the functions that choose among their arguments. How much of a table a condition lets through
 //! (`get_filtering_effect`) is the optimizer's.
 
+use crate::item_func_var::ItemFuncLastInsertId;
 use crate::*;
 use handler::{Field, FieldType, ItemResult, Record, TypeConversionStatus};
 use mysys::my_decimal::{my_decimal_cmp, my_decimal2double};
@@ -1731,9 +1732,9 @@ impl FuncImpl for ItemFuncIsnull {
             return Ok(Some(cx.items.take(or)));
         }
         if last_insert_id && cx.names.is_where_cond(me) {
-            return Err(cx
-                .thd
-                .my_error(errors::ER_NOT_SUPPORTED_YET, &["sql_auto_is_null".into()]));
+            let last = cx.items.add(Item::func(Box::new(ItemFuncLastInsertId), []));
+            let eq = ItemFuncComparison::new(Functype::Eq);
+            return Ok(Some(Item::func(Box::new(eq), [args[0], last])));
         }
         Ok(None)
     }

@@ -13,14 +13,37 @@ HEAD = """// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 """
 
 text = open(f"{source}/sql/sql_locale.cc", encoding="utf8").read()
+text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
 languages = re.findall(r'MY_LOCALE_ERRMSGS\("([^"]+)"\)', text)
-(names,) = re.findall(r"enum err_msgs_index\s*\{([^}]*)\}", text)
-index = [re.sub(r"\s*=.*", "", i.strip()) for i in names.split(",") if i.strip()]
-rows = re.findall(r'^MY_LOCALE my_locale_\w+\(\s*(\d+),\s*"([^"]+)".*?&global_errmsgs\[(\w+)\]\);', text, re.S | re.M)
-with open(f"{out}/locale_tables.rs", "w") as f:
+(err_names,) = re.findall(r"enum err_msgs_index\s*\{([^}]*)\}", text)
+index = [re.sub(r"\s*=.*", "", i.strip()) for i in err_names.split(",") if i.strip()]
+arrays = {
+    name: re.findall(r'"((?:[^"\\]|\\.)*)"', values)
+    for name, values in re.findall(r"^static const char \*my_locale_(\w+)\[\d+\] = \{(.*?)\};", text, re.S | re.M)
+}
+rows = re.findall(
+    r'^MY_LOCALE my_locale_\w+\(\s*(\d+),\s*"([^"]+)",(?:\s*"[^"]*")+,\s*\w+,((?:\s*&\w+,)+)\s*(\d+),\s*(\d+),'
+    r"\s*'(\\?.)',\s*'(\\?.)',\s*\"([^\"]*)\",.*?&global_errmsgs\[(\w+)\]\);", text, re.S | re.M)
+found = {row[1] for row in rows}
+if missing := [m for m in re.findall(r"^MY_LOCALE my_locale_(\w+)\(", text, re.M) if m not in found]:
+    sys.exit(f"not read: {missing}")
+
+
+def names(typelib):
+    """The names behind a `my_locale_typelib_...`."""
+    values = ", ".join(f'"{name}"' for name in arrays[typelib.strip().removeprefix("&my_locale_typelib_")])
+    return f"&[{values}]"
+
+
+with open(f"{out}/locale_tables.rs", "w", encoding="utf8") as f:
     f.write(HEAD.format("sql/sql_locale.cc"))
     f.write("use crate::sql_locale::Locale;\n\n/// Sorted by number.\n#[rustfmt::skip]\n")
     f.write("pub static MY_LOCALES: &[Locale] = &[\n")
-    for number, name, lang in sorted(rows, key=lambda r: int(r[0])):
-        f.write(f'    Locale {{ number: {number}, name: "{name}", errmsgs: "{languages[index.index(lang)]}" }},\n')
+    for number, name, lists, months, days, point, separator, grouping, lang in sorted(rows, key=lambda r: int(r[0])):
+        month, ab_month, day, ab_day = (names(n) for n in lists.strip().rstrip(",").split(","))
+        digits = ", ".join(str(int(d, 16)) for d in re.findall(r"\\x([0-9a-f]+)", grouping))
+        f.write(f'    Locale {{ number: {number}, name: "{name}", errmsgs: "{languages[index.index(lang)]}", month_names: {month},\n')
+        f.write(f"        ab_month_names: {ab_month}, day_names: {day},\n        ab_day_names: {ab_day},\n")
+        f.write(f"        max_month_name_length: {months}, max_day_name_length: {days}, decimal_point: b'{point}',")
+        f.write(f" thousand_sep: b'{separator}', grouping: &[{digits}] }},\n")
     f.write("];\n")

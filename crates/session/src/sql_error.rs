@@ -82,6 +82,8 @@ pub struct DiagnosticsArea {
     pub conditions: Vec<SqlCondition>,
     /// Conditions raised, kept ones and those beyond `max_error_count`, by severity (`Severity as usize`).
     pub counts: [u64; 3],
+    /// `m_saved_error_count`, `m_saved_warn_count`: those of the statement before, which `@@error_count` and `@@warning_count` tell.
+    pub saved_counts: [u64; 3],
     pub current_row_for_condition: u64,
     /// Conditions that this statement raised, as `m_current_statement_cond_count`. A command that is no statement (ping,
     /// quit) goes on counting from the statement before it.
@@ -148,7 +150,7 @@ impl DiagnosticsArea {
     /// `reset_condition_info`
     pub fn reset_conditions(&mut self) {
         self.conditions.clear();
-        self.counts = [0; 3];
+        self.saved_counts = std::mem::take(&mut self.counts);
         self.current_statement_cond_count = 0;
         self.current_row_for_condition = 1;
     }

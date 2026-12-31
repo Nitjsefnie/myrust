@@ -145,6 +145,10 @@ pub trait NameResolver {
     fn is_outer_field(&self, _items: &Items, _field: ItemId) -> bool {
         false
     }
+    /// `LEX::locate_var_assignment`: the statement has an `@name := x`, too.
+    fn assigns_variable(&self, _items: &Items, _name: &[u8]) -> bool {
+        false
+    }
     /// `Item_sum::init_sum_func_check`, before the arguments of an aggregate are resolved, and `check_sum_func` after it: they work on the
     /// nesting of the query blocks.
     fn init_sum_func_check(&mut self, thd: &mut Thd, items: &mut Items, item: ItemId) -> Result<(), Reported>;

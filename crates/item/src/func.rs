@@ -143,6 +143,19 @@ pub trait FuncImpl: Send {
         self.resolve_type(cx, me, args)
     }
 
+    /// `Item_str_func::fix_fields`: in strict mode its value can be NULL, whatever its arguments are.
+    fn nullable_in_strict_mode(&self) -> bool {
+        self.base() == Base::Str
+    }
+    /// `charset_for_protocol`, where it is not the one of the type.
+    fn charset_for_protocol(&self) -> Option<&'static strings::CharsetInfo> {
+        None
+    }
+    /// `propagate_type` of a function that takes the type of its place itself, as a user variable without a value does.
+    fn propagate_type(&mut self, _me: &mut ItemBase, _to: TypeProperties) -> bool {
+        false
+    }
+
     /// The operation the function computes in: the one its `base` names. `None` is SQL NULL.
     fn int_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId]) -> Val<i64> {
         no_op!(self, "int_op")

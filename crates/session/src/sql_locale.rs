@@ -3,13 +3,26 @@
 
 pub use crate::locale_tables::MY_LOCALES;
 
-/// `MY_LOCALE`, as far as the variables need it: the names of months and days are not here yet.
+/// `MY_LOCALE`
 #[derive(Debug)]
 pub struct Locale {
     pub number: u16,
     pub name: &'static str,
     /// The language of its error messages, by the long name of `errors::LANGUAGES`.
     pub errmsgs: &'static str,
+    /// The names, from January and from Monday on.
+    pub month_names: &'static [&'static str; 12],
+    pub ab_month_names: &'static [&'static str; 12],
+    pub day_names: &'static [&'static str; 7],
+    pub ab_day_names: &'static [&'static str; 7],
+    /// In characters.
+    pub max_month_name_length: u32,
+    pub max_day_name_length: u32,
+    pub decimal_point: u8,
+    /// 0: none.
+    pub thousand_sep: u8,
+    /// How many digits stand together, from the right; the last number holds for the rest.
+    pub grouping: &'static [u8],
 }
 
 /// `my_locale_by_number`

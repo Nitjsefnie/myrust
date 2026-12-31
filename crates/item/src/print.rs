@@ -62,6 +62,10 @@ impl<'a> Printer<'a> {
         self.out.extend_from_slice(text.as_bytes());
     }
 
+    pub fn bytes(&mut self, text: &[u8]) {
+        self.out.extend_from_slice(text);
+    }
+
     /// `print_args`: with commas between them.
     pub fn args(&mut self, args: &[ItemId]) {
         for (i, &arg) in args.iter().enumerate() {
@@ -298,7 +302,7 @@ impl<'a> Printer<'a> {
             CachedValue::Int(_) if base.item_name.is("TRUE") || base.item_name.is("FALSE") => {
                 self.out.extend_from_slice(base.item_name.as_bytes());
             }
-            CachedValue::Real(_) if l.presentation.is_some() => {
+            CachedValue::Real(_) | CachedValue::String(_) if l.presentation.is_some() => {
                 self.out
                     .extend_from_slice(l.presentation.as_deref().unwrap_or_default());
             }

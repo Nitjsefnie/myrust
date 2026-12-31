@@ -11,11 +11,14 @@ use handler::FieldType;
 use item::item_cmpfunc::*;
 use item::item_create::*;
 use item::item_func::*;
+use item::item_func_var::*;
+use item::item_strfunc::*;
 use item::*;
 use parser::{
     CompCreator, Expr, FuncClass, GrammarSelector, LexString, PartialTree, PtExpr, PtExprKind, PtSubquery,
     PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
+use session::set_var::{SystemVariableRef, VarType};
 use session::{Reported, Sqlcom};
 use strings::{CharsetInfo, SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
 
@@ -92,6 +95,24 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
         FuncClass::ItemFuncBitNeg => Box::new(ItemFuncBit::new(BitOp::Neg)),
         FuncClass::ItemFuncShiftLeft => Box::new(ItemFuncBit::new(BitOp::ShiftLeft)),
         FuncClass::ItemFuncShiftRight => Box::new(ItemFuncBit::new(BitOp::ShiftRight)),
+        FuncClass::ItemFuncConcat => Box::new(ItemFuncConcat),
+        FuncClass::ItemFuncInsert => Box::new(ItemFuncInsert),
+        FuncClass::ItemFuncLeft => Box::new(ItemFuncLeftRight { right: false }),
+        FuncClass::ItemFuncRight => Box::new(ItemFuncLeftRight { right: true }),
+        FuncClass::ItemFuncSubstr => Box::new(ItemFuncSubstr),
+        FuncClass::ItemFuncCharset => Box::new(ItemFuncCharset { collation: false }),
+        FuncClass::ItemFuncCollation => Box::new(ItemFuncCharset { collation: true }),
+        FuncClass::ItemFuncDatabase => Box::new(ItemFuncDatabase),
+        FuncClass::ItemFuncUser => Box::new(ItemFuncUser { current: false }),
+        FuncClass::ItemFuncCurrentUser => Box::new(ItemFuncUser { current: true }),
+        FuncClass::ItemFuncFormat => Box::<ItemFuncFormat>::default(),
+        FuncClass::ItemFuncRepeat => Box::new(ItemFuncRepeat),
+        FuncClass::ItemFuncReplace => Box::new(ItemFuncReplace),
+        FuncClass::ItemFuncReverse => Box::new(ItemFuncReverse),
+        FuncClass::ItemFuncSoundex => Box::new(ItemFuncSoundex),
+        FuncClass::ItemFuncLocate => Box::new(ItemFuncLocate { is_instr: false }),
+        FuncClass::ItemFuncAscii => Box::new(ItemFuncAscii),
+        FuncClass::ItemFuncRowCount => Box::new(ItemFuncRowCount),
         FuncClass::ItemFuncLog => Box::new(ItemFuncLog),
         FuncClass::ItemTypecastSigned => Box::new(ItemTypecastInt::signed()),
         FuncClass::ItemTypecastUnsigned => Box::new(ItemTypecastInt::unsigned()),
@@ -250,6 +271,32 @@ impl Resolver<'_> {
                 return Err(self.thd.my_error(ER_SP_UNDECLARED_VAR, &[name.as_bytes().into()]));
             }
 
+            // Variables.
+            PtExprKind::UserVariable { name } => {
+                self.variables_allowed()?;
+                self.lex.set_uncacheable(pc.select, UNCACHEABLE_RAND);
+                Item::func(Box::new(ItemFuncGetUserVar::new(&name)), [])
+            }
+            PtExprKind::VariableAuxSetVar { name, expr } => {
+                let args = self.itemize_args(pc, [expr], "set_user_var")?;
+                self.variables_allowed()?;
+                self.lex.set_uncacheable(pc.select, UNCACHEABLE_RAND);
+                let id = self
+                    .items
+                    .add(Item::func(Box::new(ItemFuncSetUserVar::new(&name)), args));
+                self.lex.set_var_list.push(id);
+                return Ok(id);
+            }
+            PtExprKind::GetSystemVariable {
+                scope,
+                opt_prefix,
+                name,
+                ..
+            } => {
+                self.variables_allowed()?;
+                return self.system_variable(pc, scope, opt_prefix.as_ref(), &name);
+            }
+
             // Conditions.
             PtExprKind::TruthTransform { expr, truth_test } => {
                 let id = self.itemize(pc, expr)?;
@@ -367,6 +414,53 @@ impl Resolver<'_> {
                 let args = self.itemize_args(pc, args, "truncate")?;
                 Item::func(Box::new(ItemFuncRound { truncate: true }), args)
             }
+            PtExprKind::FuncTrim { args, mode } => {
+                let mode = match mode {
+                    parser::TrimMode::BothDefault => TrimMode::BothDefault,
+                    parser::TrimMode::Both => TrimMode::Both,
+                    parser::TrimMode::Leading => TrimMode::Leading,
+                    parser::TrimMode::Trailing => TrimMode::Trailing,
+                };
+                let args = self.itemize_args(pc, args, "trim")?;
+                Item::func(Box::new(ItemFuncTrim(mode)), args)
+            }
+            PtExprKind::FuncChar { list, charset } => {
+                let args = self.itemize_args(pc, list, "char")?;
+                Item::func(Box::new(ItemFuncChar(charset)), args)
+            }
+            PtExprKind::FuncConvCharset { expr, charset } => {
+                let args = self.itemize_args(pc, [expr], "convert")?;
+                Item::func(Box::new(ItemCharsetConversion::convert(charset)), args)
+            }
+            PtExprKind::TypecastChar { a, length, charset } => {
+                let args = self.itemize_args(pc, [a], "cast_as_char")?;
+                Item::func(Box::new(ItemCharsetConversion::cast(charset, length)), args)
+            }
+            PtExprKind::FuncSetCollation { expr, collation } => {
+                let args = self.itemize_args(pc, [expr], "collate")?;
+                let name = collation.as_bytes().into();
+                Item::func(Box::new(ItemFuncSetCollation { name }), args)
+            }
+            PtExprKind::FuncWeightString {
+                expr,
+                result_length,
+                num_codepoints,
+                flags,
+                as_binary,
+            } => {
+                let mut arg = self.itemize_args(pc, [expr], "weight_string")?[0];
+                if as_binary {
+                    let cast = ItemCharsetConversion::cast(strings::my_charset_bin, num_codepoints.into());
+                    arg = self.items.add(Item::func(Box::new(cast), [arg]));
+                }
+                let imp = ItemFuncWeightString {
+                    result_length,
+                    num_codepoints,
+                    flags,
+                    as_binary,
+                };
+                Item::func(Box::new(imp), [arg])
+            }
             PtExprKind::TypecastDecimal { a, length, dec } => {
                 let dec = dec as u8;
                 let args = self.itemize_args(pc, [a], "cast_as_decimal")?;
@@ -465,6 +559,37 @@ impl Resolver<'_> {
             }
         };
         Ok(self.items.add(item))
+    }
+
+    /// `get_system_variable`, `PTI_get_system_variable`
+    fn system_variable(
+        &mut self,
+        pc: &ParseContext,
+        scope: parser::VarType,
+        prefix: Option<&LexString>,
+        name: &LexString,
+    ) -> Result<ItemId, Reported> {
+        if prefix.is_none()
+            && [&b"warning_count"[..], b"error_count"]
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(name))
+        {
+            self.lex.keep_diagnostics = true;
+        }
+        let scope = match scope {
+            parser::VarType::Default => VarType::Default,
+            parser::VarType::Session => VarType::Session,
+            _ => VarType::Global,
+        };
+        let var = match prefix {
+            Some(prefix) => SystemVariableRef::new(self.thd, scope, &[prefix.as_bytes(), b".", name].concat()),
+            None => SystemVariableRef::new(self.thd, scope, name),
+        }?;
+        if var.global || !var.var.is_written_to_binlog() {
+            self.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_SYSTEM_VARIABLE;
+        }
+        self.lex.set_uncacheable(pc.select, UNCACHEABLE_SIDEEFFECT);
+        Ok(self.items.add(Item::func(Box::new(ItemFuncGetSystemVar::new(var)), [])))
     }
 
     /// `Item_func::do_itemize`: the arguments, which must have no names of their own.

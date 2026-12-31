@@ -70,8 +70,7 @@ pub fn parse(thd: &mut Thd, items: &mut Items, tables: &mut OpenTables, expressi
         sql_mode: thd.variables.sql_mode,
         ..Default::default()
     };
-    let parsed = parser::parse(text.as_bytes(), &options);
-    let parsed = parsed.unwrap_or_else(|e| panic!("{expression}: {:?}", e.message.code));
+    let (parsed, _) = query::parse_sql(thd, text.as_bytes(), &options)?;
     let parser::Statement::Select(select) = parsed.statement else {
         panic!("{expression} is no expression");
     };
@@ -207,7 +206,17 @@ fn evaluate(
     let da = thd.da();
     let of = |severity| {
         let conditions = da.conditions.iter().filter(|c| c.severity == severity);
-        let texts = conditions.map(|c| format!("{} {}", c.mysql_errno, String::from_utf8_lossy(&c.message_text)));
+        // As the client gets them: from the character set of messages to its own.
+        let sent = |text: &[u8]| {
+            let mut out = SqlString::default();
+            out.copy_converted(
+                text,
+                strings::my_charset_utf8mb3_general_ci,
+                strings::my_charset_utf8mb4_bin,
+            );
+            String::from_utf8_lossy(out.as_bytes()).into_owned()
+        };
+        let texts = conditions.map(|c| format!("{} {}", c.mysql_errno, sent(&c.message_text)));
         texts.collect::<Vec<_>>().join("|")
     };
     let (error, warnings) = (of(session::Severity::Error), of(session::Severity::Warning));
@@ -266,6 +275,10 @@ pub fn conditions(thd: &mut Thd) -> String {
 /// Time zone and time as the tools set them.
 pub fn set_session(thd: &mut Thd) {
     thd.variables.time_zone = Some(b"+00:00"[..].into());
+    thd.security_ctx.user = b"root".to_vec();
+    thd.security_ctx.host = b"localhost".to_vec();
+    thd.security_ctx.priv_user = b"root".to_vec();
+    thd.security_ctx.priv_host = b"localhost".to_vec();
     thd.user_time = 1_600_000_000_000_000;
     thd.set_time();
     thd.da().reset_conditions();

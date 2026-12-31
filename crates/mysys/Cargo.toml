@@ -7,7 +7,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes.workspace = true
 libc.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

@@ -13,6 +13,11 @@ use strings::{CharsetInfo, MY_CS_BINSORT};
 impl Item {
     /// `charset_for_protocol`
     pub fn charset_for_protocol(&self) -> &'static CharsetInfo {
+        if let ItemKind::Func(f) = &self.kind
+            && let Some(cs) = f.imp.charset_for_protocol()
+        {
+            return cs;
+        }
         if self.result_type() == ItemResult::String && !self.base.is_temporal() {
             self.base.collation.collation
         } else {

@@ -17,6 +17,16 @@ fn comparisons_are_mysqls() {
 }
 
 #[test]
+fn lengths_and_places_are_mysqls() {
+    common::check_file(include_str!("lengths.tsv"), None);
+}
+
+#[test]
+fn string_functions_are_mysqls() {
+    common::check_file(include_str!("strings.tsv"), None);
+}
+
+#[test]
 fn aggregates_are_mysqls() {
     let table = TestTable::new(include_str!("sum_table.tsv"));
     common::check_file(include_str!("aggregates.tsv"), Some(&table));

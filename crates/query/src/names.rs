@@ -13,6 +13,16 @@ use item::*;
 use session::{Reported, Severity, Thd};
 
 impl NameResolver for Lex {
+    fn assigns_variable(&self, items: &Items, name: &[u8]) -> bool {
+        self.set_var_list.iter().any(|&id| match &items[id].kind {
+            ItemKind::Func(f) => {
+                let set = f.imp.as_any().downcast_ref::<item::item_func_var::ItemFuncSetUserVar>();
+                set.is_some_and(|set| set.is_of(name))
+            }
+            _ => false,
+        })
+    }
+
     fn resolve_field(
         &mut self,
         thd: &mut Thd,

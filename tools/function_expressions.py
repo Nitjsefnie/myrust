@@ -104,7 +104,99 @@ def aggregates():
     ]
 
 
-GROUPS = {"aggregates": aggregates, "comparison": comparison, "numeric": numeric}
+TEXTS = ("'abcabc'", "'Abc'", "''", "NULL", "'\u00e4\u00f6\u00fc \u20ac'", "_latin1'abC'", "_binary'abc'", "' a b '", "12.50", "-3", "1e5",
+         "DATE'2020-01-01'", "TIME'10:11:12.5'", "0x4142", "'\U0001f600x'", "TRUE")
+
+
+def lengths():
+    """`item_func.cc`: what is counted or found in a string."""
+    one = "LENGTH({0})|BIT_LENGTH({0})|CHAR_LENGTH({0})|ASCII({0})|ORD({0})|COERCIBILITY({0})|LENGTH({0}) + 1"
+    parts = ("'b'", "''", "NULL", "'C'", "_binary'c'", "'\u20ac'", "1")
+    out = each(one.split("|"), TEXTS)
+    out += each(("LOCATE({1}, {0})", "INSTR({0}, {1})", "LOCATE({1}, {0}, 3)", "POSITION({1} IN {0})", "FIND_IN_SET({1}, {0})", "FIELD({1}, 'x', {0}, 'b')"),
+                TEXTS, parts)
+    out += each(("LOCATE('b', 'abcabc', {0})", "LOCATE('', 'abc', {0})"), ("0", "1", "3", "-1", "4", "5", "NULL", "'2'", "1.6", "18446744073709551615"))
+    out += each(
+        ("FIND_IN_SET({0}, 'a,b,,c')", "FIND_IN_SET({0}, 'a,B,c,')", "FIELD({0}, 'c', 'B', '', 1)"), ("'a'", "'b'", "'c'", "''", "NULL", "'a,b'", "1", "'x'"))
+    return out + ["FIELD(1, 2, 1)", "FIELD(1.5, 1, 1.50)", "FIELD(2, '1', 2e0)", "FIELD(NULL, NULL, 1)", "FIELD(3, NULL, 3)", "FIND_IN_SET('b', '')"]
+
+
+COUNTS = ("0", "1", "2", "-1", "5", "NULL", "'2'", "1.5", "18446744073709551615", "4294967297")
+SHORT = ("'abc'", "'\u00e4\u20ac'", "''", "NULL", "_latin1'aB'", "_binary'xy'", "12.5", "DATE'2020-01-01'", "0x4100", "'a,b,c'")
+
+
+def strings():
+    """`item_strfunc.cc`"""
+    one = "REVERSE({0})|LOWER({0})|UPPER({0})|TRIM({0})|LTRIM({0})|RTRIM({0})|SOUNDEX({0})|HEX({0})|HEX(UNHEX({0}))|TO_BASE64({0})|FROM_BASE64({0})|QUOTE({0})"
+    one += "|CRC32({0})|HEX(COMPRESS({0}))|UNCOMPRESSED_LENGTH({0})|UNCOMPRESS({0})|UNCOMPRESS(COMPRESS({0}))|CHARSET({0})|COLLATION({0})|BIN({0})|OCT({0})"
+    one += "|SHA2({0}, 256)|SHA2({0}, 224)|SHA2({0}, 384)|SHA2({0}, 0)|SHA2({0}, 1)|SHA2({0}, NULL)|HEX(WEIGHT_STRING({0}))|IS_UUID({0})|ETAG({0})"
+    one += "|ETAG({0}, 'x')"
+    one += "|HEX(AES_ENCRYPT({0}, 'key'))|AES_DECRYPT(AES_ENCRYPT({0}, 'key'), 'key')|AES_DECRYPT({0}, 'key')|HEX(CHAR({0}))|HEX(CHAR({0} USING utf8mb4))"
+    one += "|HEX(CHAR({0}, 65))"
+    one += "|CONVERT({0} USING latin1)|CONVERT({0} USING utf8mb4)|CONVERT({0} USING binary)|CONVERT({0} USING ascii)|CAST({0} AS CHAR)|CAST({0} AS CHAR(2))"
+    one += "|CAST({0} AS BINARY)|CAST({0} AS BINARY(2))|CAST({0} AS BINARY(7))|CAST({0} AS CHAR(3) CHARACTER SET latin1)|{0} COLLATE utf8mb4_bin"
+    one += "|{0} COLLATE latin1_bin"
+    one += "|CONCAT({0})|CONCAT({0}, 'x')|CONCAT_WS(',', {0}, 'x')|CONCAT_WS({0}, 'a', 'b', NULL)|TRIM(LEADING 'a' FROM {0})|TRIM(TRAILING 'c' FROM {0})"
+    one += "|CONCAT({0}, 1.5)"
+    one += "|TRIM(BOTH 'ab' FROM {0})|TRIM({0} FROM 'abc')|LOWER({0}) + 1|CONCAT({0}) + 0|ELT({0}, 'a', 'b')|MAKE_SET({0}, 'a', 'b', NULL, 'c')"
+    one += "|HEX(WEIGHT_STRING({0} AS CHAR(3)))"
+    one += "|FORMAT({0}, 2)|FORMAT({0}, 0)|FORMAT({0}, 2, 'de_DE')|UUID_TO_BIN({0})|BIN_TO_UUID({0})|HEX(WEIGHT_STRING({0} AS BINARY(3)))"
+    one += "|HEX(CONCAT({0}, 0x41))"
+    out = each(one.split("|"), TEXTS + ("0", "1", "65", "255", "-5", "'4142'", "'1234567.891'", "1234567.891", "'YWJj'", "12345678901234567890"))
+    many = "LEFT({0}, {1})|RIGHT({0}, {1})|SUBSTRING({0}, {1})|SUBSTRING({0}, {1}, 1)|SUBSTRING({0}, 2, {1})|REPEAT({0}, {1})|LPAD({0}, {1}, '-+')"
+    many += "|RPAD({0}, {1}, '-+')"
+    many += "|INSERT({0}, {1}, 1, 'XY')|INSERT({0}, 1, {1}, 'XY')|SUBSTRING_INDEX({0}, ',', {1})|ELT({1}, {0}, 'b')|LPAD({0}, {1}, '')|RPAD('ab', {1}, {0})"
+    out += each(many.split("|"), SHORT, COUNTS)
+    out += each(("SPACE({0})", "HEX(SPACE({0}))"), COUNTS[:7])
+    out += each(
+        ("SUBSTRING('abcdef', {0}, {1})", "SUBSTRING_INDEX('a.b.c.d', '.', {0})", "SUBSTRING_INDEX(_latin1'aaaa', 'aa', {0})",
+         "SUBSTRING_INDEX(_latin1'a.b.c', '.', {0})"),
+        COUNTS + ("-2", "-3", "3"), ("1", "3", "-1", "NULL"))
+    out += each(
+        ("REPLACE({0}, {1}, 'zz')", "REPLACE({0}, 'b', {1})", "CONCAT({0}, {1})", "INSERT({0}, 2, 1, {1})", "SUBSTRING_INDEX({0}, {1}, 1)",
+         "TRIM({1} FROM {0})"),
+        SHORT, SHORT)
+    out += each(("CONV({0}, {1}, {2})",), ("'ff'", "'-17'", "255", "'zz9'", "18446744073709551615", "'99999999999999999999999'", "0x41", "''", "NULL"),
+                ("10", "16", "-10", "2", "37"), ("10", "16", "-10", "2", "1"))
+    out += each(("EXPORT_SET({0}, 'Y', 'N', {1}, {2})",), ("5", "-1", "NULL", "0"), ("','", "''", "NULL"), ("4", "0", "-1", "65", "NULL"))
+    numbers = ("0", "1234.5", "-1234567.891", "'1234567.8915'", "1e20", "NULL", "-0.5", "999", "1000", "'abc'", "1e300", "99999999999999999999999999.99")
+    out += each(("FORMAT({0}, {1})", "FORMAT({0}, {1}, 'de_CH')", "FORMAT({0}, {1}, 'hi_IN')", "FORMAT({0}, {1}, 'sr_RS')", "FORMAT({0}, {1}, 'nowhere')"),
+                numbers, ("0", "3", "-1", "40", "NULL"))
+    uuid = "'6ccd780c-baba-1026-9564-5b8c656024db'"
+    out += [e.replace("?", uuid) for e in (
+        "HEX(UUID_TO_BIN(?))", "HEX(UUID_TO_BIN(?, 1))", "BIN_TO_UUID(UUID_TO_BIN(?))", "BIN_TO_UUID(UUID_TO_BIN(?, 1), 1)",
+        "BIN_TO_UUID(UUID_TO_BIN(?), TRUE)", "IS_UUID(?)")]
+    out += [
+        "IS_UUID('{6ccd780c-baba-1026-9564-5b8c656024db}')", "IS_UUID('6CCD780CBABA102695645B8C656024DB')", "LENGTH(UUID())", "LENGTH(RANDOM_BYTES(5))",
+        "RANDOM_BYTES(0)",
+        "RANDOM_BYTES(2000)", "RANDOM_BYTES(NULL)", "EXPORT_SET(5, 'Y', 'N')", "EXPORT_SET(5, 'ja', '', '-')", "CONCAT_WS(',', 'a', NULL, '', 'b')",
+        "CONCAT_WS(NULL, 'a', 'b')",
+        "'a' COLLATE nowhere", "1 COLLATE utf8mb4_bin", "_latin1'a' = 'A' COLLATE utf8mb4_bin", "'a' COLLATE utf8mb4_bin = 'A' COLLATE utf8mb4_general_ci",
+        "HEX(CONVERT(x'ff41' USING utf8mb4))", "HEX(CAST(x'ff41' AS CHAR))", "HEX(CHAR(0xff USING utf8mb4))", "CHAR(256, NULL, 65 USING latin1)",
+        "DATABASE()", "USER()", "CURRENT_USER()",
+        "CURRENT_ROLE()", "LOAD_FILE('/etc/nothing')", "UNHEX('4x')", "UNHEX('414')", "UNHEX(414)", "REPEAT('abc', 100000000)", "SPACE(100000000)",
+        "LPAD('a', 100000000, 'b')", "MAKE_SET(5, 'a', 'b', 'c')",
+        "MAKE_SET(-1, 'a')", "MAKE_SET(NULL, 'a')", "ELT(0, 'a')", "ELT(3, 'a', 'b')", "ELT(2, 'a', 5)", "ELT(1, 1.5, 2)", "ELT(2, 1, 2) + 1",
+        "SOUNDEX('Hello World')", "SOUNDEX('123')", "SOUNDEX('\u00e4\u00f6b')",
+        "QUOTE('a\\'b\\\\c')", "QUOTE(x'00411a27')", "REPLACE(TO_BASE64(REPEAT('abc', 40)), '\\n', '|')", "FROM_BASE64('YW Jj\\n')", "FROM_BASE64('YWJ=')",
+        "FROM_BASE64('YQ==')", "FROM_BASE64('YQ=')", "FROM_BASE64('YWJj!')",
+        "TRIM('  a ')", "TRIM(BOTH FROM ' a ')", "TRIM(LEADING FROM ' a ')", "TRIM('\u20ac' FROM '\u20aca\u20ac')", "TRIM(TRAILING 'bc' FROM 'abcbc')",
+        "INSERT('Quadratic', 3, 100, 'What')", "INSERT('abc', 0, 1, 'x')",
+        "HEX(AES_ENCRYPT('a', 'k', 'iv'))", "HEX(AES_ENCRYPT('text', 'a very long key of more than 16 bytes'))", "HEX(AES_ENCRYPT('a', 'b', '', 'hkdf'))",
+        "HEX(AES_ENCRYPT('a', 'b', '', 'hkdf', 'salt', 'info'))",
+        "HEX(AES_ENCRYPT('a', 'b', '', 'pbkdf2_hmac', 'salt', '2000'))", "HEX(AES_ENCRYPT('a', 'b', '', 'pbkdf2_hmac', 'salt', '20'))",
+        "HEX(AES_ENCRYPT('a', 'b', '', 'md5'))", "HEX(AES_ENCRYPT('a', 'b', '', NULL))",
+        "UNCOMPRESS('abcdefgh')", "UNCOMPRESS('abc')", "UNCOMPRESSED_LENGTH(COMPRESS(REPEAT('a', 300)))", "CAST('abc' AS CHAR(0))", "CAST(1.5e0 AS CHAR)",
+        "CAST(-5 AS CHAR(1))", "SHA2('abc', 512)", "VERSION()", "ICU_VERSION()",
+        "LOWER('\u00c4\u0130')", "UPPER('\u00e4\u00df\u0131')", "UPPER(_latin1 x'e4')", "CHARSET(USER())", "COLLATION(1)", "CHARSET(DATE'2020-01-01')",
+        "COERCIBILITY(CONCAT(1, 2))", "COERCIBILITY(CONVERT('a' USING latin1))",
+        "COERCIBILITY('a' COLLATE utf8mb4_bin)", "COERCIBILITY(USER())", "COERCIBILITY(HEX(1))", "CONCAT(_latin1'a', 'b' COLLATE utf8mb4_bin)",
+        "CONCAT(_binary'a', 'b')", "INSERT(NULL, 1, 1, 'a')", "FORMAT(1234.5, 2, NULL)",
+    ]
+    return out
+
+
+GROUPS = {"aggregates": aggregates, "strings": strings, "lengths": lengths, "comparison": comparison, "numeric": numeric}
 
 
 def main():

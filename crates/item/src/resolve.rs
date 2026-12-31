@@ -377,6 +377,7 @@ impl ResolveContext<'_> {
             }
             func.imp.resolve_type(cx, me, &mut func.args)?;
             cx.thd.check_error()?;
+            me.nullable |= func.imp.nullable_in_strict_mode() && cx.thd.is_strict_mode();
             if let Some(tables) = func.imp.not_null_tables(cx.items, &func.args) {
                 me.not_null_tables = tables;
             }
@@ -413,6 +414,9 @@ impl ResolveContext<'_> {
                 Ok(())
             }
             ItemKind::Func(_) => self.with_func(id, |cx, me, func| {
+                if func.imp.propagate_type(me, to) {
+                    return Ok(());
+                }
                 for &arg in &func.args {
                     cx.propagate_type(arg, to)?;
                 }

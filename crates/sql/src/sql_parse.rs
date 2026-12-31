@@ -6,6 +6,8 @@
 use crate::mdl::MdlContext;
 use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_select, sql_table};
 use errors::ER_NOT_SUPPORTED_YET;
+use item::UserLocks;
+use item::item_func_var::UserVars;
 use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Protocol, PsParam};
@@ -24,6 +26,11 @@ pub struct Command<'a> {
 }
 
 impl Dispatcher for Sql {
+    fn cleanup(&self, thd: &mut Thd) {
+        thd.slot::<UserVars>().clear();
+        thd.slot::<UserLocks>().release_all();
+    }
+
     fn query(&self, thd: &mut Thd, protocol: &mut Protocol, query: &[u8], _: &[PsParam<'_>]) -> bool {
         let mut rest = query;
         loop {

@@ -6,13 +6,14 @@
 
 use crate::sql_parse::Command;
 use errors::ER_COLLATION_CHARSET_MISMATCH;
-use item::{CachedValue, ItemKind, Items, OpenTables};
+use item::item_func_var::{ItemFuncSetUserVar, UserVarUpdate};
+use item::{CachedValue, Item, ItemKind, Items, OpenTables, QueryBlockId};
 use parser::{Expr, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList, TxIsolation};
 use query::{Lex, ParseContext, Resolver};
-use session::Reported;
 use session::charset::{CharsetInfo, CollationId};
 use session::set_var::{SetValue, SetVar, SetVarBase, SetVarCollationClient, VarType, sql_set_variables};
 use session::system_variables::global_system_variables;
+use session::{Reported, Thd};
 
 type Assignment = Box<dyn SetVarBase>;
 
@@ -95,7 +96,7 @@ fn assignment(resolver: &mut Resolver, scope: VarType, value: OptionValueKind) -
             opt_expr,
             ..
         } => with_value(resolver, var_type(scope), opt_prefix, name, opt_expr),
-        OptionValueKind::UserVar { .. } => Err(resolver.not_supported("SET @variable")),
+        OptionValueKind::UserVar { name, expr } => user_variable(resolver, &name, expr),
         OptionValueKind::Charset { opt_charset } => {
             let client = opt_charset.unwrap_or_else(default_client);
             Ok(Box::new(SetVarCollationClient {
@@ -131,6 +132,49 @@ fn assignment(resolver: &mut Resolver, scope: VarType, value: OptionValueKind) -
     }
 }
 
+/// `set_var_user`
+struct SetVarUser(Option<UserVarUpdate>);
+
+impl SetVarBase for SetVarUser {
+    fn resolve(&mut self, _: &mut Thd) -> Result<(), Reported> {
+        Ok(())
+    }
+    fn check(&mut self, _: &mut Thd) -> Result<(), Reported> {
+        Ok(())
+    }
+    fn update(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        self.0.take().map_or(Ok(()), |update| update.update(thd))
+    }
+}
+
+fn user_variable(resolver: &mut Resolver, name: &[u8], expr: Expr) -> Result<Assignment, Reported> {
+    let block = top_level_block(resolver)?;
+    let arg = resolver.itemize(&mut ParseContext::new(block), expr)?;
+    let set = ItemFuncSetUserVar::new(name);
+    let mut item = resolver.items.add(Item::func(Box::new(set.clone()), [arg]));
+    resolver.fix_fields(&mut item)?;
+    optimize_subqueries(resolver, block)?;
+    let args = resolver.items.children(item);
+    let update = resolver.eval(|cx| set.check(cx, &args))?;
+    Ok(Box::new(SetVarUser(Some(update))))
+}
+
+fn top_level_block(resolver: &mut Resolver) -> Result<QueryBlockId, Reported> {
+    match resolver.lex.unit {
+        Some(unit) => Ok(resolver.lex[unit].query_blocks[0]),
+        None => resolver.new_top_level_query(),
+    }
+}
+
+fn optimize_subqueries(resolver: &mut Resolver, block: QueryBlockId) -> Result<(), Reported> {
+    for query in resolver.lex[block].inner_query_expressions.clone() {
+        if !resolver.lex[query].optimized {
+            resolver.optimize_expression(query)?;
+        }
+    }
+    Ok(())
+}
+
 fn default_client() -> &'static CharsetInfo {
     let client = global_system_variables().character_set_client;
     client.get().expect("it cannot be NULL")
@@ -160,10 +204,7 @@ fn variable(resolver: &mut Resolver, scope: VarType, name: &[u8], value: SetValu
 
 /// The value of the expression, in the type it is computed in.
 fn value_of(resolver: &mut Resolver, expr: Expr) -> Result<SetValue, Reported> {
-    let block = match resolver.lex.unit {
-        Some(unit) => resolver.lex[unit].query_blocks[0],
-        None => resolver.new_top_level_query()?,
-    };
+    let block = top_level_block(resolver)?;
     let mut item = resolver.itemize(&mut ParseContext::new(block), expr)?;
     if let ItemKind::Field(f) = &resolver.items[item].kind {
         // A name is a word here: `SET default_storage_engine = InnoDB`.
@@ -171,11 +212,7 @@ fn value_of(resolver: &mut Resolver, expr: Expr) -> Result<SetValue, Reported> {
     }
     resolver.fix_fields(&mut item)?;
     resolver.check_cols(item, 1)?;
-    for query in resolver.lex[block].inner_query_expressions.clone() {
-        if !resolver.lex[query].optimized {
-            resolver.optimize_expression(query)?;
-        }
-    }
+    optimize_subqueries(resolver, block)?;
     let unsigned = resolver.items[item].base.unsigned_flag;
     let value = resolver.eval(|cx| cx.val_native(item))?;
     resolver.thd.check_error()?;

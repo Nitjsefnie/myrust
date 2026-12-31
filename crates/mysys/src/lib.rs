@@ -5,10 +5,13 @@
 
 #![allow(non_snake_case, non_upper_case_globals)] // functions and tables keep the names they have in MySQL
 
+pub mod base64;
 pub mod decimal;
+pub mod deflate;
 pub mod dtoa;
 pub mod int2str;
 pub mod integer_digits;
+pub mod my_aes;
 pub mod my_decimal;
 pub mod my_strtoll10;
 pub mod my_systime;

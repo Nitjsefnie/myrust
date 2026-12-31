@@ -100,6 +100,7 @@ stages! {
     stage_updating "updating"
     stage_updating_main_table "updating main table"
     stage_updating_reference_tables "updating reference tables"
+    stage_user_lock "User lock"
     stage_user_sleep "User sleep"
     stage_verifying_table "verifying table"
     stage_waiting_for_gtid_to_be_committed "Waiting for GTID to be committed"

@@ -958,6 +958,9 @@ impl FuncImpl for ItemFuncBit {
             _ => Notation::Operator,
         }
     }
+    fn nullable_in_strict_mode(&self) -> bool {
+        false
+    }
     crate::func_boilerplate!();
     fn resolve_type(
         &mut self,
@@ -2022,4 +2025,317 @@ pub fn real_to_string(v: f64, data_type: FieldType, out: &mut SqlString) {
     let mut buffer = [0; 64];
     let (length, _) = my_gcvt(v, arg, width, &mut buffer);
     out.copy_from(&buffer[..length], my_charset_numeric);
+}
+
+/// `MY_INT32_NUM_DECIMAL_DIGITS`
+const INT32_DIGITS: u32 = 11;
+
+/// Integer functions of one string: name, length of the result, and the value from its bytes and character set.
+macro_rules! of_string {
+    ($($(#[$doc:meta])* $type:ident $name:literal $length:expr, |$s:ident| $value:expr;)*) => {$(
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $type;
+
+        impl FuncImpl for $type {
+            fn func_name(&self) -> &'static str {
+                $name
+            }
+            fn base(&self) -> Base {
+                Base::Int
+            }
+            crate::func_boilerplate!();
+            fn resolve_type(
+                &mut self,
+                cx: &mut ResolveContext,
+                me: &mut ItemBase,
+                args: &mut [ItemId],
+            ) -> Result<(), Reported> {
+                cx.param_type_is_default(args, FieldType::Varchar)?;
+                me.max_length = $length;
+                Ok(())
+            }
+            fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+                let mut buf = Buf::new();
+                if cx.val_str(args[0], &mut buf)?.is_none() {
+                    return Ok(None);
+                }
+                let $s = &*buf;
+                Ok(Some($value))
+            }
+        }
+    )*};
+}
+
+of_string! {
+    ItemFuncLength "length" INT32_DIGITS, |s| s.len() as i64;
+    ItemFuncBitLength "bit_length" INT32_DIGITS, |s| s.len() as i64 * 8;
+    ItemFuncCharLength "char_length" INT32_DIGITS, |s| s.numchars() as i64;
+    ItemFuncAscii "ascii" 4, |s| s.as_bytes().first().map_or(0, |&b| b as i64);
+    /// The first character: the number that its bytes make.
+    ItemFuncOrd "ord" 21, |s| {
+        let bytes = s.as_bytes();
+        let length = if s.charset().use_mb() { s.charset().ismbchar(bytes) } else { 0 };
+        bytes[..length.max(1).min(bytes.len())].iter().fold(0, |v, &b| v << 8 | b as i64)
+    };
+}
+
+/// `COERCIBILITY()`
+#[derive(Clone)]
+pub struct ItemFuncCoercibility;
+
+impl FuncImpl for ItemFuncCoercibility {
+    fn func_name(&self) -> &'static str {
+        "coercibility"
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn null_on_null(&self) -> bool {
+        false
+    }
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_is_default(args, FieldType::Varchar)?;
+        me.max_length = 10;
+        me.nullable = false;
+        Ok(())
+    }
+    fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        Ok(Some(cx.items[args[0]].base.collation.derivation as i64))
+    }
+}
+
+/// `LOCATE()`, `POSITION()`, `INSTR()`: the string, what is looked for, and from which character on.
+#[derive(Clone)]
+pub struct ItemFuncLocate {
+    pub is_instr: bool,
+}
+
+impl FuncImpl for ItemFuncLocate {
+    fn func_name(&self) -> &'static str {
+        if self.is_instr { "instr" } else { "locate" }
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        let strings = args.len().min(2);
+        cx.param_type_is_default(&args[..strings], FieldType::Varchar)?;
+        cx.param_type_is_default(&args[strings..], FieldType::Longlong)?;
+        me.max_length = INT32_DIGITS;
+        me.collation = cx.agg_for_string_result(self.func_name(), &mut args[..1])?;
+        let collation = me.collation;
+        cx.simplify_string_args(&collation, &mut args[1..2])
+    }
+    fn int_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        let cs = me.collation.collation;
+        let (mut haystack, mut needle) = (Buf::new(), Buf::new());
+        if cx.eval_string_arg(cs, args[0], &mut haystack)?.is_none()
+            || cx.eval_string_arg(cs, args[1], &mut needle)?.is_none()
+        {
+            return Ok(None);
+        }
+        let (mut start_byte, mut start_pos) = (0, 0);
+        if let Some(&from) = args.get(2) {
+            match cx.val_int(from)? {
+                None => return Ok(None),
+                Some(from) if from <= 0 => return Ok(Some(0)),
+                Some(from) => start_pos = from - 1,
+            }
+            if start_pos > haystack.numchars() as i64 {
+                return Ok(Some(0));
+            }
+            start_byte = haystack.charpos(start_pos as usize, 0);
+        }
+        if needle.is_empty() {
+            return Ok(Some(start_pos + 1));
+        }
+        let rest = haystack.as_bytes().get(start_byte..).unwrap_or_default();
+        let found = cs.strstr(rest, needle.as_bytes());
+        Ok(Some(found.map_or(0, |found| found.mb_len as i64 + start_pos + 1)))
+    }
+    fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
+        // Both are written as LOCATE, which takes them the other way round.
+        p.text("locate(");
+        p.item(args[1]);
+        p.text(",");
+        p.item(args[0]);
+        for &from in &args[2..] {
+            p.text(",");
+            p.item(from);
+        }
+        p.text(")");
+    }
+}
+
+/// `FIELD()`
+#[derive(Clone)]
+pub struct ItemFuncField {
+    cmp_type: ItemResult,
+}
+
+impl Default for ItemFuncField {
+    fn default() -> ItemFuncField {
+        ItemFuncField {
+            cmp_type: ItemResult::String,
+        }
+    }
+}
+
+impl ItemFuncField {
+    /// The place of the first of the others that equals the first.
+    fn find<T>(
+        cx: &mut EvalContext,
+        args: &[ItemId],
+        mut get: impl FnMut(&mut EvalContext, ItemId) -> Val<T>,
+        is_equal: impl Fn(&T, &T) -> bool,
+    ) -> Val<i64> {
+        let Some(wanted) = get(cx, args[0])? else {
+            return Ok(Some(0));
+        };
+        for (i, &arg) in args.iter().enumerate().skip(1) {
+            if get(cx, arg)?.is_some_and(|v| is_equal(&v, &wanted)) {
+                return Ok(Some(i as i64));
+            }
+        }
+        Ok(Some(0))
+    }
+}
+
+impl FuncImpl for ItemFuncField {
+    fn func_name(&self) -> &'static str {
+        "field"
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_uses_non_param(args, FieldType::Varchar)?;
+        me.nullable = false;
+        me.max_length = INT32_DIGITS;
+        let types = args.iter().map(|&a| cx.result_type(a));
+        self.cmp_type = types.reduce(item_cmp_type).expect("it has two arguments at least");
+        if self.cmp_type == ItemResult::String {
+            me.collation = cx.agg_for_string_result("field", &mut args[..1])?;
+            let collation = me.collation;
+            cx.simplify_string_args(&collation, &mut args[1..])?;
+        }
+        Ok(())
+    }
+    fn int_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        match self.cmp_type {
+            ItemResult::String => {
+                let cs = me.collation.collation;
+                let get = |cx: &mut EvalContext, id| {
+                    let mut buf = Buf::new();
+                    Ok(cx.eval_string_arg(cs, id, &mut buf)?.map(|()| buf))
+                };
+                ItemFuncField::find(cx, args, get, |a, b| strings::sortcmp(a, b, cs) == 0)
+            }
+            ItemResult::Int => ItemFuncField::find(cx, args, |cx, a| cx.val_int(a), |a, b| a == b),
+            ItemResult::Decimal => {
+                ItemFuncField::find(cx, args, |cx, a| cx.val_decimal(a), |a, b| my_decimal_cmp(a, b).is_eq())
+            }
+            _ => ItemFuncField::find(cx, args, |cx, a| cx.val_real(a), |a, b| a == b),
+        }
+    }
+}
+
+/// `FIND_IN_SET()`
+#[derive(Clone, Default)]
+pub struct ItemFuncFindInSet {
+    cmp_collation: DTCollation,
+}
+
+impl FuncImpl for ItemFuncFindInSet {
+    fn func_name(&self) -> &'static str {
+        "find_in_set"
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_is_default(args, FieldType::Varchar)?;
+        me.max_length = INT32_DIGITS;
+        self.cmp_collation = cx.agg_for_comparison("find_in_set", args)?;
+        Ok(())
+    }
+    fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        let mut wanted = Buf::new();
+        if cx.val_str(args[0], &mut wanted)?.is_none() {
+            return Ok(None);
+        }
+        let mut list = Buf::new();
+        if let ItemKind::Field(_) = &cx.items[args[1]].kind
+            && let Some(field) = cx.items.field_of(args[1])
+            && let handler::FieldKind::Set { typelib, .. } = &field.kind
+        {
+            // In a SET the place in its definition counts.
+            let typelib = typelib.clone();
+            let Some(bits) = cx.val_int(args[1])? else {
+                return Ok(None);
+            };
+            let mut names = typelib.names.iter();
+            let place = names.position(|name| name.eq_ignore_ascii_case(wanted.as_bytes()));
+            let place = place.map_or(0, |i| i + 1);
+            return Ok(Some(if place != 0 && bits as u64 & 1 << (place - 1) != 0 {
+                place as i64
+            } else {
+                0
+            }));
+        }
+        if cx.val_str(args[1], &mut list)?.is_none() {
+            return Ok(None);
+        }
+        let cs = self.cmp_collation.collation;
+        let list = list.as_bytes();
+        let (mut begin, mut end, mut position, mut last) = (0, 0, 0, 0);
+        loop {
+            let (length, wc) = cs.mb_wc(&list[end..]);
+            if length <= 0 {
+                let is_empty_at_end = end == begin && wanted.is_empty() && last == ',' as u32;
+                return Ok(Some(if is_empty_at_end { position + 1 } else { 0 }));
+            }
+            last = wc;
+            let next = end + length as usize;
+            let is_separator = wc == ',' as u32;
+            if is_separator || next == list.len() {
+                position += 1;
+                let item_end = if is_separator { end } else { next };
+                if cs.strnncoll(&list[begin..item_end], wanted.as_bytes(), false) == 0 {
+                    return Ok(Some(position));
+                }
+                begin = next;
+            }
+            end = next;
+        }
+    }
 }

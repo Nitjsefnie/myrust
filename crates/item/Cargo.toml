@@ -9,11 +9,14 @@ publish.workspace = true
 [dependencies]
 errors.workspace = true
 handler.workspace = true
+miniz_oxide.workspace = true
 mysys.workspace = true
 protocol.workspace = true
 session.workspace = true
+sha2.workspace = true
 smallvec.workspace = true
 strings.workspace = true
+xxhash-rust.workspace = true
 
 [dev-dependencies]
 parser.workspace = true
