@@ -9,15 +9,21 @@ mod keyuse;
 mod order;
 
 pub use conditions::CondResult;
+pub(crate) use join_plan::find_shortest_key;
 
 use crate::opt_sum::AggregateEvaluated;
+use crate::sql_derived::PLACEHOLDER_TABLE_ROW_ESTIMATE;
 use crate::sql_opt_exec_shared::*;
+use crate::sql_select::{RefSlices, SortClause, SortProperty};
+use crate::sql_tmp_table::ResultFields;
 use crate::sql_union::Executor;
-use crate::{AccessPath, Order, Resolver, Step, TempTableParam};
-use item::{EvalContext, ItemId, ItemKind, QueryBlockId, QueryExpressionId, TableId, TableMap};
+use crate::{AccessPath, Order, Resolver, TempTableParam};
+use crate::{QueryTermType, UNCACHEABLE_DEPENDENT};
+use item::{EvalContext, ItemId, QueryBlockId, QueryExpressionId, TableId, TableMap};
 use session::Reported;
 use session::query_options::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// `HA_POS_ERROR`: no limit.
 pub const HA_POS_ERROR: u64 = u64::MAX;
@@ -36,6 +42,13 @@ pub enum OrderedIndexUsage {
     Void,
     GroupBy,
     OrderBy,
+}
+
+/// `SJ_TMP_TABLE` as a stretch of the plan: from its first table up to `end`, which is not one of them, row positions are looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Weedout {
+    pub first: usize,
+    pub end: usize,
 }
 
 /// `JOIN`: what the optimizer finds out about a query block.
@@ -65,7 +78,24 @@ pub struct Join {
     pub need_tmp_before_win: bool,
     pub ordered_index_usage: OrderedIndexUsage,
     pub tmp_table_param: TempTableParam,
-    pub steps: Vec<Step>,
+    /// The temporary tables behind those of the plan: `qep_tab[primary_tables..]`.
+    pub tmp_tabs: Vec<JoinTab>,
+    pub slices: Arc<RefSlices>,
+    /// `tmp_fields`: the select list as it is read from each of them.
+    pub tmp_fields: Vec<Vec<ItemId>>,
+    /// `JOIN::fields` in the end: what is sent.
+    pub current_fields: Vec<ItemId>,
+    pub streaming_aggregation: bool,
+    pub windowing_steps: bool,
+    /// `m_windows_sort`
+    pub windows_sort: bool,
+    /// ORDER BY was taken from GROUP BY (`order.src`).
+    pub order_is_group: bool,
+    pub having_for_explain: Option<ItemId>,
+    pub explain_flags: Vec<(SortClause, SortProperty)>,
+    pub weedouts: Vec<Weedout>,
+    /// `filesort_pushed_order` of the first table.
+    pub filesort_pushed_order: Vec<Order>,
     /// `sum_funcs`: the aggregates that the rows of this query are added to.
     pub sum_funcs: Vec<ItemId>,
     /// `group_fields`: the expressions a new value of which begins a group.
@@ -113,43 +143,87 @@ pub(crate) struct Optimizer<'r, 'a> {
     pub block: QueryBlockId,
     pub expression: QueryExpressionId,
     pub j: Join,
+    pub result_fields: ResultFields,
 }
 
 impl Resolver<'_> {
     /// `Query_expression::optimize`
     pub fn optimize_expression(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
-        debug_assert!(self.lex[expression].prepared && !self.lex[expression].optimized);
+        self.optimize_expression_for(expression, None)
+    }
+
+    /// `destination`: the derived table that takes the rows.
+    pub(crate) fn optimize_expression_for(
+        &mut self,
+        expression: QueryExpressionId,
+        destination: Option<TableId>,
+    ) -> Result<(), Reported> {
+        if self.lex[expression].optimized {
+            return Ok(());
+        }
         let saved = self.lex.current_query_block;
-        let result = self.optimize_expression_inner(expression);
+        let result = self.optimize_expression_inner(expression, destination);
         self.lex.current_query_block = saved;
         result
     }
 
-    fn optimize_expression_inner(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
+    fn optimize_expression_inner(
+        &mut self,
+        expression: QueryExpressionId,
+        destination: Option<TableId>,
+    ) -> Result<(), Reported> {
         let term = self.lex[expression]
             .query_term
             .expect("the query expression is complete");
-        self.optimize_query_term(expression, term)?;
-        let block = self.lex[term].query_block;
-        // `create_access_paths`: a simple query has the plan of its block.
-        let join = self.lex[block].join.as_mut().expect("it was optimized");
-        self.lex[expression].root_access_path = join.root_access_path.take();
+        let (mut rows, mut cost) = (0u64, 0.0);
+        for block in self.lex[expression].query_blocks.clone() {
+            self.lex.current_query_block = Some(block);
+            self.set_limit(expression, block)?;
+            self.optimize_block(expression, block)?;
+            let join = self.lex[block].join.as_ref().expect("it was optimized");
+            if self.contributes_to_rowcount(expression, block) {
+                let one = self.lex[block].is_implicitly_grouped() || join.group_optimized_away;
+                rows = rows.saturating_add(if one { 1 } else { join.best_rowcount });
+            }
+            cost += join.best_read;
+            (
+                self.lex[expression].estimated_rowcount,
+                self.lex[expression].estimated_cost,
+            ) = (rows, cost);
+        }
+        if self.lex[expression].uncacheable & UNCACHEABLE_DEPENDENT != 0 && rows <= 1 {
+            rows = PLACEHOLDER_TABLE_ROW_ESTIMATE;
+        }
+        let is_simple = self.lex.is_simple(expression);
+        if !is_simple {
+            self.optimize_query_term(expression, term)?;
+            let global = self.lex.global_parameters(expression);
+            self.set_limit(expression, global)?;
+        }
+        (
+            self.lex[expression].estimated_rowcount,
+            self.lex[expression].estimated_cost,
+        ) = (rows, cost);
+        // `use_iterator`: the counters of INTERSECT and EXCEPT stay in a table of their own.
+        let own_table = destination.is_some_and(|t| self.tables[t].set_op.is_none())
+            && matches!(
+                self.lex[term].term_type,
+                QueryTermType::Intersect | QueryTermType::Except
+            );
+        match destination {
+            Some(table) if rows > 1 && !own_table && self.lex.can_materialize_directly_into_result(expression) => {
+                let first = self.lex[expression].query_blocks[0];
+                let calc_found_rows = self.lex[first].active_options & OPTION_FOUND_ROWS != 0;
+                let operands = self.setup_materialize_set_op(term, table, false, calc_found_rows);
+                self.lex[expression].operands = operands;
+            }
+            _ => self.create_access_paths(expression),
+        }
         self.lex[expression].optimized = true;
         if Some(expression) == self.lex.unit {
             self.accumulate_statement_cost();
         }
         Ok(())
-    }
-
-    /// `Query_expression::optimize_set_operand`: the operands before the block that reads their rows.
-    fn optimize_query_term(&mut self, expression: QueryExpressionId, term: crate::QueryTermId) -> Result<(), Reported> {
-        for child in self.lex[term].children.clone() {
-            self.optimize_query_term(expression, child)?;
-        }
-        let block = self.lex[term].query_block;
-        self.lex.current_query_block = Some(block);
-        self.set_limit(expression, block)?;
-        self.optimize_block(expression, block)
     }
 
     /// `accumulate_statement_cost`: what `Last_query_cost` shows.
@@ -199,12 +273,20 @@ impl Resolver<'_> {
     }
 
     /// `Query_block::optimize`
-    fn optimize_block(&mut self, expression: QueryExpressionId, block: QueryBlockId) -> Result<(), Reported> {
+    pub(crate) fn optimize_block(
+        &mut self,
+        expression: QueryExpressionId,
+        block: QueryBlockId,
+    ) -> Result<(), Reported> {
         // MySQL optimizes the subqueries after the block, and one that a constant condition needs when it is evaluated. No subquery's plan
         // depends on that of the block around it, so all of them come first here.
         for inner in self.lex[block].inner_query_expressions.clone() {
-            if !self.lex[inner].optimized {
-                self.optimize_expression(inner)?;
+            match self.lex[inner]
+                .derived_table
+                .filter(|&t| self.lex[t].uses_materialization())
+            {
+                Some(table) => self.optimize_derived(table)?,
+                None => self.optimize_expression(inner)?,
             }
         }
         let b = &self.lex[block];
@@ -226,6 +308,7 @@ impl Resolver<'_> {
             block,
             expression,
             j: join,
+            result_fields: ResultFields::default(),
         };
         let path = optimizer.optimize()?;
         let mut join = optimizer.j;
@@ -238,6 +321,7 @@ impl Resolver<'_> {
     pub(crate) fn attach_having_and_limit(
         &self,
         expression: QueryExpressionId,
+        block: QueryBlockId,
         join: &Join,
         mut path: AccessPath,
     ) -> AccessPath {
@@ -245,7 +329,8 @@ impl Resolver<'_> {
             path = path.filter(having);
         }
         let e = &self.lex[expression];
-        if e.select_limit_cnt != HA_POS_ERROR || e.offset_limit_cnt != 0 {
+        let skip_limit = e.contains_except_all && e.item.is_some() && self.lex.global_parameters(expression) != block;
+        if e.select_limit_cnt != HA_POS_ERROR && !skip_limit || e.offset_limit_cnt != 0 {
             path = path.limit_offset(e.select_limit_cnt, e.offset_limit_cnt, join.calc_found_rows, false);
         }
         path
@@ -255,7 +340,13 @@ impl Resolver<'_> {
 impl Optimizer<'_, '_> {
     /// `JOIN::optimize`
     fn optimize(&mut self) -> Result<AccessPath, Reported> {
-        self.count_field_types();
+        let mut param = TempTableParam {
+            allow_group_via_temp_table: true,
+            ..Default::default()
+        };
+        let fields = self.j.fields.clone();
+        self.count_field_types(&mut param, &fields, false);
+        self.j.tmp_table_param = param;
         let limit = self.r.lex[self.expression].select_limit_cnt;
         let options = self.r.lex[self.block].active_options;
         self.j.select_limit = limit;
@@ -296,7 +387,9 @@ impl Optimizer<'_, '_> {
                     self.j.zero_result_cause = Some("Select tables optimized away");
                     self.j.best_rowcount = 1;
                     let path = AccessPath::fake_single_row();
-                    return Ok(self.r.attach_having_and_limit(self.expression, &self.j, path));
+                    return Ok(self
+                        .r
+                        .attach_having_and_limit(self.expression, self.block, &self.j, path));
                 }
                 AggregateEvaluated::Empty => return Ok(self.zero_rows("No matching min/max row")),
             }
@@ -390,18 +483,10 @@ impl Optimizer<'_, '_> {
         // `send_row_on_empty_set`
         if self.j.implicit_grouping && cause != "Impossible HAVING" {
             let path = AccessPath::zero_rows_aggregated(cause);
-            self.r.attach_having_and_limit(self.expression, &self.j, path)
+            self.r
+                .attach_having_and_limit(self.expression, self.block, &self.j, path)
         } else {
             AccessPath::zero_rows(cause)
         }
-    }
-
-    /// `JOIN::make_sum_func_list`
-    pub(crate) fn make_sum_func_list(&mut self) {
-        let is_own = |&id: &ItemId| {
-            matches!(&self.r.items[id].kind,
-                ItemKind::Sum(s) if s.window.is_none() && s.aggr_query_block.is_none_or(|b| b == self.block))
-        };
-        self.j.sum_funcs = self.j.fields.iter().copied().filter(is_own).collect();
     }
 }

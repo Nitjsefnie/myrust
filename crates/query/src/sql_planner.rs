@@ -432,6 +432,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             let open = &self.o.r.tables[table];
             let (mut found_part, mut null_rejecting_part, mut ref_or_null_part): (KeyPartMap, KeyPartMap, KeyPartMap) =
                 (0, 0, 0);
+            let mut const_part: KeyPartMap = 0;
             let mut table_deps = 0;
             for part in uses.chunk_by(|&a, &b| self.o.j.keyuses[a].keypart == self.o.j.keyuses[b].keypart) {
                 let mut part_deps = 0;
@@ -450,6 +451,9 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                         && open.file.index_flags(&share, key, 0, false) & HA_TABLE_SCAN_ON_NULL != 0
                     {
                         continue;
+                    }
+                    if u.used_tables & !self.o.j.const_table_map == 0 {
+                        const_part |= bit;
                     }
                     found_part |= bit;
                     let column = &share.fields[info.key_part[u.keypart as usize].field_index as usize];
@@ -491,13 +495,16 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             if idx_type > best_type {
                 continue;
             }
-            let (fanout, cost);
+            let (fanout, cost): (f64, f64);
             if all_covered && ref_or_null_part == 0 {
                 if unique && never_null {
                     cost = self.prev_record_reads(idx, table_deps) * open.page_read_cost(1.0);
                     fanout = 1.0;
                 } else {
-                    fanout = if table_deps == 0 {
+                    let quick = &self.o.j.tabs[tab].quick;
+                    fanout = if table_deps == 0 && quick.has(key) {
+                        quick.rows[key as usize] as f64
+                    } else if table_deps == 0 {
                         records as f64 / distinct_keys_est as f64
                     } else if open.has_records_per_key(key, info.key_part.len() - 1) {
                         open.records_per_key(key, info.key_part.len() - 1)
@@ -507,6 +514,14 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                             * (1.0 + (longest - f64::from(info.key_length)) / longest);
                         guess.max(2.0)
                     };
+                    let mut fanout = fanout;
+                    if table_deps != 0 && quick.has(key) {
+                        let parts = make_prev_keypart_map(quick.key_parts[key as usize]);
+                        let rows = quick.rows[key as usize] as f64;
+                        if const_part & parts == parts && quick.n_ranges[key as usize] == 1 {
+                            fanout = fanout.min(rows);
+                        }
+                    }
                     cost = prefix_rowcount * self.find_cost_for_ref(table, key, fanout, worst_seeks);
                 }
             } else if found_part & 1 != 0
@@ -514,7 +529,20 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             {
                 let used_parts = found_part.trailing_ones() as usize;
                 let user_parts = usize::from(info.user_defined_key_parts);
-                let mut rows = if open.has_records_per_key(key, used_parts - 1) {
+                let quick = &self.o.j.tabs[tab].quick;
+                let of_quick = quick.has(key).then(|| {
+                    let k = key as usize;
+                    (quick.rows[k] as f64, quick.key_parts[k] as usize, quick.n_ranges[k])
+                });
+                let or_null = u32::from(ref_or_null_part != 0);
+                let same_range = of_quick.filter(|q| table_deps == 0 && q.1 == used_parts && q.2 == 1 + or_null);
+                let mut rows = if let Some((rows, ..)) = same_range {
+                    rows
+                } else if open.has_records_per_key(key, used_parts - 1) {
+                    if table_deps == 0 && of_quick.is_some_and(|q| q.1 > used_parts) {
+                        // The range uses more parts of the key.
+                        continue;
+                    }
                     open.records_per_key(key, used_parts - 1)
                 } else {
                     let rec_per_key = if open.has_records_per_key(key, user_parts - 1) {
@@ -540,8 +568,15 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                     };
                     guess.trunc()
                 };
-                if ref_or_null_part != 0 {
+                if ref_or_null_part != 0 && same_range.is_none() {
                     rows *= 2.0;
+                }
+                if let Some((of_range, parts, n_ranges)) = of_quick.filter(|_| same_range.is_none())
+                    && parts <= used_parts
+                    && const_part >> parts & 1 != 0
+                    && n_ranges == 1 + u32::from(ref_or_null_part & const_part != 0)
+                {
+                    rows = rows.min(of_range);
                 }
                 fanout = rows;
                 cost = prefix_rowcount * self.find_cost_for_ref(table, key, fanout, worst_seeks);
@@ -594,13 +629,19 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             self.o.j.tabs[tab].found_records as f64,
             self.o.j.tabs[tab].records as f64,
         );
+        let quick_rows = self.o.j.tabs[tab].quick.condition_rows;
         let rows = if self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_COND_FANOUT_FILTER) {
             found * f64::from(self.o.calculate_condition_filter(tab, None, 0, found, !disable_jbuf))
+        } else if self.o.j.tabs[tab].range_scan.is_some() && quick_rows as f64 != found {
+            quick_rows as f64
         } else if found_condition {
             found * 0.75
         } else {
             found
         };
+        if let Some(range) = &self.o.j.tabs[tab].range_scan {
+            return (prefix_rowcount * (range.cost + row_evaluate_cost(found - rows)), rows);
+        }
         let scan = self.o.r.tables[self.o.j.tabs[tab].table()].table_scan_cost();
         let once = scan + row_evaluate_cost(records - rows);
         let times = if disable_jbuf {
@@ -615,7 +656,9 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
     /// `best_access_path`: fills `positions[idx]` with the cheapest way to read a table after those before it.
     fn best_access_path(&mut self, tab: usize, remaining: TableMap, idx: usize, prefix_rowcount: f64) {
         let table = self.o.j.tabs[tab].table();
-        let disable_jbuf = idx == self.o.j.const_tables || !self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL);
+        let disable_jbuf = idx == self.o.j.const_tables
+            || !self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
+            || self.o.has_lateral();
         let mut found_condition = false;
         let no_index = self.o.r.tables[table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0;
         let mut best = None;
@@ -633,8 +676,21 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         let read_before = !remaining & !self.excluded_tables;
         let mut filter_effect = COND_FILTER_ALLPASS;
         let mut uses_jbuf = false;
-        let ref_is_better =
-            rows_fetched < found as f64 && read_cost <= scan_time || scan_on_index && covering && best.is_some();
+        let t = &self.o.j.tabs[tab];
+        // The range is on the same key as the reference, and has no more parts of it.
+        let same_key = best.zip(t.index_range()).is_some_and(|((start, _), range)| {
+            let u = &self.o.j.keyuses[start];
+            let info = &self.o.r.tables[table].share.keys[u.key as usize];
+            let all = u.bound_keyparts == make_prev_keypart_map(info.key_part.len() as u32);
+            let used = if all {
+                u32::MAX
+            } else {
+                u.bound_keyparts.trailing_ones()
+            };
+            range.index == u.key && used >= t.quick.key_parts[u.key as usize]
+        });
+        let on_index = scan_on_index && covering && best.is_some() && t.range_scan.is_none();
+        let ref_is_better = rows_fetched < found as f64 && read_cost <= scan_time || same_key || on_index;
         if !ref_is_better {
             let (scan_cost, rows) = self.calculate_scan_cost(tab, idx, prefix_rowcount, found_condition, disable_jbuf);
             let total = scan_cost + row_evaluate_cost(prefix_rowcount * rows);
@@ -745,12 +801,25 @@ impl Optimizer<'_, '_> {
                 let part = &share.keys[key as usize].key_part[u.keypart as usize];
                 known.set(part.field_index.into());
             }
+        } else if let Some(range) = t.index_range() {
+            // `get_fields_used`
+            let parts = &share.keys[range.index as usize].key_part[..range.num_used_key_parts as usize];
+            parts.iter().for_each(|p| known.set(p.field_index.into()));
         }
         if t.cond_set.is_subset(&known) {
             return COND_FILTER_ALLPASS;
         }
         let records = t.records as f64;
         let mut filter = COND_FILTER_ALLPASS;
+        // Ranges on columns of their own: how many rows they leave is known.
+        for key in (0..share.keys.len()).filter(|&k| t.quick.has(k as u32)) {
+            let parts = &share.keys[key].key_part[..t.quick.key_parts[key] as usize];
+            if parts.iter().any(|p| known.is_set(p.field_index.into())) {
+                continue;
+            }
+            parts.iter().for_each(|p| known.set(p.field_index.into()));
+            filter *= (t.quick.rows[key] as f32 / records as f32).min(1.0);
+        }
         if let Some(cond) = self.j.where_cond {
             let filtering = Filtering {
                 items: self.r.items,

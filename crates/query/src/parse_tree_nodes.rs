@@ -891,6 +891,7 @@ impl Resolver<'_> {
             }),
         };
         self.lex.windows.push(Window {
+            is_last: false,
             name: node.name.as_ref().map(boxed),
             partition_by,
             order_by,
@@ -1111,6 +1112,7 @@ impl Resolver<'_> {
         let mut list = Vec::with_capacity(node.list.len());
         for element in node.list {
             list.push(CommonTableExpr {
+                tmp_tables: Vec::new(),
                 name: boxed(&element.name),
                 column_names: element.column_names.iter().map(boxed).collect(),
                 subq_text: self.lex.text[element.subq_text.range()].into(),

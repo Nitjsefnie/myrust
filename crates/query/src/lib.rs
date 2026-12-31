@@ -8,12 +8,12 @@
 
 mod access_path;
 mod aggregate_check;
-mod filesort;
 mod filtering_effect;
 mod item_buff;
 pub mod iterators;
 mod names;
 mod opt_costmodel;
+mod opt_explain;
 mod opt_sum;
 mod optimizer_switch;
 mod pack_rows;
@@ -23,20 +23,23 @@ mod parse_tree_nodes;
 mod print;
 mod query_result;
 mod query_term;
+mod range_optimizer;
 mod sql_base;
+mod sql_derived;
 mod sql_executor;
 mod sql_lex;
 mod sql_opt_exec_shared;
 mod sql_optimizer;
 mod sql_planner;
 mod sql_resolver;
+mod sql_select;
 mod sql_tmp_table;
 mod sql_union;
-mod tmp_engine;
 mod view;
 
 pub use access_path::*;
-pub use filesort::*;
+pub use iterators::{Filesort, SortField};
+pub use opt_explain::*;
 pub use parse_sql::*;
 pub use parse_tree_nodes::*;
 pub use query_result::*;
@@ -45,9 +48,9 @@ pub use sql_base::{ColumnPos, MarkColumns, field_for_view_update, same_name, sam
 pub use sql_lex::*;
 pub use sql_opt_exec_shared::*;
 pub use sql_optimizer::*;
+pub use sql_select::{RefSlices, SortClause, SortProperty};
 pub use sql_tmp_table::*;
 pub use sql_union::Executor;
-pub use tmp_engine::share_of_columns;
 pub use view::{ViewErrorHandler, ViewRef};
 
 use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};
@@ -137,6 +140,12 @@ impl Lex {
                 }
             }
         }
+    }
+
+    pub(crate) fn expressions_of(&self, items: &Items, block: QueryBlockId) -> Vec<ItemId> {
+        let mut all = self[block].fields.clone();
+        self.expressions_of_block(items, block, &mut all);
+        all
     }
 
     /// The expressions of its clauses, in the order in which MySQL goes through them.

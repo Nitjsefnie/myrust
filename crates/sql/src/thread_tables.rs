@@ -224,6 +224,7 @@ pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
 pub fn close_thread_tables(thd: &mut Thd, tables: &mut OpenTables) {
     let level = thd.in_sub_stmt;
     thd.slot::<UsedTables>().0.retain(|(of, ..)| *of < level);
+    query::close_tmp_tables(thd, tables);
     for (i, table) in tables.tables.drain(..).enumerate() {
         let Some(mut table) = table.and_then(|table| lock_tables::give_back(thd, i, table)) else {
             continue;
@@ -234,11 +235,7 @@ pub fn close_thread_tables(thd: &mut Thd, tables: &mut OpenTables) {
         if table.state.lock_type != ExternalLock::Unlock {
             let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
         }
-        // Temporary tables of the execution are nobody else's.
-        match table.share.db.is_empty() {
-            true => drop(table),
-            false => close_table(thd, table),
-        }
+        close_table(thd, table);
     }
 }
 

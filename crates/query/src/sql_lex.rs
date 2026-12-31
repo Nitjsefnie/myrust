@@ -5,8 +5,9 @@
 //! The query blocks, query expressions and table references of a statement: MySQL's `LEX` with what hangs on it. Each kind lies in a
 //! vector of its own and is named by its index, so that the resolver and the optimizer can change the graph in place.
 
+use crate::iterators::Generation;
 use crate::sql_base::MarkColumns;
-use crate::{AccessPath, Join, ViewRef};
+use crate::{AccessPath, Join, MaterializeOperand, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
@@ -207,10 +208,15 @@ pub struct TableRef {
     pub map: TableMap,
     /// `derived`: the query a derived table, view or common table expression consists of.
     pub derived: Option<QueryExpressionId>,
+    /// It had a query, which was merged.
+    pub was_derived: bool,
     pub derived_column_names: Option<Vec<Box<[u8]>>>,
     pub is_view: bool,
     /// Set with `is_view`.
     pub view: Option<Box<ViewRef>>,
+    /// `check_option`: the condition that a row written through the view has to fulfil, once `prepare_check_option` was called.
+    pub check_option: Option<ItemId>,
+    pub check_option_processed: bool,
     pub is_recursive_reference: bool,
     pub is_table_function: bool,
     pub field_translation: Option<Vec<FieldTranslator>>,
@@ -275,11 +281,15 @@ impl Default for JoinList {
 }
 
 impl TableRef {
+    /// `algorithm`: what the view was made with.
+    pub fn algorithm(&self) -> ViewAlgorithm {
+        self.view.as_ref().map_or(ViewAlgorithm::Undefined, |v| v.algorithm)
+    }
     pub fn is_view_or_derived(&self) -> bool {
-        self.derived.is_some()
+        self.derived.is_some() || self.was_derived
     }
     pub fn is_derived(&self) -> bool {
-        self.derived.is_some() && !self.is_view
+        self.is_view_or_derived() && !self.is_view
     }
     pub fn is_base_table(&self) -> bool {
         !(self.is_view_or_derived() || self.is_table_function || self.is_recursive_reference)
@@ -289,10 +299,6 @@ impl TableRef {
     }
     pub fn uses_materialization(&self) -> bool {
         self.effective_algorithm == ViewAlgorithm::Temptable
-    }
-    /// `is_inner_table_of_outer_join`, `outer_join_nest`
-    pub fn is_inner_table_of_outer_join(&self) -> bool {
-        self.outer_join || self.embedding.is_some()
     }
     pub fn is_sj_nest(&self) -> bool {
         self.is_sj_or_aj_nest && self.join_cond.is_none()
@@ -334,6 +340,15 @@ pub struct QueryExpression {
     /// `m_with_clause`: the common table expressions it defines, by their place in `Lex::with_clauses`.
     pub with_clause: Option<u32>,
     pub root_access_path: Option<AccessPath>,
+    /// `Query_result::estimated_rowcount`, `estimated_cost`
+    pub estimated_rowcount: u64,
+    pub estimated_cost: f64,
+    /// `m_operands`: a set operation that writes into the table of who reads it.
+    pub operands: Vec<MaterializeOperand>,
+    /// `m_contains_except_all`
+    pub contains_except_all: bool,
+    /// How many rows its table has while it is recursive.
+    pub stored_rows: Generation,
 }
 
 /// `PT_with_clause`: `WITH ...` once its query is being taken apart.
@@ -359,6 +374,8 @@ pub struct CommonTableExpr {
     pub subq_node: Option<Box<PtSubquery>>,
     pub references: Vec<TableId>,
     pub recursive: bool,
+    /// `tmp_tables`: the references that have a table of their own, all on the same rows.
+    pub tmp_tables: Vec<TableId>,
 }
 
 /// `Window`: a window as the statement defines or names it.
@@ -372,6 +389,8 @@ pub struct Window {
     pub inherit_from: Option<Box<[u8]>>,
     /// `OVER w`
     pub is_reference: bool,
+    /// It is the last one that is computed.
+    pub is_last: bool,
 }
 
 /// `PT_frame`
@@ -466,6 +485,8 @@ pub struct QueryBlock {
     pub added_non_hidden_fields: usize,
     pub row_value_list: Option<Vec<Vec<ItemId>>>,
     pub is_table_value_constructor: bool,
+    /// The places its columns read from, one for each: they hold the items of the current row (`Item_values_column::set_value`).
+    pub values_slots: Vec<SlotId>,
 
     /// `m_table_list` in the order of `next_local`.
     pub table_list: Vec<TableId>,
@@ -484,6 +505,8 @@ pub struct QueryBlock {
     pub order_list: Vec<Order>,
     pub select_limit: Option<ItemId>,
     pub offset_limit: Option<ItemId>,
+    /// Both together, once their values are known.
+    pub limit_with_offset: u64,
     pub m_limit_1: bool,
     pub m_use_select_limit: bool,
     pub m_internal_limit: bool,
@@ -631,6 +654,8 @@ pub struct Lex {
     pub mark_used_columns: MarkColumns,
     /// `context_analysis_only`: a view, stored program or derived table is only looked at.
     pub context_analysis_only: u8,
+    /// `THD::derived_tables_processing`: the query being resolved is one in FROM, whose columns are marked when they are used.
+    pub derived_tables_processing: bool,
     pub ignore: bool,
     pub is_explain: bool,
     pub safe_to_cache_query: bool,
@@ -803,6 +828,30 @@ impl Lex {
     /// `Query_expression::global_parameters`: the block with the ORDER BY and LIMIT of the whole.
     pub fn global_parameters(&self, expression: QueryExpressionId) -> QueryBlockId {
         self[self[expression].query_term.expect("the query expression is complete")].query_block
+    }
+
+    /// `Table_ref::is_inner_table_of_outer_join`
+    pub fn is_inner_table_of_outer_join(&self, table: TableId) -> bool {
+        let mut nest = Some(table);
+        while let Some(t) = nest {
+            if self[t].outer_join {
+                return true;
+            }
+            nest = self[t].embedding;
+        }
+        false
+    }
+
+    /// `clear_correlated_query_blocks`: the tables of derived tables in it whose rows depend on the row around them.
+    pub fn correlated_tables(&self, expression: QueryExpressionId) -> Vec<TableId> {
+        let depends = |&t: &TableId| {
+            let query = self[t].derived.filter(|_| self[t].uses_materialization());
+            query.is_some_and(|q| self[q].uncacheable & UNCACHEABLE_DEPENDENT != 0)
+        };
+        let blocks = self[expression].query_blocks.iter();
+        blocks
+            .flat_map(|&b| self[b].leaf_tables.iter().copied().filter(depends))
+            .collect()
     }
 
     /// `LEX::push_context`, `pop_context`, `current_context`

@@ -7,9 +7,11 @@ use super::RowIterator;
 use super::basic_row_iterators::no_rows_in_result;
 use crate::item_buff::{CachedItem, update_item_cache_if_changed};
 use crate::pack_rows::TableCollection;
+use crate::sql_select::RefSlices;
 use errors::ER_SUBQUERY_NO_1_ROW;
 use item::{EvalContext, ItemId, ItemKind, PROP_AGGREGATION, PROP_GROUPING_FUNC, PROP_WINDOW_FUNCTION, TableId};
 use session::Reported;
+use std::sync::Arc;
 
 /// `FilterIterator`: the rows for which a condition holds.
 pub struct FilterIterator {
@@ -190,6 +192,9 @@ pub struct AggregateIterator {
     first_row_next_group: Vec<u8>,
     /// `m_save_nullinfo`: the tables that were given a row of NULL for a group without rows, with their NULL bits before.
     saved_null_flags: Vec<(TableId, Vec<u8>)>,
+    /// `m_output_slice`: where the result finds the values of the group.
+    slices: Arc<RefSlices>,
+    output_slice: Option<usize>,
 }
 
 impl AggregateIterator {
@@ -201,6 +206,7 @@ impl AggregateIterator {
         fields: Vec<ItemId>,
         leaf_tables: Vec<TableId>,
         tables: TableCollection,
+        slices: Arc<RefSlices>,
     ) -> AggregateIterator {
         AggregateIterator {
             source,
@@ -214,6 +220,8 @@ impl AggregateIterator {
             first_row_this_group: Vec::new(),
             first_row_next_group: Vec::new(),
             saved_null_flags: Vec::new(),
+            slices,
+            output_slice: None,
         }
     }
 
@@ -250,16 +258,8 @@ impl AggregateIterator {
     }
 }
 
-impl RowIterator for AggregateIterator {
-    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
-        // It may have been left before its last row.
-        self.restore_fields(cx);
-        self.source.init(cx)?;
-        self.state = AggregateState::ReadingFirstRow;
-        Ok(())
-    }
-
-    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+impl AggregateIterator {
+    fn read_group(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
         match self.state {
             AggregateState::ReadingFirstRow => {
                 if !self.source.read(cx)? {
@@ -299,6 +299,25 @@ impl RowIterator for AggregateIterator {
             }
             self.add_row(cx)?;
         }
+    }
+}
+
+impl RowIterator for AggregateIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        // It may have been left before its last row.
+        self.restore_fields(cx);
+        self.source.init(cx)?;
+        self.output_slice = (!self.is_implicit).then(|| self.slices.current());
+        self.state = AggregateState::ReadingFirstRow;
+        Ok(())
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let found = self.read_group(cx);
+        if let Some(slice) = self.output_slice {
+            self.slices.set(cx.items, slice);
+        }
+        found
     }
 
     fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {

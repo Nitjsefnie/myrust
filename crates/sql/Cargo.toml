@@ -23,6 +23,7 @@ strings.workspace = true
 
 [dev-dependencies]
 heap.workspace = true
+temptable.workspace = true
 
 [lints]
 workspace = true

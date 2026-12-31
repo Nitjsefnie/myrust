@@ -41,16 +41,7 @@ impl Resolver<'_> {
         let first = self.lex[expression].query_blocks[0];
         let context = self.lex[first].context.unwrap();
         self.lex[context].resolve_in_select_list = true;
-        if !self.lex.is_simple(expression) {
-            let term = self.lex[expression]
-                .query_term
-                .expect("the query expression is complete");
-            return self.prepare_query_term(term, added_options, removed_options);
-        }
-        let session = self.thd.variables.option_bits;
-        self.lex[first].make_active_options(session, added_options, removed_options);
-        self.lex.current_query_block = Some(first);
-        self.prepare_block(first)
+        self.prepare_top_term(expression, added_options, removed_options)
     }
 
     // Query blocks.
@@ -58,7 +49,7 @@ impl Resolver<'_> {
     /// `Query_block::prepare`
     pub(crate) fn prepare_block(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         if self.lex[block].is_table_value_constructor {
-            return Err(self.not_supported("a table value constructor (VALUES ROW)"));
+            return self.prepare_values(block);
         }
         if !self.lex[block].windows.is_empty() {
             return Err(self.not_supported("window functions"));
@@ -70,7 +61,9 @@ impl Resolver<'_> {
         let nest = self.lex[block].table_nest.clone();
         self.propagate_nullability(&nest, false);
 
-        self.lex.mark_used_columns = MarkColumns::Read;
+        // The columns that a derived table selects are marked when they are used, or all if it is materialized.
+        let marks = !self.lex.derived_tables_processing || self.lex[expression].item.is_some();
+        self.lex.mark_used_columns = if marks { MarkColumns::Read } else { MarkColumns::None };
         self.lex[block].is_item_list_lookup = false;
         self.setup_tables(block)?;
         if self.lex[block].table_func_count > 0 {
@@ -90,6 +83,7 @@ impl Resolver<'_> {
         self.setup_base_ref_items(block);
         self.setup_fields(block, true)?;
         self.lex[block].resolve_place = ResolvePlace::None;
+        self.lex.mark_used_columns = MarkColumns::Read;
 
         let level = 1 << self.lex[block].nest_level;
         let saved_allow_sum_func = self.lex.allow_sum_func;
@@ -163,6 +157,103 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// `Query_block::prepare_values`: `VALUES ROW(…), ROW(…)`.
+    fn prepare_values(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        self.resolve_table_value_constructor_values(block)?;
+        self.setup_tables(block)?;
+        let count = self.lex[block].fields.len();
+        if self.lex[block].is_ordered() {
+            self.setup_order(block)?;
+        }
+        self.lex[block].hidden_order_field_count = self.lex[block].fields.len() - count;
+        self.resolve_limits(block)?;
+        let expression = self.lex[block].master.expect("it is part of a query");
+        if self.lex[expression].item.is_some() && !self.lex.is_view_context_analysis() {
+            self.remove_redundant_subquery_clauses(block);
+        }
+        Ok(())
+    }
+
+    /// `resolve_table_value_constructor_values`
+    fn resolve_table_value_constructor_values(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        let mut rows = self.lex[block].row_value_list.clone().expect("it has rows");
+        let degree = rows[0].len();
+        for (i, row) in rows.iter_mut().enumerate() {
+            if row.len() != degree {
+                return Err(self.thd.my_error(ER_WRONG_VALUE_COUNT_ON_ROW, &[(i as u64 + 1).into()]));
+            }
+            if row.is_empty() {
+                return Err(self.thd.my_error(ER_TABLE_VALUE_CONSTRUCTOR_MUST_HAVE_COLUMNS, &[]));
+            }
+            for item in row {
+                if matches!(self.items[*item].kind, ItemKind::DefaultValue(_)) {
+                    return Err(self.thd.my_error(ER_TABLE_VALUE_CONSTRUCTOR_CANNOT_HAVE_DEFAULT, &[]));
+                }
+                self.fix_fields(item)?;
+                self.check_cols(*item, 1)?;
+                if self.items[*item].base.data_type == FieldType::Invalid {
+                    self.items_context().propagate_default_type(*item, FieldType::Varchar)?;
+                }
+            }
+        }
+        let mut fields = rows[0].clone();
+        if rows.len() > 1 {
+            let context = self.lex[block].context.expect("every block has one");
+            for (i, field) in fields.iter_mut().enumerate() {
+                let mut of_column: Vec<_> = rows.iter().map(|row| row[i]).collect();
+                let slot = self.items.add_slot(of_column[0]);
+                self.lex[block].values_slots.push(slot);
+                let ident = ItemIdent {
+                    context: context.0,
+                    ..Default::default()
+                };
+                let target = self.items.new_ref(slot, RefKind::Direct, ident);
+                let mut base = ItemBase {
+                    fixed: true,
+                    collation: self.items[of_column[0]].base.collation,
+                    ..Default::default()
+                };
+                self.items_context()
+                    .aggregate_type(&mut base, "UNION", &mut of_column)?;
+                base.nullable = of_column.iter().any(|&c| self.items[c].base.nullable);
+                base.used_tables = RAND_TABLE_BIT;
+                *field = self.items.add(Item {
+                    base,
+                    kind: ItemKind::ValuesColumn(target),
+                });
+            }
+        }
+        for (i, &field) in fields.iter().enumerate() {
+            self.items[field].base.item_name.set(format!("column_{i}").as_bytes());
+        }
+        self.lex[block].fields = fields.clone();
+        self.lex[block].row_value_list = Some(rows);
+        self.setup_base_ref_items(block);
+        for (i, field) in fields.into_iter().enumerate() {
+            let slot = self.lex[block].base_ref_items[i];
+            self.items.set_slot(slot, field);
+        }
+        Ok(())
+    }
+
+    /// `allow_merge_derived`: not in a subquery of a statement that changes rows.
+    fn may_merge_derived(&self, block: QueryBlockId, expression: QueryExpressionId) -> bool {
+        let Some(outer) = self
+            .lex
+            .outer_query_block(block)
+            .filter(|_| self.lex[expression].item.is_some())
+        else {
+            return true;
+        };
+        match self.lex.outer_query_block(outer) {
+            None => matches!(
+                self.lex.sql_command,
+                session::Sqlcom::Select | session::Sqlcom::SetOption
+            ),
+            Some(_) => self.lex[outer].allow_merge_derived,
+        }
+    }
+
     /// `propagate_nullability`: tables on the inner side of outer joins can be NULL-complemented.
     pub fn propagate_nullability(&mut self, nest: &[TableId], nullable: bool) {
         for &t in nest {
@@ -187,16 +278,13 @@ impl Resolver<'_> {
         }
     }
 
-    /// `Query_block::setup_tables`
+    /// `Query_block::setup_tables`, `resolve_placeholder_tables`
     pub fn setup_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
-        for table in self.lex[block].table_list.clone() {
-            if self.lex[table].derived.is_some() {
-                self.resolve_derived(table)?;
-                self.lex.current_query_block = Some(block);
-            }
-        }
+        let expression = self.lex[block].master.expect("it is part of a query");
+        self.lex[block].allow_merge_derived = self.may_merge_derived(block, expression);
         let tables = self.lex[block].table_list.clone();
-        self.setup_tables_of(block, &tables)
+        self.setup_tables_of(block, &tables)?;
+        self.resolve_placeholder_tables(block)
     }
 
     /// `Query_block::setup_tables` of these tables, which for INSERT is the one that it writes alone.
@@ -269,7 +357,7 @@ impl Resolver<'_> {
 
     /// `setup_fields` of the select list.
     fn setup_fields(&mut self, block: QueryBlockId, split_sum_funcs: bool) -> Result<(), Reported> {
-        let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::Read);
+        let saved_mark = self.lex.mark_used_columns;
         let saved_allow_sum_func = self.lex.allow_sum_func;
         self.lex.allow_sum_func |= 1 << self.lex[block].nest_level;
         self.lex.where_ = DEFAULT_WHERE;
@@ -812,6 +900,9 @@ impl Resolver<'_> {
         {
             self.check_only_full_group_by(block)?;
         }
+        if self.lex.outer_query_block(block).is_none() {
+            self.push_conditions_to_derived_tables(block)?;
+        }
         Ok(())
     }
 
@@ -1052,15 +1143,16 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// `guaranteed_one_row`: a query without FROM, WHERE and the like, or an aggregation of the whole.
+    /// `guaranteed_one_row`: a query without FROM, WHERE and the like.
     fn guaranteed_one_row(&self, block: QueryBlockId) -> bool {
         let b = &self.lex[block];
-        b.having_cond.is_none()
+        !b.has_tables()
+            && b.where_cond.is_none()
+            && b.having_cond.is_none()
             && b.qualify_cond.is_none()
+            && b.olap == OlapType::Unspecified
             && b.offset_limit.is_none()
             && (!b.has_limit() || b.m_limit_1)
-            && ((b.source_table_is_one_row() && b.where_cond.is_none() && !b.is_explicitly_grouped())
-                || b.is_implicitly_grouped())
     }
 
     /// `and_conds`

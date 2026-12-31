@@ -213,6 +213,7 @@ fn statements_end_as_on_mysql() {
     std::fs::create_dir(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();
     sql::handler::ha_initialize_handlerton(Arc::new(Innodb));
+    sql::handler::ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
     dd::bootstrapper::init_files(".".as_ref()).unwrap();
     let mut thd = Thd::new(1);
     (thd.security_ctx.priv_user, thd.security_ctx.priv_host) = (b"root".to_vec(), b"localhost".to_vec());

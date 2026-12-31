@@ -117,6 +117,7 @@ fn statements_answer_as_on_mysql() {
     std::fs::create_dir(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();
     sql::handler::ha_initialize_handlerton(Arc::new(heap::HeapHton));
+    sql::handler::ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
     dd::bootstrapper::init_files(".".as_ref()).unwrap();
     let listener = Listener::default();
     let mut number = 1;

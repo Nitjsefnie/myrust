@@ -436,10 +436,10 @@ pub(crate) fn is_updatable_view(r: &Resolver, name: &TableName, algorithm: dd::E
     let tables = &r.lex[block].table_list;
     let not_updatable = |t: &TableRef| {
         let view = t.view.as_ref();
-        t.derived.is_some() && view.is_none_or(|view| !view.updatable_view)
+        t.is_view_or_derived() && view.is_none_or(|view| !view.updatable_view)
     };
     let mut is_updatable = tables.iter().any(|&t| !(r.lex[t].is_view && not_updatable(&r.lex[t])));
-    is_updatable &= !tables.iter().any(|&t| r.lex[t].is_inner_table_of_outer_join());
+    is_updatable &= !tables.iter().any(|&t| r.lex.is_inner_table_of_outer_join(t));
     // A column of a table that can be changed.
     is_updatable &= visible_fields(r, block)
         .into_iter()

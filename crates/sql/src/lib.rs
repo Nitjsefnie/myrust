@@ -12,6 +12,7 @@ pub mod handler;
 pub mod lock;
 mod lock_tables;
 pub mod mdl;
+mod opt_explain;
 mod select_into;
 mod set_var;
 pub mod sql_alter;

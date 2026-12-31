@@ -25,17 +25,19 @@ impl Optimizer<'_, '_> {
         if self.j.where_cond.is_some() {
             return Ok(AggregateEvaluated::Regular);
         }
-        let (mut row_count, mut exact) = (1u64, true);
+        let (mut row_count, mut exact, mut tables_filled) = (1u64, true, true);
         let (mut inner_tables, mut used_tables, mut removed_tables) = (0, 0, 0);
         for table in self.r.lex[self.block].leaf_tables.clone() {
             let t = &self.r.lex[table];
-            if t.is_inner_table_of_outer_join() {
+            if self.r.lex.is_inner_table_of_outer_join(table) {
                 inner_tables |= t.map;
             } else {
                 used_tables |= t.map;
             }
+            let is_materialized = t.uses_materialization();
             let open = &mut self.r.tables[table];
-            if open.state.cached_table_flags & HA_STATS_RECORDS_IS_EXACT == 0 {
+            tables_filled &= !is_materialized;
+            if open.state.cached_table_flags & HA_STATS_RECORDS_IS_EXACT == 0 || !tables_filled {
                 exact = false;
                 continue;
             }

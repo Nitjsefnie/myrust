@@ -168,25 +168,24 @@ impl Optimizer<'_, '_> {
             })
     }
 
-    /// `create_order_from_distinct`: the select list as GROUP BY, in the order of ORDER BY as far as it goes; and whether that has more.
-    pub(crate) fn create_order_from_distinct(&mut self, skip_aggregates: bool) -> (Vec<Order>, bool) {
-        let mut group: Vec<Order> = Vec::new();
-        let mut all_used = true;
-        for order in &self.j.order {
-            if order.in_field_list {
-                group.push(order.clone());
-            } else {
-                all_used = false;
-            }
-        }
-        let mut place = 0;
-        for &item in &self.j.fields {
+    /// `create_order_from_distinct` for GROUP BY.
+    fn create_order_from_distinct(&mut self, skip_aggregates: bool) -> (Vec<Order>, bool) {
+        let (order, fields) = (self.j.order.clone(), self.j.fields.clone());
+        self.order_from_distinct(&order, &fields, skip_aggregates)
+    }
+
+    /// `create_order_from_distinct`: the select list as GROUP BY, in the order of `list` as far as it goes; and whether that has more.
+    pub(crate) fn order_from_distinct(
+        &self,
+        list: &[Order],
+        fields: &[ItemId],
+        skip_aggregates: bool,
+    ) -> (Vec<Order>, bool) {
+        let mut group: Vec<Order> = list.iter().filter(|o| o.in_field_list).cloned().collect();
+        let all_used = group.len() == list.len();
+        let visible = fields.iter().filter(|&&f| !self.r.items[f].base.hidden);
+        for (&item, &slot) in visible.zip(&self.r.lex[self.block].base_ref_items) {
             let base = &self.r.items[item].base;
-            if base.hidden {
-                continue;
-            }
-            let slot = self.r.lex[self.block].base_ref_items[place];
-            place += 1;
             let is_known = |g: &Order| {
                 let of_group = self.r.items.slot(g.item);
                 of_group == item || self.r.items.eq(of_group, item)

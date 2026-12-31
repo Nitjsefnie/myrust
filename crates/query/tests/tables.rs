@@ -163,6 +163,7 @@ impl Database {
         let mut lex = Lex {
             text: sql.as_bytes().into(),
             yacc_lock_type: ThrLockType::ReadDefault,
+            sql_command: session::Sqlcom::Select,
             ..Default::default()
         };
         let listener = Listener::default();
@@ -219,6 +220,7 @@ impl Database {
                 self.tables.push((name, table));
             }
         }
+        close_tmp_tables(thd, &mut tables);
         let reads = thd.shared.status.clone_reads();
         let reads: Vec<_> = (0..7).map(|i| (reads[i] - status[i]).to_string()).collect();
         let cost = format!("{:.6}", thd.shared.status.last_query_cost().get());
@@ -272,6 +274,7 @@ fn is_same_but_for_order(found: &[&String], expected: &[&str], sql: &str) -> boo
 
 /// `compared`: which letters of the file; `known`: how many queries are known to differ.
 fn check_file(path: &'static str, cases: &str, compared: &str, known: usize) {
+    handler::ha_install_engine(Arc::new(temptable::TemptableHton));
     let mut thd = Thd::new(1);
     let mut database = Database {
         path,

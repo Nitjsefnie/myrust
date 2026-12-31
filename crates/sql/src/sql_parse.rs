@@ -4,6 +4,7 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
+use crate::opt_explain::SqlCmdExplain;
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
@@ -15,7 +16,7 @@ use errors::{ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_NOT_SUPPORTED_YET};
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::EnumSpType;
-use parser::{Parsed, ParserOptions, PtShow, Statement};
+use parser::{ExplainFormatType, Explainable, Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
@@ -238,6 +239,27 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         } => sql_prepare::sql_execute(command, &prepared_stmt_name, &params),
         Statement::DeallocatePrepare { prepared_stmt_name } => {
             sql_prepare::sql_deallocate(command, &prepared_stmt_name)
+        }
+        Statement::Explain(explain) => {
+            let traditional = match explain.options.explain_format_type {
+                Some(format) => format == ExplainFormatType::Traditional,
+                // `traditional_strict` has the number 1.
+                None => command.thd.variables.explain_format < 2,
+            };
+            let refused = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
+            match explain.explainable {
+                Explainable::Statement(_) if !traditional || explain.options.is_analyze => {
+                    refused(command.thd, "EXPLAIN in this format")
+                }
+                Explainable::Statement(inner) => match command_of(*inner) {
+                    Ok((Sqlcom::Select, make_cmd)) => {
+                        let explained: MakeCmd = Box::new(|r| Ok(Box::new(SqlCmdExplain(make_cmd(r)?))));
+                        sql_select::execute(command, Sqlcom::Select, explained)
+                    }
+                    _ => refused(command.thd, "EXPLAIN of this statement"),
+                },
+                _ => refused(command.thd, "EXPLAIN FOR CONNECTION"),
+            }
         }
         Statement::Set(set) => set_var::execute(command, *set),
         Statement::Show(show) => sql_show::execute(command, *show),

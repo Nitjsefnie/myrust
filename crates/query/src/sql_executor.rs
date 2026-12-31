@@ -4,10 +4,12 @@
 //! From the order of the tables and their conditions to the tree of access paths.
 //! Not here: semijoins, batched key access, derived tables, UPDATE and DELETE.
 
-use crate::AccessPath;
-use crate::iterators::{HashJoinCondition, JoinKind};
+use crate::Resolver;
+use crate::access_path::*;
+use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind};
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::sql_opt_exec_shared::*;
+use crate::sql_optimizer::HA_POS_ERROR;
 use crate::sql_optimizer::Optimizer;
 use item::item_cmpfunc::{ItemFuncComparison, TrigType};
 use item::*;
@@ -121,10 +123,43 @@ impl Optimizer<'_, '_> {
             ),
             JoinType::Const | JoinType::System => AccessPath::const_table(table),
             JoinType::IndexScan => AccessPath::index_scan(table, t.index, use_order, t.reversed_access),
-            _ => AccessPath::table_scan(table),
+            _ if t.range_scan.is_some() && t.use_quick != QuickType::DynamicRange => {
+                *t.range_scan.clone().expect("just asked")
+            }
+            _ => match &self.r.lex[table] {
+                r if r.is_recursive_reference => {
+                    let block = r.query_block.expect("it stands in a query");
+                    let expression = self.r.lex[block].master.expect("it is part of a query");
+                    let stored_rows = self.r.lex[expression].stored_rows.clone();
+                    AccessPath::new(AccessPathKind::FollowTail { table, stored_rows }, -1.0)
+                }
+                _ => AccessPath::table_scan(table),
+            },
         };
         self.set_table_cost(tab, false, &mut path);
         path
+    }
+
+    /// `GetTableAccessPath`: a table of a query is filled first.
+    fn table_path_with_materialization(&mut self, tab: usize) -> AccessPath {
+        let path = self.table_access_path(tab);
+        let table = self.j.tabs[tab].table();
+        let t = &self.r.lex[table];
+        if t.derived.is_none() || !t.uses_materialization() {
+            return path;
+        }
+        let rematerialize = self.j.tabs[tab].dependent != 0 && self.j.tabs[tab].invalidators.is_empty();
+        let expression = t.derived.expect("just asked");
+        let depends = self.r.lex[expression].uncacheable & crate::UNCACHEABLE_DEPENDENT != 0;
+        let invalidators = self.j.tabs[tab].invalidators.clone();
+        let (rows, cost) = (path.num_output_rows, path.cost);
+        let mut made = self
+            .r
+            .access_path_for_derived_table(table, rematerialize || depends, invalidators, path);
+        if made.num_output_rows < 0.0 {
+            (made.num_output_rows, made.cost) = (rows, cost);
+        }
+        made
     }
 
     fn set_table_cost(&self, tab: usize, after_filter: bool, path: &mut AccessPath) {
@@ -309,7 +344,7 @@ impl Optimizer<'_, '_> {
                 i = end;
                 continue;
             }
-            let mut table_path = self.table_access_path(tab);
+            let mut table_path = self.table_path_with_materialization(tab);
             let inside = self.j.tabs[tab].first_inner.is_some();
             let left_tables = if inside {
                 self.tables_between(upper_first, first)
@@ -339,7 +374,7 @@ impl Optimizer<'_, '_> {
                 *outer |= self.r.items[item].base.used_tables;
             }
             if let Some(filesort) = &self.j.tabs[tab].filesort {
-                table_path = table_path.sort((**filesort).clone(), false);
+                table_path = table_path.sort((**filesort).clone());
             }
             path = Some(match path {
                 None => table_path,
@@ -374,20 +409,250 @@ impl Optimizer<'_, '_> {
         Some(self.j.tabs[self.j.best_ref[i]].last_inner? + 1)
     }
 
+    /// A temporary table of the plan as it is read.
+    fn tmp_table_path(&self, table: TableId) -> AccessPath {
+        AccessPath::table_scan(table)
+    }
+
     /// `create_root_access_path_for_join`
     pub(crate) fn create_root_access_path(&mut self) -> Result<AccessPath, Reported> {
         let mut path;
         let (first, last) = (self.j.const_tables, self.j.primary_tables);
         if first == last {
             path = AccessPath::fake_single_row();
+            if self.r.lex[self.block].is_table_value_constructor {
+                let rows = self.r.lex[self.block].row_value_list.as_ref().map_or(1, Vec::len);
+                self.j.best_rowcount = rows as u64;
+                path = AccessPath::new(AccessPathKind::TableValueConstructor { block: self.block }, rows as f64);
+            }
             if let Some(cond) = self.j.where_cond {
                 path = path.filter(cond);
+            }
+            let is_materialized = self
+                .j
+                .tmp_tabs
+                .first()
+                .is_some_and(|t| t.op_type == OpType::Materialize);
+            if last > 0 && is_materialized {
+                path = self.materialize_tab(path, 0);
             }
         } else {
             path = self.connect_joins(first, first, last, false, None, &mut 0)?;
         }
-        path = self.attach_steps(path);
+        let start = usize::from(first == last);
+        for i in start..self.j.tmp_tabs.len() {
+            path = self.attach_tmp_tab(path, i);
+        }
+        if self.aggregates_at_end() {
+            path = self.aggregate_path(path, None);
+        }
         let join = &self.j;
-        Ok(self.r.attach_having_and_limit(self.expression, join, path))
+        Ok(self.r.attach_having_and_limit(self.expression, self.block, join, path))
+    }
+
+    /// `NewAggregateAccessPath`: of the groups that a temporary table takes, or of the result.
+    fn aggregate_path(&self, child: AccessPath, tab: Option<usize>) -> AccessPath {
+        let (sum_funcs, fields) = match tab {
+            Some(tab) => {
+                let param = self.j.tmp_tabs[tab].tmp_table_param.as_ref().expect("it has a table");
+                let sums = param.items_to_copy.iter().map(|(i, _)| *i).filter(|&i| self.is_sum(i));
+                (sums.collect(), self.j.fields.clone())
+            }
+            None => (self.j.sum_funcs.clone(), self.j.current_fields.clone()),
+        };
+        let group_fields = match self.j.implicit_grouping {
+            true => Vec::new(),
+            false => self.j.group_fields.clone(),
+        };
+        AccessPath::new(
+            AccessPathKind::Aggregate(Box::new(AggregatePath {
+                child,
+                group_fields,
+                sum_funcs,
+                fields,
+            })),
+            -1.0,
+        )
+    }
+
+    fn materialize_tab(&self, path: AccessPath, i: usize) -> AccessPath {
+        let tab = &self.j.tmp_tabs[i];
+        let param = tab.tmp_table_param.as_ref().expect("it has a table");
+        AccessPath::materialize(MaterializePath {
+            operands: vec![MaterializeOperand::single(
+                path,
+                self.block,
+                Some(param.items_to_copy.clone()),
+            )],
+            table: tab.table(),
+            table_path: self.tmp_table_path(tab.table()),
+            cte: None,
+            unit: Some(self.expression),
+            ref_slice: tab.ref_item_slice,
+            rematerialize: true,
+            limit_rows: param.end_write_records,
+            reject_multiple_rows: false,
+            invalidators: Vec::new(),
+        })
+    }
+
+    /// What one temporary table does to the rows below it.
+    fn attach_tmp_tab(&mut self, mut path: AccessPath, i: usize) -> AccessPath {
+        let tab = self.j.tmp_tabs[i].clone();
+        let table = tab.table();
+        let param = tab.tmp_table_param.clone().expect("it has a table");
+        if tab.op_type == OpType::AggregateThenMaterialize && !param.precomputed_group_by {
+            path = self.aggregate_path(path, Some(i));
+        }
+        let into_table = tab.op_type == OpType::AggregateIntoTmpTable;
+        if let Some(having) = tab.having.filter(|_| !into_table) {
+            path = path.filter(having);
+        }
+        let mut filesort = tab.filesort.clone();
+        let (mut dup_filesort, mut limit_1) = (None, false);
+        if tab.needs_duplicate_removal {
+            let slice = tab.ref_item_slice.expect("its rows are read by items of their own");
+            (dup_filesort, limit_1) = self.duplicate_removal(slice, table, &mut filesort);
+        }
+        if into_table {
+            let sums = self.sums_of(table);
+            let aggregate = TemptableAggregatePath {
+                child: path,
+                param: (*param).clone(),
+                table,
+                table_path: self.tmp_table_path(table),
+                ref_slice: tab.ref_item_slice.expect("its rows are read by items of their own"),
+                sums,
+            };
+            path = AccessPath::new(AccessPathKind::TemptableAggregate(Box::new(aggregate)), -1.0);
+            if let Some(having) = tab.having {
+                path = path.filter(having);
+            }
+        } else {
+            let first_sort = dup_filesort.as_ref().or(filesort.as_deref());
+            // `MaterializeIsDoingDeduplication`
+            let deduplicates = !self.r.tables[table].share.keys.is_empty() || self.r.tables[table].hash_field.is_some();
+            let streams =
+                first_sort.is_some_and(|s| s.using_addon_fields(self.r.items, self.r.tables)) && !deduplicates;
+            path = if streams {
+                AccessPath::stream(StreamPath {
+                    child: path,
+                    block: self.block,
+                    table,
+                    items_to_copy: param.items_to_copy.clone(),
+                    ref_slice: tab.ref_item_slice,
+                })
+            } else {
+                self.materialize_tab(path, i)
+            };
+        }
+        if let Some(cond) = tab.condition {
+            path = path.filter(cond);
+        }
+        if limit_1 {
+            path = path.limit_offset(1, 0, false, false);
+        } else if let Some(sort) = dup_filesort {
+            path = path.sort(sort);
+        }
+        match filesort {
+            Some(sort) => path.sort(*sort),
+            None => path,
+        }
+    }
+
+    /// The aggregates whose groups are rows of this table, each with an item for its column.
+    fn sums_of(&mut self, table: TableId) -> Vec<(ItemId, ItemId)> {
+        let mut found = Vec::new();
+        for sum in self.j.sum_funcs.clone() {
+            if let Some(&(t, column)) = self.result_fields.get(&sum)
+                && t == table
+            {
+                found.push((sum, self.r.tmp_field_item(t, column)));
+            }
+        }
+        found
+    }
+
+    /// Rows that are told apart by sorting them: by the select list, in the order of ORDER BY where that is possible.
+    fn duplicate_removal(
+        &mut self,
+        slice: usize,
+        table: TableId,
+        filesort: &mut Option<Box<Filesort>>,
+    ) -> (Option<Filesort>, bool) {
+        let mut desired = self.j.order.clone();
+        if desired.is_empty() {
+            desired = self.j.filesort_pushed_order.clone();
+        }
+        let fields = self.r.lex[self.block].fields.clone();
+        let (order, all_used) = self.order_from_distinct(&desired, &fields, false);
+        if order.is_empty() {
+            return (None, true);
+        }
+        let mut force_sort_rowids = false;
+        if all_used {
+            (desired, *filesort) = (Vec::new(), None);
+        } else if let Some(f) = filesort {
+            force_sort_rowids = !f.using_addon_fields(self.r.items, self.r.tables);
+        }
+        let removal = self.filesort_in_slice(Some(slice), table, &order, force_sort_rowids, true);
+        if !desired.is_empty() && filesort.is_none() {
+            let sort = self.filesort_in_slice(Some(slice), table, &desired, force_sort_rowids, false);
+            *filesort = Some(Box::new(sort));
+        }
+        (Some(removal), false)
+    }
+}
+
+impl Resolver<'_> {
+    /// `GetAccessPathForDerivedTable`: `table_path` reads the table once its query has filled it.
+    pub(crate) fn access_path_for_derived_table(
+        &mut self,
+        table: TableId,
+        rematerialize: bool,
+        invalidators: Vec<Generation>,
+        table_path: AccessPath,
+    ) -> AccessPath {
+        let t = &self.lex[table];
+        let (expression, cte) = (t.derived.expect("the caller looked"), t.common_table_expr);
+        let e = &self.lex[expression];
+        let (limit, offset, reject_multiple_rows) = (e.select_limit_cnt, e.offset_limit_cnt, e.reject_multiple_rows);
+        let mut path = MaterializePath {
+            operands: Vec::new(),
+            table,
+            table_path,
+            cte,
+            unit: Some(expression),
+            ref_slice: None,
+            rematerialize,
+            limit_rows: HA_POS_ERROR,
+            reject_multiple_rows,
+            invalidators,
+        };
+        if !e.operands.is_empty() {
+            path.operands.clone_from(&e.operands);
+            path.limit_rows = limit;
+            path.reject_multiple_rows &= offset == 0;
+            let made = AccessPath::materialize(path).move_composites_from_table_path();
+            return match offset {
+                0 => made,
+                _ => made.limit_offset(limit, offset, false, reject_multiple_rows),
+            };
+        }
+        let root = e.root_access_path.clone().expect("the query was optimized");
+        let block = self.lex.global_parameters(expression);
+        let copy = self.convert_items_to_copy(self.lex.get_field_list(expression), table);
+        let is_scan = matches!(path.table_path.kind, AccessPathKind::TableScan { .. });
+        if cte.is_none() && rematerialize && is_scan && self.lex.is_simple(expression) {
+            return AccessPath::stream(StreamPath {
+                child: root,
+                block,
+                table,
+                items_to_copy: copy,
+                ref_slice: None,
+            });
+        }
+        path.operands = vec![MaterializeOperand::single(root, block, Some(copy))];
+        AccessPath::materialize(path).move_composites_from_table_path()
     }
 }

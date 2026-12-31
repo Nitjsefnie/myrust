@@ -1,58 +1,156 @@
 // Copyright (c) 2018, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/iterators/sorting_iterator.h, sql/iterators/sorting_iterator.cc, sql/filesort.cc (filesort, read_all_rows),
-// sql/iterators/composite_iterators.cc (TemptableAggregateIterator, MaterializeIterator).
+// Ported from MySQL 9.7.4, sql/iterators/sorting_iterator.h, sql/iterators/sorting_iterator.cc, sql/filesort.h.
 
-//! Iterators that need all rows before they give the first: sorting, groups and distinct rows in no order.
-//! shortcut: MySQL keeps rows here in a temporary table with a column for each expression and reads that; here the rows of the tables are
-//! kept as they are, with the values of the aggregates, and the expressions are computed again. Port create_tmp_table where its columns are
-//! visible: in EXPLAIN, `Handler_write`, and with expressions that give another value each time (RAND) in the select list.
+//! Sorting: `filesort` with the items to sort by and the iterator that gives the rows.
 
 use super::RowIterator;
-use crate::filesort::{BoundedQueue, Filesort, key_less, make_sortkey, sort_buffer};
-use crate::item_buff::{CachedItem, update_item_cache_if_changed};
-use crate::pack_rows::TableCollection;
-use item::{CachedValue, EvalContext, ItemId, ItemKind};
-use session::Reported;
-use std::collections::HashMap;
+use filesort::{SortSource, SortTables, SortValue, SortedRows};
+use handler::{FieldType, ItemResult, Table};
+use item::{EvalContext, ItemId, ItemKind, Items, OpenTables, SqlString, TableId};
+use session::{Reported, Thd};
 
-/// A row that was put aside: the tables' columns and the aggregates.
-pub type Saved = (Vec<u8>, Vec<CachedValue>);
-
-/// How rows are put aside.
-pub struct SavedRows {
-    tables: TableCollection,
-    sums: Vec<ItemId>,
+/// `Filesort`: what to sort by, how many rows are wanted, and whose rows.
+#[derive(Clone, Debug)]
+pub struct Filesort {
+    pub order: Vec<SortField>,
+    pub limit: u64,
+    pub tables: Vec<TableId>,
+    /// Of rows with the same key only the first stays.
+    pub remove_duplicates: bool,
+    pub force_sort_rowids: bool,
 }
 
-impl SavedRows {
-    pub fn new(tables: TableCollection, sums: Vec<ItemId>) -> SavedRows {
-        SavedRows { tables, sums }
+/// `st_sort_field`
+#[derive(Clone, Copy, Debug)]
+pub struct SortField {
+    pub item: ItemId,
+    pub reverse: bool,
+}
+
+struct Tables<'a>(&'a mut OpenTables, &'a [TableId]);
+
+impl SortTables for Tables<'_> {
+    fn table_count(&self) -> usize {
+        self.1.len()
+    }
+    fn table(&self, number: usize) -> &Table {
+        &self.0[self.1[number]]
+    }
+    fn table_mut(&mut self, number: usize) -> &mut Table {
+        &mut self.0[self.1[number]]
+    }
+}
+
+/// In which type an item is sorted: dates and times and what lies behind an ENUM are numbers.
+fn sorted_as(items: &Items, id: ItemId) -> ItemResult {
+    let field = matches!(&items[id].kind, ItemKind::Field(_))
+        .then(|| items.field_of(id))
+        .flatten();
+    let is_enum = field.is_some_and(|f| matches!(f.real_type(), FieldType::Enum | FieldType::Set));
+    if is_enum || items[id].base.is_temporal() {
+        ItemResult::Int
+    } else {
+        items[id].result_type()
+    }
+}
+
+impl Filesort {
+    /// The `Filesort` of crate `filesort`.
+    fn make(&self, items: &Items) -> filesort::Filesort {
+        let field = |f: &SortField| {
+            let base = &items[f.item].base;
+            filesort::SortField {
+                result_type: sorted_as(items, f.item),
+                field_type: base.data_type,
+                max_length: base.max_length,
+                decimals: base.decimals,
+                is_unsigned: base.unsigned_flag,
+                charset: base.collation.collation,
+                max_char_length: base.max_char_length(),
+                maybe_null: base.nullable,
+                reverse: f.reverse,
+                ..filesort::SortField::default()
+            }
+        };
+        let order = self.order.iter().map(field).collect();
+        filesort::Filesort::new(order, self.limit, self.remove_duplicates, self.force_sort_rowids)
     }
 
-    pub fn store(&self, cx: &mut EvalContext) -> Result<Saved, Reported> {
-        let mut row = Vec::new();
-        self.tables.request_row_id(cx.tables);
-        self.tables.store(cx.tables, &mut row);
-        let sums = self.sums.iter().map(|&s| cx.val_native(s));
-        Ok((row, sums.collect::<Result<_, _>>()?))
+    /// `using_addon_fields`: whole rows are sorted, so that they need not be read again.
+    pub fn using_addon_fields(&self, items: &Items, tables: &mut OpenTables) -> bool {
+        self.make(items)
+            .using_addon_fields(&Tables(tables, &self.tables), false)
+    }
+}
+
+/// The rows of an iterator, for the sort.
+struct Source<'a, 'c> {
+    cx: &'a mut EvalContext<'c>,
+    source: &'a mut dyn RowIterator,
+    filesort: &'a Filesort,
+    sort_positions: bool,
+}
+
+impl SortTables for Source<'_, '_> {
+    fn table_count(&self) -> usize {
+        self.filesort.tables.len()
+    }
+    fn table(&self, number: usize) -> &Table {
+        &self.cx.tables[self.filesort.tables[number]]
+    }
+    fn table_mut(&mut self, number: usize) -> &mut Table {
+        &mut self.cx.tables[self.filesort.tables[number]]
+    }
+}
+
+impl SortSource for Source<'_, '_> {
+    fn thd(&mut self) -> &mut Thd {
+        self.cx.thd
     }
 
-    pub fn load(&self, cx: &mut EvalContext, (row, sums): &Saved) {
-        self.tables.load(cx.thd, cx.tables, row);
-        for (&sum, value) in self.sums.iter().zip(sums) {
-            hold(cx, sum, Some(value.clone()));
+    fn read(&mut self) -> Result<bool, Reported> {
+        let found = self.source.read(self.cx)?;
+        self.cx.thd.check_error()?;
+        if found && self.sort_positions {
+            for &id in &self.filesort.tables {
+                let table = &mut self.cx.tables[id];
+                if !(table.nullable && table.null_row) {
+                    table.position();
+                }
+            }
         }
+        Ok(found)
     }
 
-    /// The aggregates belong to the groups that are being made again.
-    fn release(&self, cx: &EvalContext) {
-        self.sums.iter().for_each(|&s| hold(cx, s, None));
+    fn value(
+        &mut self,
+        number: usize,
+        field: &filesort::SortField,
+        text: &mut SqlString,
+    ) -> Result<SortValue, Reported> {
+        let item = self.filesort.order[number].item;
+        let cx = &mut *self.cx;
+        let value = match field.result_type {
+            ItemResult::Int => {
+                let value = match field.field_type {
+                    FieldType::Time => cx.val_time(item)?.map(|t| t.for_comparison()),
+                    FieldType::Date => cx.val_date(item, 0)?.map(|d| i64::from(d.for_comparison())),
+                    FieldType::Datetime | FieldType::Timestamp => cx.val_date_temporal(item)?,
+                    _ => cx.val_int(item)?,
+                };
+                value.map(SortValue::Int)
+            }
+            ItemResult::Real => cx.val_real(item)?.map(SortValue::Real),
+            ItemResult::Decimal => cx.val_decimal(item)?.map(SortValue::Decimal),
+            _ => cx.val_str(item, text)?.map(|()| SortValue::Str),
+        };
+        cx.thd.check_error()?;
+        Ok(value.unwrap_or(SortValue::Null))
     }
-}
 
-fn hold(cx: &EvalContext, sum: ItemId, value: Option<CachedValue>) {
-    if let ItemKind::Sum(sum) = &cx.items[sum].kind {
-        sum.hold(value);
+    fn json_sort_key(&mut self, _: usize, _: &mut [u8], _: &mut u64) -> Result<Option<usize>, Reported> {
+        let what = ["sorting JSON values".into()];
+        Err(self.cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &what))
     }
 }
 
@@ -60,85 +158,64 @@ fn hold(cx: &EvalContext, sum: ItemId, value: Option<CachedValue>) {
 pub struct SortingIterator {
     source: Box<dyn RowIterator>,
     filesort: Filesort,
-    saved: SavedRows,
     rows_estimate: f64,
-    rows: Vec<(Vec<u8>, Saved)>,
-    order: Vec<usize>,
-    next: usize,
+    sort: Option<filesort::Filesort>,
+    rows: SortedRows,
 }
 
 impl SortingIterator {
-    pub fn new(
-        source: Box<dyn RowIterator>,
-        filesort: Filesort,
-        saved: SavedRows,
-        rows_estimate: f64,
-    ) -> SortingIterator {
+    pub fn new(source: Box<dyn RowIterator>, filesort: Filesort, rows_estimate: f64) -> SortingIterator {
         SortingIterator {
             source,
             filesort,
-            saved,
             rows_estimate,
-            rows: Vec::new(),
-            order: Vec::new(),
-            next: 0,
+            sort: None,
+            rows: SortedRows::default(),
         }
-    }
-
-    /// `check_if_pq_applicable`: only the first rows are wanted, and there are many more.
-    fn uses_queue(&self) -> bool {
-        const PQ_SLOWNESS: f64 = 3.0;
-        // shortcut: as many rows as fit into the default sort_buffer_size at 128 bytes each, compute `max_record_length` for the exact number.
-        const ROWS_IN_BUFFER: u64 = 2048;
-        let limit = self.filesort.limit;
-        if self.rows_estimate < 0.0 {
-            return limit < ROWS_IN_BUFFER;
-        }
-        limit != u64::MAX && (limit as f64) < self.rows_estimate.floor() / PQ_SLOWNESS
     }
 }
 
 impl RowIterator for SortingIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
-        self.saved.release(cx);
-        self.rows.clear();
-        self.order.clear();
-        self.next = 0;
-        self.source.init(cx)?;
-        let queue_capacity = self.filesort.limit.saturating_add(1) as usize;
-        let mut queue = self.uses_queue().then(BoundedQueue::default);
-        let order = self.filesort.order.clone();
-        while self.source.read(cx)? {
-            cx.thd.check_killed()?;
-            let mut key = Vec::new();
-            make_sortkey(cx, &order, &mut key)?;
-            let row = (key, self.saved.store(cx)?);
-            let place = queue.as_ref().and_then(|q| q.next_place(queue_capacity));
-            match place {
-                Some(place) => self.rows[place] = row,
-                None => self.rows.push(row),
-            }
-            let less = |a: usize, b: usize| key_less(&order, &self.rows[a].0, &self.rows[b].0);
-            match (&mut queue, place) {
-                (Some(q), Some(_)) => q.update_top(&less),
-                (Some(q), None) => q.push(&less),
-                (None, _) => {}
+        self.rows.end(&mut Tables(cx.tables, &self.filesort.tables));
+        let sort = self.sort.get_or_insert_with(|| self.filesort.make(cx.items));
+        let with_columns = sort.using_addon_fields(&Tables(cx.tables, &self.filesort.tables), false);
+        if !with_columns {
+            for &t in &self.filesort.tables {
+                cx.tables[t].prepare_for_position();
             }
         }
-        let mut numbers = (0..self.rows.len()).collect();
-        let less = |a: usize, b: usize| key_less(&order, &self.rows[a].0, &self.rows[b].0);
-        sort_buffer(&mut numbers, self.filesort.limit, &less);
-        self.order = numbers;
-        Ok(())
+        self.source.init(cx)?;
+        let estimate = match self.rows_estimate {
+            n if n < 0.0 || n >= u64::MAX as f64 => handler::HA_POS_ERROR,
+            n => n as u64,
+        };
+        let mut source = Source {
+            cx,
+            source: &mut *self.source,
+            filesort: &self.filesort,
+            sort_positions: !with_columns,
+        };
+        let (result, _) = sort.sort(&mut source, estimate)?;
+        self.rows = SortedRows::new(result);
+        self.rows
+            .init(cx.thd, &mut Tables(cx.tables, &self.filesort.tables), Some(sort))
     }
 
     fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        let Some(&place) = self.order.get(self.next) else {
-            return Ok(false);
-        };
-        self.next += 1;
-        self.saved.load(cx, &self.rows[place].1);
-        Ok(true)
+        let tables = &mut Tables(cx.tables, &self.filesort.tables);
+        let found = self.rows.read(cx.thd, tables, self.sort.as_ref())?;
+        if found {
+            for &t in &self.filesort.tables {
+                let table = &mut cx.tables[t];
+                table.set_found_row();
+                // UPDATE and DELETE ask where the row stands.
+                if self.filesort.force_sort_rowids && !(table.nullable && table.null_row) {
+                    table.position();
+                }
+            }
+        }
+        Ok(found)
     }
     fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
         self.source.set_null_row_flag(cx, null_row);
@@ -146,114 +223,21 @@ impl RowIterator for SortingIterator {
     fn unlock_row(&mut self, _: &mut EvalContext) {}
 }
 
-/// The part of `TemptableAggregateIterator` that finds the groups: gives the rows of each one after the other, the groups in the order of
-/// their first rows.
-pub struct GroupingIterator {
-    source: Box<dyn RowIterator>,
-    group_fields: Vec<ItemId>,
-    saved: SavedRows,
-    groups: Vec<Vec<Saved>>,
-    next: (usize, usize),
+/// How rows are put aside: those that IN, ANY and ALL compare with.
+pub struct SavedRows {
+    tables: crate::pack_rows::TableCollection,
 }
 
-impl GroupingIterator {
-    pub fn new(source: Box<dyn RowIterator>, group_fields: Vec<ItemId>, saved: SavedRows) -> GroupingIterator {
-        GroupingIterator {
-            source,
-            group_fields,
-            saved,
-            groups: Vec::new(),
-            next: (0, 0),
-        }
+impl SavedRows {
+    pub fn new(tables: crate::pack_rows::TableCollection) -> SavedRows {
+        SavedRows { tables }
     }
-}
-
-impl RowIterator for GroupingIterator {
-    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
-        self.groups.clear();
-        self.next = (0, 0);
-        self.source.init(cx)?;
-        let mut numbers = HashMap::new();
-        let fields: Vec<_> = self.group_fields.iter().map(|&item| ascending(item)).collect();
-        while self.source.read(cx)? {
-            cx.thd.check_killed()?;
-            let mut key = Vec::new();
-            make_sortkey(cx, &fields, &mut key)?;
-            let number = *numbers.entry(key).or_insert(self.groups.len());
-            if number == self.groups.len() {
-                self.groups.push(Vec::new());
-            }
-            self.groups[number].push(self.saved.store(cx)?);
-        }
-        Ok(())
+    pub fn store(&self, cx: &EvalContext) -> Vec<u8> {
+        let mut row = Vec::new();
+        self.tables.store(cx.tables, &mut row);
+        row
     }
-
-    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        let (group, row) = self.next;
-        let Some(rows) = self.groups.get(group) else {
-            return Ok(false);
-        };
-        self.saved.load(cx, &rows[row]);
-        self.next = if row + 1 < rows.len() {
-            (group, row + 1)
-        } else {
-            (group + 1, 0)
-        };
-        Ok(true)
+    pub fn load(&self, cx: &mut EvalContext, row: &[u8]) {
+        self.tables.load(cx.thd, cx.tables, row);
     }
-    fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}
-    fn unlock_row(&mut self, _: &mut EvalContext) {}
-}
-
-fn ascending(item: ItemId) -> crate::filesort::SortField {
-    crate::filesort::SortField { item, reverse: false }
-}
-
-/// `MaterializeIterator` with deduplication: the first row of those with the same values in the select list.
-pub struct DistinctIterator {
-    source: Box<dyn RowIterator>,
-    fields: Vec<ItemId>,
-    seen: std::collections::HashSet<Vec<u8>>,
-    /// The row before, which many are equal to where rows come in order.
-    last: Vec<CachedItem>,
-}
-
-impl DistinctIterator {
-    pub fn new(source: Box<dyn RowIterator>, fields: Vec<ItemId>) -> DistinctIterator {
-        DistinctIterator {
-            source,
-            fields,
-            seen: Default::default(),
-            last: Vec::new(),
-        }
-    }
-}
-
-impl RowIterator for DistinctIterator {
-    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
-        self.seen.clear();
-        self.fields.retain(|&f| !cx.items[f].base.hidden);
-        self.last = self.fields.iter().map(|&f| CachedItem::new(f)).collect();
-        self.source.init(cx)
-    }
-
-    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        let fields: Vec<_> = self.fields.iter().map(|&item| ascending(item)).collect();
-        while self.source.read(cx)? {
-            cx.thd.check_killed()?;
-            if update_item_cache_if_changed(&mut self.last, cx)?.is_none() && !self.seen.is_empty() {
-                continue;
-            }
-            let mut key = Vec::new();
-            make_sortkey(cx, &fields, &mut key)?;
-            if self.seen.insert(key) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-    fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
-        self.source.set_null_row_flag(cx, null_row);
-    }
-    fn unlock_row(&mut self, _: &mut EvalContext) {}
 }

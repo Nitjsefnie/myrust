@@ -3,7 +3,7 @@
 
 //! Runs an optimized statement.
 
-use crate::iterators::{RowIterator, Saved, SavedRows};
+use crate::iterators::{RowIterator, SavedRows};
 use crate::{Lex, QueryResult, UNCACHEABLE_DEPENDENT};
 use errors::ER_SUBQUERY_NO_1_ROW;
 use item::{
@@ -20,7 +20,7 @@ pub struct Executor<'a> {
     /// `m_root_iterator` of each query expression. It is taken out while it runs.
     roots: RefCell<Vec<Option<Box<dyn RowIterator>>>>,
     /// The rows of subqueries that IN, ANY and ALL compare with, where they stay the same.
-    kept_rows: RefCell<HashMap<QueryExpressionId, (SavedRows, Vec<Saved>)>>,
+    kept_rows: RefCell<HashMap<QueryExpressionId, (SavedRows, Vec<Vec<u8>>)>>,
 }
 
 impl<'a> Executor<'a> {
@@ -59,8 +59,7 @@ impl<'a> Executor<'a> {
         result: &mut dyn QueryResult,
     ) -> Result<(), Reported> {
         let expression = self.lex.unit.expect("the statement has a query");
-        let block = self.lex.global_parameters(expression);
-        let fields = &self.lex[block].fields;
+        let fields = self.lex.get_field_list(expression);
         result.start_execution(thd)?;
         result.send_result_set_metadata(thd, items, fields, SEND_NUM_ROWS | SEND_EOF)?;
         thd.da().current_row_for_condition = 1;
@@ -168,16 +167,14 @@ impl Executor<'_> {
             let (saved, rows) = match known {
                 Some(known) => known,
                 None => {
-                    let block = self.lex.global_parameters(query);
                     let path = self.lex[query]
                         .root_access_path
                         .as_ref()
                         .expect("the query was optimized");
-                    let join = self.lex[block].join.as_ref().expect("the query was optimized");
-                    let saved = SavedRows::new(path.collect_tables(self.lex, cx.tables), join.sum_funcs.clone());
+                    let saved = SavedRows::new(path.collect_tables(self.lex, cx.tables));
                     let mut rows = Vec::new();
                     self.each_row(cx, query, &mut |cx| {
-                        rows.push(saved.store(cx)?);
+                        rows.push(saved.store(cx));
                         Ok(true)
                     })?;
                     (saved, rows)
@@ -215,7 +212,6 @@ impl ExprServices for Executor<'_> {
             unreachable!("the caller has a subquery");
         };
         subselect.row.borrow_mut().clear();
-        let block = self.lex.global_parameters(query);
         let mut found = false;
         match subselect.kind {
             SubselectKind::SingleRow => {
@@ -224,7 +220,12 @@ impl ExprServices for Executor<'_> {
                     if found {
                         return Err(cx.thd.my_error(ER_SUBQUERY_NO_1_ROW, &[]));
                     }
-                    for &field in self.lex[block].fields.iter().filter(|&&f| !items[f].base.hidden) {
+                    for &field in self
+                        .lex
+                        .get_field_list(query)
+                        .iter()
+                        .filter(|&&f| !items[f].base.hidden)
+                    {
                         values.push(cx.val_native(field)?);
                     }
                     found = true;
@@ -258,5 +259,9 @@ impl ExprServices for Executor<'_> {
         subselect.assigned.set(self.lex[query].uncacheable == 0);
         debug_assert!(self.lex[query].uncacheable & UNCACHEABLE_DEPENDENT == 0 || !subselect.assigned.get());
         Ok(found)
+    }
+
+    fn print_subquery(&self, p: &mut item::Printer, item: ItemId, s: &item::ItemSubselect) {
+        self.lex.print_subquery(p, item, s);
     }
 }

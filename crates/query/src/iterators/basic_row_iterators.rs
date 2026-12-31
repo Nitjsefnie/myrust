@@ -5,8 +5,8 @@
 
 use super::RowIterator;
 use errors::HaError;
-use handler::{HaResult, Inited};
-use item::{EvalContext, ItemId, ItemKind, TableId};
+use handler::{HaResult, Inited, SetOperation};
+use item::{EvalContext, ItemId, ItemKind, SlotId, TableId};
 use session::Reported;
 
 /// `FakeSingleRowIterator`: one row, which reads no table.
@@ -22,6 +22,32 @@ impl RowIterator for FakeSingleRowIterator {
     }
     fn read(&mut self, _: &mut EvalContext) -> Result<bool, Reported> {
         Ok(std::mem::take(&mut self.has_row))
+    }
+    fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}
+    fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
+
+/// `TableValueConstructorIterator`: the rows of `VALUES`, which the columns read through these places.
+pub struct TableValueConstructorIterator {
+    pub rows: Vec<Vec<ItemId>>,
+    pub slots: Vec<SlotId>,
+    pub next: usize,
+}
+
+impl RowIterator for TableValueConstructorIterator {
+    fn init(&mut self, _: &mut EvalContext) -> Result<(), Reported> {
+        self.next = 0;
+        Ok(())
+    }
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let Some(row) = self.rows.get(self.next) else {
+            return Ok(false);
+        };
+        self.next += 1;
+        for (&slot, &item) in self.slots.iter().zip(row) {
+            cx.items.set_slot(slot, item);
+        }
+        Ok(true)
     }
     fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}
     fn unlock_row(&mut self, _: &mut EvalContext) {}
@@ -124,10 +150,55 @@ pub(super) use table_row_iterator;
 /// `TableScanIterator`: all rows, in the order the engine has them.
 pub struct TableScanIterator {
     pub table: TableId,
+    /// `m_remaining_dups`: how often the row of a set operation is still to be given.
+    pub remaining_dups: u64,
+}
+
+impl TableScanIterator {
+    pub fn new(table: TableId) -> TableScanIterator {
+        TableScanIterator {
+            table,
+            remaining_dups: 0,
+        }
+    }
+
+    fn read_next(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        loop {
+            match cx.tables[self.table].ha_rnd_next(cx.thd) {
+                Ok(()) => return Ok(true),
+                Err(HaError::RECORD_DELETED) => cx.thd.check_killed()?,
+                read => return handle_error(cx, self.table, read),
+            }
+        }
+    }
+
+    /// The rows of INTERSECT and EXCEPT that belong to the result, each as often as its counter says.
+    fn read_counted(&mut self, cx: &mut EvalContext, op: SetOperation) -> Result<bool, Reported> {
+        loop {
+            if self.remaining_dups > 0 {
+                self.remaining_dups -= 1;
+                return Ok(true);
+            }
+            if !self.read_next(cx)? {
+                return Ok(false);
+            }
+            let table = &cx.tables[self.table];
+            let field = &table.share.fields[op.set_counter as usize];
+            let count = field.val_int(cx.thd, &table.record[0])? as u64;
+            match (op.is_except, op.last_operation_is_distinct) {
+                (true, true) if count >= 1 => return Ok(true),
+                (false, true) if count == 0 => return Ok(true),
+                (_, true) => {}
+                (true, false) => self.remaining_dups = count,
+                (false, false) => self.remaining_dups = (count & u64::from(u32::MAX)).min(count >> 32),
+            }
+        }
+    }
 }
 
 impl RowIterator for TableScanIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.remaining_dups = 0;
         let table = &mut cx.tables[self.table];
         // `empty_record`
         table.restore_default_values();
@@ -138,12 +209,9 @@ impl RowIterator for TableScanIterator {
     }
 
     fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        loop {
-            match cx.tables[self.table].ha_rnd_next(cx.thd) {
-                Ok(()) => return Ok(true),
-                Err(HaError::RECORD_DELETED) => cx.thd.check_killed()?,
-                read => return handle_error(cx, self.table, read),
-            }
+        match cx.tables[self.table].set_op {
+            Some(op) => self.read_counted(cx, op),
+            None => self.read_next(cx),
         }
     }
     table_row_iterator!();

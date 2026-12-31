@@ -34,6 +34,8 @@ struct KeyFields {
     list: Vec<KeyField>,
     and_level: u32,
     sargables: Vec<Sargable>,
+    /// `derived_key_list`: columns of derived tables that are compared, each with the table it is compared with.
+    derived: Vec<(TableId, TableMap, u16)>,
 }
 
 impl Optimizer<'_, '_> {
@@ -61,7 +63,7 @@ impl Optimizer<'_, '_> {
     }
 
     /// `comparable_in_index`
-    fn comparable_in_index(&self, column: ItemId, value: ItemId) -> bool {
+    pub(crate) fn comparable_in_index(&self, column: ItemId, value: ItemId) -> bool {
         let field = self.r.items.field_of(column).unwrap();
         let v = &self.r.items[value];
         let string = |r| r == ItemResult::String;
@@ -86,11 +88,25 @@ impl Optimizer<'_, '_> {
         let table = &self.r.lex[pos.0];
         let (map, usable_keys) = (table.map, table.keys_in_use_for_query);
         let field = &self.r.tables[pos.0].share.fields[pos.1 as usize];
+        // `update_derived_keys`: a table that is not filled yet gets the keys that conditions ask for.
+        let mut gets_key = false;
+        if table.uses_materialization() && !self.r.tables[pos.0].created && !field.is_blob() && field.field_length != 0
+        {
+            gets_key = true;
+            for &value in values {
+                let by = self.r.items[value].base.used_tables & !PSEUDO_TABLE_BITS;
+                let is_column = matches!(self.kind(self.r.items.real_item(value)), ItemKind::Field(_));
+                for bit in (0..64).filter(|b| is_column && by >> b & 1 != 0) {
+                    fields.derived.push((pos.0, 1 << bit, pos.1));
+                }
+            }
+            fields.derived.push((pos.0, 0, pos.1));
+        }
         let is_null = matches!(self.kind(values[0]), ItemKind::Null);
         // `t.not_null IS NULL` finds the rows of an outer join without a match.
         let exists = eq_func && is_null && table.nullable && !field.is_nullable();
         let mut optimize = 0;
-        if field.flags & PART_KEY_FLAG == 0 {
+        if field.flags & PART_KEY_FLAG == 0 && !gets_key {
             if !exists {
                 return;
             }
@@ -383,6 +399,14 @@ impl Optimizer<'_, '_> {
                 self.add_key_fields_for_nj(&mut fields, table);
             }
         }
+        let mut derived: Vec<TableId> = fields.derived.iter().map(|&(t, ..)| t).collect();
+        derived.sort();
+        derived.dedup();
+        for &table in &derived {
+            let own = fields.derived.iter().filter(|(t, ..)| *t == table);
+            let wanted: Vec<_> = own.map(|&(_, by, column)| (by, column)).collect();
+            self.r.generate_derived_keys(table, &wanted);
+        }
         let mut uses = Vec::new();
         for field in &fields.list {
             self.add_key_part(&mut uses, field);
@@ -423,6 +447,63 @@ impl Optimizer<'_, '_> {
         }
         self.j.keyuses = kept;
         fields.sargables
+    }
+
+    /// `finalize_derived_keys`: the keys of derived tables that the plan does not use are dropped, and the others numbered anew.
+    pub(crate) fn finalize_derived_keys(&mut self) {
+        let mut done: Vec<TableId> = Vec::new();
+        for i in 0..self.j.tables {
+            let table = self.j.tabs[self.j.best_ref[i]].table();
+            let open = &self.r.tables[table];
+            let is_new = self.r.lex[table].uses_materialization() && !open.created && !done.contains(&table);
+            if !is_new || open.share.keys.is_empty() {
+                continue;
+            }
+            let mut used: u64 = (open.share.keys.iter().enumerate())
+                .filter(|(_, key)| key.flags & HA_NOSAME != 0)
+                .fold(0, |used, (i, _)| used | 1 << i);
+            used |= u64::from(open.hash_field.is_some());
+            let all = self.r.tables_on_same_rows(table);
+            let own: Vec<_> = all.iter().filter_map(|&t| Some((t, self.tab_of(t)?))).collect();
+            let keyuse = |o: &Self, tab: usize| o.j.tabs[tab].position.as_ref().and_then(|p| p.key);
+            for &(_, tab) in &own {
+                if let Some(first) = keyuse(self, tab) {
+                    used |= 1 << self.j.keyuses[first].key;
+                }
+            }
+            let new_number = |old: u32| (used & ((1 << old) - 1)).count_ones();
+            for &(t, tab) in &own {
+                done.push(t);
+                let (mut keys, mut const_keys) = (0, 0);
+                if let Some(first) = keyuse(self, tab) {
+                    let old = self.j.keyuses[first].key;
+                    keys = 1 << new_number(old);
+                    if self.j.tabs[tab].const_keys >> old & 1 != 0 {
+                        const_keys = keys;
+                    }
+                    for u in self.uses_of(first) {
+                        if self.j.keyuses[u].key == old {
+                            self.j.keyuses[u].key = new_number(old);
+                        }
+                    }
+                }
+                (self.j.tabs[tab].keys, self.j.tabs[tab].const_keys) = (keys, const_keys);
+            }
+            self.r.tables[table].keep_tmp_keys(used);
+            let share = self.r.tables[table].share.clone();
+            for t in all {
+                self.r.tables[t].share = share.clone();
+                self.r.refresh_share(t);
+                let count = share.keys.len();
+                let r = &mut self.r.lex[t];
+                r.keys_in_use_for_query = (1 << count) - 1;
+                (r.keys_in_use_for_group_by, r.keys_in_use_for_order_by) =
+                    (r.keys_in_use_for_query, r.keys_in_use_for_query);
+                let covers = |k: &handler::Key| k.key_part.len() == share.fields.len();
+                r.covering_keys =
+                    (share.keys.iter().enumerate()).fold(0, |all, (i, k)| all | u64::from(covers(k)) << i);
+            }
+        }
     }
 
     fn add_key_part(&mut self, uses: &mut Vec<KeyUse>, field: &KeyField) {

@@ -161,6 +161,23 @@ pub enum JoinCache {
     Bka,
 }
 
+/// What the range optimizer has found out about the keys of a table: `TABLE::quick_keys`, `quick_rows` and the like.
+#[derive(Clone, Debug, Default)]
+pub struct QuickStats {
+    pub keys: u64,
+    pub possible_keys: u64,
+    pub rows: Vec<u64>,
+    pub key_parts: Vec<u32>,
+    pub n_ranges: Vec<u32>,
+    pub condition_rows: u64,
+}
+
+impl QuickStats {
+    pub fn has(&self, key: u32) -> bool {
+        self.keys >> key & 1 != 0
+    }
+}
+
 /// `JOIN_TAB`, `QEP_TAB` and what they share. A place in the plan is `None` for `NO_PLAN_IDX`.
 #[derive(Clone, Debug, Default)]
 pub struct JoinTab {
@@ -182,6 +199,10 @@ pub struct JoinTab {
     pub keys: u64,
     pub records: u64,
     pub range_scan: Option<Box<AccessPath>>,
+    pub quick: QuickStats,
+    pub skip_scan_keys: u64,
+    /// `reginfo.impossible_range`
+    pub impossible_range: bool,
     pub prefix_tables: TableMap,
     pub added_tables: TableMap,
     /// Its first `KeyUse`.
@@ -214,6 +235,13 @@ pub struct JoinTab {
     /// `TABLE::cond_set`: the columns that WHERE names.
     pub cond_set: handler::Bitmap,
     pub using_dynamic_range: bool,
+    pub tmp_table_param: Option<Box<crate::TempTableParam>>,
+    pub needs_duplicate_removal: bool,
+    /// The outer tables, a new row of which makes a lateral derived table out of date.
+    pub invalidators: Vec<crate::iterators::Generation>,
+    /// `stats.records` as the optimizer sees it: of a table that is not filled yet it is an estimate.
+    pub stats_records: u64,
+    pub not_used_in_distinct: bool,
 }
 
 impl JoinTab {
@@ -226,6 +254,13 @@ impl JoinTab {
             self.const_key_parts.resize(key + 1, 0);
         }
         self.const_key_parts[key] |= 1 << part;
+    }
+    /// `range_scan()` as what it is.
+    pub fn index_range(&self) -> Option<&crate::range_optimizer::IndexRangeScan> {
+        match &self.range_scan.as_ref()?.kind {
+            crate::AccessPathKind::IndexRangeScan(scan) => Some(scan),
+            _ => None,
+        }
     }
     pub fn table(&self) -> TableId {
         self.table.expect("the table is known")

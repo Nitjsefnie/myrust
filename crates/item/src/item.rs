@@ -284,7 +284,7 @@ pub struct ItemParam {
 #[derive(Default)]
 pub struct Items {
     items: Vec<Item>,
-    slots: Vec<ItemId>,
+    slots: Vec<Cell<ItemId>>,
 }
 
 impl Items {
@@ -294,24 +294,25 @@ impl Items {
     }
 
     pub fn add_slot(&mut self, item: ItemId) -> SlotId {
-        self.slots.push(item);
+        self.slots.push(Cell::new(item));
         SlotId(self.slots.len() as u32 - 1)
     }
 
     /// `n` slots in a row, of which this is the first. Each holds `item` until it is given another.
     pub fn add_slots(&mut self, n: u32, item: ItemId) -> SlotId {
         let first = self.slots.len();
-        self.slots.resize(first + n as usize, item);
+        self.slots.resize(first + n as usize, Cell::new(item));
         SlotId(first as u32)
     }
 
     #[inline]
     pub fn slot(&self, slot: SlotId) -> ItemId {
-        self.slots[slot.0 as usize]
+        self.slots[slot.0 as usize].get()
     }
 
-    pub fn set_slot(&mut self, slot: SlotId, item: ItemId) {
-        self.slots[slot.0 as usize] = item;
+    /// Also while a statement runs: what `base_ref_items` stands for changes with the table that the rows are read from.
+    pub fn set_slot(&self, slot: SlotId, item: ItemId) {
+        self.slots[slot.0 as usize].set(item);
     }
 
     pub fn len(&self) -> u32 {

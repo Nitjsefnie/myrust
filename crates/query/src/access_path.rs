@@ -3,12 +3,14 @@
 
 //! The plan of a query: a tree in which each node says how rows are made from those of its children.
 
+use crate::Lex;
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
-use crate::query_term::MaterializeIterator;
+use crate::range_optimizer::IndexRangeScan;
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
-use crate::{Filesort, Lex};
-use item::{ItemId, OpenTables, QueryBlockId, TableId};
+use crate::sql_tmp_table::TempTableParam;
+use item::{ItemId, OpenTables, QueryBlockId, QueryExpressionId, TableId};
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone, Debug)]
 pub struct AccessPath {
@@ -41,6 +43,11 @@ pub enum AccessPathKind {
         use_order: bool,
         reverse: bool,
     },
+    IndexRangeScan(Box<IndexRangeScan>),
+    /// The rows of `VALUES`, of this block.
+    TableValueConstructor {
+        block: QueryBlockId,
+    },
     /// One row that reads nothing: a query without tables.
     FakeSingleRow,
     Filter {
@@ -55,22 +62,30 @@ pub enum AccessPathKind {
         count_all_rows: bool,
         reject_multiple_rows: bool,
     },
-    Aggregate {
-        child: Box<AccessPath>,
+    Aggregate(Box<AggregatePath>),
+    /// Groups in the order in which their first rows come: they are rows of a table.
+    TemptableAggregate(Box<TemptableAggregatePath>),
+    Materialize(Box<MaterializePath>),
+    /// Each row is put into the record of a table, but not written.
+    Stream(Box<StreamPath>),
+    /// The rows of several queries one after the other, each with the block its path belongs to.
+    Append {
+        children: Vec<(AccessPath, QueryBlockId)>,
     },
-    /// Groups in the order in which their first rows come.
-    TemptableAggregate {
-        child: Box<AccessPath>,
+    /// The rows that a recursive reference has not seen yet.
+    FollowTail {
+        table: TableId,
+        stored_rows: Generation,
     },
-    /// Without the rows that have the same values in the select list as one before.
-    MaterializeDistinct {
+    /// Tells those that depend on the rows of `child` that there is another one.
+    CacheInvalidator {
         child: Box<AccessPath>,
+        name: Box<[u8]>,
+        generation: Generation,
     },
     Sort {
         child: Box<AccessPath>,
         filesort: Filesort,
-        /// The rows are groups, whose aggregates are kept with them.
-        after_groups: bool,
     },
     /// `REF`, `REF_OR_NULL`, `EQ_REF`
     IndexLookup {
@@ -98,8 +113,86 @@ pub enum AccessPathKind {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct AggregatePath {
+    pub child: AccessPath,
+    pub group_fields: Vec<ItemId>,
+    pub sum_funcs: Vec<ItemId>,
+    /// `get_current_fields`
+    pub fields: Vec<ItemId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TemptableAggregatePath {
+    pub child: AccessPath,
+    pub param: TempTableParam,
+    pub table: TableId,
+    pub table_path: AccessPath,
+    pub ref_slice: usize,
+    /// The aggregates, each with an item that reads its column.
+    pub sums: Vec<(ItemId, ItemId)>,
+}
+
+/// `MaterializePathParameters`
+#[derive(Clone, Debug)]
+pub struct MaterializePath {
+    pub operands: Vec<MaterializeOperand>,
+    pub table: TableId,
+    pub table_path: AccessPath,
+    pub cte: Option<(u32, u32)>,
+    pub unit: Option<QueryExpressionId>,
+    pub ref_slice: Option<usize>,
+    pub rematerialize: bool,
+    pub limit_rows: u64,
+    pub reject_multiple_rows: bool,
+    pub invalidators: Vec<Generation>,
+}
+
+/// `MaterializePathParameters::Operand`: `path` belongs to the JOIN of `block`.
+#[derive(Clone, Debug)]
+pub struct MaterializeOperand {
+    pub path: AccessPath,
+    pub block: QueryBlockId,
+    pub items_to_copy: Option<Vec<(ItemId, u16)>>,
+    pub disable_deduplication_by_hash_field: bool,
+    pub is_recursive_reference: bool,
+    pub first_distinct: usize,
+    pub operand_idx: usize,
+    pub total_operands: usize,
+}
+
+impl MaterializeOperand {
+    /// `SingleMaterializeQueryBlock`
+    pub fn single(
+        path: AccessPath,
+        block: QueryBlockId,
+        items_to_copy: Option<Vec<(ItemId, u16)>>,
+    ) -> MaterializeOperand {
+        MaterializeOperand {
+            path,
+            block,
+            items_to_copy,
+            disable_deduplication_by_hash_field: false,
+            is_recursive_reference: false,
+            first_distinct: 0,
+            operand_idx: 0,
+            total_operands: 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StreamPath {
+    pub child: AccessPath,
+    /// The query the rows come from.
+    pub block: QueryBlockId,
+    pub table: TableId,
+    pub items_to_copy: Vec<(ItemId, u16)>,
+    pub ref_slice: Option<usize>,
+}
+
 impl AccessPath {
-    fn new(kind: AccessPathKind, num_output_rows: f64) -> AccessPath {
+    pub(crate) fn new(kind: AccessPathKind, num_output_rows: f64) -> AccessPath {
         AccessPath {
             kind,
             num_output_rows,
@@ -136,6 +229,10 @@ impl AccessPath {
             reverse,
         };
         AccessPath::new(kind, -1.0)
+    }
+
+    pub fn index_range_scan(scan: IndexRangeScan) -> AccessPath {
+        AccessPath::new(AccessPathKind::IndexRangeScan(Box::new(scan)), -1.0)
     }
 
     /// `NewRefAccessPath`, `NewRefOrNullAccessPath`, `NewEQRefAccessPath`
@@ -184,32 +281,79 @@ impl AccessPath {
         AccessPath::new(kind, -1.0)
     }
 
-    /// `NewAggregateAccessPath`
-    pub fn sort(self, filesort: Filesort, after_groups: bool) -> AccessPath {
+    /// `NewSortAccessPath`
+    pub fn sort(self, filesort: Filesort) -> AccessPath {
         let rows = self.num_output_rows;
         let limited = if filesort.limit == u64::MAX {
             rows
         } else {
             rows.min(filesort.limit as f64)
         };
-        let kind = AccessPathKind::Sort {
-            child: Box::new(self),
-            filesort,
-            after_groups,
+        let child = Box::new(self);
+        AccessPath::new(AccessPathKind::Sort { child, filesort }, limited)
+    }
+
+    /// `NewMaterializeAccessPath`
+    pub fn materialize(path: MaterializePath) -> AccessPath {
+        let rows = path.table_path.num_output_rows;
+        AccessPath::new(AccessPathKind::Materialize(Box::new(path)), rows)
+    }
+
+    /// `NewStreamingAccessPath`, `CopyBasicProperties`
+    pub fn stream(path: StreamPath) -> AccessPath {
+        let (rows, cost, init_cost) = (path.child.num_output_rows, path.child.cost, path.child.init_cost);
+        AccessPath {
+            kind: AccessPathKind::Stream(Box::new(path)),
+            num_output_rows: rows,
+            cost,
+            init_cost,
+        }
+    }
+
+    /// The path that gives the rows of this one, if there is just one and it is not a table filled before.
+    pub fn child_mut(&mut self) -> Option<&mut AccessPath> {
+        match &mut self.kind {
+            AccessPathKind::Filter { child, .. }
+            | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Sort { child, .. } => Some(child),
+            AccessPathKind::Aggregate(a) => Some(&mut a.child),
+            AccessPathKind::TemptableAggregate(a) => Some(&mut a.child),
+            AccessPathKind::Stream(s) => Some(&mut s.child),
+            AccessPathKind::Materialize(m) => m.operands.first_mut().map(|o| &mut o.path),
+            _ => None,
+        }
+    }
+
+    /// `MoveCompositeIteratorsFromTablePath`: filters, sorts and limits that belong to the reading of the table stand above the materialization, not
+    /// in it.
+    pub fn move_composites_from_table_path(self) -> AccessPath {
+        let AccessPath {
+            kind: AccessPathKind::Materialize(mut materialize),
+            num_output_rows,
+            cost,
+            init_cost,
+        } = self
+        else {
+            return self;
         };
-        AccessPath::new(kind, limited)
-    }
-
-    pub fn temptable_aggregate(self) -> AccessPath {
-        AccessPath::new(AccessPathKind::TemptableAggregate { child: Box::new(self) }, -1.0)
-    }
-
-    pub fn distinct(self) -> AccessPath {
-        AccessPath::new(AccessPathKind::MaterializeDistinct { child: Box::new(self) }, -1.0)
-    }
-
-    pub fn aggregate(self) -> AccessPath {
-        AccessPath::new(AccessPathKind::Aggregate { child: Box::new(self) }, -1.0)
+        let nothing = AccessPath::zero_rows("");
+        let mut table_path = std::mem::replace(&mut materialize.table_path, nothing);
+        let mut bottom = &mut table_path;
+        while bottom.child_mut().is_some() {
+            bottom = bottom.child_mut().expect("just asked");
+        }
+        if matches!(bottom.kind, AccessPathKind::ZeroRows { .. }) {
+            return table_path;
+        }
+        materialize.table_path = bottom.clone();
+        *bottom = AccessPath {
+            kind: AccessPathKind::Materialize(materialize),
+            num_output_rows,
+            cost,
+            init_cost,
+        };
+        table_path
     }
 
     /// `NewFakeSingleRowAccessPath`
@@ -271,13 +415,7 @@ impl AccessPath {
                 fields: lex[block].fields.clone(),
                 has_row: false,
             }),
-            AccessPathKind::TableScan { table } => {
-                let columns = lex[*table].set_operation.map(|_| lex[block].fields.clone());
-                match MaterializeIterator::new(lex, tables, *table, &columns.unwrap_or_default()) {
-                    Some(materialize) => Box::new(materialize),
-                    None => Box::new(TableScanIterator { table: *table }),
-                }
-            }
+            AccessPathKind::TableScan { table } => Box::new(TableScanIterator::new(*table)),
             AccessPathKind::IndexScan {
                 table,
                 idx,
@@ -290,6 +428,15 @@ impl AccessPath {
                 reverse: *reverse,
                 is_covering: lex[*table].covering_keys >> idx & 1 != 0,
                 first: true,
+            }),
+            AccessPathKind::IndexRangeScan(scan) => {
+                let is_covering = lex[scan.table].covering_keys >> scan.index & 1 != 0;
+                Box::new(IndexRangeScanIterator::new((**scan).clone(), is_covering))
+            }
+            AccessPathKind::TableValueConstructor { block } => Box::new(TableValueConstructorIterator {
+                rows: lex[*block].row_value_list.clone().unwrap_or_default(),
+                slots: lex[*block].values_slots.clone(),
+                next: 0,
             }),
             AccessPathKind::FakeSingleRow => Box::new(FakeSingleRowIterator::default()),
             AccessPathKind::Filter { child, condition } => Box::new(FilterIterator::new(make(child), *condition)),
@@ -353,46 +500,110 @@ impl AccessPath {
                 equalities.clone(),
                 extra_conditions.clone(),
             )),
-            AccessPathKind::Sort {
-                child,
-                filesort,
-                after_groups,
-            } => {
+            AccessPathKind::Sort { child, filesort } => Box::new(SortingIterator::new(
+                make(child),
+                filesort.clone(),
+                child.num_output_rows,
+            )),
+            AccessPathKind::Aggregate(a) => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
-                let sums = if *after_groups {
-                    join.sum_funcs.clone()
-                } else {
-                    Vec::new()
-                };
-                let rows = SavedRows::new(child.collect_tables(lex, tables), sums);
-                Box::new(SortingIterator::new(
-                    make(child),
-                    filesort.clone(),
-                    rows,
-                    child.num_output_rows,
-                ))
-            }
-            AccessPathKind::MaterializeDistinct { child } => {
-                let join = lex[block].join.as_ref().expect("the query was optimized");
-                Box::new(DistinctIterator::new(make(child), join.fields.clone()))
-            }
-            AccessPathKind::Aggregate { child } | AccessPathKind::TemptableAggregate { child } => {
-                let join = lex[block].join.as_ref().expect("the query was optimized");
-                let mut source = make(child);
-                if matches!(self.kind, AccessPathKind::TemptableAggregate { .. }) {
-                    let rows = SavedRows::new(child.collect_tables(lex, tables), Vec::new());
-                    source = Box::new(GroupingIterator::new(source, join.group_fields.clone(), rows));
-                }
                 Box::new(AggregateIterator::new(
-                    source,
+                    make(&a.child),
                     !join.grouped && !join.group_optimized_away,
-                    join.sum_funcs.clone(),
-                    &join.group_fields,
-                    join.fields.clone(),
+                    a.sum_funcs.clone(),
+                    &a.group_fields,
+                    a.fields.clone(),
                     lex[block].leaf_tables.clone(),
-                    child.collect_tables(lex, tables),
+                    a.child.collect_tables(lex, tables),
+                    join.slices.clone(),
                 ))
             }
+            AccessPathKind::TemptableAggregate(a) => {
+                let join = lex[block].join.as_ref().expect("the query was optimized");
+                Box::new(TemptableAggregateIterator {
+                    source: make(&a.child),
+                    table: a.table,
+                    table_iterator: make(&a.table_path),
+                    param: a.param.clone(),
+                    sums: a.sums.clone(),
+                    slices: join.slices.clone(),
+                    ref_slice: a.ref_slice,
+                })
+            }
+            AccessPathKind::Materialize(m) => {
+                let operand = |o: &MaterializeOperand| Operand {
+                    source: o.path.create_iterator(lex, tables, o.block),
+                    items_to_copy: o.items_to_copy.clone(),
+                    disable_deduplication_by_hash_field: o.disable_deduplication_by_hash_field,
+                    is_recursive_reference: o.is_recursive_reference,
+                    first_distinct: o.first_distinct,
+                    operand_idx: o.operand_idx,
+                    total_operands: o.total_operands,
+                };
+                let operands = m.operands.iter().map(operand).collect();
+                let mut iterator = MaterializeIterator::new(m.table, operands, make(&m.table_path));
+                if let Some((clause, element)) = m.cte {
+                    let cte = &lex.with_clauses[clause as usize].list[element as usize];
+                    iterator.clones = cte.tmp_tables.iter().copied().filter(|&t| t != m.table).collect();
+                }
+                let slices = || {
+                    lex[block]
+                        .join
+                        .as_ref()
+                        .expect("the query was optimized")
+                        .slices
+                        .clone()
+                };
+                iterator.ref_slice = m.ref_slice.map(|slice| (slices(), slice));
+                iterator.rematerialize = m.rematerialize;
+                iterator.limit_rows = m.limit_rows;
+                iterator.reject_multiple_rows = m.reject_multiple_rows;
+                iterator.invalidators = m.invalidators.iter().map(|g| (g.clone(), g.load(Relaxed))).collect();
+                if let Some(unit) = m.unit {
+                    iterator.correlated_tables = lex.correlated_tables(unit);
+                    let is_recursive = lex[unit].first_recursive.is_some() && lex[unit].derived_table.is_some();
+                    iterator.recursive_rows = is_recursive.then(|| lex[unit].stored_rows.clone());
+                }
+                Box::new(iterator)
+            }
+            AccessPathKind::Stream(s) => {
+                let slices = lex[s.block]
+                    .join
+                    .as_ref()
+                    .expect("the query was optimized")
+                    .slices
+                    .clone();
+                Box::new(StreamingIterator {
+                    source: s.child.create_iterator(lex, tables, s.block),
+                    table: s.table,
+                    items_to_copy: s.items_to_copy.clone(),
+                    slices,
+                    output_slice: s.ref_slice,
+                    input_slice: 0,
+                    correlated_tables: lex[s.block]
+                        .master
+                        .map(|e| lex.correlated_tables(e))
+                        .unwrap_or_default(),
+                })
+            }
+            AccessPathKind::Append { children } => Box::new(AppendIterator {
+                children: (children.iter())
+                    .map(|(child, block)| child.create_iterator(lex, tables, *block))
+                    .collect(),
+                current: 0,
+            }),
+            AccessPathKind::FollowTail { table, stored_rows } => Box::new(FollowTailIterator {
+                table: *table,
+                stored_rows: stored_rows.clone(),
+                read_rows: 0,
+                end_of_current_iteration: 0,
+                recursive_iteration_count: 0,
+                scanned: None,
+            }),
+            AccessPathKind::CacheInvalidator { child, generation, .. } => Box::new(CacheInvalidatorIterator {
+                source: make(child),
+                generation: generation.clone(),
+            }),
         }
     }
 
@@ -407,14 +618,21 @@ impl AccessPath {
                 outer.used_tables(out);
                 inner.used_tables(out);
             }
+            AccessPathKind::IndexRangeScan(scan) => out.push(scan.table),
             AccessPathKind::ZeroRows { pruned_tables, .. } => out.extend(pruned_tables),
-            AccessPathKind::FakeSingleRow | AccessPathKind::ZeroRowsAggregated { .. } => {}
+            AccessPathKind::FakeSingleRow
+            | AccessPathKind::TableValueConstructor { .. }
+            | AccessPathKind::ZeroRowsAggregated { .. } => {}
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
-            | AccessPathKind::Sort { child, .. }
-            | AccessPathKind::MaterializeDistinct { child }
-            | AccessPathKind::TemptableAggregate { child }
-            | AccessPathKind::Aggregate { child } => child.used_tables(out),
+            | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Sort { child, .. } => child.used_tables(out),
+            AccessPathKind::Aggregate(a) => a.child.used_tables(out),
+            AccessPathKind::TemptableAggregate(a) => out.push(a.table),
+            AccessPathKind::Materialize(m) => m.table_path.used_tables(out),
+            AccessPathKind::Stream(s) => out.push(s.table),
+            AccessPathKind::FollowTail { table, .. } => out.push(*table),
+            AccessPathKind::Append { children } => children.iter().for_each(|(c, _)| c.used_tables(out)),
         }
     }
 

@@ -404,6 +404,7 @@ impl SqlCmdUpdate {
                 is_key_used(table, key, &table.write_set)
             }
             AccessPathKind::IndexScan { idx, .. } => is_key_used(table, *idx, &table.write_set),
+            AccessPathKind::IndexRangeScan(scan) => is_key_used(table, scan.index, &table.write_set),
             AccessPathKind::TableScan { .. } => {
                 let clustered = table.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX != 0;
                 clustered

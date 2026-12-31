@@ -363,6 +363,7 @@ name = "query"
 version = "0.0.0"
 dependencies = [
  "errors",
+ "filesort",
  "handler",
  "heap",
  "item",
@@ -371,6 +372,7 @@ dependencies = [
  "protocol",
  "session",
  "strings",
+ "temptable",
 ]
 
 [[package]]
@@ -449,6 +451,7 @@ dependencies = [
  "query",
  "session",
  "strings",
+ "temptable",
 ]
 
 [[package]]

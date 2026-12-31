@@ -481,6 +481,9 @@ impl SqlCmdDml for SqlCmdInsert {
         r.lex.in_update_value_clause = false;
         r.lex[table].next_name_resolution_table = None;
         r.lex.resolve_in_table_list_only(context, Some(table));
+        if r.lex[table].is_view {
+            return Err(r.not_supported("INSERT into a view"));
+        }
         r.setup_tables_of(block, &[table])?;
         if self.duplicates == Duplicates::Update {
             // `set_insert_values`
@@ -603,14 +606,18 @@ impl QueryResult for QueryResultInsert<'_> {
     }
 
     fn send_data(&mut self, cx: &mut EvalContext, fields: &[ItemId]) -> Result<(), Reported> {
+        let all = cx.items;
+        let shown = fields.iter().copied().filter(|&f| !all[f].base.hidden);
         match self.buffer {
             Some(buffer) => {
-                store_row(cx, buffer.table, &buffer.items)?;
+                // What is selected may be read from a temporary table by now, so it is not `items` that has it.
+                let items: Vec<ItemId> = shown.chain(buffer.items[buffer.visible..].iter().copied()).collect();
+                store_row(cx, buffer.table, &items)?;
                 let written = cx.tables[buffer.table].ha_write_row(cx.thd);
                 written.map_err(|error| cx.tables[buffer.table].print_error(cx.thd, error))
             }
             None => {
-                let shown: Vec<ItemId> = fields.iter().copied().filter(|&f| !cx.items[f].base.hidden).collect();
+                let shown: Vec<ItemId> = shown.collect();
                 self.target.send_data(cx, &shown)
             }
         }

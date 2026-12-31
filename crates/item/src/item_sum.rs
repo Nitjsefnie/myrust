@@ -5,7 +5,7 @@
 //!
 //! What MySQL gathers in temporary tables and trees on disk for DISTINCT and ORDER BY lies in memory here.
 //! shortcut: a group of DISTINCT or GROUP_CONCAT(... ORDER BY) larger than memory fails, spill as `Unique` does when temporary tables exist.
-//! Not here yet: aggregates over a window, and those kept in the row of a temporary table (`reset_field`, `update_field`).
+//! Not here yet: aggregates over a window. Those kept in the row of a temporary table: `item_sum/field.rs`.
 
 use crate::eval::round_to_i64;
 use crate::item_func::{BitOp, real_to_string};
@@ -20,6 +20,9 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use strings::{CharsetInfo, my_charset_bin};
+
+mod field;
+pub use field::{ItemAggrField, SumField};
 
 /// What an aggregate or window function does: `Item_sum_…`. `me` is its base, `sum` the item with its arguments.
 pub trait SumImpl: Send {
@@ -89,6 +92,10 @@ pub trait SumImpl: Send {
     fn keep_field_type(&self) -> bool {
         false
     }
+    /// How it keeps a group in a row of a temporary table, if it can.
+    fn in_field(&self) -> Option<&dyn SumField> {
+        None
+    }
 }
 
 impl Item {
@@ -118,7 +125,7 @@ impl Item {
                 in_sum_func: None,
                 aggr_tables: 0,
                 forced_const: false,
-                allow_group_via_temp_table: !distinct,
+                allow_group_via_temp_table: !distinct && imp.in_field().is_some(),
                 held: RefCell::default(),
                 imp,
             }),
@@ -309,6 +316,9 @@ impl ItemSumCount {
 }
 
 impl SumImpl for ItemSumCount {
+    fn in_field(&self) -> Option<&dyn SumField> {
+        Some(self)
+    }
     fn func_name(&self) -> &'static str {
         "count"
     }
@@ -491,6 +501,9 @@ impl ItemSumSum {
 }
 
 impl SumImpl for ItemSumSum {
+    fn in_field(&self) -> Option<&dyn SumField> {
+        Some(self)
+    }
     fn func_name(&self) -> &'static str {
         if self.is_avg { "avg" } else { "sum" }
     }
@@ -633,6 +646,9 @@ impl ItemSumVariance {
 }
 
 impl SumImpl for ItemSumVariance {
+    fn in_field(&self) -> Option<&dyn SumField> {
+        Some(self)
+    }
     fn func_name(&self) -> &'static str {
         match (self.is_std, self.is_sample) {
             (false, false) => "variance",
@@ -730,6 +746,9 @@ fn cell_of(items: &Items, cache: ItemId) -> &RefCell<Option<CachedValue>> {
 }
 
 impl SumImpl for ItemSumHybrid {
+    fn in_field(&self) -> Option<&dyn SumField> {
+        Some(self)
+    }
     fn func_name(&self) -> &'static str {
         if self.is_min { "min" } else { "max" }
     }
@@ -854,6 +873,9 @@ impl ItemSumBit {
 }
 
 impl SumImpl for ItemSumBit {
+    fn in_field(&self) -> Option<&dyn SumField> {
+        Some(self)
+    }
     fn func_name(&self) -> &'static str {
         match self.op {
             BitOp::And => "bit_and",

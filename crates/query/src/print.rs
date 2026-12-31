@@ -119,6 +119,11 @@ fn print_select_options(p: &mut Printer, options: u64) {
 }
 
 impl Lex {
+    /// The text of a subquery for whoever prints an expression on its own.
+    pub(crate) fn print_subquery(&self, p: &mut Printer, item: ItemId, subselect: &ItemSubselect) {
+        OfLex(self).print_subquery(p, item, subselect);
+    }
+
     /// `Query_expression::print` with the subqueries in it. `p.services` need not be set.
     pub fn print(&self, p: &mut Printer, expression: QueryExpressionId) {
         let services = OfLex(self);
@@ -283,9 +288,15 @@ impl Lex {
         }
         // Once the block is optimized the conditions are those of the plan.
         let where_cond = b.join.as_ref().map_or(b.where_cond, |join| join.where_cond);
-        if let Some(cond) = where_cond {
+        let cause = b.join.as_ref().and_then(|join| join.zero_result_cause);
+        if cause == Some("Impossible WHERE") {
+            p.text(" where false");
+        } else if let Some(cond) = where_cond {
             p.text(" where ");
             p.item(cond);
+        } else if b.where_cond.is_some() {
+            // What was true was taken away.
+            p.text(" where true");
         }
         if b.is_explicitly_grouped() {
             p.text(match b.olap {
@@ -300,7 +311,10 @@ impl Lex {
                 OlapType::Unspecified => "",
             });
         }
-        if let Some(cond) = b.having_cond {
+        let of_join = b.join.as_ref().map(|j| j.having_for_explain.or(j.having_cond));
+        if cause == Some("Impossible HAVING") {
+            p.text(" having false");
+        } else if let Some(cond) = of_join.unwrap_or(b.having_cond) {
             p.text(" having ");
             p.item(cond);
         }

@@ -111,6 +111,7 @@ fn stored_programs() {
     std::env::set_current_dir(&dir).unwrap();
     let mut thd = Thd::new(1);
     sql::handler::ha_initialize_handlerton(Arc::new(heap::HeapHton));
+    sql::handler::ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
     sql::init();
     dd::bootstrapper::init_files(&dir).unwrap();
     thd.security_ctx.priv_user = b"root".into();

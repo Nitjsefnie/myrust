@@ -264,7 +264,9 @@ impl Items {
             ItemKind::Ref(r) if r.target.is_some() => (used, not_null) = self.ref_tables(r, kept != 0),
             ItemKind::DefaultValue(_) | ItemKind::InsertValue(_) => return,
             ItemKind::NameConst { .. } => used = 0,
-            ItemKind::Cache(_) | ItemKind::ValuesColumn(_) => {}
+            ItemKind::Cache(_) => {}
+            // Another value for each row of the table value constructor.
+            ItemKind::ValuesColumn(_) => used |= RAND_TABLE_BIT,
             // `Item_sum::update_used_tables`
             ItemKind::Sum(s) if s.forced_const => return,
             ItemKind::Sum(s) => {
@@ -337,7 +339,7 @@ impl Items {
             ItemKind::Row(items) => items.len() as u32,
             ItemKind::Ref(r) if r.target.is_some() => self.cols(self.ref_item(r)),
             // The crate above fills it in when it resolves the query.
-            ItemKind::Subselect(s) => s.columns.max(1),
+            ItemKind::Subselect(s) if s.kind == SubselectKind::SingleRow => s.columns.max(1),
             _ => 1,
         }
     }

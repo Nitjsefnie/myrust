@@ -245,7 +245,8 @@ fn choose_engine(
         () if temptable => DB_TYPE_TEMPTABLE,
         () => DB_TYPE_HEAP,
     };
-    let engine = ha_resolve_by_legacy_type(db_type);
+    // Without InnoDB the table stays in memory.
+    let engine = ha_resolve_by_legacy_type(db_type).or_else(|| ha_resolve_by_legacy_type(DB_TYPE_TEMPTABLE));
     engine.unwrap_or_else(|| panic!("engine {db_type} of temporary tables is not installed"))
 }
 
