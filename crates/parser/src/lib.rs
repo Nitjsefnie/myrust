@@ -3,20 +3,40 @@
 
 //! SQL text to parse tree, with no knowledge of tables or sessions.
 //!
-//! `parse` takes a text and says what the session has set (`ParserOptions`). The grammar has all rules of MySQL's,
-//! but few actions yet: a statement is accepted or refused as its syntax demands, and no tree is made.
+//! `parse` takes a text and says what the session has set (`ParserOptions`); `Parsed::statement` is the tree. How to walk it:
+//!
+//! - `Statement::Select` holds a `PtSelectStmt`; its `qe` is a `PtQueryExpressionBody`, a position and a `kind`. The outermost
+//!   kind is `QueryExpression` (WITH, ORDER BY, LIMIT around a body), or `Locking` around that. The body is a
+//!   `QuerySpecification` (one SELECT), a `SetOperation`, `ExplicitTable`, `TableValueConstructor`, or in parentheses a
+//!   `QueryExpression` again.
+//! - An expression is a `PtExpr`: `pos` and a `kind`, named after the class whose constructor MySQL's grammar calls, with its
+//!   arguments. `PtExprKind::Func` has every class that takes expressions only. `for_each_child` goes one level down.
+//! - A table is a `PtTableReference`: `pos` and a `kind`.
+//! - `Node<T>` is a box: it derefs, and `into_inner` moves the value out.
+//! - `Pos::cpp` counts in the text without version comments, which `Parsed::cpp` makes; `Pos::raw` in the text as it came.
+//!
+//! A statement without a node yet is `Statement::Todo` with the grammar's name of it. What MySQL checks while it
+//! contextualizes and itemizes (two INTO, names of functions, aggregates in the wrong place) is not checked here.
 
 pub mod bison;
 pub mod client_charset;
 pub mod error;
+mod json_syntax_check;
 mod lex_string;
 mod parse_location;
+mod parse_tree_column_attrs;
+mod parse_tree_helpers;
 mod parse_tree_hints;
+mod parse_tree_items;
+mod parse_tree_node_base;
+mod parse_tree_nodes;
+mod parse_tree_window;
 mod sql_lex;
 mod sql_lex_hash;
 mod sql_lex_hints;
 pub mod sql_mode;
 mod sql_parse;
+mod statement;
 
 macro_rules! grammar {
     ($name:ident, $file:literal) => {
@@ -40,9 +60,15 @@ grammar!(sql_yacc, "/sql_yacc.rs");
 
 pub use lex_string::LexString;
 pub use parse_location::{Pos, SymbolLocation};
+pub use parse_tree_column_attrs::*;
 pub use parse_tree_hints::{HintParamTable, HintValue, OptHints, PtHint, PtHintList};
+pub use parse_tree_items::*;
+pub use parse_tree_node_base::Node;
+pub use parse_tree_nodes::*;
+pub use parse_tree_window::*;
 pub use sql_lex::CppText;
 pub use sql_parse::{GrammarSelector, Parsed, ParserOptions, parse};
+pub use statement::*;
 
 #[cfg(test)]
 mod calc;

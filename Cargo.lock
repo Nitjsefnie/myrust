@@ -186,6 +186,8 @@ name = "parser"
 version = "0.0.0"
 dependencies = [
  "errors",
+ "mysys",
+ "smallvec 2.0.0",
  "strings",
 ]
 

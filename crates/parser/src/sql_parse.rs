@@ -8,6 +8,7 @@ use crate::client_charset::ClientCharset;
 use crate::error::{ErrorArg, Message, ParseError, Reported, Warning};
 use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
+use crate::statement::Statement;
 use errors::*;
 use strings::CharsetInfo;
 
@@ -59,6 +60,13 @@ pub struct ParserOptions<'a> {
     pub prepare: bool,
     /// `CLIENT_MULTI_STATEMENTS`: another statement may follow after a semicolon.
     pub multi_statements: bool,
+    pub collation_connection: &'static CharsetInfo,
+    pub character_set_filesystem: &'static CharsetInfo,
+    pub lower_case_table_names: u8,
+    /// `CLIENT_NO_SCHEMA`: the client does not want database names before those of tables.
+    pub client_no_schema: bool,
+    /// The definition of a JSON duality view that is stored already, or a condition for one.
+    pub parsing_json_duality_view: bool,
 }
 
 impl Default for ParserOptions<'_> {
@@ -70,6 +78,11 @@ impl Default for ParserOptions<'_> {
             selector: GrammarSelector::Statement,
             prepare: false,
             multi_statements: false,
+            collation_connection: strings::my_charset_utf8mb4_0900_ai_ci,
+            character_set_filesystem: strings::my_charset_bin,
+            lower_case_table_names: 0,
+            client_no_schema: false,
+            parsing_json_duality_view: false,
         }
     }
 }
@@ -77,11 +90,24 @@ impl Default for ParserOptions<'_> {
 /// What the actions of the grammar work on.
 pub(crate) struct Parser<'a> {
     pub lip: LexInputStream<'a>,
+    pub collation_connection: &'static CharsetInfo,
+    pub character_set_filesystem: &'static CharsetInfo,
+    pub lower_case_table_names: u8,
+    pub client_no_schema: bool,
+    pub parsing_json_duality_view: bool,
+    /// `LEX::create_view_type` is `JSON_DUALITY_VIEW`.
+    pub create_json_duality_view: bool,
+    /// Where the parameters stand in the raw text.
+    pub param_list: Vec<u32>,
+    pub statement: Statement,
 }
 
 /// A statement that the grammar accepts.
 #[derive(Debug)]
 pub struct Parsed {
+    pub statement: Statement,
+    /// Where each `?` stands in the raw text.
+    pub param_list: Vec<u32>,
     pub warnings: Vec<Warning>,
     /// Where the next statement begins, if there is one.
     pub next_statement: Option<usize>,
@@ -95,6 +121,15 @@ pub struct Parsed {
 pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError> {
     let mut parser = Parser {
         lip: LexInputStream::new(text, options),
+        collation_connection: options.collation_connection,
+        character_set_filesystem: options.character_set_filesystem,
+        lower_case_table_names: options.lower_case_table_names,
+        client_no_schema: options.client_no_schema,
+        parsing_json_duality_view: options.parsing_json_duality_view
+            || options.selector == GrammarSelector::DerivedExpr,
+        create_json_duality_view: false,
+        param_list: Vec::new(),
+        statement: Statement::Empty,
     };
     let result = Stack::default().parse(
         &sql_yacc::YYTABLES,
@@ -109,6 +144,8 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         Ok(()) => {
             let (cpp, patches) = parser.lip.take_cpp();
             Ok(Parsed {
+                statement: parser.statement,
+                param_list: parser.param_list,
                 warnings,
                 next_statement: parser.lip.found_semicolon.map(|at| at as usize),
                 cpp,

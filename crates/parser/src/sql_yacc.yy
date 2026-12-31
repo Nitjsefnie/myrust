@@ -6,10 +6,25 @@
 %{
 use crate::PtHintList;
 use crate::bison::Tables;
+use crate::error::Message;
 use crate::lex_string::LexString;
 use crate::parse_location::Pos;
+use crate::parse_tree_column_attrs::*;
+use crate::parse_tree_helpers::*;
+use crate::parse_tree_items::FuncClass::*;
+use crate::parse_tree_items::*;
+use crate::parse_tree_nodes::*;
+use crate::parse_tree_window::*;
+use crate::reported;
+use crate::sql_mode::*;
 use crate::sql_parse::Parser;
-use strings::CharsetInfo;
+use crate::statement::*;
+use errors::*;
+use mysys::TimestampType;
+use mysys::my_time::IntervalType;
+use strings::{
+    CharsetInfo, my_charset_bin, my_charset_latin1, my_charset_latin1_bin, my_charset_utf8mb3_general_ci,
+};
 type Stop = crate::bison::Stop<crate::error::Reported>;
 %}
 
@@ -22,6 +37,183 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
         DOLLAR_QUOTED_STRING_SYM NCHAR_STRING BIN_NUM
 %type <&'static CharsetInfo> UNDERSCORE_CHARSET
 %type <Option<Box<PtHintList>>> SELECT_SYM INSERT_SYM REPLACE_SYM UPDATE_SYM DELETE_SYM
+
+/* What the rules give. */
+%type <&'static CharsetInfo>
+        ascii charset_name collation_name unicode
+%type <(QueryExpressionBody, bool)>
+        query_expression_body
+%type <Args>
+        expr_list ident_list ident_list_arg opt_expr_list opt_lead_lag_info opt_udf_expr_list opt_values row_value
+        row_value_explicit udf_expr_list values when_list
+%type <Box<(PtBorder, PtBorder)>>
+        window_frame_between window_frame_extent
+%type <Box<BipartiteName>>
+        lvalue_variable rvalue_system_variable
+%type <Box<CastType>>
+        cast_type opt_returning_type
+%type <Box<FieldSeparators>>
+        field_term field_term_list opt_field_term
+%type <Box<FileInformation>>
+        opt_outfile_file_info outfile_file_info_elem outfile_file_info_list
+%type <Box<JsonResponses>>
+        opt_on_empty_or_error opt_on_empty_or_error_json_table
+%type <Box<LineSeparators>>
+        line_term line_term_list opt_line_term
+%type <Box<Precision>>
+        float_options opt_precision precision standard_float_options
+%type <Box<PtBorder>>
+        window_frame_bound window_frame_start
+%type <Box<PtCommonTableExpr>>
+        common_table_expr
+%type <Box<PtIntoDestination>>
+        into_clause into_destination
+%type <Box<PtJdvNameValue>>
+        jdv_name_value
+%type <Box<PtJsonTableColumn>>
+        jt_column
+%type <Box<PtLimitClause>>
+        limit_clause limit_options
+%type <Box<PtLockingClause>>
+        locking_clause
+%type <Box<PtOrderExpr>>
+        alter_order_item grouping_expr order_expr
+%type <Box<PtOrderList>>
+        alter_order_list empty_grouping_set gorder_list group_list order_clause order_list
+%type <Box<PtSelectItemList>>
+        select_item_list
+%type <Box<PtSelectStmt>>
+        select_stmt select_stmt_with_into
+%type <Box<PtSelectVar>>
+        select_var_ident
+%type <Box<PtString>>
+        opt_gconcat_separator outfile_uri text_string
+%type <Box<PtSubquery>>
+        row_subquery subquery table_subquery
+%type <Box<PtType>>
+        spatial_type type
+%type <Box<PtWindow>>
+        window_definition window_name_or_spec window_spec window_spec_details windowing_clause
+%type <Box<PtWithClause>>
+        with_clause
+%type <Box<PtiTextLiteral>>
+        text_literal
+%type <Box<Statement>>
+        do_stmt simple_statement
+%type <Box<TableIdent>>
+        table_ident table_ident_opt_wild
+%type <CharsetWithOptBinary>
+        opt_charset_with_opt_binary
+%type <CompCreator>
+        comp_op
+%type <EnumOrder>
+        opt_ordering_direction ordering_direction
+%type <Expr>
+        NUM_literal bit_expr bool_pri expr expr_or_default function_call_conflict function_call_generic
+        function_call_keyword function_call_nonkeyword geometry_function grouping_operation
+        in_expression_user_variable_assignment in_sum_expr insert_column int64_literal limit_option literal
+        literal_or_null now_or_signed_literal null_as_literal param_marker param_or_var predicate
+        rvalue_system_or_user_variable sampling_percentage select_item set_function_specification signed_literal
+        signed_literal_or_null simple_expr simple_ident simple_ident_nospvar simple_ident_q stable_integer sum_expr
+        table_wild temporal_literal udf_expr where_clause window_func_call
+%type <FieldTypes>
+        int_type numeric_type real_type
+%type <IndexHintType>
+        index_hint_type
+%type <IntervalType>
+        interval interval_time_stamp
+%type <JsonConstructorNullClause>
+        opt_json_constructor_null_clause
+%type <JsonOnResponse>
+        json_on_response on_empty on_error
+%type <LexString>
+        IDENT_sys TEXT_STRING_filesystem TEXT_STRING_hash TEXT_STRING_literal TEXT_STRING_password TEXT_STRING_sys
+        TEXT_STRING_sys_nonewline TEXT_STRING_validated field_length filter_wild_db_table_string ident ident_or_text
+        json_attribute key_usage_element label_ident lvalue_ident role_ident role_ident_or_text schema window_name
+%type <LockStrength>
+        lock_strength
+%type <LockedRowAction>
+        locked_row_action opt_locked_row_action
+%type <NullTreatment>
+        opt_null_treatment
+%type <OlapType>
+        olap_opt
+%type <Option<&'static CharsetInfo>>
+        opt_collate opt_load_data_charset
+%type <Option<Box<PtFrame>>>
+        opt_window_frame_clause
+%type <Option<Box<PtGroup>>>
+        opt_group_clause
+%type <Option<Box<PtLimitClause>>>
+        opt_limit_clause
+%type <Option<Box<PtOrderList>>>
+        opt_gorder_clause opt_order_clause opt_partition_clause opt_window_order_by_clause
+%type <Option<Box<PtTablesample>>>
+        opt_tablesample_clause
+%type <Option<Box<PtWindow>>>
+        opt_windowing_clause
+%type <Option<Expr>>
+        opt_else opt_expr opt_having_clause opt_ll_default opt_qualify_clause opt_simple_limit opt_where_clause
+        set_expr_or_default
+%type <Option<LexString>>
+        opt_existing_window_name opt_field_length opt_table_alias select_alias type_datetime_precision
+%type <Option<Vec<IndexHint>>>
+        opt_index_hints_list opt_key_definition
+%type <Option<Vec<LexString>>>
+        opt_use_partition
+%type <Option<WindowFrameExclusion>>
+        opt_window_frame_exclusion
+%type <QueryExpressionBody>
+        query_expression query_expression_parens query_expression_with_opt_locking_clauses query_primary
+        query_specification
+%type <TableReference>
+        derived_table esc_table_reference explicit_table joined_table joined_table_parens single_table
+        single_table_parens table_factor table_function table_reference
+%type <TimestampType>
+        date_time_type
+%type <VarType>
+        opt_rvalue_system_variable_type
+%type <Vec<Args>>
+        table_value_constructor values_list values_row_list
+%type <Vec<IndexHint>>
+        index_hint_definition index_hints_list
+%type <Vec<LexString>>
+        ident_string_list opt_derived_column_list simple_ident_list use_partition using_list
+%type <Vec<Option<LexString>>>
+        key_usage_list opt_key_usage_list
+%type <Vec<PtCommonTableExpr>>
+        with_list
+%type <Vec<PtJdvNameValue>>
+        jdv_name_value_list
+%type <Vec<PtJsonTableColumn>>
+        columns_clause columns_list
+%type <Vec<PtLockingClause>>
+        locking_clause_list
+%type <Vec<PtOrderList>>
+        grouping_set_list simple_grouping_expr_list
+%type <Vec<PtSelectVar>>
+        select_var_list
+%type <Vec<PtString>>
+        string_list
+%type <Vec<PtWindow>>
+        opt_window_clause window_definition_list
+%type <Vec<TableIdent>>
+        table_alias_ref_list table_locking_list
+%type <Vec<TableReference>>
+        from_clause from_tables opt_from_clause table_reference_list table_reference_list_parens
+%type <WindowFrameUnit>
+        window_frame_units
+%type <bool>
+        all_or_any jt_column_type opt_array_cast opt_bin_mod opt_distinct opt_from_first_last opt_interval
+        sampling_method union_option
+%type <u32>
+        field_opt_list field_option field_options jdv_table_tag jdv_table_tags opt_jdv_table_tags ws_num_codepoints
+%type <u64>
+        query_spec_option real_ulong_num real_ulonglong_num select_option select_option_list select_options ulong_num
+        ulonglong_num
+%type <u8>
+        fulltext_options func_datetime_precision index_hint_clause inner_join_type natural_join_type now
+        opt_natural_language_mode opt_query_expansion outer_join_type
 
 %expect 37
 %token ABORT_SYM 258
@@ -892,16 +1084,19 @@ type Stop = crate::bison::Stop<crate::error::Reported>;
 
 start_entry:
           sql_statement
-        | GRAMMAR_SELECTOR_EXPR bit_expr END_OF_INPUT
-        | GRAMMAR_SELECTOR_PART partition_clause END_OF_INPUT
-        | GRAMMAR_SELECTOR_GCOL IDENT_sys '(' expr ')' END_OF_INPUT
+        | GRAMMAR_SELECTOR_EXPR bit_expr END_OF_INPUT { p.statement = Statement::Partial(PartialTree::Expression($2)); }
+        | GRAMMAR_SELECTOR_PART partition_clause END_OF_INPUT { p.statement = Statement::Todo("partition_clause"); }
+        | GRAMMAR_SELECTOR_GCOL IDENT_sys '(' expr ')' END_OF_INPUT { p.gcol_expression($2, $4)?; }
         | GRAMMAR_SELECTOR_CTE table_subquery END_OF_INPUT
+          { p.statement = Statement::Partial(PartialTree::CommonTableExpr(*$2)); }
         | GRAMMAR_SELECTOR_DERIVED_EXPR expr END_OF_INPUT
+          { p.statement = Statement::Partial(PartialTree::Expression($2)); }
         | GRAMMAR_SELECTOR_MASKING_EXPR expr END_OF_INPUT
+          { p.statement = Statement::Partial(PartialTree::Expression($2)); }
         ;
 
 sql_statement:
-          END_OF_INPUT
+          END_OF_INPUT { p.empty_query()?; }
         | simple_statement_or_begin { p.lip.end_of_statement(); } ';' opt_end_of_input
         | simple_statement_or_begin END_OF_INPUT
         ;
@@ -912,155 +1107,155 @@ opt_end_of_input:
         ;
 
 simple_statement_or_begin:
-          simple_statement
-        | begin_stmt
+          simple_statement { p.statement = *$1; }
+        | begin_stmt { p.statement = Statement::Todo("begin_stmt"); }
         ;
 
 simple_statement:
-          alter_database_stmt
-        | alter_event_stmt
-        | alter_function_stmt
-        | alter_instance_stmt
-        | alter_library_stmt
-        | alter_logfile_stmt
-        | alter_procedure_stmt
-        | alter_resource_group_stmt
-        | alter_server_stmt
-        | alter_tablespace_stmt
-        | alter_undo_tablespace_stmt
-        | alter_table_stmt
-        | alter_user_stmt
-        | alter_view_stmt
-        | analyze_table_stmt
-        | binlog_base64_event
-        | call_stmt
-        | change_replication_stmt
-        | check_table_stmt
-        | checksum
-        | clone_stmt
-        | commit
-        | create
-        | create_index_stmt
-        | create_library_stmt
-        | create_masking_policy_stmt
-        | create_resource_group_stmt
-        | create_role_stmt
-        | create_srs_stmt
-        | create_table_stmt
-        | deallocate
-        | delete_stmt
-        | describe_stmt
+          alter_database_stmt { $$ = Box::new(Statement::Todo("alter_database_stmt")); }
+        | alter_event_stmt { $$ = Box::new(Statement::Todo("alter_event_stmt")); }
+        | alter_function_stmt { $$ = Box::new(Statement::Todo("alter_function_stmt")); }
+        | alter_instance_stmt { $$ = Box::new(Statement::Todo("alter_instance_stmt")); }
+        | alter_library_stmt { $$ = Box::new(Statement::Todo("alter_library_stmt")); }
+        | alter_logfile_stmt { $$ = Box::new(Statement::Todo("alter_logfile_stmt")); }
+        | alter_procedure_stmt { $$ = Box::new(Statement::Todo("alter_procedure_stmt")); }
+        | alter_resource_group_stmt { $$ = Box::new(Statement::Todo("alter_resource_group_stmt")); }
+        | alter_server_stmt { $$ = Box::new(Statement::Todo("alter_server_stmt")); }
+        | alter_tablespace_stmt { $$ = Box::new(Statement::Todo("alter_tablespace_stmt")); }
+        | alter_undo_tablespace_stmt { $$ = Box::new(Statement::Todo("alter_undo_tablespace_stmt")); }
+        | alter_table_stmt { $$ = Box::new(Statement::Todo("alter_table_stmt")); }
+        | alter_user_stmt { $$ = Box::new(Statement::Todo("alter_user_stmt")); }
+        | alter_view_stmt { $$ = Box::new(Statement::Todo("alter_view_stmt")); }
+        | analyze_table_stmt { $$ = Box::new(Statement::Todo("analyze_table_stmt")); }
+        | binlog_base64_event { $$ = Box::new(Statement::Todo("binlog_base64_event")); }
+        | call_stmt { $$ = Box::new(Statement::Todo("call_stmt")); }
+        | change_replication_stmt { $$ = Box::new(Statement::Todo("change_replication_stmt")); }
+        | check_table_stmt { $$ = Box::new(Statement::Todo("check_table_stmt")); }
+        | checksum { $$ = Box::new(Statement::Todo("checksum")); }
+        | clone_stmt { $$ = Box::new(Statement::Todo("clone_stmt")); }
+        | commit { $$ = Box::new(Statement::Todo("commit")); }
+        | create { $$ = Box::new(Statement::Todo("create")); }
+        | create_index_stmt { $$ = Box::new(Statement::Todo("create_index_stmt")); }
+        | create_library_stmt { $$ = Box::new(Statement::Todo("create_library_stmt")); }
+        | create_masking_policy_stmt { $$ = Box::new(Statement::Todo("create_masking_policy_stmt")); }
+        | create_resource_group_stmt { $$ = Box::new(Statement::Todo("create_resource_group_stmt")); }
+        | create_role_stmt { $$ = Box::new(Statement::Todo("create_role_stmt")); }
+        | create_srs_stmt { $$ = Box::new(Statement::Todo("create_srs_stmt")); }
+        | create_table_stmt { $$ = Box::new(Statement::Todo("create_table_stmt")); }
+        | deallocate { $$ = Box::new(Statement::Todo("deallocate")); }
+        | delete_stmt { $$ = Box::new(Statement::Todo("delete_stmt")); }
+        | describe_stmt { $$ = Box::new(Statement::Todo("describe_stmt")); }
         | do_stmt
-        | drop_database_stmt
-        | drop_event_stmt
-        | drop_function_stmt
-        | drop_index_stmt
-        | drop_library_stmt
-        | drop_logfile_stmt
-        | drop_masking_policy_stmt
-        | drop_procedure_stmt
-        | drop_resource_group_stmt
-        | drop_role_stmt
-        | drop_server_stmt
-        | drop_srs_stmt
-        | drop_tablespace_stmt
-        | drop_undo_tablespace_stmt
-        | drop_table_stmt
-        | drop_trigger_stmt
-        | drop_user_stmt
-        | drop_view_stmt
-        | execute
-        | explain_stmt
-        | flush
-        | get_diagnostics
-        | group_replication
-        | grant
-        | handler_stmt
-        | help
-        | import_stmt
-        | insert_stmt
-        | install_stmt
-        | kill
-        | load_stmt
-        | lock
-        | optimize_table_stmt
-        | keycache_stmt
-        | preload_stmt
-        | prepare
-        | purge
-        | release
-        | rename
-        | repair_table_stmt
-        | replace_stmt
-        | reset
-        | resignal_stmt
-        | restart_server_stmt
-        | revoke
-        | rollback
-        | savepoint
-        | select_stmt
-        | set
-        | set_resource_group_stmt
-        | set_role_stmt
-        | show_binary_log_status_stmt
-        | show_binary_logs_stmt
-        | show_binlog_events_stmt
-        | show_character_set_stmt
-        | show_collation_stmt
-        | show_columns_stmt
-        | show_count_errors_stmt
-        | show_count_warnings_stmt
-        | show_create_database_stmt
-        | show_create_event_stmt
-        | show_create_function_stmt
-        | show_create_library_stmt
-        | show_create_masking_policy_stmt
-        | show_create_procedure_stmt
-        | show_create_table_stmt
-        | show_create_trigger_stmt
-        | show_create_user_stmt
-        | show_create_view_stmt
-        | show_databases_stmt
-        | show_engine_logs_stmt
-        | show_engine_mutex_stmt
-        | show_engine_status_stmt
-        | show_engines_stmt
-        | show_errors_stmt
-        | show_events_stmt
-        | show_function_code_stmt
-        | show_function_status_stmt
-        | show_grants_stmt
-        | show_keys_stmt
-        | show_library_status_stmt
-        | show_open_tables_stmt
-        | show_parse_tree_stmt
-        | show_plugins_stmt
-        | show_privileges_stmt
-        | show_procedure_code_stmt
-        | show_procedure_status_stmt
-        | show_processlist_stmt
-        | show_profile_stmt
-        | show_profiles_stmt
-        | show_relaylog_events_stmt
-        | show_replica_status_stmt
-        | show_replicas_stmt
-        | show_status_stmt
-        | show_table_status_stmt
-        | show_tables_stmt
-        | show_triggers_stmt
-        | show_variables_stmt
-        | show_warnings_stmt
-        | shutdown_stmt
-        | signal_stmt
-        | start
-        | start_replica_stmt
-        | stop_replica_stmt
-        | truncate_stmt
-        | uninstall
-        | unlock
-        | update_stmt
-        | use
-        | xa
+        | drop_database_stmt { $$ = Box::new(Statement::Todo("drop_database_stmt")); }
+        | drop_event_stmt { $$ = Box::new(Statement::Todo("drop_event_stmt")); }
+        | drop_function_stmt { $$ = Box::new(Statement::Todo("drop_function_stmt")); }
+        | drop_index_stmt { $$ = Box::new(Statement::Todo("drop_index_stmt")); }
+        | drop_library_stmt { $$ = Box::new(Statement::Todo("drop_library_stmt")); }
+        | drop_logfile_stmt { $$ = Box::new(Statement::Todo("drop_logfile_stmt")); }
+        | drop_masking_policy_stmt { $$ = Box::new(Statement::Todo("drop_masking_policy_stmt")); }
+        | drop_procedure_stmt { $$ = Box::new(Statement::Todo("drop_procedure_stmt")); }
+        | drop_resource_group_stmt { $$ = Box::new(Statement::Todo("drop_resource_group_stmt")); }
+        | drop_role_stmt { $$ = Box::new(Statement::Todo("drop_role_stmt")); }
+        | drop_server_stmt { $$ = Box::new(Statement::Todo("drop_server_stmt")); }
+        | drop_srs_stmt { $$ = Box::new(Statement::Todo("drop_srs_stmt")); }
+        | drop_tablespace_stmt { $$ = Box::new(Statement::Todo("drop_tablespace_stmt")); }
+        | drop_undo_tablespace_stmt { $$ = Box::new(Statement::Todo("drop_undo_tablespace_stmt")); }
+        | drop_table_stmt { $$ = Box::new(Statement::Todo("drop_table_stmt")); }
+        | drop_trigger_stmt { $$ = Box::new(Statement::Todo("drop_trigger_stmt")); }
+        | drop_user_stmt { $$ = Box::new(Statement::Todo("drop_user_stmt")); }
+        | drop_view_stmt { $$ = Box::new(Statement::Todo("drop_view_stmt")); }
+        | execute { $$ = Box::new(Statement::Todo("execute")); }
+        | explain_stmt { $$ = Box::new(Statement::Todo("explain_stmt")); }
+        | flush { $$ = Box::new(Statement::Todo("flush")); }
+        | get_diagnostics { $$ = Box::new(Statement::Todo("get_diagnostics")); }
+        | group_replication { $$ = Box::new(Statement::Todo("group_replication")); }
+        | grant { $$ = Box::new(Statement::Todo("grant")); }
+        | handler_stmt { $$ = Box::new(Statement::Todo("handler_stmt")); }
+        | help { $$ = Box::new(Statement::Todo("help")); }
+        | import_stmt { $$ = Box::new(Statement::Todo("import_stmt")); }
+        | insert_stmt { $$ = Box::new(Statement::Todo("insert_stmt")); }
+        | install_stmt { $$ = Box::new(Statement::Todo("install_stmt")); }
+        | kill { $$ = Box::new(Statement::Todo("kill")); }
+        | load_stmt { $$ = Box::new(Statement::Todo("load_stmt")); }
+        | lock { $$ = Box::new(Statement::Todo("lock")); }
+        | optimize_table_stmt { $$ = Box::new(Statement::Todo("optimize_table_stmt")); }
+        | keycache_stmt { $$ = Box::new(Statement::Todo("keycache_stmt")); }
+        | preload_stmt { $$ = Box::new(Statement::Todo("preload_stmt")); }
+        | prepare { $$ = Box::new(Statement::Todo("prepare")); }
+        | purge { $$ = Box::new(Statement::Todo("purge")); }
+        | release { $$ = Box::new(Statement::Todo("release")); }
+        | rename { $$ = Box::new(Statement::Todo("rename")); }
+        | repair_table_stmt { $$ = Box::new(Statement::Todo("repair_table_stmt")); }
+        | replace_stmt { $$ = Box::new(Statement::Todo("replace_stmt")); }
+        | reset { $$ = Box::new(Statement::Todo("reset")); }
+        | resignal_stmt { $$ = Box::new(Statement::Todo("resignal_stmt")); }
+        | restart_server_stmt { $$ = Box::new(Statement::Todo("restart_server_stmt")); }
+        | revoke { $$ = Box::new(Statement::Todo("revoke")); }
+        | rollback { $$ = Box::new(Statement::Todo("rollback")); }
+        | savepoint { $$ = Box::new(Statement::Todo("savepoint")); }
+        | select_stmt { $$ = Box::new(Statement::Select($1)); }
+        | set { $$ = Box::new(Statement::Todo("set")); }
+        | set_resource_group_stmt { $$ = Box::new(Statement::Todo("set_resource_group_stmt")); }
+        | set_role_stmt { $$ = Box::new(Statement::Todo("set_role_stmt")); }
+        | show_binary_log_status_stmt { $$ = Box::new(Statement::Todo("show_binary_log_status_stmt")); }
+        | show_binary_logs_stmt { $$ = Box::new(Statement::Todo("show_binary_logs_stmt")); }
+        | show_binlog_events_stmt { $$ = Box::new(Statement::Todo("show_binlog_events_stmt")); }
+        | show_character_set_stmt { $$ = Box::new(Statement::Todo("show_character_set_stmt")); }
+        | show_collation_stmt { $$ = Box::new(Statement::Todo("show_collation_stmt")); }
+        | show_columns_stmt { $$ = Box::new(Statement::Todo("show_columns_stmt")); }
+        | show_count_errors_stmt { $$ = Box::new(Statement::Todo("show_count_errors_stmt")); }
+        | show_count_warnings_stmt { $$ = Box::new(Statement::Todo("show_count_warnings_stmt")); }
+        | show_create_database_stmt { $$ = Box::new(Statement::Todo("show_create_database_stmt")); }
+        | show_create_event_stmt { $$ = Box::new(Statement::Todo("show_create_event_stmt")); }
+        | show_create_function_stmt { $$ = Box::new(Statement::Todo("show_create_function_stmt")); }
+        | show_create_library_stmt { $$ = Box::new(Statement::Todo("show_create_library_stmt")); }
+        | show_create_masking_policy_stmt { $$ = Box::new(Statement::Todo("show_create_masking_policy_stmt")); }
+        | show_create_procedure_stmt { $$ = Box::new(Statement::Todo("show_create_procedure_stmt")); }
+        | show_create_table_stmt { $$ = Box::new(Statement::Todo("show_create_table_stmt")); }
+        | show_create_trigger_stmt { $$ = Box::new(Statement::Todo("show_create_trigger_stmt")); }
+        | show_create_user_stmt { $$ = Box::new(Statement::Todo("show_create_user_stmt")); }
+        | show_create_view_stmt { $$ = Box::new(Statement::Todo("show_create_view_stmt")); }
+        | show_databases_stmt { $$ = Box::new(Statement::Todo("show_databases_stmt")); }
+        | show_engine_logs_stmt { $$ = Box::new(Statement::Todo("show_engine_logs_stmt")); }
+        | show_engine_mutex_stmt { $$ = Box::new(Statement::Todo("show_engine_mutex_stmt")); }
+        | show_engine_status_stmt { $$ = Box::new(Statement::Todo("show_engine_status_stmt")); }
+        | show_engines_stmt { $$ = Box::new(Statement::Todo("show_engines_stmt")); }
+        | show_errors_stmt { $$ = Box::new(Statement::Todo("show_errors_stmt")); }
+        | show_events_stmt { $$ = Box::new(Statement::Todo("show_events_stmt")); }
+        | show_function_code_stmt { $$ = Box::new(Statement::Todo("show_function_code_stmt")); }
+        | show_function_status_stmt { $$ = Box::new(Statement::Todo("show_function_status_stmt")); }
+        | show_grants_stmt { $$ = Box::new(Statement::Todo("show_grants_stmt")); }
+        | show_keys_stmt { $$ = Box::new(Statement::Todo("show_keys_stmt")); }
+        | show_library_status_stmt { $$ = Box::new(Statement::Todo("show_library_status_stmt")); }
+        | show_open_tables_stmt { $$ = Box::new(Statement::Todo("show_open_tables_stmt")); }
+        | show_parse_tree_stmt { $$ = Box::new(Statement::Todo("show_parse_tree_stmt")); }
+        | show_plugins_stmt { $$ = Box::new(Statement::Todo("show_plugins_stmt")); }
+        | show_privileges_stmt { $$ = Box::new(Statement::Todo("show_privileges_stmt")); }
+        | show_procedure_code_stmt { $$ = Box::new(Statement::Todo("show_procedure_code_stmt")); }
+        | show_procedure_status_stmt { $$ = Box::new(Statement::Todo("show_procedure_status_stmt")); }
+        | show_processlist_stmt { $$ = Box::new(Statement::Todo("show_processlist_stmt")); }
+        | show_profile_stmt { $$ = Box::new(Statement::Todo("show_profile_stmt")); }
+        | show_profiles_stmt { $$ = Box::new(Statement::Todo("show_profiles_stmt")); }
+        | show_relaylog_events_stmt { $$ = Box::new(Statement::Todo("show_relaylog_events_stmt")); }
+        | show_replica_status_stmt { $$ = Box::new(Statement::Todo("show_replica_status_stmt")); }
+        | show_replicas_stmt { $$ = Box::new(Statement::Todo("show_replicas_stmt")); }
+        | show_status_stmt { $$ = Box::new(Statement::Todo("show_status_stmt")); }
+        | show_table_status_stmt { $$ = Box::new(Statement::Todo("show_table_status_stmt")); }
+        | show_tables_stmt { $$ = Box::new(Statement::Todo("show_tables_stmt")); }
+        | show_triggers_stmt { $$ = Box::new(Statement::Todo("show_triggers_stmt")); }
+        | show_variables_stmt { $$ = Box::new(Statement::Todo("show_variables_stmt")); }
+        | show_warnings_stmt { $$ = Box::new(Statement::Todo("show_warnings_stmt")); }
+        | shutdown_stmt { $$ = Box::new(Statement::Todo("shutdown_stmt")); }
+        | signal_stmt { $$ = Box::new(Statement::Todo("signal_stmt")); }
+        | start { $$ = Box::new(Statement::Todo("start")); }
+        | start_replica_stmt { $$ = Box::new(Statement::Todo("start_replica_stmt")); }
+        | stop_replica_stmt { $$ = Box::new(Statement::Todo("stop_replica_stmt")); }
+        | truncate_stmt { $$ = Box::new(Statement::Todo("truncate_stmt")); }
+        | uninstall { $$ = Box::new(Statement::Todo("uninstall")); }
+        | unlock { $$ = Box::new(Statement::Todo("unlock")); }
+        | update_stmt { $$ = Box::new(Statement::Todo("update_stmt")); }
+        | use { $$ = Box::new(Statement::Todo("use")); }
+        | xa { $$ = Box::new(Statement::Todo("xa")); }
         ;
 
 deallocate:
@@ -2370,54 +2565,63 @@ opt_stored_attribute:
 
 type:
           int_type opt_field_length field_options
-        | real_type opt_precision field_options
-        | numeric_type float_options field_options
-        | BIT_SYM %prec KEYWORD_USED_AS_KEYWORD
-        | BIT_SYM field_length
-        | BOOL_SYM
-        | BOOLEAN_SYM
-        | CHAR_SYM field_length opt_charset_with_opt_binary
-        | CHAR_SYM opt_charset_with_opt_binary
-        | nchar field_length opt_bin_mod
-        | nchar opt_bin_mod
-        | BINARY_SYM field_length
-        | BINARY_SYM
-        | varchar field_length opt_charset_with_opt_binary
-        | nvarchar field_length opt_bin_mod
-        | VARBINARY_SYM field_length
-        | VECTOR_SYM opt_field_length
-        | YEAR_SYM opt_field_length field_options
-        | DATE_SYM
-        | TIME_SYM type_datetime_precision
-        | TIMESTAMP_SYM type_datetime_precision
-        | DATETIME_SYM type_datetime_precision
-        | TINYBLOB_SYM
-        | BLOB_SYM opt_field_length
+          { $$ = p.numeric_type(@$, $1, Precision { length: $2, dec: None }, $3); }
+        | real_type opt_precision field_options { $$ = p.numeric_type(@$, $1, *$2, $3); }
+        | numeric_type float_options field_options { $$ = p.numeric_type(@$, $1, *$2, $3); }
+        | BIT_SYM %prec KEYWORD_USED_AS_KEYWORD { $$ = PtType::sized(@$, FieldTypes::Bit, Some("1".into())); }
+        | BIT_SYM field_length { $$ = PtType::sized(@$, FieldTypes::Bit, Some($2)); }
+        | BOOL_SYM { $$ = PtType::sized(@$, FieldTypes::Tiny, Some("1".into())); }
+        | BOOLEAN_SYM { $$ = PtType::sized(@$, FieldTypes::Tiny, Some("1".into())); }
+        | CHAR_SYM field_length opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::String, Some($2), $3); }
+        | CHAR_SYM opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::String, Some("1".into()), $2); }
+        | nchar field_length opt_bin_mod { $$ = p.national_type(@$, FieldTypes::String, $2, $3); }
+        | nchar opt_bin_mod { $$ = p.national_type(@$, FieldTypes::String, "1".into(), $2); }
+        | BINARY_SYM field_length { $$ = PtType::bytes(@$, FieldTypes::String, Some($2)); }
+        | BINARY_SYM { $$ = PtType::bytes(@$, FieldTypes::String, Some("1".into())); }
+        | varchar field_length opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::Varchar, Some($2), $3); }
+        | nvarchar field_length opt_bin_mod { $$ = p.national_type(@$, FieldTypes::Varchar, $2, $3); }
+        | VARBINARY_SYM field_length { $$ = PtType::bytes(@$, FieldTypes::Varchar, Some($2)); }
+        | VECTOR_SYM opt_field_length { $$ = PtType::vector(@$, $2); }
+        | YEAR_SYM opt_field_length field_options { $$ = p.year_type(@$, $2, $3)?; }
+        | DATE_SYM { $$ = PtType::new(@$, FieldTypes::Date); }
+        | TIME_SYM type_datetime_precision { $$ = PtType::temporal(@$, FieldTypes::Time2, $2); }
+        | TIMESTAMP_SYM type_datetime_precision { $$ = PtType::temporal(@$, FieldTypes::Timestamp2, $2); }
+        | DATETIME_SYM type_datetime_precision { $$ = PtType::temporal(@$, FieldTypes::Datetime2, $2); }
+        | TINYBLOB_SYM { $$ = PtType::bytes(@$, FieldTypes::TinyBlob, None); }
+        | BLOB_SYM opt_field_length { $$ = PtType::bytes(@$, FieldTypes::Blob, $2); }
         | spatial_type
-        | MEDIUMBLOB_SYM
-        | LONGBLOB_SYM
-        | LONG_SYM VARBINARY_SYM
-        | LONG_SYM varchar opt_charset_with_opt_binary
-        | TINYTEXT_SYN opt_charset_with_opt_binary
-        | TEXT_SYM opt_field_length opt_charset_with_opt_binary
-        | MEDIUMTEXT_SYM opt_charset_with_opt_binary
-        | LONGTEXT_SYM opt_charset_with_opt_binary
+        | MEDIUMBLOB_SYM { $$ = PtType::bytes(@$, FieldTypes::MediumBlob, None); }
+        | LONGBLOB_SYM { $$ = PtType::bytes(@$, FieldTypes::LongBlob, None); }
+        | LONG_SYM VARBINARY_SYM { $$ = PtType::bytes(@$, FieldTypes::MediumBlob, None); }
+        | LONG_SYM varchar opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::MediumBlob, None, $3); }
+        | TINYTEXT_SYN opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::TinyBlob, None, $2); }
+        | TEXT_SYM opt_field_length opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::Blob, $2, $3); }
+        | MEDIUMTEXT_SYM opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::MediumBlob, None, $2); }
+        | LONGTEXT_SYM opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::LongBlob, None, $2); }
         | ENUM_SYM '(' string_list ')' opt_charset_with_opt_binary
+          {
+            $$ = PtType::text(@$, FieldTypes::Enum, None, $5);
+            $$.interval_list = $3;
+          }
         | SET_SYM '(' string_list ')' opt_charset_with_opt_binary
-        | LONG_SYM opt_charset_with_opt_binary
-        | SERIAL_SYM
-        | JSON_SYM
+          {
+            $$ = PtType::text(@$, FieldTypes::Set, None, $5);
+            $$.interval_list = $3;
+          }
+        | LONG_SYM opt_charset_with_opt_binary { $$ = PtType::text(@$, FieldTypes::MediumBlob, None, $2); }
+        | SERIAL_SYM { $$ = PtType::serial(@$); }
+        | JSON_SYM { $$ = PtType::bytes(@$, FieldTypes::Json, None); }
         ;
 
 spatial_type:
-          GEOMETRY_SYM
-        | GEOMETRYCOLLECTION_SYM
-        | POINT_SYM
-        | MULTIPOINT_SYM
-        | LINESTRING_SYM
-        | MULTILINESTRING_SYM
-        | POLYGON_SYM
-        | MULTIPOLYGON_SYM
+          GEOMETRY_SYM { $$ = PtType::spatial(@$, GeometryType::Geometry); }
+        | GEOMETRYCOLLECTION_SYM { $$ = PtType::spatial(@$, GeometryType::Geometrycollection); }
+        | POINT_SYM { $$ = PtType::spatial(@$, GeometryType::Point); }
+        | MULTIPOINT_SYM { $$ = PtType::spatial(@$, GeometryType::Multipoint); }
+        | LINESTRING_SYM { $$ = PtType::spatial(@$, GeometryType::Linestring); }
+        | MULTILINESTRING_SYM { $$ = PtType::spatial(@$, GeometryType::Multilinestring); }
+        | POLYGON_SYM { $$ = PtType::spatial(@$, GeometryType::Polygon); }
+        | MULTIPOLYGON_SYM { $$ = PtType::spatial(@$, GeometryType::Multipolygon); }
         ;
 
 nchar:
@@ -2439,16 +2643,22 @@ nvarchar:
         ;
 
 int_type:
-          INT_SYM
-        | TINYINT_SYM
-        | SMALLINT_SYM
-        | MEDIUMINT_SYM
-        | BIGINT_SYM
+          INT_SYM { $$ = FieldTypes::Long; }
+        | TINYINT_SYM { $$ = FieldTypes::Tiny; }
+        | SMALLINT_SYM { $$ = FieldTypes::Short; }
+        | MEDIUMINT_SYM { $$ = FieldTypes::Int24; }
+        | BIGINT_SYM { $$ = FieldTypes::Longlong; }
         ;
 
 real_type:
           REAL_SYM
-        | DOUBLE_SYM opt_PRECISION
+          {
+            $$ = match p.lip.sql_mode() & MODE_REAL_AS_FLOAT {
+                0 => FieldTypes::Double,
+                _ => FieldTypes::Float,
+            };
+          }
+        | DOUBLE_SYM opt_PRECISION { $$ = FieldTypes::Double; }
         ;
 
 opt_PRECISION:
@@ -2457,68 +2667,72 @@ opt_PRECISION:
         ;
 
 numeric_type:
-          FLOAT_SYM
-        | DECIMAL_SYM
-        | NUMERIC_SYM
-        | FIXED_SYM
+          FLOAT_SYM { $$ = FieldTypes::Float; }
+        | DECIMAL_SYM { $$ = FieldTypes::Newdecimal; }
+        | NUMERIC_SYM { $$ = FieldTypes::Newdecimal; }
+        | FIXED_SYM { $$ = FieldTypes::Newdecimal; }
         ;
 
 standard_float_options:
-          %empty
-        | field_length
+          %empty { $$ = Box::default(); }
+        | field_length { $$ = Box::new(Precision { length: Some($1), dec: None }); }
         ;
 
 float_options:
-          %empty
-        | field_length
+          %empty { $$ = Box::default(); }
+        | field_length { $$ = Box::new(Precision { length: Some($1), dec: None }); }
         | precision
         ;
 
 precision:
-          '(' NUM ',' NUM ')'
+          '(' NUM ',' NUM ')' { $$ = Box::new(Precision { length: Some($2), dec: Some($4) }); }
         ;
 
 type_datetime_precision:
-          %empty
-        | '(' NUM ')'
+          %empty { $$ = None; }
+        | '(' NUM ')' { $$ = Some($2); }
         ;
 
 func_datetime_precision:
-          %empty
-        | '(' ')'
-        | '(' NUM ')'
+          %empty { $$ = 0; }
+        | '(' ')' { $$ = 0; }
+        | '(' NUM ')' { $$ = number(&$2) as u8; }
         ;
 
 field_options:
-          %empty
+          %empty { $$ = 0; }
         | field_opt_list
         ;
 
 field_opt_list:
-          field_opt_list field_option
+          field_opt_list field_option { $$ = $1 | $2; }
         | field_option
         ;
 
 field_option:
-          SIGNED_SYM
-        | UNSIGNED_SYM
+          SIGNED_SYM { $$ = 0; }
+        | UNSIGNED_SYM { $$ = UNSIGNED_FLAG; }
         | ZEROFILL_SYM
+          {
+            $$ = ZEROFILL_FLAG;
+            p.warn(ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT, ER_WARN_DEPRECATED_ZEROFILL);
+          }
         ;
 
 field_length:
-          '(' LONG_NUM ')'
-        | '(' ULONGLONG_NUM ')'
-        | '(' DECIMAL_NUM ')'
-        | '(' NUM ')'
+          '(' LONG_NUM ')' { $$ = $2; }
+        | '(' ULONGLONG_NUM ')' { $$ = $2; }
+        | '(' DECIMAL_NUM ')' { $$ = $2; }
+        | '(' NUM ')' { $$ = $2; }
         ;
 
 opt_field_length:
-          %empty %prec PREFER_PARENTHESES
-        | field_length
+          %empty %prec PREFER_PARENTHESES { $$ = None; }
+        | field_length { $$ = Some($1); }
         ;
 
 opt_precision:
-          %empty
+          %empty { $$ = Box::default(); }
         | precision
         ;
 
@@ -2571,11 +2785,11 @@ storage_media:
         ;
 
 now:
-          NOW_SYM func_datetime_precision
+          NOW_SYM func_datetime_precision { $$ = $2; }
         ;
 
 now_or_signed_literal:
-          now
+          now { $$ = func_dec(@$, FuncDecClass::ItemFuncNowLocal, [], $1); }
         | signed_literal_or_null
         ;
 
@@ -2585,13 +2799,13 @@ character_set:
         ;
 
 charset_name:
-          ident_or_text
-        | BINARY_SYM
+          ident_or_text { $$ = p.charset_name(&$1)?; }
+        | BINARY_SYM { $$ = my_charset_bin; }
         ;
 
 opt_load_data_charset:
-          %empty
-        | character_set charset_name
+          %empty { $$ = None; }
+        | character_set charset_name { $$ = Some($2); }
         ;
 
 old_or_new_charset_name:
@@ -2605,13 +2819,13 @@ old_or_new_charset_name_or_default:
         ;
 
 collation_name:
-          ident_or_text
-        | BINARY_SYM
+          ident_or_text { $$ = p.collation_name(&$1)?; }
+        | BINARY_SYM { $$ = my_charset_bin; }
         ;
 
 opt_collate:
-          %empty
-        | COLLATE_SYM collation_name
+          %empty { $$ = None; }
+        | COLLATE_SYM collation_name { $$ = Some($2); }
         ;
 
 opt_default:
@@ -2621,33 +2835,78 @@ opt_default:
 
 ascii:
           ASCII_SYM
+          {
+            p.deprecated_ascii();
+            $$ = my_charset_latin1;
+          }
         | BINARY_SYM ASCII_SYM
+          {
+            p.deprecated_binary();
+            p.deprecated_ascii();
+            $$ = my_charset_latin1_bin;
+          }
         | ASCII_SYM BINARY_SYM
+          {
+            p.deprecated_ascii();
+            p.deprecated_binary();
+            $$ = my_charset_latin1_bin;
+          }
         ;
 
 unicode:
           UNICODE_SYM
+          {
+            p.deprecated_unicode();
+            $$ = ucs2("ucs2_general_ci");
+          }
         | UNICODE_SYM BINARY_SYM
+          {
+            p.deprecated_unicode();
+            p.deprecated_binary();
+            $$ = ucs2("ucs2_bin");
+          }
         | BINARY_SYM UNICODE_SYM
+          {
+            p.deprecated_binary();
+            p.deprecated_unicode();
+            $$ = ucs2("ucs2_bin");
+          }
         ;
 
 opt_charset_with_opt_binary:
-          %empty
-        | ascii
-        | unicode
-        | BYTE_SYM
-        | character_set charset_name opt_bin_mod
+          %empty { $$ = CharsetWithOptBinary::default(); }
+        | ascii { $$ = Some($1).into(); }
+        | unicode { $$ = Some($1).into(); }
+        | BYTE_SYM { $$ = Some(my_charset_bin).into(); }
+        | character_set charset_name opt_bin_mod { $$ = Some(if $3 { get_bin_collation($2)? } else { $2 }).into(); }
         | BINARY_SYM
+          {
+            p.deprecated_binary();
+            $$ = CharsetWithOptBinary { charset: None, force_binary: true };
+          }
         | BINARY_SYM character_set charset_name
+          {
+            p.deprecated_binary();
+            $$ = Some(get_bin_collation($3)?).into();
+          }
         ;
 
 opt_bin_mod:
-          %empty
+          %empty { $$ = false; }
         | BINARY_SYM
+          {
+            p.deprecated_binary();
+            $$ = true;
+          }
         ;
 
 ws_num_codepoints:
-          '(' real_ulong_num {} ')'
+          '(' real_ulong_num {
+            if *$2 == 0 {
+                return Err(p.syntax_error().into());
+            }
+          } ')'
+          { $$ = $2 as u32; }
         ;
 
 opt_primary:
@@ -2823,8 +3082,12 @@ opt_ident:
         ;
 
 string_list:
-          text_string
+          text_string { $$ = vec![*$1]; }
         | string_list ',' text_string
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 alter_table_stmt:
@@ -3436,135 +3699,253 @@ opt_ignore_leaves:
 
 select_stmt:
           query_expression
+          { $$ = Box::new(PtSelectStmt { pos: @$, is_do: false, qe: $1, into: None, has_trailing_locking_clauses: false }); }
         | query_expression locking_clause_list
+          {
+            $$ = Box::new(PtSelectStmt {
+                pos: @$,
+                is_do: false,
+                qe: locking(@$, $1, $2),
+                into: None,
+                has_trailing_locking_clauses: true,
+            });
+          }
         | select_stmt_with_into
         ;
 
 select_stmt_with_into:
           '(' select_stmt_with_into ')'
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
         | query_expression into_clause
+          { $$ = Box::new(PtSelectStmt { pos: @$, is_do: false, qe: $1, into: Some($2), has_trailing_locking_clauses: false }); }
         | query_expression into_clause locking_clause_list
+          {
+            $$ = Box::new(PtSelectStmt {
+                pos: @$,
+                is_do: false,
+                qe: locking(@$, $1, $3),
+                into: Some($2),
+                has_trailing_locking_clauses: true,
+            });
+          }
         | query_expression locking_clause_list into_clause
+          {
+            $$ = Box::new(PtSelectStmt {
+                pos: @$,
+                is_do: false,
+                qe: locking(@$, $1, $2),
+                into: Some($3),
+                has_trailing_locking_clauses: false,
+            });
+          }
         ;
 
 query_expression:
-          query_expression_body opt_order_clause opt_limit_clause
+          query_expression_body opt_order_clause opt_limit_clause { $$ = query_expression(@$, None, $1.0, $2, $3); }
         | with_clause query_expression_body opt_order_clause opt_limit_clause
+          { $$ = query_expression(@$, Some($1), $2.0, $3, $4); }
         ;
 
 query_expression_body:
-          query_primary
-        | query_expression_parens %prec PREFER_PARENTHESES
+          query_primary { $$ = ($1, false); }
+        | query_expression_parens %prec PREFER_PARENTHESES { $$ = ($1, true); }
         | query_expression_body UNION_SYM union_option query_expression_body
+          { $$ = (flatten_equal_set_ops(@$, SetopType::Union, $1.0, $3, $4.0, $4.1), false); }
         | query_expression_body EXCEPT_SYM union_option query_expression_body
+          { $$ = (flatten_equal_set_ops(@$, SetopType::Except, $1.0, $3, $4.0, $4.1), false); }
         | query_expression_body INTERSECT_SYM union_option query_expression_body
+          { $$ = (flatten_equal_set_ops(@$, SetopType::Intersect, $1.0, $3, $4.0, $4.1), false); }
         ;
 
 query_expression_parens:
           '(' query_expression_parens ')'
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
         | '(' query_expression_with_opt_locking_clauses ')'
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
         ;
 
 query_primary:
           query_specification
         | table_value_constructor
-        | explicit_table
+          {
+            $$ = query_expression_body(
+                @$,
+                QueryExpressionBodyKind::TableValueConstructor(PtInsertValuesList { pos: @1, many_values: $1 }),
+            );
+          }
+        | explicit_table { $$ = explicit_table(@$, $1); }
         ;
 
 query_specification:
           SELECT_SYM select_options select_item_list into_clause opt_from_clause opt_where_clause opt_group_clause opt_having_clause opt_window_clause opt_qualify_clause
+          {
+            $$ = query_expression_body(
+                @$,
+                QueryExpressionBodyKind::QuerySpecification(PtQuerySpecification {
+                    opt_hints: $1,
+                    options: $2,
+                    item_list: *$3,
+                    opt_into1: Some($4),
+                    is_from_clause_implicit: @5.raw.is_empty(),
+                    from_clause: $5,
+                    opt_where_clause: $6,
+                    opt_group_clause: $7.map(|group| *group),
+                    opt_having_clause: $8,
+                    opt_window_clause: $9,
+                    opt_qualify_clause: $10,
+                }),
+            );
+          }
         | SELECT_SYM select_options select_item_list opt_from_clause opt_where_clause opt_group_clause opt_having_clause opt_window_clause opt_qualify_clause
+          {
+            $$ = query_expression_body(
+                @$,
+                QueryExpressionBodyKind::QuerySpecification(PtQuerySpecification {
+                    opt_hints: $1,
+                    options: $2,
+                    item_list: *$3,
+                    opt_into1: None,
+                    is_from_clause_implicit: @4.raw.is_empty(),
+                    from_clause: $4,
+                    opt_where_clause: $5,
+                    opt_group_clause: $6.map(|group| *group),
+                    opt_having_clause: $7,
+                    opt_window_clause: $8,
+                    opt_qualify_clause: $9,
+                }),
+            );
+          }
         ;
 
 opt_from_clause:
-          %empty %prec EMPTY_FROM_CLAUSE
+          %empty %prec EMPTY_FROM_CLAUSE { $$ = Vec::new(); }
         | from_clause
         ;
 
 from_clause:
-          FROM from_tables
+          FROM from_tables { $$ = $2; }
         ;
 
 from_tables:
-          DUAL_SYM
+          DUAL_SYM { $$ = Vec::new(); }
         | table_reference_list
         ;
 
 table_reference_list:
-          table_reference
+          table_reference { $$ = vec![$1]; }
         | table_reference_list ',' table_reference
+          {
+            $$ = $1;
+            $$.push($3);
+          }
         ;
 
 table_value_constructor:
-          VALUES values_row_list
+          VALUES values_row_list { $$ = $2; }
         ;
 
 explicit_table:
-          TABLE_SYM table_ident
+          TABLE_SYM table_ident { $$ = table_factor(@$, *$2); }
         ;
 
 select_options:
-          %empty
+          %empty { $$ = 0; }
         | select_option_list
         ;
 
 select_option_list:
-          select_option_list select_option
+          select_option_list select_option { $$ = $1 | $2; }
         | select_option
         ;
 
 select_option:
           query_spec_option
         | SQL_NO_CACHE_SYM
+          {
+            p.lip.push_deprecated_warn_no_replacement("SQL_NO_CACHE");
+            $$ = 0;
+          }
         ;
 
 locking_clause_list:
           locking_clause_list locking_clause
-        | locking_clause
+          {
+            $$ = $1;
+            $$.push(*$2);
+          }
+        | locking_clause { $$ = vec![*$1]; }
         ;
 
 locking_clause:
           FOR_SYM lock_strength opt_locked_row_action
+          { $$ = Box::new(PtLockingClause { pos: @$, lock_strength: $2, locked_row_action: $3, tables: None }); }
         | FOR_SYM lock_strength table_locking_list opt_locked_row_action
+          { $$ = Box::new(PtLockingClause { pos: @$, lock_strength: $2, locked_row_action: $4, tables: Some($3) }); }
         | LOCK_SYM IN_SYM SHARE_SYM MODE_SYM
+          {
+            $$ = Box::new(PtLockingClause {
+                pos: @$,
+                lock_strength: LockStrength::Share,
+                locked_row_action: LockedRowAction::Wait,
+                tables: None,
+            });
+          }
         ;
 
 lock_strength:
-          UPDATE_SYM
-        | SHARE_SYM
+          UPDATE_SYM { $$ = LockStrength::Update; }
+        | SHARE_SYM { $$ = LockStrength::Share; }
         ;
 
 table_locking_list:
-          OF_SYM table_alias_ref_list
+          OF_SYM table_alias_ref_list { $$ = $2; }
         ;
 
 opt_locked_row_action:
-          %empty
+          %empty { $$ = LockedRowAction::Wait; }
         | locked_row_action
         ;
 
 locked_row_action:
-          SKIP_SYM LOCKED_SYM
-        | NOWAIT_SYM
+          SKIP_SYM LOCKED_SYM { $$ = LockedRowAction::Skip; }
+        | NOWAIT_SYM { $$ = LockedRowAction::Nowait; }
         ;
 
 select_item_list:
           select_item_list ',' select_item
-        | select_item
+          {
+            $$ = $1;
+            $$.pos = @$;
+            $$.value.push($3);
+          }
+        | select_item { $$ = Box::new(PtSelectItemList { pos: @$, value: vec![$1] }); }
         | '*'
+          {
+            let kind = PtExprKind::Asterisk { opt_schema_name: None, opt_table_name: None };
+            $$ = Box::new(PtSelectItemList { pos: @$, value: vec![expr(@$, kind)] });
+          }
         ;
 
 select_item:
           table_wild
-        | expr select_alias
+        | expr select_alias { $$ = expr(@$, PtExprKind::ExprWithAlias { expr: $1, expr_loc: @1.cpp, alias: $2 }); }
         ;
 
 select_alias:
-          %empty
-        | AS ident
-        | AS TEXT_STRING_validated
-        | ident
-        | TEXT_STRING_validated
+          %empty { $$ = None; }
+        | AS ident { $$ = Some($2); }
+        | AS TEXT_STRING_validated { $$ = Some($2); }
+        | ident { $$ = Some($1); }
+        | TEXT_STRING_validated { $$ = Some($1); }
         ;
 
 optional_braces:
@@ -3573,44 +3954,68 @@ optional_braces:
         ;
 
 expr:
-          expr or expr %prec OR_SYM
-        | expr XOR expr %prec XOR
-        | expr and expr %prec AND_SYM
-        | NOT_SYM expr %prec NOT_SYM
-        | bool_pri IS TRUE_SYM %prec IS
-        | bool_pri IS not TRUE_SYM %prec IS
-        | bool_pri IS FALSE_SYM %prec IS
-        | bool_pri IS not FALSE_SYM %prec IS
-        | bool_pri IS UNKNOWN_SYM %prec IS
-        | bool_pri IS not UNKNOWN_SYM %prec IS
+          expr or expr %prec OR_SYM { $$ = flatten_associative_operator(@$, ItemCondOr, $1, $3); }
+        | expr XOR expr %prec XOR { $$ = func(@$, ItemFuncXor, [$1, $3]); }
+        | expr and expr %prec AND_SYM { $$ = flatten_associative_operator(@$, ItemCondAnd, $1, $3); }
+        | NOT_SYM expr %prec NOT_SYM { $$ = truth_transform(@$, $2, BoolTest::Negated); }
+        | bool_pri IS TRUE_SYM %prec IS { $$ = truth_transform(@$, $1, BoolTest::IsTrue); }
+        | bool_pri IS not TRUE_SYM %prec IS { $$ = truth_transform(@$, $1, BoolTest::NotTrue); }
+        | bool_pri IS FALSE_SYM %prec IS { $$ = truth_transform(@$, $1, BoolTest::IsFalse); }
+        | bool_pri IS not FALSE_SYM %prec IS { $$ = truth_transform(@$, $1, BoolTest::NotFalse); }
+        | bool_pri IS UNKNOWN_SYM %prec IS { $$ = func(@$, ItemFuncIsnull, [$1]); }
+        | bool_pri IS not UNKNOWN_SYM %prec IS { $$ = func(@$, ItemFuncIsnotnull, [$1]); }
         | bool_pri %prec SET_VAR
         ;
 
 bool_pri:
-          bool_pri IS NULL_SYM %prec IS
-        | bool_pri IS not NULL_SYM %prec IS
+          bool_pri IS NULL_SYM %prec IS { $$ = func(@$, ItemFuncIsnull, [$1]); }
+        | bool_pri IS not NULL_SYM %prec IS { $$ = func(@$, ItemFuncIsnotnull, [$1]); }
         | bool_pri comp_op predicate
+          { $$ = expr(@$, PtExprKind::CompOp { left: $1, boolfunc2creator: $2, right: $3 }); }
         | bool_pri comp_op all_or_any table_subquery %prec EQ
+          {
+            if $2 == CompCreator::Equal {
+                return Err(p.syntax_error_at(@2).into());
+            }
+            $$ = expr(@$, PtExprKind::CompOpAll { left: $1, comp_op: $2, is_all: $3, subselect: $4 });
+          }
         | predicate %prec SET_VAR
         ;
 
 predicate:
-          bit_expr IN_SYM table_subquery
+          bit_expr IN_SYM table_subquery { $$ = expr(@$, PtExprKind::InSubselect { left: $1, subquery: $3 }); }
         | bit_expr not IN_SYM table_subquery
+          {
+            let item = expr(@$, PtExprKind::InSubselect { left: $1, subquery: $4 });
+            $$ = truth_transform(@$, item, BoolTest::Negated);
+          }
         | bit_expr IN_SYM '(' expr ')'
+          { $$ = expr(@$, PtExprKind::HandleSql2003Note184Exception { left: $1, is_negation: false, right: $4 }); }
         | bit_expr IN_SYM '(' expr ',' expr_list ')'
+          { $$ = expr(@$, PtExprKind::FuncIn { list: front([$1, $4], $6), is_negation: false }); }
         | bit_expr not IN_SYM '(' expr ')'
+          { $$ = expr(@$, PtExprKind::HandleSql2003Note184Exception { left: $1, is_negation: true, right: $5 }); }
         | bit_expr not IN_SYM '(' expr ',' expr_list ')'
-        | bit_expr MEMBER_SYM opt_of '(' simple_expr ')'
+          { $$ = expr(@$, PtExprKind::FuncIn { list: front([$1, $5], $7), is_negation: true }); }
+        | bit_expr MEMBER_SYM opt_of '(' simple_expr ')' { $$ = func(@$, ItemFuncMemberOf, [$1, $5]); }
         | bit_expr BETWEEN_SYM bit_expr AND_SYM predicate
+          { $$ = expr(@$, PtExprKind::FuncBetween { args: list_of([$1, $3, $5]), is_negation: false }); }
         | bit_expr not BETWEEN_SYM bit_expr AND_SYM predicate
+          { $$ = expr(@$, PtExprKind::FuncBetween { args: list_of([$1, $4, $6]), is_negation: true }); }
         | bit_expr SOUNDS_SYM LIKE bit_expr
-        | bit_expr LIKE simple_expr
-        | bit_expr LIKE simple_expr ESCAPE_SYM simple_expr %prec LIKE
-        | bit_expr not LIKE simple_expr
+          {
+            let left = func(@$, ItemFuncSoundex, [$1]);
+            let right = func(@$, ItemFuncSoundex, [$4]);
+            $$ = func(@$, ItemFuncEq, [left, right]);
+          }
+        | bit_expr LIKE simple_expr { $$ = func(@$, ItemFuncLike, [$1, $3]); }
+        | bit_expr LIKE simple_expr ESCAPE_SYM simple_expr %prec LIKE { $$ = func(@$, ItemFuncLike, [$1, $3, $5]); }
+        | bit_expr not LIKE simple_expr { $$ = func(@$, ItemFuncNot, [func(@$, ItemFuncLike, [$1, $4])]); }
         | bit_expr not LIKE simple_expr ESCAPE_SYM simple_expr %prec LIKE
-        | bit_expr REGEXP bit_expr
+          { $$ = func(@$, ItemFuncNot, [func(@$, ItemFuncLike, [$1, $4, $6])]); }
+        | bit_expr REGEXP bit_expr { $$ = func(@1, ItemFuncRegexpLike, [$1, $3]); }
         | bit_expr not REGEXP bit_expr
+          { $$ = truth_transform(@$, func(@$, ItemFuncRegexpLike, [$1, $4]), BoolTest::Negated); }
         | bit_expr %prec SET_VAR
         ;
 
@@ -3620,20 +4025,20 @@ opt_of:
         ;
 
 bit_expr:
-          bit_expr '|' bit_expr %prec '|'
-        | bit_expr '&' bit_expr %prec '&'
-        | bit_expr SHIFT_LEFT bit_expr %prec SHIFT_LEFT
-        | bit_expr SHIFT_RIGHT bit_expr %prec SHIFT_RIGHT
-        | bit_expr '+' bit_expr %prec '+'
-        | bit_expr '-' bit_expr %prec '-'
-        | bit_expr '+' INTERVAL_SYM expr interval %prec '+'
-        | bit_expr '-' INTERVAL_SYM expr interval %prec '-'
-        | bit_expr '*' bit_expr %prec '*'
-        | bit_expr '/' bit_expr %prec '/'
-        | bit_expr '%' bit_expr %prec '%'
-        | bit_expr DIV_SYM bit_expr %prec DIV_SYM
-        | bit_expr MOD_SYM bit_expr %prec MOD_SYM
-        | bit_expr '^' bit_expr
+          bit_expr '|' bit_expr %prec '|' { $$ = func(@$, ItemFuncBitOr, [$1, $3]); }
+        | bit_expr '&' bit_expr %prec '&' { $$ = func(@$, ItemFuncBitAnd, [$1, $3]); }
+        | bit_expr SHIFT_LEFT bit_expr %prec SHIFT_LEFT { $$ = func(@$, ItemFuncShiftLeft, [$1, $3]); }
+        | bit_expr SHIFT_RIGHT bit_expr %prec SHIFT_RIGHT { $$ = func(@$, ItemFuncShiftRight, [$1, $3]); }
+        | bit_expr '+' bit_expr %prec '+' { $$ = func(@$, ItemFuncPlus, [$1, $3]); }
+        | bit_expr '-' bit_expr %prec '-' { $$ = func(@$, ItemFuncMinus, [$1, $3]); }
+        | bit_expr '+' INTERVAL_SYM expr interval %prec '+' { $$ = add_interval(@$, $1, $4, $5, false); }
+        | bit_expr '-' INTERVAL_SYM expr interval %prec '-' { $$ = add_interval(@$, $1, $4, $5, true); }
+        | bit_expr '*' bit_expr %prec '*' { $$ = func(@$, ItemFuncMul, [$1, $3]); }
+        | bit_expr '/' bit_expr %prec '/' { $$ = func(@$, ItemFuncDiv, [$1, $3]); }
+        | bit_expr '%' bit_expr %prec '%' { $$ = func(@$, ItemFuncMod, [$1, $3]); }
+        | bit_expr DIV_SYM bit_expr %prec DIV_SYM { $$ = func(@$, ItemFuncDivInt, [$1, $3]); }
+        | bit_expr MOD_SYM bit_expr %prec MOD_SYM { $$ = func(@$, ItemFuncMod, [$1, $3]); }
+        | bit_expr '^' bit_expr { $$ = func(@$, ItemFuncBitXor, [$1, $3]); }
         | simple_expr %prec SET_VAR
         ;
 
@@ -3644,7 +4049,7 @@ or:
 
 and:
           AND_SYM
-        | AND_AND_SYM
+        | AND_AND_SYM { p.lip.push_deprecated_warn("&&", "AND"); }
         ;
 
 not:
@@ -3653,23 +4058,23 @@ not:
         ;
 
 not2:
-          '!'
+          '!' { p.lip.push_deprecated_warn("!", "NOT"); }
         | NOT2_SYM
         ;
 
 comp_op:
-          EQ
-        | EQUAL_SYM
-        | GE
-        | GT_SYM
-        | LE
-        | LT
-        | NE
+          EQ { $$ = CompCreator::Eq; }
+        | EQUAL_SYM { $$ = CompCreator::Equal; }
+        | GE { $$ = CompCreator::Ge; }
+        | GT_SYM { $$ = CompCreator::Gt; }
+        | LE { $$ = CompCreator::Le; }
+        | LT { $$ = CompCreator::Lt; }
+        | NE { $$ = CompCreator::Ne; }
         ;
 
 all_or_any:
-          ALL
-        | ANY_SYM
+          ALL { $$ = true; }
+        | ANY_SYM { $$ = false; }
         ;
 
 simple_expr:
@@ -3679,204 +4084,271 @@ simple_expr:
         | function_call_generic
         | function_call_conflict
         | simple_expr COLLATE_SYM ident_or_text %prec NEG
+          {
+            let collation = p.user_defined_collation($3)?;
+            $$ = expr(@$, PtExprKind::FuncSetCollation { expr: $1, collation });
+          }
         | literal_or_null
         | param_marker
         | rvalue_system_or_user_variable
         | in_expression_user_variable_assignment
         | set_function_specification
         | window_func_call
-        | simple_expr OR_OR_SYM simple_expr
+        | simple_expr OR_OR_SYM simple_expr { $$ = func(@$, ItemFuncConcat, [$1, $3]); }
         | '+' simple_expr %prec NEG
-        | '-' simple_expr %prec NEG
-        | '~' simple_expr %prec NEG
-        | not2 simple_expr %prec NEG
-        | row_subquery
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
+        | '-' simple_expr %prec NEG { $$ = func(@$, ItemFuncNeg, [$2]); }
+        | '~' simple_expr %prec NEG { $$ = func(@$, ItemFuncBitNeg, [$2]); }
+        | not2 simple_expr %prec NEG { $$ = truth_transform(@$, $2, BoolTest::Negated); }
+        | row_subquery { $$ = expr(@$, PtExprKind::SinglerowSubselect { subselect: $1 }); }
         | '(' expr ')'
-        | '(' expr ',' expr_list ')'
-        | ROW_SYM '(' expr ',' expr_list ')'
-        | EXISTS table_subquery
-        | '{' ident expr '}'
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
+        | '(' expr ',' expr_list ')' { $$ = func_list(@$, ItemRow, front([$2], $4)); }
+        | ROW_SYM '(' expr ',' expr_list ')' { $$ = func_list(@$, ItemRow, front([$3], $5)); }
+        | EXISTS table_subquery { $$ = expr(@$, PtExprKind::ExistsSubselect { subselect: $2 }); }
+        | '{' ident expr '}' { $$ = expr(@$, PtExprKind::OdbcDate { ident: $2, expr: $3 }); }
         | MATCH ident_list_arg AGAINST '(' bit_expr fulltext_options ')'
+          { $$ = expr(@$, PtExprKind::FuncMatch { a: $2, against: $5, flags: $6 }); }
         | BINARY_SYM simple_expr %prec NEG
-        | CAST_SYM '(' expr AS cast_type opt_array_cast ')'
+          {
+            p.lip.push_deprecated_warn("BINARY expr", "CAST");
+            let mut binary = CastType::new(CastTarget::Char);
+            binary.charset = Some(my_charset_bin);
+            $$ = p.create_func_cast(@$, $2, binary, false)?;
+          }
+        | CAST_SYM '(' expr AS cast_type opt_array_cast ')' { $$ = p.create_func_cast(@$, $3, *$5, $6)?; }
         | CAST_SYM '(' expr AT_SYM LOCAL_SYM AS cast_type opt_array_cast ')'
+          { return Err(reported!(ER_NOT_SUPPORTED_YET, "AT LOCAL").into()); }
         | CAST_SYM '(' expr AT_SYM TIME_SYM ZONE_SYM opt_interval TEXT_STRING_literal AS DATETIME_SYM type_datetime_precision ')'
+          {
+            let datetime = expr(@3, PtExprKind::FuncAtTimeZone { datetime: $3, specifier: $8, is_interval: $7 });
+            let mut cast_type = CastType::new(CastTarget::Datetime);
+            cast_type.dec = $11;
+            $$ = p.create_func_cast(@$, datetime, cast_type, false)?;
+          }
         | CASE_SYM opt_expr when_list opt_else END
-        | CONVERT_SYM '(' expr ',' cast_type ')'
+          { $$ = expr(@$, PtExprKind::FuncCase { when_list: $3, first_expr: $2, else_expr: $4 }); }
+        | CONVERT_SYM '(' expr ',' cast_type ')' { $$ = p.create_func_cast(@$, $3, *$5, false)?; }
         | CONVERT_SYM '(' expr USING charset_name ')'
-        | DEFAULT_SYM '(' simple_ident ')'
-        | VALUES '(' simple_ident_nospvar ')'
-        | INTERVAL_SYM expr interval '+' expr %prec INTERVAL_SYM
+          { $$ = expr(@$, PtExprKind::FuncConvCharset { expr: $3, charset: $5 }); }
+        | DEFAULT_SYM '(' simple_ident ')' { $$ = expr(@$, PtExprKind::DefaultValue { expr: Some($3) }); }
+        | VALUES '(' simple_ident_nospvar ')' { $$ = expr(@$, PtExprKind::InsertValue { expr: $3 }); }
+        | INTERVAL_SYM expr interval '+' expr %prec INTERVAL_SYM { $$ = add_interval(@$, $5, $2, $3, false); }
         | simple_ident JSON_SEPARATOR_SYM TEXT_STRING_literal
+          {
+            let path = expr(@3, PtExprKind::String { str: $3 });
+            $$ = func(@$, ItemFuncJsonExtract, [$1, path]);
+          }
         | simple_ident JSON_UNQUOTED_SEPARATOR_SYM TEXT_STRING_literal
+          {
+            let path = expr(@3, PtExprKind::String { str: $3 });
+            let extract = func(@$, ItemFuncJsonExtract, [$1, path]);
+            $$ = func(@$, ItemFuncJsonUnquote, [extract]);
+          }
         ;
 
 opt_array_cast:
-          %empty
-        | ARRAY_SYM
+          %empty { $$ = false; }
+        | ARRAY_SYM { $$ = true; }
         ;
 
 function_call_keyword:
-          CHAR_SYM '(' expr_list ')'
+          CHAR_SYM '(' expr_list ')' { $$ = expr(@$, PtExprKind::FuncChar { list: $3, charset: None }); }
         | CHAR_SYM '(' expr_list USING charset_name ')'
-        | CURRENT_USER optional_braces
-        | DATE_SYM '(' expr ')'
-        | DAY_SYM '(' expr ')'
-        | HOUR_SYM '(' expr ')'
-        | INSERT_SYM '(' expr ',' expr ',' expr ',' expr ')'
-        | INTERVAL_SYM '(' expr ',' expr ')' %prec INTERVAL_SYM
+          { $$ = expr(@$, PtExprKind::FuncChar { list: $3, charset: Some($5) }); }
+        | CURRENT_USER optional_braces { $$ = func(@$, ItemFuncCurrentUser, []); }
+        | DATE_SYM '(' expr ')' { $$ = func(@$, ItemTypecastDate, [$3]); }
+        | DAY_SYM '(' expr ')' { $$ = func(@$, ItemFuncDayofmonth, [$3]); }
+        | HOUR_SYM '(' expr ')' { $$ = func(@$, ItemFuncHour, [$3]); }
+        | INSERT_SYM '(' expr ',' expr ',' expr ',' expr ')' { $$ = func(@$, ItemFuncInsert, [$3, $5, $7, $9]); }
+        | INTERVAL_SYM '(' expr ',' expr ')' %prec INTERVAL_SYM { $$ = func(@$, ItemFuncInterval, [$3, $5]); }
         | INTERVAL_SYM '(' expr ',' expr ',' expr_list ')' %prec INTERVAL_SYM
+          { $$ = func_list(@$, ItemFuncInterval, front([$3, $5], $7)); }
         | JSON_DUALITY_OBJECT_SYM '(' opt_jdv_table_tags jdv_name_value_list ')'
+          { $$ = p.json_duality_object(@$, $3, $4)?; }
         | JSON_VALUE_SYM '(' simple_expr ',' text_literal opt_returning_type opt_on_empty_or_error ')'
-        | LEFT '(' expr ',' expr ')'
-        | MINUTE_SYM '(' expr ')'
-        | MONTH_SYM '(' expr ')'
-        | RIGHT '(' expr ',' expr ')'
-        | SECOND_SYM '(' expr ')'
-        | TIME_SYM '(' expr ')'
-        | TIMESTAMP_SYM '(' expr ')'
-        | TIMESTAMP_SYM '(' expr ',' expr ')'
-        | TRIM '(' expr ')'
-        | TRIM '(' LEADING expr FROM expr ')'
-        | TRIM '(' TRAILING expr FROM expr ')'
-        | TRIM '(' BOTH expr FROM expr ')'
-        | TRIM '(' LEADING FROM expr ')'
-        | TRIM '(' TRAILING FROM expr ')'
-        | TRIM '(' BOTH FROM expr ')'
-        | TRIM '(' expr FROM expr ')'
-        | USER '(' ')'
-        | YEAR_SYM '(' expr ')'
+          { $$ = p.create_func_json_value(@3, $3, expr(@5, PtExprKind::TextLiteral($5)), *$6, *$7)?; }
+        | LEFT '(' expr ',' expr ')' { $$ = func(@$, ItemFuncLeft, [$3, $5]); }
+        | MINUTE_SYM '(' expr ')' { $$ = func(@$, ItemFuncMinute, [$3]); }
+        | MONTH_SYM '(' expr ')' { $$ = func(@$, ItemFuncMonth, [$3]); }
+        | RIGHT '(' expr ',' expr ')' { $$ = func(@$, ItemFuncRight, [$3, $5]); }
+        | SECOND_SYM '(' expr ')' { $$ = func(@$, ItemFuncSecond, [$3]); }
+        | TIME_SYM '(' expr ')' { $$ = func(@$, ItemTypecastTime, [$3]); }
+        | TIMESTAMP_SYM '(' expr ')' { $$ = func(@$, ItemTypecastDatetime, [$3]); }
+        | TIMESTAMP_SYM '(' expr ',' expr ')' { $$ = expr(@$, PtExprKind::FuncAddTime { args: list_of([$3, $5]) }); }
+        | TRIM '(' expr ')' { $$ = trim(@$, [$3], TrimMode::BothDefault); }
+        | TRIM '(' LEADING expr FROM expr ')' { $$ = trim(@$, [$6, $4], TrimMode::Leading); }
+        | TRIM '(' TRAILING expr FROM expr ')' { $$ = trim(@$, [$6, $4], TrimMode::Trailing); }
+        | TRIM '(' BOTH expr FROM expr ')' { $$ = trim(@$, [$6, $4], TrimMode::Both); }
+        | TRIM '(' LEADING FROM expr ')' { $$ = trim(@$, [$5], TrimMode::Leading); }
+        | TRIM '(' TRAILING FROM expr ')' { $$ = trim(@$, [$5], TrimMode::Trailing); }
+        | TRIM '(' BOTH FROM expr ')' { $$ = trim(@$, [$5], TrimMode::Both); }
+        | TRIM '(' expr FROM expr ')' { $$ = trim(@$, [$5, $3], TrimMode::BothDefault); }
+        | USER '(' ')' { $$ = func(@$, ItemFuncUser, []); }
+        | YEAR_SYM '(' expr ')' { $$ = func(@$, ItemFuncYear, [$3]); }
         ;
 
 opt_jdv_table_tags:
-          %empty
-        | WITH jdv_table_tag
-        | WITH '(' jdv_table_tags ')'
+          %empty { $$ = 0; }
+        | WITH jdv_table_tag { $$ = $2; }
+        | WITH '(' jdv_table_tags ')' { $$ = $3; }
         ;
 
 jdv_table_tag:
-          INSERT_SYM
-        | UPDATE_SYM
-        | DELETE_SYM
-        | NO_SYM INSERT_SYM
-        | NO_SYM UPDATE_SYM
-        | NO_SYM DELETE_SYM
+          INSERT_SYM { $$ = DVT_INSERT; }
+        | UPDATE_SYM { $$ = DVT_UPDATE; }
+        | DELETE_SYM { $$ = DVT_DELETE; }
+        | NO_SYM INSERT_SYM { $$ = DVT_NOINSERT; }
+        | NO_SYM UPDATE_SYM { $$ = DVT_NOUPDATE; }
+        | NO_SYM DELETE_SYM { $$ = DVT_NODELETE; }
         ;
 
 jdv_table_tags:
           jdv_table_tag
-        | jdv_table_tags ',' jdv_table_tag
+        | jdv_table_tags ',' jdv_table_tag { $$ = add_table_tag($1, $3)?; }
         ;
 
 jdv_name_value_list:
-          jdv_name_value
+          jdv_name_value { $$ = vec![*$1]; }
         | jdv_name_value_list ',' jdv_name_value
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 jdv_name_value:
-          TEXT_STRING_sys ':' expr
+          TEXT_STRING_sys ':' expr { $$ = Box::new(PtJdvNameValue { pos: @$, name: $1, value: $3, column_tags: 0 }); }
         ;
 
 function_call_nonkeyword:
-          ADDDATE_SYM '(' expr ',' expr ')'
-        | ADDDATE_SYM '(' expr ',' INTERVAL_SYM expr interval ')'
-        | CURDATE optional_braces
-        | CURTIME func_datetime_precision
+          ADDDATE_SYM '(' expr ',' expr ')' { $$ = add_interval(@$, $3, $5, IntervalType::Day, false); }
+        | ADDDATE_SYM '(' expr ',' INTERVAL_SYM expr interval ')' { $$ = add_interval(@$, $3, $6, $7, false); }
+        | CURDATE optional_braces { $$ = func(@$, ItemFuncCurdateLocal, []); }
+        | CURTIME func_datetime_precision { $$ = func_dec(@$, FuncDecClass::ItemFuncCurtimeLocal, [], $2); }
         | DATE_ADD_INTERVAL '(' expr ',' INTERVAL_SYM expr interval ')' %prec INTERVAL_SYM
+          { $$ = add_interval(@$, $3, $6, $7, false); }
         | DATE_SUB_INTERVAL '(' expr ',' INTERVAL_SYM expr interval ')' %prec INTERVAL_SYM
-        | EXTRACT_SYM '(' interval FROM expr ')'
+          { $$ = add_interval(@$, $3, $6, $7, true); }
+        | EXTRACT_SYM '(' interval FROM expr ')' { $$ = expr(@$, PtExprKind::Extract { int_type: $3, expr: $5 }); }
         | GET_FORMAT '(' date_time_type ',' expr ')'
-        | LOG_SYM '(' expr ')'
-        | LOG_SYM '(' expr ',' expr ')'
-        | now
-        | POSITION_SYM '(' bit_expr IN_SYM expr ')'
-        | SUBDATE_SYM '(' expr ',' expr ')'
-        | SUBDATE_SYM '(' expr ',' INTERVAL_SYM expr interval ')'
-        | SUBSTRING '(' expr ',' expr ',' expr ')'
-        | SUBSTRING '(' expr ',' expr ')'
-        | SUBSTRING '(' expr FROM expr FOR_SYM expr ')'
-        | SUBSTRING '(' expr FROM expr ')'
-        | SYSDATE func_datetime_precision
-        | TIMESTAMP_ADD '(' interval_time_stamp ',' expr ',' expr ')'
+          { $$ = expr(@$, PtExprKind::FuncGetFormat { date_type: $3, expr: $5 }); }
+        | LOG_SYM '(' expr ')' { $$ = func(@$, ItemFuncLog, [$3]); }
+        | LOG_SYM '(' expr ',' expr ')' { $$ = func(@$, ItemFuncLog, [$3, $5]); }
+        | now { $$ = func_dec(@$, FuncDecClass::PtiFunctionCallNonkeywordNow, [], $1); }
+        | POSITION_SYM '(' bit_expr IN_SYM expr ')' { $$ = func(@$, ItemFuncLocate, [$5, $3]); }
+        | SUBDATE_SYM '(' expr ',' expr ')' { $$ = add_interval(@$, $3, $5, IntervalType::Day, true); }
+        | SUBDATE_SYM '(' expr ',' INTERVAL_SYM expr interval ')' { $$ = add_interval(@$, $3, $6, $7, true); }
+        | SUBSTRING '(' expr ',' expr ',' expr ')' { $$ = func(@$, ItemFuncSubstr, [$3, $5, $7]); }
+        | SUBSTRING '(' expr ',' expr ')' { $$ = func(@$, ItemFuncSubstr, [$3, $5]); }
+        | SUBSTRING '(' expr FROM expr FOR_SYM expr ')' { $$ = func(@$, ItemFuncSubstr, [$3, $5, $7]); }
+        | SUBSTRING '(' expr FROM expr ')' { $$ = func(@$, ItemFuncSubstr, [$3, $5]); }
+        | SYSDATE func_datetime_precision { $$ = func_dec(@$, FuncDecClass::PtiFunctionCallNonkeywordSysdate, [], $2); }
+        | TIMESTAMP_ADD '(' interval_time_stamp ',' expr ',' expr ')' { $$ = add_interval(@$, $7, $5, $3, false); }
         | TIMESTAMP_DIFF '(' interval_time_stamp ',' expr ',' expr ')'
-        | UTC_DATE_SYM optional_braces
-        | UTC_TIME_SYM func_datetime_precision
-        | UTC_TIMESTAMP_SYM func_datetime_precision
+          { $$ = expr(@$, PtExprKind::FuncTimestampDiff { a: $5, b: $7, int_type: $3 }); }
+        | UTC_DATE_SYM optional_braces { $$ = func(@$, ItemFuncCurdateUtc, []); }
+        | UTC_TIME_SYM func_datetime_precision { $$ = func_dec(@$, FuncDecClass::ItemFuncCurtimeUtc, [], $2); }
+        | UTC_TIMESTAMP_SYM func_datetime_precision { $$ = func_dec(@$, FuncDecClass::ItemFuncNowUtc, [], $2); }
         ;
 
 opt_returning_type:
           %empty
-        | RETURNING_SYM cast_type
+          {
+            let mut char512 = CastType::new(CastTarget::Char);
+            char512.length = Some("512".into());
+            $$ = Box::new(char512);
+          }
+        | RETURNING_SYM cast_type { $$ = $2; }
         ;
 
 function_call_conflict:
-          ASCII_SYM '(' expr ')'
-        | CHARSET '(' expr ')'
-        | COALESCE '(' expr_list ')'
-        | COLLATION_SYM '(' expr ')'
-        | DATABASE '(' ')'
-        | IF '(' expr ',' expr ',' expr ')'
-        | FORMAT_SYM '(' expr ',' expr ')'
-        | FORMAT_SYM '(' expr ',' expr ',' expr ')'
-        | MICROSECOND_SYM '(' expr ')'
-        | MOD_SYM '(' expr ',' expr ')'
-        | QUARTER_SYM '(' expr ')'
-        | REPEAT_SYM '(' expr ',' expr ')'
-        | REPLACE_SYM '(' expr ',' expr ',' expr ')'
-        | REVERSE_SYM '(' expr ')'
-        | ROW_COUNT_SYM '(' ')'
+          ASCII_SYM '(' expr ')' { $$ = func(@$, ItemFuncAscii, [$3]); }
+        | CHARSET '(' expr ')' { $$ = func(@$, ItemFuncCharset, [$3]); }
+        | COALESCE '(' expr_list ')' { $$ = func_list(@$, ItemFuncCoalesce, $3); }
+        | COLLATION_SYM '(' expr ')' { $$ = func(@$, ItemFuncCollation, [$3]); }
+        | DATABASE '(' ')' { $$ = func(@$, ItemFuncDatabase, []); }
+        | IF '(' expr ',' expr ',' expr ')' { $$ = func(@$, ItemFuncIf, [$3, $5, $7]); }
+        | FORMAT_SYM '(' expr ',' expr ')' { $$ = func(@$, ItemFuncFormat, [$3, $5]); }
+        | FORMAT_SYM '(' expr ',' expr ',' expr ')' { $$ = func(@$, ItemFuncFormat, [$3, $5, $7]); }
+        | MICROSECOND_SYM '(' expr ')' { $$ = func(@$, ItemFuncMicrosecond, [$3]); }
+        | MOD_SYM '(' expr ',' expr ')' { $$ = func(@$, ItemFuncMod, [$3, $5]); }
+        | QUARTER_SYM '(' expr ')' { $$ = func(@$, ItemFuncQuarter, [$3]); }
+        | REPEAT_SYM '(' expr ',' expr ')' { $$ = func(@$, ItemFuncRepeat, [$3, $5]); }
+        | REPLACE_SYM '(' expr ',' expr ',' expr ')' { $$ = func(@$, ItemFuncReplace, [$3, $5, $7]); }
+        | REVERSE_SYM '(' expr ')' { $$ = func(@$, ItemFuncReverse, [$3]); }
+        | ROW_COUNT_SYM '(' ')' { $$ = func(@$, ItemFuncRowCount, []); }
         | TRUNCATE_SYM '(' expr ',' expr ')'
-        | WEEK_SYM '(' expr ')'
-        | WEEK_SYM '(' expr ',' expr ')'
-        | WEIGHT_STRING_SYM '(' expr ')'
+          { $$ = expr(@$, PtExprKind::FuncRoundTruncate { args: list_of([$3, $5]) }); }
+        | WEEK_SYM '(' expr ')' { $$ = func(@$, ItemFuncWeek, [$3]); }
+        | WEEK_SYM '(' expr ',' expr ')' { $$ = func(@$, ItemFuncWeek, [$3, $5]); }
+        | WEIGHT_STRING_SYM '(' expr ')' { $$ = weight_string(@$, $3, [0, 0, 0], false); }
         | WEIGHT_STRING_SYM '(' expr AS CHAR_SYM ws_num_codepoints ')'
+          { $$ = weight_string(@$, $3, [0, $6, 0], false); }
         | WEIGHT_STRING_SYM '(' expr AS BINARY_SYM ws_num_codepoints ')'
+          { $$ = weight_string(@$, $3, [0, $6, 0], true); }
         | WEIGHT_STRING_SYM '(' expr ',' ulong_num ',' ulong_num ',' ulong_num ')'
+          { $$ = weight_string(@$, $3, [$5 as u32, $7 as u32, $9 as u32], false); }
         | geometry_function
         ;
 
 geometry_function:
           GEOMETRYCOLLECTION_SYM '(' opt_expr_list ')'
-        | LINESTRING_SYM '(' expr_list ')'
+          { $$ = spatial_collection(@$, $3, WkbType::Geometrycollection, WkbType::Point); }
+        | LINESTRING_SYM '(' expr_list ')' { $$ = spatial_collection(@$, $3, WkbType::Linestring, WkbType::Point); }
         | MULTILINESTRING_SYM '(' expr_list ')'
-        | MULTIPOINT_SYM '(' expr_list ')'
+          { $$ = spatial_collection(@$, $3, WkbType::Multilinestring, WkbType::Linestring); }
+        | MULTIPOINT_SYM '(' expr_list ')' { $$ = spatial_collection(@$, $3, WkbType::Multipoint, WkbType::Point); }
         | MULTIPOLYGON_SYM '(' expr_list ')'
-        | POINT_SYM '(' expr ',' expr ')'
-        | POLYGON_SYM '(' expr_list ')'
+          { $$ = spatial_collection(@$, $3, WkbType::Multipolygon, WkbType::Polygon); }
+        | POINT_SYM '(' expr ',' expr ')' { $$ = func(@$, ItemFuncPoint, [$3, $5]); }
+        | POLYGON_SYM '(' expr_list ')' { $$ = spatial_collection(@$, $3, WkbType::Polygon, WkbType::Linestring); }
         ;
 
 function_call_generic:
           IDENT_sys '(' opt_udf_expr_list ')'
+          { $$ = expr(@$, PtExprKind::FunctionCallGenericIdentSys { ident: $1, opt_udf_expr_list: $3 }); }
         | ident '.' ident '(' opt_expr_list ')'
+          { $$ = expr(@$, PtExprKind::FunctionCallGeneric2d { db: $1, func: $3, opt_expr_list: $5 }); }
         ;
 
 fulltext_options:
-          opt_natural_language_mode opt_query_expansion
-        | IN_SYM BOOLEAN_SYM MODE_SYM
+          opt_natural_language_mode opt_query_expansion { $$ = $1 | $2; }
+        | IN_SYM BOOLEAN_SYM MODE_SYM { $$ = FT_BOOL; }
         ;
 
 opt_natural_language_mode:
-          %empty
-        | IN_SYM NATURAL LANGUAGE_SYM MODE_SYM
+          %empty { $$ = 0; }
+        | IN_SYM NATURAL LANGUAGE_SYM MODE_SYM { $$ = 0; }
         ;
 
 opt_query_expansion:
-          %empty
-        | WITH QUERY_SYM EXPANSION_SYM
+          %empty { $$ = 0; }
+        | WITH QUERY_SYM EXPANSION_SYM { $$ = FT_EXPAND; }
         ;
 
 opt_udf_expr_list:
-          %empty
+          %empty { $$ = Args::new(); }
         | udf_expr_list
         ;
 
 udf_expr_list:
-          udf_expr
+          udf_expr { $$ = list_of([$1]); }
         | udf_expr_list ',' udf_expr
+          {
+            $$ = $1;
+            $$.push($3);
+          }
         ;
 
 udf_expr:
-          expr select_alias
+          expr select_alias { $$ = expr(@$, PtExprKind::UdfExpr { expr: $1, select_alias: $2, expr_loc: @1.cpp }); }
         ;
 
 set_function_specification:
@@ -3885,64 +4357,97 @@ set_function_specification:
         ;
 
 sum_expr:
-          AVG_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | AVG_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause
-        | BIT_AND_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | BIT_OR_SYM '(' in_sum_expr ')' opt_windowing_clause
+          AVG_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Avg, false, [$3], $5); }
+        | AVG_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Avg, true, [$4], $6); }
+        | BIT_AND_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::And, false, [$3], $5); }
+        | BIT_OR_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Or, false, [$3], $5); }
         | JSON_ARRAYAGG '(' in_sum_expr opt_json_constructor_null_clause ')' opt_windowing_clause
+          { $$ = sum(@$, SumClass::JsonArray($4), false, [$3], $6); }
         | JSON_OBJECTAGG '(' in_sum_expr ',' in_sum_expr ')' opt_windowing_clause
-        | ST_COLLECT_SYM '(' in_sum_expr ')' opt_windowing_clause
+          { $$ = sum(@$, SumClass::JsonObject, false, [$3, $5], $7); }
+        | ST_COLLECT_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Collect, false, [$3], $5); }
         | ST_COLLECT_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause
-        | BIT_XOR_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | COUNT_SYM '(' opt_all '*' ')' opt_windowing_clause
-        | COUNT_SYM '(' in_sum_expr ')' opt_windowing_clause
+          { $$ = sum(@$, SumClass::Collect, true, [$4], $6); }
+        | BIT_XOR_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Xor, false, [$3], $5); }
+        | COUNT_SYM '(' opt_all '*' ')' opt_windowing_clause { $$ = sum(@$, SumClass::CountSym, false, [], $6); }
+        | COUNT_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Count, false, [$3], $5); }
         | COUNT_SYM '(' DISTINCT expr_list ')' opt_windowing_clause
-        | MIN_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | MIN_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause
-        | MAX_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | MAX_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause
-        | STD_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | VARIANCE_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | STDDEV_SAMP_SYM '(' in_sum_expr ')' opt_windowing_clause
+          { $$ = expr(@$, PtExprKind::Sum { class: SumClass::Count, distinct: true, args: $4, window: $6 }); }
+        | MIN_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Min, false, [$3], $5); }
+        | MIN_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Min, false, [$4], $6); }
+        | MAX_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Max, false, [$3], $5); }
+        | MAX_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Max, false, [$4], $6); }
+        | STD_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Std, false, [$3], $5); }
+        | VARIANCE_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Variance, false, [$3], $5); }
+        | STDDEV_SAMP_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::StdSamp, false, [$3], $5); }
         | VAR_SAMP_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | SUM_SYM '(' in_sum_expr ')' opt_windowing_clause
-        | SUM_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause
+          { $$ = sum(@$, SumClass::VarianceSamp, false, [$3], $5); }
+        | SUM_SYM '(' in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Sum, false, [$3], $5); }
+        | SUM_SYM '(' DISTINCT in_sum_expr ')' opt_windowing_clause { $$ = sum(@$, SumClass::Sum, true, [$4], $6); }
         | GROUP_CONCAT_SYM '(' opt_distinct expr_list opt_gorder_clause opt_gconcat_separator ')' opt_windowing_clause
+          {
+            $$ = expr(
+                @$,
+                PtExprKind::FuncGroupConcat(Box::new(ItemFuncGroupConcat {
+                    distinct: $3,
+                    select_list: $4,
+                    opt_order_list: $5.map(|list| *list),
+                    separator: *$6,
+                    window: $8,
+                })),
+            );
+          }
         ;
 
 sampling_method:
-          SYSTEM_SYM
-        | BERNOULLI_SYM
+          SYSTEM_SYM { $$ = false; }
+        | BERNOULLI_SYM { $$ = true; }
         ;
 
 sampling_percentage:
           NUM_literal
-        | '@' ident_or_text
+        | '@' ident_or_text { $$ = expr(@$, PtExprKind::UserVariable { name: $2 }); }
         | param_marker
         ;
 
 opt_tablesample_clause:
-          %empty
+          %empty { $$ = None; }
         | TABLESAMPLE_SYM sampling_method '(' sampling_percentage ')'
+          { $$ = Some(Box::new(PtTablesample { pos: @$, bernoulli: $2, sample_percentage: $4 })); }
         ;
 
 window_func_call:
           ROW_NUMBER_SYM '(' ')' windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::RowNumber, [], NullTreatment::None, $4); }
         | RANK_SYM '(' ')' windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::Rank { dense: false }, [], NullTreatment::None, $4); }
         | DENSE_RANK_SYM '(' ')' windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::Rank { dense: true }, [], NullTreatment::None, $4); }
         | CUME_DIST_SYM '(' ')' windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::CumeDist, [], NullTreatment::None, $4); }
         | PERCENT_RANK_SYM '(' ')' windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::PercentRank, [], NullTreatment::None, $4); }
         | NTILE_SYM '(' stable_integer ')' windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::Ntile, [$3], NullTreatment::None, $5); }
         | LEAD_SYM '(' expr opt_lead_lag_info ')' opt_null_treatment windowing_clause
+          { $$ = lead_lag(@$, true, front([$3], $4), $6, $7); }
         | LAG_SYM '(' expr opt_lead_lag_info ')' opt_null_treatment windowing_clause
+          { $$ = lead_lag(@$, false, front([$3], $4), $6, $7); }
         | FIRST_VALUE_SYM '(' expr ')' opt_null_treatment windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::FirstLastValue { is_first: true }, [$3], $5, $6); }
         | LAST_VALUE_SYM '(' expr ')' opt_null_treatment windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::FirstLastValue { is_first: false }, [$3], $5, $6); }
         | NTH_VALUE_SYM '(' expr ',' simple_expr ')' opt_from_first_last opt_null_treatment windowing_clause
+          { $$ = window_func(@$, WindowFuncClass::NthValue { from_last: $7 }, [$3, $5], $8, $9); }
         ;
 
 opt_lead_lag_info:
-          %empty
+          %empty { $$ = Args::new(); }
         | ',' stable_integer opt_ll_default
+          {
+            $$ = list_of([$2]);
+            $$.extend($3);
+          }
         ;
 
 stable_integer:
@@ -3952,44 +4457,44 @@ stable_integer:
 
 param_or_var:
           param_marker
-        | ident
-        | '@' ident_or_text
+        | ident { $$ = expr(@$, PtExprKind::IntSplocal { name: $1 }); }
+        | '@' ident_or_text { $$ = expr(@$, PtExprKind::UserVariable { name: $2 }); }
         ;
 
 opt_ll_default:
-          %empty
-        | ',' expr
+          %empty { $$ = None; }
+        | ',' expr { $$ = Some($2); }
         ;
 
 opt_null_treatment:
-          %empty
-        | RESPECT_SYM NULLS_SYM
-        | IGNORE_SYM NULLS_SYM
+          %empty { $$ = NullTreatment::None; }
+        | RESPECT_SYM NULLS_SYM { $$ = NullTreatment::RespectNulls; }
+        | IGNORE_SYM NULLS_SYM { $$ = NullTreatment::IgnoreNulls; }
         ;
 
 opt_from_first_last:
-          %empty
-        | FROM FIRST_SYM
-        | FROM LAST_SYM
+          %empty { $$ = false; }
+        | FROM FIRST_SYM { $$ = false; }
+        | FROM LAST_SYM { $$ = true; }
         ;
 
 opt_json_constructor_null_clause:
-          %empty
-        | NULL_SYM ON_SYM NULL_SYM
-        | ABSENT_SYM ON_SYM NULL_SYM
+          %empty { $$ = JsonConstructorNullClause::NullOnNull; }
+        | NULL_SYM ON_SYM NULL_SYM { $$ = JsonConstructorNullClause::NullOnNull; }
+        | ABSENT_SYM ON_SYM NULL_SYM { $$ = JsonConstructorNullClause::AbsentOnNull; }
         ;
 
 opt_windowing_clause:
-          %empty
-        | windowing_clause
+          %empty { $$ = None; }
+        | windowing_clause { $$ = Some($1); }
         ;
 
 windowing_clause:
-          OVER_SYM window_name_or_spec
+          OVER_SYM window_name_or_spec { $$ = $2; }
         ;
 
 window_name_or_spec:
-          window_name
+          window_name { $$ = PtWindow::reference(@$, $1); }
         | window_spec
         ;
 
@@ -3999,172 +4504,264 @@ window_name:
 
 window_spec:
           '(' window_spec_details ')'
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
         ;
 
 window_spec_details:
           opt_existing_window_name opt_partition_clause opt_window_order_by_clause opt_window_frame_clause
+          {
+            let frame = match $4 {
+                Some(frame) => *frame,
+                None => PtFrame::absent($3.is_some()),
+            };
+            $$ = Box::new(PtWindow {
+                pos: Pos::default(),
+                name: None,
+                partition_by: $2.map(|list| *list),
+                order_by: $3.map(|list| *list),
+                frame: Some(frame),
+                inherit_from: $1,
+                is_reference: false,
+            });
+          }
         ;
 
 opt_existing_window_name:
-          %empty
-        | window_name
+          %empty { $$ = None; }
+        | window_name { $$ = Some($1); }
         ;
 
 opt_partition_clause:
-          %empty
+          %empty { $$ = None; }
         | PARTITION_SYM BY group_list
+          {
+            let mut list = $3;
+            list.pos = @$;
+            $$ = Some(list);
+          }
         ;
 
 opt_window_order_by_clause:
-          %empty
+          %empty { $$ = None; }
         | ORDER_SYM BY order_list
+          {
+            let mut list = $3;
+            list.pos = @$;
+            $$ = Some(list);
+          }
         ;
 
 opt_window_frame_clause:
-          %empty
+          %empty { $$ = None; }
         | window_frame_units window_frame_extent opt_window_frame_exclusion
+          {
+            let (from, to) = *$2;
+            $$ = Some(Box::new(PtFrame { pos: @$, unit: $1, from, to, exclusion: $3, originally_absent: false }));
+          }
         ;
 
 window_frame_extent:
-          window_frame_start
+          window_frame_start { $$ = Box::new((*$1, *PtBorder::new(@$, WindowBorderType::CurrentRow))); }
         | window_frame_between
         ;
 
 window_frame_start:
-          UNBOUNDED_SYM PRECEDING_SYM
-        | NUM_literal PRECEDING_SYM
-        | param_marker PRECEDING_SYM
+          UNBOUNDED_SYM PRECEDING_SYM { $$ = PtBorder::new(@$, WindowBorderType::UnboundedPreceding); }
+        | NUM_literal PRECEDING_SYM { $$ = PtBorder::at(@$, WindowBorderType::ValuePreceding, $1, None); }
+        | param_marker PRECEDING_SYM { $$ = PtBorder::at(@$, WindowBorderType::ValuePreceding, $1, None); }
         | INTERVAL_SYM expr interval PRECEDING_SYM
-        | CURRENT_SYM ROW_SYM
+          { $$ = PtBorder::at(@$, WindowBorderType::ValuePreceding, $2, Some($3)); }
+        | CURRENT_SYM ROW_SYM { $$ = PtBorder::new(@$, WindowBorderType::CurrentRow); }
         ;
 
 window_frame_between:
-          BETWEEN_SYM window_frame_bound AND_SYM window_frame_bound
+          BETWEEN_SYM window_frame_bound AND_SYM window_frame_bound { $$ = Box::new((*$2, *$4)); }
         ;
 
 window_frame_bound:
           window_frame_start
-        | UNBOUNDED_SYM FOLLOWING_SYM
-        | NUM_literal FOLLOWING_SYM
-        | param_marker FOLLOWING_SYM
+        | UNBOUNDED_SYM FOLLOWING_SYM { $$ = PtBorder::new(@$, WindowBorderType::UnboundedFollowing); }
+        | NUM_literal FOLLOWING_SYM { $$ = PtBorder::at(@$, WindowBorderType::ValueFollowing, $1, None); }
+        | param_marker FOLLOWING_SYM { $$ = PtBorder::at(@$, WindowBorderType::ValueFollowing, $1, None); }
         | INTERVAL_SYM expr interval FOLLOWING_SYM
+          { $$ = PtBorder::at(@$, WindowBorderType::ValueFollowing, $2, Some($3)); }
         ;
 
 opt_window_frame_exclusion:
-          %empty
-        | EXCLUDE_SYM CURRENT_SYM ROW_SYM
-        | EXCLUDE_SYM GROUP_SYM
-        | EXCLUDE_SYM TIES_SYM
-        | EXCLUDE_SYM NO_SYM OTHERS_SYM
+          %empty { $$ = None; }
+        | EXCLUDE_SYM CURRENT_SYM ROW_SYM { $$ = Some(WindowFrameExclusion::CurrentRow); }
+        | EXCLUDE_SYM GROUP_SYM { $$ = Some(WindowFrameExclusion::Group); }
+        | EXCLUDE_SYM TIES_SYM { $$ = Some(WindowFrameExclusion::Ties); }
+        | EXCLUDE_SYM NO_SYM OTHERS_SYM { $$ = Some(WindowFrameExclusion::NoOthers); }
         ;
 
 window_frame_units:
-          ROWS_SYM
-        | RANGE_SYM
-        | GROUPS_SYM
+          ROWS_SYM { $$ = WindowFrameUnit::Rows; }
+        | RANGE_SYM { $$ = WindowFrameUnit::Range; }
+        | GROUPS_SYM { $$ = WindowFrameUnit::Groups; }
         ;
 
 grouping_operation:
-          GROUPING_SYM '(' expr_list ')'
+          GROUPING_SYM '(' expr_list ')' { $$ = func_list(@$, ItemFuncGrouping, $3); }
         ;
 
 in_expression_user_variable_assignment:
           '@' ident_or_text SET_VAR expr
+          {
+            p.warn(ER_WARN_DEPRECATED_SYNTAX, ER_WARN_DEPRECATED_USER_SET_EXPR);
+            $$ = expr(@$, PtExprKind::VariableAuxSetVar { name: $2, expr: $4 });
+          }
         ;
 
 rvalue_system_or_user_variable:
-          '@' ident_or_text
+          '@' ident_or_text { $$ = expr(@$, PtExprKind::UserVariable { name: $2 }); }
         | '@' '@' opt_rvalue_system_variable_type rvalue_system_variable
+          {
+            let (opt_prefix, name) = *$4;
+            $$ = expr(@$, PtExprKind::GetSystemVariable { scope: $3, name_pos: @4, opt_prefix, name });
+          }
         ;
 
 opt_distinct:
-          %empty
-        | DISTINCT
+          %empty { $$ = false; }
+        | DISTINCT { $$ = true; }
         ;
 
 opt_gconcat_separator:
-          %empty
-        | SEPARATOR_SYM text_string
+          %empty { $$ = PtString::boxed(",".into(), my_charset_latin1); }
+        | SEPARATOR_SYM text_string { $$ = $2; }
         ;
 
 opt_gorder_clause:
-          %empty
-        | ORDER_SYM BY gorder_list
+          %empty { $$ = None; }
+        | ORDER_SYM BY gorder_list { $$ = Some($3); }
         ;
 
 gorder_list:
-          gorder_list ',' order_expr
-        | order_expr
+          gorder_list ',' order_expr { $$ = $1.push(@$, *$3); }
+        | order_expr { $$ = PtOrderList::new(@$, *$1); }
         ;
 
 in_sum_expr:
-          opt_all expr
+          opt_all expr { $$ = $2; }
         ;
 
 cast_type:
-          BINARY_SYM opt_field_length
+          BINARY_SYM opt_field_length { $$ = CastType::char(my_charset_bin.into(), $2); }
         | CHAR_SYM opt_field_length opt_charset_with_opt_binary
+          {
+            let charset = match $3 {
+                CharsetWithOptBinary { force_binary: true, charset } => {
+                    Some(get_bin_collation(charset.unwrap_or(p.collation_connection))?)
+                }
+                other => other.charset,
+            };
+            $$ = CastType::char(charset, $2);
+          }
         | nchar opt_field_length
-        | SIGNED_SYM
-        | SIGNED_SYM INT_SYM
-        | UNSIGNED_SYM
-        | UNSIGNED_SYM INT_SYM
-        | DATE_SYM
-        | YEAR_SYM
+          {
+            p.deprecated_national();
+            $$ = CastType::char(my_charset_utf8mb3_general_ci.into(), $2);
+          }
+        | SIGNED_SYM { $$ = Box::new(CastType::new(CastTarget::SignedInt)); }
+        | SIGNED_SYM INT_SYM { $$ = Box::new(CastType::new(CastTarget::SignedInt)); }
+        | UNSIGNED_SYM { $$ = Box::new(CastType::new(CastTarget::UnsignedInt)); }
+        | UNSIGNED_SYM INT_SYM { $$ = Box::new(CastType::new(CastTarget::UnsignedInt)); }
+        | DATE_SYM { $$ = Box::new(CastType::new(CastTarget::Date)); }
+        | YEAR_SYM { $$ = Box::new(CastType::new(CastTarget::Year)); }
         | TIME_SYM type_datetime_precision
+          {
+            $$ = Box::new(CastType::new(CastTarget::Time));
+            $$.dec = $2;
+          }
         | DATETIME_SYM type_datetime_precision
+          {
+            $$ = Box::new(CastType::new(CastTarget::Datetime));
+            $$.dec = $2;
+          }
         | DECIMAL_SYM float_options
-        | JSON_SYM
+          {
+            $$ = Box::new(CastType::new(CastTarget::Decimal));
+            $$.length = $2.length;
+            $$.dec = $2.dec;
+          }
+        | JSON_SYM { $$ = Box::new(CastType::new(CastTarget::Json)); }
         | real_type
+          {
+            $$ = Box::new(CastType::new(match $1 {
+                FieldTypes::Double => CastTarget::Double,
+                _ => CastTarget::Float,
+            }));
+          }
         | FLOAT_SYM standard_float_options
-        | POINT_SYM
-        | LINESTRING_SYM
-        | POLYGON_SYM
-        | MULTIPOINT_SYM
-        | MULTILINESTRING_SYM
-        | MULTIPOLYGON_SYM
-        | GEOMETRYCOLLECTION_SYM
+          {
+            $$ = Box::new(CastType::new(CastTarget::Float));
+            $$.length = $2.length;
+          }
+        | POINT_SYM { $$ = Box::new(CastType::new(CastTarget::Point)); }
+        | LINESTRING_SYM { $$ = Box::new(CastType::new(CastTarget::Linestring)); }
+        | POLYGON_SYM { $$ = Box::new(CastType::new(CastTarget::Polygon)); }
+        | MULTIPOINT_SYM { $$ = Box::new(CastType::new(CastTarget::Multipoint)); }
+        | MULTILINESTRING_SYM { $$ = Box::new(CastType::new(CastTarget::Multilinestring)); }
+        | MULTIPOLYGON_SYM { $$ = Box::new(CastType::new(CastTarget::Multipolygon)); }
+        | GEOMETRYCOLLECTION_SYM { $$ = Box::new(CastType::new(CastTarget::Geometrycollection)); }
         ;
 
 opt_expr_list:
-          %empty
+          %empty { $$ = Args::new(); }
         | expr_list
         ;
 
 expr_list:
-          expr
+          expr { $$ = list_of([$1]); }
         | expr_list ',' expr
+          {
+            $$ = $1;
+            $$.push($3);
+          }
         ;
 
 ident_list_arg:
           ident_list
-        | '(' ident_list ')'
+        | '(' ident_list ')' { $$ = $2; }
         ;
 
 ident_list:
-          simple_ident
+          simple_ident { $$ = list_of([$1]); }
         | ident_list ',' simple_ident
+          {
+            $$ = $1;
+            $$.push($3);
+          }
         ;
 
 opt_expr:
-          %empty
-        | expr
+          %empty { $$ = None; }
+        | expr { $$ = Some($1); }
         ;
 
 opt_else:
-          %empty
-        | ELSE expr
+          %empty { $$ = None; }
+        | ELSE expr { $$ = Some($2); }
         ;
 
 when_list:
-          WHEN_SYM expr THEN_SYM expr
+          WHEN_SYM expr THEN_SYM expr { $$ = list_of([$2, $4]); }
         | when_list WHEN_SYM expr THEN_SYM expr
+          {
+            $$ = $1;
+            $$.push($3);
+            $$.push($5);
+          }
         ;
 
 table_reference:
           table_factor
         | joined_table
-        | '{' OJ_SYM esc_table_reference '}'
+        | '{' OJ_SYM esc_table_reference '}' { $$ = $3; }
         ;
 
 esc_table_reference:
@@ -4174,29 +4771,35 @@ esc_table_reference:
 
 joined_table:
           table_reference inner_join_type table_reference ON_SYM expr
+          { $$ = joined_table(@$, $1, @2, $2, $3, JoinCondition::On($5)); }
         | table_reference inner_join_type table_reference USING '(' using_list ')'
+          { $$ = joined_table(@$, $1, @2, $2, $3, JoinCondition::Using($6)); }
         | table_reference outer_join_type table_reference ON_SYM expr
+          { $$ = joined_table(@$, $1, @2, $2, $3, JoinCondition::On($5)); }
         | table_reference outer_join_type table_reference USING '(' using_list ')'
+          { $$ = joined_table(@$, $1, @2, $2, $3, JoinCondition::Using($6)); }
         | table_reference inner_join_type table_reference %prec CONDITIONLESS_JOIN
+          { $$ = add_cross_join(@$, $1, @2, $2, $3); }
         | table_reference natural_join_type table_factor
+          { $$ = joined_table(@$, $1, @2, $2, $3, JoinCondition::Natural); }
         ;
 
 natural_join_type:
-          NATURAL opt_inner JOIN_SYM
-        | NATURAL RIGHT opt_outer JOIN_SYM
-        | NATURAL LEFT opt_outer JOIN_SYM
+          NATURAL opt_inner JOIN_SYM { $$ = JTT_NATURAL_INNER; }
+        | NATURAL RIGHT opt_outer JOIN_SYM { $$ = JTT_NATURAL_RIGHT; }
+        | NATURAL LEFT opt_outer JOIN_SYM { $$ = JTT_NATURAL_LEFT; }
         ;
 
 inner_join_type:
-          JOIN_SYM
-        | INNER_SYM JOIN_SYM
-        | CROSS JOIN_SYM
-        | STRAIGHT_JOIN
+          JOIN_SYM { $$ = JTT_INNER; }
+        | INNER_SYM JOIN_SYM { $$ = JTT_INNER; }
+        | CROSS JOIN_SYM { $$ = JTT_INNER; }
+        | STRAIGHT_JOIN { $$ = JTT_STRAIGHT_INNER; }
         ;
 
 outer_join_type:
-          LEFT opt_outer JOIN_SYM
-        | RIGHT opt_outer JOIN_SYM
+          LEFT opt_outer JOIN_SYM { $$ = JTT_LEFT; }
+        | RIGHT opt_outer JOIN_SYM { $$ = JTT_RIGHT; }
         ;
 
 opt_inner:
@@ -4210,12 +4813,12 @@ opt_outer:
         ;
 
 opt_use_partition:
-          %empty
-        | use_partition
+          %empty { $$ = None; }
+        | use_partition { $$ = Some($1); }
         ;
 
 use_partition:
-          PARTITION_SYM '(' using_list ')'
+          PARTITION_SYM '(' using_list ')' { $$ = $3; }
         ;
 
 table_factor:
@@ -4223,68 +4826,133 @@ table_factor:
         | single_table_parens
         | derived_table
         | joined_table_parens
+          { $$ = table_reference(@$, TableReferenceKind::TableFactorJoinedTable { joined_table: $1 }); }
         | table_reference_list_parens
+          { $$ = table_reference(@$, TableReferenceKind::TableReferenceListParens { table_list: $1 }); }
         | table_function
         ;
 
 table_reference_list_parens:
-          '(' table_reference_list_parens ')'
+          '(' table_reference_list_parens ')' { $$ = $2; }
         | '(' table_reference_list ',' table_reference ')'
+          {
+            $$ = $2;
+            $$.push($4);
+          }
         ;
 
 single_table_parens:
-          '(' single_table_parens ')'
-        | '(' single_table ')'
+          '(' single_table_parens ')' { $$ = $2; }
+        | '(' single_table ')' { $$ = $2; }
         ;
 
 single_table:
           table_ident opt_use_partition opt_table_alias opt_key_definition opt_tablesample_clause
+          {
+            $$ = table_reference(
+                @$,
+                TableReferenceKind::TableFactorTableIdent(PtTableFactorTableIdent {
+                    table_ident: *$1,
+                    opt_use_partition: $2,
+                    opt_table_alias: $3,
+                    opt_key_definition: $4,
+                    opt_tablesample: $5.map(|sample| *sample),
+                }),
+            );
+          }
         ;
 
 joined_table_parens:
-          '(' joined_table_parens ')'
-        | '(' joined_table ')'
+          '(' joined_table_parens ')' { $$ = $2; }
+        | '(' joined_table ')' { $$ = $2; }
         ;
 
 derived_table:
-          table_subquery opt_table_alias opt_derived_column_list
+          table_subquery opt_table_alias opt_derived_column_list { $$ = derived_table(@$, false, $1, $2, $3)?; }
         | LATERAL_SYM table_subquery opt_table_alias opt_derived_column_list
+          { $$ = derived_table(@$, true, $2, $3, $4)?; }
         ;
 
 table_function:
           JSON_TABLE_SYM '(' expr ',' text_literal columns_clause ')' opt_table_alias
+          {
+            let Some(table_alias) = $8 else {
+                return Err(reported!(ER_TF_MUST_HAVE_ALIAS).into());
+            };
+            $$ = table_reference(
+                @$,
+                TableReferenceKind::TableFactorFunction(PtTableFactorFunction {
+                    expr: $3,
+                    path: expr(@5, PtExprKind::TextLiteral($5)),
+                    nested_columns: $6,
+                    table_alias,
+                }),
+            );
+          }
         ;
 
 columns_clause:
-          COLUMNS '(' columns_list ')'
+          COLUMNS '(' columns_list ')' { $$ = $3; }
         ;
 
 columns_list:
-          jt_column
+          jt_column { $$ = vec![*$1]; }
         | columns_list ',' jt_column
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 jt_column:
           ident FOR_SYM ORDINALITY_SYM
+          { $$ = Box::new(PtJsonTableColumn { pos: @$, kind: JsonTableColumnKind::ForOrdinality { name: $1 } }); }
         | ident type opt_collate jt_column_type PATH_SYM text_literal opt_on_empty_or_error_json_table
+          {
+            $$ = Box::new(PtJsonTableColumn {
+                pos: @$,
+                kind: JsonTableColumnKind::WithPath(Box::new(PtJsonTableColumnWithPath {
+                    name: $1,
+                    column_type: *$2,
+                    collation: $3,
+                    exists: $4,
+                    path: expr(@6, PtExprKind::TextLiteral($6)),
+                    on_empty: $7.empty,
+                    on_error: $7.error,
+                })),
+            });
+          }
         | NESTED_SYM PATH_SYM text_literal columns_clause
+          {
+            $$ = Box::new(PtJsonTableColumn {
+                pos: @$,
+                kind: JsonTableColumnKind::WithNestedPath {
+                    path: expr(@3, PtExprKind::TextLiteral($3)),
+                    nested_columns: $4,
+                },
+            });
+          }
         ;
 
 jt_column_type:
-          %empty
-        | EXISTS
+          %empty { $$ = false; }
+        | EXISTS { $$ = true; }
         ;
 
 opt_on_empty_or_error:
-          %empty
-        | on_empty
-        | on_error
-        | on_empty on_error
+          %empty { $$ = Box::default(); }
+        | on_empty { $$ = Box::new(JsonResponses { empty: $1, error: JsonOnResponse::Implicit }); }
+        | on_error { $$ = Box::new(JsonResponses { empty: JsonOnResponse::Implicit, error: $1 }); }
+        | on_empty on_error { $$ = Box::new(JsonResponses { empty: $1, error: $2 }); }
         ;
 
 opt_on_empty_or_error_json_table:
           opt_on_empty_or_error
         | on_error on_empty
+          {
+            p.warn(ER_WARN_DEPRECATED_SYNTAX, ER_WARN_DEPRECATED_JSON_TABLE_ON_ERROR_ON_EMPTY);
+            $$ = Box::new(JsonResponses { empty: $2, error: $1 });
+          }
         ;
 
 on_empty:
@@ -4296,36 +4964,41 @@ on_error:
         ;
 
 json_on_response:
-          ERROR_SYM
-        | NULL_SYM
-        | DEFAULT_SYM signed_literal
+          ERROR_SYM { $$ = JsonOnResponse::Error; }
+        | NULL_SYM { $$ = JsonOnResponse::NullValue; }
+        | DEFAULT_SYM signed_literal { $$ = JsonOnResponse::Default($2); }
         ;
 
 index_hint_clause:
-          %empty
-        | FOR_SYM JOIN_SYM
-        | FOR_SYM ORDER_SYM BY
-        | FOR_SYM GROUP_SYM BY
+          %empty { $$ = INDEX_HINT_MASK_ALL; }
+        | FOR_SYM JOIN_SYM { $$ = INDEX_HINT_MASK_JOIN; }
+        | FOR_SYM ORDER_SYM BY { $$ = INDEX_HINT_MASK_ORDER; }
+        | FOR_SYM GROUP_SYM BY { $$ = INDEX_HINT_MASK_GROUP; }
         ;
 
 index_hint_type:
-          FORCE_SYM
-        | IGNORE_SYM
+          FORCE_SYM { $$ = IndexHintType::Force; }
+        | IGNORE_SYM { $$ = IndexHintType::Ignore; }
         ;
 
 index_hint_definition:
-          index_hint_type key_or_index index_hint_clause '(' key_usage_list ')'
+          index_hint_type key_or_index index_hint_clause '(' key_usage_list ')' { $$ = init_index_hints($5, $1, $3); }
         | USE_SYM key_or_index index_hint_clause '(' opt_key_usage_list ')'
+          { $$ = init_index_hints($5, IndexHintType::Use, $3); }
         ;
 
 index_hints_list:
           index_hint_definition
         | index_hints_list index_hint_definition
+          {
+            $$ = $2;
+            $$.extend($1);
+          }
         ;
 
 opt_index_hints_list:
-          %empty
-        | index_hints_list
+          %empty { $$ = None; }
+        | index_hints_list { $$ = Some($1); }
         ;
 
 opt_key_definition:
@@ -4333,18 +5006,22 @@ opt_key_definition:
         ;
 
 opt_key_usage_list:
-          %empty
+          %empty { $$ = vec![None]; }
         | key_usage_list
         ;
 
 key_usage_element:
           ident
-        | PRIMARY_SYM
+        | PRIMARY_SYM { $$ = "PRIMARY".into(); }
         ;
 
 key_usage_list:
-          key_usage_element
+          key_usage_element { $$ = vec![Some($1)]; }
         | key_usage_list ',' key_usage_element
+          {
+            $$ = $1;
+            $$.push(Some($3));
+          }
         ;
 
 using_list:
@@ -4352,42 +5029,46 @@ using_list:
         ;
 
 ident_string_list:
-          ident
+          ident { $$ = vec![$1]; }
         | ident_string_list ',' ident
+          {
+            $$ = $1;
+            $$.push($3);
+          }
         ;
 
 interval:
           interval_time_stamp
-        | DAY_HOUR_SYM
-        | DAY_MICROSECOND_SYM
-        | DAY_MINUTE_SYM
-        | DAY_SECOND_SYM
-        | HOUR_MICROSECOND_SYM
-        | HOUR_MINUTE_SYM
-        | HOUR_SECOND_SYM
-        | MINUTE_MICROSECOND_SYM
-        | MINUTE_SECOND_SYM
-        | SECOND_MICROSECOND_SYM
-        | YEAR_MONTH_SYM
+        | DAY_HOUR_SYM { $$ = IntervalType::DayHour; }
+        | DAY_MICROSECOND_SYM { $$ = IntervalType::DayMicrosecond; }
+        | DAY_MINUTE_SYM { $$ = IntervalType::DayMinute; }
+        | DAY_SECOND_SYM { $$ = IntervalType::DaySecond; }
+        | HOUR_MICROSECOND_SYM { $$ = IntervalType::HourMicrosecond; }
+        | HOUR_MINUTE_SYM { $$ = IntervalType::HourMinute; }
+        | HOUR_SECOND_SYM { $$ = IntervalType::HourSecond; }
+        | MINUTE_MICROSECOND_SYM { $$ = IntervalType::MinuteMicrosecond; }
+        | MINUTE_SECOND_SYM { $$ = IntervalType::MinuteSecond; }
+        | SECOND_MICROSECOND_SYM { $$ = IntervalType::SecondMicrosecond; }
+        | YEAR_MONTH_SYM { $$ = IntervalType::YearMonth; }
         ;
 
 interval_time_stamp:
-          DAY_SYM
-        | WEEK_SYM
-        | HOUR_SYM
-        | MINUTE_SYM
-        | MONTH_SYM
-        | QUARTER_SYM
-        | SECOND_SYM
-        | MICROSECOND_SYM
-        | YEAR_SYM
+          DAY_SYM { $$ = IntervalType::Day; }
+        | WEEK_SYM { $$ = IntervalType::Week; }
+        | HOUR_SYM { $$ = IntervalType::Hour; }
+        | MINUTE_SYM { $$ = IntervalType::Minute; }
+        | MONTH_SYM { $$ = IntervalType::Month; }
+        | QUARTER_SYM { $$ = IntervalType::Quarter; }
+        | SECOND_SYM { $$ = IntervalType::Second; }
+        | MICROSECOND_SYM { $$ = IntervalType::Microsecond; }
+        | YEAR_SYM { $$ = IntervalType::Year; }
         ;
 
 date_time_type:
-          DATE_SYM
-        | TIME_SYM
-        | TIMESTAMP_SYM
-        | DATETIME_SYM
+          DATE_SYM { $$ = TimestampType::Date; }
+        | TIME_SYM { $$ = TimestampType::Time; }
+        | TIMESTAMP_SYM { $$ = TimestampType::Datetime; }
+        | DATETIME_SYM { $$ = TimestampType::Datetime; }
         ;
 
 opt_as:
@@ -4396,8 +5077,8 @@ opt_as:
         ;
 
 opt_table_alias:
-          %empty
-        | opt_as ident
+          %empty { $$ = None; }
+        | opt_as ident { $$ = Some($2); }
         ;
 
 opt_all:
@@ -4406,191 +5087,233 @@ opt_all:
         ;
 
 opt_where_clause:
-          %empty
-        | where_clause
+          %empty { $$ = None; }
+        | where_clause { $$ = Some($1); }
         ;
 
 where_clause:
-          WHERE expr
+          WHERE expr { $$ = $2; }
         ;
 
 opt_having_clause:
-          %empty
-        | HAVING expr
+          %empty { $$ = None; }
+        | HAVING expr { $$ = Some($2); }
         ;
 
 opt_qualify_clause:
-          %empty
-        | QUALIFY_SYM expr
+          %empty { $$ = None; }
+        | QUALIFY_SYM expr { $$ = Some($2); }
         ;
 
 with_clause:
-          WITH with_list
-        | WITH RECURSIVE_SYM with_list
+          WITH with_list { $$ = Box::new(PtWithClause { pos: @$, list: $2, recursive: false }); }
+        | WITH RECURSIVE_SYM with_list { $$ = Box::new(PtWithClause { pos: @$, list: $3, recursive: true }); }
         ;
 
 with_list:
           with_list ',' common_table_expr
-        | common_table_expr
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
+        | common_table_expr { $$ = vec![*$1]; }
         ;
 
 common_table_expr:
           ident opt_derived_column_list AS table_subquery
+          { $$ = Box::new(PtCommonTableExpr { pos: @$, name: $1, subq_text: @4.cpp, subq_node: $4, column_names: $2 }); }
         ;
 
 opt_derived_column_list:
-          %empty
-        | '(' simple_ident_list ')'
+          %empty { $$ = Vec::new(); }
+        | '(' simple_ident_list ')' { $$ = $2; }
         ;
 
 simple_ident_list:
-          ident
+          ident { $$ = vec![$1]; }
         | simple_ident_list ',' ident
+          {
+            $$ = $1;
+            $$.push($3);
+          }
         ;
 
 opt_window_clause:
-          %empty
-        | WINDOW_SYM window_definition_list
+          %empty { $$ = Vec::new(); }
+        | WINDOW_SYM window_definition_list { $$ = $2; }
         ;
 
 window_definition_list:
-          window_definition
+          window_definition { $$ = vec![*$1]; }
         | window_definition_list ',' window_definition
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 window_definition:
           window_name AS window_spec
+          {
+            $$ = $3;
+            $$.pos = @$;
+            $$.name = Some($1);
+          }
         ;
 
 opt_group_clause:
-          %empty
+          %empty { $$ = None; }
         | GROUP_SYM BY simple_grouping_expr_list olap_opt
+          { $$ = Some(Box::new(PtGroup { pos: @$, group_list: $3, olap: $4 })); }
         | GROUP_SYM BY ROLLUP_SYM '(' simple_grouping_expr_list ')'
+          { $$ = Some(Box::new(PtGroup { pos: @$, group_list: $5, olap: OlapType::Rollup })); }
         | GROUP_SYM BY CUBE_SYM '(' simple_grouping_expr_list ')'
+          { $$ = Some(Box::new(PtGroup { pos: @$, group_list: $5, olap: OlapType::Cube })); }
         | GROUP_SYM BY GROUPING_SYM SETS_SYM '(' grouping_set_list ')'
+          { $$ = Some(Box::new(PtGroup { pos: @$, group_list: $6, olap: OlapType::GroupingSets })); }
         ;
 
 group_list:
-          group_list ',' grouping_expr
-        | grouping_expr
+          group_list ',' grouping_expr { $$ = $1.push(@$, *$3); }
+        | grouping_expr { $$ = PtOrderList::new(@$, *$1); }
         ;
 
 simple_grouping_expr_list:
-          group_list
+          group_list { $$ = vec![*$1]; }
         ;
 
 empty_grouping_set:
           '(' ')'
+          {
+            let item = expr(@$, PtExprKind::Null);
+            $$ = PtOrderList::new(@$, PtOrderExpr { pos: @$, item, direction: EnumOrder::NotRelevant });
+          }
         ;
 
 grouping_set_list:
           grouping_set_list ',' '(' group_list ')'
+          {
+            $$ = $1;
+            $$.push(*$4);
+          }
         | grouping_set_list ',' empty_grouping_set
-        | '(' simple_grouping_expr_list ')'
-        | empty_grouping_set
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
+        | '(' simple_grouping_expr_list ')' { $$ = $2; }
+        | empty_grouping_set { $$ = vec![*$1]; }
         ;
 
 olap_opt:
-          %empty
-        | WITH_ROLLUP_SYM
+          %empty { $$ = OlapType::Unspecified; }
+        | WITH_ROLLUP_SYM { $$ = OlapType::Rollup; }
         ;
 
 alter_order_list:
-          alter_order_list ',' alter_order_item
-        | alter_order_item
+          alter_order_list ',' alter_order_item { $$ = $1.push(@$, *$3); }
+        | alter_order_item { $$ = PtOrderList::new(@$, *$1); }
         ;
 
 alter_order_item:
           simple_ident_nospvar opt_ordering_direction
+          { $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: $2 }); }
         ;
 
 opt_order_clause:
-          %empty
-        | order_clause
+          %empty { $$ = None; }
+        | order_clause { $$ = Some($1); }
         ;
 
 order_clause:
-          ORDER_SYM BY order_list
+          ORDER_SYM BY order_list { $$ = $3; }
         ;
 
 order_list:
-          order_list ',' order_expr
-        | order_expr
+          order_list ',' order_expr { $$ = $1.push(@$, *$3); }
+        | order_expr { $$ = PtOrderList::new(@$, *$1); }
         ;
 
 opt_ordering_direction:
-          %empty
+          %empty { $$ = EnumOrder::NotRelevant; }
         | ordering_direction
         ;
 
 ordering_direction:
-          ASC
-        | DESC
+          ASC { $$ = EnumOrder::Asc; }
+        | DESC { $$ = EnumOrder::Desc; }
         ;
 
 opt_limit_clause:
-          %empty
-        | limit_clause
+          %empty { $$ = None; }
+        | limit_clause { $$ = Some($1); }
         ;
 
 limit_clause:
           LIMIT limit_options
+          {
+            $$ = $2;
+            $$.pos = @$;
+          }
         ;
 
 limit_options:
           limit_option
+          { $$ = Box::new(PtLimitClause { pos: @$, limit: $1, opt_offset: None, is_offset_first: false }); }
         | limit_option ',' limit_option
+          { $$ = Box::new(PtLimitClause { pos: @$, limit: $3, opt_offset: Some($1), is_offset_first: true }); }
         | limit_option OFFSET_SYM limit_option
+          { $$ = Box::new(PtLimitClause { pos: @$, limit: $1, opt_offset: Some($3), is_offset_first: false }); }
         ;
 
 limit_option:
-          ident
-        | param_marker
-        | ULONGLONG_NUM
-        | LONG_NUM
-        | NUM
+          ident { $$ = expr(@$, PtExprKind::LimitOptionIdent { name: $1 }); }
+        | param_marker { $$ = expr(@$, PtExprKind::LimitOptionParamMarker { param_marker: $1 }); }
+        | ULONGLONG_NUM { $$ = expr(@$, PtExprKind::Uint { num: $1 }); }
+        | LONG_NUM { $$ = expr(@$, PtExprKind::Uint { num: $1 }); }
+        | NUM { $$ = expr(@$, PtExprKind::Uint { num: $1 }); }
         ;
 
 opt_simple_limit:
-          %empty
-        | LIMIT limit_option
+          %empty { $$ = None; }
+        | LIMIT limit_option { $$ = Some($2); }
         ;
 
 ulong_num:
-          NUM
-        | HEX_NUM
-        | LONG_NUM
-        | ULONGLONG_NUM
-        | DECIMAL_NUM
-        | FLOAT_NUM
+          NUM { $$ = number(&$1); }
+        | HEX_NUM { $$ = hex_number(&$1); }
+        | LONG_NUM { $$ = number(&$1); }
+        | ULONGLONG_NUM { $$ = number(&$1); }
+        | DECIMAL_NUM { $$ = number(&$1); }
+        | FLOAT_NUM { $$ = number(&$1); }
         ;
 
 real_ulong_num:
-          NUM
-        | HEX_NUM
-        | LONG_NUM
-        | ULONGLONG_NUM
-        | dec_num_error
+          NUM { $$ = number(&$1); }
+        | HEX_NUM { $$ = hex_number(&$1); }
+        | LONG_NUM { $$ = number(&$1); }
+        | ULONGLONG_NUM { $$ = number(&$1); }
+        | dec_num_error { $$ = 0; }
         ;
 
 ulonglong_num:
-          NUM
-        | ULONGLONG_NUM
-        | LONG_NUM
-        | DECIMAL_NUM
-        | FLOAT_NUM
+          NUM { $$ = number(&$1); }
+        | ULONGLONG_NUM { $$ = number(&$1); }
+        | LONG_NUM { $$ = number(&$1); }
+        | DECIMAL_NUM { $$ = number(&$1); }
+        | FLOAT_NUM { $$ = number(&$1); }
         ;
 
 real_ulonglong_num:
-          NUM
-        | HEX_NUM
-        | ULONGLONG_NUM
-        | LONG_NUM
-        | dec_num_error
+          NUM { $$ = number(&$1); }
+        | HEX_NUM { $$ = hex_number(&$1); }
+        | ULONGLONG_NUM { $$ = number(&$1); }
+        | LONG_NUM { $$ = number(&$1); }
+        | dec_num_error { $$ = 0; }
         ;
 
 dec_num_error:
-          dec_num
+          dec_num { return Err(p.syntax_error_with(ER_ONLY_INTEGERS_ALLOWED).into()); }
         ;
 
 dec_num:
@@ -4600,51 +5323,73 @@ dec_num:
 
 select_var_list:
           select_var_list ',' select_var_ident
-        | select_var_ident
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
+        | select_var_ident { $$ = vec![*$1]; }
         ;
 
 select_var_ident:
-          '@' ident_or_text
-        | ident_or_text
+          '@' ident_or_text { $$ = Box::new(PtSelectVar { pos: @$, name: $2, is_local: false }); }
+        | ident_or_text { $$ = Box::new(PtSelectVar { pos: @$, name: $1, is_local: true }); }
         ;
 
 into_clause:
-          INTO into_destination
+          INTO into_destination { $$ = $2; }
         ;
 
 outfile_uri:
-          URL_SYM text_string
-        | URI_SYM text_string
+          URL_SYM text_string { $$ = $2; }
+        | URI_SYM text_string { $$ = $2; }
         ;
 
 opt_outfile_file_info:
-          %empty
+          %empty { $$ = Box::default(); }
         | outfile_file_info_list
         ;
 
 outfile_file_info_list:
           outfile_file_info_list outfile_file_info_elem
+          {
+            $$ = $1;
+            $$.merge(*$2);
+          }
         | outfile_file_info_elem
         ;
 
 outfile_file_info_elem:
-          FORMAT_SYM ident_or_text
+          FORMAT_SYM ident_or_text { $$ = Box::new(FileInformation { filetype_str: Some($2), ..Default::default() }); }
         | COMPRESSION_SYM ident_or_text
-        | HEADER_SYM ON_SYM
-        | HEADER_SYM OFF_SYM
-        | character_set charset_name
+          { $$ = Box::new(FileInformation { compression: Some($2), ..Default::default() }); }
+        | HEADER_SYM ON_SYM { $$ = Box::new(FileInformation { with_header: Some(true), ..Default::default() }); }
+        | HEADER_SYM OFF_SYM { $$ = Box::new(FileInformation { with_header: Some(false), ..Default::default() }); }
+        | character_set charset_name { $$ = Box::new(FileInformation { cs: Some($2), ..Default::default() }); }
         ;
 
 into_destination:
           OUTFILE outfile_uri opt_outfile_file_info opt_field_term opt_line_term
+          { $$ = into_outfile(@$, OutfileDestination::Uri(*$2), *$3, *$4, *$5); }
         | OUTFILE WITH PARAMETERS_SYM json_attribute
+          {
+            $$ = into_outfile(
+                @$,
+                OutfileDestination::Parameters($4),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
+          }
         | OUTFILE TEXT_STRING_filesystem opt_outfile_file_info opt_field_term opt_line_term
+          { $$ = into_outfile(@$, OutfileDestination::File($2), *$3, *$4, *$5); }
         | DUMPFILE TEXT_STRING_filesystem
+          { $$ = Box::new(PtIntoDestination { pos: @$, kind: IntoDestinationKind::Dumpfile { file_name: $2 } }); }
         | select_var_list
+          { $$ = Box::new(PtIntoDestination { pos: @$, kind: IntoDestinationKind::SelectVarList($1) }); }
         ;
 
 do_stmt:
-          DO_SYM select_item_list
+          DO_SYM select_item_list { $$ = Box::new(Statement::Do(do_stmt(@$, *$2))); }
         ;
 
 drop_table_stmt:
@@ -4722,8 +5467,12 @@ table_list:
         ;
 
 table_alias_ref_list:
-          table_ident_opt_wild
+          table_ident_opt_wild { $$ = vec![*$1]; }
         | table_alias_ref_list ',' table_ident_opt_wild
+          {
+            $$ = $1;
+            $$.push(*$3);
+          }
         ;
 
 if_exists:
@@ -4814,7 +5563,7 @@ insert_values:
 
 query_expression_with_opt_locking_clauses:
           query_expression
-        | query_expression locking_clause_list
+        | query_expression locking_clause_list { $$ = locking(@$, $1, $2); }
         ;
 
 value_or_values:
@@ -4824,12 +5573,20 @@ value_or_values:
 
 values_list:
           values_list ',' row_value
-        | row_value
+          {
+            $$ = $1;
+            $$.push($3);
+          }
+        | row_value { $$ = vec![$1]; }
         ;
 
 values_row_list:
           values_row_list ',' row_value_explicit
-        | row_value_explicit
+          {
+            $$ = $1;
+            $$.push($3);
+          }
+        | row_value_explicit { $$ = vec![$1]; }
         ;
 
 equal:
@@ -4843,26 +5600,30 @@ opt_equal:
         ;
 
 row_value:
-          '(' opt_values ')'
+          '(' opt_values ')' { $$ = $2; }
         ;
 
 row_value_explicit:
-          ROW_SYM '(' opt_values ')'
+          ROW_SYM '(' opt_values ')' { $$ = $3; }
         ;
 
 opt_values:
-          %empty
+          %empty { $$ = Args::new(); }
         | values
         ;
 
 values:
           values ',' expr_or_default
-        | expr_or_default
+          {
+            $$ = $1;
+            $$.push($3);
+          }
+        | expr_or_default { $$ = list_of([$1]); }
         ;
 
 expr_or_default:
           expr
-        | DEFAULT_SYM
+        | DEFAULT_SYM { $$ = expr(@$, PtExprKind::DefaultValue { expr: None }); }
         ;
 
 opt_values_reference:
@@ -5406,41 +6167,54 @@ duplicate:
         ;
 
 opt_field_term:
-          %empty
-        | COLUMNS field_term_list
+          %empty { $$ = Box::default(); }
+        | COLUMNS field_term_list { $$ = $2; }
         ;
 
 field_term_list:
           field_term_list field_term
+          {
+            $$ = $1;
+            $$.merge(*$2);
+          }
         | field_term
         ;
 
 field_term:
-          TERMINATED BY text_string
+          TERMINATED BY text_string { $$ = Box::new(FieldSeparators { field_term: Some(*$3), ..Default::default() }); }
         | OPTIONALLY ENCLOSED BY text_string
-        | ENCLOSED BY text_string
-        | NOT_SYM ENCLOSED
-        | ESCAPED BY text_string
+          { $$ = Box::new(FieldSeparators { enclosed: Some(*$4), opt_enclosed: true, ..Default::default() }); }
+        | ENCLOSED BY text_string { $$ = Box::new(FieldSeparators { enclosed: Some(*$3), ..Default::default() }); }
+        | NOT_SYM ENCLOSED { $$ = Box::new(FieldSeparators { not_enclosed: true, ..Default::default() }); }
+        | ESCAPED BY text_string { $$ = Box::new(FieldSeparators { escaped: Some(*$3), ..Default::default() }); }
         | DATE_SYM FORMAT_SYM text_string
+          { $$ = Box::new(FieldSeparators { date_format: Some(*$3), ..Default::default() }); }
         | TIME_SYM FORMAT_SYM text_string
+          { $$ = Box::new(FieldSeparators { time_format: Some(*$3), ..Default::default() }); }
         | DATETIME_SYM FORMAT_SYM text_string
-        | NULL_SYM AS text_string
+          { $$ = Box::new(FieldSeparators { datetime_format: Some(*$3), ..Default::default() }); }
+        | NULL_SYM AS text_string { $$ = Box::new(FieldSeparators { null_value: Some(*$3), ..Default::default() }); }
         | EMPTY_SYM VALUE_SYM text_string
+          { $$ = Box::new(FieldSeparators { empty_value: Some(*$3), ..Default::default() }); }
         ;
 
 opt_line_term:
-          %empty
-        | LINES line_term_list
+          %empty { $$ = Box::default(); }
+        | LINES line_term_list { $$ = $2; }
         ;
 
 line_term_list:
           line_term_list line_term
+          {
+            $$ = $1;
+            $$.merge(*$2);
+          }
         | line_term
         ;
 
 line_term:
-          TERMINATED BY text_string
-        | STARTING BY text_string
+          TERMINATED BY text_string { $$ = Box::new(LineSeparators { line_term: Some(*$3), line_start: None }); }
+        | STARTING BY text_string { $$ = Box::new(LineSeparators { line_term: None, line_start: Some(*$3) }); }
         ;
 
 opt_xml_rows_identified_by:
@@ -5509,26 +6283,35 @@ opt_load_memory:
         ;
 
 text_literal:
-          TEXT_STRING
+          TEXT_STRING { $$ = Box::new(PtiTextLiteral::new(TextLiteralClass::TextString, $1)); }
         | NCHAR_STRING
+          {
+            $$ = Box::new(PtiTextLiteral::new(TextLiteralClass::NcharString, $1));
+            p.deprecated_national();
+          }
         | UNDERSCORE_CHARSET TEXT_STRING
+          { $$ = Box::new(PtiTextLiteral::new(TextLiteralClass::UnderscoreCharset($1), $2)); }
         | text_literal TEXT_STRING_literal
+          {
+            $$ = $1;
+            $$.tail.push(TextLiteralTail { is_7bit: p.lip.raw(@2.raw).is_ascii(), literal: $2 });
+          }
         ;
 
 text_string:
-          TEXT_STRING_literal
-        | HEX_NUM
-        | BIN_NUM
+          TEXT_STRING_literal { $$ = PtString::boxed($1, p.collation_connection); }
+        | HEX_NUM { $$ = PtString::boxed(make_hex_str(&$1), my_charset_bin); }
+        | BIN_NUM { $$ = PtString::boxed(make_bin_str(&$1), my_charset_bin); }
         ;
 
 param_marker:
-          PARAM_MARKER
+          PARAM_MARKER { $$ = p.param_marker(@$); }
         ;
 
 signed_literal:
           literal
-        | '+' NUM_literal
-        | '-' NUM_literal
+        | '+' NUM_literal { $$ = $2; }
+        | '-' NUM_literal { $$ = expr(@$, PtExprKind::NegLiteral { literal: $2 }); }
         ;
 
 signed_literal_or_null:
@@ -5537,19 +6320,21 @@ signed_literal_or_null:
         ;
 
 null_as_literal:
-          NULL_SYM
+          NULL_SYM { $$ = expr(@$, PtExprKind::Null); }
         ;
 
 literal:
-          text_literal
+          text_literal { $$ = expr(@$, PtExprKind::TextLiteral($1)); }
         | NUM_literal
         | temporal_literal
-        | FALSE_SYM
-        | TRUE_SYM
-        | HEX_NUM
-        | BIN_NUM
+        | FALSE_SYM { $$ = func(@$, ItemFuncFalse, []); }
+        | TRUE_SYM { $$ = func(@$, ItemFuncTrue, []); }
+        | HEX_NUM { $$ = expr(@$, PtExprKind::HexString { digits: $1 }); }
+        | BIN_NUM { $$ = expr(@$, PtExprKind::BinString { digits: $1 }); }
         | UNDERSCORE_CHARSET HEX_NUM
+          { $$ = expr(@$, PtExprKind::LiteralUnderscoreCharsetHexNum { charset: $1, literal: make_hex_str(&$2) }); }
         | UNDERSCORE_CHARSET BIN_NUM
+          { $$ = expr(@$, PtExprKind::LiteralUnderscoreCharsetBinNum { charset: $1, literal: make_bin_str(&$2) }); }
         ;
 
 literal_or_null:
@@ -5559,25 +6344,28 @@ literal_or_null:
 
 NUM_literal:
           int64_literal
-        | DECIMAL_NUM
-        | FLOAT_NUM
+        | DECIMAL_NUM { $$ = expr(@$, PtExprKind::Decimal { num: $1 }); }
+        | FLOAT_NUM { $$ = expr(@$, PtExprKind::Float { num: $1 }); }
         ;
 
 int64_literal:
-          NUM
-        | LONG_NUM
-        | ULONGLONG_NUM
+          NUM { $$ = expr(@$, PtExprKind::Int { num: $1 }); }
+        | LONG_NUM { $$ = expr(@$, PtExprKind::Int { num: $1 }); }
+        | ULONGLONG_NUM { $$ = expr(@$, PtExprKind::Uint { num: $1 }); }
         ;
 
 temporal_literal:
           DATE_SYM TEXT_STRING
+          { $$ = expr(@$, PtExprKind::TemporalLiteral { literal: $2, field_type: TimestampType::Date }); }
         | TIME_SYM TEXT_STRING
+          { $$ = expr(@$, PtExprKind::TemporalLiteral { literal: $2, field_type: TimestampType::Time }); }
         | TIMESTAMP_SYM TEXT_STRING
+          { $$ = expr(@$, PtExprKind::TemporalLiteral { literal: $2, field_type: TimestampType::Datetime }); }
         ;
 
 opt_interval:
-          %empty
-        | INTERVAL_SYM
+          %empty { $$ = false; }
+        | INTERVAL_SYM { $$ = true; }
         ;
 
 insert_column:
@@ -5585,66 +6373,78 @@ insert_column:
         ;
 
 table_wild:
-          ident '.' '*'
-        | ident '.' ident '.' '*'
+          ident '.' '*' { $$ = expr(@$, PtExprKind::Asterisk { opt_schema_name: None, opt_table_name: Some($1) }); }
+        | ident '.' ident '.' '*' { $$ = p.schema_wild(@$, $1, $3)?; }
         ;
 
 order_expr:
-          expr opt_ordering_direction
+          expr opt_ordering_direction { $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: $2 }); }
         ;
 
 grouping_expr:
-          expr
+          expr { $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: EnumOrder::NotRelevant }); }
         ;
 
 simple_ident:
-          ident
+          ident { $$ = expr(@$, PtExprKind::SimpleIdentIdent { ident: $1 }); }
         | simple_ident_q
         ;
 
 simple_ident_nospvar:
-          ident
+          ident { $$ = expr(@$, PtExprKind::SimpleIdentNospvarIdent { ident: $1 }); }
         | simple_ident_q
         ;
 
 simple_ident_q:
-          ident '.' ident
-        | ident '.' ident '.' ident
+          ident '.' ident { $$ = expr(@$, PtExprKind::SimpleIdentQ { db: None, table: $1, field: $3 }); }
+        | ident '.' ident '.' ident { $$ = p.simple_ident_q_3d(@$, $1, $3, $5)?; }
         ;
 
 table_ident:
-          ident
-        | ident '.' ident
+          ident { $$ = Box::new(TableIdent { db: None, table: $1 }); }
+        | ident '.' ident { $$ = Box::new(p.table_ident($1, $3)); }
         ;
 
 table_ident_opt_wild:
-          ident opt_wild
-        | ident '.' ident opt_wild
+          ident opt_wild { $$ = Box::new(TableIdent { db: None, table: $1 }); }
+        | ident '.' ident opt_wild { $$ = Box::new(p.table_ident($1, $3)); }
         ;
 
 IDENT_sys:
           IDENT
-        | IDENT_QUOTED
+        | IDENT_QUOTED { $$ = p.ident_sys($1)?; }
         ;
 
 TEXT_STRING_sys_nonewline:
           TEXT_STRING_sys
+          {
+            if $1.contains(&b'\n') {
+                return Err(reported!(ER_WRONG_VALUE, "argument contains not-allowed LF", c_str(&$1)).into());
+            }
+            $$ = $1;
+          }
         ;
 
 filter_wild_db_table_string:
           TEXT_STRING_sys_nonewline
+          {
+            if !$1.contains(&b'.') {
+                return Err(reported!(ER_INVALID_RPL_WILD_TABLE_FILTER_PATTERN).into());
+            }
+            $$ = $1;
+          }
         ;
 
 TEXT_STRING_sys:
-          TEXT_STRING
+          TEXT_STRING { $$ = p.text_string_sys($1)?; }
         ;
 
 TEXT_STRING_literal:
-          TEXT_STRING
+          TEXT_STRING { $$ = p.text_string_literal($1)?; }
         ;
 
 TEXT_STRING_filesystem:
-          TEXT_STRING
+          TEXT_STRING { $$ = p.text_string_filesystem($1)?; }
         ;
 
 TEXT_STRING_password:
@@ -5653,31 +6453,31 @@ TEXT_STRING_password:
 
 TEXT_STRING_hash:
           TEXT_STRING_sys
-        | HEX_NUM
+        | HEX_NUM { $$ = make_hex_str(&$1); }
         ;
 
 TEXT_STRING_validated:
-          TEXT_STRING
+          TEXT_STRING { $$ = p.text_string_validated($1)?; }
         ;
 
 ident:
           IDENT_sys
-        | ident_keyword
+        | ident_keyword { $$ = p.keyword(@1); }
         ;
 
 role_ident:
           IDENT_sys
-        | role_keyword
+        | role_keyword { $$ = p.keyword(@1); }
         ;
 
 label_ident:
           IDENT_sys
-        | label_keyword
+        | label_keyword { $$ = p.keyword(@1); }
         ;
 
 lvalue_ident:
           IDENT_sys
-        | lvalue_keyword
+        | lvalue_keyword { $$ = p.keyword(@1); }
         ;
 
 ident_or_text:
@@ -5708,7 +6508,7 @@ role:
         ;
 
 schema:
-          ident
+          ident { $$ = p.check_and_convert_db_name($1)?; }
         ;
 
 ident_keyword:
@@ -5905,7 +6705,7 @@ ident_keywords_unambiguous:
         | FOLLOWING_SYM
         | FORMAT_SYM
         | FOUND_SYM
-        | FULL
+        | FULL { p.lip.push_warning(Message::new(ER_WARN_DEPRECATED_IDENT, vec!["FULL".into()])); }
         | GENERAL
         | GENERATE_SYM
         | GEOMETRYCOLLECTION_SYM
@@ -6318,10 +7118,10 @@ opt_var_type:
         ;
 
 opt_rvalue_system_variable_type:
-          %empty
-        | GLOBAL_SYM '.'
-        | LOCAL_SYM '.'
-        | SESSION_SYM '.'
+          %empty { $$ = VarType::Default; }
+        | GLOBAL_SYM '.' { $$ = VarType::Global; }
+        | LOCAL_SYM '.' { $$ = VarType::Session; }
+        | SESSION_SYM '.' { $$ = VarType::Session; }
         ;
 
 opt_set_var_ident_type:
@@ -6348,14 +7148,14 @@ option_value_no_option_type:
         ;
 
 lvalue_variable:
-          lvalue_ident
-        | lvalue_ident '.' ident
-        | DEFAULT_SYM '.' ident
+          lvalue_ident { $$ = Box::new((None, $1)); }
+        | lvalue_ident '.' ident { $$ = p.bipartite_name(@1, $1, $3)?; }
+        | DEFAULT_SYM '.' ident { $$ = Box::new((Some("default".into()), $3)); }
         ;
 
 rvalue_system_variable:
-          ident_or_text
-        | ident_or_text '.' ident
+          ident_or_text { $$ = Box::new((None, $1)); }
+        | ident_or_text '.' ident { $$ = p.bipartite_name(@1, $1, $3)?; }
         ;
 
 transaction_characteristics:
@@ -6394,13 +7194,13 @@ isolation_types:
         ;
 
 set_expr_or_default:
-          expr
-        | DEFAULT_SYM
-        | ON_SYM
-        | ALL
-        | BINARY_SYM
-        | ROW_SYM
-        | SYSTEM_SYM
+          expr { $$ = Some($1); }
+        | DEFAULT_SYM { $$ = None; }
+        | ON_SYM { $$ = Some(system_string(@$, "ON")); }
+        | ALL { $$ = Some(system_string(@$, "ALL")); }
+        | BINARY_SYM { $$ = Some(system_string(@$, "binary")); }
+        | ROW_SYM { $$ = Some(system_string(@$, "ROW")); }
+        | SYSTEM_SYM { $$ = Some(system_string(@$, "SYSTEM")); }
         ;
 
 lock:
@@ -6778,9 +7578,9 @@ release:
         ;
 
 union_option:
-          %empty
-        | DISTINCT
-        | ALL
+          %empty { $$ = true; }
+        | DISTINCT { $$ = true; }
+        | ALL { $$ = false; }
         ;
 
 row_subquery:
@@ -6792,18 +7592,22 @@ table_subquery:
         ;
 
 subquery:
-          query_expression_parens %prec PREFER_PARENTHESES
+          query_expression_parens %prec PREFER_PARENTHESES { $$ = Box::new(PtSubquery { pos: @$, qe: $1 }); }
         ;
 
 query_spec_option:
-          STRAIGHT_JOIN
-        | HIGH_PRIORITY
-        | DISTINCT
-        | SQL_SMALL_RESULT
-        | SQL_BIG_RESULT
-        | SQL_BUFFER_RESULT
+          STRAIGHT_JOIN { $$ = SELECT_STRAIGHT_JOIN; }
+        | HIGH_PRIORITY { $$ = SELECT_HIGH_PRIORITY; }
+        | DISTINCT { $$ = SELECT_DISTINCT; }
+        | SQL_SMALL_RESULT { $$ = SELECT_SMALL_RESULT; }
+        | SQL_BIG_RESULT { $$ = SELECT_BIG_RESULT; }
+        | SQL_BUFFER_RESULT { $$ = OPTION_BUFFER_RESULT; }
         | SQL_CALC_FOUND_ROWS
-        | ALL
+          {
+            p.warn(ER_WARN_DEPRECATED_SYNTAX, ER_WARN_DEPRECATED_SQL_CALC_FOUND_ROWS);
+            $$ = OPTION_FOUND_ROWS;
+          }
+        | ALL { $$ = SELECT_ALL; }
         ;
 
 init_lex_create_info:
@@ -6891,7 +7695,7 @@ opt_relational:
 
 opt_json_duality:
           %empty
-        | JSON_SYM opt_relational DUALITY_SYM
+        | JSON_SYM opt_relational DUALITY_SYM { p.create_json_duality_view = true; }
         ;
 
 view_tail:
@@ -7121,4 +7925,8 @@ opt_force:
 
 json_attribute:
           TEXT_STRING_sys
+          {
+            check_json_attribute(&$1)?;
+            $$ = $1;
+          }
         ;
