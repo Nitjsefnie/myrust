@@ -646,27 +646,26 @@ impl CreateField {
             }
             FieldType::Varchar => max_field_charlength = MAX_FIELD_VARCHARLENGTH as usize,
             FieldType::Vector | FieldType::Blob | FieldType::TinyBlob | FieldType::LongBlob | FieldType::MediumBlob => {
-                let max_dimension_bytes = VECTOR_PRECISION * VECTOR_MAX_DIMENSIONS;
-                if field_type == FieldType::Vector && new.max_display_width > max_dimension_bytes as usize {
-                    let args = [
-                        new.max_display_width.into(),
-                        (new.max_display_width / VECTOR_PRECISION as usize).into(),
-                        max_dimension_bytes.into(),
-                        VECTOR_MAX_DIMENSIONS.into(),
-                        name(),
-                    ];
-                    return Err(thd.my_error(errors::ER_EXCEEDS_VECTOR_MAX_DIMENSIONS, &args));
-                }
-                if has_default {
-                    let empty = matches!(&new.constant_default, Some(ConstantValue::Str(s)) if s.is_empty());
-                    if !empty || thd.is_strict_mode() {
-                        return Err(thd.my_error(errors::ER_BLOB_CANT_HAVE_DEFAULT, &[name()]));
+                let max_bytes = VECTOR_PRECISION * VECTOR_MAX_DIMENSIONS;
+                if field_type == FieldType::Vector && new.max_display_width > max_bytes as usize {
+                    // MySQL goes on, so that the check of the width below reports it again.
+                    let width = new.max_display_width;
+                    let dimensions = width / VECTOR_PRECISION as usize;
+                    let max = VECTOR_MAX_DIMENSIONS.into();
+                    let args = [width.into(), dimensions.into(), max_bytes.into(), max, name()];
+                    let _ = thd.my_error(errors::ER_EXCEEDS_VECTOR_MAX_DIMENSIONS, &args);
+                } else {
+                    if has_default {
+                        let empty = matches!(&new.constant_default, Some(ConstantValue::Str(s)) if s.is_empty());
+                        if !empty || thd.is_strict_mode() {
+                            return Err(thd.my_error(errors::ER_BLOB_CANT_HAVE_DEFAULT, &[name()]));
+                        }
+                        thd.push_warning(Severity::Warning, errors::ER_BLOB_CANT_HAVE_DEFAULT, &[name()]);
+                        new.constant_default = None;
+                        new.flags |= NO_DEFAULT_VALUE_FLAG;
                     }
-                    thd.push_warning(Severity::Warning, errors::ER_BLOB_CANT_HAVE_DEFAULT, &[name()]);
-                    new.constant_default = None;
-                    new.flags |= NO_DEFAULT_VALUE_FLAG;
+                    new.flags |= BLOB_FLAG;
                 }
-                new.flags |= BLOB_FLAG;
             }
             FieldType::Json | FieldType::Geometry => {
                 if has_default {

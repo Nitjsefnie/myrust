@@ -73,8 +73,10 @@ pub struct ErrConvString(Vec<u8>);
 const ERR_BUFFER: usize = 511;
 
 impl ErrConvString {
+    /// Up to a zero: MySQL puts it in the message as a C string.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        let end = self.0.iter().position(|&c| c == 0);
+        &self.0[..end.unwrap_or(self.0.len())]
     }
 
     pub fn from_bytes(text: &[u8], cs: &CharsetInfo) -> ErrConvString {
@@ -513,8 +515,9 @@ pub fn double_to_date_with_warn(thd: &mut Thd, nr: f64, flags: MyTimeFlags) -> C
 }
 
 pub fn decimal_to_date_with_warn(thd: &mut Thd, decimal: &MyDecimal, flags: MyTimeFlags) -> Converted<DateVal> {
-    let date = decimal_to_date(decimal, flags, &mut 0);
-    if date.is_none() {
+    let mut warnings = 0;
+    let date = decimal_to_date(thd, decimal, flags, &mut warnings);
+    if warnings != 0 {
         warn_truncated(thd, decimal, TimestampType::Date)?;
     }
     Ok(date)

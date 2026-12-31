@@ -77,10 +77,15 @@ fn lld_to_datetime(err: i32, lld: LlDiv, flags: MyTimeFlags) -> Option<MysqlTime
 }
 
 /// The fraction is cut off.
-pub fn decimal_to_date(decimal: &MyDecimal, flags: MyTimeFlags, warnings: &mut i32) -> Option<DateVal> {
+pub fn decimal_to_date(
+    c: &mut impl DecimalCheck,
+    decimal: &MyDecimal,
+    flags: MyTimeFlags,
+    warnings: &mut i32,
+) -> Option<DateVal> {
     let mut truncated = MyDecimal::ZERO;
     decimal_round(decimal, &mut truncated, 0, DecimalRoundMode::Truncate);
-    let (err, n) = my_decimal2int(&mut (), 0, &truncated, false);
+    let (err, n) = my_decimal2int(c, E_DEC_FATAL_ERROR, &truncated, false);
     if err != E_DEC_OK {
         *warnings |= MYSQL_TIME_WARN_TRUNCATED;
         return None;
