@@ -3,11 +3,23 @@
 // storage/innobase/include/row0upd.ic.
 //! Changes of a row: the fields of an index record that get new values.
 
+use crate::btr0cur::*;
+use crate::btr0pcur::*;
 use crate::data0data::*;
 use crate::data0type::*;
+use crate::db0err::*;
 use crate::dict0mem::*;
+use crate::lob0impl::*;
+use crate::lob0lob::*;
+use crate::lock0lock::*;
+use crate::log0log::*;
 use crate::mach0data::*;
+use crate::mtr0mtr::*;
 use crate::rem0rec::*;
+use crate::row0ins::*;
+use crate::row0row::*;
+use crate::trx0rec::*;
+use crate::trx0trx::*;
 use crate::univ::*;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -206,4 +218,305 @@ pub fn row_upd_index_entry_sys_field(entry: &mut dtuple_t, index: &dict_index_t,
     let pos = index.get_sys_col_pos(typ).expect("a clustered index");
     let len = if typ == DATA_TRX_ID { 6 } else { DATA_ROLL_PTR_LEN };
     entry.set_field(pos, Some(&val.to_be_bytes()[8 - len..]));
+}
+
+/// `dfield_datas_are_binary_equal`, in the first `len` bytes if that is not 0
+fn datas_are_equal(a: Option<&[u8]>, b: Option<&[u8]>, len: usize) -> bool {
+    let cut = |v: &'_ [u8]| if len == 0 { v.len() } else { v.len().min(len) };
+    match (a, b) {
+        (Some(a), Some(b)) => a[..cut(a)] == b[..cut(b)],
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// `row_upd_changes_ord_field_binary`: whether an update of a row changes the entry of an index. `row` is the row before it;
+/// without it a new value for a field counts as a change.
+pub fn row_upd_changes_ord_field_binary(
+    index: &dict_index_t,
+    update: &upd_t,
+    row: Option<(&dtuple_t, Option<&row_ext_t>)>,
+) -> bool {
+    let clust = index.clust_index();
+    for f in &index.fields[..index.n_uniq] {
+        let col = f.col.ind as usize;
+        if f.col.is_virtual() {
+            continue;
+        }
+        let pos = clust.get_col_pos(col, false, false);
+        let Some(u) = pos.and_then(|p| update.find(p)) else {
+            continue;
+        };
+        let Some((row, ext)) = row else { return true };
+        let old = &row.fields[col];
+        let mut v = row.value(old);
+        if f.prefix_len != 0 && !old.is_null() {
+            match ext.and_then(|e| e.lookup(col)) {
+                Some([]) => return true,
+                Some(start) => v = Some(start),
+                None if old.ext && ext.is_none() => {
+                    v = v.map(|v| &v[..v.len() - BTR_EXTERN_FIELD_REF_SIZE]);
+                }
+                None => (),
+            }
+        }
+        if !datas_are_equal(v, update.vals.field(u), f.prefix_len as usize) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `row_upd_changes_some_index_ord_field_binary`
+pub fn row_upd_changes_some_index_ord_field_binary(table: &dict_table_t, update: &upd_t) -> bool {
+    let clust = table.first_index();
+    update.fields.iter().any(|f| clust.get_col(f.field_no).ord_part)
+}
+
+/// `row_upd_replace`: the row with the new values
+pub fn row_upd_replace(row: &mut dtuple_t, clust: &dict_index_t, update: &upd_t) {
+    row.info_bits = update.info_bits;
+    for (i, f) in update.fields.iter().enumerate() {
+        let field = clust.get_field(f.field_no);
+        if field.prefix_len != 0 || field.col.is_instant_dropped() {
+            continue;
+        }
+        let (col, typ) = (field.col.ind as usize, field.col.typ);
+        row.copy_field(col, &update.vals, i);
+        row.fields[col].typ = typ;
+    }
+}
+
+/// `row_upd_build_sec_rec_difference_binary`: what makes the record of a secondary index, which is equal to the entry by
+/// its collation, the entry
+pub fn row_upd_build_sec_rec_difference_binary(
+    p: &[u8],
+    rec: usize,
+    index: &dict_index_t,
+    offsets: &Offsets,
+    entry: &dtuple_t,
+) -> upd_t {
+    let mut u = upd_t::new();
+    for i in 0..entry.n_fields() {
+        if rec_get_nth_field(p, rec, offsets, index, i) != entry.field(i) {
+            u.push(i, entry.fields[i].typ, entry.field(i));
+        }
+    }
+    u
+}
+
+/// `row_upd_build_difference_binary`: what makes the record of the clustered index the entry
+pub fn row_upd_build_difference_binary(
+    index: &dict_index_t,
+    entry: &dtuple_t,
+    p: &[u8],
+    rec: usize,
+    offsets: &Offsets,
+    no_sys: bool,
+) -> upd_t {
+    let mut u = upd_t::new();
+    let trx_id_pos = index.get_sys_col_pos(DATA_TRX_ID).expect("a clustered index");
+    for i in (0..entry.n_fields()).filter(|i| !no_sys || !(trx_id_pos..trx_id_pos + 2).contains(i)) {
+        let f = &entry.fields[i];
+        if f.ext != offsets.nth_extern(index, i) || rec_get_nth_field(p, rec, offsets, index, i) != entry.field(i) {
+            u.push(i, f.typ, entry.field(i));
+            u.vals.fields.last_mut().unwrap().ext = f.ext;
+        }
+    }
+    u
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum upd_node_state {
+    #[default]
+    UPD_NODE_UPDATE_CLUSTERED,
+    /// The old record is marked deleted; the new one is not in yet.
+    UPD_NODE_INSERT_CLUSTERED,
+    UPD_NODE_UPDATE_ALL_SEC,
+    UPD_NODE_UPDATE_SOME_SEC,
+}
+use upd_node_state::*;
+
+/// `upd_node_t`: an update or a delete of the row that a cursor on the clustered index remembers.
+///
+/// An error `DB_LOCK_WAIT` leaves the node where it was: after the wait the same call goes on from there.
+#[derive(Default)]
+pub struct upd_node_t {
+    pub is_delete: bool,
+    /// Fields of the clustered index and their new values
+    pub update: upd_t,
+    cmpl_info: u32,
+    state: upd_node_state,
+    index: usize,
+    row: dtuple_t,
+    ext: row_ext_t,
+    upd_row: dtuple_t,
+    upd_ext: row_ext_t,
+}
+
+impl upd_node_t {
+    /// For the next row
+    pub fn reset(&mut self) {
+        self.update.clear();
+        self.state = UPD_NODE_UPDATE_CLUSTERED;
+        self.index = 0;
+    }
+
+    /// `row_upd_store_row`: the row before and after the change
+    fn store_row(&mut self, page: &[u8], rec: usize, clust: &dict_index_t, offsets: &Offsets) -> DbResult<()> {
+        row_build(&mut self.row, page, rec, clust, offsets);
+        let atomic = clust.table.has_atomic_blobs();
+        self.ext = row_ext_t::default();
+        if atomic {
+            self.ext.fill(&clust.table, &self.row)?;
+        }
+        if !self.is_delete {
+            self.upd_row.clone_from(&self.row);
+            row_upd_replace(&mut self.upd_row, clust, &self.update);
+            self.upd_ext.fill(&clust.table, &self.upd_row)?;
+        }
+        Ok(())
+    }
+
+    /// `row_upd_clust_step`
+    fn clust_step(&mut self, table: &dict_table_t, pcur: &mut btr_pcur_t, trx: &mut trx_t) -> DbResult<()> {
+        let index = table.first_index();
+        let flags = dml_flags(table);
+        if self.state == UPD_NODE_INSERT_CLUSTERED {
+            self.insert_clustered(index, trx)?;
+            (self.state, self.index) = (UPD_NODE_UPDATE_ALL_SEC, 1);
+            return Ok(());
+        }
+        let mut mtr = mtr_t::start_for(table.is_temporary());
+        if !pcur.restore_position(&mut mtr, index, BTR_MODIFY_LEAF)? {
+            return Err(dberr_t::DB_RECORD_NOT_FOUND);
+        }
+        let mut offsets = Offsets::new();
+        pcur.btr_cur.get_offsets(&mtr, index, &mut offsets);
+        let (b, rec) = (pcur.block(), pcur.rec());
+        if flags & BTR_NO_LOCKING_FLAG == 0 {
+            lock_clust_rec_modify_check_and_lock(&mtr, b, rec, index, &offsets, trx)?;
+        }
+        if self.is_delete || self.cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0 {
+            self.store_row(mtr.page(b), rec, index, &offsets)?;
+        }
+        if self.is_delete {
+            btr_cur_del_mark_set_clust_rec(&mut mtr, flags, index, b, rec, &offsets, Some(&self.row), trx)?;
+            (self.state, self.index) = (UPD_NODE_UPDATE_ALL_SEC, 1);
+            return Ok(());
+        }
+        let row = Some((&self.row, Some(&self.ext)));
+        if self.cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0 && row_upd_changes_ord_field_binary(index, &self.update, row) {
+            // `row_upd_clust_rec_by_insert`: another key is another record.
+            if !rec_get_deleted_flag(mtr.page(b), rec, offsets.comp()) {
+                btr_cur_del_mark_set_clust_rec(&mut mtr, flags, index, b, rec, &offsets, Some(&self.row), trx)?;
+                if offsets.any_extern() {
+                    btr_cur_disown_inherited_fields(&mut mtr, b, rec, index, &offsets, &self.update);
+                }
+            }
+            drop(mtr);
+            self.state = UPD_NODE_INSERT_CLUSTERED;
+            self.insert_clustered(index, trx)?;
+            (self.state, self.index) = (UPD_NODE_UPDATE_ALL_SEC, 1);
+            return Ok(());
+        }
+        self.update_clust_rec(mtr, index, pcur, &mut offsets, flags, trx)?;
+        (self.state, self.index) = (UPD_NODE_UPDATE_SOME_SEC, 1);
+        Ok(())
+    }
+
+    fn insert_clustered(&mut self, index: &dict_index_t, trx: &mut trx_t) -> DbResult<()> {
+        let mut entry = dtuple_t::default();
+        if !row_build_index_entry(&mut entry, &self.upd_row, Some(&self.upd_ext), index) {
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+        // `row_upd_clust_rec_by_insert_inherit`: external values that stay belong to the new record.
+        for i in 0..entry.n_fields() {
+            if entry.fields[i].ext && self.update.find(i).is_none() {
+                let v = entry.field_mut(i).unwrap();
+                let o = v.len() - BTR_EXTERN_FIELD_REF_SIZE + BTR_EXTERN_LEN;
+                v[o] = v[o] & !BTR_EXTERN_OWNER_FLAG | BTR_EXTERN_INHERITED_FLAG;
+            }
+        }
+        row_upd_index_entry_sys_field(&mut entry, index, DATA_TRX_ID, trx.id);
+        row_ins_clust_index_entry(index, &mut entry, trx)
+    }
+
+    /// `row_upd_clust_rec`
+    fn update_clust_rec(
+        &mut self,
+        mut mtr: mtr_t,
+        index: &dict_index_t,
+        pcur: &mut btr_pcur_t,
+        offsets: &mut Offsets,
+        flags: u32,
+        trx: &mut trx_t,
+    ) -> DbResult<()> {
+        let (flags, info, trx_id) = (flags | BTR_NO_LOCKING_FLAG, self.cmpl_info, trx.id);
+        let (u, c) = (&mut self.update, &mut pcur.btr_cur);
+        let r = btr_cur_optimistic_update(&mut mtr, flags, index, c, offsets, u, info, Some(trx), trx_id);
+        if !matches!(r, Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW)) {
+            return r;
+        }
+        mtr.restart();
+        if !pcur.restore_position(&mut mtr, index, BTR_MODIFY_TREE)? {
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+        let (flags, undo_no) = (flags | BTR_KEEP_POS_FLAG, trx.undo_no);
+        let t = Some(&mut *trx);
+        let big_rec = btr_cur_pessimistic_update(&mut mtr, flags, index, pcur, offsets, u, info, t, trx_id, undo_no)?;
+        if let Some(b) = big_rec {
+            btr_store_big_rec_extern_fields(&mut mtr, index, pcur, offsets, &b, trx.last_undo())?;
+        }
+        Ok(())
+    }
+
+    /// `row_upd_sec_index_entry`: the old entry is marked deleted, the new one goes in.
+    fn sec_index_entry(&mut self, index: &dict_index_t, trx: &mut trx_t) -> DbResult<()> {
+        let mut entry = dtuple_t::default();
+        if !row_build_index_entry(&mut entry, &self.row, Some(&self.ext), index) {
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+        log_sys().free_check();
+        let mut mtr = mtr_t::start_for(index.table.is_temporary());
+        let mut pcur = btr_pcur_t::default();
+        if row_search_index_entry(&mut mtr, &mut pcur, BTR_MODIFY_LEAF, index, &entry)?
+            && !rec_get_deleted_flag(mtr.page(pcur.block()), pcur.rec(), index.table.is_comp())
+        {
+            let flags = dml_flags(&index.table);
+            btr_cur_del_mark_set_sec_rec(&mut mtr, flags, index, &pcur.btr_cur, true, Some(trx))?;
+        }
+        drop(mtr);
+        if self.is_delete {
+            return Ok(());
+        }
+        if !row_build_index_entry(&mut entry, &self.upd_row, Some(&self.upd_ext), index) {
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+        row_ins_sec_index_entry(index, &mut entry, trx)
+    }
+
+    /// `row_upd`
+    pub fn row_upd(&mut self, table: &dict_table_t, pcur: &mut btr_pcur_t, trx: &mut trx_t) -> DbResult<()> {
+        self.cmpl_info = if self.is_delete || row_upd_changes_some_index_ord_field_binary(table, &self.update) {
+            0
+        } else {
+            UPD_NODE_NO_ORD_CHANGE
+        };
+        if matches!(self.state, UPD_NODE_UPDATE_CLUSTERED | UPD_NODE_INSERT_CLUSTERED) {
+            log_sys().free_check();
+            self.clust_step(table, pcur, trx)?;
+        }
+        if self.cmpl_info & UPD_NODE_NO_ORD_CHANGE != 0 {
+            return Ok(());
+        }
+        while let Some(index) = table.indexes.get(self.index) {
+            // `row_upd_sec_step`
+            let row = Some((&self.row, Some(&self.ext)));
+            if self.state == UPD_NODE_UPDATE_ALL_SEC || row_upd_changes_ord_field_binary(index, &self.update, row) {
+                self.sec_index_entry(index, trx)?;
+            }
+            self.index += 1;
+        }
+        Ok(())
+    }
 }

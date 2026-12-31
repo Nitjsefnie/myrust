@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use common::pages::*;
 use innodb::buf0buf::*;
-use innodb::buf0checksum::*;
 use innodb::fil0fil::*;
 use innodb::fil0types::*;
 use innodb::fsp0fsp::*;
@@ -49,15 +48,10 @@ fn crash_and_recovery() {
         .max()
         .unwrap();
     std::fs::write(dir.join("fx/formats.ibd"), &ibd).unwrap();
-    let mut system = vec![0; 16 * size];
-    fsp_header_init_fields(&mut system, TRX_SYS_SPACE, 0);
-    buf_flush_init_for_writing(&mut system[..size], 0, srv_checksum_algorithm_t::CRC32, false);
-    std::fs::write(dir.join("ibdata1"), &system).unwrap();
-    // Changes are applied only to pages older than they are.
-    let lsn = (newest / 512 + 1) * 512;
-    log_files_create(&dir, lsn, 8 << 20, 1).unwrap();
-
     let mut cfg = srv_config_t::new(&dir);
+    // Changes are applied only to pages older than they are.
+    cfg.log_start_lsn = (newest / 512 + 1) * 512;
+    cfg.rollback_segments = 2;
     cfg.buffer_pool_size = 32 << 20;
     cfg.redo_log_capacity = 8 << 20;
     let space = page_get_space_id(&ibd);

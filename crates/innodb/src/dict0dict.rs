@@ -2,10 +2,14 @@
 // Ported from MySQL 9.7.4, storage/innobase/dict/dict0dict.cc, storage/innobase/include/dict0dict.ic.
 //! Building tables and indexes in memory from what the data dictionary says of them.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+use parking_lot::RwLock;
 
 use crate::data0data::*;
 use crate::data0type::*;
+use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::mach0data::*;
 use crate::rem0rec::*;
@@ -61,6 +65,7 @@ fn dict_mem_index_create(table: &Arc<dict_table_def>, spec: &IndexSpec) -> dict_
         id: spec.id,
         name: spec.name.clone(),
         table: table.clone(),
+        clust: None,
         space: spec.space,
         page: spec.page,
         merge_threshold: DICT_INDEX_MERGE_THRESHOLD_DEFAULT,
@@ -76,6 +81,7 @@ fn dict_mem_index_create(table: &Arc<dict_table_def>, spec: &IndexSpec) -> dict_
         row_versions: false,
         fields_array: Vec::new(),
         nullables: Vec::new(),
+        clust_pos: Vec::new(),
     }
 }
 
@@ -132,6 +138,9 @@ fn dict_index_build_internal_clust(table: &Arc<dict_table_def>, spec: &IndexSpec
         index.instant_cols = true;
         index.n_instant_nullable = index.calculate_n_instant_nullable(index.get_instant_fields());
     }
+    index.clust_pos = (0..table.n_cols)
+        .map(|c| index.get_col_pos(c, false, false).map_or(u16::MAX, |p| p as u16))
+        .collect();
     index
 }
 
@@ -157,10 +166,11 @@ impl dict_index_t {
 
 fn dict_index_build_internal_non_clust(
     table: &Arc<dict_table_def>,
-    clust: &dict_index_t,
+    clust: &Arc<dict_index_t>,
     spec: &IndexSpec,
 ) -> dict_index_t {
     let mut index = dict_mem_index_create(table, spec);
+    index.clust = Some(clust.clone());
     let mut indexed = vec![false; table.cols.len()];
     for k in &spec.key {
         dict_index_add_col(&mut index, key_col(table, k), k.2, k.3);
@@ -232,12 +242,12 @@ pub fn dict_table_build(mut def: dict_table_def, specs: &[IndexSpec]) -> dict_ta
         def.cols[row_id].ord_part = true;
     }
     let def = Arc::new(def);
-    let clust = dict_index_build_internal_clust(&def, &specs[0]);
+    let clust = Arc::new(dict_index_build_internal_clust(&def, &specs[0]));
     let others: Vec<_> = specs[1..]
         .iter()
         .map(|s| Arc::new(dict_index_build_internal_non_clust(&def, &clust, s)))
         .collect();
-    let mut indexes = vec![Arc::new(clust)];
+    let mut indexes = vec![clust];
     indexes.extend(others);
     dict_table_t { def, indexes }
 }
@@ -417,4 +427,58 @@ pub(crate) fn dict_index_build_for_recovery(
         index.n_instant_nullable = index.calculate_n_instant_nullable(index.get_instant_fields());
     }
     Some(Arc::new(index))
+}
+
+/// Finds or makes the table with that number, for undo records of tables that nobody has opened: `Ok(None)` if it is gone.
+pub type dict_table_loader = Box<dyn Fn(table_id_t) -> DbResult<Option<Arc<dict_table_t>>> + Send + Sync>;
+
+/// `dict_sys_t`: the tables in use, by number
+#[derive(Default)]
+pub struct dict_sys_t {
+    tables: RwLock<HashMap<table_id_t, Arc<dict_table_t>>>,
+    loader: RwLock<Option<dict_table_loader>>,
+    /// `dict_operation_lock`: purge holds it shared while it works on a row, who drops or renames a table exclusively.
+    pub operation_lock: RwLock<()>,
+}
+
+static DICT_SYS: LazyLock<dict_sys_t> = LazyLock::new(dict_sys_t::default);
+
+pub fn dict_sys() -> &'static dict_sys_t {
+    &DICT_SYS
+}
+
+impl dict_sys_t {
+    pub fn set_loader(&self, loader: Option<dict_table_loader>) {
+        *self.loader.write() = loader;
+    }
+
+    /// `dict_table_add_to_cache`. A newer version of the table takes the place of the old one.
+    pub fn add(&self, table: Arc<dict_table_t>) {
+        self.tables.write().insert(table.id, table);
+    }
+
+    /// `dict_table_remove_from_cache`
+    pub fn remove(&self, id: table_id_t) {
+        self.tables.write().remove(&id);
+    }
+
+    pub fn clear(&self) {
+        self.tables.write().clear();
+        *self.loader.write() = None;
+    }
+
+    pub fn get(&self, id: table_id_t) -> Option<Arc<dict_table_t>> {
+        self.tables.read().get(&id).cloned()
+    }
+
+    /// `dd_table_open_on_id`
+    pub fn open_on_id(&self, id: table_id_t) -> DbResult<Option<Arc<dict_table_t>>> {
+        if let Some(t) = self.get(id) {
+            return Ok(Some(t));
+        }
+        let Some(t) = self.loader.read().as_ref().map_or(Ok(None), |l| l(id))? else {
+            return Ok(None);
+        };
+        Ok(Some(self.tables.write().entry(id).or_insert(t).clone()))
+    }
 }

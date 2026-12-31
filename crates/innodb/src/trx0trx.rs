@@ -1,20 +1,450 @@
 // Copyright (c) 1996, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, storage/innobase/trx/trx0trx.cc, storage/innobase/include/trx0trx.h.
-//! Transactions.
+//! Transactions: beginning, committing, preparing, and finding those that a crash interrupted.
+//!
+//! A [`trx_t`] belongs to its thread. What others may see of it is in its [`trx_shared_t`].
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
+use std::time::Duration;
+
+use crate::db0err::*;
+use crate::fsp0types::*;
+use crate::lock0lock::*;
+use crate::log0log::*;
+use crate::mtr0mtr::*;
+use crate::read0read::*;
+use crate::sync0sync::*;
+use crate::trx0purge::*;
+use crate::trx0rseg::*;
+use crate::trx0sys::*;
+use crate::trx0undo::*;
 use crate::univ::*;
 
-/// A transaction, as its own thread sees it
-#[derive(Debug, Default)]
+pub type trx_state_t = u8;
+pub const TRX_STATE_NOT_STARTED: trx_state_t = 0;
+pub const TRX_STATE_ACTIVE: trx_state_t = 2;
+pub const TRX_STATE_PREPARED: trx_state_t = 3;
+pub const TRX_STATE_COMMITTED_IN_MEMORY: trx_state_t = 4;
+
+/// `innodb_flush_log_at_trx_commit`
+pub static srv_flush_log_at_trx_commit: AtomicU8 = AtomicU8::new(1);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum isolation_level_t {
+    READ_UNCOMMITTED,
+    READ_COMMITTED,
+    #[default]
+    REPEATABLE_READ,
+    SERIALIZABLE,
+}
+pub use isolation_level_t::*;
+
+pub struct trx_shared_t {
+    pub id: AtomicU64,
+    state: AtomicU8,
+    /// `KILL`: a wait for a lock ends.
+    pub killed: AtomicBool,
+    /// `trx_t::undo_no`: with the number of locks it says how much a rollback would have to undo.
+    pub undo_no: AtomicU64,
+    /// READ COMMITTED or less
+    pub skip_gap_locks: AtomicBool,
+    /// Until the end of the statement gaps are locked even then: a duplicate was looked for.
+    pub inherit_all: AtomicBool,
+    pub wait_cond: ib_cond_t,
+}
+
+impl trx_shared_t {
+    pub fn state(&self) -> trx_state_t {
+        self.state.load(Acquire)
+    }
+}
+
+/// The undo logs of a transaction in one rollback segment
+#[derive(Default)]
+pub struct trx_undo_ptr_t {
+    pub rseg: Option<Arc<trx_rseg_t>>,
+    pub insert_undo: Option<trx_undo_t>,
+    pub update_undo: Option<trx_undo_t>,
+}
+
+impl trx_undo_ptr_t {
+    pub fn is_updated(&self) -> bool {
+        self.insert_undo.is_some() || self.update_undo.is_some()
+    }
+
+    fn logs(&mut self) -> impl Iterator<Item = &mut trx_undo_t> {
+        [&mut self.insert_undo, &mut self.update_undo].into_iter().flatten()
+    }
+}
+
+/// Places in `trx_t::rsegs`: undo logs with redo, and those of temporary tables, which need none
+pub const M_REDO: usize = 0;
+pub const M_NOREDO: usize = 1;
+
+/// `trx_named_savept_t`
+pub struct trx_named_savept_t {
+    pub name: String,
+    pub least_undo_no: undo_no_t,
+    pub mysql_binlog_cache_pos: i64,
+}
+
 pub struct trx_t {
+    pub shared: Arc<trx_shared_t>,
+    /// 0 until the transaction changes something
     pub id: trx_id_t,
     /// Number of the next undo record
     pub undo_no: undo_no_t,
+    pub rsegs: [trx_undo_ptr_t; 2],
+    /// `undo_no` when the statement began
+    pub last_sql_stat_start: undo_no_t,
+    pub trx_savepoints: Vec<trx_named_savept_t>,
+    pub(crate) undo_buf: Vec<u8>,
+    pub read_view: Option<Arc<ReadView>>,
+    pub isolation_level: isolation_level_t,
+    pub is_recovered: bool,
+    /// REPLACE or ON DUPLICATE KEY UPDATE: the row that is in the way will be changed.
+    pub allow_duplicates: bool,
+    /// `innodb_lock_wait_timeout`
+    pub lock_wait_timeout: Duration,
+    /// The index with the duplicate of the last `DB_DUPLICATE_KEY`
+    pub error_index: Option<index_id_t>,
+    /// End of the redo of the last commit
+    pub commit_lsn: lsn_t,
+}
+
+impl Default for trx_t {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl trx_t {
+    pub fn new() -> Self {
+        trx_t {
+            shared: Arc::new(trx_shared_t {
+                id: AtomicU64::new(0),
+                state: AtomicU8::new(TRX_STATE_NOT_STARTED),
+                killed: AtomicBool::new(false),
+                undo_no: AtomicU64::new(0),
+                skip_gap_locks: AtomicBool::new(false),
+                inherit_all: AtomicBool::new(false),
+                wait_cond: ib_cond_t::new(),
+            }),
+            id: 0,
+            undo_no: 0,
+            rsegs: Default::default(),
+            last_sql_stat_start: 0,
+            trx_savepoints: Vec::new(),
+            undo_buf: Vec::new(),
+            read_view: None,
+            isolation_level: REPEATABLE_READ,
+            is_recovered: false,
+            allow_duplicates: false,
+            lock_wait_timeout: Duration::from_secs(50),
+            error_index: None,
+            commit_lsn: 0,
+        }
+    }
+
+    pub fn state(&self) -> trx_state_t {
+        self.shared.state()
+    }
+
     /// The transaction and the number of its last undo record, as pages of external values remember who wrote them
     pub fn last_undo(&self) -> (trx_id_t, undo_no_t) {
         (self.id, self.undo_no.wrapping_sub(1))
     }
+
+    /// `trx_start_if_not_started`. With `read_write` the transaction gets its number; otherwise with its first change.
+    pub fn start_if_not_started(&mut self, read_write: bool) -> DbResult<()> {
+        if self.state() == TRX_STATE_NOT_STARTED {
+            self.undo_no = 0;
+            self.last_sql_stat_start = 0;
+            self.shared.undo_no.store(0, Relaxed);
+            self.shared
+                .skip_gap_locks
+                .store(self.isolation_level <= READ_COMMITTED, Relaxed);
+            self.shared.state.store(TRX_STATE_ACTIVE, Release);
+        }
+        if read_write && self.id == 0 {
+            // `trx_set_rw_mode`
+            self.rsegs[M_REDO].rseg = Some(trx_sys().assign_rseg()?);
+            self.id = trx_sys().register(&self.shared);
+        }
+        Ok(())
+    }
+
+    /// The rollback segment for changes of temporary tables or of others
+    pub(crate) fn rseg(&mut self, which: usize) -> DbResult<Arc<trx_rseg_t>> {
+        if which == M_NOREDO && self.rsegs[which].rseg.is_none() {
+            // `trx_assign_rseg_temp`
+            self.rsegs[which].rseg = Some(trx_sys().assign_temp_rseg()?);
+        }
+        self.rsegs[which].rseg.clone().ok_or(dberr_t::DB_ERROR)
+    }
+
+    /// `trx_mark_sql_stat_end`: a statement is over, or begins.
+    pub fn mark_sql_stat_end(&mut self) {
+        self.last_sql_stat_start = self.undo_no;
+        self.shared.inherit_all.store(false, Relaxed);
+    }
+
+    /// `trx_is_rseg_updated`
+    pub fn is_rseg_updated(&self) -> bool {
+        self.rsegs.iter().any(trx_undo_ptr_t::is_updated)
+    }
+
+    /// `trx_is_started`
+    pub fn is_started(&self) -> bool {
+        self.state() != TRX_STATE_NOT_STARTED
+    }
+
+    /// `trx_is_interrupted`
+    pub fn is_interrupted(&self) -> bool {
+        self.shared.killed.load(Relaxed)
+    }
+
+    /// `trx_assign_read_view`
+    pub fn assign_read_view(&mut self) -> Arc<ReadView> {
+        self.read_view
+            .get_or_insert_with(|| trx_sys().view_open(self.id))
+            .clone()
+    }
+
+    /// At the end of a statement with READ COMMITTED
+    pub fn close_read_view(&mut self) {
+        if let Some(v) = self.read_view.take() {
+            trx_sys().view_close(&v);
+        }
+    }
+
+    /// Whether a consistent read of this transaction sees changes of transaction `id`
+    #[inline]
+    pub fn sees(&self, view: &ReadView, id: trx_id_t) -> bool {
+        id == self.id && id != 0 || view.changes_visible(id)
+    }
+
+    /// `trx_commit`: the changes stay. On the disk when it returns, if `srv_flush_log_at_trx_commit` is 1.
+    pub fn commit(&mut self) -> DbResult<()> {
+        self.commit_low()?;
+        self.flush_log();
+        Ok(())
+    }
+
+    /// `trx_flush_log_if_needed`
+    pub fn flush_log(&self) {
+        if self.commit_lsn == 0 {
+            return;
+        }
+        match srv_flush_log_at_trx_commit.load(Relaxed) {
+            1 => log_sys().write_up_to(self.commit_lsn, true),
+            2 => log_sys().write_up_to(self.commit_lsn, false),
+            _ => (),
+        }
+    }
+
+    /// `trx_commit_low`, without waiting for the disk
+    pub fn commit_low(&mut self) -> DbResult<()> {
+        if !self.is_started() {
+            return Ok(());
+        }
+        let (lsn, no) = self.write_serialisation_history()?;
+        // From here on others see the changes, and only then may they get the locks.
+        self.shared.state.store(TRX_STATE_COMMITTED_IN_MEMORY, Release);
+        if self.id != 0 {
+            trx_sys().erase(self.id);
+        }
+        if let Some(no) = no {
+            trx_sys().serialisation_erase(no);
+        }
+        lock_trx_release_locks(&self.shared);
+        self.close_read_view();
+        for p in &mut self.rsegs {
+            if let (Some(rseg), Some(undo)) = (p.rseg.take(), p.insert_undo.take()) {
+                trx_undo_insert_cleanup(&rseg, undo)?;
+            }
+        }
+        self.commit_lsn = lsn;
+        self.id = 0;
+        self.undo_no = 0;
+        self.is_recovered = false;
+        self.trx_savepoints.clear();
+        self.shared.id.store(0, Release);
+        self.shared.inherit_all.store(false, Relaxed);
+        self.shared.state.store(TRX_STATE_NOT_STARTED, Release);
+        Ok(())
+    }
+
+    /// `trx_write_serialisation_history`: this mini-transaction is the commit. The undo log of updates goes to the history,
+    /// for purge.
+    fn write_serialisation_history(&mut self) -> DbResult<(lsn_t, Option<trx_id_t>)> {
+        if !self.is_rseg_updated() {
+            return Ok((0, None));
+        }
+        let [redo, noredo] = &mut self.rsegs;
+        let mut mtr = mtr_t::start();
+        let mut temp_mtr = mtr_t::start_for(true);
+        let mut no = None;
+        for (p, mtr) in [(redo, &mut mtr), (noredo, &mut temp_mtr)] {
+            let (true, Some(rseg)) = (p.is_updated(), &p.rseg) else {
+                continue;
+            };
+            let mut inner = rseg.inner.enter();
+            if let Some(u) = &mut p.insert_undo {
+                trx_undo_set_state_at_finish(mtr, u)?;
+            }
+            if let Some(mut u) = p.update_undo.take() {
+                let no = *no.get_or_insert_with(|| trx_sys().serialisation_number());
+                let page = trx_undo_set_state_at_finish(mtr, &mut u)?;
+                trx_purge_add_update_undo_to_history(mtr, rseg, &mut inner, &u, page, no)?;
+                if u.state == TRX_UNDO_CACHED {
+                    inner.update_undo_cached.push_front(u);
+                }
+            }
+        }
+        temp_mtr.commit();
+        mtr.commit();
+        Ok((mtr.commit_lsn(), no))
+    }
+
+    fn set_state_at_prepare(&mut self, xid: &Xid, rollback: bool) -> DbResult<lsn_t> {
+        let mut lsn = 0;
+        for (i, p) in self.rsegs.iter_mut().enumerate() {
+            let (true, Some(rseg)) = (p.is_updated(), p.rseg.clone()) else {
+                continue;
+            };
+            let mut mtr = mtr_t::start_for(i == M_NOREDO);
+            let inner = rseg.inner.enter();
+            for u in p.logs() {
+                trx_undo_set_state_at_prepare(&mut mtr, u, xid, rollback)?;
+            }
+            drop(inner);
+            mtr.commit();
+            lsn = lsn.max(mtr.commit_lsn());
+        }
+        Ok(lsn)
+    }
+
+    /// `trx_prepare`: from now on the transaction survives a crash until it is told to commit or to roll back.
+    pub fn prepare(&mut self, xid: &Xid) -> DbResult<()> {
+        let lsn = self.set_state_at_prepare(xid, false)?;
+        self.shared.state.store(TRX_STATE_PREPARED, Release);
+        self.commit_lsn = lsn;
+        self.flush_log();
+        Ok(())
+    }
+
+    /// A prepared transaction that is to be rolled back is active again.
+    pub(crate) fn unprepare(&mut self) -> DbResult<()> {
+        if self.state() == TRX_STATE_PREPARED {
+            self.set_state_at_prepare(&Xid::default(), true)?;
+            self.shared.state.store(TRX_STATE_ACTIVE, Release);
+        }
+        Ok(())
+    }
+
+    pub fn xid(&self) -> Option<&Xid> {
+        let logs = self.rsegs.iter().flat_map(|p| [&p.insert_undo, &p.update_undo]);
+        logs.flatten().map(|u| &u.xid).next()
+    }
+
+    /// Leaves the transaction to the next start of the server.
+    pub fn forget(&mut self) {
+        self.shared.state.store(TRX_STATE_NOT_STARTED, Release);
+        lock_trx_release_locks(&self.shared);
+        self.close_read_view();
+    }
+
+    /// A transaction that goes away without an end is rolled back by its owner before; here nothing may be left.
+    fn is_idle(&self) -> bool {
+        self.state() == TRX_STATE_NOT_STARTED
+    }
+}
+
+impl Drop for trx_t {
+    fn drop(&mut self) {
+        debug_assert!(
+            self.is_idle() || std::thread::panicking(),
+            "a transaction was dropped in the middle"
+        );
+        self.close_read_view();
+    }
+}
+
+/// `trx_sys_init_at_db_start`, `trx_lists_init_at_db_start`: reads all rollback segments. Returns the transactions that
+/// had not ended: those to be rolled back and the prepared ones.
+/// `temp_rsegs` are the pages of the rollback segments in the temporary tablespace.
+pub fn trx_sys_init_at_db_start(undo_spaces: &[space_id_t], temp_rsegs: &[page_no_t]) -> DbResult<Vec<trx_t>> {
+    let pool = crate::buf0buf::buf_pool();
+    let id = page_id_t::new(TRX_SYS_SPACE, TRX_SYS_PAGE_NO);
+    let stored = crate::fil0fil::PageSource::with_page(&pool, id, trx_sys_read_trx_id_store)?;
+    let margin = TRX_SYS_TRX_ID_WRITE_MARGIN;
+    trx_sys_set(trx_sys_t::new(2 * margin + stored.next_multiple_of(margin)));
+    let mut sys_rsegs = Vec::new();
+    let mut undo_rsegs: Vec<Vec<Arc<trx_rseg_t>>> = Vec::new();
+    let mut found: BTreeMap<trx_id_t, trx_t> = BTreeMap::new();
+    let mut max_id = 0;
+    for &space in std::iter::once(&TRX_SYS_SPACE).chain(undo_spaces) {
+        let mut of_space = Vec::new();
+        for page in trx_rsegs_of(space)? {
+            let (rseg, active) = trx_rseg_mem_create(page)?;
+            for undo in active {
+                if undo.state == TRX_UNDO_TO_FREE {
+                    // The transaction had committed.
+                    trx_undo_free_at_startup(&rseg, &undo)?;
+                    continue;
+                }
+                max_id = max_id.max(undo.trx_id);
+                let trx = found.entry(undo.trx_id).or_default();
+                trx.id = undo.trx_id;
+                trx.is_recovered = true;
+                trx.rsegs[M_REDO].rseg = Some(rseg.clone());
+                trx.undo_no = trx.undo_no.max(undo.top.map_or(0, |t| t.2 + 1));
+                let prepared = matches!(
+                    undo.state,
+                    TRX_UNDO_PREPARED_80028 | TRX_UNDO_PREPARED | TRX_UNDO_PREPARED_IN_TC
+                );
+                let state = if prepared { TRX_STATE_PREPARED } else { TRX_STATE_ACTIVE };
+                trx.shared.state.store(state, Release);
+                if undo.typ == TRX_UNDO_INSERT {
+                    trx.rsegs[M_REDO].insert_undo = Some(undo);
+                } else {
+                    trx.rsegs[M_REDO].update_undo = Some(undo);
+                }
+            }
+            of_space.push(rseg);
+        }
+        if space == TRX_SYS_SPACE {
+            sys_rsegs = of_space;
+        } else {
+            undo_rsegs.push(of_space);
+        }
+    }
+    let history = trx_sys().rseg_history_len.load(Relaxed);
+    let mut sys = trx_sys_t::new(trx_sys().next_trx_id().max(max_id + 1));
+    sys.rseg_history_len = history.into();
+    sys.undo_spaces = undo_spaces.to_vec();
+    // One of each tablespace in turn
+    let n = undo_rsegs.iter().map(Vec::len).max().unwrap_or(0);
+    sys.rsegs = (0..n)
+        .flat_map(|i| undo_rsegs.iter().filter_map(move |r| r.get(i).cloned()))
+        .collect();
+    if sys.rsegs.is_empty() {
+        sys.rsegs = sys_rsegs.clone();
+    }
+    let all: Vec<_> = undo_rsegs.into_iter().flatten().chain(sys_rsegs).collect();
+    sys.all_rsegs = all.iter().map(|r| ((r.space_id, r.page_no), r.clone())).collect();
+    for &page_no in temp_rsegs {
+        sys.tmp_rsegs
+            .push(trx_rseg_mem_create(page_id_t::new(SRV_TMP_SPACE_ID, page_no))?.0);
+    }
+    trx_sys_close();
+    trx_sys_set(sys);
+    for (id, trx) in &found {
+        trx_sys().resurrect(*id, &trx.shared);
+    }
+    trx_purge_sys_initialize(&all);
+    Ok(found.into_values().collect())
 }

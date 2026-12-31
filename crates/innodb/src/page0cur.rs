@@ -17,8 +17,9 @@ use crate::univ::*;
 
 /// Which record a search ends on: the first one greater than the key (G) or at least as great, the last one less than
 /// the key (L) or at most as great
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub enum page_cur_mode_t {
+    #[default]
     PAGE_CUR_G = 1,
     PAGE_CUR_GE,
     PAGE_CUR_L,

@@ -263,6 +263,8 @@ pub struct dict_index_t {
     pub id: index_id_t,
     pub name: String,
     pub table: Arc<dict_table_def>,
+    /// Of a secondary index: the clustered one of its table
+    pub clust: Option<Arc<dict_index_t>>,
     pub space: space_id_t,
     /// Root page
     pub page: page_no_t,
@@ -285,9 +287,17 @@ pub struct dict_index_t {
     pub fields_array: Vec<u16>,
     /// Number of nullable fields in every row version.
     pub nullables: Vec<u16>,
+    /// Of the clustered index: `dict_col_get_clust_pos`, the position of every column, `u16::MAX` for none
+    pub clust_pos: Vec<u16>,
 }
 
 impl dict_index_t {
+    /// `table->first_index()`
+    #[inline]
+    pub fn clust_index(&self) -> &dict_index_t {
+        self.clust.as_deref().unwrap_or(self)
+    }
+
     #[inline]
     pub fn is_clustered(&self) -> bool {
         self.typ & DICT_CLUSTERED != 0
@@ -438,6 +448,9 @@ impl dict_index_t {
 
     /// `get_col_pos`: position of the field that holds column number `n`, or a prefix of it with `inc_prefix`.
     pub fn get_col_pos(&self, n: usize, inc_prefix: bool, is_virtual: bool) -> Option<usize> {
+        if !inc_prefix && !is_virtual && !self.clust_pos.is_empty() {
+            return self.clust_pos.get(n).filter(|&&p| p != u16::MAX).map(|&p| p as usize);
+        }
         self.fields[..self.n_fields].iter().position(|f| {
             f.col.ind as usize == n && f.col.is_virtual() == is_virtual && (inc_prefix || f.prefix_len == 0)
         })

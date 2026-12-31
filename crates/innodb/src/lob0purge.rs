@@ -298,7 +298,7 @@ pub fn free_externally_stored_fields(
     free_lob_blocks(mtr, index, blocks)
 }
 
-fn purge_field(
+pub(crate) fn purge_field(
     mtr: &mut mtr_t,
     index: &dict_index_t,
     p: ptr_t,

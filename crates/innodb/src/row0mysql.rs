@@ -1,9 +1,19 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, storage/innobase/row/row0mysql.cc, storage/innobase/include/row0mysql.h.
-//! Values between MySQL's record buffer and InnoDB's stored form.
+//! Values between MySQL's record buffer and InnoDB's stored form, and the changes of rows as the server asks for them.
+
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::data0data::*;
 use crate::data0type::*;
+use crate::db0err::*;
+use crate::dict0mem::*;
+use crate::lock0lock::*;
+use crate::row0ins::*;
+use crate::row0sel::*;
+use crate::row0upd::*;
+use crate::trx0trx::*;
+use crate::univ::*;
 
 /// How one column lies in MySQL's record buffer
 #[derive(Clone, Copy, Debug, Default)]
@@ -93,10 +103,81 @@ pub fn row_mysql_store_col_in_innobase_format(
     tuple.set_field(i, Some(&mysql_data[..len]));
 }
 
+/// `innodb_rollback_on_timeout`
+pub static row_rollback_on_timeout: AtomicBool = AtomicBool::new(false);
+
+/// `row_mysql_handle_errors`: after a wait for a lock that was granted the operation is to be done again: `Ok`. Otherwise
+/// what the error asks for is rolled back: the row (`savept`), or the whole transaction.
+pub fn row_mysql_handle_errors(e: dberr_t, trx: &mut trx_t, savept: Option<undo_no_t>) -> DbResult<()> {
+    let e = if e == dberr_t::DB_LOCK_WAIT {
+        match lock_wait_suspend_thread(trx, trx.lock_wait_timeout) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        }
+    } else {
+        e
+    };
+    match e {
+        dberr_t::DB_DEADLOCK | dberr_t::DB_LOCK_TABLE_FULL => trx.rollback()?,
+        dberr_t::DB_LOCK_WAIT_TIMEOUT if row_rollback_on_timeout.load(Relaxed) => trx.rollback()?,
+        _ => {
+            if let Some(n) = savept {
+                trx.rollback_to(n)?;
+            }
+        }
+    }
+    Err(e)
+}
+
+fn lock_for_change(table: &dict_table_t, prebuilt: &mut row_prebuilt_t, trx: &mut trx_t) -> DbResult<()> {
+    trx.start_if_not_started(true)?;
+    while prebuilt.sql_stat_start {
+        match lock_table(table, LOCK_IX, trx, SELECT_ORDINARY) {
+            Ok(()) => prebuilt.sql_stat_start = false,
+            Err(e) => row_mysql_handle_errors(e, trx, None)?,
+        }
+    }
+    Ok(())
+}
+
+/// `row_insert_for_mysql`: the row in `node`. If it cannot be, nothing of it stays.
+pub fn row_insert_for_mysql(
+    table: &dict_table_t,
+    prebuilt: &mut row_prebuilt_t,
+    node: &mut ins_node_t,
+    trx: &mut trx_t,
+) -> DbResult<()> {
+    check_writable(table)?;
+    lock_for_change(table, prebuilt, trx)?;
+    let savept = trx.undo_no;
+    while let Err(e) = node.row_ins(table, trx) {
+        row_mysql_handle_errors(e, trx, Some(savept))?;
+    }
+    Ok(())
+}
+
+/// `row_update_for_mysql`: changes or deletes the row that was read last with a lock.
+pub fn row_update_for_mysql(
+    table: &dict_table_t,
+    prebuilt: &mut row_prebuilt_t,
+    node: &mut upd_node_t,
+    trx: &mut trx_t,
+) -> DbResult<()> {
+    check_writable(table)?;
+    lock_for_change(table, prebuilt, trx)?;
+    let savept = trx.undo_no;
+    while let Err(e) = node.row_upd(table, prebuilt.row_cursor(), trx) {
+        if e == dberr_t::DB_RECORD_NOT_FOUND {
+            return Err(e);
+        }
+        row_mysql_handle_errors(e, trx, Some(savept))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::row0sel::row_sel_field_store_in_mysql_format;
 
     #[test]
     fn there_and_back() {

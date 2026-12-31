@@ -4,15 +4,30 @@
 
 use std::path::PathBuf;
 
+use crate::btr0btr::*;
 use crate::buf0buf::*;
+use crate::buf0checksum::*;
 use crate::buf0dblwr::*;
 use crate::buf0flu::*;
 use crate::db0err::*;
+use crate::dict0boot::*;
+use crate::dict0dict::*;
+use crate::dict0mem::*;
 use crate::fil0fil::*;
+use crate::fsp0fsp::*;
+use crate::fsp0types::*;
+use crate::log0files_io::*;
 use crate::log0log::*;
 use crate::log0recv::*;
+use crate::mtr0mtr::*;
 use crate::os0file::*;
+use crate::trx0purge::*;
+use crate::trx0roll::*;
+use crate::trx0rseg::*;
+use crate::trx0sys::*;
+use crate::trx0trx::*;
 use crate::univ::*;
+use crate::ut0mem::*;
 
 #[derive(Clone, Debug)]
 pub struct srv_config_t {
@@ -24,6 +39,12 @@ pub struct srv_config_t {
     pub redo_log_capacity: u64,
     pub doublewrite: bool,
     pub open_files: usize,
+    /// `innodb_rollback_segments`: in each undo tablespace and in the temporary one
+    pub rollback_segments: usize,
+    /// Where the log of a new data directory begins
+    pub log_start_lsn: lsn_t,
+    /// Runs the purge of what transactions leave behind.
+    pub purge: bool,
 }
 
 impl srv_config_t {
@@ -36,6 +57,9 @@ impl srv_config_t {
             redo_log_capacity: 100 << 20,
             doublewrite: true,
             open_files: 300,
+            rollback_segments: FSP_MAX_ROLLBACK_SEGMENTS,
+            log_start_lsn: LOG_START_LSN,
+            purge: true,
         }
     }
 }
@@ -44,11 +68,122 @@ impl srv_config_t {
 pub struct srv_t {
     cleaner: Option<buf_flush_page_cleaner>,
     checkpointer: Option<log_checkpointer>,
+    purge: Option<srv_purge_thread>,
     pub recovery: recv_result_t,
+    /// Transactions that a crash interrupted, for [`Self::rollback_recovered`]
+    recovered: Vec<trx_t>,
 }
 
-/// `srv_start` on a directory that has the system tablespace. The page size has been set.
+/// Size of a new system tablespace: `innodb_data_file_path=ibdata1:12M:autoextend`
+const SYSTEM_SPACE_SIZE: u64 = 12 << 20;
+const TEMP_SPACE_NAME: &str = "innodb_temporary";
+/// `innodb_temp_data_file_path`
+const TEMP_SPACE_FILE: &str = "./ibtmp1";
+
+/// The flags of the system tablespace
+fn system_flags() -> u32 {
+    let flags = fsp_flags_init(
+        page_size_t::uncompressed(srv_page_size()),
+        false,
+        false,
+        true,
+        false,
+        false,
+    );
+    flags | FSP_FLAGS_MASK_SDI
+}
+
+/// Makes the files of a new system tablespace and of its log. Nothing is in them yet.
+pub fn srv_create_files(cfg: &srv_config_t) -> DbResult<()> {
+    let io = |e: std::io::Error| os_file_error(&e);
+    let path = cfg.datadir.join(&cfg.data_files[0]);
+    let file = os_file_create(&path, true, OS_DATA_FILE, false).map_err(io)?;
+    os_file_set_size(&file, 0, SYSTEM_SPACE_SIZE)?;
+    let mut page = aligned_buf_t::new(srv_page_size());
+    fsp_header_init_fields(&mut page, TRX_SYS_SPACE, system_flags());
+    buf_flush_init_for_writing(&mut page, 0, srv_checksum_algorithm_t::CRC32, false);
+    os_file_write(&file, &page, 0)?;
+    os_file_flush(&file);
+    let uuid = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.subsec_nanos());
+    log_files_create(&cfg.datadir, cfg.log_start_lsn, cfg.redo_log_capacity, uuid)
+}
+
+/// The rollback segments of a new undo tablespace or of the temporary one
+fn create_rsegs(space: space_id_t, n: usize) -> DbResult<Vec<page_no_t>> {
+    let temporary = fsp_is_system_temporary(space);
+    let mut mtr = mtr_t::start_for(temporary);
+    if !temporary {
+        trx_rseg_array_create(&mut mtr, space)?;
+        mtr.restart();
+    }
+    let mut pages = Vec::new();
+    for slot in 0..n {
+        pages.push(trx_rseg_header_create(&mut mtr, space, slot)?);
+        mtr.restart();
+    }
+    Ok(pages)
+}
+
+/// `create_log_files` … `trx_sys_create_sys_pages`, `dict_create`, `srv_undo_tablespaces_create`: what is in a new system
+/// tablespace, and two undo tablespaces
+fn create_new_db(cfg: &srv_config_t) -> DbResult<()> {
+    let mut mtr = mtr_t::start();
+    let size = (SYSTEM_SPACE_SIZE / srv_page_size() as u64) as page_no_t;
+    fsp_header_init(&mut mtr, TRX_SYS_SPACE, size)?;
+    btr_create(
+        &mut mtr,
+        DICT_CLUSTERED | DICT_IBUF,
+        TRX_SYS_SPACE,
+        DICT_IBUF_ID_MIN,
+        false,
+    )?;
+    mtr.restart();
+    trx_sysf_create(&mut mtr)?;
+    mtr.restart();
+    dict_hdr_create(&mut mtr)?;
+    drop(mtr);
+    let flags = fsp_flags_init(
+        page_size_t::uncompressed(srv_page_size()),
+        false,
+        false,
+        false,
+        false,
+        false,
+    );
+    for n in 1..=2 {
+        let (id, size) = (DICT_LOG_SPACE_ID - n, undo_initial_size_in_pages());
+        let name = format!("innodb_undo_{n:03}");
+        fil_create_tablespace(id, &name, &format!("./undo_{n:03}"), flags, size, FIL_TYPE_TABLESPACE)?;
+        let mut mtr = mtr_t::start();
+        fsp_header_init(&mut mtr, id, size)?;
+        drop(mtr);
+        create_rsegs(id, cfg.rollback_segments)?;
+    }
+    Ok(())
+}
+
+/// `srv_open_tmp_tablespace`: made anew at every start. Returns its rollback segments.
+fn open_tmp_tablespace(cfg: &srv_config_t) -> DbResult<Vec<page_no_t>> {
+    let _ = std::fs::remove_file(cfg.datadir.join(TEMP_SPACE_FILE));
+    let page_size = page_size_t::uncompressed(srv_page_size());
+    let flags = fsp_flags_init(page_size, false, false, true, true, false);
+    let size = (SYSTEM_SPACE_SIZE / srv_page_size() as u64) as page_no_t;
+    let typ = FIL_TYPE_TEMPORARY;
+    fil_create_tablespace(SRV_TMP_SPACE_ID, TEMP_SPACE_NAME, TEMP_SPACE_FILE, flags, size, typ)?;
+    let mut mtr = mtr_t::start_for(true);
+    fsp_header_init(&mut mtr, SRV_TMP_SPACE_ID, size)?;
+    drop(mtr);
+    create_rsegs(SRV_TMP_SPACE_ID, cfg.rollback_segments)
+}
+
+/// `srv_start` on a data directory. An empty one gets the files first. The page size has been set.
 pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
+    let create = !cfg.datadir.join(&cfg.data_files[0]).exists();
+    if create {
+        srv_create_files(cfg)?;
+    }
     fil_init(&cfg.datadir, cfg.open_files);
     let io = |e: std::io::Error| os_file_error(&e);
     let mut space = None;
@@ -85,16 +220,67 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     };
     let pool = buf_pool_init(cfg.buffer_pool_size, dblwr, log_write_up_to)?;
     let recovery = recv_recovery_from_checkpoint_start(&cfg.datadir, &copies, cfg.redo_log_capacity)?;
-    Ok(srv_t {
+    let mut srv = srv_t {
         cleaner: Some(buf_flush_page_cleaner::start(pool).map_err(io)?),
         checkpointer: Some(log_checkpointer::start().map_err(io)?),
+        purge: None,
         recovery,
-    })
+        recovered: Vec::new(),
+    };
+    if create {
+        create_new_db(cfg)?;
+    }
+    // `srv_undo_tablespaces_open`
+    let mut undo_spaces: Vec<_> = fil_system().scanned_ids();
+    undo_spaces.extend(fil_space_ids());
+    undo_spaces.retain(|&id| id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id));
+    undo_spaces.sort_unstable_by_key(|&id| std::cmp::Reverse(id));
+    undo_spaces.dedup();
+    for &id in &undo_spaces {
+        if let Some(path) = fil_system().get_scanned_filename_by_space_id(id) {
+            let num = undo_id2num(id);
+            fil_ibd_open(id, &format!("innodb_undo_{num:03}"), &path)?;
+        }
+    }
+    let temp_rsegs = open_tmp_tablespace(cfg)?;
+    srv.recovered = trx_sys_init_at_db_start(&undo_spaces, &temp_rsegs)?;
+    dict_boot()?;
+    Ok(srv)
 }
 
 impl srv_t {
-    /// `srv_shutdown`: everything goes to its place, so that the next start has nothing to do.
+    /// Rolls back what a crash interrupted, and begins to purge. Before it `dict_sys` has to be able to find tables. Returns
+    /// the transactions that were prepared: their fate is the binary log's or a coordinator's.
+    pub fn rollback_recovered(&mut self, cfg: &srv_config_t) -> DbResult<Vec<trx_t>> {
+        let prepared = trx_rollback_or_clean_recovered(std::mem::take(&mut self.recovered))?;
+        if cfg.purge {
+            let thread = srv_purge_thread::start().map_err(|e| os_file_error(&e))?;
+            self.purge = Some(thread);
+        }
+        Ok(prepared)
+    }
+
+    /// How many transactions [`Self::rollback_recovered`] would find
+    pub fn n_recovered(&self) -> usize {
+        self.recovered.len()
+    }
+
+    fn close(&mut self) {
+        for mut trx in std::mem::take(&mut self.recovered) {
+            trx.forget();
+        }
+        trx_purge_sys_close();
+        trx_sys_close();
+        dict_sys().clear();
+    }
+
+    /// `srv_shutdown`: everything goes to its place, so that the next start has nothing to do. Transactions have to have
+    /// ended, but for those found at the start and prepared ones.
     pub fn shutdown(mut self) -> DbResult<()> {
+        self.purge = None;
+        self.close();
+        // The temporary tablespace is thrown away.
+        fil_delete_tablespace(SRV_TMP_SPACE_ID)?;
         self.stop_threads();
         log_sys().make_checkpoint_at_latest();
         let lsn = log_sys().get_lsn();
@@ -108,6 +294,7 @@ impl srv_t {
 
     /// Stops the background threads. From then on pages are written only where frames run out.
     pub fn stop_threads(&mut self) {
+        self.purge = None;
         self.checkpointer = None;
         self.cleaner = None;
     }
@@ -115,6 +302,7 @@ impl srv_t {
     /// Stops without writing anything: what a crash leaves. For tests.
     pub fn crash(mut self) {
         self.stop_threads();
+        self.close();
         buf_pool_discard();
         log_sys_close();
         fil_close_all_files();

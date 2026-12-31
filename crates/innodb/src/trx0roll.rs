@@ -1,0 +1,150 @@
+// Copyright (c) 1996, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/trx/trx0roll.cc.
+//! Rolling back: a whole transaction, a statement, what came after a savepoint, or what a crash interrupted.
+
+use crate::db0err::*;
+use crate::row0undo::*;
+use crate::trx0rec::*;
+use crate::trx0sys::*;
+use crate::trx0trx::*;
+use crate::trx0undo::*;
+use crate::univ::*;
+
+impl trx_t {
+    /// `trx_roll_pop_top_rec_of_trx`: the last undo record of the transaction, unless its number is below `limit`, and the
+    /// roll pointer to it. The logs end before it from then on; on the disk that is noted a page at a time.
+    fn pop_top_rec(&mut self, which: usize, limit: undo_no_t) -> DbResult<Option<(Vec<u8>, roll_ptr_t)>> {
+        let Some(rseg) = self.rsegs[which].rseg.clone() else {
+            return Ok(None);
+        };
+        let p = &mut self.rsegs[which];
+        let top_no = |u: &Option<trx_undo_t>| u.as_ref().and_then(|u| u.top).map(|t| t.2);
+        let (ins, upd) = (top_no(&p.insert_undo), top_no(&p.update_undo));
+        let is_insert = ins > upd;
+        if ins.max(upd).is_none_or(|n| n < limit) {
+            // `trx_roll_try_truncate`
+            for u in [&mut p.insert_undo, &mut p.update_undo].into_iter().flatten() {
+                trx_undo_truncate_end(&rseg, u, self.undo_no)?;
+            }
+            return Ok(None);
+        }
+        let undo = if is_insert {
+            &mut p.insert_undo
+        } else {
+            &mut p.update_undo
+        };
+        let undo = undo.as_mut().unwrap();
+        let (page_no, offset, undo_no) = undo.top.unwrap();
+        let roll_ptr = trx_undo_build_roll_ptr(RollPtr {
+            is_insert,
+            undo_space_num: undo_id2num(undo.space),
+            page_no,
+            offset,
+        });
+        let rec = trx_undo_get_undo_rec_low(roll_ptr, which == M_NOREDO)?;
+        undo.top = trx_undo_get_prev_rec(undo, page_no, offset)?;
+        if undo.top.is_none_or(|t| t.0 != page_no) {
+            // The record is still needed should the server stop before it is undone.
+            trx_undo_truncate_end(&rseg, undo, undo_no + 1)?;
+        }
+        self.undo_no = undo_no;
+        self.shared.undo_no.store(undo_no, std::sync::atomic::Ordering::Relaxed);
+        Ok(Some((rec, roll_ptr)))
+    }
+
+    fn undo_down_to(&mut self, limit: undo_no_t, partial: bool) -> DbResult<()> {
+        let mut node = undo_node_t {
+            trx_id: self.id,
+            partial: partial && self.isolation_level >= REPEATABLE_READ,
+            ..Default::default()
+        };
+        for which in [M_REDO, M_NOREDO] {
+            while let Some((rec, roll_ptr)) = self.pop_top_rec(which, limit)? {
+                row_undo(&mut node, &rec, roll_ptr)?;
+            }
+        }
+        self.undo_no = self.undo_no.min(limit);
+        self.shared
+            .undo_no
+            .store(self.undo_no, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// `trx_rollback_for_mysql`: the whole transaction, a prepared one too
+    pub fn rollback(&mut self) -> DbResult<()> {
+        if !self.is_started() {
+            return Ok(());
+        }
+        self.unprepare()?;
+        self.undo_down_to(0, false)?;
+        self.commit_low()
+    }
+
+    /// `trx_rollback_to_savepoint`: what came after the undo record number `least_undo_no`
+    pub fn rollback_to(&mut self, least_undo_no: undo_no_t) -> DbResult<()> {
+        if self.is_rseg_updated() {
+            self.undo_down_to(least_undo_no, true)?;
+        }
+        Ok(())
+    }
+
+    /// `trx_rollback_last_sql_stat_for_mysql`
+    pub fn rollback_last_sql_stat(&mut self) -> DbResult<()> {
+        if self.is_started() {
+            self.rollback_to(self.last_sql_stat_start)?;
+            self.mark_sql_stat_end();
+        }
+        Ok(())
+    }
+
+    fn savepoint_find(&self, name: &str) -> DbResult<usize> {
+        let i = self.trx_savepoints.iter().position(|s| s.name == name);
+        i.ok_or(dberr_t::DB_NO_SAVEPOINT)
+    }
+
+    /// `trx_savepoint_for_mysql`
+    pub fn savepoint(&mut self, name: &str, mysql_binlog_cache_pos: i64) -> DbResult<()> {
+        self.start_if_not_started(false)?;
+        if let Ok(i) = self.savepoint_find(name) {
+            self.trx_savepoints.remove(i);
+        }
+        self.trx_savepoints.push(trx_named_savept_t {
+            name: name.into(),
+            least_undo_no: self.undo_no,
+            mysql_binlog_cache_pos,
+        });
+        Ok(())
+    }
+
+    /// `trx_rollback_to_savepoint_for_mysql`: later savepoints go. Returns the place in the binary log's cache.
+    pub fn rollback_to_savepoint(&mut self, name: &str) -> DbResult<i64> {
+        let i = self.savepoint_find(name)?;
+        self.trx_savepoints.truncate(i + 1);
+        let s = &self.trx_savepoints[i];
+        let (limit, pos) = (s.least_undo_no, s.mysql_binlog_cache_pos);
+        self.rollback_to(limit)?;
+        self.mark_sql_stat_end();
+        Ok(pos)
+    }
+
+    /// `trx_release_savepoint_for_mysql`
+    pub fn release_savepoint(&mut self, name: &str) -> DbResult<()> {
+        let i = self.savepoint_find(name)?;
+        self.trx_savepoints.remove(i);
+        Ok(())
+    }
+}
+
+/// `trx_rollback_or_clean_recovered`: rolls back what a crash interrupted. Tables come from `dict_sys`, whose loader has to
+/// be there. The prepared transactions stay, and are returned.
+pub fn trx_rollback_or_clean_recovered(found: Vec<trx_t>) -> DbResult<Vec<trx_t>> {
+    let mut prepared = Vec::new();
+    for mut trx in found {
+        if trx.state() == TRX_STATE_PREPARED {
+            prepared.push(trx);
+        } else {
+            trx.rollback()?;
+        }
+    }
+    Ok(prepared)
+}

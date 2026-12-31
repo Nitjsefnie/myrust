@@ -4,6 +4,7 @@
 
 pub mod engine;
 pub mod pages;
+pub mod rows;
 pub mod tree;
 
 use std::cmp::Ordering;

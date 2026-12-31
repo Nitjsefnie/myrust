@@ -5,12 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use innodb::buf0buf::*;
-use innodb::buf0checksum::*;
 use innodb::fil0fil::*;
 use innodb::fil0types::*;
 use innodb::fsp0fsp::*;
 use innodb::fsp0types::*;
-use innodb::log0log::*;
 use innodb::mtr0mtr::*;
 use innodb::srv0start::*;
 use innodb::sync0rw::*;
@@ -28,12 +26,6 @@ impl TestDir {
         let path = std::env::temp_dir().join(format!("innodb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let mut system = vec![0; 16 * page_size];
-        let flags = fsp_flags_init(page_size_t::uncompressed(page_size), false, false, false, false, false);
-        fsp_header_init_fields(&mut system, TRX_SYS_SPACE, flags);
-        buf_flush_init_for_writing(&mut system[..page_size], 0, srv_checksum_algorithm_t::CRC32, false);
-        std::fs::write(path.join("ibdata1"), &system).unwrap();
-        log_files_create(&path, 8192, 16 << 20, 1).unwrap();
         let mut dir = Self::existing(path, page_size);
         dir.keep = false;
         dir
@@ -45,6 +37,8 @@ impl TestDir {
         let mut cfg = srv_config_t::new(&path);
         cfg.buffer_pool_size = 32 << 20;
         cfg.redo_log_capacity = 16 << 20;
+        cfg.rollback_segments = 2;
+        cfg.purge = false;
         TestDir { path, cfg, keep: true }
     }
 
