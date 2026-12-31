@@ -1,18 +1,29 @@
 // Copyright (c) 1995, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, storage/innobase/fil/fil0fil.cc, storage/innobase/fsp/fsp0file.cc.
-//! Tablespace files.
+//! Tablespaces and their files. A page number is counted through all files of a tablespace; only the system tablespace
+//! has more than one. Files are opened when they are first used, and the ones used least recently are closed again when
+//! more than `innodb_open_files` are open.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+
+use parking_lot::{Mutex, RwLock};
 
 use crate::buf0checksum::*;
 use crate::db0err::*;
 use crate::fil0types::*;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
+use crate::os0file::*;
+use crate::sync0rw::*;
+use crate::sync0types::*;
 use crate::univ::*;
+use crate::ut0mem::*;
 
 /// Where pages come from: a file, or the buffer pool. Calls may be nested.
 pub trait PageSource {
@@ -84,4 +95,384 @@ impl PageSource for Datafile {
         }
         Ok(f(&buf))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum fil_type_t {
+    /// No redo, no doublewrite, gone at the next start
+    FIL_TYPE_TEMPORARY,
+    FIL_TYPE_IMPORT,
+    FIL_TYPE_TABLESPACE,
+}
+pub use fil_type_t::*;
+
+pub struct fil_node_t {
+    /// Path relative to the data directory, as the redo log and the dictionary have it: `./db/t.ibd`
+    name: Mutex<String>,
+    /// Pages
+    size: AtomicU32,
+    handle: Mutex<Option<Arc<File>>>,
+    /// Writes to the file, and how many of them the last fsync covered
+    modification_counter: AtomicU64,
+    flush_counter: Mutex<u64>,
+}
+
+pub struct fil_space_t {
+    pub id: space_id_t,
+    name: Mutex<String>,
+    flags: AtomicU32,
+    pub purpose: fil_type_t,
+    /// Guards the allocation of pages.
+    pub latch: rw_lock_t,
+    files: RwLock<Vec<Arc<fil_node_t>>>,
+    /// Pages in all files
+    size: AtomicU32,
+    /// Copies of what page 0 says; valid under the latch.
+    pub size_in_header: AtomicU32,
+    pub free_limit: AtomicU32,
+    pub free_len: AtomicU32,
+    /// The tablespace is being dropped: nothing new may be read or written.
+    pub stop_new_ops: AtomicBool,
+}
+
+impl fil_space_t {
+    pub fn name(&self) -> String {
+        self.name.lock().clone()
+    }
+
+    #[inline]
+    pub fn flags(&self) -> u32 {
+        self.flags.load(Relaxed)
+    }
+
+    pub fn set_flags(&self, flags: u32) {
+        self.flags.store(flags, Relaxed);
+    }
+
+    #[inline]
+    pub fn size(&self) -> page_no_t {
+        self.size.load(Acquire)
+    }
+
+    pub fn page_size(&self) -> page_size_t {
+        page_size_t::from_flags(self.flags())
+    }
+
+    /// Path of the first file
+    pub fn path(&self) -> String {
+        self.files.read()[0].name.lock().clone()
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.purpose == FIL_TYPE_TEMPORARY
+    }
+
+    fn node(&self, mut page_no: page_no_t) -> Option<(Arc<fil_node_t>, page_no_t)> {
+        for n in self.files.read().iter() {
+            let size = n.size.load(Relaxed);
+            if page_no < size {
+                return Some((n.clone(), page_no));
+            }
+            page_no -= size;
+        }
+        None
+    }
+}
+
+pub struct fil_system_t {
+    /// `datadir`
+    root: PathBuf,
+    spaces: RwLock<HashMap<space_id_t, Arc<fil_space_t>>>,
+    /// Tablespaces with writes that no fsync has covered yet
+    unflushed: Mutex<HashSet<space_id_t>>,
+    open: Mutex<VecDeque<Arc<fil_node_t>>>,
+    max_n_open: AtomicUsize,
+    /// Tablespace files found at startup; recovery opens them by number.
+    scanned: Mutex<HashMap<space_id_t, String>>,
+}
+
+static fil_system_global: Global<fil_system_t> = Global::new();
+
+#[inline]
+pub fn fil_system() -> &'static fil_system_t {
+    fil_system_global.get()
+}
+
+pub fn fil_init(root: &Path, max_n_open: usize) {
+    fil_system_global.set(fil_system_t {
+        root: root.to_owned(),
+        spaces: Default::default(),
+        unflushed: Default::default(),
+        open: Default::default(),
+        max_n_open: AtomicUsize::new(max_n_open.max(10)),
+        scanned: Default::default(),
+    });
+}
+
+/// `fil_close`
+pub fn fil_close_all_files() {
+    let s = fil_system();
+    fil_flush_file_spaces();
+    s.spaces.write().clear();
+    s.open.lock().clear();
+    fil_system_global.clear();
+}
+
+impl fil_system_t {
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name.strip_prefix("./").unwrap_or(name))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// `prepare_file_for_io`
+    fn file(&self, node: &Arc<fil_node_t>) -> DbResult<Arc<File>> {
+        let mut h = node.handle.lock();
+        if let Some(f) = &*h {
+            return Ok(f.clone());
+        }
+        let path = self.path(&node.name.lock());
+        let f = Arc::new(os_file_create(&path, false, OS_DATA_FILE, false).map_err(|e| os_file_error(&e))?);
+        *h = Some(f.clone());
+        drop(h);
+        let mut open = self.open.lock();
+        open.push_back(node.clone());
+        let mut left = open.len();
+        while open.len() > self.max_n_open.load(Relaxed) && left > 0 {
+            left -= 1;
+            let Some(old) = open.pop_front() else { break };
+            if *old.flush_counter.lock() != old.modification_counter.load(Acquire) || Arc::ptr_eq(&old, node) {
+                open.push_back(old);
+            } else if let Some(mut h) = old.handle.try_lock() {
+                *h = None;
+            } else {
+                open.push_back(old);
+            }
+        }
+        Ok(f)
+    }
+
+    /// `Fil_system::scan`: the tablespace files below the data directory
+    pub fn scan(&self) -> io::Result<usize> {
+        let mut found = HashMap::new();
+        let mut dirs = vec![self.root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir)?.flatten() {
+                let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+                if e.file_type()?.is_dir() {
+                    if !name.starts_with('#') {
+                        dirs.push(path);
+                    }
+                    continue;
+                }
+                let in_root = dir == self.root;
+                if !(name.ends_with(".ibd") || name.ends_with(".ibu") || in_root && name.starts_with("undo_")) {
+                    continue;
+                }
+                let mut head = vec![0; UNIV_PAGE_SIZE_MIN];
+                if File::open(&path)?.read_exact_at(&mut head, 0).is_err() {
+                    continue;
+                }
+                let id = page_get_space_id(&head);
+                if id == 0 || id != fsp_header_get_space_id(&head) {
+                    continue;
+                }
+                let rel = path.strip_prefix(&self.root).unwrap_or(&path);
+                found.insert(id, format!("./{}", rel.display()));
+            }
+        }
+        let n = found.len();
+        *self.scanned.lock() = found;
+        Ok(n)
+    }
+
+    pub fn get_scanned_filename_by_space_id(&self, id: space_id_t) -> Option<String> {
+        self.scanned.lock().get(&id).cloned()
+    }
+
+    pub fn scanned_ids(&self) -> Vec<space_id_t> {
+        let mut v: Vec<_> = self.scanned.lock().keys().copied().collect();
+        v.sort_unstable();
+        v
+    }
+
+    pub fn erase_path(&self, id: space_id_t) {
+        self.scanned.lock().remove(&id);
+    }
+}
+
+#[inline]
+pub fn fil_space_get(id: space_id_t) -> Option<Arc<fil_space_t>> {
+    fil_system().spaces.read().get(&id).cloned()
+}
+
+/// `fil_space_get`, where a missing tablespace is an error of the caller's table
+pub fn fil_space_acquire(id: space_id_t) -> DbResult<Arc<fil_space_t>> {
+    match fil_space_get(id) {
+        Some(s) if !s.stop_new_ops.load(Acquire) => Ok(s),
+        Some(_) => Err(dberr_t::DB_TABLESPACE_DELETED),
+        None => Err(dberr_t::DB_TABLESPACE_NOT_FOUND),
+    }
+}
+
+pub fn fil_space_ids() -> Vec<space_id_t> {
+    fil_system().spaces.read().keys().copied().collect()
+}
+
+/// `fil_space_create`. `None` if the number is taken.
+pub fn fil_space_create(name: &str, id: space_id_t, flags: u32, purpose: fil_type_t) -> Option<Arc<fil_space_t>> {
+    let space = Arc::new(fil_space_t {
+        id,
+        name: Mutex::new(name.to_owned()),
+        flags: AtomicU32::new(flags),
+        purpose,
+        latch: rw_lock_t::new(SYNC_FSP),
+        files: Default::default(),
+        size: AtomicU32::new(0),
+        size_in_header: AtomicU32::new(0),
+        free_limit: AtomicU32::new(0),
+        free_len: AtomicU32::new(0),
+        stop_new_ops: AtomicBool::new(false),
+    });
+    let mut m = fil_system().spaces.write();
+    if m.contains_key(&id) {
+        return None;
+    }
+    m.insert(id, space.clone());
+    Some(space)
+}
+
+/// `fil_node_create`
+pub fn fil_node_create(space: &fil_space_t, name: &str, size: page_no_t) {
+    space.files.write().push(Arc::new(fil_node_t {
+        name: Mutex::new(name.to_owned()),
+        size: AtomicU32::new(size),
+        handle: Mutex::new(None),
+        modification_counter: AtomicU64::new(0),
+        flush_counter: Mutex::new(0),
+    }));
+    space.size.fetch_add(size, AcqRel);
+}
+
+/// `fil_io` of one page, reading
+pub fn fil_io_read(id: page_id_t, buf: &mut [u8]) -> DbResult<()> {
+    let space = fil_space_get(id.space).ok_or(dberr_t::DB_TABLESPACE_DELETED)?;
+    let (node, n) = space.node(id.page_no).ok_or(dberr_t::DB_ERROR)?;
+    os_file_read(&*fil_system().file(&node)?, buf, n as u64 * buf.len() as u64)
+}
+
+/// `fil_io` of one page, writing. Who writes sees to the fsync: [`fil_flush`].
+pub fn fil_io_write(id: page_id_t, buf: &[u8]) -> DbResult<()> {
+    let space = fil_space_get(id.space).ok_or(dberr_t::DB_TABLESPACE_DELETED)?;
+    let (node, n) = space.node(id.page_no).ok_or(dberr_t::DB_ERROR)?;
+    let file = fil_system().file(&node)?;
+    node.modification_counter.fetch_add(1, AcqRel);
+    os_file_write(&file, buf, n as u64 * buf.len() as u64)?;
+    if !space.is_temporary() {
+        fil_system().unflushed.lock().insert(space.id);
+    }
+    Ok(())
+}
+
+/// Brings the writes to the tablespace so far to the disk.
+pub fn fil_flush(id: space_id_t) {
+    use srv_unix_flush_t::*;
+    fil_system().unflushed.lock().remove(&id);
+    if matches!(srv_unix_file_flush_method(), NOSYNC | O_DIRECT_NO_FSYNC) {
+        return;
+    }
+    let Some(space) = fil_space_get(id) else { return };
+    let files = space.files.read().clone();
+    for node in files {
+        let want = node.modification_counter.load(Acquire);
+        // Who comes while another thread syncs waits for it, and may find its own writes covered.
+        let mut done = node.flush_counter.lock();
+        if *done >= want {
+            continue;
+        }
+        let upto = node.modification_counter.load(Acquire);
+        if let Ok(f) = fil_system().file(&node) {
+            os_file_flush(&f);
+        }
+        *done = upto;
+    }
+}
+
+pub fn fil_flush_file_spaces() {
+    let ids: Vec<_> = fil_system().unflushed.lock().iter().copied().collect();
+    ids.into_iter().for_each(fil_flush);
+}
+
+/// `fil_ibd_open`: makes a tablespace known whose file is there.
+pub fn fil_ibd_open(space_id: space_id_t, name: &str, path: &str) -> DbResult<Arc<fil_space_t>> {
+    if let Some(s) = fil_space_get(space_id) {
+        return Ok(s);
+    }
+    let full = fil_system().path(path);
+    let file = Datafile::open_read_only(&full).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => dberr_t::DB_CORRUPTION,
+        _ => os_file_error(&e),
+    })?;
+    if file.space_id != space_id {
+        return Err(dberr_t::DB_TABLESPACE_NOT_FOUND);
+    }
+    if file.page_size.is_compressed || file.flags & FSP_FLAGS_MASK_ENCRYPTION != 0 {
+        return Err(dberr_t::DB_UNSUPPORTED);
+    }
+    if file.page_size.logical != srv_page_size() {
+        return Err(dberr_t::DB_ERROR);
+    }
+    let Some(space) = fil_space_create(name, space_id, file.flags, FIL_TYPE_TABLESPACE) else {
+        return fil_space_get(space_id).ok_or(dberr_t::DB_ERROR);
+    };
+    fil_node_create(&space, path, file.size);
+    fil_space_read_header(&space)?;
+    Ok(space)
+}
+
+/// The copies of the header's numbers that the allocation of pages works with
+pub fn fil_space_read_header(space: &fil_space_t) -> DbResult<()> {
+    let mut page = aligned_buf_t::new(space.page_size().physical);
+    fil_io_read(page_id_t::new(space.id, 0), &mut page)?;
+    space
+        .size_in_header
+        .store(fsp_header_get_field(&page, FSP_SIZE), Relaxed);
+    space
+        .free_limit
+        .store(fsp_header_get_field(&page, FSP_FREE_LIMIT), Relaxed);
+    space.free_len.store(
+        crate::fut0lst::flst_get_len(&page, FSP_HEADER_OFFSET + FSP_FREE),
+        Relaxed,
+    );
+    Ok(())
+}
+
+/// `fil_tablespace_open_for_recovery`: by the number, from what the scan found
+pub fn fil_tablespace_open_for_recovery(space_id: space_id_t) -> DbResult<Arc<fil_space_t>> {
+    if let Some(s) = fil_space_get(space_id) {
+        return Ok(s);
+    }
+    let path = fil_system()
+        .get_scanned_filename_by_space_id(space_id)
+        .ok_or(dberr_t::DB_TABLESPACE_NOT_FOUND)?;
+    fil_ibd_open(space_id, &fil_path_to_space_name(&path), &path)
+}
+
+/// `Fil_path::make_space_name`-like: `./db/t.ibd` is `db/t`
+pub fn fil_path_to_space_name(path: &str) -> String {
+    let p = path.strip_prefix("./").unwrap_or(path);
+    p.strip_suffix(".ibd").unwrap_or(p).to_owned()
+}
+
+/// Forgets the tablespace. Its pages must be out of the buffer pool.
+pub fn fil_space_free(space_id: space_id_t) -> Option<Arc<fil_space_t>> {
+    let s = fil_system();
+    let space = s.spaces.write().remove(&space_id)?;
+    s.unflushed.lock().remove(&space_id);
+    let files = space.files.read();
+    s.open.lock().retain(|n| !files.iter().any(|f| Arc::ptr_eq(f, n)));
+    drop(files);
+    Some(space)
 }

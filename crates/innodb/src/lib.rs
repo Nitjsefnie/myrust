@@ -14,12 +14,20 @@
 //!    [`row0sel::row_sel_field_store_in_mysql_format`] and [`row0mysql::row_mysql_store_col_in_innobase_format`]
 //!    convert single values from and to the form of MySQL's record buffer.
 //!
+//! 5. Pages in memory: `fil0fil::fil_init`, `buf0dblwr::Pages` to mend torn pages after a crash, `buf0buf::buf_pool_init`,
+//!    then `buf0flu::buf_flush_page_cleaner::start`. From then on any thread gets a page with
+//!    [`buf0buf::buf_pool_t::page_get`], as a guard that holds its latch. To stop: stop the cleaner, `flush_sync`,
+//!    `buf_pool_free`, `fil_close_all_files`.
 //!
 //! The redo log, B-tree changes and transactions come on top.
 
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
+pub mod buf0buf;
 pub mod buf0checksum;
+pub mod buf0dblwr;
+pub mod buf0flu;
+pub mod buf0lru;
 pub mod data0data;
 pub mod data0type;
 pub mod db0err;
@@ -33,6 +41,7 @@ pub mod fsp0types;
 pub mod fut0lst;
 pub mod lob0lob;
 pub mod mach0data;
+pub mod os0file;
 pub mod page0page;
 pub mod rem0cmp;
 pub mod rem0rec;
@@ -47,3 +56,4 @@ pub mod trx0sys;
 pub mod trx0undo;
 pub mod univ;
 pub mod ut0crc32;
+pub mod ut0mem;
