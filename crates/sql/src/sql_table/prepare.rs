@@ -1064,7 +1064,20 @@ impl Prepare<'_> {
         if length > max {
             return Err(thd.my_error(ER_TOO_BIG_ROWSIZE, &[max.into()]));
         }
-        Ok(())
+        // What opening the new table asks of the engine.
+        let flags = self.file.table_flags(thd);
+        let columns = &self.alter_info.create_list;
+        let refused = if columns.iter().any(|c| c.gcol_info.is_some()) && flags & HA_GENERATED_COLUMNS == 0 {
+            Some(ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN)
+        } else if columns.iter().any(|c| c.default_val_expr.is_some()) && flags & HA_SUPPORTS_DEFAULT_EXPRESSION == 0 {
+            Some(ER_UNSUPPORTED_ACTION_ON_DEFAULT_VAL_GENERATED)
+        } else {
+            None
+        };
+        match refused {
+            Some(code) => Err(thd.my_error(code, &["Specified storage engine".into()])),
+            None => Ok(()),
+        }
     }
 }
 

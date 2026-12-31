@@ -17,6 +17,7 @@ impl ServerHooks for Hooks {
         ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
         ha_initialize_handlerton(Arc::new(csv::TinaHton));
         ha_initialize_handlerton(Arc::new(blackhole::BlackholeHton));
+        sql::handler::initialize_default_engines()?;
         // The server works in its data directory.
         dd::bootstrapper::init(Path::new("."), initialize)?;
         sql::system_tables::init(initialize)

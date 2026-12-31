@@ -312,7 +312,17 @@ impl Resolver<'_> {
             f.ident.orig_field_name = Some(field.field_name.as_bytes().into());
             f.ident.alias_name_used = t.is_alias;
         }
+        // A column of a view that can be merged has the name that it has there, unless the statement gives it another.
+        let is_merged = t.is_view
+            && t.view
+                .as_ref()
+                .is_some_and(|v| v.algorithm != crate::ViewAlgorithm::Temptable)
+            && t.derived.is_some_and(|d| self.lex.is_mergeable(d));
+        let field_name = self.tables[table].share.fields[field_index as usize].field_name.clone();
         let base = &mut self.items[item].base;
+        if is_merged && crate::same_name(base.item_name.as_bytes(), field_name.as_bytes()) {
+            base.item_name.name = Some(field_name.as_bytes().into());
+        }
         base.used_tables = map;
         base.not_null_tables = map;
         base.nullable |= nullable;

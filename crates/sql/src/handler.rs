@@ -78,6 +78,42 @@ pub fn table_storage_engine(thd: &mut Thd, table: &dd::Table) -> Result<Arc<dyn 
         .ok_or_else(|| thd.my_error(ER_UNKNOWN_STORAGE_ENGINE, &[(&table.engine).into()]))
 }
 
+/// `initialize_storage_engine` for `--default-storage-engine` and `--default-tmp-storage-engine`, once the engines are there.
+///
+/// shortcut: a missing InnoDB is no error, so that the server starts without it until it is one of the engines.
+pub fn initialize_default_engines() -> Result<(), error_log::Logged> {
+    use session::mysqld_options::OPT;
+    use session::system_variables::global_system_variables_mut;
+    let wanted = [OPT.default_storage_engine.get(), OPT.default_tmp_storage_engine.get()];
+    for (i, name) in wanted.into_iter().enumerate() {
+        let Some(name) = name.as_deref().map(|n| String::from_utf8_lossy(n).into_owned()) else {
+            continue;
+        };
+        let known = SE_NAMES
+            .iter()
+            .find(|n| same_name(&name, n.1))
+            .map_or(name.as_str(), |n| n.0);
+        let Some(engine) = ha_resolve_by_name_raw(known) else {
+            if same_name(known, "InnoDB") {
+                continue;
+            }
+            error_log::log_err!(
+                error_log::ERROR_LEVEL,
+                errors::ER_UNKNOWN_UNSUPPORTED_STORAGE_ENGINE,
+                &name[..]
+            );
+            return Err(error_log::Logged);
+        };
+        let mut variables = global_system_variables_mut();
+        let place = match i {
+            0 => &mut variables.default_storage_engine,
+            _ => &mut variables.default_tmp_storage_engine,
+        };
+        *place = Some(session::Str::Static(engine.name()));
+    }
+    Ok(())
+}
+
 /// How a table is opened to be made or changed, by nobody else (`init_tmp_table_share`).
 pub fn open_as<'a>(db: &'a str, table_name: &'a str, path: &'a str) -> OpenAs<'a> {
     OpenAs {

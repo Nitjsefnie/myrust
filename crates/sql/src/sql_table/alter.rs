@@ -20,7 +20,7 @@ use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
 use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec};
 use dd::dd_table_share::open_table_def;
-use dd::{AbstractTable, DictionaryClient, EnumConstraintState, Table, TableHidden};
+use dd::{AbstractTable, DictionaryClient, EnumColumnTypes, EnumConstraintState, Table, TableHidden};
 use errors::*;
 use handler::*;
 use item::{Saving, field_conv};
@@ -472,7 +472,9 @@ impl Alter<'_> {
         let mut specs = Vec::new();
         let mut unseen = self.alter_info.alter_index_visibility_list.clone();
         for (key_nr, key) in self.share.keys.iter().enumerate() {
-            if self.take_drop(DropType::Key, &key.name) {
+            if self.take_drop(DropType::Key, &key.name)
+                || key.is_unique() && self.take_drop(DropType::AnyConstraint, &key.name)
+            {
                 continue;
             }
             let mut dropped = false;
@@ -678,10 +680,22 @@ fn is_description_only(old: &Table, new: &Table) -> bool {
     let columns = |t: &Table| -> Vec<_> {
         let seen = t.columns.iter().filter(|c| !c.is_se_hidden());
         let layout = |c: &dd::Column| {
-            let type_ = (c.type_, c.char_length, c.is_nullable, c.is_unsigned, c.numeric_scale);
-            let elements: Vec<_> = c.elements.iter().map(|e| e.name.clone()).collect();
+            // More names at the end of an ENUM or SET change nothing that is stored, as long as the numbers have room.
+            let of_names = matches!(c.type_, EnumColumnTypes::Enum | EnumColumnTypes::Set);
+            let length = if of_names { 0 } else { c.char_length };
+            let type_ = (c.type_, length, c.is_nullable, c.is_unsigned, c.numeric_scale);
+            let elements = match c.type_ {
+                EnumColumnTypes::Enum => handler::get_enum_pack_length(c.elements.len()),
+                EnumColumnTypes::Set => handler::get_set_pack_length(c.elements.len()),
+                _ => 0,
+            };
+            let text = if of_names {
+                String::new()
+            } else {
+                c.column_type_utf8.clone()
+            };
             let generated = (c.generation_expression.clone(), c.is_virtual, c.is_auto_increment);
-            (type_, elements, generated, c.column_type_utf8.clone())
+            (type_, elements, generated, text)
         };
         seen.map(layout).collect()
     };
@@ -701,7 +715,18 @@ fn is_description_only(old: &Table, new: &Table) -> bool {
         let names = ["row_type", "key_block_size", "pack_record", "compress", "encrypt_type"];
         names.map(|n| t.options.get_str(n).map(str::to_owned))
     };
+    let old_names = |(a, b): (&dd::Column, &dd::Column)| {
+        let same = |(a, b): (&dd::ColumnTypeElement, &dd::ColumnTypeElement)| a.name == b.name;
+        a.elements.len() <= b.elements.len() && a.elements.iter().zip(&b.elements).all(same)
+    };
+    let seen = |c: &&dd::Column| !c.is_se_hidden();
     old.engine == new.engine
+        && old
+            .columns
+            .iter()
+            .filter(seen)
+            .zip(new.columns.iter().filter(seen))
+            .all(old_names)
         && options(old) == options(new)
         && columns(old) == columns(new)
         && text_collations(old) == text_collations(new)
