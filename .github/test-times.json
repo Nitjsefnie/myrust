@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "cells": {
+    "ubuntu-latest": {
+      "crates/errors/Cargo.toml": [
+        0.35
+      ],
+      "crates/handler/Cargo.toml": [
+        0.05
+      ],
+      "crates/innodb/Cargo.toml": [
+        0.59
+      ],
+      "crates/item/Cargo.toml": [
+        0.01
+      ],
+      "crates/mysys/Cargo.toml": [
+        0.09
+      ],
+      "crates/parser/Cargo.toml": [
+        0.09
+      ],
+      "crates/session/Cargo.toml": [
+        0.72
+      ],
+      "crates/strings/Cargo.toml": [
+        0.07
+      ]
+    }
+  }
+}
