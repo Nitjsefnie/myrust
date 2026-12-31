@@ -322,11 +322,15 @@ impl Optimizer<'_, '_> {
                 let cond = self.substitute_for_best_equal_field(cond, self.j.tabs[tab].cond_equal)?;
                 self.r.items.update_used_tables(cond);
                 self.r.lex[own].join_cond = Some(cond);
+                self.r.items_context().cast_incompatible_args(cond)?;
             }
         }
         self.init_ref_access()?;
         if !self.make_join_query_block()? {
             return Ok(self.zero_rows("Impossible WHERE noticed after reading const tables"));
+        }
+        if let Some(cond) = self.j.where_cond {
+            self.r.items_context().cast_incompatible_args(cond)?;
         }
         self.optimize_distinct_group_order()?;
         let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 {
@@ -344,6 +348,11 @@ impl Optimizer<'_, '_> {
             if value == CondResult::False {
                 return Ok(self.zero_rows("Impossible HAVING noticed after reading const tables"));
             }
+        }
+        let grouped_by = self.j.group_list.iter().map(|g| self.r.items.slot(g.item));
+        let rest = self.j.having_cond.into_iter().chain(self.j.fields.iter().copied());
+        for item in rest.chain(grouped_by).collect::<Vec<_>>() {
+            self.r.items_context().cast_incompatible_args(item)?;
         }
         let mut simple_sort = true;
         for i in self.j.const_tables..self.j.tables {
