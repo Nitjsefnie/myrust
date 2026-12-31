@@ -136,7 +136,10 @@ fn packets_are_those_of_mysql() {
     ask(b"\x0e", &[b"\0\0\0\x02\0\x03\0"]);
     let refused = b"\xff\xcf\x04#42000Variable 'sql_mode' can't be set to the value of 'x'";
     ask(b"\x03set autocommit=0, sql_mode='x'", &[refused]);
-    ask(b"\x03select 1 limit 0", &[b"\x01", column, b"\xfe\0\0\x02\0", b"\xfe\0\0\x02\0"]);
+    ask(
+        b"\x03select 1 limit 0",
+        &[b"\x01", column, b"\xfe\0\0\x02\0", b"\xfe\0\0\x02\0"],
+    );
 
     // CLIENT_DEPRECATE_EOF: no EOF behind the columns, an OK packet with another first byte behind the rows.
     let (mut client, _) = Client::connect(&socket, "root", None, 1 << 24);
