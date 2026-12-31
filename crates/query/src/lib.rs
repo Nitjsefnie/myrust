@@ -8,27 +8,38 @@
 
 mod access_path;
 mod aggregate_check;
+mod filesort;
+mod filtering_effect;
 mod item_buff;
 pub mod iterators;
 mod names;
+mod opt_costmodel;
+mod optimizer_switch;
 mod pack_rows;
 mod parse_sql;
 mod parse_tree_items;
 mod parse_tree_nodes;
 mod query_result;
 mod sql_base;
+mod sql_executor;
 mod sql_lex;
+mod sql_opt_exec_shared;
 mod sql_optimizer;
+mod sql_planner;
 mod sql_resolver;
+mod sql_tmp_table;
 mod sql_union;
 
 pub use access_path::*;
+pub use filesort::*;
 pub use parse_sql::*;
 pub use parse_tree_nodes::*;
 pub use query_result::*;
 pub use sql_base::{MarkColumns, same_name, same_table_name};
 pub use sql_lex::*;
+pub use sql_opt_exec_shared::*;
 pub use sql_optimizer::*;
+pub use sql_tmp_table::*;
 pub use sql_union::Executor;
 
 use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};

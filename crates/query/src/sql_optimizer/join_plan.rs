@@ -1,0 +1,1067 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_optimizer.cc (make_join_plan, get_best_combination, make_join_query_block, finalize_table_conditions
+// and what they call), sql/sql_executor.cc (join_read_const_table).
+
+//! From tables and conditions to an order of tables with an access method and a condition for each.
+//! Not here: the range optimizer (a condition on a key whose value is not one is tested on every row), semijoins, derived tables.
+
+use super::Optimizer;
+use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
+use crate::opt_costmodel::TableCosts;
+use crate::optimizer_switch::*;
+use crate::sql_opt_exec_shared::*;
+use crate::sql_planner::TableOrder;
+use errors::HaError;
+use handler::*;
+use item::item_cmpfunc::{ItemFuncIsnull, ItemFuncTrigCond, TrigType};
+use item::*;
+use session::Reported;
+use session::query_options::*;
+
+impl Optimizer<'_, '_> {
+    /// `make_join_plan`
+    pub(crate) fn make_join_plan(&mut self) -> Result<(), Reported> {
+        self.init_planner_arrays()?;
+        let outer_join = self.r.lex[self.block].outer_join;
+        if outer_join != 0 {
+            self.propagate_dependencies();
+            for i in 0..self.j.tabs.len() {
+                self.j.tabs[i].key_dependent = self.j.tabs[i].dependent;
+            }
+        }
+        let mut sargables = Vec::new();
+        if self.j.where_cond.is_some() || outer_join != 0 {
+            sargables = self.update_ref_and_keys(self.j.where_cond, !outer_join);
+        }
+        if self.r.lex[self.block].active_options & OPTION_NO_CONST_TABLES == 0 {
+            self.extract_const_tables()?;
+            self.extract_func_dependent_tables()?;
+        }
+        if self.j.const_tables > 0 {
+            self.update_sargable_from_const(&sargables);
+        }
+        self.estimate_rowcount()?;
+        if !self.j.plan_is_const() {
+            self.optimize_keyuse();
+        }
+        self.j.allow_outer_refs = true;
+        TableOrder::new(self).choose_table_order()?;
+        self.r.thd.check_killed()?;
+        self.r.thd.check_error()?;
+        if !self.j.plan_is_const() {
+            let limit = self.r.lex[self.expression].select_limit_cnt;
+            self.j.best_rowcount = self.j.best_rowcount.min(limit);
+        }
+        self.get_best_combination();
+        if self.j.const_table_map != self.j.found_const_table_map {
+            self.j.zero_result_cause = Some("no matching row in const table");
+        }
+        Ok(())
+    }
+
+    /// `build_bitmap_for_nested_joins`
+    fn build_bitmap_for_nested_joins(&mut self, nest: &[TableId], mut first_unused: u32) -> u32 {
+        for &t in nest {
+            let is_outer = self.r.lex[t].join_cond.is_some();
+            let Some(nest) = &mut self.r.lex[t].nested_join else {
+                continue;
+            };
+            (nest.nj_map, nest.nj_total, nest.nj_counter) = (0, 0, 0);
+            if is_outer {
+                nest.nj_map = 1 << first_unused;
+                nest.nj_total = nest.tables.len() as u32;
+                first_unused += 1;
+            }
+            let tables = nest.tables.clone();
+            first_unused = self.build_bitmap_for_nested_joins(&tables, first_unused);
+        }
+        first_unused
+    }
+
+    /// The nests around a table, from the inside out.
+    pub(crate) fn embeddings(&self, table: TableId) -> Vec<TableId> {
+        std::iter::successors(self.r.lex[table].embedding, |&t| self.r.lex[t].embedding).collect()
+    }
+
+    fn init_planner_arrays(&mut self) -> Result<(), Reported> {
+        let nest = self.r.lex[self.block].table_nest.clone();
+        self.build_bitmap_for_nested_joins(&nest, 0);
+        for (i, table) in self.r.lex[self.block].leaf_tables.clone().into_iter().enumerate() {
+            let flags = HA_STATUS_VARIABLE | HA_STATUS_NO_LOCK | HA_STATUS_CONST_WHEN_UPDATED;
+            let open = &mut self.r.tables[table];
+            open.nullable = self.r.lex[table].nullable;
+            if let Err(e) = open.info(self.r.thd, flags) {
+                return Err(open.print_error(self.r.thd, e));
+            }
+            let t = &self.r.lex[table];
+            self.j.all_table_map |= t.map;
+            let mut tab = JoinTab {
+                table: Some(table),
+                is_table_ref: true,
+                idx: i,
+                dependent: t.dep_tables,
+                join_cond_ref: Some(table),
+                ..Default::default()
+            };
+            let embeddings = self.embeddings(table);
+            if !embeddings.is_empty() || t.join_cond.is_some() {
+                for &e in &embeddings {
+                    tab.embedding_map |= self.r.lex[e].nested_join.as_ref().unwrap().nj_map;
+                    tab.dependent |= self.r.lex[e].dep_tables;
+                }
+            }
+            self.j.tabs.push(tab);
+            self.j.best_ref.push(i);
+            self.j.map2table.push(i);
+        }
+        self.j.tables = self.j.tabs.len();
+        self.j.primary_tables = self.j.tables;
+        self.j.positions = vec![Position::default(); self.j.tables];
+        self.j.best_positions = self.j.positions.clone();
+        Ok(())
+    }
+
+    /// `propagate_dependencies`
+    fn propagate_dependencies(&mut self) {
+        for _ in 0..self.j.tabs.len() {
+            for i in 0..self.j.tabs.len() {
+                let (map, dependent) = (self.map_of(i), self.j.tabs[i].dependent);
+                for tab in &mut self.j.tabs {
+                    if tab.dependent & map != 0 {
+                        tab.dependent |= dependent;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn map_of(&self, tab: usize) -> TableMap {
+        match self.j.tabs[tab].table {
+            Some(table) if self.j.tabs[tab].is_table_ref => self.r.lex[table].map,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn join_cond(&self, tab: usize) -> Option<ItemId> {
+        self.r.lex[self.j.tabs[tab].join_cond_ref?].join_cond
+    }
+
+    /// `stats.records`
+    pub(crate) fn stats_records(&self, tab: usize) -> u64 {
+        self.r.tables[self.j.tabs[tab].table()].file.stats().records
+    }
+
+    fn records_are_exact(&self, tab: usize) -> bool {
+        self.r.tables[self.j.tabs[tab].table()].state.cached_table_flags & HA_STATS_RECORDS_IS_EXACT != 0
+    }
+
+    /// `mark_const_table`: the table is read now, and first in the plan.
+    fn mark_const_table(&mut self, tab: usize, key: Option<usize>) {
+        let n = self.j.const_tables;
+        self.j.positions[n] = Position {
+            tab,
+            key,
+            rows_fetched: 1.0,
+            filter_effect: 1.0,
+            prefix_rowcount: 1.0,
+            ..Default::default()
+        };
+        let at = self.j.best_ref.iter().position(|&t| t == tab).unwrap();
+        self.j.best_ref[n..=at].rotate_right(1);
+        self.j.tabs[tab].join_type = if key.is_some() {
+            JoinType::Const
+        } else {
+            JoinType::System
+        };
+        self.j.const_table_map |= self.map_of(tab);
+        self.j.const_tables += 1;
+        // `Item_field::used_tables` asks `TABLE::const_table`.
+        let table = self.j.tabs[tab].table;
+        for id in (0..self.r.items.len()).map(ItemId) {
+            let item = &mut self.r.items[id];
+            if matches!(&item.kind, ItemKind::Field(f) if f.table == table && f.ident.depended_from.is_none()) {
+                item.base.used_tables = 0;
+                item.base.not_null_tables = 0;
+            }
+        }
+        if let Some(cond) = self.j.where_cond {
+            self.r.items.update_used_tables(cond);
+        }
+        for i in 0..self.r.lex.table_refs.len() {
+            if let Some(cond) = self.r.lex.table_refs[i].join_cond {
+                self.r.items.update_used_tables(cond);
+            }
+        }
+        for i in 0..self.j.keyuses.len() {
+            let val = self.j.keyuses[i].val;
+            self.r.items.update_used_tables(val);
+        }
+    }
+
+    /// `extract_const_tables`: tables with one row or none.
+    fn extract_const_tables(&mut self) -> Result<(), Reported> {
+        for tab in 0..self.j.tabs.len() {
+            let table = self.j.tabs[tab].table();
+            if !self.records_are_exact(tab) || !self.embeddings(table).is_empty() {
+                continue;
+            }
+            let records = self.stats_records(tab);
+            let is_const = if self.join_cond(tab).is_some() {
+                records == 0
+            } else {
+                (self.r.tables[table].share.system || records <= 1) && self.j.tabs[tab].dependent == 0
+            };
+            if is_const {
+                self.mark_const_table(tab, None);
+            }
+        }
+        for n in 0..self.j.const_tables {
+            let tab = self.j.positions[n].tab;
+            if self.join_read_const_table(tab, n)? {
+                self.j.found_const_table_map |= self.map_of(tab);
+            }
+        }
+        Ok(())
+    }
+
+    /// `extract_func_dependent_tables`: tables of which a unique key with constant values gives one row at most.
+    fn extract_func_dependent_tables(&mut self) -> Result<(), Reported> {
+        'again: loop {
+            let (mut ref_changed, mut found_ref) = (false, 0);
+            let mut at = self.j.const_tables;
+            while at < self.j.tabs.len() {
+                let tab = self.j.best_ref[at];
+                at += 1;
+                let table = self.j.tabs[tab].table();
+                let has_join_cond = self.join_cond(tab).is_some();
+                let nested = !self.embeddings(table).is_empty();
+                let first = self.j.tabs[tab].keyuse;
+                if let Some(first) = first.filter(|_| has_join_cond && self.j.tabs[tab].embedding_map == 0) {
+                    for i in self.uses_of(first) {
+                        let u = self.j.keyuses[i].clone();
+                        let used = self.r.items[u.val].base.used_tables;
+                        if used & !self.j.const_table_map == 0
+                            && u.null_rejecting
+                            && self.r.eval(|cx| cx.is_null(u.val))?
+                        {
+                            self.r.tables[table].set_null_row();
+                            self.j.found_const_table_map |= self.map_of(tab);
+                            self.mark_const_table(tab, Some(i));
+                            continue 'again;
+                        }
+                    }
+                }
+                let dependent = self.j.tabs[tab].dependent;
+                if dependent != 0 {
+                    if dependent & !self.j.const_table_map != 0 {
+                        found_ref |= dependent;
+                        continue;
+                    }
+                    if self.stats_records(tab) <= 1 && self.records_are_exact(tab) && !nested {
+                        self.mark_const_table(tab, None);
+                        if self.join_read_const_table(tab, self.j.const_tables - 1)? {
+                            self.j.found_const_table_map |= self.map_of(tab);
+                        }
+                        continue;
+                    }
+                }
+                let Some(first) = first else {
+                    continue;
+                };
+                let uses: Vec<usize> = self.uses_of(first).collect();
+                let share = self.r.tables[table].share.clone();
+                let by_key = uses.chunk_by(|&a, &b| self.j.keyuses[a].key == self.j.keyuses[b].key);
+                for uses in by_key.map(<[_]>::to_vec).collect::<Vec<_>>() {
+                    let key = self.j.keyuses[uses[0]].key;
+                    self.j.tabs[tab].keys |= 1 << key;
+                    let (mut refs, mut const_ref, mut eq_part) = (0, 0u64, 0u64);
+                    for &i in &uses {
+                        let u = &self.j.keyuses[i];
+                        if !matches!(self.kind(u.val), ItemKind::Null) && u.optimize == 0 {
+                            if u.used_tables & !self.j.found_const_table_map == 0 {
+                                const_ref |= 1 << u.keypart;
+                            } else {
+                                refs |= u.used_tables;
+                            }
+                            eq_part |= 1 << u.keypart;
+                        }
+                    }
+                    let info = &share.keys[key as usize];
+                    let all_parts = make_prev_keypart_map(info.user_defined_key_parts.into());
+                    let blocked = self.r.tables[table].state.cached_table_flags & HA_BLOCK_CONST_TABLE != 0;
+                    if eq_part & all_parts != all_parts || nested || blocked {
+                        continue;
+                    }
+                    if info.flags & HA_NOSAME == 0 {
+                        if const_ref == eq_part {
+                            self.j.tabs[tab].const_keys |= 1 << key;
+                        }
+                    } else if const_ref == eq_part {
+                        ref_changed = true;
+                        self.mark_const_table(tab, Some(uses[0]));
+                        let n = self.j.const_tables - 1;
+                        self.j.tabs[tab].position = Some(self.j.positions[n].clone());
+                        self.create_ref_for_key(tab, uses[0], self.j.found_const_table_map)?;
+                        if self.join_read_const_table(tab, n)? {
+                            self.j.found_const_table_map |= self.map_of(tab);
+                        }
+                        break;
+                    } else {
+                        found_ref |= refs;
+                    }
+                }
+            }
+            if self.j.const_table_map & found_ref == 0 || !ref_changed {
+                return Ok(());
+            }
+        }
+    }
+
+    /// `join_read_const_table`: reads the one row; `false`: there is none.
+    fn join_read_const_table(&mut self, tab: usize, position: usize) -> Result<bool, Reported> {
+        let table = self.j.tabs[tab].table();
+        let found = if self.j.tabs[tab].join_type == JoinType::System {
+            self.read_const(tab, None)?
+        } else {
+            let key = self.j.tabs[tab].lookup.key.unwrap();
+            if self.r.lex[table].covering_keys >> key & 1 != 0 {
+                self.r.tables[table].set_keyread(true);
+                self.j.tabs[tab].index = key;
+            }
+            let found = self.read_const(tab, Some(key));
+            self.r.tables[table].set_keyread(false);
+            found?
+        };
+        if !found {
+            let p = &mut self.j.positions[position];
+            (p.filter_effect, p.rows_fetched, p.prefix_rowcount, p.ref_depend_map) = (1.0, 0.0, 0.0, 0);
+            if !self.r.lex[table].outer_join {
+                return Ok(false);
+            }
+        }
+        if let Some(cond) = self.join_cond(tab)
+            && !self.r.tables[table].null_row
+        {
+            let holds = self.r.eval(|cx| cx.val_int(cond))?.unwrap_or(0) != 0;
+            self.r.thd.check_error()?;
+            if !holds {
+                self.r.tables[table].set_null_row();
+            }
+        }
+        if let Some(cond) = self.j.where_cond {
+            self.update_const_equal_items(cond)?;
+        }
+        for i in 0..self.r.lex.table_refs.len() {
+            if let Some(cond) = self.r.lex.table_refs[i].join_cond {
+                self.update_const_equal_items(cond)?;
+            }
+        }
+        // With a row of NULLs it is found as well, in an outer join.
+        Ok(true)
+    }
+
+    /// `read_system`, `read_const`
+    fn read_const(&mut self, tab: usize, key: Option<u32>) -> Result<bool, Reported> {
+        let id = self.j.tabs[tab].table();
+        let mut lookup = std::mem::take(&mut self.j.tabs[tab].lookup);
+        let read = match key {
+            None => {
+                let table = &mut self.r.tables[id];
+                table.ha_rnd_init(self.r.thd, true).and_then(|()| {
+                    loop {
+                        match table.ha_rnd_next(self.r.thd) {
+                            Err(HaError::RECORD_DELETED) => {}
+                            read => break read,
+                        }
+                    }
+                })
+            }
+            Some(key) => {
+                let possible = self.r.eval(|cx| crate::iterators::construct_lookup(cx, &mut lookup))?;
+                if possible {
+                    let table = &mut self.r.tables[id];
+                    let parts = make_prev_keypart_map(lookup.key_parts);
+                    table.ha_index_init(self.r.thd, key, false).and_then(|()| {
+                        let info = &table.share.clone().keys[key as usize];
+                        let range = info.range(&lookup.key_buff.buf, parts, RkeyFunction::ReadKeyExact);
+                        table.ha_index_read(self.r.thd, range)
+                    })
+                } else {
+                    Err(HaError::KEY_NOT_FOUND)
+                }
+            }
+        };
+        self.j.tabs[tab].lookup = lookup;
+        let table = &mut self.r.tables[id];
+        let _ = table.ha_index_or_rnd_end();
+        match read {
+            Ok(()) => {
+                table.store_record();
+                Ok(true)
+            }
+            Err(HaError::KEY_NOT_FOUND | HaError::END_OF_FILE) => {
+                table.set_no_row();
+                table.restore_default_values();
+                table.set_null_row();
+                Ok(false)
+            }
+            Err(e) => Err(table.print_error(self.r.thd, e)),
+        }
+    }
+
+    /// `update_const_equal_items`: the columns of a table that was read are constants now.
+    fn update_const_equal_items(&mut self, cond: ItemId) -> Result<(), Reported> {
+        if let ItemKind::Cond(c) = self.kind(cond) {
+            for item in c.list.clone() {
+                self.update_const_equal_items(item)?;
+            }
+            self.r.items.gather_used_tables(cond);
+        } else if self.functype(cond) == Some(Functype::MultiEq) {
+            let had_const = self.multi_eq(cond).1.is_some();
+            self.multi_eq_update_const(cond)?;
+            if !had_const && self.multi_eq(cond).1.is_some() {
+                for field in self.multi_eq(cond).0.to_vec() {
+                    let (table, index) = self.field_pos(field);
+                    let field = &self.r.tables[table].share.fields[index as usize];
+                    let possible = field.key_start & self.r.lex[table].keys_in_use_for_query;
+                    let Some(tab) = self.tab_of(table) else {
+                        continue;
+                    };
+                    self.j.tabs[tab].const_keys |= possible;
+                    self.j.tabs[tab].keys |= possible;
+                    let Some(first) = self.j.tabs[tab].keyuse else {
+                        continue;
+                    };
+                    let share = self.r.tables[table].share.clone();
+                    for i in self.uses_of(first) {
+                        let (key, part) = (self.j.keyuses[i].key, self.j.keyuses[i].keypart);
+                        let of_key = &share.keys[key as usize].key_part[part as usize];
+                        if possible >> key & 1 != 0 && of_key.field_index == index {
+                            self.j.tabs[tab].set_const_key_part(key, part);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `estimate_rowcount`
+    fn estimate_rowcount(&mut self) -> Result<(), Reported> {
+        for tab in 0..self.j.tabs.len() {
+            let table = self.j.tabs[tab].table();
+            let open = &self.r.tables[table];
+            if matches!(self.j.tabs[tab].join_type, JoinType::System | JoinType::Const) {
+                let seek = open.page_read_cost(1.0);
+                let t = &mut self.j.tabs[tab];
+                (t.records, t.found_records, t.worst_seeks, t.read_time) = (1, 1, seek, seek);
+                continue;
+            }
+            let records = open.file.stats().records;
+            let scan = open.table_scan_cost();
+            // `find_worst_seeks`
+            let worst = open.page_read_cost(records as f64 / 10.0).min(scan * 3.0);
+            let worst = worst.max(open.page_read_cost(2.0));
+            let t = &mut self.j.tabs[tab];
+            (t.records, t.found_records, t.worst_seeks, t.read_time) = (records, records, worst, scan);
+            let Some(cond) = self.join_cond(tab) else {
+                continue;
+            };
+            let is_false = self.r.items[cond].base.const_item()
+                && t_is_free(self.j.tabs[tab].const_keys)
+                && self.r.eval(|cx| cx.val_int(cond))?.unwrap_or(0) == 0;
+            if is_false && self.embeddings(table).is_empty() {
+                self.mark_const_table(tab, None);
+                self.j.tabs[tab].join_type = JoinType::Const;
+                self.j.found_const_table_map |= self.map_of(tab);
+                self.r.tables[table].set_null_row();
+            }
+        }
+        Ok(())
+    }
+
+    fn optimize_keyuse(&mut self) {
+        for i in 0..self.j.keyuses.len() {
+            let used = self.j.keyuses[i].used_tables;
+            let map = used & !(self.j.const_table_map | PSEUDO_TABLE_BITS);
+            let mut rows = u64::MAX;
+            if map.count_ones() == 1 {
+                rows = self.stats_records(map.trailing_zeros() as usize).max(100);
+            }
+            if used == OUTER_REF_TABLE_BIT {
+                rows = 1;
+            }
+            self.j.keyuses[i].ref_table_rows = rows;
+        }
+    }
+
+    /// `get_best_combination`: the tables in the order of the plan, and what follows from it.
+    fn get_best_combination(&mut self) {
+        for i in 0..self.j.tables {
+            let position = self.j.best_positions[i].clone();
+            let tab = position.tab;
+            self.j.best_ref[i] = tab;
+            let t = &mut self.j.tabs[tab];
+            t.idx = i;
+            if !matches!(t.join_type, JoinType::Const | JoinType::System) {
+                t.join_type = if position.key.is_some() {
+                    JoinType::Ref
+                } else {
+                    JoinType::All
+                };
+            }
+            t.position = Some(position);
+        }
+        if !self.j.plan_is_const() {
+            self.set_prefix_tables();
+            self.adjust_access_methods();
+        }
+        if self.r.lex[self.block].outer_join != 0 {
+            self.make_outerjoin_info();
+        }
+    }
+
+    /// `set_prefix_tables`
+    fn set_prefix_tables(&mut self) {
+        let mut current = self.j.const_table_map
+            | if self.j.allow_outer_refs {
+                OUTER_REF_TABLE_BIT
+            } else {
+                0
+            };
+        let mut previous = 0;
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            current |= self.map_of(tab);
+            self.j.tabs[tab].set_prefix_tables(current, previous);
+            previous = current;
+        }
+        let last = self.j.best_ref[self.j.tables - 1];
+        self.j.tabs[last].add_prefix_tables(RAND_TABLE_BIT);
+    }
+
+    /// `adjust_access_methods`: an index with all the columns is read instead of the table.
+    fn adjust_access_methods(&mut self) {
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            let table = self.j.tabs[tab].table();
+            let covering = self.r.lex[table].covering_keys;
+            if self.j.tabs[tab].join_type == JoinType::All && covering != 0 {
+                self.j.tabs[tab].index = find_shortest_key(&self.r.tables[table], covering);
+                self.j.tabs[tab].join_type = JoinType::IndexScan;
+            }
+        }
+    }
+
+    /// `make_outerjoin_info`: which tables of the plan are the first and the last of the inner side of each outer join.
+    fn make_outerjoin_info(&mut self) {
+        self.reset_nj_counters();
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            let table = self.j.tabs[tab].table();
+            let embeddings = self.embeddings(table);
+            let first_nested = |o: &Self, nest: TableId| o.r.lex[nest].nested_join.as_ref().unwrap().first_nested;
+            if self.r.lex[table].outer_join {
+                let upper = embeddings.first().map(|&e| first_nested(self, e));
+                let t = &mut self.j.tabs[tab];
+                (t.first_inner, t.last_inner, t.first_upper) = (Some(i), Some(i), upper);
+                t.join_cond_ref = Some(table);
+                t.cond_equal = self.j.table_cond_equal.get(&table).copied();
+            }
+            for (n, &nest) in embeddings.iter().enumerate() {
+                if self.r.lex[nest].join_cond.is_none() {
+                    continue;
+                }
+                let upper = embeddings.get(n + 1).map(|&e| first_nested(self, e));
+                let j = self.r.lex[nest].nested_join.as_mut().unwrap();
+                if j.nj_counter == 0 {
+                    j.first_nested = i;
+                    let t = &mut self.j.tabs[tab];
+                    t.join_cond_ref = Some(nest);
+                    t.cond_equal = self.j.table_cond_equal.get(&nest).copied();
+                    if upper.is_some() {
+                        t.first_upper = upper;
+                    }
+                }
+                self.j.tabs[tab].first_inner.get_or_insert(j.first_nested);
+                j.nj_counter += 1;
+                if j.nj_counter < j.nj_total {
+                    break;
+                }
+                let first = self.j.best_ref[j.first_nested];
+                self.j.tabs[first].last_inner = Some(i);
+            }
+        }
+    }
+
+    pub(crate) fn reset_nj_counters(&mut self) {
+        for t in &mut self.r.lex.table_refs {
+            if let Some(nest) = &mut t.nested_join {
+                nest.nj_counter = 0;
+            }
+        }
+    }
+
+    /// `init_ref_access`, `update_depend_map`
+    pub(crate) fn init_ref_access(&mut self) -> Result<(), Reported> {
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            if self.j.tabs[tab].join_type == JoinType::Ref {
+                let key = self.j.tabs[tab].pos().key.unwrap();
+                self.create_ref_for_key(tab, key, self.j.tabs[tab].prefix_tables)?;
+            }
+        }
+        for i in 0..self.j.tables {
+            let tab = self.j.best_ref[i];
+            let items = &self.r.items;
+            let used = self.j.tabs[tab].lookup.items.iter();
+            let used = used.fold(0, |all, &i| all | items[i].base.used_tables) & !PSEUDO_TABLE_BITS;
+            self.j.tabs[tab].lookup.depend_map = used | self.depends_through(used);
+        }
+        Ok(())
+    }
+
+    /// The tables that those in `used` are looked up by.
+    pub(crate) fn depends_through(&self, used: TableMap) -> TableMap {
+        let tabs = (0..self.j.map2table.len()).filter(|t| used >> t & 1 != 0);
+        tabs.fold(0, |all, t| all | self.j.tabs[self.j.map2table[t]].lookup.depend_map)
+    }
+
+    /// `add_not_null_conds`: a row whose column is NULL has no match in a table that is looked up by it.
+    fn add_not_null_conds(&mut self) -> Result<(), Reported> {
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            let t = &self.j.tabs[tab];
+            let by_key = matches!(t.join_type, JoinType::Ref | JoinType::EqRef | JoinType::RefOrNull);
+            if !by_key || self.r.lex[t.table()].nullable {
+                continue;
+            }
+            let (items, null_rejecting) = (t.lookup.items.clone(), t.lookup.null_rejecting);
+            for (part, item) in items.into_iter().enumerate() {
+                let item = self.r.items.real_item(item);
+                if null_rejecting >> part & 1 == 0
+                    || !matches!(self.kind(item), ItemKind::Field(_))
+                    || !self.r.items[item].base.nullable
+                {
+                    continue;
+                }
+                let Some(referred) = self.tab_of(self.field_pos(item).0) else {
+                    continue;
+                };
+                if self.has_not_null_predicate(self.j.tabs[referred].condition, item) {
+                    continue;
+                }
+                let mut not_null = self
+                    .r
+                    .items
+                    .add(Item::func(Box::new(ItemFuncIsnull::new(true)), [item]));
+                self.r.fix_fields(&mut not_null)?;
+                self.and_with_condition(referred, Some(not_null));
+            }
+        }
+        Ok(())
+    }
+
+    fn has_not_null_predicate(&self, cond: Option<ItemId>, field: ItemId) -> bool {
+        let Some(cond) = cond else {
+            return false;
+        };
+        match self.kind(cond) {
+            ItemKind::Cond(c) if c.is_and => c.list.iter().any(|&c| self.has_not_null_predicate(Some(c), field)),
+            ItemKind::Func(f) => f.imp.functype() == Functype::Isnotnull && f.args[0] == field,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn and_with_condition(&mut self, tab: usize, cond: Option<ItemId>) {
+        self.j.tabs[tab].condition = self.and_conditions(self.j.tabs[tab].condition, cond);
+    }
+
+    /// `make_join_query_block`: gives each table the part of WHERE that can be tested with its row; `false`: a constant part does not hold.
+    pub(crate) fn make_join_query_block(&mut self) -> Result<bool, Reported> {
+        self.add_not_null_conds()?;
+        let cond = self.j.where_cond;
+        if let Some(cond) = cond {
+            self.r.items.update_used_tables(cond);
+            if self.j.plan_is_const() && Some(self.expression) == self.r.lex.unit {
+                self.j.const_table_map |= RAND_TABLE_BIT;
+            }
+            let mut const_cond = self.make_cond_for_table(cond, self.j.const_table_map, 0, true)?;
+            for i in 0..self.j.const_tables {
+                let own = self.j.tabs[self.j.best_ref[i]].condition;
+                const_cond = self.and_conditions(const_cond, own);
+            }
+            if let Some(const_cond) = const_cond
+                && self.evaluate_during_optimization(const_cond)
+            {
+                let holds = self.r.eval(|cx| cx.val_int(const_cond))?.unwrap_or(0) != 0;
+                self.r.thd.check_error()?;
+                if !holds {
+                    return Ok(false);
+                }
+                let used = self.r.items[cond].base.used_tables;
+                if self.j.plan_is_const() && used & !self.j.const_table_map == 0 && !self.is_expensive(cond) {
+                    self.j.where_cond = None;
+                }
+            }
+        }
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            let t = &self.j.tabs[tab];
+            let (prefix, added, first_inner, own) = (t.prefix_tables, t.added_tables, t.first_inner, t.condition);
+            let mut tmp = match cond {
+                Some(cond) => self.make_cond_for_table(cond, prefix, added, false)?,
+                None => None,
+            };
+            tmp = self.and_conditions(tmp, own);
+            if let Some(c) = tmp {
+                tmp = Some(self.add_found_match_trig_cond(first_inner, c, None));
+            }
+            self.j.tabs[tab].condition = tmp.filter(|_| cond.is_some());
+            self.attach_join_conditions(i)?;
+        }
+        Ok(true)
+    }
+
+    /// `add_found_match_trig_cond`: WHERE is not tested for an inner table before its outer join has found a match.
+    fn add_found_match_trig_cond(&mut self, mut idx: Option<usize>, mut cond: ItemId, root: Option<usize>) -> ItemId {
+        while let Some(i) = idx.filter(|_| idx != root) {
+            cond = self.trig_cond(cond, i, TrigType::FoundMatch);
+            idx = self.j.tabs[self.j.best_ref[i]].first_upper;
+        }
+        cond
+    }
+
+    /// `attach_join_conditions`: the ON conditions of the outer joins whose last inner table is number `last_tab`.
+    fn attach_join_conditions(&mut self, last_tab: usize) -> Result<(), Reported> {
+        let mut first_inner = self.j.tabs[self.j.best_ref[last_tab]].first_inner;
+        while let Some(first) = first_inner {
+            let t = self.j.best_ref[first];
+            if self.j.tabs[t].last_inner != Some(last_tab) {
+                break;
+            }
+            let join_cond = self.join_cond(t).expect("an outer join has a condition");
+            if let Some(cond) = self.make_cond_for_table(join_cond, self.j.const_table_map, 0, false)? {
+                let cond = self.trig_cond(cond, first, TrigType::IsNotNullCompl);
+                self.and_with_condition(t, Some(cond));
+            }
+            for i in first..=last_tab {
+                let inner = self.j.best_ref[i];
+                let (mut prefix, mut added) = (self.j.tabs[inner].prefix_tables, self.j.tabs[inner].added_tables);
+                if i == first {
+                    added = prefix;
+                }
+                if i == last_tab {
+                    prefix |= RAND_TABLE_BIT;
+                    added |= RAND_TABLE_BIT;
+                }
+                let Some(cond) = self.make_cond_for_table(join_cond, prefix, added, false)? else {
+                    continue;
+                };
+                let cond = self.add_found_match_trig_cond(self.j.tabs[inner].first_inner, cond, Some(first));
+                let cond = self.trig_cond(cond, first, TrigType::IsNotNullCompl);
+                self.and_with_condition(inner, Some(cond));
+            }
+            first_inner = self.j.tabs[t].first_upper;
+        }
+        Ok(())
+    }
+
+    /// `finalize_table_conditions`: without what looking a row up by its key has made sure of.
+    pub(crate) fn finalize_table_conditions(&mut self) -> Result<(), Reported> {
+        for i in self.j.const_tables..self.j.primary_tables {
+            let tab = self.j.best_ref[i];
+            let Some(cond) = self.j.tabs[tab].condition else {
+                continue;
+            };
+            let null_extended = self.r.lex[self.block].outer_join & !self.map_of(tab);
+            let cond = self.reduce_cond_for_table(cond, null_extended)?;
+            if let Some(cond) = cond {
+                self.r.items.update_used_tables(cond);
+            }
+            self.j.tabs[tab].condition = match cond {
+                Some(cond) => Some(self.cache_const_expr(cond)?),
+                None => None,
+            };
+        }
+        if let Some(having) = self.j.having_cond {
+            self.j.having_cond = Some(self.cache_const_expr(having)?);
+        }
+        Ok(())
+    }
+
+    /// `cache_const_expr_analyzer`, `cache_const_expr_transformer`: a constant expression is computed once.
+    fn cache_const_expr(&mut self, id: ItemId) -> Result<ItemId, Reported> {
+        let item = &self.r.items[id];
+        let real = &self.r.items[self.r.items.real_item(id)];
+        let is_plain = item.basic_const_item()
+            || real.basic_const_item()
+            || matches!(
+                real.kind,
+                ItemKind::Field(_)
+                    | ItemKind::Subselect(_)
+                    | ItemKind::Row(_)
+                    | ItemKind::Cache(_)
+                    | ItemKind::Param(_)
+            );
+        if item.base.const_for_execution() && !is_plain {
+            let cache = self.r.items.new_cache(id);
+            return Ok(cache);
+        }
+        if matches!(item.kind, ItemKind::Subselect(_) | ItemKind::Ref(_) | ItemKind::Sum(_)) {
+            return Ok(id);
+        }
+        for (i, child) in self.args(id).into_iter().enumerate() {
+            let new = self.cache_const_expr(child)?;
+            if new != child {
+                self.r.items.set_child(id, i, new);
+            }
+        }
+        Ok(id)
+    }
+
+    /// `reduce_cond_for_table`
+    fn reduce_cond_for_table(&mut self, cond: ItemId, mut null_extended: TableMap) -> Result<Option<ItemId>, Reported> {
+        if let ItemKind::Cond(c) = self.kind(cond) {
+            let is_and = c.is_and;
+            let mut kept = Vec::with_capacity(c.list.len());
+            for item in c.list.clone() {
+                match self.reduce_cond_for_table(item, null_extended)? {
+                    Some(item) => kept.push(item),
+                    None if is_and => {}
+                    None => return Ok(None),
+                }
+            }
+            match kept[..] {
+                [] => return Ok(None),
+                [one] if is_and => return Ok(Some(one)),
+                _ => {}
+            }
+            if let ItemKind::Cond(c) = &mut self.r.items[cond].kind {
+                c.list = kept;
+            }
+            return Ok(Some(cond));
+        }
+        match self.functype(cond) {
+            Some(Functype::TrigCond) => {
+                let (idx, trig_type) = self.trigger(cond).unwrap();
+                if trig_type == TrigType::FoundMatch {
+                    let last = self.j.tabs[self.j.best_ref[idx]].last_inner.unwrap();
+                    for i in idx..=last {
+                        null_extended |= self.map_of(self.j.best_ref[i]);
+                    }
+                }
+                let arg = self.args(cond)[0];
+                let Some(new) = self.reduce_cond_for_table(arg, null_extended)? else {
+                    return Ok(None);
+                };
+                self.r.items.set_child(cond, 0, new);
+            }
+            Some(Functype::Eq) => {
+                let args = self.args(cond);
+                let (left, right) = (self.r.items.real_item(args[0]), self.r.items.real_item(args[1]));
+                for (field, other) in [(left, right), (right, left)] {
+                    if matches!(self.kind(field), ItemKind::Field(_))
+                        && self.r.items[field].base.used_tables & null_extended == 0
+                        && self.test_if_ref(field, other)?
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(Some(cond))
+    }
+
+    /// The outer join a trigger condition belongs to, and what turns it on.
+    pub(crate) fn trigger(&self, cond: ItemId) -> Option<(usize, TrigType)> {
+        match self.kind(cond) {
+            ItemKind::Func(f) => {
+                let trig = f.imp.as_any().downcast_ref::<ItemFuncTrigCond>()?;
+                Some((trig.idx, trig.trig_type))
+            }
+            _ => None,
+        }
+    }
+
+    /// `test_if_ref`: every row that is looked up satisfies `field = other`.
+    fn test_if_ref(&mut self, field: ItemId, other: ItemId) -> Result<bool, Reported> {
+        if matches!(self.kind(field), ItemKind::Field(f) if f.ident.depended_from.is_some()) {
+            return Ok(false);
+        }
+        let (table, index) = self.field_pos(field);
+        let Some(tab) = self.tab_of(table) else {
+            return Ok(false);
+        };
+        let t = &self.j.tabs[tab];
+        if self.j.const_table_map & self.map_of(tab) != 0 || t.join_type == JoinType::RefOrNull {
+            return Ok(false);
+        }
+        // `part_of_refkey`
+        let Some(key) = t.lookup.key else {
+            return Ok(false);
+        };
+        let share = self.r.tables[table].share.clone();
+        let parts = share.keys[key as usize].key_part.iter().zip(&t.lookup.items);
+        let mut own = parts.filter(|(p, _)| p.field_index == index && p.key_part_flag & HA_PART_KEY_SEG == 0);
+        let Some((_, &item)) = own.next() else {
+            return Ok(false);
+        };
+        if !self.r.items.eq(item, other) {
+            return Ok(false);
+        }
+        let can_evaluate = self.r.items[other].base.const_for_execution() && self.evaluate_during_optimization(other);
+        self.ref_lookup_subsumes_comparison((table, index), other, can_evaluate)
+    }
+
+    fn ref_lookup_subsumes_comparison(
+        &mut self,
+        (table, index): (TableId, u16),
+        right: ItemId,
+        can_evaluate: bool,
+    ) -> Result<bool, Reported> {
+        let share = self.r.tables[table].share.clone();
+        let field = &share.fields[index as usize];
+        let right = self.r.items.real_item(right);
+        if let Some(other) = self.r.items.field_of(right) {
+            return Ok(field.eq_def(other));
+        }
+        if !can_evaluate || self.r.items[right].base.nullable && self.r.eval(|cx| cx.is_null(right))? {
+            return Ok(false);
+        }
+        let field_type = field.field_type();
+        let text = matches!(field_type, FieldType::String | FieldType::Varchar);
+        if field_type == FieldType::String && field.charset.pad_attribute == strings::Pad::NoPad
+            || text && field.is_binary()
+            || field_type == FieldType::Float && field.dec > 0 && field.dec != DECIMAL_NOT_SPECIFIED
+        {
+            return Ok(false);
+        }
+        // `save_in_field_check_truncation`
+        let is_decimal = self.r.items[right].result_type() == ItemResult::Decimal;
+        let mut row = share.new_record();
+        self.r.eval(|cx| {
+            let status = cx.save_in_field_no_warnings(right, field, Place::Row(&mut row), true);
+            cx.thd.check_error()?;
+            if status != TypeConversionStatus::Ok {
+                return Ok(false);
+            }
+            if is_decimal {
+                let Some(value) = cx.val_decimal(right)? else {
+                    return Ok(false);
+                };
+                let stored = field.val_decimal(cx.thd, &row)?;
+                return Ok(mysys::my_decimal::my_decimal_cmp(&value, &stored).is_eq());
+            }
+            Ok(true)
+        })
+    }
+
+    /// `setup_join_buffering`; `no_jbuf_after`: from this table on rows have to come in order.
+    pub(crate) fn setup_join_buffering(&mut self, i: usize, no_jbuf_after: usize) {
+        let tab = self.j.best_ref[i];
+        self.j.tabs[tab].use_join_cache = JoinCache::None;
+        if i == self.j.const_tables {
+            return;
+        }
+        let buffered = |o: &Self, i: usize| o.j.tabs[o.j.best_ref[i]].use_join_cache != JoinCache::None;
+        let t = &self.j.tabs[tab];
+        // shortcut: batched key access is not used, since no engine here can read several ranges at once yet.
+        let possible = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
+            && i <= no_jbuf_after
+            && t.first_inner.is_none_or(|f| f == i || buffered(self, f))
+            && t.first_upper.is_none_or(|f| buffered(self, f))
+            && matches!(
+                t.join_type,
+                JoinType::All | JoinType::IndexScan | JoinType::Range | JoinType::IndexMerge
+            );
+        if possible {
+            self.j.tabs[tab].use_join_cache = JoinCache::Bnl;
+            return;
+        }
+        // `revise_cache_usage`: the tables of the same outer join before it do not, either.
+        let (mut first_inner, mut end) = (self.j.tabs[tab].first_inner, i);
+        while let Some(first) = first_inner {
+            for k in first..end {
+                let other = self.j.best_ref[k];
+                self.j.tabs[other].use_join_cache = JoinCache::None;
+            }
+            end = first;
+            first_inner = self.j.tabs[self.j.best_ref[first]].first_upper;
+        }
+    }
+
+    /// `make_join_readinfo`: the last touches to the access methods, with the numbers of rows that EXPLAIN shows.
+    pub(crate) fn make_join_readinfo(&mut self) {
+        let j = &self.j;
+        let prep_for_pos =
+            j.need_tmp_before_win || j.select_distinct || !j.group_list.is_empty() || !j.order.is_empty();
+        for i in self.j.const_tables..self.j.primary_tables {
+            let tab = self.j.best_ref[i];
+            let table = self.j.tabs[tab].table();
+            if prep_for_pos {
+                self.r.tables[table].prepare_for_position();
+            }
+            if self.j.tabs[tab].use_join_cache == JoinCache::Bnl {
+                self.j.tabs[tab].op_type = OpType::Bnl;
+            }
+            let filter = self.j.tabs[tab].pos().filter_effect;
+            match self.j.tabs[tab].join_type {
+                JoinType::EqRef | JoinType::RefOrNull | JoinType::Ref => {
+                    let key = self.j.tabs[tab].lookup.key.unwrap();
+                    if self.r.lex[table].covering_keys >> key & 1 != 0 {
+                        self.r.tables[table].set_keyread(true);
+                    }
+                }
+                JoinType::All | JoinType::IndexScan if filter != COND_FILTER_STALE_NO_CONST => {
+                    let records = self.stats_records(tab) as f64;
+                    let p = self.j.tabs[tab].pos_mut();
+                    let rows = std::mem::replace(&mut p.rows_fetched, records);
+                    if filter != COND_FILTER_STALE {
+                        p.filter_effect = if records == 0.0 {
+                            0.0
+                        } else {
+                            filter * (rows / records) as f32
+                        };
+                    }
+                }
+                _ => {}
+            }
+            if self.j.tabs[tab].pos().filter_effect <= COND_FILTER_STALE {
+                let big_selects = self.r.thd.variables.option_bits & OPTION_BIG_SELECTS != 0;
+                let t = &self.j.tabs[tab];
+                let filter = if self.r.lex.is_explain || self.j.select_limit != HA_POS_ERROR && !big_selects {
+                    let key = t.lookup.key.and(t.pos().key);
+                    let before = t.prefix_tables & !self.map_of(tab);
+                    let rows = t.pos().rows_fetched;
+                    self.calculate_condition_filter(tab, key, before, rows, false)
+                } else {
+                    1.0
+                };
+                self.j.tabs[tab].pos_mut().filter_effect = filter;
+            }
+        }
+    }
+}
+
+fn t_is_free(const_keys: u64) -> bool {
+    const_keys == 0
+}
+
+/// `find_shortest_key`
+pub(crate) fn find_shortest_key(table: &Table, usable: u64) -> u32 {
+    let primary = table.share.primary_key;
+    let clustered = table.file.primary_key_is_clustered() && primary != MAX_KEY && usable >> primary & 1 != 0;
+    let clustered = clustered.then_some(primary);
+    let keys = (0..table.share.keys.len() as u32).filter(|&k| usable >> k & 1 != 0 && Some(k) != clustered);
+    let best = keys.min_by_key(|&k| table.share.keys[k as usize].key_length);
+    match (best, clustered) {
+        (Some(k), Some(c))
+            if usize::from(table.share.keys[k as usize].user_defined_key_parts) >= table.share.fields.len() =>
+        {
+            c
+        }
+        (best, clustered) => best.or(clustered).expect("a key is usable"),
+    }
+}

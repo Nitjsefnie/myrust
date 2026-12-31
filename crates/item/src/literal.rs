@@ -163,3 +163,36 @@ fn nr_of_decimals(text: &[u8]) -> u8 {
     }
     digits as u8
 }
+
+impl Items {
+    /// The value of an item as a constant in its place, with its type and name.
+    pub fn add_value(&mut self, of: ItemId, value: CachedValue) -> ItemId {
+        let name = self[of].base.item_name.clone();
+        if matches!(value, CachedValue::Null) {
+            let mut null = Item::null();
+            null.base.item_name = name;
+            return self.add(null);
+        }
+        let base = ItemBase {
+            used_tables: 0,
+            nullable: false,
+            hidden: false,
+            fixed: true,
+            accum_properties: 0,
+            ..self[of].base.clone()
+        };
+        self.add(Item::literal(base, value))
+    }
+
+    /// `clone_item`: of a constant that has its value already.
+    pub fn clone_constant(&mut self, id: ItemId) -> Option<ItemId> {
+        let base = self[id].base.clone();
+        let kind = match &self[id].kind {
+            ItemKind::Literal(l) => ItemKind::Literal(l.clone()),
+            ItemKind::Null => ItemKind::Null,
+            ItemKind::HexBin(s) => ItemKind::HexBin(s.clone()),
+            _ => return None,
+        };
+        Some(self.add(Item { base, kind }))
+    }
+}

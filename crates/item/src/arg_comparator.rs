@@ -101,6 +101,61 @@ impl ArgComparator {
         }
     }
 
+    /// `can_use_as_hash_key`: equal operands have the same key, others another one.
+    pub fn is_hashable(&self) -> bool {
+        !matches!(self.how, Compare::Row(_) | Compare::RealFixed(_)) && self.left.is_none() && self.right.is_none()
+    }
+
+    /// `append_join_key_for_hash_join`: the left or the right operand as bytes that are the same for equal values only.
+    pub fn append_join_key(
+        &self,
+        cx: &mut EvalContext,
+        (left, right): (ItemId, ItemId),
+        of_left: bool,
+        out: &mut Vec<u8>,
+    ) -> Val<()> {
+        let (item, other) = if of_left { (left, right) } else { (right, left) };
+        let number = match &self.how {
+            Compare::String(cs) => {
+                let mut text = Buf::new();
+                if cx.eval_string_arg(cs, item, &mut text)?.is_none() {
+                    return Ok(None);
+                }
+                let mut bytes = text.as_bytes();
+                if cs.pad_attribute == strings::Pad::PadSpace {
+                    bytes = &bytes[..cs.lengthsp(bytes)];
+                }
+                let start = out.len() + 4;
+                out.resize(start + cs.strnxfrmlen(bytes.len().max(1)), 0);
+                let length = cs.strnxfrm(&mut out[start..], bytes.len() as u32, bytes, 0);
+                out.truncate(start + length);
+                out[start - 4..start].copy_from_slice(&(length as u32).to_le_bytes());
+                return Ok(Some(()));
+            }
+            Compare::Int => cx.val_int(item)?,
+            Compare::Decimal => {
+                let Some(value) = cx.val_decimal(item)? else {
+                    return Ok(None);
+                };
+                // Without the zeros at its end, which make no difference.
+                let mut text = Buf::new();
+                cx.decimal_to_string(&value, 30, my_charset_bin, &mut text);
+                out.extend(text.as_bytes());
+                out.push(0);
+                return Ok(Some(()));
+            }
+            Compare::Real => cx.val_real(item)?.map(|v| (v + 0.0).to_bits() as i64),
+            Compare::Time => cx.val_time(item)?.map(|v| v.for_comparison()),
+            Compare::Date => cx.val_date(item, 0)?.map(|v| v.for_comparison().into()),
+            Compare::Datetime(of_l, of_r) => {
+                let how = if of_left { *of_l } else { *of_r };
+                moment(cx, how, item, other)?
+            }
+            Compare::RealFixed(_) | Compare::Row(_) => unreachable!("asked by is_hashable"),
+        };
+        Ok(number.map(|n| out.extend(n.to_le_bytes())))
+    }
+
     /// `set_cmp_func`: `name` and `null_safe` are of the function that compares. Constant operands may be converted.
     pub fn new(
         cx: &mut ResolveContext,

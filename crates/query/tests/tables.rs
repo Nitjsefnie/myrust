@@ -99,6 +99,8 @@ fn rows(bytes: &[u8]) -> Vec<String> {
 #[derive(Default)]
 struct Database {
     tables: Vec<(String, Box<Table>)>,
+    /// Its own for each test: the engine knows a table by its path, whoever has made it.
+    path: &'static str,
 }
 
 impl Database {
@@ -109,7 +111,7 @@ impl Database {
         let mut share = common::table_of(thd, engine.clone(), RowType::Default, &types, &keys);
         share.db = "executor".to_owned();
         share.table_name = name.to_owned();
-        share.normalized_path = format!("./executor/{name}");
+        share.normalized_path = format!("./{}/{name}", self.path);
         for field in &mut share.fields {
             (field.db_name, field.table_name) = ("executor".into(), name.into());
         }
@@ -255,9 +257,12 @@ fn is_same_but_for_order(found: &[&String], expected: &[&str], sql: &str) -> boo
 }
 
 /// Which letters of the file are compared.
-fn check_file(cases: &str, compared: &str) {
+fn check_file(path: &'static str, cases: &str, compared: &str) {
     let mut thd = Thd::new(1);
-    let mut database = Database::default();
+    let mut database = Database {
+        path,
+        ..Default::default()
+    };
     let (mut count, mut wrong, mut unsupported) = (0, Vec::new(), 0);
     let mut lines = cases.lines().peekable();
     let mut create = String::new();
@@ -329,5 +334,16 @@ fn common_session(thd: &mut Thd) {
 
 #[test]
 fn scan() {
-    check_file(include_str!("scan.tsv"), "EA");
+    check_file("scan", include_str!("scan.tsv"), &compared("EAW"));
+}
+
+#[test]
+fn join() {
+    // Not the warnings: values of another type are converted at other moments in some plans, 30 of 900 queries.
+    check_file("join", include_str!("join.tsv"), &compared("EA"));
+}
+
+/// `COMPARED=C`, … asks for other lines.
+fn compared(letters: &str) -> String {
+    std::env::var("COMPARED").unwrap_or(letters.to_owned())
 }

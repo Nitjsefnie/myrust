@@ -5,7 +5,8 @@ Usage: tools/query_cases.py GROUP OUT.tsv [SEED]
 
 A line is a letter and its values, parted by tabs: `T` name, columns, keys (the columns parted by `;`): a table begins; `R` its name and a row;
 `F` all rows are there; `Q` a query; then what it gives: `C` cost and Handler_read_% (first, key, last, next, prev, rnd, rnd_next),
-`E` the error, `A` a row, `W` a warning, `X` a line of EXPLAIN. NULL is written `\\N`."""
+`E` the error, `A` a row, `W` a warning, `X` a line of EXPLAIN FORMAT=TRADITIONAL, `Y` the
+one of FORMAT=TREE. NULL is written `\\N`."""
 
 import random
 import sys
@@ -65,7 +66,7 @@ class Case:
         self.connection.run(f"DROP TABLE IF EXISTS {name}", f"CREATE TABLE {name} ({', '.join(create)}) ENGINE=MEMORY")
         self.lines.append("\t".join(["T", name, ";".join(types), ";".join(keys)]))
         self.tables[name] = types
-        count = rng.choice([0, 1, 3, 8, 20, 40, 150])
+        count = rng.choice([0, 1, 3, 8, 20, 40, 150] if self.group in ("scan", "group") else [0, 1, 2, 5, 9, 9, 15, 30])
         for number in range(count):
             row = [str(number if unique else rng.randint(0, 12))]
             for column in types[1:]:
@@ -164,15 +165,15 @@ class Case:
         rng = self.rng
         tables = rng.sample(["t1", "t2", "t3"], rng.choice([2, 2, 3]))
         text = tables[0]
+        kinds = rng.choice([[", ", " JOIN "], [" JOIN ", " LEFT JOIN "]])
         for i, table in enumerate(tables[1:], 1):
-            kind = rng.choice([", ", " JOIN ", " LEFT JOIN "])
+            kind = rng.choice(kinds)
             text += f"{kind}{table}"
             if kind == ", ":
                 continue
             (left, _), (right, _) = self.column(tables[:i]), self.column([table])
             more = f" AND {self.condition(tables[:i + 1], 1)}" if rng.random() < 0.3 else ""
             text += f" ON {left} = {right}{more}"
-        text = text.replace(", ", " JOIN ") if "LEFT" in text else text
         where = f" WHERE {self.condition(tables)}" if rng.random() < 0.6 else ""
         if plain:
             items = [self.operand(tables) for _ in range(rng.randint(1, 3))]
@@ -206,8 +207,9 @@ class Case:
             self.lines.append("\t".join(["A", *map(shown, values(row))]))
         for warning in warnings:
             self.lines.append("\t".join(["W", *map(shown, warning)]))
-        for row in connection.values(f"EXPLAIN {sql}"):
-            self.lines.append("\t".join(["X", *map(shown, row)]))
+        for letter, style in (("X", "TRADITIONAL"), ("Y", "TREE")):
+            for row in connection.values(f"EXPLAIN FORMAT={style} {sql}"):
+                self.lines.append("\t".join([letter, *map(shown, row)]))
 
 
 def values(packet: bytes) -> list[bytes | None]:
@@ -236,9 +238,9 @@ def main() -> None:
     connection = Connection()
     connection.run("CREATE DATABASE IF NOT EXISTS executor", "USE executor", "SET NAMES utf8mb4", "SET sql_mode='', time_zone='+00:00'")
     lines = []
-    for _ in range(40):
+    for _ in range(30 if group in ("scan", "group") else 45):
         case = Case(connection, rng, group)
-        for _ in range(25):
+        for _ in range(20):
             case.ask(case.query())
         lines += case.lines
     with open(out, "w", encoding="utf-8") as file:

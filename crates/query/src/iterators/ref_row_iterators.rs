@@ -1,0 +1,215 @@
+// Copyright (c) 2018, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/iterators/ref_row_iterators.h, sql/iterators/ref_row_iterators.cc, sql/sql_executor.cc (construct_lookup).
+
+//! Rows that are looked up in an index by values of the tables read before.
+//! Not here: full text, pushed joins, dynamic ranges.
+
+use super::RowIterator;
+use super::basic_row_iterators::{check, handle_error, table_row_iterator};
+use crate::sql_opt_exec_shared::IndexLookup;
+use handler::{Inited, RkeyFunction, make_prev_keypart_map};
+use item::{EvalContext, TableId};
+use session::Reported;
+
+/// `construct_lookup` after `impossible_null_ref`: puts the values into the key; `false`: no row can have them.
+pub(crate) fn construct_lookup(cx: &mut EvalContext, lookup: &mut IndexLookup) -> Result<bool, Reported> {
+    for (i, &item) in lookup.items.iter().enumerate() {
+        if lookup.null_rejecting >> i & 1 != 0 && cx.is_null(item)? {
+            return Ok(false);
+        }
+    }
+    for copy in lookup.key_copy.iter_mut().flatten() {
+        if !copy.copy(cx, &mut lookup.key_buff) {
+            cx.thd.check_error()?;
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `RefIterator`, `RefOrNullIterator`, `EQRefIterator`, `ConstIterator`
+pub struct RefIterator {
+    pub table: TableId,
+    pub lookup: IndexLookup,
+    /// The index has all columns that are read.
+    pub is_covering: bool,
+    pub use_order: bool,
+    pub reverse: bool,
+    /// One row at most has the value: that of the last one need not be looked up again.
+    pub is_unique: bool,
+    pub state: RefState,
+    pub last_key: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RefState {
+    #[default]
+    First,
+    Next,
+    /// `null_ref_key`: the rows whose column is NULL come after the others.
+    FirstNull,
+    NextNull,
+    Done,
+}
+
+impl RefIterator {
+    fn read_first(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let table = &mut cx.tables[self.table];
+        let share = table.share.clone();
+        let key = &share.keys[self.lookup.key.unwrap() as usize];
+        let parts = make_prev_keypart_map(self.lookup.key_parts);
+        let how = if self.reverse {
+            RkeyFunction::ReadPrefixLast
+        } else {
+            RkeyFunction::ReadKeyExact
+        };
+        let range = key.range(&self.lookup.key_buff.buf, parts, how);
+        let read = if self.reverse {
+            table.ha_index_read_last(cx.thd, range)
+        } else {
+            table.ha_index_read(cx.thd, range)
+        };
+        handle_error(cx, self.table, read)
+    }
+
+    fn read_next(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let table = &mut cx.tables[self.table];
+        let length = self.lookup.key_length as usize;
+        let key = &self.lookup.key_buff.buf[..length];
+        let read = if self.reverse {
+            table.ha_index_prev(cx.thd).and_then(|()| {
+                let index = &table.share.keys[self.lookup.key.unwrap() as usize];
+                let fields = &table.share.fields;
+                match handler::key_cmp_if_same(cx.thd.variables.sql_mode, &table.record[0], fields, index, key) {
+                    true => Err(errors::HaError::END_OF_FILE),
+                    false => Ok(()),
+                }
+            })
+        } else {
+            table.ha_index_next_same(cx.thd, key)
+        };
+        handle_error(cx, self.table, read)
+    }
+
+    fn set_null_part(&mut self, null: bool) {
+        if let Some(at) = self.lookup.null_ref_key {
+            self.lookup.key_buff.buf[at as usize] = null.into();
+        }
+    }
+}
+
+impl RowIterator for RefIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let table = &mut cx.tables[self.table];
+        if table.state.inited == Inited::None {
+            if self.is_covering {
+                table.set_keyread(true);
+            }
+            let result = table.ha_index_init(cx.thd, self.lookup.key.unwrap(), self.use_order);
+            check(cx, self.table, result)?;
+        }
+        self.state = RefState::First;
+        Ok(())
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        loop {
+            let found = match self.state {
+                RefState::First => {
+                    self.state = if self.is_unique { RefState::Done } else { RefState::Next };
+                    self.set_null_part(false);
+                    if construct_lookup(cx, &mut self.lookup)? {
+                        self.read_first(cx)?
+                    } else {
+                        cx.tables[self.table].set_no_row();
+                        false
+                    }
+                }
+                RefState::Next | RefState::NextNull => self.read_next(cx)?,
+                RefState::FirstNull => {
+                    self.state = RefState::NextNull;
+                    self.set_null_part(true);
+                    self.read_first(cx)?
+                }
+                RefState::Done => return Ok(false),
+            };
+            if found {
+                return Ok(true);
+            }
+            self.state = match self.state {
+                RefState::Next if self.lookup.null_ref_key.is_some() => RefState::FirstNull,
+                _ => return Ok(false),
+            };
+        }
+    }
+    table_row_iterator!();
+}
+
+/// `EQRefIterator`: keeps the row while the value stays the same.
+pub struct EqRefIterator {
+    pub inner: RefIterator,
+    /// `ref->key_err`: the last read found nothing, or there was none.
+    pub key_err: bool,
+    pub first: bool,
+}
+
+impl RowIterator for EqRefIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.first = true;
+        let table = &cx.tables[self.inner.table];
+        if table.state.inited == Inited::None {
+            self.key_err = true;
+        }
+        self.inner.init(cx)
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        if !std::mem::take(&mut self.first) {
+            return Ok(false);
+        }
+        let table = self.inner.table;
+        let length = self.inner.lookup.key_length as usize;
+        let possible = construct_lookup(cx, &mut self.inner.lookup)?;
+        let key = &self.inner.lookup.key_buff.buf[..length];
+        if !possible {
+            self.key_err = true;
+            cx.tables[table].set_no_row();
+            return Ok(false);
+        }
+        let same = !self.inner.lookup.disable_cache && !self.key_err && self.inner.last_key == key;
+        if same {
+            let table = &mut cx.tables[table];
+            if table.has_row() {
+                table.null_row = false;
+            }
+            return Ok(table.has_row());
+        }
+        self.inner.last_key.clear();
+        self.inner.last_key.extend(key);
+        let found = self.inner.read_first(cx)?;
+        self.key_err = false;
+        Ok(found)
+    }
+    fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
+        self.inner.set_null_row_flag(cx, null_row);
+    }
+    /// The row may be asked for again.
+    fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
+
+/// `ConstIterator`: the row was read when the plan was made.
+pub struct ConstIterator {
+    pub table: TableId,
+    pub first: bool,
+}
+
+impl RowIterator for ConstIterator {
+    fn init(&mut self, _: &mut EvalContext) -> Result<(), Reported> {
+        self.first = true;
+        Ok(())
+    }
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        Ok(std::mem::take(&mut self.first) && cx.tables[self.table].has_row())
+    }
+    table_row_iterator!();
+}

@@ -1,0 +1,21 @@
+// Copyright (c) 2010, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_const.h.
+
+//! The bits of `@@optimizer_switch` that the optimizer asks for.
+
+use session::Thd;
+
+pub const OPTIMIZER_SWITCH_BNL: u64 = 1 << 8;
+pub const OPTIMIZER_SWITCH_COND_FANOUT_FILTER: u64 = 1 << 17;
+pub const OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX: u64 = 1 << 23;
+
+pub trait OptimizerSwitch {
+    /// `optimizer_switch_flag`
+    fn optimizer_switch(&self, flag: u64) -> bool;
+}
+
+impl OptimizerSwitch for Thd {
+    fn optimizer_switch(&self, flag: u64) -> bool {
+        self.variables.optimizer_switch & flag != 0
+    }
+}

@@ -1,0 +1,372 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_optimizer.cc (JOIN::optimize), sql/sql_optimizer.h, sql/sql_union.cc (Query_expression::optimize).
+
+//! From a resolved query to its plan.
+
+mod conditions;
+mod join_plan;
+mod keyuse;
+mod order;
+
+pub use conditions::CondResult;
+
+use crate::sql_opt_exec_shared::*;
+use crate::sql_union::Executor;
+use crate::{AccessPath, Order, Resolver, TempTableParam};
+use item::{EvalContext, ItemId, ItemKind, QueryBlockId, QueryExpressionId, TableId, TableMap};
+use session::Reported;
+use session::query_options::*;
+use std::collections::HashMap;
+
+/// `HA_POS_ERROR`: no limit.
+pub const HA_POS_ERROR: u64 = u64::MAX;
+
+/// `COND_EQUAL`: the multiple equalities of an AND, and the AND further out.
+#[derive(Clone, Debug, Default)]
+pub struct CondEqual {
+    pub current_level: Vec<ItemId>,
+    pub upper: Option<usize>,
+}
+
+/// `m_ordered_index_usage`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrderedIndexUsage {
+    #[default]
+    Void,
+    GroupBy,
+    OrderBy,
+}
+
+/// `JOIN`: what the optimizer finds out about a query block.
+#[derive(Clone, Debug, Default)]
+pub struct Join {
+    pub where_cond: Option<ItemId>,
+    pub having_cond: Option<ItemId>,
+    /// `m_select_limit`: up to which row the block has to be read.
+    pub select_limit: u64,
+    pub calc_found_rows: bool,
+    pub zero_result_cause: Option<&'static str>,
+    pub best_rowcount: u64,
+    pub best_read: f64,
+    pub sort_cost: f64,
+    pub root_access_path: Option<AccessPath>,
+    pub grouped: bool,
+    pub implicit_grouping: bool,
+    pub group_optimized_away: bool,
+    pub select_distinct: bool,
+    pub order: Vec<Order>,
+    pub group_list: Vec<Order>,
+    /// GROUP BY was made of DISTINCT (`group_list.src`).
+    pub group_is_distinct: bool,
+    pub simple_order: bool,
+    pub simple_group: bool,
+    pub skip_sort_order: bool,
+    pub need_tmp_before_win: bool,
+    pub ordered_index_usage: OrderedIndexUsage,
+    pub tmp_table_param: TempTableParam,
+    /// Rows of a group come one after the other and are aggregated last.
+    pub do_aggregate: bool,
+    /// `sum_funcs`: the aggregates that the rows of this query are added to.
+    pub sum_funcs: Vec<ItemId>,
+    /// `group_fields`: the expressions a new value of which begins a group.
+    pub group_fields: Vec<ItemId>,
+    /// `fields`: what is computed for a row of the result.
+    pub fields: Vec<ItemId>,
+
+    /// `join_tab`; `best_ref` has their numbers in the order of the plan, `map2table` by `tableno`.
+    pub tabs: Vec<JoinTab>,
+    pub best_ref: Vec<usize>,
+    pub map2table: Vec<usize>,
+    pub positions: Vec<Position>,
+    pub best_positions: Vec<Position>,
+    pub keyuses: Vec<KeyUse>,
+    pub tables: usize,
+    pub primary_tables: usize,
+    pub const_tables: usize,
+    pub const_table_map: TableMap,
+    pub found_const_table_map: TableMap,
+    pub all_table_map: TableMap,
+    pub allow_outer_refs: bool,
+    /// The only table that the order depends on; a number that no table has: the rows have to be sorted anyway.
+    pub sort_by_table: Option<TableId>,
+    /// `reginfo.not_exists_optimize`: outer joins of which WHERE wants the rows without a match.
+    pub not_exists_optimize: Vec<TableId>,
+    pub cond_equals: Vec<CondEqual>,
+    /// The level of WHERE, of each AND, and of each ON condition.
+    pub cond_equal: Option<usize>,
+    pub and_equals: HashMap<ItemId, usize>,
+    pub table_cond_equal: HashMap<TableId, usize>,
+}
+
+impl Join {
+    pub fn plan_is_const(&self) -> bool {
+        self.const_tables == self.primary_tables
+    }
+    pub fn plan_is_single_table(&self) -> bool {
+        self.primary_tables - self.const_tables == 1
+    }
+}
+
+/// `JOIN` while it is optimized, with what it reaches through `thd`.
+pub(crate) struct Optimizer<'r, 'a> {
+    pub r: &'r mut Resolver<'a>,
+    pub block: QueryBlockId,
+    pub expression: QueryExpressionId,
+    pub j: Join,
+}
+
+impl Resolver<'_> {
+    /// `Query_expression::optimize`
+    pub fn optimize_expression(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
+        debug_assert!(self.lex[expression].prepared && !self.lex[expression].optimized);
+        let saved = self.lex.current_query_block;
+        let result = self.optimize_expression_inner(expression);
+        self.lex.current_query_block = saved;
+        result
+    }
+
+    fn optimize_expression_inner(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
+        if !self.lex.is_simple(expression) {
+            return Err(self.not_supported("UNION, INTERSECT and EXCEPT"));
+        }
+        let block = self.lex[expression].query_blocks[0];
+        self.lex.current_query_block = Some(block);
+        self.set_limit(expression, block)?;
+        self.optimize_block(expression, block)?;
+        // `create_access_paths`: a simple query has the plan of its block.
+        let join = self.lex[block].join.as_mut().expect("it was optimized");
+        self.lex[expression].root_access_path = join.root_access_path.take();
+        self.lex[expression].optimized = true;
+        if Some(expression) == self.lex.unit {
+            self.accumulate_statement_cost();
+        }
+        Ok(())
+    }
+
+    /// `accumulate_statement_cost`: what `Last_query_cost` shows.
+    /// shortcut: a subquery that is executed for each row counts once, port calculate_subquery_executions with the subquery strategies.
+    fn accumulate_statement_cost(&mut self) {
+        let joins = self.lex.query_blocks.iter().filter_map(|b| b.join.as_ref());
+        let cost = joins.map(|j| j.best_read).sum();
+        self.thd.shared.status.last_query_cost().set(cost);
+    }
+
+    /// `Query_expression::set_limit`: `select_limit_cnt` has the offset in it.
+    pub fn set_limit(&mut self, expression: QueryExpressionId, provider: QueryBlockId) -> Result<(), Reported> {
+        let (offset, limit) = (self.lex[provider].offset_limit, self.lex[provider].select_limit);
+        let default = match self.lex[provider].m_use_select_limit {
+            true => self.thd.variables.sql_select_limit,
+            false => HA_POS_ERROR,
+        };
+        let offset = self.limit_or(offset, 0)?;
+        let limit = self.limit_or(limit, default)?;
+        self.lex[expression].offset_limit_cnt = offset;
+        self.lex[expression].select_limit_cnt = limit.checked_add(offset).unwrap_or(HA_POS_ERROR);
+        Ok(())
+    }
+
+    /// `Query_block::get_limit`, `get_offset`: NULL, as of a user variable, is 0.
+    fn limit_or(&mut self, item: Option<ItemId>, default: u64) -> Result<u64, Reported> {
+        match item {
+            Some(item) => Ok(self.eval(|cx| cx.val_int(item))?.unwrap_or(0) as u64),
+            None => Ok(default),
+        }
+    }
+
+    /// Evaluates something while the plan is being made. Subqueries in it have to be optimized already.
+    pub fn eval<T>(&mut self, f: impl FnOnce(&mut EvalContext) -> T) -> T {
+        let executor = Executor::new(self.lex);
+        f(&mut EvalContext {
+            thd: self.thd,
+            items: self.items,
+            tables: self.tables,
+            services: &executor,
+        })
+    }
+
+    /// `Query_block::optimize`
+    fn optimize_block(&mut self, expression: QueryExpressionId, block: QueryBlockId) -> Result<(), Reported> {
+        // MySQL optimizes the subqueries after the block, and one that a constant condition needs when it is evaluated. No subquery's plan
+        // depends on that of the block around it, so all of them come first here.
+        for inner in self.lex[block].inner_query_expressions.clone() {
+            if !self.lex[inner].optimized {
+                self.optimize_expression(inner)?;
+            }
+        }
+        let b = &self.lex[block];
+        let join = Join {
+            where_cond: b.where_cond,
+            having_cond: b.having_cond,
+            grouped: b.is_explicitly_grouped(),
+            implicit_grouping: b.is_implicitly_grouped(),
+            select_distinct: b.is_distinct(),
+            order: b.order_list.clone(),
+            group_list: b.group_list.clone(),
+            fields: b.fields.clone(),
+            const_table_map: item::INNER_TABLE_BIT,
+            found_const_table_map: item::INNER_TABLE_BIT,
+            ..Default::default()
+        };
+        let mut optimizer = Optimizer {
+            r: self,
+            block,
+            expression,
+            j: join,
+        };
+        let path = optimizer.optimize()?;
+        let mut join = optimizer.j;
+        join.root_access_path = Some(path);
+        self.lex[block].join = Some(Box::new(join));
+        Ok(())
+    }
+
+    /// `attach_access_paths_for_having_qualify_limit`
+    pub(crate) fn attach_having_and_limit(
+        &self,
+        expression: QueryExpressionId,
+        join: &Join,
+        mut path: AccessPath,
+    ) -> AccessPath {
+        if let Some(having) = join.having_cond {
+            path = path.filter(having);
+        }
+        let e = &self.lex[expression];
+        if e.select_limit_cnt != HA_POS_ERROR || e.offset_limit_cnt != 0 {
+            path = path.limit_offset(e.select_limit_cnt, e.offset_limit_cnt, join.calc_found_rows, false);
+        }
+        path
+    }
+}
+
+impl Optimizer<'_, '_> {
+    /// `JOIN::optimize`
+    fn optimize(&mut self) -> Result<AccessPath, Reported> {
+        self.count_field_types();
+        let limit = self.r.lex[self.expression].select_limit_cnt;
+        let options = self.r.lex[self.block].active_options;
+        self.j.select_limit = limit;
+        self.j.calc_found_rows = options & OPTION_FOUND_ROWS != 0 && limit != HA_POS_ERROR;
+        if self.j.having_cond.is_some() || self.j.calc_found_rows {
+            self.j.select_limit = HA_POS_ERROR;
+        }
+        if limit == 0 && !self.j.calc_found_rows {
+            return Ok(self.zero_rows("Zero limit"));
+        }
+        let outer_join = self.r.lex[self.block].outer_join;
+        if self.j.where_cond.is_some() || outer_join != 0 {
+            let nest = self.r.lex[self.block].table_nest.clone();
+            let mut cond = self.j.where_cond;
+            let value = self.optimize_cond(&mut cond, Some(&nest))?;
+            self.j.where_cond = cond;
+            if value == CondResult::False {
+                return Ok(self.zero_rows("Impossible WHERE"));
+            }
+        }
+        if self.j.having_cond.is_some() {
+            let mut cond = self.j.having_cond;
+            let value = self.optimize_cond(&mut cond, None)?;
+            self.j.having_cond = cond;
+            if value == CondResult::False {
+                return Ok(self.zero_rows("Impossible HAVING"));
+            }
+        }
+        if self.r.lex[self.block].leaf_tables.is_empty() {
+            self.j.best_rowcount = 1;
+            self.make_tmp_tables_info()?;
+            return self.create_root_access_path();
+        }
+        self.j.sort_by_table = self.get_sort_by_table();
+        self.make_join_plan()?;
+        if let Some(cause) = self.j.zero_result_cause {
+            return Ok(self.zero_rows(cause));
+        }
+        self.j.select_distinct &= !self.j.plan_is_const();
+        if self.j.where_cond.is_none() && outer_join != 0 {
+            self.j.where_cond = Some(self.bool_item(true));
+        }
+        if let Some(cond) = self.j.where_cond {
+            let cond = self.substitute_for_best_equal_field(cond, self.j.cond_equal)?;
+            self.r.items.update_used_tables(cond);
+            self.j.where_cond = Some(cond);
+        }
+        for i in self.j.const_tables..self.j.tables {
+            let tab = self.j.best_ref[i];
+            if let Some(cond) = self.join_cond(tab) {
+                let own = self.j.tabs[tab].join_cond_ref.expect("it has the condition");
+                let cond = self.substitute_for_best_equal_field(cond, self.j.tabs[tab].cond_equal)?;
+                self.r.items.update_used_tables(cond);
+                self.r.lex[own].join_cond = Some(cond);
+            }
+        }
+        self.init_ref_access()?;
+        if !self.make_join_query_block()? {
+            return Ok(self.zero_rows("Impossible WHERE noticed after reading const tables"));
+        }
+        self.optimize_distinct_group_order()?;
+        let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 {
+            0
+        } else {
+            usize::MAX
+        };
+        if let Some(having) = self.j.having_cond
+            && self.j.const_tables > 0
+            && !self.r.items[having].base.has(item::PROP_AGGREGATION)
+        {
+            self.r.items.update_used_tables(having);
+            let (having, value) = self.remove_eq_conds(having)?;
+            self.j.having_cond = having;
+            if value == CondResult::False {
+                return Ok(self.zero_rows("Impossible HAVING noticed after reading const tables"));
+            }
+        }
+        let mut simple_sort = true;
+        for i in self.j.const_tables..self.j.tables {
+            self.setup_join_buffering(i, no_jbuf_after);
+            simple_sort &= self.j.tabs[self.j.best_ref[i]].use_join_cache == JoinCache::None;
+        }
+        if !simple_sort {
+            (self.j.simple_order, self.j.simple_group) = (false, false);
+        }
+        if !self.j.plan_is_const() {
+            let (group, order) = (!self.j.group_list.is_empty(), !self.j.order.is_empty());
+            self.j.need_tmp_before_win = group && !self.j.simple_group
+                || self.j.select_distinct
+                || order && !self.j.simple_order
+                || group && order
+                || options & OPTION_BUFFER_RESULT != 0;
+            self.test_skip_sort()?;
+            self.finalize_table_conditions()?;
+        }
+        self.make_join_readinfo();
+        self.make_tmp_tables_info()?;
+        if self.j.sort_cost > 0.0 && !self.uses_filesort() {
+            self.j.best_read -= self.j.sort_cost;
+            self.j.sort_cost = 0.0;
+        }
+        let path = self.create_root_access_path()?;
+        self.r.thd.check_error()?;
+        Ok(path)
+    }
+
+    /// `create_access_paths_for_zero_rows`
+    fn zero_rows(&mut self, cause: &'static str) -> AccessPath {
+        self.j.zero_result_cause = Some(cause);
+        self.j.best_rowcount = 0;
+        // `send_row_on_empty_set`
+        if self.j.implicit_grouping && cause != "Impossible HAVING" {
+            let path = AccessPath::zero_rows_aggregated(cause);
+            self.r.attach_having_and_limit(self.expression, &self.j, path)
+        } else {
+            AccessPath::zero_rows(cause)
+        }
+    }
+
+    /// `JOIN::make_sum_func_list`
+    pub(crate) fn make_sum_func_list(&mut self) {
+        let is_own = |&id: &ItemId| {
+            matches!(&self.r.items[id].kind,
+                ItemKind::Sum(s) if s.window.is_none() && s.aggr_query_block.is_none_or(|b| b == self.block))
+        };
+        self.j.sum_funcs = self.j.fields.iter().copied().filter(is_own).collect();
+    }
+}

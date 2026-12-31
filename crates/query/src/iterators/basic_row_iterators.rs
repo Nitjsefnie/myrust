@@ -119,6 +119,8 @@ macro_rules! table_row_iterator {
     };
 }
 
+pub(super) use table_row_iterator;
+
 /// `TableScanIterator`: all rows, in the order the engine has them.
 pub struct TableScanIterator {
     pub table: TableId,

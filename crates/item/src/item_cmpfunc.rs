@@ -64,6 +64,15 @@ impl ItemFuncComparison {
         self.abort_on_null
     }
 
+    pub fn comparator(&self) -> Option<&ArgComparator> {
+        self.cmp.as_ref()
+    }
+
+    /// `compare_collation`
+    pub fn compare_collation(&self) -> Option<&'static CharsetInfo> {
+        self.cmp.as_ref().map(ArgComparator::collation)
+    }
+
     /// The comparison that is true where this one is false (`negate_item`); `<=>` has none.
     fn negated(op: Functype) -> Option<Functype> {
         Some(match op {
@@ -1990,8 +1999,22 @@ impl FuncImpl for ItemFuncXor {
 pub struct ItemFuncTrigCond {
     /// `trig_var`: who made the condition turns it.
     pub active: Cell<bool>,
+    pub trig_type: TrigType,
+    /// `m_idx`: the first inner table of the outer join it belongs to, by its place in the plan.
+    pub idx: usize,
     /// What `print` says about the reason.
-    pub note: &'static str,
+    pub note: String,
+}
+
+/// `Item_func_trig_cond::enum_trig_type`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrigType {
+    /// The inner row is not the one of NULLs.
+    IsNotNullCompl,
+    /// An inner row has matched already.
+    FoundMatch,
+    /// The left operand of a subquery's IN is not NULL.
+    OuterFieldIsNotNull,
 }
 
 impl FuncImpl for ItemFuncTrigCond {
@@ -2008,7 +2031,7 @@ impl FuncImpl for ItemFuncTrigCond {
     }
     fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
         p.text("<if>(");
-        p.text(self.note);
+        p.text(&self.note);
         p.text(", ");
         p.item(args[0]);
         p.text(", true)");
@@ -2034,12 +2057,24 @@ pub struct ItemMultiEq {
     cmp: Vec<ArgComparator>,
 }
 
+impl ItemMultiEq {
+    pub fn with(const_arg: Option<ItemId>, always_false: bool) -> ItemMultiEq {
+        ItemMultiEq {
+            const_arg,
+            always_false,
+            cmp: Vec::new(),
+        }
+    }
+}
+
 impl FuncImpl for ItemMultiEq {
     bool_func!("multiple equal", MultiEq);
     fn resolve_type(&mut self, cx: &mut ResolveContext, _: &mut ItemBase, args: &mut [ItemId]) -> Result<(), Reported> {
         self.cmp.clear();
         let mut args = args.to_vec();
-        let first = self.const_arg.unwrap_or(args[0]);
+        let Some(first) = self.const_arg.or(args.first().copied()) else {
+            return Ok(());
+        };
         for arg in &mut args {
             let mut first = first;
             self.cmp.push(ArgComparator::new(cx, "=", &mut first, arg)?);
@@ -2053,7 +2088,9 @@ impl FuncImpl for ItemMultiEq {
         if self.always_false {
             return Ok(Some(0));
         }
-        let first = self.const_arg.unwrap_or(args[0]);
+        let Some(first) = self.const_arg.or(args.first().copied()) else {
+            return Ok(Some(1));
+        };
         for (cmp, &arg) in self.cmp.iter().zip(args) {
             match cmp.compare(cx, Functype::MultiEq, false, first, arg)? {
                 Some(Ordering::Equal) => {}

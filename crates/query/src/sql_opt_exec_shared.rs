@@ -1,0 +1,253 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_opt_exec_shared.h, sql/sql_select.h (JOIN_TAB, POSITION, store_key), sql/sql_executor.h (QEP_TAB).
+
+//! A table in the plan of a query block, and how its rows are found by a key.
+
+use crate::{AccessPath, Order};
+use handler::{Field, KeyPart, KeyPartMap, Record, TypeConversionStatus};
+use item::{EvalContext, INNER_TABLE_BIT, ItemId, Place, Saving, TableId, TableMap};
+use session::{CheckFields, MODE_NO_ZERO_DATE, MODE_NO_ZERO_IN_DATE};
+
+/// `join_type`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JoinType {
+    #[default]
+    Unknown,
+    System,
+    Const,
+    EqRef,
+    Ref,
+    All,
+    Range,
+    IndexScan,
+    Ft,
+    RefOrNull,
+    IndexMerge,
+}
+
+/// `QEP_TAB::enum_op_type`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpType {
+    #[default]
+    None,
+    Materialize,
+    AggregateThenMaterialize,
+    AggregateIntoTmpTable,
+    WindowingFunction,
+    Aggregate,
+    Bnl,
+    Bka,
+}
+
+pub const KEY_OPTIMIZE_EXISTS: u8 = 1;
+pub const KEY_OPTIMIZE_REF_OR_NULL: u8 = 2;
+
+/// `Key_use`: a part of a key that a condition gives a value.
+#[derive(Clone, Debug)]
+pub struct KeyUse {
+    pub table_ref: TableId,
+    pub val: ItemId,
+    pub used_tables: TableMap,
+    pub key: u32,
+    pub keypart: u32,
+    pub optimize: u8,
+    pub ref_table_rows: u64,
+    pub null_rejecting: bool,
+    /// What `find_best_ref` notes in the first of its key.
+    pub bound_keyparts: KeyPartMap,
+    pub fanout: f64,
+    pub read_cost: f64,
+}
+
+/// `POSITION`: a table's place in a plan, with what reading it there costs.
+#[derive(Clone, Debug, Default)]
+pub struct Position {
+    pub rows_fetched: f64,
+    pub read_cost: f64,
+    pub filter_effect: f32,
+    pub prefix_rowcount: f64,
+    pub prefix_cost: f64,
+    /// `table`: the number of the `JoinTab`.
+    pub tab: usize,
+    /// The first `KeyUse` of the key.
+    pub key: Option<usize>,
+    pub ref_depend_map: TableMap,
+    pub use_join_buffer: bool,
+}
+
+/// `store_key`: writes the value of a part into the key.
+#[derive(Clone, Debug)]
+pub struct StoreKey {
+    pub item: ItemId,
+    to_field: Field,
+    /// `store_key_const_item`: once is enough.
+    is_const: bool,
+    copied: bool,
+    pub null_key: bool,
+}
+
+impl StoreKey {
+    pub fn new(part: &KeyPart, fields: &[Field], offset: u32, item: ItemId, is_const: bool) -> StoreKey {
+        let maybe_null = u32::from(part.null_bit != 0);
+        let to_field =
+            part.field(fields)
+                .new_key_field(offset + maybe_null, offset, maybe_null as u8, part.length.into());
+        StoreKey {
+            item,
+            to_field,
+            is_const,
+            copied: false,
+            null_key: false,
+        }
+    }
+
+    /// `store_key::copy`; `false`: no row can have the value.
+    pub fn copy(&mut self, cx: &mut EvalContext, key: &mut Record) -> bool {
+        if self.is_const && self.copied {
+            return true;
+        }
+        let saved = (cx.thd.variables.sql_mode, cx.thd.check_for_truncated_fields);
+        cx.thd.variables.sql_mode &= !(MODE_NO_ZERO_IN_DATE | MODE_NO_ZERO_DATE);
+        cx.thd.check_for_truncated_fields = CheckFields::Ignore;
+        let how = Saving {
+            no_conversions: true,
+            next_number: None,
+        };
+        if self.to_field.is_nullable() {
+            self.to_field.set_notnull(key);
+        }
+        let status = cx.save_in_field(self.item, &self.to_field, Place::Row(key), how);
+        (cx.thd.variables.sql_mode, cx.thd.check_for_truncated_fields) = saved;
+        self.null_key = self.to_field.is_nullable() && self.to_field.is_null(key);
+        use TypeConversionStatus::*;
+        let stored = !cx.is_error() && matches!(status, Ok | NoteTruncated | WarnTruncated | NoteTimeTruncated);
+        self.copied = stored;
+        stored
+    }
+}
+
+/// `Index_lookup`: the value that rows are looked up by in an index.
+#[derive(Clone, Debug, Default)]
+pub struct IndexLookup {
+    pub key: Option<u32>,
+    pub key_parts: u32,
+    pub key_length: u32,
+    pub key_buff: Record,
+    /// `None`: the value is there already.
+    pub key_copy: Vec<Option<StoreKey>>,
+    pub items: Vec<ItemId>,
+    pub null_rejecting: KeyPartMap,
+    pub depend_map: TableMap,
+    /// Where the NULL byte of a part stands that is looked up as NULL, too.
+    pub null_ref_key: Option<u32>,
+    pub disable_cache: bool,
+}
+
+/// `quick_type`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QuickType {
+    #[default]
+    None,
+    Range,
+    DynamicRange,
+}
+
+/// `JOIN_CACHE::enum_join_cache_type`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JoinCache {
+    #[default]
+    None,
+    Bnl,
+    Bka,
+}
+
+/// `JOIN_TAB`, `QEP_TAB` and what they share. A place in the plan is `None` for `NO_PLAN_IDX`.
+#[derive(Clone, Debug, Default)]
+pub struct JoinTab {
+    /// `None` for a temporary table that is not made yet.
+    pub table: Option<TableId>,
+    /// It is a table of FROM, not a temporary one.
+    pub is_table_ref: bool,
+    pub idx: usize,
+    /// It has a place in the order that was chosen.
+    pub position: Option<Position>,
+    pub first_inner: Option<usize>,
+    pub last_inner: Option<usize>,
+    pub first_upper: Option<usize>,
+    pub lookup: IndexLookup,
+    pub index: u32,
+    pub join_type: JoinType,
+    pub condition: Option<ItemId>,
+    pub condition_is_pushed_to_sort: bool,
+    pub keys: u64,
+    pub records: u64,
+    pub range_scan: Option<Box<AccessPath>>,
+    pub prefix_tables: TableMap,
+    pub added_tables: TableMap,
+    /// Its first `KeyUse`.
+    pub keyuse: Option<usize>,
+    /// The table or nest whose ON condition is its own (`m_join_cond_ref`).
+    pub join_cond_ref: Option<TableId>,
+    /// The multiple equalities of that condition.
+    pub cond_equal: Option<usize>,
+    pub worst_seeks: f64,
+    pub const_keys: u64,
+    pub checked_keys: u64,
+    pub needed_reg: u64,
+    pub found_records: u64,
+    pub read_time: f64,
+    pub dependent: TableMap,
+    pub key_dependent: TableMap,
+    pub used_fieldlength: u32,
+    pub use_quick: QuickType,
+    pub use_join_cache: JoinCache,
+    pub embedding_map: u64,
+    pub reversed_access: bool,
+    // `QEP_TAB`
+    pub op_type: OpType,
+    /// Which list of items is right for its rows.
+    pub ref_item_slice: Option<usize>,
+    pub having: Option<ItemId>,
+    pub filesort: Option<Box<crate::Filesort>>,
+    pub filesort_pushed_order: Vec<Order>,
+    pub tmp_table_param: Option<Box<crate::TempTableParam>>,
+    pub needs_duplicate_removal: bool,
+    /// `TABLE::const_key_parts`: by key, the parts that WHERE gives one value.
+    pub const_key_parts: Vec<u64>,
+    /// `TABLE::cond_set`: the columns that WHERE names.
+    pub cond_set: handler::Bitmap,
+    pub using_dynamic_range: bool,
+}
+
+impl JoinTab {
+    pub fn is_inner_table_of_outer_join(&self) -> bool {
+        self.first_inner.is_some()
+    }
+    pub fn set_const_key_part(&mut self, key: u32, part: u32) {
+        let key = key as usize;
+        if self.const_key_parts.len() <= key {
+            self.const_key_parts.resize(key + 1, 0);
+        }
+        self.const_key_parts[key] |= 1 << part;
+    }
+    pub fn table(&self) -> TableId {
+        self.table.expect("the table is known")
+    }
+    pub fn pos(&self) -> &Position {
+        self.position.as_ref().expect("it has a place in the plan")
+    }
+    pub fn pos_mut(&mut self) -> &mut Position {
+        self.position.as_mut().expect("it has a place in the plan")
+    }
+    pub fn set_prefix_tables(&mut self, prefix: TableMap, before: TableMap) {
+        self.prefix_tables = prefix;
+        self.added_tables = prefix & !before;
+    }
+    pub fn add_prefix_tables(&mut self, tables: TableMap) {
+        self.prefix_tables |= tables;
+        self.added_tables |= tables;
+    }
+}
+
+/// `PSEUDO_TABLE_BITS`
+pub const PSEUDO_TABLE_BITS: TableMap = INNER_TABLE_BIT | item::OUTER_REF_TABLE_BIT | item::RAND_TABLE_BIT;

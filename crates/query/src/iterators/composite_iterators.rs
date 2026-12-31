@@ -307,3 +307,98 @@ impl RowIterator for AggregateIterator {
     /// The rows of the group are gone already.
     fn unlock_row(&mut self, _: &mut EvalContext) {}
 }
+
+/// `JoinType`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinKind {
+    Inner,
+    Outer,
+    /// The rows without a match.
+    Anti,
+    Semi,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestedState {
+    NeedsOuterRow,
+    ReadingFirstInnerRow,
+    ReadingInnerRows,
+    EndOfRows,
+}
+
+/// `NestedLoopIterator`: for each row of one side all of the other.
+pub struct NestedLoopIterator {
+    outer: Box<dyn RowIterator>,
+    inner: Box<dyn RowIterator>,
+    kind: JoinKind,
+    state: NestedState,
+}
+
+impl NestedLoopIterator {
+    pub fn new(outer: Box<dyn RowIterator>, inner: Box<dyn RowIterator>, kind: JoinKind) -> NestedLoopIterator {
+        NestedLoopIterator {
+            outer,
+            inner,
+            kind,
+            state: NestedState::NeedsOuterRow,
+        }
+    }
+}
+
+impl RowIterator for NestedLoopIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.outer.init(cx)?;
+        self.state = NestedState::NeedsOuterRow;
+        Ok(())
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        loop {
+            match self.state {
+                NestedState::EndOfRows => return Ok(false),
+                NestedState::NeedsOuterRow => {
+                    if !self.outer.read(cx)? {
+                        self.state = NestedState::EndOfRows;
+                        return Ok(false);
+                    }
+                    // Conditions pushed down to the inner side may ask for its row before there is one.
+                    self.inner.set_null_row_flag(cx, false);
+                    self.inner.init(cx)?;
+                    self.state = NestedState::ReadingFirstInnerRow;
+                }
+                NestedState::ReadingFirstInnerRow | NestedState::ReadingInnerRows => {
+                    let first = self.state == NestedState::ReadingFirstInnerRow;
+                    let found = self.inner.read(cx)?;
+                    cx.thd.check_killed()?;
+                    if !found {
+                        self.state = NestedState::NeedsOuterRow;
+                        if first && matches!(self.kind, JoinKind::Outer | JoinKind::Anti) {
+                            self.inner.set_null_row_flag(cx, true);
+                            return Ok(true);
+                        }
+                        self.outer.unlock_row(cx);
+                        continue;
+                    }
+                    self.state = match self.kind {
+                        JoinKind::Anti => {
+                            // A match: the outer row does not belong to the result.
+                            self.state = NestedState::NeedsOuterRow;
+                            continue;
+                        }
+                        JoinKind::Semi => NestedState::NeedsOuterRow,
+                        _ => NestedState::ReadingInnerRows,
+                    };
+                    return Ok(true);
+                }
+            }
+        }
+    }
+
+    fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
+        self.outer.set_null_row_flag(cx, null_row);
+        self.inner.set_null_row_flag(cx, null_row);
+    }
+    fn unlock_row(&mut self, cx: &mut EvalContext) {
+        self.inner.unlock_row(cx);
+    }
+}

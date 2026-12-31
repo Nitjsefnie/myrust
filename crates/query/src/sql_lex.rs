@@ -145,6 +145,9 @@ pub struct NestedJoin {
     pub sj_outer_exprs: Vec<ItemId>,
     pub sj_inner_exprs: Vec<ItemId>,
     pub nj_counter: u32,
+    pub nj_total: u32,
+    /// `first_nested`: the place in the plan of the first of its tables.
+    pub first_nested: usize,
     pub natural_join_processed: bool,
 }
 
@@ -281,6 +284,10 @@ impl TableRef {
     }
     pub fn uses_materialization(&self) -> bool {
         self.effective_algorithm == ViewAlgorithm::Temptable
+    }
+    /// `is_inner_table_of_outer_join`, `outer_join_nest`
+    pub fn is_inner_table_of_outer_join(&self) -> bool {
+        self.outer_join || self.embedding.is_some()
     }
     pub fn is_sj_nest(&self) -> bool {
         self.is_sj_or_aj_nest && self.join_cond.is_none()

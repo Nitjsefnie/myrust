@@ -6,6 +6,7 @@
 use crate::Lex;
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
+use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use item::{ItemId, OpenTables, QueryBlockId, TableId};
 
 #[derive(Clone, Debug)]
@@ -56,6 +57,30 @@ pub enum AccessPathKind {
     Aggregate {
         child: Box<AccessPath>,
     },
+    /// `REF`, `REF_OR_NULL`, `EQ_REF`
+    IndexLookup {
+        table: TableId,
+        lookup: Box<IndexLookup>,
+        join_type: JoinType,
+        use_order: bool,
+        reverse: bool,
+    },
+    ConstTable {
+        table: TableId,
+    },
+    NestedLoopJoin {
+        outer: Box<AccessPath>,
+        inner: Box<AccessPath>,
+        kind: JoinKind,
+    },
+    /// The rows of `inner` are put into the hash table.
+    HashJoin {
+        outer: Box<AccessPath>,
+        inner: Box<AccessPath>,
+        kind: JoinKind,
+        equalities: Vec<HashJoinCondition>,
+        extra_conditions: Vec<ItemId>,
+    },
 }
 
 impl AccessPath {
@@ -85,6 +110,63 @@ impl AccessPath {
     /// `NewTableScanAccessPath`
     pub fn table_scan(table: TableId) -> AccessPath {
         AccessPath::new(AccessPathKind::TableScan { table }, -1.0)
+    }
+
+    /// `NewIndexScanAccessPath`
+    pub fn index_scan(table: TableId, idx: u32, use_order: bool, reverse: bool) -> AccessPath {
+        let kind = AccessPathKind::IndexScan {
+            table,
+            idx,
+            use_order,
+            reverse,
+        };
+        AccessPath::new(kind, -1.0)
+    }
+
+    /// `NewRefAccessPath`, `NewRefOrNullAccessPath`, `NewEQRefAccessPath`
+    pub fn index_lookup(
+        table: TableId,
+        lookup: IndexLookup,
+        join_type: JoinType,
+        use_order: bool,
+        reverse: bool,
+    ) -> AccessPath {
+        let kind = AccessPathKind::IndexLookup {
+            table,
+            lookup: Box::new(lookup),
+            join_type,
+            use_order,
+            reverse,
+        };
+        AccessPath::new(kind, -1.0)
+    }
+
+    /// `NewConstTableAccessPath`
+    pub fn const_table(table: TableId) -> AccessPath {
+        AccessPath::new(AccessPathKind::ConstTable { table }, 1.0)
+    }
+
+    /// `CreateNestedLoopAccessPath`
+    pub fn nested_loop_join(outer: AccessPath, inner: AccessPath, kind: JoinKind) -> AccessPath {
+        let (outer, inner) = (Box::new(outer), Box::new(inner));
+        AccessPath::new(AccessPathKind::NestedLoopJoin { outer, inner, kind }, -1.0)
+    }
+
+    pub fn hash_join(
+        outer: AccessPath,
+        inner: AccessPath,
+        kind: JoinKind,
+        equalities: Vec<HashJoinCondition>,
+        extra_conditions: Vec<ItemId>,
+    ) -> AccessPath {
+        let kind = AccessPathKind::HashJoin {
+            outer: Box::new(outer),
+            inner: Box::new(inner),
+            kind,
+            equalities,
+            extra_conditions,
+        };
+        AccessPath::new(kind, -1.0)
     }
 
     /// `NewAggregateAccessPath`
@@ -180,14 +262,61 @@ impl AccessPath {
                 *count_all_rows,
                 *reject_multiple_rows,
             )),
+            AccessPathKind::IndexLookup {
+                table,
+                lookup,
+                join_type,
+                use_order,
+                reverse,
+            } => {
+                let inner = RefIterator {
+                    table: *table,
+                    is_covering: lex[*table].covering_keys >> lookup.key.unwrap() & 1 != 0,
+                    lookup: (**lookup).clone(),
+                    use_order: *use_order,
+                    reverse: *reverse,
+                    is_unique: false,
+                    state: RefState::First,
+                    last_key: Vec::new(),
+                };
+                if *join_type == JoinType::EqRef {
+                    return Box::new(EqRefIterator {
+                        inner,
+                        key_err: true,
+                        first: true,
+                    });
+                }
+                Box::new(inner)
+            }
+            AccessPathKind::ConstTable { table } => Box::new(ConstIterator {
+                table: *table,
+                first: true,
+            }),
+            AccessPathKind::NestedLoopJoin { outer, inner, kind } => {
+                Box::new(NestedLoopIterator::new(make(outer), make(inner), *kind))
+            }
+            AccessPathKind::HashJoin {
+                outer,
+                inner,
+                kind,
+                equalities,
+                extra_conditions,
+            } => Box::new(HashJoinIterator::new(
+                make(inner),
+                make(outer),
+                inner.collect_tables(lex, tables),
+                *kind,
+                equalities.clone(),
+                extra_conditions.clone(),
+            )),
             AccessPathKind::Aggregate { child } => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
                 Box::new(AggregateIterator::new(
                     make(child),
-                    join.implicit_grouping,
+                    !join.grouped && !join.group_optimized_away,
                     join.sum_funcs.clone(),
                     &join.group_fields,
-                    lex[block].fields.clone(),
+                    join.fields.clone(),
                     lex[block].leaf_tables.clone(),
                     child.collect_tables(lex, tables),
                 ))
@@ -198,7 +327,14 @@ impl AccessPath {
     /// `GetUsedTables`: the tables whose rows it gives, in the order of the plan.
     pub fn used_tables(&self, out: &mut Vec<TableId>) {
         match &self.kind {
-            AccessPathKind::TableScan { table } | AccessPathKind::IndexScan { table, .. } => out.push(*table),
+            AccessPathKind::TableScan { table }
+            | AccessPathKind::IndexScan { table, .. }
+            | AccessPathKind::IndexLookup { table, .. }
+            | AccessPathKind::ConstTable { table } => out.push(*table),
+            AccessPathKind::NestedLoopJoin { outer, inner, .. } | AccessPathKind::HashJoin { outer, inner, .. } => {
+                outer.used_tables(out);
+                inner.used_tables(out);
+            }
             AccessPathKind::ZeroRows { pruned_tables, .. } => out.extend(pruned_tables),
             AccessPathKind::FakeSingleRow | AccessPathKind::ZeroRowsAggregated { .. } => {}
             AccessPathKind::Filter { child, .. }
