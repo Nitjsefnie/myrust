@@ -83,6 +83,12 @@ pub trait FuncImpl: Send {
     fn initial_pseudo_tables(&self) -> TableMap {
         0
     }
+    /// `used_tables`, from those of the arguments and the pseudo tables.
+    fn used_tables(&self, _items: &Items, _me: &ItemBase, _args: &[ItemId], gathered: TableMap) -> TableMap {
+        gathered
+    }
+    /// `apply_is_true`: it stands where unknown and false are the same.
+    fn apply_is_true(&mut self) {}
     /// `default_data_type`: what a parameter in its place becomes.
     fn default_data_type(&self) -> FieldType {
         if self.base() == Base::Numhybrid {
@@ -148,6 +154,7 @@ pub trait FuncImpl: Send {
                     raise_overflow(
                         self,
                         cx,
+                        me,
                         args,
                         if me.unsigned_flag { "BIGINT UNSIGNED" } else { "BIGINT" },
                     )
@@ -322,24 +329,34 @@ pub trait FuncImpl: Send {
     }
 
     /// `print`
-    fn print(&self, items: &Items, args: &[ItemId], out: &mut Vec<u8>, query_type: u32) {
-        let (open, separator): (_, &[&[u8]]) = match self.notation() {
-            Notation::Call => (self.func_name(), &[b","]),
-            Notation::Operator => ("", &[b" ", self.func_name().as_bytes(), b" "]),
-        };
-        out.extend_from_slice(open.as_bytes());
-        out.push(b'(');
-        for (i, &arg) in args.iter().enumerate() {
-            if i > 0 {
-                separator.iter().for_each(|s| out.extend_from_slice(s));
+    fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
+        match self.notation() {
+            Notation::Call => {
+                p.text(self.func_name());
+                p.text("(");
+                p.args(args);
             }
-            items.print(arg, out, query_type);
+            Notation::Operator => {
+                p.text("(");
+                for (i, &arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        p.text(" ");
+                        p.text(self.func_name());
+                        p.text(" ");
+                    }
+                    p.item(arg);
+                }
+            }
         }
-        out.push(b')');
+        p.text(")");
     }
     /// `eq`'s part beyond name and arguments.
     fn eq_specific(&self, _other: &dyn FuncImpl) -> bool {
         true
+    }
+    /// `not_null_tables` where it is not the union of those of the arguments, which `null_on_null` asks for (`update_not_null_tables`).
+    fn not_null_tables(&self, _items: &Items, _args: &[ItemId]) -> Option<TableMap> {
+        None
     }
     fn as_any(&self) -> &dyn std::any::Any;
     fn boxed_clone(&self) -> Box<dyn FuncImpl>;
@@ -388,15 +405,37 @@ impl Item {
 pub fn raise_overflow(
     f: &(impl FuncImpl + ?Sized),
     cx: &mut EvalContext,
+    me: &ItemBase,
     args: &[ItemId],
     type_name: &'static str,
 ) -> Reported {
-    let mut text = Vec::new();
-    f.print(cx.items, args, &mut text, QT_NO_DATA_EXPANSION);
+    let text = function_text(f, cx, me, args);
     cx.thd.my_error(
         errors::ER_DATA_OUT_OF_RANGE,
         &[type_name.into(), text.as_slice().into()],
     )
+}
+
+/// The text of a function in a message about it.
+fn function_text(f: &(impl FuncImpl + ?Sized), cx: &EvalContext, me: &ItemBase, args: &[ItemId]) -> Vec<u8> {
+    let mut text = Vec::new();
+    let mut p = Printer::new(cx.items, cx.thd, &mut text, QT_NO_DATA_EXPANSION);
+    p.services = Some(cx.services);
+    f.print(&mut p, me, args);
+    text
+}
+
+/// `raise_temporal_overflow`: a warning, and the result is NULL; in strict mode a handler may make it an error.
+pub fn raise_temporal_overflow(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+    type_name: &'static str,
+) -> Result<(), Reported> {
+    let text = function_text(f, cx, me, args);
+    let values = [type_name.into(), text.as_slice().into()];
+    cx.warn_checked(errors::ER_TEMPORAL_FUNCTION_OVERFLOW, &values)
 }
 
 /// `signal_divide_by_null`: a division by zero gives NULL, with a warning where the SQL mode asks for it.

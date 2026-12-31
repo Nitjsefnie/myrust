@@ -4,6 +4,7 @@
 use crate::{ItemBase, ItemFunc, Sumfunctype};
 use session::Reported;
 use std::cell::{Cell, RefCell};
+use strings::CharsetInfo;
 
 pub use mysys::my_temporal::{DateVal, DatetimeVal, TimeVal};
 pub use mysys::{MyDecimal, MysqlTime};
@@ -21,6 +22,8 @@ ids! {
     ItemId,
     /// A `Table_ref` of the statement: one mention of a table, view or derived table, or a temporary table of the execution.
     TableId,
+    /// A place that holds an item and may be given another (`Item **`): what a reference, ORDER BY and `base_ref_items` point to.
+    SlotId,
     QueryBlockId,
     QueryExpressionId,
 }
@@ -69,6 +72,7 @@ pub enum ItemKind {
     /// `Item_trigger_field`
     TriggerField {
         new_row: bool,
+        name: Box<[u8]>,
         field_index: u16,
     },
     NameConst {
@@ -78,24 +82,44 @@ pub enum ItemKind {
     ValuesColumn(ItemId),
     /// `*` or `t.*` in a select list, before it is expanded.
     Asterisk {
+        context: u32,
         db: Option<Box<[u8]>>,
         table: Option<Box<[u8]>>,
     },
 }
 
-/// `Item_ident`, `Item_field`
-#[derive(Clone, Debug, Default)]
-pub struct ItemField {
+/// `Item_ident`: the names a column or a reference goes by. Those it has in its table stand apart from those the query gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemIdent {
     pub db_name: Option<Box<[u8]>>,
     pub table_name: Option<Box<[u8]>>,
     pub field_name: Box<[u8]>,
-    /// Set by resolving.
-    pub table: Option<TableId>,
-    pub field_index: u16,
+    /// `m_orig_db_name` and the others.
+    pub orig_db_name: Option<Box<[u8]>>,
+    pub orig_table_name: Option<Box<[u8]>>,
+    pub orig_field_name: Option<Box<[u8]>>,
+    /// `alias_name_used()`: the table has an alias, so its database is not named.
+    pub alias_name_used: bool,
+    /// `m_alias_of_expr`: it names an expression of the select list by its alias.
+    pub alias_of_expr: bool,
+    /// The number of the `Name_resolution_context` it is looked up in, which the crate above keeps.
+    pub context: u32,
     /// The query block it belongs to when that is not the one it stands in.
     pub depended_from: Option<QueryBlockId>,
+}
+
+/// `Item_field`
+#[derive(Clone, Debug, Default)]
+pub struct ItemField {
+    pub ident: ItemIdent,
+    /// `None` until it is resolved.
+    pub table: Option<TableId>,
+    pub field_index: u16,
     /// `item_equal`: the multiple equality it is part of.
     pub item_equal: Option<ItemId>,
+    pub no_constant_propagation: bool,
+    /// Any privilege on the column is enough.
+    pub any_privileges: bool,
 }
 
 /// `Item_cond_and`, `Item_cond_or`
@@ -103,26 +127,39 @@ pub struct ItemField {
 pub struct ItemCond {
     pub is_and: bool,
     pub list: Vec<ItemId>,
+    /// Unknown counts as false here: see `apply_is_true`.
     pub abort_on_null: bool,
+}
+
+impl ItemCond {
+    pub fn ignore_unknown(&self) -> bool {
+        self.abort_on_null
+    }
 }
 
 /// `Item_ref` and its subclasses.
 #[derive(Clone, Debug)]
 pub struct ItemRef {
-    pub target: ItemId,
+    /// Where the item it refers to stands. `None`: a name of HAVING that is not resolved yet.
+    pub target: Option<SlotId>,
     pub kind: RefKind,
-    pub depended_from: Option<QueryBlockId>,
+    pub ident: ItemIdent,
+    /// `Item_outer_ref::in_sum_func`: the aggregate it is an argument of.
+    pub in_sum_func: Option<ItemId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefKind {
     /// To an expression of the select list or of GROUP BY.
     Direct,
-    /// `Item_view_ref`: to a column of a merged view or derived table. NULL when `first_inner_table` is.
-    View { first_inner_table: Option<TableId> },
+    /// `Item_view_ref`: to a column of a merged view or derived table. NULL when `first_inner_table` is; `inner_map` is that table's bit.
+    View {
+        first_inner_table: Option<TableId>,
+        inner_map: TableMap,
+    },
     /// `Item_outer_ref`
     Outer,
-    /// `Item_ref_null_helper`: tells its subquery that it saw a NULL.
+    /// `Item_ref_null_helper`: tells its subquery (`Item_in_subselect`) that it saw a NULL.
     NullHelper(ItemId),
 }
 
@@ -133,8 +170,16 @@ pub struct ItemSum {
     pub distinct: bool,
     /// `m_window`: its index in the query block.
     pub window: Option<u32>,
-    pub aggr_query_block: Option<QueryBlockId>,
+    /// The query block it stands in, and the one it aggregates for; and what resolving notes about its nesting.
     pub base_query_block: Option<QueryBlockId>,
+    pub aggr_query_block: Option<QueryBlockId>,
+    pub aggr_level: i8,
+    pub max_aggr_level: i8,
+    pub max_sum_func_level: i8,
+    pub in_sum_func: Option<ItemId>,
+    /// `make_const`: its value is known before the execution.
+    pub forced_const: bool,
+    pub allow_group_via_temp_table: bool,
     pub imp: Box<dyn SumImpl>,
 }
 
@@ -151,10 +196,25 @@ pub trait SumImpl: Send {
     fn clear(&self);
     /// Takes in one row.
     fn add(&self, cx: &mut crate::EvalContext, me: &ItemBase, args: &[ItemId]) -> Result<(), Reported>;
-    fn val_int(&self, cx: &mut crate::EvalContext, me: &ItemBase) -> Val<i64>;
-    fn val_real(&self, cx: &mut crate::EvalContext, me: &ItemBase) -> Val<f64>;
-    fn val_decimal(&self, cx: &mut crate::EvalContext, me: &ItemBase) -> Val<MyDecimal>;
-    fn val_str(&self, cx: &mut crate::EvalContext, me: &ItemBase, out: &mut SqlString) -> Val<()>;
+    /// The value of the group, in the type of the result.
+    fn value(&self, cx: &mut crate::EvalContext, me: &ItemBase) -> Result<CachedValue, Reported>;
+    /// `Item_sum::print`, with what follows `OVER` from the crate above.
+    fn print(&self, p: &mut crate::Printer, me: &ItemSum) {
+        p.text(self.func_name());
+        p.text(if me.distinct { "(distinct " } else { "(" });
+        p.args(&me.args);
+        p.text(")");
+        if let Some(window) = me.window {
+            p.text(" OVER ");
+            if let Some(services) = p.services {
+                services.print_window(p, window);
+            }
+        }
+    }
+    /// `eq_specific`
+    fn eq_specific(&self, _other: &dyn SumImpl) -> bool {
+        true
+    }
     fn as_any(&self) -> &dyn std::any::Any;
     fn boxed_clone(&self) -> Box<dyn SumImpl>;
 }
@@ -163,6 +223,10 @@ pub trait SumImpl: Send {
 pub struct ItemSubselect {
     pub query: QueryExpressionId,
     pub kind: SubselectKind,
+    /// `apply_is_true`: unknown counts as false.
+    pub is_top_level: bool,
+    /// How many columns the query has, once it is resolved.
+    pub columns: u32,
     /// The values of the row found (`Item_singlerow_subselect::row`).
     pub row: RefCell<Vec<CachedValue>>,
     /// It has been executed and need not be again while the outer row's values it depends on are the same.
@@ -215,26 +279,57 @@ pub struct Literal {
     pub presentation: Option<Box<[u8]>>,
     /// `Item_string::is_cs_specified`: it has an introducer (`_latin1'a'`).
     pub cs_specified: bool,
+    /// A date or time written with its type (`DATE'2020-01-01'`), which MySQL has functions for; not one the server made of a string.
+    pub typed: bool,
 }
 
-/// `Item_param`: a `?`.
+/// `Item_param`: a `?`. See `param.rs`.
 pub struct ItemParam {
     pub pos_in_query: u32,
-    pub value: RefCell<CachedValue>,
-    /// `m_type_pinned`: resolving has settled its type.
+    /// What it holds, in the type it was given in (`data_type_actual`). `None`: nothing yet (`NO_VALUE`).
+    pub value: RefCell<Option<CachedValue>>,
+    pub unsigned_actual: Cell<bool>,
+    /// `m_collation_source`: what a string arrives in; `m_collation_actual`: what it is converted to.
+    pub collation_source: Cell<&'static CharsetInfo>,
+    pub collation_actual: Cell<&'static CharsetInfo>,
+    /// `m_type_pinned`: resolving has settled its type, and another needs no new preparation.
     pub type_pinned: bool,
+    /// `m_type_inherited`
+    pub type_inherited: bool,
 }
 
 /// The arena of a statement.
 #[derive(Default)]
 pub struct Items {
     items: Vec<Item>,
+    slots: Vec<ItemId>,
 }
 
 impl Items {
     pub fn add(&mut self, item: Item) -> ItemId {
         self.items.push(item);
         ItemId(self.items.len() as u32 - 1)
+    }
+
+    pub fn add_slot(&mut self, item: ItemId) -> SlotId {
+        self.slots.push(item);
+        SlotId(self.slots.len() as u32 - 1)
+    }
+
+    /// `n` slots in a row, of which this is the first. Each holds `item` until it is given another.
+    pub fn add_slots(&mut self, n: u32, item: ItemId) -> SlotId {
+        let first = self.slots.len();
+        self.slots.resize(first + n as usize, item);
+        SlotId(first as u32)
+    }
+
+    #[inline]
+    pub fn slot(&self, slot: SlotId) -> ItemId {
+        self.slots[slot.0 as usize]
+    }
+
+    pub fn set_slot(&mut self, slot: SlotId, item: ItemId) {
+        self.slots[slot.0 as usize] = item;
     }
 
     pub fn len(&self) -> u32 {
@@ -250,6 +345,12 @@ impl Items {
         self.items.truncate(len as usize);
     }
 
+    /// `ref_item()`: what a resolved reference refers to.
+    #[inline]
+    pub fn ref_item(&self, r: &ItemRef) -> ItemId {
+        self.slot(r.target.expect("the reference is resolved"))
+    }
+
     /// Works on an item while the others can be changed too. Its place holds a NULL meanwhile.
     pub fn with<R>(&mut self, id: ItemId, f: impl FnOnce(&mut Item, &mut Items) -> R) -> R {
         let base = self[id].base.clone();
@@ -263,6 +364,49 @@ impl Items {
         let result = f(&mut item, self);
         self[id] = item;
         result
+    }
+}
+
+impl Item {
+    /// `Item_field(context, db, table, field)`: a column by its name, not resolved.
+    pub fn field(ident: ItemIdent) -> Item {
+        let mut base = ItemBase::default();
+        base.collation.derivation = crate::Derivation::Implicit;
+        base.item_name.name = Some(ident.field_name.clone());
+        Item {
+            base,
+            kind: ItemKind::Field(ItemField {
+                ident,
+                ..Default::default()
+            }),
+        }
+    }
+}
+
+impl ItemSum {
+    /// `Item_sum(…)`: not resolved.
+    pub fn new(
+        imp: Box<dyn SumImpl>,
+        functype: Sumfunctype,
+        args: Vec<ItemId>,
+        distinct: bool,
+        window: Option<u32>,
+    ) -> ItemSum {
+        ItemSum {
+            functype,
+            args,
+            distinct,
+            window,
+            base_query_block: None,
+            aggr_query_block: None,
+            aggr_level: -1,
+            max_aggr_level: -1,
+            max_sum_func_level: -1,
+            in_sum_func: None,
+            forced_const: false,
+            allow_group_via_temp_table: !distinct,
+            imp,
+        }
     }
 }
 

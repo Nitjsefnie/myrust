@@ -1,30 +1,12 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/item.cc.
 
-//! Literals: how they are made from the text of a statement, and how items are written back as text (`print`).
+//! Literals: how they are made from the text of a statement.
 
 use crate::*;
 use handler::FieldType;
 use mysys::my_decimal::*;
 use strings::CharsetInfo;
-
-// `enum_query_type`
-pub const QT_ORDINARY: u32 = 0;
-pub const QT_TO_SYSTEM_CHARSET: u32 = 1 << 0;
-pub const QT_WITHOUT_INTRODUCERS: u32 = 1 << 1;
-pub const QT_FORCE_INTRODUCERS: u32 = 1 << 2;
-pub const QT_SHOW_SELECT_NUMBER: u32 = 1 << 3;
-pub const QT_NO_DEFAULT_DB: u32 = 1 << 4;
-pub const QT_DERIVED_TABLE_ONLY_ALIAS: u32 = 1 << 5;
-pub const QT_TO_ARGUMENT_CHARSET: u32 = 1 << 6;
-pub const QT_NO_DB: u32 = 1 << 7;
-pub const QT_NO_TABLE: u32 = 1 << 8;
-pub const QT_NORMALIZED_FORMAT: u32 = 1 << 9;
-pub const QT_NO_DATA_EXPANSION: u32 = 1 << 10;
-pub const QT_IGNORE_QB_NAME: u32 = 1 << 11;
-pub const QT_ONLY_QB_NAME: u32 = 1 << 12;
-pub const QT_SUBSELECT_AS_ONLY_SELECT_NUMBER: u32 = 1 << 13;
-pub const QT_HIDE_ROLLUP_FUNCTIONS: u32 = 1 << 14;
 
 impl Item {
     fn literal(base: ItemBase, value: CachedValue) -> Item {
@@ -34,6 +16,7 @@ impl Item {
                 value,
                 presentation: None,
                 cs_specified: false,
+                typed: false,
             }),
         }
     }
@@ -174,74 +157,4 @@ fn nr_of_decimals(text: &[u8]) -> u8 {
         return DECIMAL_NOT_SPECIFIED;
     }
     digits as u8
-}
-
-impl Items {
-    /// `Item::print`; `query_type` is `QT_…`.
-    pub fn print(&self, id: ItemId, out: &mut Vec<u8>, query_type: u32) {
-        let Item { base, kind } = &self[id];
-        let normalized = query_type & QT_NORMALIZED_FORMAT != 0;
-        match kind {
-            ItemKind::Func(f) => f.imp.print(self, &f.args, out, query_type),
-            ItemKind::Ref(r) => self.print(r.target, out, query_type),
-            ItemKind::Literal(_) | ItemKind::HexBin(_) if normalized => out.push(b'?'),
-            ItemKind::Literal(l) => print_literal(l, base, out, query_type),
-            ItemKind::HexBin(s) if s.is_empty() => out.extend_from_slice(b"X''"),
-            ItemKind::HexBin(s) => {
-                out.extend_from_slice(b"0x");
-                s.as_bytes().iter().for_each(|b| out.extend(format!("{b:02x}").bytes()));
-            }
-            ItemKind::Null => out.extend_from_slice(if normalized { b"?" } else { b"NULL" }),
-            _ => todo!("sql/item.cc: print"),
-        }
-    }
-}
-
-fn print_literal(l: &Literal, base: &ItemBase, out: &mut Vec<u8>, query_type: u32) {
-    match &l.value {
-        CachedValue::Null => out.extend_from_slice(b"NULL"),
-        CachedValue::Int(_) if base.item_name.is("TRUE") || base.item_name.is("FALSE") => {
-            out.extend_from_slice(base.item_name.as_bytes());
-        }
-        CachedValue::Int(v) if base.unsigned_flag => out.extend((*v as u64).to_string().bytes()),
-        CachedValue::Int(v) => out.extend(v.to_string().bytes()),
-        CachedValue::Decimal(v) => {
-            let mut s = SqlString::default();
-            strings::my_decimal2string(&mut (), mysys::decimal::E_DEC_FATAL_ERROR, v, 0, 0, &mut s);
-            out.extend_from_slice(s.as_bytes());
-        }
-        CachedValue::Real(v) => match &l.presentation {
-            Some(text) => out.extend_from_slice(text),
-            None => {
-                let mut s = SqlString::default();
-                s.set_real(*v, base.decimals as u32, my_charset_bin);
-                out.extend_from_slice(s.as_bytes());
-            }
-        },
-        CachedValue::String(s) => {
-            let introducer =
-                query_type & QT_FORCE_INTRODUCERS != 0 || query_type & QT_WITHOUT_INTRODUCERS == 0 && l.cs_specified;
-            if introducer {
-                out.push(b'_');
-                out.extend_from_slice(base.collation.collation.csname.as_bytes());
-            }
-            out.push(b'\'');
-            // Where the text is wanted in another character set it is the one of the system, which `out` is in.
-            if query_type & QT_TO_SYSTEM_CHARSET != 0 && introducer {
-                out.extend_from_slice(
-                    session::sql_time::ErrConvString::from_bytes(s.as_bytes(), my_charset_bin).as_bytes(),
-                );
-            } else if query_type & (QT_TO_SYSTEM_CHARSET | QT_TO_ARGUMENT_CHARSET) != 0 && !introducer {
-                let mut converted = SqlString::default();
-                converted.copy_converted(s.as_bytes(), s.charset(), strings::my_charset_utf8mb3_general_ci);
-                converted.print(out);
-            } else {
-                s.print(out);
-            }
-            out.push(b'\'');
-        }
-        CachedValue::Date(_) | CachedValue::Time(_) | CachedValue::Datetime(_) => {
-            todo!("sql/item_timefunc.cc: Item_datetime_literal::print")
-        }
-    }
 }

@@ -305,7 +305,7 @@ impl Thd {
     }
 
     /// `thd->is_error()`, asked after a warning that strict mode may have made an error.
-    fn check_error(&mut self) -> Result<(), Reported> {
+    pub fn check_error(&mut self) -> Result<(), Reported> {
         if self.da().is_error() {
             Err(Reported(()))
         } else {

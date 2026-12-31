@@ -98,6 +98,7 @@ dependencies = [
  "errors",
  "handler",
  "mysys",
+ "protocol",
  "session",
  "smallvec 2.0.0",
  "strings",

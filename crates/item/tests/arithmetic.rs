@@ -4,17 +4,10 @@
 use handler::FieldType;
 use item::item_func::{ItemFuncMinus, ItemFuncMul, ItemFuncPlus};
 use item::*;
-use session::{Reported, Thd};
+use session::Thd;
 
-struct NoNames;
-impl NameResolver for NoNames {
-    fn resolve_field(&mut self, _: &mut Thd, _: &mut Items, _: &OpenTables, _: ItemId) -> Result<(), Reported> {
-        unreachable!()
-    }
-    fn resolve_subquery(&mut self, _: &mut Thd, _: &mut Items, _: &OpenTables, _: ItemId) -> Result<(), Reported> {
-        unreachable!()
-    }
-}
+mod common;
+use common::NoNames;
 
 /// The literal as the grammar makes it.
 fn literal(text: &str) -> Item {

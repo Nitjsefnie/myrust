@@ -103,15 +103,21 @@ fn fit_int(f: &impl FuncImpl, cx: &mut EvalContext, me: &ItemBase, args: &[ItemI
 }
 
 pub fn raise_integer_overflow(f: &impl FuncImpl, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Reported {
-    raise_overflow(f, cx, args, if me.unsigned_flag { "BIGINT UNSIGNED" } else { "BIGINT" })
+    raise_overflow(
+        f,
+        cx,
+        me,
+        args,
+        if me.unsigned_flag { "BIGINT UNSIGNED" } else { "BIGINT" },
+    )
 }
 
 /// `check_float_overflow`
-pub fn check_float(f: &impl FuncImpl, cx: &mut EvalContext, args: &[ItemId], v: f64) -> Val<f64> {
+pub fn check_float(f: &impl FuncImpl, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], v: f64) -> Val<f64> {
     if v.is_finite() {
         Ok(Some(v))
     } else {
-        Err(raise_overflow(f, cx, args, "DOUBLE"))
+        Err(raise_overflow(f, cx, me, args, "DOUBLE"))
     }
 }
 
@@ -119,6 +125,7 @@ fn raise_decimal_overflow(f: &impl FuncImpl, cx: &mut EvalContext, me: &ItemBase
     raise_overflow(
         f,
         cx,
+        me,
         args,
         if me.unsigned_flag {
             "DECIMAL UNSIGNED"
@@ -209,9 +216,9 @@ impl FuncImpl for ItemFuncPlus {
             None => Ok(None),
         }
     }
-    fn real_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<f64> {
+    fn real_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64> {
         match real_args(cx, args)? {
-            Some((a, b)) => check_float(self, cx, args, a + b),
+            Some((a, b)) => check_float(self, cx, me, args, a + b),
             None => Ok(None),
         }
     }
@@ -259,9 +266,9 @@ impl FuncImpl for ItemFuncMinus {
             None => Ok(None),
         }
     }
-    fn real_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<f64> {
+    fn real_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64> {
         match real_args(cx, args)? {
-            Some((a, b)) => check_float(self, cx, args, a - b),
+            Some((a, b)) => check_float(self, cx, me, args, a - b),
             None => Ok(None),
         }
     }
@@ -316,9 +323,9 @@ impl FuncImpl for ItemFuncMul {
         }
         fit_int(self, cx, me, args, v)
     }
-    fn real_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<f64> {
+    fn real_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64> {
         match real_args(cx, args)? {
-            Some((a, b)) => check_float(self, cx, args, a * b),
+            Some((a, b)) => check_float(self, cx, me, args, a * b),
             None => Ok(None),
         }
     }

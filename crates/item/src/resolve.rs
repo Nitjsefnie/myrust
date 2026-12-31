@@ -71,14 +71,6 @@ impl Item {
             ItemKind::Literal(_) | ItemKind::Null | ItemKind::HexBin(_) | ItemKind::Cache(_)
         )
     }
-
-    pub fn cols(&self) -> u32 {
-        match &self.kind {
-            ItemKind::Row(items) => items.len() as u32,
-            ItemKind::Subselect(_) => todo!("sql/item_subselect.cc: cols"),
-            _ => 1,
-        }
-    }
 }
 
 impl ResolveContext<'_> {
@@ -93,7 +85,7 @@ impl ResolveContext<'_> {
 
     /// `Item::check_cols`
     pub fn check_cols(&mut self, id: ItemId, cols: u32) -> Result<(), Reported> {
-        if self.items[id].cols() == cols {
+        if self.items.cols(id) == cols {
             return Ok(());
         }
         Err(self.thd.my_error(errors::ER_OPERAND_COLUMNS, &[cols.into()]))
@@ -105,15 +97,210 @@ impl ResolveContext<'_> {
             return Ok(());
         }
         match &self.items[*id].kind {
-            ItemKind::Field(_) => self.names.resolve_field(self.thd, self.items, self.tables, *id),
-            ItemKind::Subselect(_) => self.names.resolve_subquery(self.thd, self.items, self.tables, *id),
+            ItemKind::Field(_) => self.names.resolve_field(self.thd, self.items, self.tables, id),
+            ItemKind::Subselect(_) => self.names.resolve_subquery(self.thd, self.items, self.tables, id),
             ItemKind::Func(_) => self.fix_func(*id),
             ItemKind::Param(_) => {
+                self.fix_param(*id);
+                Ok(())
+            }
+            ItemKind::Row(_) => self.fix_row(*id),
+            ItemKind::NameConst { .. } => self.fix_name_const(*id),
+            ItemKind::Ref(_) => self.fix_ref(id),
+            ItemKind::Cond(_) => self.fix_cond(id),
+            ItemKind::Sum(_) => self.fix_sum(id),
+            ItemKind::DefaultValue(_)
+            | ItemKind::InsertValue(_)
+            | ItemKind::TriggerField { .. }
+            | ItemKind::SpLocal { .. } => self.names.resolve_field(self.thd, self.items, self.tables, id),
+            _ => {
                 self.items[*id].base.fixed = true;
                 Ok(())
             }
-            _ => todo!("sql/item.cc: fix_fields"),
         }
+    }
+
+    /// `Item_param::fix_fields`: with a value from the last execution, its type is that of the value.
+    fn fix_param(&mut self, id: ItemId) {
+        let charset = self.default_charset();
+        let Item { base, kind } = &mut self.items[id];
+        base.fixed = true;
+        let ItemKind::Param(p) = kind else {
+            unreachable!("the caller looked");
+        };
+        match p.data_type_actual() {
+            FieldType::Invalid => base.collation.set_collation(charset),
+            FieldType::Longlong => {
+                base.set_data_type_longlong();
+                base.unsigned_flag = p.unsigned_actual.get();
+            }
+            FieldType::Newdecimal => base.set_data_type_decimal(DECIMAL_MAX_PRECISION, DECIMAL_MAX_SCALE as u8),
+            FieldType::Double => base.set_data_type_double(),
+            FieldType::Varchar => {
+                let actual = p.collation_actual.get();
+                base.collation = DTCollation::new(actual, Derivation::Coercible);
+                base.set_data_type_string_32(MAX_VARCHAR_WIDTH / actual.mbmaxlen);
+            }
+            FieldType::Date => base.set_data_type_date(),
+            FieldType::Time => base.set_data_type_time(DATETIME_MAX_DECIMALS),
+            FieldType::Datetime => base.set_data_type_datetime(DATETIME_MAX_DECIMALS),
+            _ => {}
+        }
+    }
+
+    /// `Item_row::fix_fields`. Whether a constant row holds a NULL is asked where it matters (`null_inside`).
+    fn fix_row(&mut self, id: ItemId) -> Result<(), Reported> {
+        let mut nullable = false;
+        let mut types_assigned = true;
+        for (i, mut child) in self.items.children(id).into_iter().enumerate() {
+            self.fix_fields(&mut child)?;
+            self.items.set_child(id, i, child);
+            nullable |= self.base(child).nullable;
+            types_assigned &= self.base(child).data_type != FieldType::Invalid;
+        }
+        self.items.gather_used_tables(id);
+        let base = &mut self.items[id].base;
+        base.nullable = nullable;
+        if types_assigned {
+            base.data_type = FieldType::Null;
+        }
+        base.fixed = true;
+        Ok(())
+    }
+
+    /// `Item_name_const`: `NAME_CONST(name, value)`, both literals; the value may have a sign or a collation.
+    pub fn name_const(&mut self, name: ItemId, value: ItemId) -> Result<ItemId, Reported> {
+        let constant = match &self.items[value].kind {
+            ItemKind::Func(f) if matches!(f.imp.functype(), Functype::Collate | Functype::Neg) => f.args[0],
+            _ => value,
+        };
+        if !self.items[name].basic_const_item() || !self.items[constant].basic_const_item() {
+            return Err(self.thd.my_error(errors::ER_WRONG_ARGUMENTS, &["NAME_CONST".into()]));
+        }
+        let base = ItemBase {
+            nullable: true,
+            ..Default::default()
+        };
+        Ok(self.items.add(Item {
+            base,
+            kind: ItemKind::NameConst { name, value },
+        }))
+    }
+
+    fn fix_name_const(&mut self, id: ItemId) -> Result<(), Reported> {
+        let children = self.items.children(id);
+        let (mut name, mut value) = (children[0], children[1]);
+        self.fix_fields(&mut value)?;
+        self.fix_fields(&mut name)?;
+        let mut text = SqlString::default();
+        if !self.base(value).const_item()
+            || !self.base(name).const_item()
+            || self.eval().val_str(name, &mut text)?.is_none()
+        {
+            return Err(self.thd.my_error(errors::ER_RESERVED_SYNTAX, &["NAME_CONST".into()]));
+        }
+        let from = self.base(value).clone();
+        let base = &mut self.items[id].base;
+        if base.item_name.is_autogenerated {
+            let autogenerated = base.item_name.is_autogenerated;
+            base.item_name.copy(
+                self.thd,
+                text.as_bytes(),
+                strings::my_charset_utf8mb3_general_ci,
+                autogenerated,
+            );
+        }
+        base.set_data_type_from_item(&from);
+        base.fixed = true;
+        self.items.set_child(id, 0, name);
+        self.items.set_child(id, 1, value);
+        Ok(())
+    }
+
+    /// `Item_ref::fix_fields`
+    fn fix_ref(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        if self.items.children(*id).is_empty() {
+            self.names.resolve_ref(self.thd, self.items, self.tables, id)?;
+            if self.items[*id].base.fixed || !matches!(self.items[*id].kind, ItemKind::Ref(_)) {
+                return self.fix_fields(id);
+            }
+        }
+        let mut target = self.items.children(*id)[0];
+        if !self.base(target).fixed {
+            self.fix_fields(&mut target)?;
+            self.items.set_child(*id, 0, target);
+        }
+        self.items.set_ref_properties(*id);
+        self.check_cols(target, 1)
+    }
+
+    /// `Item_sum::fix_fields`
+    fn fix_sum(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        self.names.init_sum_func_check(self.thd, self.items, *id)?;
+        for (i, mut arg) in self.items.children(*id).into_iter().enumerate() {
+            self.fix_fields(&mut arg)?;
+            self.items.set_child(*id, i, arg);
+            self.check_cols(arg, 1)?;
+        }
+        let mut base = self.items[*id].base.clone();
+        let hole = Item {
+            base: base.clone(),
+            kind: ItemKind::Null,
+        };
+        let mut item = std::mem::replace(&mut self.items[*id], hole);
+        let ItemKind::Sum(sum) = &mut item.kind else {
+            unreachable!("the caller looked");
+        };
+        for &arg in &sum.args {
+            base.nullable |= self.base(arg).nullable;
+            base.accum_properties |= self.base(arg).accum_properties;
+        }
+        let result = sum.imp.resolve_type(self, &mut base, &mut sum.args);
+        item.base = base;
+        self.items[*id] = item;
+        result?;
+        self.thd.check_error()?;
+        self.names.check_sum_func(self.thd, self.items, id)?;
+        self.items[*id].base.fixed = true;
+        Ok(())
+    }
+
+    /// `Item_cond::fix_fields`. A condition of the same kind among the operands is taken apart: `(a AND b) AND c` has three.
+    fn fix_cond(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        let ItemKind::Cond(cond) = &mut self.items[*id].kind else {
+            unreachable!("the caller looked");
+        };
+        let ignore_unknown = cond.ignore_unknown();
+        let is_and = cond.is_and;
+        let mut waiting = std::mem::take(&mut cond.list);
+        waiting.reverse();
+        let mut list = Vec::with_capacity(waiting.len());
+        let mut nullable = false;
+        while let Some(mut arg) = waiting.pop() {
+            if let ItemKind::Cond(inner) = &self.items[arg].kind
+                && inner.is_and == is_and
+                && !inner.list.is_empty()
+            {
+                waiting.extend(inner.list.iter().rev());
+                continue;
+            }
+            if ignore_unknown {
+                self.items.apply_is_true(arg);
+            }
+            self.fix_fields(&mut arg)?;
+            self.check_cols(arg, 1)?;
+            self.propagate_default_type(arg, FieldType::Longlong)?;
+            nullable |= self.base(arg).nullable;
+            list.push(arg);
+        }
+        let item = &mut self.items[*id];
+        if let ItemKind::Cond(cond) = &mut item.kind {
+            cond.list = list;
+        }
+        item.base.nullable = nullable;
+        self.items.gather_used_tables(*id);
+        self.items[*id].base.fixed = true;
+        Ok(())
     }
 
     /// Takes the function out of the arena for `f`, which may change the other items.
@@ -145,13 +332,14 @@ impl ResolveContext<'_> {
             for arg in &mut func.args {
                 cx.fix_fields(arg)?;
                 if cols == 0 {
-                    cols = cx.items[*arg].cols();
+                    cols = cx.items.cols(*arg);
                 } else {
                     cx.check_cols(*arg, cols)?;
                 }
                 add_argument(me, &cx.items[*arg].base, func.imp.null_on_null());
             }
             func.imp.resolve_type(cx, me, &mut func.args)?;
+            cx.thd.check_error()?;
             me.fixed = true;
             Ok(())
         })
@@ -167,6 +355,13 @@ impl ResolveContext<'_> {
                 set_param_type(&mut self.items[id].base, to);
                 Ok(())
             }
+            ItemKind::Row(list) => {
+                for child in list.clone() {
+                    self.propagate_type(child, to)?;
+                }
+                self.items[id].base.data_type = FieldType::Null;
+                Ok(())
+            }
             ItemKind::Func(_) => self.with_func(id, |cx, me, func| {
                 for &arg in &func.args {
                     cx.propagate_type(arg, to)?;
@@ -175,6 +370,18 @@ impl ResolveContext<'_> {
             }),
             _ => Ok(()),
         }
+    }
+
+    /// `propagate_type(thd, type, pin = true)`: as `propagate_default_type`; a parameter keeps this type whatever value it is given.
+    pub fn propagate_pinned_type(&mut self, id: ItemId, data_type: FieldType) -> Result<(), Reported> {
+        let untyped = self.base(id).data_type == FieldType::Invalid;
+        self.propagate_default_type(id, data_type)?;
+        if let ItemKind::Param(p) = &mut self.items[id].kind
+            && untyped
+        {
+            p.type_pinned = true;
+        }
+        Ok(())
     }
 
     /// `propagate_type(thd, default type)`
@@ -208,8 +415,20 @@ impl ResolveContext<'_> {
         let Some(&first) = args.first() else {
             return Ok(());
         };
-        if self.items[first].cols() > 1 {
-            todo!("sql/item_func.cc: param_type_uses_non_param of rows");
+        let cols = self.items.cols(first);
+        if cols > 1 {
+            // Rows of different size are an error elsewhere.
+            if args.iter().any(|&a| self.items.cols(a) != cols) {
+                return Ok(());
+            }
+            for i in 0..cols as usize {
+                let column: Vec<ItemId> = args.iter().map(|&a| self.items.element_index(a, i)).collect();
+                self.param_type_uses_non_param(&column, default)?;
+            }
+            for &arg in args {
+                self.items[arg].base.data_type = FieldType::Null;
+            }
+            return Ok(());
         }
         let typed = args.iter().find(|&&a| self.base(a).data_type != FieldType::Invalid);
         let source = match typed {
@@ -225,7 +444,8 @@ impl ResolveContext<'_> {
 
     /// `Item_func::reject_geometry_args`, `reject_vector_args`
     pub fn reject_args(&mut self, name: &'static str, args: &[ItemId], of: FieldType) -> Result<(), Reported> {
-        if args.iter().any(|&a| self.base(a).data_type == of) {
+        let found = |a: &ItemId| self.base(*a).data_type == of && self.items[*a].result_type() != ItemResult::Row;
+        if args.iter().any(found) {
             return Err(self.thd.my_error(errors::ER_WRONG_ARGUMENTS, &[name.into()]));
         }
         Ok(())
@@ -409,6 +629,125 @@ impl ResolveContext<'_> {
             _ => me.set_data_type_blob(data_type, width),
         }
         Ok(())
+    }
+}
+
+impl Items {
+    /// `apply_is_true`: the item is asked for truth only, unknown counts as false.
+    pub fn apply_is_true(&mut self, id: ItemId) {
+        match &mut self[id].kind {
+            ItemKind::Func(f) => f.imp.apply_is_true(),
+            ItemKind::Cond(c) => c.abort_on_null = true,
+            ItemKind::Subselect(s) => s.is_top_level = true,
+            _ => {}
+        }
+    }
+
+    /// `Item_cond_and(a, b)`, `Item_cond_or`: a condition of these operands, not resolved.
+    pub fn new_cond(&mut self, is_and: bool, list: Vec<ItemId>) -> ItemId {
+        let mut base = ItemBase::default();
+        base.set_data_type_bool();
+        self.add(Item {
+            base,
+            kind: ItemKind::Cond(ItemCond {
+                is_and,
+                list,
+                abort_on_null: false,
+            }),
+        })
+    }
+
+    /// A reference to an item (`Item_ref` made with its target): it has the type and the name of that.
+    pub fn new_ref(&mut self, slot: SlotId, kind: RefKind, ident: ItemIdent) -> ItemId {
+        let target = self.slot(slot);
+        let base = ItemBase {
+            item_name: self[target].base.item_name.clone(),
+            ..Default::default()
+        };
+        let id = self.add(Item {
+            base,
+            kind: ItemKind::Ref(ItemRef {
+                target: Some(slot),
+                kind,
+                ident,
+                in_sum_func: None,
+            }),
+        });
+        if self[target].base.fixed {
+            self.set_ref_properties(id);
+        }
+        id
+    }
+
+    /// `Item_field::set_field`: the column has been found; the item takes over its type.
+    pub fn set_field(&mut self, _id: ItemId, _table_id: TableId, _table: &handler::Table, _field_index: u16) {
+        todo!("sql/item.cc: Item_field::set_field")
+    }
+
+    /// `Item_ref::set_properties`
+    pub fn set_ref_properties(&mut self, id: ItemId) {
+        let ItemKind::Ref(r) = &self[id].kind else {
+            unreachable!("a reference has them");
+        };
+        let nullable = matches!(
+            r.kind,
+            RefKind::View {
+                first_inner_table: Some(_),
+                ..
+            }
+        );
+        let target = &self[self.ref_item(r)];
+        let from = target.base.clone();
+        let alias = matches!(&target.kind, ItemKind::Field(f) if f.ident.alias_of_expr);
+        if let ItemKind::Ref(r) = &mut self[id].kind {
+            r.ident.alias_of_expr |= alias;
+        }
+        let base = &mut self[id].base;
+        base.set_data_type_from_item(&from);
+        base.nullable = from.nullable || nullable;
+        base.fixed = true;
+        self.gather_used_tables(id);
+        self[id].base.accum_properties |= from.accum_properties;
+    }
+
+    /// `Item_cache::get_cache` and `setup`: keeps the value of an item; of a row, that of each column.
+    pub fn new_cache(&mut self, example: ItemId) -> ItemId {
+        let from = &self[example];
+        let used_tables = from.base.used_tables;
+        let mut base = ItemBase {
+            fixed: true,
+            nullable: true,
+            used_tables,
+            accum_properties: from.base.accum_properties,
+            ..Default::default()
+        };
+        if from.result_type() == ItemResult::Row {
+            let columns = (0..self.cols(example) as usize).map(|i| self.element_index(example, i));
+            let columns = columns.collect::<Vec<_>>();
+            let list = columns.into_iter().map(|c| self.new_cache(c)).collect();
+            base.data_type = FieldType::Null;
+            return self.add(Item {
+                base,
+                kind: ItemKind::Row(list),
+            });
+        }
+        base.set_data_type_from_item(&from.base);
+        self.add(Item {
+            base,
+            kind: ItemKind::Cache(ItemCache {
+                example,
+                value: Default::default(),
+            }),
+        })
+    }
+
+    /// `Item_cache::clear`: the value is asked for again.
+    pub fn clear_cache(&self, id: ItemId) {
+        match &self[id].kind {
+            ItemKind::Cache(c) => *c.value.borrow_mut() = None,
+            ItemKind::Row(list) => list.iter().for_each(|&c| self.clear_cache(c)),
+            _ => {}
+        }
     }
 }
 

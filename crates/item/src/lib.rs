@@ -5,8 +5,38 @@
 //! MySQL holds the number. The classes other code tells apart are the variants of `ItemKind`; a function is a value of its own type
 //! behind `dyn FuncImpl`, so that a new one needs no change here.
 //!
-//! Life of an item: made (by the resolver from the parse tree) → `ResolveContext::fix_fields` (types, collations, tables used; needs
-//! `&mut Items`) → evaluated with `EvalContext::val_int` and the others (`&Items`; what it remembers between rows is in cells of its own).
+//! # Making items
+//!
+//! `items.add(Item::…)` puts an item into the arena and gives its number. Literals: `Item::int_literal`, `decimal_literal`, `float_literal`, `string`, `hex`,
+//! `bin`, `null`, `bool`; a parameter: `Item::param`; a column by its name: `Item::field(ItemIdent)`; a function with syntax of its own:
+//! `Item::func(Box::new(ItemFuncPlus), [a, b])`; one called by its name: `item_create::find_native_function_builder` and `create_native`;
+//! AND and OR: `items.new_cond`; a row: `ItemKind::Row`; an aggregate: `ItemKind::Sum(ItemSum::new(…))`; a reference: `items.new_ref`, to a *slot*.
+//! A slot (`SlotId`) is MySQL's `Item **`: a place that holds an item and may be given another (`items.set_slot`).
+//!
+//! # Resolving
+//!
+//! `ResolveContext::fix_fields(&mut id)` settles types, collations and tables used; the number may change, since an item may be replaced.
+//! Names, subqueries and the nesting of aggregates are asked of the caller's [`NameResolver`]. After a change below an item (a table became constant, an
+//! operand was replaced): `items.update_used_tables(id)`. A condition of which only the truth matters is told so with `items.apply_is_true` before.
+//!
+//! # Evaluating
+//!
+//! `EvalContext::val_int(id)`, `val_real`, `val_decimal`, `val_str`, `val_date`, `val_datetime`, `val_time`, `val_bool`: a value, `None` for NULL, or
+//! `Err` when an error has been reported. `val_native` gives it in the item's own type. Evaluating takes `&Items`; what an item remembers between rows lies
+//! in cells of its own. A subquery, a stored function and a variable of a stored program are asked of the caller's [`ExprServices`].
+//!
+//! # A result
+//!
+//! `items.send_result_metadata(thd, protocol, fields, flags)`, then for each row `EvalContext::send_result_set_row(protocol, fields, &mut buffer)`. The parts:
+//! `items.make_field(id)` describes the column, `EvalContext::send` gives its value. Items with `base.hidden` are not sent.
+//!
+//! # Text
+//!
+//! `items.to_text(thd, id, QT_…)`, or a [`Printer`] of one's own, whose `services` print subqueries and windows.
+//!
+//! # Going through items
+//!
+//! `items.walk`, `transform`, `compile`, `children`, `real_item`, `eq`, `are_equal`, `is_function_of_type`: see `walk.rs`. They stop at a subquery.
 
 mod base;
 mod context;
@@ -16,15 +46,20 @@ mod item;
 pub mod item_create;
 pub mod item_func;
 mod literal;
+mod param;
+mod print;
+mod protocol;
 mod resolve;
 mod types;
+mod walk;
 
 pub use base::*;
 pub use context::{EvalContext, ExprServices, NameResolver, NoServices, OpenTables, ResolveContext};
 pub use eval::{int_as_double, round_to_i64};
 pub use func::*;
 pub use item::*;
-pub use literal::*;
+pub use print::*;
 pub use resolve::*;
 pub use strings::my_charset_bin;
 pub use types::{Functype, Sumfunctype};
+pub use walk::Walk;

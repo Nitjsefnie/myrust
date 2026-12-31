@@ -1,7 +1,7 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/table.h.
 
-use crate::{ItemId, Items, QueryExpressionId, TableId, Val};
+use crate::{CachedValue, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, Val};
 use handler::Table;
 use session::{Reported, Thd};
 
@@ -47,6 +47,15 @@ pub trait ExprServices {
     fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported>;
     /// Calls a stored function with its arguments; the value lands in the item's result field.
     fn call_function(&self, cx: &mut EvalContext, item: ItemId) -> Val<()>;
+    /// The value of a variable of the stored program that runs (`Item_splocal::this_item`).
+    fn sp_local(&self, _cx: &mut EvalContext, _offset: u32) -> Result<CachedValue, Reported> {
+        unreachable!("a variable of a stored program is only read in one")
+    }
+    /// Writes the text of a subquery, with its parentheses; of a window as it stands after `OVER`.
+    fn print_subquery(&self, p: &mut Printer, _item: ItemId, _subselect: &ItemSubselect) {
+        p.text("(subquery)");
+    }
+    fn print_window(&self, _p: &mut Printer, _window: u32) {}
 }
 
 /// For constants that are evaluated while resolving: a subquery or a stored function is no constant then.
@@ -85,20 +94,34 @@ impl ResolveContext<'_> {
 
 /// `Name_resolution_context` and `Item_field::fix_fields`' search.
 pub trait NameResolver {
-    /// Finds what the column reference `item` means and turns it into a resolved field or a reference (`ItemKind::Ref`).
+    /// Finds what the column reference `item` means and resolves it (`Items::set_field`), or puts another item in its place, such as a
+    /// reference (`ItemKind::Ref`). The columns read are marked in the `read_set` of the table.
     fn resolve_field(
         &mut self,
         thd: &mut Thd,
         items: &mut Items,
-        tables: &OpenTables,
-        item: ItemId,
+        tables: &mut OpenTables,
+        item: &mut ItemId,
+    ) -> Result<(), Reported>;
+    /// Finds what an `ItemKind::Ref` without a target means, or puts another item in its place. A reference it leaves is finished by
+    /// `fix_fields`: its properties, and that it has one column.
+    fn resolve_ref(
+        &mut self,
+        thd: &mut Thd,
+        items: &mut Items,
+        tables: &mut OpenTables,
+        item: &mut ItemId,
     ) -> Result<(), Reported>;
     /// Resolves the query of a subquery item.
     fn resolve_subquery(
         &mut self,
         thd: &mut Thd,
         items: &mut Items,
-        tables: &OpenTables,
-        item: ItemId,
+        tables: &mut OpenTables,
+        item: &mut ItemId,
     ) -> Result<(), Reported>;
+    /// `Item_sum::init_sum_func_check`, before the arguments of an aggregate are resolved, and `check_sum_func` after it: they work on the
+    /// nesting of the query blocks.
+    fn init_sum_func_check(&mut self, thd: &mut Thd, items: &mut Items, item: ItemId) -> Result<(), Reported>;
+    fn check_sum_func(&mut self, thd: &mut Thd, items: &mut Items, item: &mut ItemId) -> Result<(), Reported>;
 }
