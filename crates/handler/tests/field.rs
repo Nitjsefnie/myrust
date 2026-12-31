@@ -29,6 +29,12 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, kind: &str, text: &str)
         },
         "d" => field.store_decimal(thd, row, &MyDecimal::from_ascii(text.as_bytes())),
         "r" => field.store_real(thd, row, text.parse().unwrap()),
+        "h" => {
+            let bytes = (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap());
+            field.store_str(thd, row, &bytes.collect::<Vec<u8>>(), my_charset_bin)
+        }
         "D" => field.store_date(thd, row, mysys::DateVal::strip_time(&time(text))),
         "X" => field.store_datetime(thd, row, &time(text), 6),
         _ => {
@@ -94,7 +100,8 @@ fn stored_values_are_those_of_mysql() {
             _ => 0,
         });
         thd.variables.sql_mode = modes.sum();
-        thd.strict_error_handler = true;
+        thd.is_ignore = mode.contains("IGNORE");
+        thd.strict_error_handler = !thd.is_ignore;
         thd.is_insert = true;
         thd.check_for_truncated_fields = CheckFields::Warn;
         thd.da().reset_conditions();
@@ -111,6 +118,14 @@ fn stored_values_are_those_of_mysql() {
             let mut buf = SqlString::default();
             let value = field.val_str(thd, row, &mut buf).unwrap();
             ours.push(value.iter().map(|b| format!("{b:02X}")).collect());
+            if *kind == "h" {
+                ours.extend(["-".to_owned(), "-".to_owned(), "-".to_owned()]);
+                expected.extend(values.iter().map(|v| v.to_string()));
+                if ours != expected {
+                    wrong.push(format!("{line}\n    ours {ours:?}"));
+                }
+                continue;
+            }
             ours.push((field.val_int(thd, row).unwrap() as u64).to_string());
             ours.push(format!("{:?}", field.val_real(thd, row).unwrap()));
             let mut value = field.val_decimal(thd, row).unwrap();

@@ -30,26 +30,33 @@ OTHERS = (
     + [("r", n) for n in "0e0 5e-1 -15e-1 25e-1 1.284e2 1e39 -1e39 1e300 2.0240229e7 9.3e18 1.9e19 1.23456789e5".split()]
     + [("D", "2024-02-29"), ("D", "0000-00-00"), ("T", "12:34:56.7899"), ("T", "-01:02:03"), ("X", "2024-02-29 12:34:56.789999")]
 )
-MODES = ["", "STRICT_ALL_TABLES", "STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE", "TIME_TRUNCATE_FRACTIONAL,NO_ZERO_DATE"]
-WRITTEN = {"i": "{}", "d": "{}", "r": "{}", "s": "'{}'", "D": "DATE'{}'", "T": "TIME'{}'", "X": "TIMESTAMP'{}'"}
+HEXES = (
+    "|0000803F|0000803F00000040|0000803F0000004000004040|0000803F000000400000404000008040|0000803F00000040000040|010000000200000080000000"
+    "|0000803F0000004000008080|0000C07F0000004000004040|000000000000807F00000000|0000803F000000400000C0FF|616263"
+).split("|")
+MODES = ["", "STRICT_ALL_TABLES", "STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE", "TIME_TRUNCATE_FRACTIONAL,NO_ZERO_DATE", "STRICT_ALL_TABLES,IGNORE"]
+WRITTEN = {"i": "{}", "d": "{}", "r": "{}", "s": "'{}'", "D": "DATE'{}'", "T": "TIME'{}'", "X": "TIMESTAMP'{}'", "h": "x'{}'"}
 
 
 def main() -> None:
-    """Runs all cases in one session."""
+    """Runs all cases in one session. `IGNORE` among the modes means INSERT IGNORE."""
     sql = ["CREATE DATABASE IF NOT EXISTS core; USE core; SET NAMES utf8mb4; SET time_zone='+01:00'; SET timestamp=1709200000;"]
     cases = []
-    for sql_type in TYPES:
+    for sql_type in [*TYPES, "vector(3)"]:
+        is_vector = sql_type.startswith("vector")
         sql.append(f"SET sql_mode=''; DROP TABLE IF EXISTS f; CREATE TABLE f(c {sql_type} NOT NULL) ENGINE=MyISAM;")
         for mode in MODES:
-            for kind, value in [("s", s) for s in STRINGS] + OTHERS:
-                if mode in MODES[2:] and not any(t in sql_type for t in ("date", "time", "year")):
+            for kind, value in [("h", h) for h in HEXES] if is_vector else [("s", s) for s in STRINGS] + OTHERS:
+                if mode in MODES[2:4] and not any(t in sql_type for t in ("date", "time", "year")):
                     continue
                 if kind == "D" and value.startswith("0") and "NO_ZERO_DATE" in mode:
                     continue  # no such literal
                 literal = WRITTEN[kind].format(value)
-                select = "SELECT 'VALUE', HEX(CAST(c AS BINARY)), c|0, c+0e0, CAST(c AS DECIMAL(65,30)) FROM f"
+                numbers = "'-', '-', '-'" if is_vector else "c|0, c+0e0, CAST(c AS DECIMAL(65,30))"
+                select = f"SELECT 'VALUE', HEX(CAST(c AS BINARY)), {numbers} FROM f"
+                ignore = "IGNORE" if "IGNORE" in mode else ""
                 sql.append(
-                    f"SET sql_mode=''; SELECT 'CASE'; SET sql_mode='{mode}'; INSERT INTO f VALUES({literal}); SHOW WARNINGS;"
+                    f"SET sql_mode=''; SELECT 'CASE'; SET sql_mode='{mode.removesuffix(',IGNORE')}'; INSERT {ignore} INTO f VALUES({literal}); SHOW WARNINGS;"
                     f" SET sql_mode=''; {select}; TRUNCATE f;"
                 )
                 cases.append([sql_type, mode, kind, value])
