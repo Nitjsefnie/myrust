@@ -9,13 +9,10 @@ use crate::buf0dblwr::*;
 use crate::buf0flu::*;
 use crate::db0err::*;
 use crate::fil0fil::*;
-use crate::fil0types::*;
 use crate::log0log::*;
 use crate::log0recv::*;
-use crate::mach0data::*;
 use crate::os0file::*;
 use crate::univ::*;
-use crate::ut0mem::*;
 
 #[derive(Clone, Debug)]
 pub struct srv_config_t {
@@ -45,8 +42,8 @@ impl srv_config_t {
 
 /// The running engine
 pub struct srv_t {
-    cleaner: buf_flush_page_cleaner,
-    checkpointer: log_checkpointer,
+    cleaner: Option<buf_flush_page_cleaner>,
+    checkpointer: Option<log_checkpointer>,
     pub recovery: recv_result_t,
 }
 
@@ -80,9 +77,6 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     let space = space.ok_or(dberr_t::DB_ERROR)?;
     copies.recover(&space)?;
     fil_space_read_header(&space)?;
-    let mut page = aligned_buf_t::new(srv_page_size());
-    fil_io_read(page_id_t::new(TRX_SYS_SPACE, 0), &mut page)?;
-    let flush_lsn = mach_read_from_8(&page, FIL_PAGE_FILE_FLUSH_LSN);
     fil_system().scan().map_err(io)?;
     let dblwr = if cfg.doublewrite {
         dblwr_t::open(&cfg.datadir)?
@@ -90,23 +84,18 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
         dblwr_t::disabled()
     };
     let pool = buf_pool_init(cfg.buffer_pool_size, dblwr, log_write_up_to)?;
-    let recovery = recv_recovery_from_checkpoint_start(&cfg.datadir, flush_lsn, &copies, cfg.redo_log_capacity)?;
-    if flush_lsn != 0 {
-        // Until it is closed cleanly again.
-        fil_write_flushed_lsn(0)?;
-    }
+    let recovery = recv_recovery_from_checkpoint_start(&cfg.datadir, &copies, cfg.redo_log_capacity)?;
     Ok(srv_t {
-        cleaner: buf_flush_page_cleaner::start(pool).map_err(io)?,
-        checkpointer: log_checkpointer::start().map_err(io)?,
+        cleaner: Some(buf_flush_page_cleaner::start(pool).map_err(io)?),
+        checkpointer: Some(log_checkpointer::start().map_err(io)?),
         recovery,
     })
 }
 
 impl srv_t {
     /// `srv_shutdown`: everything goes to its place, so that the next start has nothing to do.
-    pub fn shutdown(self) -> DbResult<()> {
-        drop(self.checkpointer);
-        self.cleaner.stop();
+    pub fn shutdown(mut self) -> DbResult<()> {
+        self.stop_threads();
         log_sys().make_checkpoint_at_latest();
         let lsn = log_sys().get_lsn();
         assert_eq!(lsn, log_sys().last_checkpoint_lsn());
@@ -117,10 +106,15 @@ impl srv_t {
         Ok(())
     }
 
+    /// Stops the background threads. From then on pages are written only where frames run out.
+    pub fn stop_threads(&mut self) {
+        self.checkpointer = None;
+        self.cleaner = None;
+    }
+
     /// Stops without writing anything: what a crash leaves. For tests.
-    pub fn crash(self) {
-        drop(self.checkpointer);
-        self.cleaner.stop();
+    pub fn crash(mut self) {
+        self.stop_threads();
         buf_pool_discard();
         log_sys_close();
         fil_close_all_files();

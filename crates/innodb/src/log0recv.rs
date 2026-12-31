@@ -561,25 +561,19 @@ fn recv_read_log_seg(dir: &Path, files: &[log_file_t], buf: &mut [u8], lsn: lsn_
 }
 
 /// `recv_recovery_from_checkpoint_start`: brings the pages to the end of the log and opens the log to go on there. The
-/// system tablespace is open and the others have been looked for (`fil_system().scan()`). `flush_lsn` is where the
-/// server stopped cleanly, `copies` what the doublewrite files have.
-pub fn recv_recovery_from_checkpoint_start(
-    root: &Path,
-    flush_lsn: lsn_t,
-    copies: &Pages,
-    capacity: u64,
-) -> DbResult<recv_result_t> {
+/// system tablespace is open and the others have been looked for (`fil_system().scan()`). `copies` is what the
+/// doublewrite files have. They are always looked at: a clean end's LSN stays in the system tablespace after the next
+/// start, so it does not tell.
+pub fn recv_recovery_from_checkpoint_start(root: &Path, copies: &Pages, capacity: u64) -> DbResult<recv_result_t> {
     let dir = root.join(LOG_DIRECTORY_NAME);
     let (files, _) = log_files_find(&dir)?;
     let Some(checkpoint_lsn) = recv_find_max_checkpoint(&dir, &files)? else {
         return Err(dberr_t::DB_ERROR);
     };
     let mut n_mended = 0;
-    if checkpoint_lsn != flush_lsn {
-        for space in copies.space_ids() {
-            if let Ok(s) = fil_tablespace_open_for_recovery(space) {
-                n_mended += copies.recover(&s)?;
-            }
+    for space in copies.space_ids() {
+        if let Ok(s) = fil_tablespace_open_for_recovery(space) {
+            n_mended += copies.recover(&s)?;
         }
     }
     RECV_RECOVERY_ON.store(true, Release);

@@ -369,6 +369,8 @@ pub fn log_start(
     if group == 0 || group > part {
         log_block_set_first_rec_group(&mut block, part);
     }
+    // A block in the buffer has no length until it is written.
+    log_block_set_data_len(&mut block, 0);
     let mut old = start + BLOCK;
     while old < scanned_lsn.min(last.end_lsn()) {
         os_file_write(&current, &[0; OS_FILE_LOG_BLOCK_SIZE], last.offset(old))?;

@@ -2,6 +2,8 @@
 //! the form of MySQL's `SELECT`.
 #![allow(dead_code)]
 
+pub mod pages;
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write;
