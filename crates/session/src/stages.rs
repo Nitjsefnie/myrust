@@ -1,5 +1,5 @@
 // Copyright (c) 2010, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/mysqld.cc (PSI_stage_info stage_...).
+// Ported from MySQL 9.7.4, sql/mysqld.cc, mysys/my_init.cc (PSI_stage_info stage_...).
 
 //! What a session is doing: the column State of SHOW PROCESSLIST and the stages of the performance schema.
 
@@ -126,4 +126,5 @@ stages! {
     stage_rpl_failover_wait_before_next_fetch "Wait before trying to fetch next membership changes from source"
     stage_communication_delegation "Connection delegated to Group Replication"
     stage_wait_on_commit_ticket "Waiting for Binlog Group Commit ticket"
+    stage_waiting_for_table_level_lock "Waiting for table level lock"
 }

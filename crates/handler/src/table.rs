@@ -1,7 +1,10 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/table.h.
+// Ported from MySQL 9.7.4, sql/table.h, sql/table.cc.
 
-use crate::{Bitmap, Field, Handler, Handlerton, Key, MAX_KEY, Record};
+use crate::*;
+use errors::HaError;
+use session::{Reported, Thd};
+use std::cell::Cell;
 use std::sync::Arc;
 use strings::CharsetInfo;
 
@@ -45,8 +48,10 @@ pub enum TableCategory {
     AclTable,
 }
 
-/// `TABLE_SHARE`: a table as the dictionary describes it, the same for all who have it open. Never changed: DDL makes a new one.
-#[derive(Debug)]
+/// `TABLE_SHARE`: a table as the dictionary describes it, the same for all who have it open. Never changed: DDL makes a new one, and a key
+/// that a temporary table gets while the query is optimized makes one for its `Table` (`Table::add_tmp_key`). `TableShare::from_definition`
+/// makes it.
+#[derive(Clone, Debug)]
 pub struct TableShare {
     pub db: String,
     pub table_name: String,
@@ -55,6 +60,7 @@ pub struct TableShare {
     pub category: TableCategory,
     pub tmp_table: TmpTableType,
     pub db_type: Arc<dyn Handlerton>,
+    pub partitioned: bool,
     pub fields: Vec<Field>,
     pub keys: Vec<Key>,
     /// `MAX_KEY` when there is none.
@@ -62,28 +68,55 @@ pub struct TableShare {
     /// A row of default values.
     pub default_values: Record,
     pub null_bytes: u32,
+    pub last_null_bit_pos: u32,
+    pub null_fields: u32,
     pub reclength: u32,
     /// `stored_rec_length`: without the virtual columns at its end.
     pub stored_rec_length: u32,
+    pub rec_buff_length: u32,
     pub blob_fields: u16,
+    /// `vfields`: generated columns, `gen_def_field_count`: defaults that are expressions.
+    pub vfields: u32,
+    pub gen_def_field_count: u32,
+    pub masking_policy_field_count: u32,
     pub table_charset: &'static CharsetInfo,
     pub row_type: RowType,
+    pub real_row_type: RowType,
     pub comment: Vec<u8>,
     pub min_rows: u64,
     pub max_rows: u64,
     pub avg_row_length: u32,
     pub key_block_size: u32,
+    pub stats_sample_pages: u32,
+    /// `stats_auto_recalc`; `None` is the default.
+    pub stats_auto_recalc: Option<bool>,
+    pub autoextend_size: u64,
     /// `HA_OPTION_…`
-    pub db_create_options: u32,
-    /// The AUTO_INCREMENT field, the key that serves it and its place in that key.
+    pub db_create_options: u64,
+    pub db_options_in_use: u64,
+    pub compress: Vec<u8>,
+    pub encrypt_type: Vec<u8>,
+    pub connect_string: Vec<u8>,
+    pub secondary_engine: Option<Vec<u8>>,
+    pub secondary_load: bool,
+    pub engine_attribute: Vec<u8>,
+    pub secondary_engine_attribute: Vec<u8>,
+    /// The AUTO_INCREMENT field, the key that serves it and its place in that key: the number of the part, and the bytes before it.
     pub found_next_number_field: Option<u16>,
     pub next_number_index: u32,
+    pub next_number_keypart: u32,
+    pub next_number_key_offset: u32,
     /// The field `_rowid` stands for, counted from 1.
     pub rowid_field_offset: u16,
-    pub next_number_keypart: u32,
     pub keys_in_use: u64,
     pub visible_indexes: u64,
     pub keys_for_keyread: u64,
+    pub max_key_length: u32,
+    pub max_unique_length: u32,
+    pub total_key_length: u32,
+    /// The table has one row at most, by its definition.
+    pub system: bool,
+    pub crashed: bool,
     pub table_map_id: u64,
     pub tablespace: Option<String>,
     pub mysql_version: u32,
@@ -94,6 +127,71 @@ pub struct TableShare {
 }
 
 impl TableShare {
+    /// A table of an engine without anything in it.
+    pub fn new(db_type: Arc<dyn Handlerton>) -> TableShare {
+        TableShare {
+            db: String::new(),
+            table_name: String::new(),
+            normalized_path: String::new(),
+            category: TableCategory::User,
+            tmp_table: TmpTableType::NoTmpTable,
+            db_type,
+            partitioned: false,
+            fields: Vec::new(),
+            keys: Vec::new(),
+            primary_key: MAX_KEY,
+            default_values: Record::default(),
+            null_bytes: 0,
+            last_null_bit_pos: 0,
+            null_fields: 0,
+            reclength: 0,
+            stored_rec_length: 0,
+            rec_buff_length: 0,
+            blob_fields: 0,
+            vfields: 0,
+            gen_def_field_count: 0,
+            masking_policy_field_count: 0,
+            table_charset: strings::my_charset_utf8mb4_0900_ai_ci,
+            row_type: RowType::Default,
+            real_row_type: RowType::Default,
+            comment: Vec::new(),
+            min_rows: 0,
+            max_rows: 0,
+            avg_row_length: 0,
+            key_block_size: 0,
+            stats_sample_pages: 0,
+            stats_auto_recalc: None,
+            autoextend_size: 0,
+            db_create_options: 0,
+            db_options_in_use: 0,
+            compress: Vec::new(),
+            encrypt_type: Vec::new(),
+            connect_string: Vec::new(),
+            secondary_engine: None,
+            secondary_load: false,
+            engine_attribute: Vec::new(),
+            secondary_engine_attribute: Vec::new(),
+            found_next_number_field: None,
+            next_number_index: 0,
+            next_number_keypart: 0,
+            next_number_key_offset: 0,
+            rowid_field_offset: 0,
+            keys_in_use: 0,
+            visible_indexes: 0,
+            keys_for_keyread: 0,
+            max_key_length: 0,
+            max_unique_length: 0,
+            total_key_length: 0,
+            system: false,
+            crashed: false,
+            table_map_id: 0,
+            tablespace: None,
+            mysql_version: 0,
+            ha_share: std::sync::OnceLock::new(),
+            dd_table: None,
+        }
+    }
+
     pub fn has_primary_key(&self) -> bool {
         self.primary_key != MAX_KEY
     }
@@ -101,7 +199,41 @@ impl TableShare {
     pub fn new_record(&self) -> Record {
         Record::new(self.reclength as usize, self.blob_fields as usize)
     }
+
+    /// `usable_indexes`, with `optimizer_switch=use_invisible_indexes` all of them.
+    pub fn usable_indexes(&self, use_invisible: bool) -> u64 {
+        self.keys_in_use & if use_invisible { !0 } else { self.visible_indexes }
+    }
+
+    /// Whether the engine has one of the `HTON_…`.
+    pub fn engine_has(&self, flag: u32) -> bool {
+        self.db_type.flags() & flag != 0
+    }
 }
+
+/// The items of an opened table: what its generated columns, defaults and CHECK constraints are computed with. A higher crate makes them.
+pub trait ValueGenerators: Send {
+    /// `update_generated_columns`: computes the generated columns that are in `columns`, or only the virtual ones of them, into the row.
+    fn update_generated_columns(
+        &mut self,
+        thd: &mut Thd,
+        row: &mut Record,
+        columns: &Bitmap,
+        virtual_only: bool,
+    ) -> Result<(), Reported>;
+}
+
+// Bits of `Table::status`.
+/// Nothing has been read yet.
+pub const STATUS_NOT_STARTED: u8 = 1;
+/// A search found no row, or there is no more.
+pub const STATUS_NOT_FOUND: u8 = 2;
+/// UPDATE of several tables has changed the row.
+pub const STATUS_UPDATED: u8 = 16;
+/// `null_row` is set.
+pub const STATUS_NULL_ROW: u8 = 32;
+/// DELETE from several tables has deleted the row.
+pub const STATUS_DELETED: u8 = 64;
 
 /// `TABLE`: one opening of a table, used by one statement at a time. What the optimizer notes about a table in a query stands in the query.
 pub struct Table {
@@ -112,28 +244,384 @@ pub struct Table {
     pub write_set: Bitmap,
     /// The row is the all-NULL one of an outer join.
     pub null_row: bool,
-    /// `STATUS_NOT_FOUND` and friends.
+    /// `STATUS_…`
     pub status: u8,
     pub key_read: bool,
-    pub lock_type: LockType,
+    /// It is the inner table of an outer join.
+    pub nullable: bool,
+    /// `reginfo.lock_type`
+    pub lock_type: ThrLockType,
     pub file: Box<dyn Handler>,
+    pub state: HandlerState,
+    /// `handler::ref`: what `position` wrote.
+    pub position: Vec<u8>,
+    /// The engine has made and opened it; a temporary table is made when it is filled.
+    pub created: bool,
+    pub materialized: bool,
+    /// The field an INSERT wants numbered (`next_number_field`), and whether the row has a value of its own for it.
+    pub next_number_field: Option<u16>,
+    pub autoinc_field_has_explicit_non_null_value: Cell<bool>,
+    /// The columns that an INSERT has given values (`fields_set_during_insert`), if it asks.
+    pub fields_set_during_insert: Option<Bitmap>,
+    pub generators: Option<Box<dyn ValueGenerators>>,
+    /// Its rows are not written to the binary log.
+    pub no_replicate: bool,
 }
 
-/// `thr_lock_type`
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum LockType {
-    #[default]
-    Unlock,
-    ReadDefault,
-    Read,
-    ReadWithSharedLocks,
-    ReadHighPriority,
-    ReadNoInsert,
-    WriteAllowWrite,
-    WriteConcurrentDefault,
-    WriteConcurrentInsert,
-    WriteDefault,
-    WriteLowPriority,
-    Write,
-    WriteOnly,
+impl Table {
+    /// A table whose engine has not opened it: a temporary one before `Table::open_engine`, or one that lives in its record only.
+    pub fn new(share: Arc<TableShare>) -> Table {
+        let n = share.fields.len() as u32;
+        let mut record = [share.new_record(), share.new_record()];
+        for field in &share.fields {
+            let _ = field.reset(&mut record[0]);
+        }
+        Table {
+            record,
+            read_set: Bitmap::new(n),
+            write_set: Bitmap::new(n),
+            null_row: false,
+            status: STATUS_NOT_STARTED | STATUS_NOT_FOUND,
+            key_read: false,
+            nullable: false,
+            lock_type: ThrLockType::Unlock,
+            file: share.db_type.create_handler(share.partitioned),
+            state: HandlerState {
+                active_index: MAX_KEY,
+                ..HandlerState::default()
+            },
+            position: Vec::new(),
+            created: false,
+            materialized: false,
+            next_number_field: None,
+            autoinc_field_has_explicit_non_null_value: Cell::new(false),
+            fields_set_during_insert: None,
+            generators: None,
+            no_replicate: false,
+            share,
+        }
+    }
+
+    /// `open_table_from_share`: opens the table in its engine; the error is reported. `flags` are `HA_OPEN_…`. A table with generated columns,
+    /// defaults that are expressions or CHECK constraints gets its `generators` from the caller.
+    pub fn open(thd: &mut Thd, share: Arc<TableShare>, flags: u32) -> Result<Table, Reported> {
+        let mut table = Table::new(share.clone());
+        let table_flags = table.file.table_flags(thd);
+        let unsupported = |thd: &mut Thd, code| Err(thd.my_error(code, &["Specified storage engine".into()]));
+        if share.vfields > 0 && table_flags & HA_GENERATED_COLUMNS == 0 {
+            return unsupported(thd, errors::ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN);
+        }
+        if share.gen_def_field_count > 0 && table_flags & HA_SUPPORTS_DEFAULT_EXPRESSION == 0 {
+            return unsupported(thd, errors::ER_UNSUPPORTED_ACTION_ON_DEFAULT_VAL_GENERATED);
+        }
+        if let Err(e) = table.open_engine(thd, flags) {
+            return Err(match e {
+                HaError::NO_SUCH_TABLE | HaError::TABLESPACE_MISSING => {
+                    let args = [(&share.db).into(), (&share.table_name).into()];
+                    thd.my_error(errors::ER_NO_SUCH_TABLE, &args)
+                }
+                HaError(libc::EMFILE) => {
+                    let name = format!("{}.frm", share.normalized_path);
+                    let text = e.text();
+                    let args = [(&name).into(), e.0.into(), (&text).into()];
+                    thd.my_error(errors::ER_CANT_OPEN_FILE, &args)
+                }
+                e => table.print_error(thd, e),
+            });
+        }
+        table.created = true;
+        table.no_replicate = matches!(
+            share.category,
+            TableCategory::Log | TableCategory::RplInfo | TableCategory::Gtid
+        ) || table_flags & (HA_BINLOG_STMT_CAPABLE | HA_BINLOG_ROW_CAPABLE) == 0
+            || table_flags & HA_HAS_OWN_BINLOGGING != 0;
+        thd.shared.status.opened_tables.add(1);
+        Ok(table)
+    }
+
+    /// `ha_open`
+    pub fn open_engine(&mut self, thd: &mut Thd, flags: u32) -> HaResult<()> {
+        let name = self.share.clone();
+        let (file, mut cx, _) = self.parts(thd);
+        file.open(&mut cx, &name.normalized_path, flags)?;
+        let _ = self.file.extra(HaExtra::NoReadcheck);
+        self.state.cached_table_flags = self.file.table_flags(thd);
+        Ok(())
+    }
+
+    /// `ha_close`
+    pub fn close(&mut self) -> HaResult<()> {
+        self.file.close()
+    }
+
+    /// `TABLE::reset`, `clear_column_bitmaps`: a statement begins to use the table.
+    pub fn reset(&mut self) {
+        self.nullable = false;
+        self.set_not_started();
+        self.set_keyread(false);
+        self.next_number_field = None;
+        self.autoinc_field_has_explicit_non_null_value.set(false);
+        self.read_set.clear_all();
+        self.write_set.clear_all();
+        self.fields_set_during_insert = None;
+        self.record.iter_mut().for_each(Record::reset_states);
+    }
+
+    pub fn use_all_columns(&mut self) {
+        self.read_set.set_all();
+        self.write_set.set_all();
+        self.file.column_bitmaps_signal();
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.status & STATUS_NOT_STARTED == 0
+    }
+
+    pub fn set_not_started(&mut self) {
+        (self.status, self.null_row) = (STATUS_NOT_STARTED | STATUS_NOT_FOUND, false);
+    }
+
+    pub fn set_found_row(&mut self) {
+        (self.status, self.null_row) = (0, false);
+    }
+
+    pub fn set_no_row(&mut self) {
+        (self.status, self.null_row) = (STATUS_NOT_FOUND, false);
+    }
+
+    pub fn has_row(&self) -> bool {
+        self.status & STATUS_NOT_FOUND == 0
+    }
+
+    /// `set_null_row`: the row is the NULLs that an outer join gives.
+    pub fn set_null_row(&mut self) {
+        self.null_row = true;
+        self.status |= STATUS_NULL_ROW;
+        self.record[0].buf[..self.share.null_bytes as usize].fill(0xff);
+    }
+
+    pub fn reset_null_row(&mut self) {
+        self.null_row = false;
+        self.status &= !STATUS_NULL_ROW;
+    }
+
+    /// `save_null_flags`; `restore_null_flags` puts them back.
+    pub fn null_flags(&self) -> &[u8] {
+        &self.record[0].buf[..self.share.null_bytes as usize]
+    }
+
+    pub fn restore_null_flags(&mut self, saved: &[u8]) {
+        self.record[0].buf[..saved.len()].copy_from_slice(saved);
+    }
+
+    /// `store_record(table, record[1])`: the row before a change.
+    pub fn store_record(&mut self) {
+        let [current, old] = &mut self.record;
+        old.copy_from(current);
+    }
+
+    /// `restore_record(table, s->default_values)`
+    pub fn restore_default_values(&mut self) {
+        self.record[0].copy_from(&self.share.default_values);
+    }
+
+    pub fn set_keyread(&mut self, flag: bool) {
+        if flag != self.key_read {
+            self.key_read = flag;
+            if self.created {
+                let _ = self
+                    .file
+                    .extra(if flag { HaExtra::Keyread } else { HaExtra::NoKeyread });
+            }
+        }
+    }
+
+    /// `set_created`: the engine has made and opened a temporary table.
+    pub fn set_created(&mut self) {
+        if !self.created && self.key_read {
+            let _ = self.file.extra(HaExtra::Keyread);
+        }
+        self.created = true;
+    }
+
+    /// `mark_columns_used_by_index_no_reset`: the columns of a key become ones that are read; `key_parts` is how many of its parts, 0 those
+    /// that the user named.
+    pub fn mark_columns_used_by_index(&mut self, idx: u32, key_parts: u32) {
+        let key = &self.share.keys[idx as usize];
+        let parts = if key_parts == 0 {
+            key.user_parts()
+        } else {
+            &key.key_part[..key.actual_key_parts().min(key_parts as usize)]
+        };
+        for part in parts {
+            self.read_set.set(part.field_index.into());
+        }
+    }
+
+    /// `prepare_for_position`: the engine's `position` may need the primary key.
+    pub fn prepare_for_position(&mut self) {
+        if self.state.cached_table_flags & HA_PRIMARY_KEY_REQUIRED_FOR_POSITION != 0 && self.share.has_primary_key() {
+            self.mark_columns_used_by_index(self.share.primary_key, 0);
+            self.file.column_bitmaps_signal();
+        }
+    }
+
+    /// `mark_auto_increment_column`
+    pub fn mark_auto_increment_column(&mut self) {
+        let share = self.share.clone();
+        let Some(field) = share.found_next_number_field else {
+            return;
+        };
+        self.read_set.set(field.into());
+        self.write_set.set(field.into());
+        if share.next_number_keypart > 0 {
+            self.mark_columns_used_by_index(share.next_number_index, 0);
+        }
+        self.file.column_bitmaps_signal();
+    }
+
+    /// `mark_columns_needed_for_delete`, but for triggers and the binary log. `logs_rows`: the binary log takes the rows.
+    pub fn mark_columns_needed_for_delete(&mut self, logs_rows: bool) {
+        self.mark_columns_of_keys(logs_rows, |field| field.flags & PART_KEY_FLAG != 0);
+        self.mark_generated_columns(true);
+    }
+
+    /// `mark_columns_needed_for_update`, but for check constraints and the binary log. `merge_keys` are the keys with a changed column.
+    pub fn mark_columns_needed_for_update(&mut self, logs_rows: bool, merge_keys: u64) {
+        self.mark_columns_of_keys(logs_rows, |field| field.part_of_key & merge_keys != 0);
+        self.mark_generated_columns(true);
+    }
+
+    /// `mark_columns_needed_for_insert`, with the same exceptions.
+    pub fn mark_columns_needed_for_insert(&mut self) {
+        self.mark_auto_increment_column();
+        self.mark_generated_columns(false);
+    }
+
+    /// What an engine must know of a row that it changes in its indexes or finds by its primary key.
+    fn mark_columns_of_keys(&mut self, logs_rows: bool, is_needed: impl Fn(&Field) -> bool) {
+        let share = self.share.clone();
+        let flags = self.state.cached_table_flags;
+        if flags & HA_REQUIRES_KEY_COLUMNS_FOR_DELETE != 0 {
+            for field in share.fields.iter().filter(|f| is_needed(f)) {
+                self.read_set.set(field.field_index.into());
+            }
+        }
+        if flags & HA_PRIMARY_KEY_REQUIRED_FOR_DELETE != 0 {
+            if share.has_primary_key() {
+                self.mark_columns_used_by_index(share.primary_key, 0);
+            } else if !logs_rows {
+                self.file.use_hidden_primary_key();
+                self.use_all_columns();
+            }
+        }
+        self.file.column_bitmaps_signal();
+    }
+
+    /// `mark_generated_columns`: those that an UPDATE changes, or all for an INSERT.
+    pub fn mark_generated_columns(&mut self, is_update: bool) {
+        let share = self.share.clone();
+        if share.vfields == 0 {
+            return;
+        }
+        for field in &share.fields {
+            let Some(generator) = &field.gcol_info else { continue };
+            let indexed = field.is_virtual_gcol() && field.part_of_key | field.part_of_prefixkey | field.key_start != 0;
+            if is_update && !indexed && !self.write_set.overlaps(&generator.base_columns) {
+                continue;
+            }
+            self.write_set.set(field.field_index.into());
+            self.mark_gcol_in_maps(field, generator);
+            if is_update {
+                self.read_set.set(field.field_index.into());
+            }
+        }
+        self.file.column_bitmaps_signal();
+    }
+
+    /// `mark_gcol_in_maps`: a generated column needs what it is computed from.
+    pub fn mark_gcol_in_maps(&mut self, field: &Field, generator: &ValueGenerator) {
+        self.write_set.set(field.field_index.into());
+        if field.is_array() {
+            self.read_set.set(field.field_index.into());
+        }
+        for i in generator.base_columns.iter() {
+            self.read_set.set(i);
+            if self.share.fields[i as usize].is_virtual_gcol() {
+                self.write_set.set(i);
+            }
+        }
+    }
+
+    /// `empty_result_table`: a temporary table is to be filled again.
+    pub fn empty_result_table(&mut self, thd: &mut Thd) -> HaResult<()> {
+        self.materialized = false;
+        self.set_not_started();
+        if !self.created {
+            return Ok(());
+        }
+        self.ha_index_or_rnd_end()?;
+        self.file.extra(HaExtra::ResetState)?;
+        self.ha_delete_all_rows(thd)
+    }
+
+    /// `add_tmp_key`: gives a temporary table that its engine has not made yet a key of these columns, `<auto_key0>` and so on; `None` if
+    /// it would be too long.
+    pub fn add_tmp_key(&mut self, columns: &Bitmap) -> Option<u32> {
+        const MI_MAX_KEY_LENGTH: u32 = 1000;
+        assert!(!self.created);
+        let parts: Vec<_> = columns
+            .iter()
+            .map(|i| KeyPart::init_from_field(&self.share.fields[i as usize]))
+            .collect();
+        let key_length = parts.iter().map(|p| u32::from(p.store_length)).sum();
+        if key_length > MI_MAX_KEY_LENGTH {
+            return None;
+        }
+        let share = Arc::make_mut(&mut self.share);
+        let keyno = share.keys.len();
+        for (n, part) in parts.iter().enumerate() {
+            let field = &mut share.fields[part.field_index as usize];
+            field.key_start |= u64::from(n == 0) << keyno;
+            field.part_of_key |= 1 << keyno;
+            field.part_of_sortkey |= 1 << keyno;
+            field.flags |= PART_KEY_FLAG;
+        }
+        share.max_key_length = share.max_key_length.max(key_length);
+        share.keys.push(Key {
+            name: format!("<auto_key{keyno}>"),
+            flags: HA_GENERATED_KEY,
+            actual_flags: HA_GENERATED_KEY,
+            user_defined_key_parts: parts.len() as u16,
+            usable_key_parts: parts.len() as u16,
+            key_part: parts,
+            key_length,
+            algorithm: KeyAlgorithm::Btree,
+            ..Key::default()
+        });
+        Some(keyno as u32)
+    }
+
+    /// `move_tmp_key`, `drop_unused_tmp_keys`: only the keys in `keep` stay, numbered anew in their order.
+    pub fn keep_tmp_keys(&mut self, keep: u64) {
+        assert!(!self.created);
+        let share = Arc::make_mut(&mut self.share);
+        let kept: Vec<usize> = (0..share.keys.len()).filter(|&i| keep >> i & 1 != 0).collect();
+        let renumber = |old: u64| {
+            let bits = kept.iter().enumerate();
+            bits.fold(0, |new, (to, &from)| new | (old >> from & 1) << to)
+        };
+        share.keys = kept.iter().map(|&i| share.keys[i].clone()).collect();
+        for (i, key) in share.keys.iter_mut().enumerate() {
+            key.name = format!("<auto_key{i}>");
+        }
+        for field in &mut share.fields {
+            field.key_start = renumber(field.key_start);
+            field.part_of_key = renumber(field.part_of_key);
+            field.part_of_sortkey = renumber(field.part_of_sortkey);
+            if field.part_of_key == 0 {
+                field.flags &= !PART_KEY_FLAG;
+            }
+        }
+    }
 }

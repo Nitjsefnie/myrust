@@ -1,5 +1,5 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, include/my_base.h.
+// Ported from MySQL 9.7.4, include/my_base.h, mysys/my_handler_errors.h.
 
 /// What a storage engine answers instead of a row: `HA_ERR_…`, or an `errno` of the system below 120.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +26,7 @@ impl HaError {
     pub const END_OF_FILE: HaError = HaError(137);
     pub const UNSUPPORTED: HaError = HaError(138);
     pub const TOO_BIG_ROW: HaError = HaError(139);
+    pub const WRONG_CREATE_OPTION: HaError = HaError(140);
     pub const FOUND_DUPP_UNIQUE: HaError = HaError(141);
     pub const UNKNOWN_CHARSET: HaError = HaError(142);
     pub const WRONG_MRG_TABLE_DEF: HaError = HaError(143);
@@ -77,6 +78,7 @@ impl HaError {
     pub const INNODB_FORCED_RECOVERY: HaError = HaError(190);
     pub const FTS_TOO_MANY_WORDS_IN_PHRASE: HaError = HaError(191);
     pub const FK_DEPTH_EXCEEDED: HaError = HaError(192);
+    pub const MISSING_CREATE_OPTION: HaError = HaError(193);
     pub const SE_OUT_OF_MEMORY: HaError = HaError(194);
     pub const TABLE_CORRUPT: HaError = HaError(195);
     pub const QUERY_INTERRUPTED: HaError = HaError(196);
@@ -98,5 +100,116 @@ impl HaError {
 impl From<std::io::Error> for HaError {
     fn from(e: std::io::Error) -> HaError {
         HaError(e.raw_os_error().unwrap_or(HaError::INTERNAL_ERROR.0))
+    }
+}
+
+/// `handler_error_messages`, from number 120 on.
+#[rustfmt::skip]
+const HANDLER_ERROR_MESSAGES: [&str; 90] = [
+    "Didn't find key on read or update",
+    "Duplicate key on write or update",
+    "Internal (unspecified) error in handler",
+    "Someone has changed the row since it was read (while the table was locked to prevent it)",
+    "Wrong index given to function",
+    "Transaction has been rolled back",
+    "Index file is crashed",
+    "Record file is crashed",
+    "Out of memory in engine",
+    "Undefined handler error 129",
+    "Incorrect file format",
+    "Command not supported by database",
+    "Old database file",
+    "No record read before update",
+    "Record was already deleted (or record file crashed)",
+    "No more room in record file",
+    "No more room in index file",
+    "No more records (read after end of file)",
+    "Unsupported extension used for table",
+    "Too big row",
+    "Wrong create options",
+    "Duplicate unique key or constraint on write or update",
+    "Unknown character set used in table",
+    "Conflicting table definitions in sub-tables of MERGE table",
+    "Table is crashed and last repair failed",
+    "Table was marked as crashed and should be repaired",
+    "Lock timed out; Retry transaction",
+    "Lock table is full;  Restart program with a larger locktable",
+    "Updates are not allowed under a read only transactions",
+    "Lock deadlock; Retry transaction",
+    "Foreign key constraint is incorrectly formed",
+    "Cannot add a child row",
+    "Cannot delete a parent row",
+    "No savepoint with that name",
+    "Non unique key block size",
+    "The table does not exist in engine",
+    "The table already existed in storage engine",
+    "Could not connect to storage engine",
+    "Unexpected null pointer found when using spatial index",
+    "The table changed in storage engine",
+    "There's no partition in table for the given value",
+    "Row-based binlogging of row failed",
+    "Index needed in foreign key constraint",
+    "Upholding foreign key constraints would lead to a duplicate key error in some other table",
+    "Table needs to be upgraded before it can be used",
+    "Table is read only",
+    "Failed to get next auto increment value",
+    "Failed to set row auto increment value",
+    "Unknown (generic) error from engine",
+    "Record is the same",
+    "It is not possible to log this statement",
+    "The event was corrupt, leading to illegal data being read",
+    "The table is of a new format not supported by this version",
+    "The event could not be processed no other hanlder error happened",
+    "Got a fatal error during initialization of handler",
+    "File too short; Expected more data in file",
+    "Read page with wrong checksum",
+    "Too many active concurrent transactions",
+    "Record not matching the given partition set",
+    "Index column length exceeds limit",
+    "Index corrupted",
+    "Undo record too big",
+    "Invalid InnoDB FTS Doc ID",
+    "Table is being used in foreign key check",
+    "Tablespace already exists",
+    "Too many columns",
+    "Row in wrong partition",
+    "InnoDB is in read only mode",
+    "FTS query exceeds result cache memory limit",
+    "Temporary file write failure",
+    "Operation not allowed when innodb_force_recovery > 0",
+    "Too many words in a FTS phrase or proximity search",
+    "Foreign key cascade delete/update exceeds max depth",
+    "Required Create option missing",
+    "Out of memory in storage engine",
+    "Table corrupted",
+    "Query interrupted",
+    "Tablespace cannot be accessed",
+    "Tablespace is not empty",
+    "Incorrect file name",
+    "Operation is not allowed",
+    "Compute generate value failed",
+    "Row format changed in storage engine",
+    "Do not wait for lock",
+    "No more room in disk",
+    "No session temporary tablespace available",
+    "Invalid table name",
+    "Path is too long for the OS",
+    "Histogram sampling initialization failed",
+    "Too many nested sub-expressions in a full-text search",
+];
+
+impl HaError {
+    /// `my_strerror`
+    pub fn text(self) -> String {
+        match usize::try_from(self.0 - 120)
+            .ok()
+            .and_then(|n| HANDLER_ERROR_MESSAGES.get(n))
+        {
+            Some(text) => (*text).to_owned(),
+            None => {
+                let text = std::io::Error::from_raw_os_error(self.0).to_string();
+                text.split(" (os error").next().unwrap_or_default().to_owned()
+            }
+        }
     }
 }

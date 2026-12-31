@@ -84,7 +84,9 @@ dependencies = [
 name = "handler"
 version = "0.0.0"
 dependencies = [
+ "error_log",
  "errors",
+ "libc",
  "mysys",
  "session",
  "smallvec 2.0.0",

@@ -1,9 +1,13 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/handler.h, sql/handler.cc.
+// Ported from MySQL 9.7.4, sql/handler.h, include/my_base.h.
 
-use crate::{Bitmap, KeyRange, LockType, Record, RkeyFunction, RowType, Table, TableShare};
+//! The traits of a storage engine. What MySQL's `handler` does itself around the calls of an engine (`ha_rnd_next` around `rnd_next`) are
+//! functions of `Table`, in `ha_table.rs`.
+
+use crate::*;
 use errors::HaError;
 use session::{Reported, Thd};
+use std::cmp::Ordering;
 use std::sync::Arc;
 use strings::CharsetInfo;
 
@@ -59,7 +63,10 @@ pub struct HaStatistics {
     pub check_time: Option<i64>,
     pub update_time: Option<i64>,
     pub block_size: u32,
-    pub table_in_mem_estimate: f64,
+    /// The share of the table that is in memory; `None` is not known.
+    pub table_in_mem_estimate: Option<f64>,
+    /// The same of each key (`KEY::m_in_memory_estimate`); empty when unknown.
+    pub index_in_mem_estimate: Vec<f64>,
     /// `KEY::rec_per_key_float`: rows for one value of the first 1, 2, … parts of each key; negative when unknown.
     pub rec_per_key: Vec<Vec<f32>>,
 }
@@ -96,7 +103,7 @@ pub struct HaCreateInfo {
     pub options: u32,
 }
 
-/// What an engine sees of the table and the session in a call: `handler::table` and `ha_thd()`.
+/// What an engine sees of the table and the session in a call: `handler::table`, `ha_thd()` and the members of `handler`.
 pub struct HaContext<'a> {
     pub thd: &'a mut Thd,
     pub share: &'a Arc<TableShare>,
@@ -104,6 +111,13 @@ pub struct HaContext<'a> {
     pub write_set: &'a Bitmap,
     /// Only the columns of the key are wanted (`TABLE::key_read`).
     pub key_read: bool,
+    pub state: &'a mut HandlerState,
+    /// `TABLE::next_number_field`: a row that is written may ask for the next AUTO_INCREMENT.
+    pub next_number_field: Option<u16>,
+    /// `autoinc_field_has_explicit_non_null_value`
+    pub autoinc_is_explicit: bool,
+    /// The condition that `idx_cond_push` took, with every read of that index: only rows on which it holds are given.
+    pub index_cond: Option<&'a mut IndexCondition<'a>>,
 }
 
 /// `ICP_RESULT`
@@ -117,20 +131,125 @@ pub enum IcpResult {
 /// A pushed index condition: asked with the index columns of the row in place.
 pub type IndexCondition<'a> = dyn FnMut(&mut Thd, &Record) -> Result<IcpResult, Reported> + 'a;
 
+/// `handler::inited`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Inited {
+    #[default]
+    None,
+    Index,
+    Rnd,
+    Sampling,
+}
+
+/// `end_range`: where a scan of an index ends.
+#[derive(Clone, Debug, Default)]
+pub struct EndRange {
+    pub key: Vec<u8>,
+    pub keypart_map: KeyPartMap,
+    /// `key_compare_result_on_equal`: how a row with this very key counts.
+    pub on_equal: Option<Ordering>,
+    /// The scan goes down (`RANGE_SCAN_DESC`).
+    pub descending: bool,
+}
+
+/// `Discrete_interval`: AUTO_INCREMENT values from `minimum` on; `maximum` is behind the last one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiscreteInterval {
+    pub minimum: u64,
+    pub maximum: u64,
+}
+
+/// The members of `handler` that are no engine's own.
+#[derive(Clone, Debug, Default)]
+pub struct HandlerState {
+    pub inited: Inited,
+    /// `MAX_KEY` where no index is read.
+    pub active_index: u32,
+    /// `None`: up to the end of the index.
+    pub end_range: Option<EndRange>,
+    pub eq_range: bool,
+    /// The engine itself ends the scan at `end_range`.
+    pub in_range_check_pushed_down: bool,
+    pub next_insert_id: u64,
+    /// The AUTO_INCREMENT that the row got; 0 if it had its own.
+    pub insert_id_for_cur_row: u64,
+    pub auto_inc_interval_for_cur_row: DiscreteInterval,
+    pub auto_inc_intervals_count: u32,
+    /// How many rows `start_bulk_insert` was told; 0 is not known.
+    pub estimation_rows_to_insert: u64,
+    /// `lex->bulk_insert_row_cnt`: the rows of INSERT … VALUES.
+    pub bulk_insert_row_cnt: u64,
+    pub cached_table_flags: TableFlags,
+    pub lock_type: ExternalLock,
+}
+
+/// `F_UNLCK`, `F_RDLCK`, `F_WRLCK` as `external_lock` gets them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExternalLock {
+    #[default]
+    Unlock,
+    Read,
+    Write,
+}
+
+/// `HA_KEY_SWITCH_…`: what `disable_indexes` is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySwitch {
+    Nonuniq,
+    All,
+    NonuniqSave,
+    AllSave,
+}
+
+// Flags of `Handler::open`.
+pub const HA_OPEN_TMP_TABLE: u32 = 4;
+pub const HA_OPEN_FOR_REPAIR: u32 = 32;
+/// A temporary table of the server itself.
+pub const HA_OPEN_INTERNAL_TABLE: u32 = 512;
+
 /// `handler`: one opening of a table in an engine. An engine answers `Err(HaError::END_OF_FILE)` or `KEY_NOT_FOUND` where there is no row.
 /// Everything a table may be without has a default that says so.
 pub trait Handler: Send {
     fn table_type(&self) -> &'static str;
-    fn table_flags(&self) -> TableFlags;
+    fn table_flags(&self, thd: &Thd) -> TableFlags;
+    /// Of key `idx`, for its first parts up to `part` (`all_parts`) or the part alone.
     fn index_flags(&self, share: &TableShare, idx: u32, part: u32, all_parts: bool) -> IndexFlags;
+    fn max_supported_record_length(&self) -> u32 {
+        HA_MAX_REC_LENGTH
+    }
     fn max_supported_keys(&self) -> u32 {
         0
     }
+    fn max_supported_key_parts(&self) -> u32 {
+        MAX_REF_PARTS
+    }
     fn max_supported_key_length(&self) -> u32 {
-        crate::MAX_KEY_LENGTH
+        MAX_KEY_LENGTH
     }
     fn max_supported_key_part_length(&self, _info: &HaCreateInfo) -> u32 {
         255
+    }
+    fn min_record_length(&self, _options: u64) -> u32 {
+        1
+    }
+    /// Bytes that the engine wants behind the record.
+    fn extra_rec_buf_length(&self) -> u32 {
+        0
+    }
+    fn get_default_index_algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::SeSpecific
+    }
+    fn is_index_algorithm_supported(&self, algorithm: KeyAlgorithm) -> bool {
+        algorithm == KeyAlgorithm::SeSpecific
+    }
+    fn get_real_row_type(&self, info: &HaCreateInfo) -> RowType {
+        if info.table_options & HA_OPTION_COMPRESS_RECORD != 0 {
+            RowType::Compressed
+        } else if info.table_options & HA_OPTION_PACK_RECORD != 0 {
+            RowType::Dynamic
+        } else {
+            RowType::Fixed
+        }
     }
     fn primary_key_is_clustered(&self) -> bool {
         false
@@ -138,41 +257,66 @@ pub trait Handler: Send {
     /// Length of what `position` gives.
     fn ref_length(&self) -> u32;
 
-    fn open(&mut self, cx: &mut HaContext, name: &str) -> HaResult<()>;
+    /// `name` is `TableShare::normalized_path`, `flags` are `HA_OPEN_…`.
+    fn open(&mut self, cx: &mut HaContext, name: &str, flags: u32) -> HaResult<()>;
     fn close(&mut self) -> HaResult<()>;
     /// `external_lock`: a statement begins or ends (`Unlock`) with the table.
-    fn external_lock(&mut self, _cx: &mut HaContext, _lock: LockType) -> HaResult<()> {
+    fn external_lock(&mut self, _cx: &mut HaContext, _lock: ExternalLock) -> HaResult<()> {
         Ok(())
     }
     /// `start_stmt`: the same under LOCK TABLES.
-    fn start_stmt(&mut self, _cx: &mut HaContext, _lock: LockType) -> HaResult<()> {
+    fn start_stmt(&mut self, _cx: &mut HaContext, _lock: ThrLockType) -> HaResult<()> {
         Ok(())
+    }
+    /// `store_lock`: hears how the statement uses the table, and gives the lock on the table that it needs. An engine that locks rows
+    /// needs none (`lock_count` is 0) and keeps the type for itself. `Ignore` leaves the type as it is.
+    fn store_lock(&mut self, _thd: &mut Thd, _lock_type: ThrLockType) -> Option<&mut ThrLockData> {
+        None
     }
     /// `reset`: the statement is over.
     fn reset(&mut self) -> HaResult<()> {
         Ok(())
     }
 
+    /// Before `rnd_next` (`scan`) or `rnd_pos`.
     fn rnd_init(&mut self, cx: &mut HaContext, scan: bool) -> HaResult<()>;
     fn rnd_end(&mut self) -> HaResult<()> {
         Ok(())
     }
+    /// The next row in no order. `RECORD_DELETED`: there was none here, go on.
     fn rnd_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()>;
     fn rnd_pos(&mut self, cx: &mut HaContext, buf: &mut Record, pos: &[u8]) -> HaResult<()>;
-    /// Writes the position of the current row, which is `record`.
+    /// Writes the position of the current row, which is `record`, over `pos`.
     fn position(&mut self, share: &TableShare, record: &Record, pos: &mut Vec<u8>);
-    fn cmp_ref(&self, a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    fn cmp_ref(&self, a: &[u8], b: &[u8]) -> Ordering {
         a.cmp(b)
     }
 
+    /// The reads that follow use index `cx.state.active_index`, which is `idx`.
     fn index_init(&mut self, _cx: &mut HaContext, _idx: u32, _sorted: bool) -> HaResult<()> {
-        Err(HaError::WRONG_COMMAND)
+        Ok(())
     }
     fn index_end(&mut self) -> HaResult<()> {
         Ok(())
     }
+    /// `index_read_map`
     fn index_read(&mut self, _cx: &mut HaContext, _buf: &mut Record, _key: KeyRange) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
+    }
+    /// `index_read_last_map`: the last row that begins with the key.
+    fn index_read_last(&mut self, cx: &mut HaContext, buf: &mut Record, key: KeyRange) -> HaResult<()> {
+        let flag = RkeyFunction::ReadPrefixLast;
+        self.index_read(cx, buf, KeyRange { flag, ..key })
+    }
+    /// `index_read_idx_map`: one row of an index without `index_init`.
+    fn index_read_idx(&mut self, cx: &mut HaContext, buf: &mut Record, idx: u32, key: KeyRange) -> HaResult<()> {
+        let active = std::mem::replace(&mut cx.state.active_index, idx);
+        let read = self.index_init(cx, idx, false).and_then(|()| {
+            let read = self.index_read(cx, buf, key);
+            read.and(self.index_end())
+        });
+        cx.state.active_index = active;
+        read
     }
     fn index_next(&mut self, _cx: &mut HaContext, _buf: &mut Record) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
@@ -187,17 +331,20 @@ pub trait Handler: Send {
         Err(HaError::WRONG_COMMAND)
     }
     /// The next row while it has the same leading bytes `key` as the last.
-    fn index_next_same(&mut self, _cx: &mut HaContext, _buf: &mut Record, _key: &[u8]) -> HaResult<()> {
-        Err(HaError::WRONG_COMMAND)
+    fn index_next_same(&mut self, cx: &mut HaContext, buf: &mut Record, key: &[u8]) -> HaResult<()> {
+        self.index_next(cx, buf)?;
+        let index = &cx.share.keys[cx.state.active_index as usize];
+        if key_cmp_if_same(cx.thd.variables.sql_mode, buf, &cx.share.fields, index, key) {
+            return Err(HaError::END_OF_FILE);
+        }
+        Ok(())
     }
-    /// Takes a condition on the columns of index `idx`; answers whether it will be used.
+    /// Takes a condition on the columns of index `idx`; answers whether it will be used (`HaContext::index_cond`).
     fn idx_cond_push(&mut self, _idx: u32) -> bool {
         false
     }
-    /// Reads on in the index and gives only rows on which `cond` holds.
-    fn index_next_cond(&mut self, _cx: &mut HaContext, _buf: &mut Record, _cond: &mut IndexCondition) -> HaResult<()> {
-        Err(HaError::WRONG_COMMAND)
-    }
+    fn cancel_pushed_idx_cond(&mut self) {}
+    /// How many rows about are between two keys; `None` is the start or the end. `HA_POS_ERROR`: not known.
     fn records_in_range(
         &mut self,
         _cx: &mut HaContext,
@@ -208,6 +355,7 @@ pub trait Handler: Send {
         10
     }
 
+    /// An engine with AUTO_INCREMENT calls `cx.update_auto_increment` first.
     fn write_row(&mut self, _cx: &mut HaContext, _row: &mut Record) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }
@@ -220,19 +368,32 @@ pub trait Handler: Send {
     fn delete_all_rows(&mut self, _cx: &mut HaContext) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }
+    fn truncate(&mut self, _cx: &mut HaContext, _dd_table: &mut dyn std::any::Any) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
     fn start_bulk_insert(&mut self, _rows: u64) {}
     fn end_bulk_insert(&mut self) -> HaResult<()> {
         Ok(())
     }
-    /// The first of `nb_desired` numbers and how many of them are reserved.
+    fn disable_indexes(&mut self, _mode: KeySwitch) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    fn enable_indexes(&mut self, _cx: &mut HaContext, _mode: KeySwitch) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    fn indexes_are_disabled(&self) -> bool {
+        false
+    }
+    /// The first of `nb_desired` numbers and how many of them are reserved. The first is `u64::MAX` if there is no more.
     fn get_auto_increment(
         &mut self,
-        _cx: &mut HaContext,
+        cx: &mut HaContext,
+        row: &Record,
         _offset: u64,
         _increment: u64,
         _nb_desired: u64,
-    ) -> HaResult<(u64, u64)> {
-        Err(HaError::WRONG_COMMAND)
+    ) -> (u64, u64) {
+        cx.get_auto_increment_by_index(self, row)
     }
     fn release_auto_increment(&mut self) {}
     /// Gives back the lock on the last row read: it did not match.
@@ -241,13 +402,34 @@ pub trait Handler: Send {
         false
     }
     fn try_semi_consistent_read(&mut self, _yes: bool) {}
+    /// `column_bitmaps_signal`: `read_set` or `write_set` has changed while the table is in use.
+    fn column_bitmaps_signal(&mut self) {}
+    fn use_hidden_primary_key(&mut self) {}
 
-    /// `info(HA_STATUS_…)`
+    /// `info(HA_STATUS_…)`: brings `stats` up to date.
     fn info(&mut self, cx: &mut HaContext, flag: u32) -> HaResult<()>;
     fn stats(&self) -> &HaStatistics;
-    /// `records`: counts all rows.
-    fn records(&mut self, cx: &mut HaContext) -> HaResult<u64>;
-    /// The key a duplicate was found in (`info(HA_STATUS_ERRKEY)`), and the position of the row that has it.
+    /// `records`: counts all rows. `buf` is only used for it.
+    fn records(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<u64> {
+        let mut rows = 0;
+        self.rnd_init(cx, true)?;
+        let error = loop {
+            if cx.thd.shared.killed() != session::KilledState::NotKilled {
+                break HaError::QUERY_INTERRUPTED;
+            }
+            match self.rnd_next(cx, buf) {
+                Ok(()) => rows += 1,
+                Err(HaError::RECORD_DELETED) => {}
+                Err(e) => break e,
+            }
+        };
+        let end = self.rnd_end();
+        if error != HaError::END_OF_FILE {
+            return Err(error);
+        }
+        end.map(|()| rows)
+    }
+    /// The key a duplicate was found in (`errkey` after `info(HA_STATUS_ERRKEY)`), and the position of the row that has it.
     fn errkey(&self) -> Option<u32> {
         None
     }
@@ -257,33 +439,68 @@ pub trait Handler: Send {
     fn extra(&mut self, _operation: HaExtra) -> HaResult<()> {
         Ok(())
     }
+    /// `get_error_message`: the text of an error that only the engine knows, and whether it will pass.
+    fn get_error_message(&self, _error: HaError) -> Option<(Vec<u8>, bool)> {
+        None
+    }
+    /// The table and the key of a child whose foreign key a duplicate was found in.
+    fn get_foreign_dup_key(&self) -> Option<(String, String)> {
+        None
+    }
+
+    /// What reading the whole table costs, in reads of a page.
+    fn scan_time(&self) -> f64 {
+        self.stats().data_file_length as f64 / 4096.0 + 2.0
+    }
+    /// The same of `rows` rows in `ranges` ranges of an index.
+    fn read_time(&self, _idx: u32, ranges: u32, rows: u64) -> f64 {
+        (ranges as u64 + rows) as f64
+    }
+    /// The size of the engine's buffer; `None` is not known.
+    fn get_memory_buffer_size(&self) -> Option<u64> {
+        None
+    }
 }
+
+/// `HA_MAX_REC_LENGTH`
+pub const HA_MAX_REC_LENGTH: u32 = 65535;
 
 /// `ha_extra_function`: the ones the server still uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HaExtra {
     Normal,
+    NoReadcheck,
     Keyread,
     NoKeyread,
-    IgnoreDupKey,
-    NoIgnoreDupKey,
-    WriteCanReplace,
-    WriteCannotReplace,
-    InsertWithUpdate,
-    DeleteCannotBatch,
-    UpdateCannotBatch,
-    NoAutoincLocking,
-    PrepareForRename,
-    PrepareForDrop,
     ForceReopen,
     Flush,
+    ResetState,
+    IgnoreDupKey,
+    NoIgnoreDupKey,
+    PrepareForDrop,
+    PrepareForUpdate,
+    ChangeKeyToUnique,
+    ChangeKeyToDup,
+    KeyreadPreserveFields,
+    IgnoreNoKey,
+    NoIgnoreNoKey,
     MarkAsLogTable,
+    WriteCanReplace,
+    WriteCannotReplace,
+    DeleteCannotBatch,
+    UpdateCannotBatch,
+    InsertWithUpdate,
+    PrepareForRename,
+    Export,
+    SecondarySortRowid,
+    NoReadLocking,
     BeginAlterCopy,
     EndAlterCopy,
-    NoReadLocking,
+    NoAutoincLocking,
     EnableUniqueRecordFilter,
     DisableUniqueRecordFilter,
-    KeyreadPreserveFields,
+    EnableLockingRecord,
+    ResetLockingRecord,
 }
 
 pub const HA_STATUS_POS: u32 = 1;
@@ -293,6 +510,8 @@ pub const HA_STATUS_CONST: u32 = 8;
 pub const HA_STATUS_VARIABLE: u32 = 16;
 pub const HA_STATUS_ERRKEY: u32 = 32;
 pub const HA_STATUS_AUTO: u32 = 64;
+pub const HA_STATUS_VARIABLE_EXTRA: u32 = 128;
+pub const HA_STATUS_CONST_WHEN_UPDATED: u32 = 256;
 
 /// `handlerton`: an engine.
 pub trait Handlerton: Send + Sync + std::fmt::Debug {
@@ -304,7 +523,8 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     fn flags(&self) -> u32 {
         0
     }
-    fn create_handler(&self, share: &Arc<TableShare>) -> Box<dyn Handler>;
+    /// `create`: a handler that has not opened a table yet; `partitioned`: for a table with partitions.
+    fn create_handler(&self, partitioned: bool) -> Box<dyn Handler>;
     /// `handler::create`. `dd_table` is the dictionary's object of the new table, into which the engine writes its private data.
     fn create_table(
         &self,
@@ -355,79 +575,117 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     }
 }
 
+pub const HTON_CLOSE_CURSORS_AT_COMMIT: u32 = 1;
+pub const HTON_ALTER_NOT_SUPPORTED: u32 = 1 << 1;
 pub const HTON_CAN_RECREATE: u32 = 1 << 2;
 pub const HTON_HIDDEN: u32 = 1 << 3;
 pub const HTON_NOT_USER_SELECTABLE: u32 = 1 << 5;
 pub const HTON_TEMPORARY_NOT_SUPPORTED: u32 = 1 << 6;
+pub const HTON_SUPPORT_LOG_TABLES: u32 = 1 << 7;
+pub const HTON_NO_PARTITION: u32 = 1 << 8;
+pub const HTON_NO_BINLOG_ROW_OPT: u32 = 1 << 9;
+pub const HTON_SUPPORTS_EXTENDED_KEYS: u32 = 1 << 10;
 pub const HTON_SUPPORTS_FOREIGN_KEYS: u32 = 1 << 11;
 pub const HTON_SUPPORTS_ATOMIC_DDL: u32 = 1 << 12;
+pub const HTON_SUPPORTS_PACKED_KEYS: u32 = 1 << 13;
+pub const HTON_IS_SECONDARY_ENGINE: u32 = 1 << 14;
+pub const HTON_SUPPORTS_SECONDARY_ENGINE: u32 = 1 << 15;
+pub const HTON_SUPPORTS_TABLE_ENCRYPTION: u32 = 1 << 16;
+pub const HTON_SUPPORTS_ENGINE_ATTRIBUTE: u32 = 1 << 17;
+pub const HTON_SUPPORTS_GENERATED_INVISIBLE_PK: u32 = 1 << 18;
+pub const HTON_NO_TRIGGER_SUPPORT: u32 = 1 << 20;
+pub const HTON_SUPPORTS_EXTERNAL_SOURCE: u32 = 1 << 21;
+pub const HTON_SUPPORTS_BULK_LOAD: u32 = 1 << 22;
+pub const HTON_NO_DEFAULT_ENGINE_SUPPORT: u32 = 1 << 24;
 
-/// The `ha_…` methods of MySQL's `handler`: the engine's call with the table around it.
-impl Table {
-    /// The engine, what it may see of the table, and the current record, apart from each other.
-    #[inline]
-    pub fn parts<'a>(&'a mut self, thd: &'a mut Thd) -> (&'a mut dyn Handler, HaContext<'a>, &'a mut [Record; 2]) {
-        let cx = HaContext {
-            thd,
-            share: &self.share,
-            read_set: &self.read_set,
-            write_set: &self.write_set,
-            key_read: self.key_read,
-        };
-        (&mut *self.file, cx, &mut self.record)
+// `HA_OPTION_…`: options of CREATE TABLE.
+pub const HA_OPTION_PACK_RECORD: u64 = 1;
+pub const HA_OPTION_PACK_KEYS: u64 = 2;
+pub const HA_OPTION_COMPRESS_RECORD: u64 = 4;
+pub const HA_OPTION_CHECKSUM: u64 = 32;
+pub const HA_OPTION_DELAY_KEY_WRITE: u64 = 64;
+pub const HA_OPTION_NO_PACK_KEYS: u64 = 128;
+pub const HA_OPTION_STATS_PERSISTENT: u64 = 4096;
+pub const HA_OPTION_NO_STATS_PERSISTENT: u64 = 8192;
+pub const HA_OPTION_READ_ONLY_DATA: u64 = 32768;
+pub const HA_OPTION_NO_CHECKSUM: u64 = 1 << 17;
+pub const HA_OPTION_NO_DELAY_KEY_WRITE: u64 = 1 << 18;
+
+/// The engine of a table that lives in one record only (`TABLE::file` is no pointer there): it has no rows, and nothing may be asked of it.
+#[derive(Debug, Default)]
+pub struct NoEngine(HaStatistics);
+
+impl Handler for NoEngine {
+    fn table_type(&self) -> &'static str {
+        "none"
     }
-
-    pub fn ha_rnd_init(&mut self, thd: &mut Thd, scan: bool) -> HaResult<()> {
-        let (file, mut cx, _) = self.parts(thd);
-        file.rnd_init(&mut cx, scan)
+    fn table_flags(&self, _: &Thd) -> TableFlags {
+        0
     }
-
-    #[inline]
-    pub fn ha_rnd_next(&mut self, thd: &mut Thd) -> HaResult<()> {
-        let (file, mut cx, record) = self.parts(thd);
-        file.rnd_next(&mut cx, &mut record[0])
+    fn index_flags(&self, _: &TableShare, _: u32, _: u32, _: bool) -> IndexFlags {
+        0
     }
-
-    pub fn ha_rnd_pos(&mut self, thd: &mut Thd, pos: &[u8]) -> HaResult<()> {
-        let (file, mut cx, record) = self.parts(thd);
-        file.rnd_pos(&mut cx, &mut record[0], pos)
+    fn ref_length(&self) -> u32 {
+        0
     }
-
-    pub fn ha_index_init(&mut self, thd: &mut Thd, idx: u32, sorted: bool) -> HaResult<()> {
-        let (file, mut cx, _) = self.parts(thd);
-        file.index_init(&mut cx, idx, sorted)
+    fn open(&mut self, _: &mut HaContext, _: &str, _: u32) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
-
-    pub fn ha_index_read(&mut self, thd: &mut Thd, key: KeyRange) -> HaResult<()> {
-        let (file, mut cx, record) = self.parts(thd);
-        file.index_read(&mut cx, &mut record[0], key)
+    fn close(&mut self) -> HaResult<()> {
+        Ok(())
     }
-
-    pub fn ha_index_next(&mut self, thd: &mut Thd) -> HaResult<()> {
-        let (file, mut cx, record) = self.parts(thd);
-        file.index_next(&mut cx, &mut record[0])
+    fn rnd_init(&mut self, _: &mut HaContext, _: bool) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
-
-    pub fn ha_write_row(&mut self, thd: &mut Thd) -> HaResult<()> {
-        let (file, mut cx, record) = self.parts(thd);
-        file.write_row(&mut cx, &mut record[0])
+    fn rnd_next(&mut self, _: &mut HaContext, _: &mut Record) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
-
-    /// `record[1]` is the old row, `record[0]` the new one.
-    pub fn ha_update_row(&mut self, thd: &mut Thd) -> HaResult<()> {
-        let (file, mut cx, [new, old]) = self.parts(thd);
-        file.update_row(&mut cx, old, new)
+    fn rnd_pos(&mut self, _: &mut HaContext, _: &mut Record, _: &[u8]) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
-
-    pub fn ha_delete_row(&mut self, thd: &mut Thd) -> HaResult<()> {
-        let (file, mut cx, record) = self.parts(thd);
-        file.delete_row(&mut cx, &record[0])
+    fn position(&mut self, _: &TableShare, _: &Record, _: &mut Vec<u8>) {}
+    fn info(&mut self, _: &mut HaContext, _: u32) -> HaResult<()> {
+        Ok(())
+    }
+    fn stats(&self) -> &HaStatistics {
+        &self.0
     }
 }
 
-/// The parts `index_read` may ask for that need a sorted index.
-impl RkeyFunction {
-    pub fn is_range(self) -> bool {
-        !matches!(self, RkeyFunction::ReadKeyExact)
+impl Handlerton for NoEngine {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+    fn comment(&self) -> &'static str {
+        ""
+    }
+    fn db_type(&self) -> u8 {
+        0
+    }
+    fn create_handler(&self, _: bool) -> Box<dyn Handler> {
+        Box::new(NoEngine::default())
+    }
+    fn create_table(
+        &self,
+        _: &mut Thd,
+        _: &str,
+        _: &Arc<TableShare>,
+        _: &HaCreateInfo,
+        _: &mut dyn std::any::Any,
+    ) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    fn delete_table(&self, _: &mut Thd, _: &str, _: &dyn std::any::Any) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    fn rename_table(
+        &self,
+        _: &mut Thd,
+        _: &str,
+        _: &str,
+        _: &dyn std::any::Any,
+        _: &mut dyn std::any::Any,
+    ) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
 }

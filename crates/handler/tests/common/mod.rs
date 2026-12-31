@@ -1,8 +1,9 @@
-//! What the tests of several crates share: a column from its text in CREATE TABLE.
+//! What the tests of several crates share: columns and tables from their text in CREATE TABLE.
 #![allow(dead_code)]
 
 use handler::*;
 use session::{Reported, Thd};
+use std::sync::Arc;
 use strings::*;
 
 /// A column as CREATE TABLE has it, with what the parser does for it.
@@ -129,4 +130,89 @@ pub fn field_of(thd: &mut Thd, sql_type: &str) -> Field {
     // As dd_table_share.cc does.
     field.flags |= column.flags & NO_DEFAULT_VALUE_FLAG;
     field
+}
+
+/// `sort_keys` of sql_table.cc: the order that CREATE TABLE gives keys.
+fn key_rank(key: &KeyDefinition, columns: &[CreateField]) -> (bool, bool, bool) {
+    let nullable = key.elements.iter().any(|e| columns[e.column as usize].is_nullable);
+    let unique = matches!(key.index_type, IndexType::Primary | IndexType::Unique);
+    (!unique, key.index_type != IndexType::Primary, unique && nullable)
+}
+
+/// The table `core.t` of CREATE TABLE: columns `c0`, `c1`, … of these types, and keys as `PRIMARY c0`, `UNIQUE k1 c0,c1(3) DESC` or
+/// `KEY k2 c1 USING HASH`.
+pub fn table_of(
+    thd: &mut Thd,
+    engine: Arc<dyn Handlerton>,
+    options: u64,
+    column_types: &[&str],
+    keys: &[&str],
+) -> TableShare {
+    let mut columns: Vec<_> = (column_types.iter().enumerate())
+        .map(|(i, text)| {
+            let mut column = column_of(thd, text, my_charset_utf8mb4_0900_ai_ci).unwrap();
+            column.field_name = format!("c{i}");
+            column
+        })
+        .collect();
+    let file = engine.create_handler(false);
+    let mut definitions: Vec<_> = keys
+        .iter()
+        .map(|text| {
+            let (text, algorithm) = match text.split_once(" USING ") {
+                Some((text, "HASH")) => (text, KeyAlgorithm::Hash),
+                Some((text, _)) => (text, KeyAlgorithm::Btree),
+                None => (*text, file.get_default_index_algorithm()),
+            };
+            let (index_type, rest) = text.split_once(' ').unwrap();
+            let (index_type, (name, parts)) = match index_type {
+                "PRIMARY" => (IndexType::Primary, ("PRIMARY", rest)),
+                "UNIQUE" => (IndexType::Unique, rest.split_once(' ').unwrap()),
+                _ => (IndexType::Multiple, rest.split_once(' ').unwrap()),
+            };
+            let elements = parts.split(',').map(|part| {
+                let (part, descending) = match part.strip_suffix(" DESC") {
+                    Some(part) => (part, true),
+                    None => (part, false),
+                };
+                let (column, prefix) = part.split_once('(').unwrap_or((part, ""));
+                let number: u16 = column[1..].parse().unwrap();
+                let column = &mut columns[number as usize];
+                let whole = column.key_length() as u32;
+                let prefix: Option<u32> = prefix.trim_end_matches(')').parse().ok();
+                if index_type == IndexType::Primary && column.is_nullable {
+                    column.is_nullable = false;
+                    column.flags |= NOT_NULL_FLAG | NO_DEFAULT_VALUE_FLAG;
+                }
+                let blob = column.sql_type.is_blob();
+                let length = prefix.map_or(whole, |n| n * column.charset.mbmaxlen);
+                KeyElement {
+                    column: number,
+                    length: if blob { length } else { length.min(whole) },
+                    descending,
+                }
+            });
+            KeyDefinition {
+                name: name.to_owned(),
+                index_type,
+                algorithm,
+                is_visible: true,
+                elements: elements.collect(),
+                ..KeyDefinition::default()
+            }
+        })
+        .collect();
+    definitions.sort_by_key(|key| key_rank(key, &columns));
+    let columns = columns
+        .iter()
+        .map(|c| ColumnDefinition::from_create_field(thd, c).unwrap())
+        .collect();
+    let share = TableShare {
+        db: "core".to_owned(),
+        table_name: "t".to_owned(),
+        normalized_path: "./core/t".to_owned(),
+        db_create_options: options,
+        ..TableShare::new(engine)
+    };
+    share.from_definition(thd, columns, &definitions).unwrap()
 }
