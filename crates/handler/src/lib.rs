@@ -7,15 +7,25 @@
 //! given the record it works on, so that a table opened by a hundred sessions has its fields once.
 
 mod bitmap;
+mod create_field;
 mod field;
+mod field_merge;
+mod field_num;
+mod field_str;
+mod field_temporal;
+mod field_val;
 mod handler;
 mod key;
 mod record;
 mod table;
 
 pub use bitmap::Bitmap;
+pub use create_field::*;
 pub use field::*;
+pub use field_merge::*;
+pub use field_str::{WellFormedCopy, well_formed_copy_nchars};
+pub use field_val::change_double_for_sort;
 pub use handler::*;
 pub use key::*;
-pub use record::{BLOB_REF_LENGTH, Record};
+pub use record::{BLOB_REF_LENGTH, FieldState, Record};
 pub use table::*;
