@@ -957,7 +957,22 @@ impl Resolver<'_> {
             base.accum_properties |= left.accum_properties;
             let cols = columns.len() as u32;
             let left = self.items.children(id)[0];
-            return self.check_cols(left, cols);
+            self.check_cols(left, cols)?;
+            let op = match kind {
+                SubselectKind::AllAny { op, .. } => op,
+                _ => Functype::Eq,
+            };
+            let mut comparisons = Vec::with_capacity(columns.len());
+            for (i, column) in columns.into_iter().enumerate() {
+                let of_left = self.items.element_index(left, i);
+                let mut comparison = self.items.new_comparison(self.thd, op, of_left, column)?;
+                self.fix_fields(&mut comparison)?;
+                comparisons.push(comparison);
+            }
+            if let ItemKind::Subselect(s) = &mut self.items[id].kind {
+                s.comparisons = comparisons;
+            }
+            return Ok(());
         }
         Ok(())
     }

@@ -50,7 +50,11 @@ fn make_sortkey_from_item(cx: &mut EvalContext, id: ItemId, out: &mut Vec<u8>) -
         && items
             .field_of(id)
             .is_some_and(|f| matches!(f.real_type(), FieldType::Enum | FieldType::Set));
-    let result = if is_enum || item.base.is_temporal() { ItemResult::Int } else { item.result_type() };
+    let result = if is_enum || item.base.is_temporal() {
+        ItemResult::Int
+    } else {
+        item.result_type()
+    };
     match result {
         ItemResult::String => {
             let cs = item.base.collation.collation;

@@ -182,8 +182,30 @@ class Case:
             return f"SELECT {', '.join(items)} FROM {text}{where}{self.limit()}"
         return self.tail(tables).replace("\t", f" FROM {text}{where}")
 
+    def subquery(self) -> str:
+        """IN, ANY, ALL, EXISTS or a scalar subquery in WHERE or in the select list."""
+        rng = self.rng
+        (left, _), (inner, _) = self.column(["t1"]), self.column(["t2"])
+        inner_where = f" WHERE {self.condition(['t2', 't1'] if rng.random() < 0.3 else ['t2'], 1)}" if rng.random() < 0.7 else ""
+        comparison = rng.choice(["=", "<", ">", "<=", ">=", "<>"])
+        predicate = rng.choice([
+            f"{left} IN (SELECT {inner} FROM t2{inner_where})",
+            f"{left} NOT IN (SELECT {inner} FROM t2{inner_where})",
+            f"{left} {comparison} ANY (SELECT {inner} FROM t2{inner_where})",
+            f"{left} {comparison} ALL (SELECT {inner} FROM t2{inner_where})",
+            f"{rng.choice(['', 'NOT '])}EXISTS (SELECT 1 FROM t2{inner_where})",
+            f"{left} {comparison} (SELECT {rng.choice(['MIN', 'MAX', 'COUNT'])}({inner}) FROM t2{inner_where})",
+        ])
+        items = f"t1.c0, {self.operand(['t1'])}"
+        if rng.random() < 0.3:
+            return f"SELECT {items}, {predicate} FROM t1"
+        more = f" AND {self.condition(['t1'], 1)}" if rng.random() < 0.3 else ""
+        return f"SELECT {items} FROM t1 WHERE {predicate}{more}"
+
     def query(self) -> str:
         """A query of the group."""
+        if self.group == "subquery":
+            return self.subquery()
         if self.group == "scan":
             return self.scan()
         if self.group == "group":

@@ -3,19 +3,22 @@
 
 //! Runs an optimized statement.
 
-use crate::iterators::RowIterator;
+use crate::iterators::{RowIterator, Saved, SavedRows};
 use crate::{Lex, QueryResult, UNCACHEABLE_DEPENDENT};
 use errors::ER_SUBQUERY_NO_1_ROW;
-use item::{EvalContext, ExprServices, ItemId, ItemKind, Items, OpenTables, QueryExpressionId, SubselectKind, Val};
+use item::{CachedValue, EvalContext, ExprServices, ItemId, ItemKind, Items, OpenTables, QueryExpressionId, SubselectKind, Val};
 use protocol::{SEND_EOF, SEND_NUM_ROWS};
 use session::{Reported, Thd};
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// The running statement: the iterators of its queries, each made when it is first needed.
 pub struct Executor<'a> {
     lex: &'a Lex,
     /// `m_root_iterator` of each query expression. It is taken out while it runs.
     roots: RefCell<Vec<Option<Box<dyn RowIterator>>>>,
+    /// The rows of subqueries that IN, ANY and ALL compare with, where they stay the same.
+    kept_rows: RefCell<HashMap<QueryExpressionId, (SavedRows, Vec<Saved>)>>,
 }
 
 impl<'a> Executor<'a> {
@@ -23,6 +26,7 @@ impl<'a> Executor<'a> {
         Executor {
             lex,
             roots: RefCell::default(),
+            kept_rows: RefCell::default(),
         }
     }
 
@@ -122,6 +126,76 @@ impl<'a> Executor<'a> {
     }
 }
 
+impl Executor<'_> {
+    /// Compares the left operand of IN, ANY or ALL with the rows of the subquery until one decides: the first that gives `decides`. Without
+    /// one the answer is the other value, or unknown if a NULL was among them.
+    /// shortcut: what MySQL does by in-to-exists, materialization or a semijoin; port item_subselect.cc for its plans and their speed.
+    fn compare_with_rows(
+        &self,
+        cx: &mut EvalContext,
+        query: QueryExpressionId,
+        comparisons: &[ItemId],
+        decides: bool,
+    ) -> Val<bool> {
+        let mut unknown = false;
+        let mut decided = false;
+        let mut compare = |cx: &mut EvalContext| {
+            let mut of_row = Some(true);
+            for &comparison in comparisons {
+                match cx.val_bool(comparison)? {
+                    Some(true) => {}
+                    Some(false) => {
+                        of_row = Some(false);
+                        break;
+                    }
+                    None => of_row = None,
+                }
+            }
+            unknown |= of_row.is_none();
+            decided = of_row == Some(decides);
+            Ok(!decided)
+        };
+        if self.lex[query].uncacheable != 0 {
+            self.each_row(cx, query, &mut compare)?;
+        } else {
+            // It is taken out while the rows are compared, since the left operand may be a subquery, too.
+            let known = self.kept_rows.borrow_mut().remove(&query);
+            let (saved, rows) = match known {
+                Some(known) => known,
+                None => {
+                    let block = self.lex[query].query_blocks[0];
+                    let path = self.lex[query].root_access_path.as_ref().expect("the query was optimized");
+                    let join = self.lex[block].join.as_ref().expect("the query was optimized");
+                    let saved = SavedRows::new(path.collect_tables(self.lex, cx.tables), join.sum_funcs.clone());
+                    let mut rows = Vec::new();
+                    self.each_row(cx, query, &mut |cx| {
+                        rows.push(saved.store(cx)?);
+                        Ok(true)
+                    })?;
+                    (saved, rows)
+                }
+            };
+            let result = rows.iter().try_for_each(|row| {
+                saved.load(cx, row);
+                match compare(cx) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(None),
+                    Err(e) => Err(Some(e)),
+                }
+            });
+            self.kept_rows.borrow_mut().insert(query, (saved, rows));
+            if let Err(Some(e)) = result {
+                return Err(e);
+            }
+        }
+        Ok(if decided {
+            Some(decides)
+        } else {
+            (!unknown).then_some(!decides)
+        })
+    }
+}
+
 impl ExprServices for Executor<'_> {
     /// `Item_subselect::exec` with the query results that belong to it (`Query_result_scalar_subquery`,
     /// `Query_result_exists_subquery`).
@@ -162,8 +236,14 @@ impl ExprServices for Executor<'_> {
                 *subselect.row.borrow_mut() = vec![item::CachedValue::Int(value)];
             }
             SubselectKind::In { .. } | SubselectKind::AllAny { .. } => {
-                let what = "IN, ANY, SOME and ALL with a subquery".into();
-                return Err(cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[what]));
+                let is_all = matches!(subselect.kind, SubselectKind::AllAny { all: true, .. });
+                let negated = matches!(subselect.kind, SubselectKind::In { negated: true, .. });
+                let decided = self.compare_with_rows(cx, query, &subselect.comparisons, !is_all)?;
+                let value = decided.map(|v| v != negated);
+                *subselect.row.borrow_mut() = vec![value.map_or(CachedValue::Null, |v| CachedValue::Int(v.into()))];
+                found = true;
+                // The left operand may be another one the next time.
+                return Ok(found);
             }
         }
         // One that depends on the row around it is executed again for the next one.

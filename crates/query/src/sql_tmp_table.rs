@@ -3,8 +3,8 @@
 
 //! Temporary tables between the join and the result.
 
-use crate::sql_optimizer::{Optimizer, OrderedIndexUsage};
 use crate::sql_opt_exec_shared::JoinType;
+use crate::sql_optimizer::{Optimizer, OrderedIndexUsage};
 use crate::{AccessPath, Filesort, HA_POS_ERROR, Order, OrderDirection, SortField};
 use item::{ItemId, ItemKind, PROP_AGGREGATION};
 use session::Reported;
@@ -93,7 +93,11 @@ impl Optimizer<'_, '_> {
             }
         }
         if grouping {
-            self.j.steps.push(if in_temp_table { Step::TemptableAggregate } else { Step::Aggregate });
+            self.j.steps.push(if in_temp_table {
+                Step::TemptableAggregate
+            } else {
+                Step::Aggregate
+            });
         }
         let sorts = !order.is_empty() && !plan_is_const && self.j.ordered_index_usage != OrderedIndexUsage::OrderBy;
         if (self.j.select_distinct || sorts && grouping)
@@ -118,7 +122,11 @@ impl Optimizer<'_, '_> {
                 self.sort_first_table(&order, if one { limit } else { self.j.select_limit });
             } else {
                 let all = has_group_by && !in_temp_table;
-                let limited = if self.j.calc_found_rows || has_group_by { self.j.select_limit } else { limit };
+                let limited = if self.j.calc_found_rows || has_group_by {
+                    self.j.select_limit
+                } else {
+                    limit
+                };
                 let filesort = self.filesort(&order, if all { HA_POS_ERROR } else { limited });
                 self.j.steps.push(Step::Sort(filesort, grouping));
             }
@@ -136,8 +144,7 @@ impl Optimizer<'_, '_> {
     }
 
     pub(crate) fn uses_filesort(&self) -> bool {
-        self.j.tabs.iter().any(|t| t.filesort.is_some())
-            || self.j.steps.iter().any(|s| matches!(s, Step::Sort(..)))
+        self.j.tabs.iter().any(|t| t.filesort.is_some()) || self.j.steps.iter().any(|s| matches!(s, Step::Sort(..)))
     }
 
     /// The part of `create_root_access_path_for_join` that is about what comes after the join.

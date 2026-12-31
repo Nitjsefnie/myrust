@@ -303,6 +303,7 @@ fn check_file(path: &'static str, cases: &str, compared: &str, known: usize) {
                     }
                     continue;
                 }
+                let index_used = index_used || path == "subquery";
                 if found == expected || index_used && is_same_but_for_order(&found, &expected, sql) {
                     continue;
                 }
@@ -352,6 +353,12 @@ fn group() {
 #[test]
 fn join_group() {
     check_file("join_group", include_str!("join_group.tsv"), &compared("EA"), 0);
+}
+
+#[test]
+fn subquery() {
+    // MySQL turns `< ANY (SELECT x ...)` into `< (SELECT MAX(x) ...)`, which compares an ENUM or a text with a number otherwise.
+    check_file("subquery", include_str!("subquery.tsv"), &compared("EA"), 4);
 }
 
 /// `COMPARED=C`, … asks for other lines.

@@ -932,6 +932,7 @@ impl Resolver<'_> {
                 row: Default::default(),
                 assigned: Default::default(),
                 was_null: Default::default(),
+                comparisons: Vec::new(),
             }),
         });
         self.lex[query].item = Some(id);

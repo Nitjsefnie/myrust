@@ -16,7 +16,7 @@ use session::Reported;
 use std::collections::HashMap;
 
 /// A row that was put aside: the tables' columns and the aggregates.
-type Saved = (Vec<u8>, Vec<CachedValue>);
+pub type Saved = (Vec<u8>, Vec<CachedValue>);
 
 /// How rows are put aside.
 pub struct SavedRows {
@@ -29,14 +29,14 @@ impl SavedRows {
         SavedRows { tables, sums }
     }
 
-    fn store(&self, cx: &mut EvalContext) -> Result<Saved, Reported> {
+    pub fn store(&self, cx: &mut EvalContext) -> Result<Saved, Reported> {
         let mut row = Vec::new();
         self.tables.store(cx.tables, &mut row);
         let sums = self.sums.iter().map(|&s| cx.val_native(s));
         Ok((row, sums.collect::<Result<_, _>>()?))
     }
 
-    fn load(&self, cx: &mut EvalContext, (row, sums): &Saved) {
+    pub fn load(&self, cx: &mut EvalContext, (row, sums): &Saved) {
         self.tables.load(cx.thd, cx.tables, row);
         for (&sum, value) in self.sums.iter().zip(sums) {
             hold(cx, sum, Some(value.clone()));
@@ -193,7 +193,11 @@ impl RowIterator for GroupingIterator {
             return Ok(false);
         };
         self.saved.load(cx, &rows[row]);
-        self.next = if row + 1 < rows.len() { (group, row + 1) } else { (group + 1, 0) };
+        self.next = if row + 1 < rows.len() {
+            (group, row + 1)
+        } else {
+            (group + 1, 0)
+        };
         Ok(true)
     }
     fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}

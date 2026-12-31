@@ -207,6 +207,8 @@ pub struct ItemSubselect {
     pub assigned: Cell<bool>,
     /// `was_null`: a NULL stood among the rows compared.
     pub was_null: Cell<bool>,
+    /// Of IN, ANY and ALL: the comparison of the left operand with each column of the query.
+    pub comparisons: Vec<ItemId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,10 +3,10 @@
 
 //! The plan of a query: a tree in which each node says how rows are made from those of its children.
 
-use crate::{Filesort, Lex};
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
+use crate::{Filesort, Lex};
 use item::{ItemId, OpenTables, QueryBlockId, TableId};
 
 #[derive(Clone, Debug)]
@@ -186,7 +186,11 @@ impl AccessPath {
     /// `NewAggregateAccessPath`
     pub fn sort(self, filesort: Filesort, after_groups: bool) -> AccessPath {
         let rows = self.num_output_rows;
-        let limited = if filesort.limit == u64::MAX { rows } else { rows.min(filesort.limit as f64) };
+        let limited = if filesort.limit == u64::MAX {
+            rows
+        } else {
+            rows.min(filesort.limit as f64)
+        };
         let kind = AccessPathKind::Sort {
             child: Box::new(self),
             filesort,
@@ -348,9 +352,18 @@ impl AccessPath {
                 after_groups,
             } => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
-                let sums = if *after_groups { join.sum_funcs.clone() } else { Vec::new() };
+                let sums = if *after_groups {
+                    join.sum_funcs.clone()
+                } else {
+                    Vec::new()
+                };
                 let rows = SavedRows::new(child.collect_tables(lex, tables), sums);
-                Box::new(SortingIterator::new(make(child), filesort.clone(), rows, child.num_output_rows))
+                Box::new(SortingIterator::new(
+                    make(child),
+                    filesort.clone(),
+                    rows,
+                    child.num_output_rows,
+                ))
             }
             AccessPathKind::MaterializeDistinct { child } => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
@@ -398,7 +411,7 @@ impl AccessPath {
         }
     }
 
-    fn collect_tables(&self, lex: &Lex, tables: &OpenTables) -> TableCollection {
+    pub(crate) fn collect_tables(&self, lex: &Lex, tables: &OpenTables) -> TableCollection {
         let mut used = Vec::new();
         self.used_tables(&mut used);
         let used: Vec<_> = used.into_iter().map(|t| (t, lex[t].map, false)).collect();
