@@ -6,6 +6,7 @@
 //! setting it changes the value only. `unported_hooks` lists them.
 
 use crate::charset::*;
+use crate::gtid_text::{gtid_specification_is_tagged, is_valid_gtid_set};
 use crate::query_options::*;
 use crate::security_ctx::SUPER_ACL;
 use crate::set_var::{Refusal, SetValue, SetVar, VarType, double_text, err_conv_string, throw_bounds_warning};
@@ -15,11 +16,14 @@ use crate::sql_mode::*;
 use crate::sys_str::Str;
 use crate::sys_vars::{CellBool, CellStr, HA_POS_ERROR, SysVar, Value};
 use crate::system_variables::{
-    GLOBAL, SystemVariables, all_definitions, global_system_variables, global_system_variables_mut,
+    GLOBAL, SystemVariables, all_definitions, find_sys_var, global_system_variables, global_system_variables_mut,
 };
 use crate::thd::*;
+use crate::{innodb_sys_vars, keycaches};
 use errors::*;
 use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::sync::{Mutex, RwLock};
 
 type Checked = Result<(), Refusal>;
@@ -86,12 +90,12 @@ pub fn unported_hooks() -> Vec<&'static str> {
         names.extend(
             var.props
                 .check
-                .filter(|n| builtin_check(n).is_none() && hook(|h| h.check.get(n).copied()).is_none()),
+                .filter(|n| find_builtin_check(n).is_none() && hook(|h| h.check.get(n).copied()).is_none()),
         );
         names.extend(
             var.props
                 .update
-                .filter(|n| builtin_update(n).is_none() && hook(|h| h.update.get(n).copied()).is_none()),
+                .filter(|n| find_builtin_update(n).is_none() && hook(|h| h.update.get(n).copied()).is_none()),
         );
     }
     names.sort_unstable();
@@ -99,23 +103,77 @@ pub fn unported_hooks() -> Vec<&'static str> {
     names
 }
 
+fn find_builtin_check(name: &str) -> Option<CheckFn> {
+    builtin_check(name).or_else(|| innodb_sys_vars::builtin_check(name))
+}
+
+fn find_builtin_update(name: &str) -> Option<UpdateFn> {
+    builtin_update(name).or_else(|| innodb_sys_vars::builtin_update(name))
+}
+
 pub(crate) fn on_check(thd: &mut Thd, set: &mut SetVar) -> Checked {
     let Some(name) = set.var.props.check else { return Ok(()) };
-    match hook(|h| h.check.get(name).copied()).or_else(|| builtin_check(name)) {
+    match hook(|h| h.check.get(name).copied()).or_else(|| find_builtin_check(name)) {
         Some(check) => check(thd, set),
         None => Ok(()),
     }
 }
 
-/// `pre_autocommit`: leaving a transaction by `SET autocommit = 1` commits it, before the bit changes.
+/// What comes before the value is stored and can keep it from being so: `pre_update`, and the `global_update` of the
+/// classes that have one of their own.
 pub(crate) fn pre_update(thd: &mut Thd, set: &SetVar) -> Result<(), Reported> {
-    let leaves = set.var.name == "autocommit"
-        && !set.is_global_persist()
-        && thd.variables.option_bits & OPTION_NOT_AUTOCOMMIT != 0
-        && set.save.as_u64() != 0;
-    match hook(|h| h.update.get("pre_autocommit").copied()) {
-        Some(commit) if leaves => commit(thd, set, VarType::Session),
-        _ => Ok(()),
+    let new = set.save.as_u64();
+    match set.var.name {
+        // `pre_autocommit`: leaving a transaction by `SET autocommit = 1` commits it, before the bit changes.
+        "autocommit" => {
+            let leaves = !set.is_global_persist() && thd.variables.option_bits & OPTION_NOT_AUTOCOMMIT != 0 && new != 0;
+            match hook(|h| h.update.get("pre_autocommit").copied()) {
+                Some(commit) if leaves => commit(thd, set, VarType::Session),
+                _ => Ok(()),
+            }
+        }
+        "key_buffer_size" if new == 0 && set.keycache_name.is_empty() => {
+            Err(thd.my_error(ER_WARN_CANT_DROP_DEFAULT_KEYCACHE, &[]))
+        }
+        // What replication channels and transactions say to it is the binary log's to add.
+        "gtid_mode" => {
+            let old = GLOBAL.gtid_mode.get();
+            if new.abs_diff(old) > 1 {
+                return Err(thd.my_error(ER_GTID_MODE_CAN_ONLY_CHANGE_ONE_STEP_AT_A_TIME, &[]));
+            }
+            if new == GTID_MODE_ON && old != new {
+                if GLOBAL.sql_replica_skip_counter.get() > 0 {
+                    thd.push_warning(
+                        Severity::Warning,
+                        ER_SQL_REPLICA_SKIP_COUNTER_USED_WITH_GTID_MODE_ON,
+                        &[],
+                    );
+                }
+                if GLOBAL.enforce_gtid_consistency.get() != 1 {
+                    let args = ["ON".into(), "ENFORCE_GTID_CONSISTENCY is not ON".into()];
+                    return Err(thd.my_error(ER_CANT_SET_GTID_MODE, &args));
+                }
+            }
+            Ok(())
+        }
+        "enforce_gtid_consistency" if new != 1 && GLOBAL.gtid_mode.get() == GTID_MODE_ON => {
+            Err(thd.my_error(ER_GTID_MODE_ON_REQUIRES_ENFORCE_GTID_CONSISTENCY_ON, &[]))
+        }
+        // There is no keyring yet.
+        "binlog_encryption" if new != 0 && !GLOBAL.binlog_encryption.get() => {
+            Err(thd.my_error(ER_RPL_ENCRYPTION_MASTER_KEY_RECOVERY_FAILED, &[]))
+        }
+        _ => innodb_sys_vars::pre_update(thd, set),
+    }
+}
+
+/// `Sys_var_keycache::global_update` for a cache with a name; the caches themselves are MyISAM's.
+pub(crate) fn update_named_keycache(thd: &mut Thd, set: &SetVar) {
+    let (cache, var) = (&set.keycache_name, set.var.name);
+    let text = format!("{cache}.{var} syntax is deprecated and will be removed in a future release");
+    thd.push_warning_text(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX, text.into_bytes());
+    if let Some(place) = keycaches::KEY_CACHE_VARIABLES.iter().position(|v| *v == var) {
+        keycaches::set_key_cache_parameter(cache, place, set.save.as_u64());
     }
 }
 
@@ -131,7 +189,7 @@ pub(crate) fn on_update(thd: &mut Thd, set: &SetVar, var_type: VarType) -> Resul
     let Some(name) = set.var.props.update else {
         return Ok(());
     };
-    if let Some(update) = builtin_update(name) {
+    if let Some(update) = find_builtin_update(name) {
         update(thd, set, var_type)?;
     }
     match hook(|h| h.update.get(name).copied()) {
@@ -369,7 +427,8 @@ fn check_charset(thd: &mut Thd, set: &mut SetVar) -> Checked {
         ),
         SetValue::Uint(n) => (
             CollationId(u16::try_from(*n).unwrap_or(0)).get(),
-            n.to_string().into_bytes(),
+            // The message has the number with a sign.
+            (*n as i64).to_string().into_bytes(),
         ),
         _ => {
             set.save = Value::Uint(NO_COLLATION.0.into());
@@ -430,7 +489,8 @@ fn check_collation_not_null(thd: &mut Thd, set: &mut SetVar) -> Checked {
         ),
         SetValue::Uint(n) => (
             CollationId(u16::try_from(*n).unwrap_or(0)).get(),
-            n.to_string().into_bytes(),
+            // The message has the number with a sign.
+            (*n as i64).to_string().into_bytes(),
         ),
         _ => return Err(Refusal::WrongValue),
     };
@@ -465,7 +525,7 @@ fn check_locale(thd: &mut Thd, set: &mut SetVar) -> Checked {
             u64::try_from(*n).ok().and_then(my_locale_by_number),
             n.to_string().into_bytes(),
         ),
-        SetValue::Uint(n) => (my_locale_by_number(*n), n.to_string().into_bytes()),
+        SetValue::Uint(n) => (my_locale_by_number(*n), (*n as i64).to_string().into_bytes()),
         // `my_locales_deprecated`
         SetValue::Str(s) if s.eq_ignore_ascii_case(b"sr_YU") => {
             deprecated(thd, "sr_YU", "sr_RS");
@@ -750,7 +810,10 @@ fn check_set_protocol_compression_algorithms(thd: &mut Thd, set: &mut SetVar) ->
     let Some(list) = set.save.as_bytes().map(<[u8]>::to_vec) else {
         return Err(Refusal::WrongValue);
     };
-    let names: Vec<&[u8]> = list.split(|&c| c == b',').collect();
+    let names: Vec<&[u8]> = list.split(|&c| c == b',').filter(|n| !n.is_empty()).collect();
+    if names.is_empty() {
+        return Err(Refusal::WrongValue);
+    }
     if names.len() > 3 {
         return Err(thd.my_error(ER_WRONG_COMPRESSION_ALGORITHM_CLIENT, &["".into()]).into());
     }
@@ -759,9 +822,7 @@ fn check_set_protocol_compression_algorithms(thd: &mut Thd, set: &mut SetVar) ->
             .iter()
             .any(|n| n.eq_ignore_ascii_case(name))
         {
-            return Err(thd
-                .my_error(ER_WRONG_COMPRESSION_ALGORITHM_CLIENT, &[name.into()])
-                .into());
+            return Err(Refusal::WrongValue);
         }
     }
     Ok(())
@@ -894,7 +955,10 @@ fn builtin_check(name: &str) -> Option<CheckFn> {
         check_set_protocol_compression_algorithms check_tls_version restrict_fk_on_non_standard_key_check
         enable_cascade_triggers_check event_scheduler_check check_pseudo_replica_mode
         check_external_table_storage_engine check_storage_engine check_log_error_services
-        check_log_error_suppression_list;
+        check_log_error_suppression_list check_authentication_policy check_binlog_row_value_options check_ftb_syntax
+        check_gtid_next check_gtid_purged check_log_path check_resultset_metadata check_slave_skip_counter
+        check_track_session_sys_vars check_tls12_ciphers check_tls13_ciphers caching_sha2_digest_round_check
+        caching_sha2_enforce_format_check sysvar_check_authid_string;
         "check_cs_filesystem" => check_charset_db,
         "check_collation_db" => check_collation_not_null,
         "check_admin_tls_version" => check_tls_version,
@@ -903,6 +967,313 @@ fn builtin_check(name: &str) -> Option<CheckFn> {
         "innodb_check_session_admin" => check_session_admin,
         "check_require_secure_transport" => nothing_to_check,
     }
+}
+
+fn check_authentication_policy(_: &mut Thd, set: &mut SetVar) -> Checked {
+    let text = set.save.as_bytes().ok_or(Refusal::WrongValue)?;
+    match parse_authentication_policy(&String::from_utf8_lossy(text)) {
+        Some(_) => Ok(()),
+        None => Err(Refusal::WrongValue),
+    }
+}
+
+/// One factor of `authentication_policy`: the plugin that has to be used, or the one that is taken when an account names
+/// none. Neither stands for "any", an empty factor for "none is needed".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Factor {
+    pub mandatory: Option<String>,
+    pub default: Option<String>,
+    pub optional: bool,
+}
+
+/// `Policy::parse`, `Policy::validate`: `None` for a list that is not allowed.
+pub fn parse_authentication_policy(list: &str) -> Option<Vec<Factor>> {
+    const MAX_AUTH_FACTORS: usize = 3;
+    // A plugin that keeps its secret in the account, and may come first; the others have to be loaded.
+    let internal = |name: &str| ["caching_sha2_password", "sha256_password"].contains(&name);
+    let external = |name: &str| ["auth_socket"].contains(&name);
+    let mut factors: Vec<Factor> = Vec::new();
+    for spec in list.split(',') {
+        let (mandatory, default) = match spec.split_once(':') {
+            Some((m, d)) => (m.trim(), Some(d.trim())),
+            None => (spec.trim(), None),
+        };
+        let first = factors.is_empty();
+        let factor = match (mandatory, default) {
+            ("", None) if !first => Factor {
+                optional: true,
+                ..Factor::default()
+            },
+            ("", _) => return None,
+            _ if factors.iter().any(|f| f.optional) => return None,
+            ("*", None) => Factor::default(),
+            ("*", Some(name)) if !name.is_empty() && !name.contains(['*', ':']) => Factor {
+                default: Some(name.into()),
+                ..Factor::default()
+            },
+            (name, None) if !name.contains('*') => Factor {
+                mandatory: Some(name.into()),
+                ..Factor::default()
+            },
+            _ => return None,
+        };
+        let known = match factor.mandatory.as_ref().or(factor.default.as_ref()) {
+            Some(name) if first => internal(name) || external(name),
+            Some(name) => external(name),
+            None => true,
+        };
+        if !known {
+            return None;
+        }
+        factors.push(factor);
+    }
+    (factors.len() <= MAX_AUTH_FACTORS).then_some(factors)
+}
+
+fn check_binlog_row_value_options(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    check_session_admin_outside_trx_outside_sf_outside_sp(thd, set)?;
+    if set.save.as_u64() == 0 {
+        return Ok(());
+    }
+    const BINLOG_FORMAT_STMT: u64 = 1;
+    const BINLOG_ROW_IMAGE_FULL: u64 = 2;
+    let session = !set.is_global_persist();
+    let mut code = ER_WARN_BINLOG_PARTIAL_UPDATES_DISABLED;
+    let what = match () {
+        () if !GLOBAL.log_bin.get() => "the binary log is closed",
+        () if session && !thd.variables.sql_log_bin => "the binary log is disabled",
+        () if of_scope(thd, set, |v| v.binlog_format) == BINLOG_FORMAT_STMT => "binlog_format=STATEMENT",
+        () if of_scope(thd, set, |v| v.binlog_row_image) == BINLOG_ROW_IMAGE_FULL => {
+            code = ER_WARN_BINLOG_PARTIAL_UPDATES_SUGGESTS_PARTIAL_IMAGES;
+            "binlog_row_image=FULL"
+        }
+        () => return Ok(()),
+    };
+    thd.push_warning(Severity::Warning, code, &[what.into(), "PARTIAL_JSON".into()]);
+    Ok(())
+}
+
+/// `ft_boolean_check_syntax_string`
+fn check_ftb_syntax(_: &mut Thd, set: &mut SetVar) -> Checked {
+    let text = set.save.as_bytes().ok_or(Refusal::WrongValue)?;
+    let twice = |(i, c): (usize, &u8)| text[..i].iter().enumerate().any(|(j, d)| c == d && (i, j) != (11, 10));
+    let good = text.len() == 14
+        && (text[0] == b' ' || text[1] == b' ')
+        && !text.iter().any(|c| *c > 127 || c.is_ascii_alphanumeric())
+        && !text.iter().enumerate().any(twice);
+    if good { Ok(()) } else { Err(Refusal::WrongValue) }
+}
+
+/// The parts that look at an XA transaction are its owner's to add.
+fn check_gtid_next(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    if thd.in_sub_stmt != 0 {
+        return not_settable(thd, set, ER_VARIABLE_NOT_SETTABLE_IN_SF_OR_TRIGGER);
+    }
+    if thd.in_active_multi_stmt_transaction() {
+        return not_settable(thd, set, ER_VARIABLE_NOT_SETTABLE_IN_TRANSACTION);
+    }
+    let text = set.save.as_bytes().map(<[u8]>::to_vec);
+    if set.value != SetValue::Default && text.is_none() {
+        return Err(Refusal::WrongValue);
+    }
+    let text = text.unwrap_or_default();
+    let tagged = gtid_specification_is_tagged(&text);
+    if tagged == Some(true) {
+        let may = (session_admin(thd, set) || has(thd, "REPLICATION_APPLIER")) && has(thd, "TRANSACTION_GTID_TAG");
+        let what = "the TRANSACTION_GTID_TAG and at least one of the: SYSTEM_VARIABLES_ADMIN, SESSION_VARIABLES_ADMIN or \
+                    REPLICATION_APPLIER";
+        if !may {
+            return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED, &[what.into()]).into());
+        }
+    } else {
+        check_session_admin_or_replication_applier(thd, set)?;
+    }
+    // Gtid_specification::parse, in the update there.
+    if text.eq_ignore_ascii_case(b"AUTOMATIC") || text.eq_ignore_ascii_case(b"ANONYMOUS") {
+        set.save = Value::Str(text.to_ascii_uppercase().as_slice().into());
+    }
+    if tagged.is_none() {
+        let args = [(&text).into()];
+        return Err(thd.my_error(ER_MALFORMED_GTID_SPECIFICATION, &args).into());
+    }
+    Ok(())
+}
+
+/// The part that asks for group replication is its owner's to add.
+fn check_gtid_purged(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    if set.value == SetValue::Default {
+        return Err(thd.my_error(ER_NO_DEFAULT, &[set.var.name.into()]).into());
+    }
+    let valid = set.save.as_bytes().is_some_and(is_valid_gtid_set);
+    if !valid {
+        return Err(Refusal::WrongValue);
+    }
+    check_session_admin_outside_trx_outside_sf(thd, set)
+}
+
+fn check_log_path(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    const FN_REFLEN: usize = 512;
+    const FN_LEN: usize = 256;
+    if set.value == SetValue::Default {
+        return Ok(());
+    }
+    let name = set.save.as_bytes().ok_or(Refusal::WrongValue)?.to_vec();
+    let ends = |tail: &[u8]| name.len() > 3 && name[name.len() - 4..].eq_ignore_ascii_case(tail);
+    if name.is_empty() || ends(b".ini") || ends(b".cnf") {
+        return Err(Refusal::WrongValue);
+    }
+    let slash = name.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
+    let too_long = |thd: &mut Thd| Err(thd.my_error(ER_PATH_LENGTH, &[set.var.name.into()]).into());
+    if name.len() > FN_REFLEN {
+        return too_long(thd);
+    }
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&name));
+    if let Ok(meta) = std::fs::metadata(path) {
+        let good = meta.is_file() && meta.mode() & 0o200 != 0;
+        return if good { Ok(()) } else { Err(Refusal::WrongValue) };
+    }
+    if name.len() - slash >= FN_LEN {
+        return too_long(thd);
+    }
+    let dir = std::path::Path::new(std::ffi::OsStr::from_bytes(&name[..slash]));
+    let writable = |m: std::fs::Metadata| m.is_dir() && m.mode() & 0o222 != 0;
+    if slash == 0 || std::fs::metadata(dir).is_ok_and(writable) {
+        Ok(())
+    } else {
+        Err(Refusal::WrongValue)
+    }
+}
+
+fn check_resultset_metadata(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    const RESULTSET_METADATA_FULL: u64 = 1;
+    const CLIENT_OPTIONAL_RESULTSET_METADATA: u32 = 1 << 25;
+    if set.save.as_u64() != RESULTSET_METADATA_FULL && thd.client_capabilities & CLIENT_OPTIONAL_RESULTSET_METADATA == 0
+    {
+        let what = "optional metadata transfer";
+        return Err(thd.my_error(ER_CLIENT_DOES_NOT_SUPPORT, &[what.into()]).into());
+    }
+    Ok(())
+}
+
+const GTID_MODE_ON: u64 = 3;
+
+fn check_slave_skip_counter(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    if GLOBAL.gtid_mode.get() == GTID_MODE_ON && set.save.as_u64() > 0 {
+        thd.push_warning(
+            Severity::Warning,
+            ER_SQL_REPLICA_SKIP_COUNTER_USED_WITH_GTID_MODE_ON,
+            &[],
+        );
+    }
+    Ok(())
+}
+
+/// `Session_sysvars_tracker::check`: the list may name what is no variable.
+fn check_track_session_sys_vars(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    let Some(list) = set.save.as_bytes().map(<[u8]>::to_vec) else {
+        return Ok(());
+    };
+    let mut seen: Vec<String> = Vec::new();
+    if list == b"*" {
+        return Ok(());
+    }
+    for token in list.split(|&c| c == b',') {
+        let name = token.trim_ascii();
+        if name.is_empty() {
+            continue;
+        }
+        if find_sys_var(name).is_none() {
+            let token = String::from_utf8_lossy(token);
+            let text = format!("{token} is not a valid system variable and will be ignored.");
+            thd.push_warning_text(Severity::Warning, ER_WRONG_VALUE_FOR_VAR, text.into_bytes());
+            continue;
+        }
+        let key = String::from_utf8_lossy(name).to_ascii_lowercase();
+        if seen.contains(&key) {
+            return Err(thd.my_error(ER_DUP_LIST_ENTRY, &[name.into()]).into());
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
+pub const DEFAULT_TLS13_CIPHERS: &str =
+    "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_CCM_SHA256";
+pub const DEFAULT_TLS12_CIPHERS: &str = "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:\
+    ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-CCM:ECDHE-ECDSA-AES128-CCM:ECDHE-RSA-AES128-GCM-SHA256:\
+    ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:\
+    DHE-RSA-AES256-CCM:DHE-RSA-AES128-CCM:DHE-RSA-CHACHA20-POLY1305";
+
+/// `validate_ciphers`: `true` when all of them are allowed; the log is told of each that is not.
+pub fn validate_ciphers(option: &str, ciphers: &str, allowed: &str) -> bool {
+    let mut good = true;
+    for cipher in ciphers.split(':').filter(|_| !ciphers.is_empty()) {
+        let cipher = cipher.replace(' ', "");
+        if !cipher.starts_with('!') && !allowed.contains(&cipher) {
+            error_log::log_err!(error_log::ERROR_LEVEL, ER_BLOCKED_CIPHER, option, &cipher);
+            good = false;
+        }
+    }
+    good
+}
+
+fn check_ciphers(set: &SetVar, allowed: &str) -> Checked {
+    let list = String::from_utf8_lossy(set.save.as_bytes().unwrap_or(b"")).into_owned();
+    if validate_ciphers(set.var.name, &list, allowed) {
+        Ok(())
+    } else {
+        Err(Refusal::WrongValue)
+    }
+}
+
+fn check_tls12_ciphers(_: &mut Thd, set: &mut SetVar) -> Checked {
+    check_ciphers(set, DEFAULT_TLS12_CIPHERS)
+}
+
+fn check_tls13_ciphers(_: &mut Thd, set: &mut SetVar) -> Checked {
+    check_ciphers(set, DEFAULT_TLS13_CIPHERS)
+}
+
+fn caching_sha2_digest_round_check(_: &mut Thd, set: &mut SetVar) -> Checked {
+    let n = match set.value {
+        SetValue::Default => return Ok(()),
+        SetValue::Int(n) => n,
+        SetValue::Uint(n) => n as i64,
+        _ => return Err(Refusal::WrongValue),
+    };
+    if !(5000..=4_095_000).contains(&n) {
+        return Err(Refusal::WrongValue);
+    }
+    set.save = Value::Uint(n as u64);
+    Ok(())
+}
+
+fn caching_sha2_enforce_format_check(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    let wrong = |thd: &mut Thd, text: &[u8]| Err(set.wrong_value(thd, text).into());
+    let on = match &set.value {
+        SetValue::Default => return Ok(()),
+        SetValue::Null => return Err(Refusal::WrongValue),
+        SetValue::Int(n @ (0 | 1)) => *n == 1,
+        SetValue::Int(n) => return wrong(thd, n.to_string().as_bytes()),
+        SetValue::Uint(n) => return wrong(thd, (*n as i64).to_string().as_bytes()),
+        SetValue::Str(s) if s.eq_ignore_ascii_case(b"ON") || s == b"1" => true,
+        SetValue::Str(s) if s.eq_ignore_ascii_case(b"OFF") || s == b"0" => false,
+        SetValue::Str(s) => return wrong(thd, s),
+        SetValue::Real(_) | SetValue::Decimal(_) => {
+            let args = [set.var.name.into()];
+            return Err(thd.my_error(ER_WRONG_TYPE_FOR_VAR, &args).into());
+        }
+    };
+    set.save = Value::Bool(on);
+    Ok(())
+}
+
+/// What the list says of the roles is the accounts' to check.
+fn sysvar_check_authid_string(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    let may = has(thd, "ROLE_ADMIN");
+    let what = "SYSTEM_VARIABLES_ADMIN or SUPER privileges, as well as the ROLE_ADMIN";
+    need(thd, may, what)?;
+    check_init_string(thd, set)
 }
 
 /// `check_require_secure_transport` asks for shared memory, on Windows.
@@ -1015,6 +1386,29 @@ fn update_log_error_verbosity(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
     Ok(())
 }
 
+fn check_binlog_cache_size(thd: &mut Thd, _: &SetVar, _: VarType) -> Updated {
+    let (size, most) = (GLOBAL.binlog_cache_size.get(), GLOBAL.max_binlog_cache_size.get());
+    if size > most {
+        let args = [size.into(), most.into()];
+        thd.push_warning(Severity::Warning, ER_BINLOG_CACHE_SIZE_GREATER_THAN_MAX, &args);
+        GLOBAL.binlog_cache_size.set(most);
+    }
+    Ok(())
+}
+
+fn check_binlog_stmt_cache_size(thd: &mut Thd, _: &SetVar, _: VarType) -> Updated {
+    let (size, most) = (
+        GLOBAL.binlog_stmt_cache_size.get(),
+        GLOBAL.max_binlog_stmt_cache_size.get(),
+    );
+    if size > most {
+        let args = [size.into(), most.into()];
+        thd.push_warning(Severity::Warning, ER_BINLOG_STMT_CACHE_SIZE_GREATER_THAN_MAX, &args);
+        GLOBAL.binlog_stmt_cache_size.set(most);
+    }
+    Ok(())
+}
+
 /// The text of a variable for those who need `str`: names of files and services.
 pub fn text_of(value: crate::sys_str::SysStr) -> String {
     String::from_utf8_lossy(value.as_deref().unwrap_or(b"")).into_owned()
@@ -1040,6 +1434,11 @@ fn builtin_update(name: &str) -> Option<UpdateFn> {
         "fix_log_error_suppression_list" => fix_log_error_suppression_list,
         "update_log_error_verbosity" => update_log_error_verbosity,
         "fix_thd_charset" | "fix_table_cache_size" | "fix_table_cache_triggers" | "fix_thd_mem_root" => nothing_to_do,
+        "fix_binlog_cache_size" => check_binlog_cache_size,
+        "fix_binlog_stmt_cache_size" => check_binlog_stmt_cache_size,
+        "fix_authentication_policy" | "caching_sha2_digest_update_update" => nothing_to_do,
+        "caching_sha2_enforce_format_update" | "caching_sha2_storage_format_update" => nothing_to_do,
+        "innodb_extend_and_initialize_update" => nothing_to_do,
         "fix_trans_mem_root" | "partial_revokes_update" | "fix_server_id" => nothing_to_do,
         _ => return None,
     })

@@ -2,7 +2,9 @@
 
 //! The registry against what a MySQL 9.7.4 server says of its variables.
 
-use session::set_var::{SetValue, VarType, set_variable};
+use session::set_var::{
+    SetValue, SetVar, SetVarBase, SysVarType, SystemVariableRef, VarType, set_variable, sql_set_variables,
+};
 use session::status_vars::{SessionStatus, com_index, show_status};
 use session::system_variables::{enumerate_sys_vars, find_sys_var};
 use session::{MODE_STRICT_ALL_TABLES, SecurityContext, Thd, Value};
@@ -33,7 +35,6 @@ const NOT_COMPILED_IN: &[&str] = &[
     "innodb_purge_threads",
     "innodb_read_io_threads",
     "innodb_redo_log_capacity",
-    "innodb_numa_interleave",
     "innodb_log_buffer_size",
     "innodb_temp_tablespaces_dir",
     "large_page_size",
@@ -94,6 +95,7 @@ fn variables() {
     the_registry_is_mysqls();
     set_answers_as_mysql();
     global_values_scopes_and_privileges();
+    references_and_whole_statements();
     status_variables_are_mysqls();
 }
 
@@ -103,7 +105,9 @@ fn the_registry_is_mysqls() {
         .skip(1)
         .map(|l| l.split('\t').collect())
         .collect();
-    let names: Vec<&str> = enumerate_sys_vars(false).map(|v| v.name).collect();
+    // The reference is a build without libnuma, which has no such variable.
+    let vars = || enumerate_sys_vars(false).filter(|v| v.name != "innodb_numa_interleave");
+    let names: Vec<&str> = vars().map(|v| v.name).collect();
     let wanted: Vec<&str> = reference.iter().map(|r| r[0]).collect();
     let only = |a: &[&str], b: &[&str]| {
         a.iter()
@@ -113,11 +117,11 @@ fn the_registry_is_mysqls() {
     };
     assert_eq!((only(&names, &wanted), only(&wanted, &names)), (vec![], vec![]));
     assert_eq!(names, wanted);
-    assert_eq!(enumerate_sys_vars(true).count(), 632);
+    assert_eq!(enumerate_sys_vars(true).count(), 633);
 
     let mut thd = Thd::new(1);
     let mut wrong = Vec::new();
-    for (var, r) in enumerate_sys_vars(false).zip(&reference) {
+    for (var, r) in vars().zip(&reference) {
         let scope = match (var.is_global(), var.is_session_only()) {
             (true, _) => "GLOBAL",
             (_, true) => "SESSION_ONLY",
@@ -422,6 +426,57 @@ fn global_values_scopes_and_privileges() {
         set(&mut thd, VarType::Session, "sort_buffer_size", SetValue::Int(1)),
         1231
     );
+}
+
+/// `@@x`, assignments that belong together, and a key cache with a name; the answers are MySQL 9.7.4's.
+fn references_and_whole_statements() {
+    let mut thd = Thd::new(1);
+    let last = |thd: &mut Thd| {
+        let c = thd.da().conditions.last().cloned();
+        thd.da().reset_status();
+        thd.da().reset_conditions();
+        c.map_or((0, String::new()), |c| {
+            (c.mysql_errno, String::from_utf8(c.message_text).unwrap())
+        })
+    };
+    let of = |thd: &mut Thd, scope, name: &str| SystemVariableRef::new(thd, scope, name.as_bytes());
+    assert!(of(&mut thd, VarType::Global, "timestamp").is_err());
+    let text = "Variable 'timestamp' is a SESSION variable";
+    assert_eq!(last(&mut thd), (1238, text.into()));
+    assert!(of(&mut thd, VarType::Session, "max_connections").is_err());
+    assert_eq!(last(&mut thd).1, "Variable 'max_connections' is a GLOBAL variable");
+    assert!(of(&mut thd, VarType::Default, "hot.max_connections").is_err());
+    assert_eq!(last(&mut thd).1, "Unknown system variable 'hot.max_connections'");
+    let var = of(&mut thd, VarType::Default, "Sql_Mode").unwrap();
+    assert_eq!((var.sql_type(), var.global), (SysVarType::Text, false));
+    let var = of(&mut thd, VarType::Default, "long_query_time").unwrap();
+    assert_eq!(
+        (var.sql_type(), var.read(&mut thd)),
+        (SysVarType::Double, Value::Double(10.0))
+    );
+
+    // One wrong value keeps the others from being set.
+    let make = |thd: &mut Thd, name: &str, value| -> Box<dyn SetVarBase> {
+        Box::new(SetVar::new(thd, VarType::Session, name.as_bytes(), value).unwrap())
+    };
+    let mut list = vec![
+        make(&mut thd, "sort_buffer_size", SetValue::Int(65536)),
+        make(&mut thd, "autocommit", SetValue::Int(7)),
+    ];
+    let before = thd.variables.sort_buffer_size;
+    assert!(sql_set_variables(&mut thd, &mut list).is_err());
+    assert_eq!((last(&mut thd).0, thd.variables.sort_buffer_size), (1231, before));
+    list.truncate(1);
+    sql_set_variables(&mut thd, &mut list).unwrap();
+    assert_eq!(thd.variables.sort_buffer_size, 65536);
+
+    set_variable(&mut thd, VarType::Global, b"hot.key_buffer_size", SetValue::Int(8192)).unwrap();
+    let text = "hot.key_buffer_size syntax is deprecated and will be removed in a future release";
+    assert_eq!(last(&mut thd), (1287, text.into()));
+    let var = of(&mut thd, VarType::Global, "hot.key_buffer_size").unwrap();
+    assert_eq!(var.read(&mut thd), Value::Uint(8192));
+    assert_eq!(session::GLOBAL.key_buffer_size.get(), 8 * 1024 * 1024);
+    last(&mut thd);
 }
 
 fn status_variables_are_mysqls() {

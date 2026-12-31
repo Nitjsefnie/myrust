@@ -4,13 +4,15 @@
 
 //! `SET`: checks a value against its variable and stores it, with MySQL's errors and warnings.
 
+use crate::charset::CollationId;
+use crate::keycaches::KEY_CACHE_VARIABLES;
 use crate::persisted_variable::persist_variable;
 use crate::sql_error::{Reported, Severity, SqlCondition};
 use crate::sql_mode::MODE_STRICT_ALL_TABLES;
 use crate::sys_str::Str;
 use crate::sys_vars::{Kind, Names, SysVar, Value};
 use crate::sys_vars_hooks as hooks;
-use crate::system_variables::{VariableSource, find_sys_var};
+use crate::system_variables::{VariableSource, find_sys_var, global_system_variables};
 use crate::thd::Thd;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -60,6 +62,8 @@ pub struct SetVar {
     pub value: SetValue,
     /// `save_result`: the checked value, as it will be stored.
     pub save: Value,
+    /// `SET GLOBAL hot.key_buffer_size`: the key cache that is meant; empty is the default one.
+    pub keycache_name: String,
 }
 
 impl std::fmt::Debug for SysVar {
@@ -69,15 +73,16 @@ impl std::fmt::Debug for SysVar {
 }
 
 impl SetVar {
+    /// `name` may have a key cache before it, `hot.key_buffer_size`. The value can be filled in later, before `check`:
+    /// a statement evaluates its expressions after it has resolved all of its assignments.
     pub fn new(thd: &mut Thd, var_type: VarType, name: &[u8], value: SetValue) -> Result<SetVar, Reported> {
-        let Some(var) = find_sys_var(name) else {
-            return Err(thd.my_error(errors::ER_UNKNOWN_SYSTEM_VARIABLE, &[name.into()]));
-        };
+        let (cache, var) = find_tracked(thd, name)?;
         Ok(SetVar {
             var,
             var_type,
             value,
             save: Value::Null,
+            keycache_name: cache,
         })
     }
 
@@ -164,7 +169,14 @@ impl SetVar {
 
     /// `sys_var::check`
     fn check_value(&mut self, thd: &mut Thd) -> Result<(), Reported> {
-        let done = if self.value == SetValue::Default {
+        // The check function of a plugin's variable is there in place of the one of its type.
+        const OWN: [&str; 3] = [
+            "innobase_commit_concurrency_validate",
+            "caching_sha2_digest_round_check",
+            "caching_sha2_enforce_format_check",
+        ];
+        let own = self.var.props.check.is_some_and(|c| OWN.contains(&c));
+        let done = if self.value == SetValue::Default || own {
             Ok(())
         } else {
             self.do_check(thd)
@@ -180,8 +192,7 @@ impl SetVar {
     }
 
     pub(crate) fn wrong_value(&self, thd: &mut Thd, text: &[u8]) -> Reported {
-        let text = err_conv_string(text);
-        thd.my_error(errors::ER_WRONG_VALUE_FOR_VAR, &[self.var.name.into(), (&text).into()])
+        wrong_value(thd, self.var.name, text)
     }
 
     pub(crate) fn value_text(&self) -> Vec<u8> {
@@ -196,7 +207,8 @@ impl SetVar {
     }
 
     fn do_check(&mut self, thd: &mut Thd) -> Result<(), Refusal> {
-        let var = self.var;
+        // An old name checks as the variable that it stands for.
+        let var = self.var.base();
         self.save = match var.kind {
             Kind::Int(..) | Kind::Long(..) | Kind::Longlong(..) => {
                 let v = match self.value {
@@ -207,7 +219,7 @@ impl SetVar {
                 let mut fixed = limit_signed(var, v);
                 if let Some(max) = self.maximum() {
                     let max = max.as_u64() as i64;
-                    fixed = fixed.clamp(max.saturating_neg(), max);
+                    fixed = fixed.clamp(max.wrapping_neg().min(max), max);
                 }
                 let given = self.value_text();
                 throw_bounds_warning(
@@ -241,8 +253,7 @@ impl SetVar {
                     _ => return Err(Refusal::WrongValue),
                 };
                 let fixed = limit_double(min, max, v);
-                let given = self.value_text();
-                throw_bounds_warning(thd, var.name, fixed != v, &given)?;
+                throw_bounds_warning(thd, var.name, fixed != v, &double_text(v))?;
                 Value::Double(fixed)
             }
             Kind::Bool() | Kind::Bit(..) => Value::Bool(self.index_in(&["OFF", "ON"])? != 0),
@@ -263,7 +274,7 @@ impl SetVar {
             Kind::Set(names) => Value::Uint(match &self.value {
                 SetValue::Str(s) => match find_set(names, s) {
                     Ok(set) => set,
-                    Err(wrong) => return Err(self.wrong_value(thd, &wrong).into()),
+                    Err(wrong) => return Err(wrong_value(thd, var.name, &wrong).into()),
                 },
                 _ => self.bits_of(names)?,
             }),
@@ -276,7 +287,7 @@ impl SetVar {
                     };
                     match find_set_from_flags(names, current.as_u64(), default.as_u64(), s) {
                         Ok(set) => set,
-                        Err(wrong) => return Err(self.wrong_value(thd, &wrong).into()),
+                        Err(wrong) => return Err(wrong_value(thd, var.name, &wrong).into()),
                     }
                 }
                 _ => self.bits_of(names)?,
@@ -318,7 +329,13 @@ impl SetVar {
         if self.var.is_global() || self.var.is_session_only() {
             None
         } else {
-            self.var.state().maximum
+            let given = self.var.state().maximum;
+            given.or_else(|| {
+                self.var
+                    .range()
+                    .map(|r| r.1)
+                    .filter(|_| self.var.props.plugin.is_empty())
+            })
         }
     }
 
@@ -343,17 +360,19 @@ impl SetVar {
         bits.filter(|&b| b <= all).ok_or(Refusal::WrongValue)
     }
 
-    /// `set_var::update`
+    /// `set_var::update`. What SET PERSIST adds comes after all assignments of the statement: `sql_set_variables`.
     pub fn update(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         if self.var_type == VarType::PersistOnly {
-            return persist_variable(thd, self);
+            return Ok(());
         }
         if self.value == SetValue::Default {
             self.save_default();
             self.check_value(thd)?;
         }
         hooks::pre_update(thd, self)?;
-        if self.on_global() {
+        if !self.keycache_name.is_empty() {
+            hooks::update_named_keycache(thd, self);
+        } else if self.on_global() {
             // Two threads that set variables wait for each other, so that a check hook sees no half-done change.
             let _one = hooks::LOCK_GLOBAL_SYSTEM_VARIABLES
                 .lock()
@@ -381,9 +400,6 @@ impl SetVar {
             state.host = host;
             state.timestamp = now;
         });
-        if self.var_type == VarType::Persist {
-            persist_variable(thd, self)?;
-        }
         Ok(())
     }
 
@@ -391,18 +407,246 @@ impl SetVar {
     fn save_default(&mut self) {
         self.save = match self.var.kind {
             _ if self.on_global() => self.var.compiled_default(),
-            Kind::Str() | Kind::Gtid() => self.var.compiled_default(),
+            Kind::Str() | Kind::Gtid() if self.var.props.plugin.is_empty() => self.var.compiled_default(),
+            // The bit as it stands in the global options, not what it means: OFF for `foreign_key_checks`.
+            Kind::Bit(mask, _) => Value::Bool(global_system_variables().option_bits & mask != 0),
             _ => self.var.stored_global_value(),
         };
     }
 }
 
+/// `System_variable_tracker::make_tracker` and `access_system_variable`: the variable by a name of one or two parts, and the
+/// key cache that it is a part of.
+pub fn find_tracked(thd: &mut Thd, name: &[u8]) -> Result<(String, &'static SysVar), Reported> {
+    let (cache, plain) = match name.iter().position(|&c| c == b'.') {
+        Some(dot) => (&name[..dot], &name[dot + 1..]),
+        None => (&b""[..], name),
+    };
+    let is_keycache = |v: &&SysVar| cache.is_empty() || KEY_CACHE_VARIABLES.contains(&v.name);
+    let Some(var) = find_sys_var(plain).filter(is_keycache) else {
+        return Err(thd.my_error(errors::ER_UNKNOWN_SYSTEM_VARIABLE, &[name.into()]));
+    };
+    if var.is_sensitive() && !thd.security_ctx.has_global_grant("SENSITIVE_VARIABLES_OBSERVER") {
+        let what = "SENSITIVE_VARIABLES_OBSERVER";
+        return Err(thd.my_error(errors::ER_SPECIFIC_ACCESS_DENIED_ERROR, &[what.into()]));
+    }
+    Ok((String::from_utf8_lossy(cache).into_owned(), var))
+}
+
+/// `@@x` in an expression, as `get_system_variable` finds it. `Item_func_get_system_var` keeps one.
+#[derive(Clone, Debug)]
+pub struct SystemVariableRef {
+    pub var: &'static SysVar,
+    pub keycache_name: String,
+    /// `@@global.x`, or `@@x` of a variable without a session value.
+    pub global: bool,
+}
+
+impl PartialEq for SystemVariableRef {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.var, other.var) && self.keycache_name == other.keycache_name
+    }
+}
+
+/// What a variable is to an expression (`Item_func_get_system_var::resolve_type`). Text is in `system_charset_info` with
+/// `DERIVATION_SYSCONST`, a `Double` has 6 decimals, a `Bool` is a BIGINT of length 1. All of them can be NULL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysVarType {
+    Bool,
+    Int,
+    Uint,
+    Double,
+    Text,
+}
+
+impl SystemVariableRef {
+    /// `scope`: `Session`, `Global`, or `Default` when the expression names none. `name` may have two parts.
+    pub fn new(thd: &mut Thd, scope: VarType, name: &[u8]) -> Result<SystemVariableRef, Reported> {
+        let (keycache_name, var) = find_tracked(thd, name)?;
+        let global = match scope {
+            VarType::Default => var.is_global(),
+            VarType::Session => false,
+            _ => true,
+        };
+        if if global { var.is_session_only() } else { var.is_global() } {
+            let other = if global { "SESSION" } else { "GLOBAL" };
+            let args = [var.name.into(), other.into()];
+            return Err(thd.my_error(errors::ER_INCORRECT_GLOBAL_LOCAL_VAR, &args));
+        }
+        do_deprecated_warning(thd, var);
+        Ok(SystemVariableRef {
+            var,
+            keycache_name,
+            global,
+        })
+    }
+
+    /// The type of the values of `read`.
+    pub fn sql_type(&self) -> SysVarType {
+        match self.var.kind {
+            Kind::Bool() | Kind::Bit(..) | Kind::NoValue() => SysVarType::Bool,
+            Kind::Int(..) | Kind::Long(..) | Kind::Longlong(..) => SysVarType::Int,
+            Kind::Uint(..) | Kind::Ulong(..) | Kind::Ulonglong(..) => SysVarType::Uint,
+            Kind::Double(..) => SysVarType::Double,
+            _ => SysVarType::Text,
+        }
+    }
+
+    /// `value_ptr`. An expression asks once in a statement, and keeps the answer (`used_query_id`).
+    pub fn read(&self, thd: &mut Thd) -> Value {
+        if !self.keycache_name.is_empty() {
+            let (cache, name) = (&self.keycache_name, self.var.name);
+            let text = format!("@@global.{cache}.{name} syntax is deprecated and will be removed in a future release");
+            thd.push_warning_text(Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, text.into_bytes());
+            return Value::Uint(crate::keycaches::key_cache_parameter(cache, name));
+        }
+        let raw = if self.global {
+            self.var.global_value(thd)
+        } else {
+            self.var.session_value(thd)
+        };
+        self.var.to_sql(raw)
+    }
+}
+
+/// `set_var_base`: one assignment of a SET statement, to a system variable, a user variable, a password, ….
+pub trait SetVarBase {
+    fn resolve(&mut self, thd: &mut Thd) -> Result<(), Reported>;
+    /// Evaluates the value, too.
+    fn check(&mut self, thd: &mut Thd) -> Result<(), Reported>;
+    fn update(&mut self, thd: &mut Thd) -> Result<(), Reported>;
+    /// The assignment, if it is one to a system variable.
+    fn as_set_var(&self) -> Option<&SetVar> {
+        None
+    }
+}
+
+impl SetVarBase for SetVar {
+    fn resolve(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        SetVar::resolve(self, thd)
+    }
+    fn check(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        SetVar::check(self, thd)
+    }
+    fn update(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        SetVar::update(self, thd)
+    }
+    fn as_set_var(&self) -> Option<&SetVar> {
+        Some(self)
+    }
+}
+
+/// `set_var_collation_client`: SET NAMES and SET CHARACTER SET. `None` as the results' character set is no conversion.
+pub struct SetVarCollationClient {
+    pub character_set_client: CollationId,
+    pub character_set_results: CollationId,
+    pub collation_connection: CollationId,
+}
+
+impl SetVarBase for SetVarCollationClient {
+    fn resolve(&mut self, _: &mut Thd) -> Result<(), Reported> {
+        Ok(())
+    }
+    fn check(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        match self.character_set_client.get() {
+            Some(cs) if cs.mbminlen > 1 => {
+                let args = ["character_set_client".into(), cs.csname.into()];
+                Err(thd.my_error(errors::ER_WRONG_VALUE_FOR_VAR, &args))
+            }
+            _ => Ok(()),
+        }
+    }
+    fn update(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        thd.variables.character_set_client = self.character_set_client;
+        thd.variables.character_set_results = self.character_set_results;
+        thd.variables.collation_connection = self.collation_connection;
+        let changed = [
+            "character_set_client",
+            "character_set_results",
+            "character_set_connection",
+        ];
+        thd.changed_sysvars.extend(changed);
+        Ok(())
+    }
+}
+
+/// `sql_set_variables`: all assignments are resolved, then all are checked, then all are made; the first error ends it.
+pub fn sql_set_variables(thd: &mut Thd, list: &mut [Box<dyn SetVarBase + '_>]) -> Result<(), Reported> {
+    for var in list.iter_mut() {
+        var.resolve(thd)?;
+    }
+    thd.check_error()?;
+    for var in list.iter_mut() {
+        var.check(thd)?;
+        if let Some(set) = var.as_set_var() {
+            check_null_is_persistable(thd, set)?;
+        }
+    }
+    thd.check_error()?;
+    for var in list.iter_mut() {
+        var.update(thd)?;
+    }
+    let persisted = |s: &&SetVar| matches!(s.var_type, VarType::Persist | VarType::PersistOnly);
+    for set in list.iter().filter_map(|v| v.as_set_var()).filter(persisted) {
+        persist_variable(thd, set)?;
+    }
+    for set in list.iter().filter_map(|v| v.as_set_var()) {
+        if matches!(set.var_type, VarType::Global | VarType::Persist) {
+            set.var.change_state(|s| s.attributes.clear());
+        }
+    }
+    Ok(())
+}
+
+/// A text that the command line cannot leave out cannot be NULL in `mysqld-auto.cnf`.
+fn check_null_is_persistable(thd: &mut Thd, set: &SetVar) -> Result<(), Reported> {
+    const EXCEPTIONS: [&str; 27] = [
+        "basedir",
+        "character_sets_dir",
+        "ft_stopword_file",
+        "lc_messages_dir",
+        "plugin_dir",
+        "relay_log",
+        "replica_load_tmpdir",
+        "socket",
+        "tmpdir",
+        "init_file",
+        "admin_ssl_ca",
+        "admin_ssl_capath",
+        "admin_ssl_cert",
+        "admin_ssl_cipher",
+        "admin_tls_ciphersuites",
+        "admin_ssl_key",
+        "admin_ssl_crl",
+        "admin_ssl_crlpath",
+        "ssl_ca",
+        "ssl_capath",
+        "ssl_cert",
+        "ssl_cipher",
+        "tls_ciphersuites",
+        "ssl_key",
+        "ssl_crl",
+        "ssl_crlpath",
+        "group_replication_recovery_tls_ciphersuites",
+    ];
+    let var = set.var;
+    let at_start = var.is_persist_readonly() || var.is_readonly() || var.is_parse_early();
+    let is_null = match set.value {
+        SetValue::Null => true,
+        SetValue::Default => matches!(var.kind, Kind::Str()) && var.compiled_default() == Value::Null,
+        _ => false,
+    };
+    let persists = matches!(set.var_type, VarType::Persist | VarType::PersistOnly);
+    if persists && at_start && is_null && !EXCEPTIONS.contains(&var.name) {
+        return Err(thd.my_error(errors::ER_NULL_CANT_BE_PERSISTED_FOR_READONLY, &[var.name.into()]));
+    }
+    Ok(())
+}
+
 /// `sql_set_variables` for one assignment of a system variable.
 pub fn set_variable(thd: &mut Thd, var_type: VarType, name: &[u8], value: SetValue) -> Result<(), Reported> {
-    let mut set = SetVar::new(thd, var_type, name, value)?;
-    set.resolve(thd)?;
-    set.check(thd)?;
-    set.update(thd)
+    let set = SetVar::new(thd, var_type, name, value)?;
+    sql_set_variables(thd, &mut [Box::new(set)])
 }
 
 /// `sys_var::do_deprecated_warning`
@@ -416,6 +660,11 @@ pub fn do_deprecated_warning(thd: &mut Thd, var: &SysVar) {
     };
     let text = errors::format(errors::text(code), &[(&name).into(), instead.into()]);
     thd.push_warning_text(Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, text);
+}
+
+fn wrong_value(thd: &mut Thd, name: &str, text: &[u8]) -> Reported {
+    let text = err_conv_string(text);
+    thd.my_error(errors::ER_WRONG_VALUE_FOR_VAR, &[name.into(), (&text).into()])
 }
 
 /// `check_priv`
@@ -556,6 +805,10 @@ pub fn find_set_from_flags(names: Names, current: u64, default: u64, text: &[u8]
             } else {
                 clear |= bit
             }
+        }
+        // A comma that nothing follows is wrong, with nothing to show.
+        if end + 1 == rest.len() {
+            return Err(Vec::new());
         }
         rest = &rest[(end + 1).min(rest.len())..];
     }

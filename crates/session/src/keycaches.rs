@@ -26,3 +26,10 @@ pub fn set_key_cache_parameter(cache: &str, variable: usize, value: u64) {
     let mut caches = KEY_CACHES.write().unwrap_or_else(|e| e.into_inner());
     caches.entry(cache.into()).or_insert([0, 1024, 100, 300])[variable] = value;
 }
+
+/// `@@global.hot.key_buffer_size`: 0 for a cache that is not there.
+pub fn key_cache_parameter(cache: &str, variable: &str) -> u64 {
+    let place = KEY_CACHE_VARIABLES.iter().position(|v| *v == variable);
+    let caches = KEY_CACHES.read().unwrap_or_else(|e| e.into_inner());
+    place.and_then(|i| Some(caches.get(cache)?[i])).unwrap_or(0)
+}

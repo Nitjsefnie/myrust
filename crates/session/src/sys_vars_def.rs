@@ -60,7 +60,7 @@ pub static DEFAULT_COLUMN_FORMAT_NAMES: Names = &["FIXED", "DYNAMIC"];
 pub static DISTRIBUTION_NAMES: Names = &["KEYHASH", "LINHASH"];
 pub static MGM_TLS_NAMES: Names = &["relaxed", "strict"];
 pub static SLAVE_CONFLICT_ROLE_NAMES: Names = &["NONE", "SECONDARY", "PRIMARY", "PASS"];
-pub static CACHING_SHA2_STORAGE_FORMAT_NAMES: Names = &["CRYPT5", "X"];
+pub static CACHING_SHA2_STORAGE_FORMAT_NAMES: Names = &["CRYPT5", "PBKDF2_SHA512"];
 pub static MYSQLX_COMPRESSION_ALGORITHMS_NAMES: Names = &["DEFLATE_STREAM", "LZ4_MESSAGE", "ZSTD_STREAM"];
 pub static ENFORCE_GTID_CONSISTENCY_NAMES: Names = &["OFF", "ON", "WARN"];
 
@@ -1449,7 +1449,9 @@ sys_vars! {
             "Data file autoextend increment in megabytes";
         innodb_dedicated_server: Bool() = false, P.plugin("InnoDB").read_only().non_persist().cmd(ReqArg),
             "Automatically scale innodb_buffer_pool_size and innodb_redo_log_capacity based on system memory.";
-        innodb_segment_reserve_factor: Double(0.0, 40.0) = 12.5, P.plugin("InnoDB").cmd(OptArg),
+        innodb_numa_interleave: Bool() = true, P.plugin("InnoDB").read_only().cmd(NoArg),
+            "Use NUMA interleave memory policy to allocate InnoDB buffer pool.";
+        innodb_segment_reserve_factor: Double(0.03, 40.0) = 12.5, P.plugin("InnoDB").cmd(OptArg),
             "The segment_reserve_factor is the ratio x/y expressed in percentage, where x is the number of free \
             pages in the segment, and y is the total number of pages in the segment.  The number of used pages in \
             the segment is given by (y-x). The number of free pages in the segment (x) will be maintained such that \
@@ -1663,19 +1665,19 @@ sys_vars! {
         innodb_read_ahead_threshold: Ulong(0, 64, 1) = 56, P.plugin("InnoDB").cmd(ReqArg),
             "Number of pages that must be accessed sequentially for InnoDB to trigger a readahead.";
         innodb_monitor_enable: Str() = None,
-            P.plugin("InnoDB").cmd(ReqArg).read_only()
+            P.plugin("InnoDB").cmd(ReqArg)
                 .check("innodb_monitor_validate").update("innodb_enable_monitor_update"),
             "Turn on a monitor counter";
         innodb_monitor_disable: Str() = None,
-            P.plugin("InnoDB").cmd(ReqArg).read_only()
+            P.plugin("InnoDB").cmd(ReqArg)
                 .check("innodb_monitor_validate").update("innodb_disable_monitor_update"),
             "Turn off a monitor counter";
         innodb_monitor_reset: Str() = None,
-            P.plugin("InnoDB").cmd(ReqArg).read_only()
+            P.plugin("InnoDB").cmd(ReqArg)
                 .check("innodb_monitor_validate").update("innodb_reset_monitor_update"),
             "Reset a monitor counter";
         innodb_monitor_reset_all: Str() = None,
-            P.plugin("InnoDB").cmd(ReqArg).read_only()
+            P.plugin("InnoDB").cmd(ReqArg)
                 .check("innodb_monitor_validate").update("innodb_reset_all_monitor_update"),
             "Reset all values for a monitor counter";
         innodb_status_output: Bool() = false, P.plugin("InnoDB").cmd(OptArg),

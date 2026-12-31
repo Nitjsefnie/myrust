@@ -273,6 +273,8 @@ pub struct Thd {
     pub cannot_safely_rollback_stmt: bool,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
     pub strict_error_handler: bool,
+    /// The `CLIENT_…` flags of the connection; 0 without one.
+    pub client_capabilities: u32,
     /// `m_connection_attributes`: names and values, each with its length before it.
     pub connection_attributes: Vec<u8>,
 }
@@ -368,6 +370,7 @@ impl Thd {
             is_insert: false,
             cannot_safely_rollback_stmt: false,
             strict_error_handler: false,
+            client_capabilities: 0,
             connection_attributes: Vec::new(),
         }
     }
