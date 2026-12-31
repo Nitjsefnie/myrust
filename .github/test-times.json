@@ -9,16 +9,23 @@
         0.05
       ],
       "crates/innodb/Cargo.toml": [
-        0.59
+        0.59,
+        12.32
       ],
       "crates/item/Cargo.toml": [
         0.01
+      ],
+      "crates/mysqld/Cargo.toml": [
+        0.35
       ],
       "crates/mysys/Cargo.toml": [
         0.09
       ],
       "crates/parser/Cargo.toml": [
         0.09
+      ],
+      "crates/protocol/Cargo.toml": [
+        0.16
       ],
       "crates/session/Cargo.toml": [
         0.72
