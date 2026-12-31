@@ -29,7 +29,10 @@ pub struct Message {
 }
 
 pub fn message(code: u32) -> Option<&'static Message> {
-    MESSAGES.binary_search_by_key(&code, |m| m.code).ok().map(|i| &MESSAGES[i])
+    MESSAGES
+        .binary_search_by_key(&code, |m| m.code)
+        .ok()
+        .map(|i| &MESSAGES[i])
 }
 
 /// `mysql_errno_to_sqlstate`

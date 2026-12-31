@@ -63,13 +63,23 @@ fn read(path: &str, first: u32, languages: &mut Vec<(String, String, String)>) -
             let (language, rest) = line.trim().split_once(char::is_whitespace).unwrap();
             let rest = rest.trim();
             let text = &rest[rest.find('"').unwrap() + 1..rest.rfind('"').unwrap()];
-            messages.last_mut().unwrap().texts.push((language.into(), unescape(text)));
+            messages
+                .last_mut()
+                .unwrap()
+                .texts
+                .push((language.into(), unescape(text)));
         } else {
             let mut words = line.split_whitespace();
             let name = words.next().unwrap().to_string();
             let sqlstate = words.next().unwrap_or("").to_string();
             let odbc = words.next().unwrap_or("").to_string();
-            messages.push(Message { code: next, name, sqlstate, odbc, texts: Vec::new() });
+            messages.push(Message {
+                code: next,
+                name,
+                sqlstate,
+                odbc,
+                texts: Vec::new(),
+            });
             next += 1;
         }
     }
@@ -96,5 +106,9 @@ fn main() {
         .unwrap();
     }
     writeln!(out, "];").unwrap();
-    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("messages.rs"), out).unwrap();
+    std::fs::write(
+        std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("messages.rs"),
+        out,
+    )
+    .unwrap();
 }

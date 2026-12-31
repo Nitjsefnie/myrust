@@ -127,7 +127,9 @@ pub fn format(text: &str, args: &[Arg]) -> Vec<u8> {
 }
 
 fn cut(s: &[u8], precision: Option<usize>) -> &[u8] {
-    let Some(mut n) = precision.filter(|&n| n < s.len()) else { return s };
+    let Some(mut n) = precision.filter(|&n| n < s.len()) else {
+        return s;
+    };
     while n > 0 && s[n] & 0xC0 == 0x80 {
         n -= 1;
     }
@@ -141,8 +143,17 @@ mod tests {
     #[test]
     fn directives() {
         let f = |t: &str, a: &[Arg]| String::from_utf8(format(t, a)).unwrap();
-        assert_eq!(f("'%-.3s' %d%% %lu", &["abcdef".into(), (-5i64).into(), 7u64.into()]), "'abc' -5% 7");
-        assert_eq!(f("%.2s|%5d|%05d|%-5d|", &["aé".into(), 42i64.into(), 42i64.into(), 42i64.into()]), "a|   42|00042|42   |");
+        assert_eq!(
+            f("'%-.3s' %d%% %lu", &["abcdef".into(), (-5i64).into(), 7u64.into()]),
+            "'abc' -5% 7"
+        );
+        assert_eq!(
+            f(
+                "%.2s|%5d|%05d|%-5d|",
+                &["aé".into(), 42i64.into(), 42i64.into(), 42i64.into()]
+            ),
+            "a|   42|00042|42   |"
+        );
         assert_eq!(f("%.*s %s", &["ab".into()]), "ab (null)");
     }
 }
