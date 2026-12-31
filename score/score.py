@@ -2,7 +2,8 @@
 """Measures the score: which of MySQL's own tests pass, run unchanged by MySQL's own test runner.
 
     score.py prepare BASE [--mysqld FILE]      fetch MySQL's packages into BASE; FILE replaces the server
-    score.py run BASE OUT [--shard I/N] [TEST..]   run tests in the container, write one line per result to OUT
+    score.py run BASE OUT [--shard I/N] [--scored] [TEST..]
+                                               run tests in the container, write one line per result to OUT
     score.py reference DIR                     merge the runs of MySQL itself into reference.tsv and left-out.tsv
     score.py record DIR COMMIT [--date D]      merge the runs of myrust into history.tsv and passed.txt
 
@@ -110,15 +111,48 @@ def selections(tests, lists):
         yield [f"--suite={suite}", "--do-test=^(" + "|".join(names) + ")$"]
 
 
-def run(base, out, shard, tests, parallel, memory, timeout):
+def share(tests, times, i, n):
+    """The tests of shard i of n: the longest first, each to the shard that has least to do until then.
+
+    >>> [share(["a", "b", "c", "d"], {"a": 9000, "b": 5000, "c": 5000}, i, 2) for i in (0, 1)]
+    [['a', 'd'], ['b', 'c']]
+    """
+    load, mine = [0] * n, []
+    # A test without a time is one MySQL skips, or a new one.
+    for test in sorted(tests, key=lambda t: (-times.get(t, 0), t)):
+        shard = load.index(min(load))
+        load[shard] += times.get(test, 0) + 200
+        if shard == i:
+            mine.append(test)
+    return mine
+
+
+def recorded(timeout):
+    """From the last run on MySQL: the milliseconds of each test, and what was stopped after `timeout` minutes or more."""
+    times, stopped = {}, {}
+    for line in (HERE / "reference.tsv").read_text().splitlines():
+        test, _, ms = line.split("\t")
+        times[test] = times.get(test, 0) + int(ms)
+    for line in (HERE / "left-out.tsv").read_text().splitlines():
+        test, combination, _, reason = line.split("\t", 3)
+        m = re.match(r"timeout after (\d+) seconds", reason)
+        if m and int(m[1]) >= timeout * 60:
+            stopped[test, combination] = "fail", "0", reason
+    return times, stopped
+
+
+def run(base, out, shard, tests, scored, parallel, memory, timeout):
+    results = {}
     if not tests:
-        i, n = map(int, shard.split("/"))
-        tests = [t for t in every_test(base) if int(hashlib.sha256(t.encode()).hexdigest(), 16) % n == i]
+        times, stopped = recorded(timeout)
+        tests = share(times if scored else every_test(base), times, *map(int, shard.split("/")))
+        # It would only take that long again, and a second time when it is tried again.
+        results = {k: r for k, r in stopped.items() if k[0] in tests}
+        tests = [t for t in tests if not any(t == k[0] for k in results)]
     out = out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     lists = out.parent / f"{out.name}.lists"
     lists.mkdir(exist_ok=True)
-    results = {}
     with open(f"{out}.log", "w", buffering=1) as log:
         left = tests
         while left:
@@ -195,7 +229,54 @@ def record(directory, commit, date):
     with open(HERE / "history.tsv", "a") as f:
         for suite, (good, of) in [("all", (len(passed), len(wanted))), *sorted(by_suite.items())]:
             print(date, commit, suite, good, of, sep="\t", file=f)
-    print(f"{len(passed)} of {len(wanted)}")
+    show()
+    print(f"{len(passed)} of {len(wanted)} tests pass")
+
+
+def chart(days):
+    """The shares by day as SVG: a line for all tests and one for the suite `main`. `days`: day, share, share of `main`.
+
+    >>> chart([("2027-01-01", 0.0, 0.0), ("2027-01-02", 0.5, 1.0)]).count("<circle")
+    4
+    """
+    width, height, left, bottom = 760, 260, 48, 30
+    span = max(len(days) - 1, 1)
+
+    def at(day, value):
+        return f"{left + day * (width - left - 20) / span:.1f}", f"{height - bottom - value * (height - bottom - 30):.1f}"
+
+    # The numbers have to be readable on GitHub's white and on its black.
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" font-family="sans-serif" font-size="12" '
+           'fill="#808080">']
+    for tick in range(0, 101, 25):
+        y = at(0, tick / 100)[1]
+        out.append(f'<path d="M{left} {y}H{width - 20}" stroke="#808080" stroke-opacity=".3"/>'
+                   f'<text x="{left - 6}" y="{y}" dy="4" text-anchor="end">{tick}%</text>')
+    for column, (name, colour) in enumerate((("all suites", "#2f81f7"), ("suite main", "#db6d28")), 1):
+        points = [at(i, day[column]) for i, day in enumerate(days)]
+        out.append(f'<polyline fill="none" stroke="{colour}" stroke-width="2" points="{" ".join(",".join(p) for p in points)}"/>')
+        out += [f'<circle cx="{x}" cy="{y}" r="3" fill="{colour}"/>' for x, y in points]
+        out.append(f'<text x="{left + 110 * (column - 1)}" y="16" fill="{colour}">{name}</text>')
+    for i in sorted({0, len(days) - 1}):
+        out.append(f'<text x="{at(i, 0)[0]}" y="{height - 8}" text-anchor="{"end" if i else "start"}">{days[i][0]}</text>')
+    return "\n".join([*out, "</svg>\n"])
+
+
+def show():
+    """Draws history.tsv, and writes its last numbers into the README."""
+    days = {}
+    for line in (HERE / "history.tsv").read_text().splitlines():
+        date, _, suite, good, of = line.split("\t")
+        days.setdefault(date, {})[suite] = int(good), int(of)
+    shares = [(date, *(day[s][0] / day[s][1] for s in ("all", "main"))) for date, day in sorted(days.items())]
+    (HERE / "chart.svg").write_text(chart(shares))
+    date = max(days)
+    (good, of), (main_good, main_of) = days[date]["all"], days[date]["main"]
+    text = (f"**{good:,} of {of:,}** tests pass ({good / of:.1%}), of the suite `main` {main_good:,} of {main_of:,} "
+            f"({main_good / main_of:.1%}), on {date}.\n\n![The score by day](score/chart.svg)")
+    readme = HERE.parent / "README.md"
+    old = readme.read_text()
+    readme.write_text(re.sub("(?s)(<!-- score -->\n).*(\n<!-- /score -->)", lambda m: m[1] + text + m[2], old))
 
 
 def main():
@@ -209,6 +290,7 @@ def main():
     p.add_argument("out", type=pathlib.Path)
     p.add_argument("tests", nargs="*")
     p.add_argument("--shard", default="0/1")
+    p.add_argument("--scored", action="store_true", help="only tests that count: those of reference.tsv")
     p.add_argument("--parallel", type=int, default=4)
     p.add_argument("--memory", default="12g")
     p.add_argument("--timeout", type=int, default=30, help="minutes for one test")
@@ -222,7 +304,7 @@ def main():
     if a.command == "prepare":
         prepare(a.base.resolve(), a.mysqld)
     elif a.command == "run":
-        run(a.base.resolve(), a.out, a.shard, a.tests, a.parallel, a.memory, a.timeout)
+        run(a.base.resolve(), a.out, a.shard, a.tests, a.scored, a.parallel, a.memory, a.timeout)
     elif a.command == "reference":
         reference(a.directory)
     else:
