@@ -16,10 +16,10 @@ use innodb::srv0start::*;
 use innodb::sync0rw::*;
 use innodb::univ::*;
 
-/// Removed when it is dropped
 pub struct TestDir {
     pub path: PathBuf,
     pub cfg: srv_config_t,
+    keep: bool,
 }
 
 impl TestDir {
@@ -34,10 +34,18 @@ impl TestDir {
         buf_flush_init_for_writing(&mut system[..page_size], 0, srv_checksum_algorithm_t::CRC32, false);
         std::fs::write(path.join("ibdata1"), &system).unwrap();
         log_files_create(&path, 8192, 16 << 20, 1).unwrap();
+        let mut dir = Self::existing(path, page_size);
+        dir.keep = false;
+        dir
+    }
+
+    /// One that another process made, and removes
+    pub fn existing(path: PathBuf, page_size: usize) -> Self {
+        srv_page_size_set(page_size);
         let mut cfg = srv_config_t::new(&path);
         cfg.buffer_pool_size = 32 << 20;
         cfg.redo_log_capacity = 16 << 20;
-        TestDir { path, cfg }
+        TestDir { path, cfg, keep: true }
     }
 
     pub fn start(&self) -> srv_t {
@@ -47,7 +55,9 @@ impl TestDir {
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 
