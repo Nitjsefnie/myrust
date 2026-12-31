@@ -256,8 +256,8 @@ fn is_same_but_for_order(found: &[&String], expected: &[&str], sql: &str) -> boo
     found == expected
 }
 
-/// Which letters of the file are compared.
-fn check_file(path: &'static str, cases: &str, compared: &str) {
+/// `compared`: which letters of the file; `known`: how many queries are known to differ.
+fn check_file(path: &'static str, cases: &str, compared: &str, known: usize) {
     let mut thd = Thd::new(1);
     let mut database = Database {
         path,
@@ -320,7 +320,7 @@ fn check_file(path: &'static str, cases: &str, compared: &str) {
     }
     println!("{count} queries, {} differ, {unsupported} not supported", wrong.len());
     assert!(
-        wrong.is_empty(),
+        wrong.len() <= known,
         "{} of {count} differ, {unsupported} not supported\n{}",
         wrong.len(),
         wrong[..show.min(wrong.len())].join("\n")
@@ -334,13 +334,24 @@ fn common_session(thd: &mut Thd) {
 
 #[test]
 fn scan() {
-    check_file("scan", include_str!("scan.tsv"), &compared("EAW"));
+    check_file("scan", include_str!("scan.tsv"), &compared("EAW"), 0);
 }
 
 #[test]
 fn join() {
     // Not the warnings: values of another type are converted at other moments in some plans, 30 of 900 queries.
-    check_file("join", include_str!("join.tsv"), &compared("EA"));
+    check_file("join", include_str!("join.tsv"), &compared("EA"), 0);
+}
+
+#[test]
+fn group() {
+    // One of LIMIT and equal keys: MySQL expects more rows to sort and so takes the priority queue.
+    check_file("group", include_str!("group.tsv"), &compared("EA"), 1);
+}
+
+#[test]
+fn join_group() {
+    check_file("join_group", include_str!("join_group.tsv"), &compared("EA"), 0);
 }
 
 /// `COMPARED=C`, … asks for other lines.

@@ -7,11 +7,13 @@ mod basic_row_iterators;
 mod composite_iterators;
 mod hash_join_iterator;
 mod ref_row_iterators;
+mod sorting_iterator;
 
 pub use basic_row_iterators::*;
 pub use composite_iterators::*;
 pub use hash_join_iterator::*;
 pub use ref_row_iterators::*;
+pub use sorting_iterator::*;
 
 use item::EvalContext;
 use session::Reported;

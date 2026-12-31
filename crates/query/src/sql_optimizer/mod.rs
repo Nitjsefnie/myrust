@@ -12,7 +12,7 @@ pub use conditions::CondResult;
 
 use crate::sql_opt_exec_shared::*;
 use crate::sql_union::Executor;
-use crate::{AccessPath, Order, Resolver, TempTableParam};
+use crate::{AccessPath, Order, Resolver, Step, TempTableParam};
 use item::{EvalContext, ItemId, ItemKind, QueryBlockId, QueryExpressionId, TableId, TableMap};
 use session::Reported;
 use session::query_options::*;
@@ -64,8 +64,7 @@ pub struct Join {
     pub need_tmp_before_win: bool,
     pub ordered_index_usage: OrderedIndexUsage,
     pub tmp_table_param: TempTableParam,
-    /// Rows of a group come one after the other and are aggregated last.
-    pub do_aggregate: bool,
+    pub steps: Vec<Step>,
     /// `sum_funcs`: the aggregates that the rows of this query are added to.
     pub sum_funcs: Vec<ItemId>,
     /// `group_fields`: the expressions a new value of which begins a group.

@@ -188,6 +188,8 @@ pub struct ItemSum {
     /// `make_const`: its value is known before the execution.
     pub forced_const: bool,
     pub allow_group_via_temp_table: bool,
+    /// The value of a group that was put aside, as MySQL has it in a row of a temporary table; it counts before what `imp` has gathered.
+    pub held: RefCell<Option<Box<crate::HeldValue>>>,
     pub imp: Box<dyn crate::SumImpl>,
 }
 

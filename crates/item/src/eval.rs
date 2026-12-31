@@ -456,12 +456,19 @@ pub(crate) fn column<'t>(
 /// Each value function: a function's own method, a column's field, or a value that lies in the item.
 macro_rules! by_class {
     ($cx:ident, $id:ident, $what:literal, $f:ident, $base:ident => $func:expr, $v:ident => $value:expr, $kept:ident => $cached:expr, $r:ident => $recurse:expr,
-     $s:ident => $sum:expr, $field:ident, $row:ident => $column:expr) => {{
+     $s:ident, $imp:ident => $sum:expr, $field:ident, $row:ident => $column:expr) => {{
         let items = $cx.items;
         let Item { base: $base, kind } = &items[$id];
         match kind {
             ItemKind::Func($f) => $func,
-            ItemKind::Sum($s) => $sum,
+            ItemKind::Sum($s) => {
+                let held = $s.held.borrow();
+                let $imp: &dyn SumImpl = match &*held {
+                    Some(held) => &**held,
+                    None => &*$s.imp,
+                };
+                $sum
+            }
             ItemKind::Literal(Literal { value: $v, .. }) => $value,
             ItemKind::HexBin(s) => {
                 // Dates and times are read from its bytes as text, numbers from those of the number.
@@ -537,19 +544,19 @@ impl EvalContext<'_> {
     pub fn val_int(&mut self, id: ItemId) -> Val<i64> {
         by_class!(self, id, "val_int", f, me => f.imp.val_int(self, me, &f.args), v => v.to_int(self, me),
             v => v.cached_to_int(self, me), r => self.val_int(r),
-            s => s.imp.val_int(self, me, s), field, row => field.val_int(self.thd, row).map(Some))
+            s, imp => imp.val_int(self, me, s), field, row => field.val_int(self.thd, row).map(Some))
     }
 
     pub fn val_real(&mut self, id: ItemId) -> Val<f64> {
         by_class!(self, id, "val_real", f, me => f.imp.val_real(self, me, &f.args), v => Ok(v.to_real(self, me)),
             v => Ok(v.cached_to_real(self, me)), r => self.val_real(r),
-            s => s.imp.val_real(self, me), field, row => field.val_real(self.thd, row).map(Some))
+            s, imp => imp.val_real(self, me), field, row => field.val_real(self.thd, row).map(Some))
     }
 
     pub fn val_decimal(&mut self, id: ItemId) -> Val<MyDecimal> {
         by_class!(self, id, "val_decimal", f, me => f.imp.val_decimal(self, me, &f.args), v => Ok(v.to_decimal(self, me)),
             v => Ok(v.cached_to_decimal(self, me)), r => self.val_decimal(r),
-            s => s.imp.val_decimal(self, me), field, row => field.val_decimal(self.thd, row).map(Some))
+            s, imp => imp.val_decimal(self, me), field, row => field.val_decimal(self.thd, row).map(Some))
     }
 
     /// Writes the value into `out`, with its character set.
@@ -560,25 +567,25 @@ impl EvalContext<'_> {
         }
         by_class!(self, id, "val_str", f, me => f.imp.val_str(self, me, &f.args, out), v => Ok(v.write(self, me, out)),
             v => Ok(v.cached_write(self, me, out)), r => self.val_str(r, out),
-            s => s.imp.val_str(self, me, out), field, row => field.val_str_into(self.thd, row, out).map(Some))
+            s, imp => imp.val_str(self, me, out), field, row => field.val_str_into(self.thd, row, out).map(Some))
     }
 
     pub fn val_date(&mut self, id: ItemId, flags: u32) -> Val<DateVal> {
         by_class!(self, id, "val_date", f, me => f.imp.val_date(self, me, &f.args, flags), v => v.to_date(self, flags),
             v => v.to_date(self, flags), r => self.val_date(r, flags),
-            s => s.imp.val_date(self, me, flags), field, row => field.val_date(self.thd, row, flags))
+            s, imp => imp.val_date(self, me, flags), field, row => field.val_date(self.thd, row, flags))
     }
 
     pub fn val_datetime(&mut self, id: ItemId, flags: u32) -> Val<DatetimeVal> {
         by_class!(self, id, "val_datetime", f, me => f.imp.val_datetime(self, me, &f.args, flags),
             v => v.to_datetime(self, flags), v => v.to_datetime(self, flags), r => self.val_datetime(r, flags),
-            s => s.imp.val_datetime(self, me, flags), field, row => field.val_datetime(self.thd, row, flags))
+            s, imp => imp.val_datetime(self, me, flags), field, row => field.val_datetime(self.thd, row, flags))
     }
 
     pub fn val_time(&mut self, id: ItemId) -> Val<TimeVal> {
         by_class!(self, id, "val_time", f, me => f.imp.val_time(self, me, &f.args), v => v.to_time(self),
             v => v.to_time(self), r => self.val_time(r),
-            s => s.imp.val_time(self, me), field, row => field.val_time(self.thd, row))
+            s, imp => imp.val_time(self, me), field, row => field.val_time(self.thd, row))
     }
 
     /// `val_date_temporal`: a date and time as one number that orders as it does; the SQL mode decides which dates are none.

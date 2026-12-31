@@ -3,7 +3,7 @@
 
 //! A table in the plan of a query block, and how its rows are found by a key.
 
-use crate::{AccessPath, Order};
+use crate::AccessPath;
 use handler::{Field, KeyPart, KeyPartMap, Record, TypeConversionStatus};
 use item::{EvalContext, INNER_TABLE_BIT, ItemId, Place, Saving, TableId, TableMap};
 use session::{CheckFields, MODE_NO_ZERO_DATE, MODE_NO_ZERO_IN_DATE};
@@ -209,9 +209,6 @@ pub struct JoinTab {
     pub ref_item_slice: Option<usize>,
     pub having: Option<ItemId>,
     pub filesort: Option<Box<crate::Filesort>>,
-    pub filesort_pushed_order: Vec<Order>,
-    pub tmp_table_param: Option<Box<crate::TempTableParam>>,
-    pub needs_duplicate_removal: bool,
     /// `TABLE::const_key_parts`: by key, the parts that WHERE gives one value.
     pub const_key_parts: Vec<u64>,
     /// `TABLE::cond_set`: the columns that WHERE names.

@@ -3,7 +3,7 @@
 
 //! The plan of a query: a tree in which each node says how rows are made from those of its children.
 
-use crate::Lex;
+use crate::{Filesort, Lex};
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
@@ -56,6 +56,20 @@ pub enum AccessPathKind {
     },
     Aggregate {
         child: Box<AccessPath>,
+    },
+    /// Groups in the order in which their first rows come.
+    TemptableAggregate {
+        child: Box<AccessPath>,
+    },
+    /// Without the rows that have the same values in the select list as one before.
+    MaterializeDistinct {
+        child: Box<AccessPath>,
+    },
+    Sort {
+        child: Box<AccessPath>,
+        filesort: Filesort,
+        /// The rows are groups, whose aggregates are kept with them.
+        after_groups: bool,
     },
     /// `REF`, `REF_OR_NULL`, `EQ_REF`
     IndexLookup {
@@ -170,6 +184,25 @@ impl AccessPath {
     }
 
     /// `NewAggregateAccessPath`
+    pub fn sort(self, filesort: Filesort, after_groups: bool) -> AccessPath {
+        let rows = self.num_output_rows;
+        let limited = if filesort.limit == u64::MAX { rows } else { rows.min(filesort.limit as f64) };
+        let kind = AccessPathKind::Sort {
+            child: Box::new(self),
+            filesort,
+            after_groups,
+        };
+        AccessPath::new(kind, limited)
+    }
+
+    pub fn temptable_aggregate(self) -> AccessPath {
+        AccessPath::new(AccessPathKind::TemptableAggregate { child: Box::new(self) }, -1.0)
+    }
+
+    pub fn distinct(self) -> AccessPath {
+        AccessPath::new(AccessPathKind::MaterializeDistinct { child: Box::new(self) }, -1.0)
+    }
+
     pub fn aggregate(self) -> AccessPath {
         AccessPath::new(AccessPathKind::Aggregate { child: Box::new(self) }, -1.0)
     }
@@ -309,10 +342,29 @@ impl AccessPath {
                 equalities.clone(),
                 extra_conditions.clone(),
             )),
-            AccessPathKind::Aggregate { child } => {
+            AccessPathKind::Sort {
+                child,
+                filesort,
+                after_groups,
+            } => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
+                let sums = if *after_groups { join.sum_funcs.clone() } else { Vec::new() };
+                let rows = SavedRows::new(child.collect_tables(lex, tables), sums);
+                Box::new(SortingIterator::new(make(child), filesort.clone(), rows, child.num_output_rows))
+            }
+            AccessPathKind::MaterializeDistinct { child } => {
+                let join = lex[block].join.as_ref().expect("the query was optimized");
+                Box::new(DistinctIterator::new(make(child), join.fields.clone()))
+            }
+            AccessPathKind::Aggregate { child } | AccessPathKind::TemptableAggregate { child } => {
+                let join = lex[block].join.as_ref().expect("the query was optimized");
+                let mut source = make(child);
+                if matches!(self.kind, AccessPathKind::TemptableAggregate { .. }) {
+                    let rows = SavedRows::new(child.collect_tables(lex, tables), Vec::new());
+                    source = Box::new(GroupingIterator::new(source, join.group_fields.clone(), rows));
+                }
                 Box::new(AggregateIterator::new(
-                    make(child),
+                    source,
                     !join.grouped && !join.group_optimized_away,
                     join.sum_funcs.clone(),
                     &join.group_fields,
@@ -339,6 +391,9 @@ impl AccessPath {
             AccessPathKind::FakeSingleRow | AccessPathKind::ZeroRowsAggregated { .. } => {}
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Sort { child, .. }
+            | AccessPathKind::MaterializeDistinct { child }
+            | AccessPathKind::TemptableAggregate { child }
             | AccessPathKind::Aggregate { child } => child.used_tables(out),
         }
     }

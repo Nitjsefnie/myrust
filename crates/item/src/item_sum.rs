@@ -119,9 +119,43 @@ impl Item {
                 aggr_tables: 0,
                 forced_const: false,
                 allow_group_via_temp_table: !distinct,
+                held: RefCell::default(),
                 imp,
             }),
         }
+    }
+}
+
+/// `Item_aggr_…_field`: the value of an aggregate, read again.
+pub struct HeldValue {
+    functype: Sumfunctype,
+    value: CachedValue,
+}
+
+impl SumImpl for HeldValue {
+    fn func_name(&self) -> &'static str {
+        "held"
+    }
+    fn functype(&self) -> Sumfunctype {
+        self.functype
+    }
+    fn resolve_type(&mut self, _: &mut ResolveContext, _: &mut ItemBase, _: &mut [ItemId]) -> Result<(), Reported> {
+        Ok(())
+    }
+    fn clear(&self) {}
+    fn add(&self, _: &mut EvalContext, _: &ItemBase, _: &ItemSum) -> Result<(), Reported> {
+        unreachable!("the group is complete")
+    }
+    fn value(&self, _: &mut EvalContext, _: &ItemBase) -> Result<CachedValue, Reported> {
+        Ok(self.value.clone())
+    }
+}
+
+impl ItemSum {
+    /// Lets the aggregate have this value, or, with `None`, that of its rows again.
+    pub fn hold(&self, value: Option<CachedValue>) {
+        let functype = self.functype;
+        *self.held.borrow_mut() = value.map(|value| Box::new(HeldValue { functype, value }));
     }
 }
 

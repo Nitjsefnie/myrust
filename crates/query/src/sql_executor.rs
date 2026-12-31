@@ -338,7 +338,9 @@ impl Optimizer<'_, '_> {
             for &item in &self.j.tabs[tab].lookup.items {
                 *outer |= self.r.items[item].base.used_tables;
             }
-            table_path = self.sort_table_path(tab, table_path)?;
+            if let Some(filesort) = &self.j.tabs[tab].filesort {
+                table_path = table_path.sort((**filesort).clone(), false);
+            }
             path = Some(match path {
                 None => table_path,
                 Some(left) if hash => {
@@ -384,10 +386,7 @@ impl Optimizer<'_, '_> {
         } else {
             path = self.connect_joins(first, first, last, false, None, &mut 0)?;
         }
-        path = self.attach_tmp_tables(path)?;
-        if self.j.do_aggregate {
-            path = path.aggregate();
-        }
+        path = self.attach_steps(path);
         let join = &self.j;
         Ok(self.r.attach_having_and_limit(self.expression, join, path))
     }
