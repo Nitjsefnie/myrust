@@ -33,6 +33,7 @@ impl Item {
                 collation_source: Cell::new(my_charset_bin),
                 collation_actual: Cell::new(my_charset_bin),
                 type_pinned: false,
+                json_as_scalar: false,
                 type_inherited: false,
             }),
         }
@@ -67,6 +68,7 @@ impl ItemParam {
                 CachedValue::Date(_) => FieldType::Date,
                 CachedValue::Time(_) => FieldType::Time,
                 CachedValue::Datetime(_) => FieldType::Datetime,
+                CachedValue::Json(_) => FieldType::Json,
             },
         }
     }

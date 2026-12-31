@@ -127,6 +127,10 @@ impl StatementItems {
             CachedValue::Real(value) => ConstantValue::Real(value),
             CachedValue::Decimal(value) => ConstantValue::Decimal(value),
             CachedValue::String(value) => ConstantValue::Str(value),
+            CachedValue::Json(value) => {
+                let text = item::SqlString::from_vec(item::json_text(&value), strings::my_charset_utf8mb4_bin);
+                ConstantValue::Str(text)
+            }
             CachedValue::Date(value) => ConstantValue::Date(value),
             CachedValue::Time(value) => ConstantValue::Time(value, decimals),
             CachedValue::Datetime(value) => ConstantValue::Datetime(value, decimals),

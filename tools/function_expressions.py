@@ -314,7 +314,124 @@ def regexps():
                   "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' REGEXP '^(a|aa)+$'"]
 
 
-GROUPS = {"aggregates": aggregates, "regexps": regexps, "addresses": addresses, "times": times, "strings": strings, "lengths": lengths,
+JSON_DOCUMENTS = (
+    "'null'", "'true'", "'1'", "'-1.5'", "'1e400'", "'18446744073709551615'", "'\"a\"'", "'[1, \"2\", {\"a\": [3, 4]}]'", "'{\"a\": 1, \"b\": {\"c\": [5]}}'",
+    "'{\"a\":'", "'abc'", "''", "NULL", "1", "x'41'", "_latin1'\"\xe4\"'", "CAST('{\"a\": [1, 2]}' AS JSON)", "CAST(1.5 AS JSON)",
+    "JSON_ARRAY(DATE'2020-01-01')",
+)
+JSON_VALUES = (
+    "1", "-1", "18446744073709551615", "1.50", "2.5e0", "'a'", "'[1]'", "NULL", "TRUE", "FALSE", "1 = 1", "x'4142'", "b'101'", "DATE'2020-01-01'",
+    "TIME'-10:11:12.5'",
+    "TIMESTAMP'2020-01-01 23:59:59.999999'", "CAST('[1, {\"a\": 2}]' AS JSON)", "CAST(2020 AS YEAR)", "_latin1'\xe4'", "_binary'ab'",
+    "CAST('2020-01-01' AS DATETIME)",
+)
+JSON_PATHS = ("'$'", "'$.a'", "'$.b.c[0]'", "'$[1]'", "'$[last]'", "'$[*]'", "'$**.a'", "'$.x'", "'$.'", "NULL", "1", "'$[2].a[5]'")
+JSON_SCALARS = (
+    "'1'", "'-7.5'", "'1e30'", "'1e-3'", "'9223372036854775808'", "'true'", "'null'", "'\"12\"'", "'\"1.5x\"'", "'\"\"'", "'\"2020-01-01\"'",
+    "'\"2020-01-01 10:11:12.5\"'",
+    "'\"10:11:12\"'", "'\"2020-02-30\"'", "'[1]'", "'{}'", "'\"abc\"'", "'\"-1\"'", "'\"99999999999999999999\"'",
+)
+JSON_OTHERS = (
+    "JSON_ARRAY()", "JSON_OBJECT()", "JSON_OBJECT('a', 1, 'b', NULL, 'a', 2)", "JSON_OBJECT(NULL, 1)", "JSON_OBJECT('a')", "JSON_OBJECT(1, 2, x'41', 3)",
+    "JSON_OBJECT(1, 2)",
+    "JSON_CONTAINS('[1, 2, [3]]', '[3]')", "JSON_CONTAINS('{\"a\": 1, \"b\": 2}', '1', '$.a')", "JSON_CONTAINS('{\"a\": 1}', '1', '$.x')",
+    "JSON_CONTAINS('1', '1', '$**.a')",
+    "JSON_CONTAINS('[1]', NULL)", "JSON_CONTAINS('[1]', 1)", "JSON_CONTAINS('{\"a\": {\"b\": [1, 2]}}', '{\"a\": {\"b\": 2}}')", "JSON_CONTAINS('[1.0]', '1')",
+    "JSON_CONTAINS_PATH('{\"a\": 1}', 'one', '$.a', '$.b')", "JSON_CONTAINS_PATH('{\"a\": 1}', 'ALL', '$.a', '$.b')", "JSON_CONTAINS_PATH('{}', 'two', '$.a')",
+    "JSON_CONTAINS_PATH('{\"a\": 1}', NULL, '$.a')", "JSON_CONTAINS_PATH('{\"a\": 1}', 'all', '$.b', NULL)",
+    "JSON_CONTAINS_PATH('{\"a\": 1}', 'one', '$.a', NULL)",
+    "JSON_SEARCH('{\"a\": \"abc\", \"b\": [\"xbc\", {\"c\": \"abc\"}]}', 'all', '%bc')", "JSON_SEARCH('[\"abc\", \"abd\"]', 'one', 'ab_')",
+    "JSON_SEARCH('[\"a%\", \"ab\"]', 'all', 'a|%', '|')",
+    "JSON_SEARCH('{\"a b\": \"x\", \"c\": \"x\"}', 'all', 'x', NULL, '$.*')",
+    "JSON_SEARCH('{\"a\": [\"x\"], \"c\": \"x\"}', 'one', 'x', NULL, '$.c', '$.a')", "JSON_SEARCH('[\"x\"]', 'all', NULL)",
+    "JSON_SEARCH('[\"x\", [\"x\"]]', 'all', 'x', '', '$**[0]')", "JSON_SEARCH('[\"x\"]', 'all', 'x', 'ab')", "JSON_SEARCH('[\"X\"]', 'all', 'x')",
+    "JSON_SEARCH('[1]', 'all', '1')", "JSON_SEARCH(NULL, 'all', 'x')",
+    "JSON_REMOVE('{\"a\": 1, \"b\": [1, 2]}', '$.b[0]', '$.a')", "JSON_REMOVE('[1]', '$')", "JSON_REMOVE('[1]', '$[0]', NULL)",
+    "JSON_REMOVE('{\"a\": 1}', '$.a[0]')", "JSON_REMOVE('[1, 2]', '$[last]', '$[5]')",
+    "JSON_MERGE('[1]', '2')", "JSON_MERGE_PRESERVE('{\"a\": 1}', '{\"a\": {\"b\": 2}, \"c\": 3}')", "JSON_MERGE_PRESERVE('1', NULL)",
+    "JSON_MERGE_PRESERVE('1', '{')", "JSON_MERGE_PRESERVE('1', 2)",
+    "JSON_MERGE_PATCH('{\"a\": {\"b\": 1}, \"c\": 2}', '{\"a\": {\"b\": null, \"d\": 3}, \"c\": null}')", "JSON_MERGE_PATCH('{}', NULL, '1')",
+    "JSON_MERGE_PATCH(NULL, '{}')", "JSON_MERGE_PATCH('1', '{\"a\": null}')",
+    "JSON_OVERLAPS('[1, 2]', '[2, 3]')", "JSON_OVERLAPS('[1]', '1.0')", "JSON_OVERLAPS('{\"a\": 1}', '{\"a\": 1, \"b\": 2}')",
+    "JSON_OVERLAPS('[1, [2]]', '[2]')", "JSON_OVERLAPS('1', NULL)",
+    "1 MEMBER OF ('[1, 2]')", "'1' MEMBER OF ('[1, 2]')", "CAST('[1]' AS JSON) MEMBER OF ('[[1]]')", "NULL MEMBER OF ('[null]')", "1 MEMBER OF ('1')",
+    "'a' MEMBER OF (1)", "TRUE MEMBER OF ('[true]')",
+    "JSON_LENGTH('{\"a\": [1, 2]}', '$.a')", "JSON_LENGTH('{\"a\": [1, 2]}', '$.b')", "JSON_LENGTH('[1, 2]', '$[*]')",
+    "JSON_KEYS('{\"a\": {\"b\": 1}}', '$.a')", "JSON_KEYS('{\"a\": 1}', '$.*')", "JSON_KEYS('[1]', '$[0]')",
+    "JSON_EXTRACT('[1, 2, 3]', '$[0]', '$[2]')", "JSON_EXTRACT('[1]', '$[5]', '$[0]')", "JSON_EXTRACT('{\"a\": \"b\"}', '$.a') = 'b'",
+    "JSON_EXTRACT('{\"a\": 1}', '$.a') + 1",
+    "HEX(JSON_UNQUOTE('\"a\\\\nb\"'))", "JSON_UNQUOTE('\"abc')", "JSON_UNQUOTE('\"a\"b\"')", "JSON_UNQUOTE(1)", "JSON_UNQUOTE('\"\\\\ud83d\"')",
+    "JSON_QUOTE('a\"b\\\\c\\n')", "JSON_QUOTE(1)", "JSON_QUOTE(x'41')",
+    "CAST('1' AS JSON) = 1", "CAST('1' AS JSON) = '1'", "CAST('\"a\"' AS JSON) = 'A'", "CAST('1' AS JSON) < CAST('[1]' AS JSON)",
+    "CAST('1' AS JSON) IN (1, 2)", "1 IN (CAST('1' AS JSON), 'a')", "CAST('null' AS JSON) = NULL",
+    "CAST('1' AS JSON) BETWEEN 0 AND 2", "GREATEST(CAST('1' AS JSON), 2)", "CAST('null' AS JSON) IS NULL", "NOT CAST('0' AS JSON)",
+    "CAST('1' AS JSON) IS TRUE", "CAST('{\"a\": 1}' AS JSON) = CAST('{\"a\": 1.0}' AS JSON)",
+    "COALESCE(NULL, CAST('[1]' AS JSON))", "IF(1, CAST('[1]' AS JSON), NULL)", "IF(1, CAST('[1]' AS JSON), 'a')", "CASE WHEN 1 THEN CAST('1' AS JSON) END",
+    "NULLIF(CAST('1' AS JSON), 1)", "IFNULL(NULL, CAST('1' AS JSON))",
+    "CONCAT(CAST('[1]' AS JSON), 'a')", "CAST('\"a\"' AS JSON) LIKE '%a%'", "LENGTH(CAST('[1]' AS JSON))", "CHARSET(CAST('[1]' AS JSON))",
+    "COLLATION(JSON_UNQUOTE('a'))", "CAST(JSON_OBJECT('a', TIME'10:00:00') AS CHAR)",
+    "CAST(CAST(DATE'2020-01-01' AS JSON) AS DATE)", "CAST(CAST(TIME'10:11:12' AS JSON) AS TIME(2))",
+    "CAST(JSON_EXTRACT(JSON_ARRAY(TIMESTAMP'2020-01-01 10:11:12.5'), '$[0]') AS DATETIME(1))",
+    "CAST(CAST(DATE'2020-01-01' AS JSON) AS SIGNED)", "CAST(CAST(1.25 AS JSON) AS DECIMAL(5,1))", "YEAR(CAST('\"2020-01-01\"' AS JSON))",
+)
+JSON_SCHEMAS = (
+    "'{\"type\": \"object\", \"required\": [\"a\"], \"properties\": {\"a\": {\"type\": \"integer\", \"minimum\": 2}}, \"additionalProperties\": false}'",
+    "'{\"items\": [{\"type\": \"string\"}, {\"enum\": [1, null]}], \"additionalItems\": false, \"uniqueItems\": true, \"minItems\": 1}'",
+    "'{\"definitions\": {\"x/y\": {\"maxLength\": 2, \"pattern\": \"^a\"}}, \"properties\": {\"a\": {\"$ref\": \"#/definitions/x~1y\"}}, "
+    "\"patternProperties\": {\"^b\": {\"type\": \"number\"}}}'",
+    "'{\"anyOf\": [{\"type\": \"object\"}, {\"multipleOf\": 0.5}], \"not\": {\"maximum\": 1}}'",
+    "'{\"dependencies\": {\"a\": [\"b\"], \"c\": {\"maxProperties\": 1}}}'", "'{\"$ref\": \"http://x\"}'",
+    "'{\"$ref\": \"#\"}'", "'[]'", "'{'", "NULL", "1",
+)
+JSON_INSTANCES = (
+    "'{\"a\": 1}'", "'{\"a\": 5}'", "'{\"b\": 1, \"a\": \"x\"}'", "'{\"a\": \"abc\", \"c d\": 1}'", "'{\"b1\": \"x\"}'", "'[\"a\", 1, 2]'", "'[\"a\", 2]'",
+    "'[]'", "'[1.0, 1]'", "'0.3'", "'7.5'", "'{\"a\": [}'", "'[1'",
+    "'{\"a\": 1} x'", "NULL", "1",
+)
+JSON_RETURNING = ("", " RETURNING SIGNED", " RETURNING UNSIGNED", " RETURNING DECIMAL(4,1)", " RETURNING DOUBLE", " RETURNING FLOAT", " RETURNING CHAR(3)",
+                  " RETURNING CHAR(5) CHARACTER SET latin1",
+                  " RETURNING BINARY(4)", " RETURNING DATE", " RETURNING TIME", " RETURNING DATETIME(1)", " RETURNING YEAR", " RETURNING JSON",
+                      " RETURNING POINT")  # fmt: skip
+JSON_RESPONSES = (
+    "SIGNED NULL ON EMPTY", "SIGNED ERROR ON EMPTY", "SIGNED DEFAULT 7 ON EMPTY", "SIGNED DEFAULT '7' ON EMPTY", "SIGNED DEFAULT 7.5 ON EMPTY",
+    "UNSIGNED DEFAULT -1 ON EMPTY", "UNSIGNED DEFAULT 'a' ON EMPTY",
+    "DATE DEFAULT '2020-01-01' ON EMPTY", "DATE DEFAULT '2020-13-01' ON EMPTY", "TIME DEFAULT '10:11:12.5' ON EMPTY",
+    "TIME(1) DEFAULT '10:11:12.5' ON EMPTY", "DATETIME DEFAULT '2020-01-01 10:11:12' ON EMPTY",
+    "CHAR(3) DEFAULT 'abc' ON EMPTY", "CHAR(3) DEFAULT 'abcd' ON EMPTY", "DECIMAL(3,1) DEFAULT 1.5 ON EMPTY", "DECIMAL(3,1) DEFAULT 1.55 ON EMPTY",
+    "DECIMAL(3,1) DEFAULT 100 ON EMPTY", "JSON DEFAULT '[1]' ON EMPTY",
+    "JSON DEFAULT '[' ON EMPTY", "YEAR DEFAULT 2020 ON EMPTY", "YEAR DEFAULT 1800 ON EMPTY", "DOUBLE DEFAULT 1.5 ON EMPTY", "FLOAT DEFAULT 1e50 ON EMPTY",
+    "SIGNED ERROR ON ERROR", "SIGNED DEFAULT 3 ON ERROR",
+    "SIGNED DEFAULT 3 ON EMPTY DEFAULT 4 ON ERROR", "SIGNED ERROR ON EMPTY ERROR ON ERROR",
+)
+
+
+def json():
+    """`item_json_func.cc`, and what other functions do with JSON."""
+    one = "JSON_VALID({0})|JSON_TYPE({0})|JSON_LENGTH({0})|JSON_DEPTH({0})|JSON_KEYS({0})|JSON_UNQUOTE({0})|HEX(JSON_PRETTY({0}))|JSON_STORAGE_SIZE({0})"
+    one += "|JSON_STORAGE_FREE({0})|CAST({0} AS JSON)"
+    out = each(one.split("|"), JSON_DOCUMENTS)
+    out += each(("CAST({0} AS JSON)", "JSON_ARRAY({0})", "JSON_OBJECT('k', {0})", "JSON_TYPE(CAST({0} AS JSON))", "JSON_QUOTE({0})", "JSON_VALID({0})"),
+                JSON_VALUES)
+    out += each(("JSON_EXTRACT({0}, {1})",), ("'{\"a\": 1, \"b\": {\"c\": [5]}}'", "'[1, \"2\", {\"a\": [3, 4]}]'", "'5'"), JSON_PATHS)
+    names = ("JSON_SET", "JSON_INSERT", "JSON_REPLACE", "JSON_ARRAY_APPEND", "JSON_ARRAY_INSERT")
+    out += [f"{name}({{0}}, {{1}}, 9)".format(doc, path) for name in names for doc in ("'{\"a\": 1, \"b\": {\"c\": [5]}}'",
+                                                                                       "'[1, \"2\", {\"a\": [3, 4]}]'", "'5'") for path in JSON_PATHS]
+    out += [f"{name}('[1, [2]]', '$[1]', {value})" for name in names for value in JSON_VALUES]
+    casts = ("SIGNED", "UNSIGNED", "DECIMAL(10,2)", "DOUBLE", "CHAR", "DATE", "TIME", "DATETIME(3)", "YEAR", "BINARY")
+    out += [f"CAST(CAST({value} AS JSON) AS {cast})" for value in JSON_SCALARS for cast in casts]
+    out += [f"CAST({value} AS JSON) {op}" for value in JSON_SCALARS for op in ("+ 0", "= 1", "| 0", "> '1'")]
+    out += [f"JSON_VALUE({value}, '$'{cast})" for value in JSON_SCALARS for cast in JSON_RETURNING]
+    out += [f"JSON_VALUE('{{\"a\": [1, 2], \"b\": \"x\"}}', '{path}' RETURNING {response})" for path in ("$.x", "$.b", "$.a[*]", "$.a[1]")
+            for response in JSON_RESPONSES]
+    out += ["JSON_VALUE('{', '$' DEFAULT 'x' ON ERROR)", "JSON_VALUE('{', '$' ERROR ON ERROR)", "JSON_VALUE('{', '$')",
+            "JSON_VALUE(NULL, '$' ERROR ON ERROR)", "JSON_VALUE(1, '$')"]
+    out += each(("JSON_SCHEMA_VALID({0}, {1})", "JSON_SCHEMA_VALIDATION_REPORT({0}, {1})"), JSON_SCHEMAS, JSON_INSTANCES)
+    out += each(("FORMAT_BYTES({0})", "FORMAT_PICO_TIME({0})"), ("0", "-1", "1023", "1024", "123456789", "-5e15", "1e30", "1.7e19", "86400000000000000",
+                                                                 "61e12", "'12'", "NULL", "999.9"))
+    return out + list(JSON_OTHERS)
+
+
+GROUPS = {"aggregates": aggregates, "json": json, "regexps": regexps, "addresses": addresses, "times": times, "strings": strings, "lengths": lengths,
           "comparison": comparison,
           "numeric": numeric}
 

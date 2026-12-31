@@ -8,7 +8,7 @@
 
 use crate::eval::{int_as_double, round_to_i64};
 use crate::*;
-use handler::{FieldType, ItemResult};
+use handler::{FieldType, ItemResult, json_to_string};
 use session::Reported;
 use smallvec::SmallVec;
 
@@ -208,53 +208,17 @@ pub trait FuncImpl: Send {
 
     /// `val_str`
     fn val_str(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
-        let cs = me.collation.collation;
-        match self.native(me) {
-            Base::Int => Ok(self.int_op(cx, me, args)?.map(|v| out.set_int(v, me.unsigned_flag, cs))),
-            Base::Real => Ok(self
-                .real_op(cx, me, args)?
-                .map(|v| out.set_real(v, me.decimals as u32, cs))),
-            Base::Decimal => {
-                let v = self.decimal_op(cx, me, args)?;
-                Ok(v.map(|v| cx.decimal_to_string(&v, me.decimals, cs, out)))
-            }
-            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|d| cx.date_to_string(d, out))),
-            Base::Time => Ok(self
-                .time_op(cx, me, args)?
-                .map(|t| cx.time_to_string(t, me.decimals, out))),
-            Base::Datetime => Ok(self
-                .datetime_op(cx, me, args, 0)?
-                .map(|dt| cx.datetime_to_string(&dt, me.decimals, out))),
-            _ => self.str_op(cx, me, args, out),
-        }
+        func_val_str(self, cx, me, args, out)
     }
 
     /// `val_date`
     fn val_date(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], flags: u32) -> Val<DateVal> {
-        match self.native(me) {
-            Base::Date => self.date_op(cx, me, args, flags),
-            Base::Datetime => Ok(self
-                .datetime_op(cx, me, args, flags)?
-                .map(|dt| DateVal::strip_time(&dt))),
-            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_date(t))),
-            _ => match self.untyped(cx, me, args)? {
-                Some(v) => cx.value_to_date(&v, flags),
-                None => Ok(None),
-            },
-        }
+        func_val_date(self, cx, me, args, flags)
     }
 
     /// `val_datetime`
     fn val_datetime(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], flags: u32) -> Val<DatetimeVal> {
-        match self.native(me) {
-            Base::Date => Ok(self.date_op(cx, me, args, flags)?.map(DateVal::to_datetime)),
-            Base::Datetime => self.datetime_op(cx, me, args, flags),
-            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_datetime(t))),
-            _ => match self.untyped(cx, me, args)? {
-                Some(v) => cx.value_to_datetime(&v, flags),
-                None => Ok(None),
-            },
-        }
+        func_val_datetime(self, cx, me, args, flags)
     }
 
     /// `val_time`
@@ -263,11 +227,29 @@ pub trait FuncImpl: Send {
             Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|_| TimeVal::default())),
             Base::Datetime => Ok(self.datetime_op(cx, me, args, 0)?.map(|dt| TimeVal::strip_date(&dt))),
             Base::Time => self.time_op(cx, me, args),
+            Base::Json => {
+                let mut buf = Buf::new();
+                match self.val_json(cx, me, args, &mut buf)? {
+                    Some(v) => cx.json_to_time(v.get(), self.func_name().as_bytes()),
+                    None => Ok(None),
+                }
+            }
             _ => match self.untyped(cx, me, args)? {
                 Some(v) => cx.value_to_time(&v),
                 None => Ok(None),
             },
         }
+    }
+
+    /// `val_json`, of a function whose type is JSON.
+    fn val_json<'b>(
+        &self,
+        _cx: &mut EvalContext,
+        _me: &ItemBase,
+        _args: &[ItemId],
+        _buf: &'b mut SqlString,
+    ) -> Val<json::JsonWrapper<'b>> {
+        no_op!(self, "val_json")
     }
 
     /// `val_bool`
@@ -360,6 +342,9 @@ pub trait FuncImpl: Send {
     }
     /// `cast_to_int_type`
     fn cast_to_int_type(&self, me: &ItemBase) -> ItemResult {
+        if self.base() == Base::Json {
+            return ItemResult::Int;
+        }
         self.result_type(me)
     }
     /// `cleanup`: the execution is over; what it remembered is forgotten.
@@ -407,6 +392,92 @@ impl Item {
     }
 }
 
+/// `val_str` of the base classes, for a function that has one of its own beside it.
+pub(crate) fn func_val_str(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+    out: &mut SqlString,
+) -> Val<()> {
+    let cs = me.collation.collation;
+    match f.native(me) {
+        Base::Int => Ok(f.int_op(cx, me, args)?.map(|v| out.set_int(v, me.unsigned_flag, cs))),
+        Base::Real => Ok(f
+            .real_op(cx, me, args)?
+            .map(|v| out.set_real(v, me.decimals as u32, cs))),
+        Base::Decimal => {
+            let v = f.decimal_op(cx, me, args)?;
+            Ok(v.map(|v| cx.decimal_to_string(&v, me.decimals, cs, out)))
+        }
+        Base::Date => Ok(f.date_op(cx, me, args, 0)?.map(|d| cx.date_to_string(d, out))),
+        Base::Time => Ok(f.time_op(cx, me, args)?.map(|t| cx.time_to_string(t, me.decimals, out))),
+        Base::Datetime => Ok(f
+            .datetime_op(cx, me, args, 0)?
+            .map(|dt| cx.datetime_to_string(&dt, me.decimals, out))),
+        Base::Json => {
+            let mut buf = Buf::new();
+            match f.val_json(cx, me, args, &mut buf)? {
+                Some(v) => json_to_string(cx.thd, v.get(), true, f.func_name().as_bytes(), out),
+                None => Ok(None),
+            }
+        }
+        _ => f.str_op(cx, me, args, out),
+    }
+}
+
+/// `val_date` of the base classes, for a function that has one of its own beside it.
+pub(crate) fn func_val_date(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+    flags: u32,
+) -> Val<DateVal> {
+    match f.native(me) {
+        Base::Date => f.date_op(cx, me, args, flags),
+        Base::Datetime => Ok(f.datetime_op(cx, me, args, flags)?.map(|dt| DateVal::strip_time(&dt))),
+        Base::Time => Ok(f.time_op(cx, me, args)?.map(|t| cx.time_to_date(t))),
+        Base::Json => {
+            let mut buf = Buf::new();
+            match f.val_json(cx, me, args, &mut buf)? {
+                Some(v) => cx.json_to_date(v.get(), flags, f.func_name().as_bytes()),
+                None => Ok(None),
+            }
+        }
+        _ => match f.untyped(cx, me, args)? {
+            Some(v) => cx.value_to_date(&v, flags),
+            None => Ok(None),
+        },
+    }
+}
+
+/// `val_datetime` of the base classes, for a function that has one of its own beside it.
+pub(crate) fn func_val_datetime(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+    flags: u32,
+) -> Val<DatetimeVal> {
+    match f.native(me) {
+        Base::Date => Ok(f.date_op(cx, me, args, flags)?.map(DateVal::to_datetime)),
+        Base::Datetime => f.datetime_op(cx, me, args, flags),
+        Base::Time => Ok(f.time_op(cx, me, args)?.map(|t| cx.time_to_datetime(t))),
+        Base::Json => {
+            let mut buf = Buf::new();
+            match f.val_json(cx, me, args, &mut buf)? {
+                Some(v) => cx.json_to_datetime(v.get(), flags, f.func_name().as_bytes()),
+                None => Ok(None),
+            }
+        }
+        _ => match f.untyped(cx, me, args)? {
+            Some(v) => cx.value_to_datetime(&v, flags),
+            None => Ok(None),
+        },
+    }
+}
+
 /// `val_int` of the base classes, for a function that has one of its own beside it.
 pub(crate) fn func_val_int(
     f: &(impl FuncImpl + ?Sized),
@@ -438,6 +509,13 @@ pub(crate) fn func_val_int(
             Some(dt) => cx.datetime_to_int(&dt),
             None => Ok(None),
         },
+        Base::Json => {
+            let mut buf = Buf::new();
+            match f.val_json(cx, me, args, &mut buf)? {
+                Some(v) => cx.json_to_int(v.get(), f.func_name().as_bytes()).map(Some),
+                None => Ok(None),
+            }
+        }
         _ => {
             let mut buf = Buf::new();
             let some = f.str_op(cx, me, args, &mut buf)?.is_some();
@@ -456,6 +534,13 @@ pub(crate) fn func_val_real(
     match f.native(me) {
         Base::Int => Ok(f.int_op(cx, me, args)?.map(|v| int_as_double(v, me.unsigned_flag))),
         Base::Real => f.real_op(cx, me, args),
+        Base::Json => {
+            let mut buf = Buf::new();
+            Ok(match f.val_json(cx, me, args, &mut buf)? {
+                Some(v) => cx.json_to_real(v.get(), f.func_name().as_bytes()),
+                None => None,
+            })
+        }
         Base::Decimal | Base::Date | Base::Time | Base::Datetime => Ok(f
             .val_decimal(cx, me, args)?
             .map(|v| mysys::my_decimal::my_decimal2double(&v))),
@@ -490,6 +575,13 @@ pub(crate) fn func_val_decimal(
         Base::Date => Ok(f.date_op(cx, me, args, 0)?.map(|d| cx.date_to_decimal(d))),
         Base::Time => Ok(f.time_op(cx, me, args)?.map(|t| cx.time_to_decimal(t))),
         Base::Datetime => Ok(f.datetime_op(cx, me, args, 0)?.map(|dt| cx.datetime_to_decimal(&dt))),
+        Base::Json => {
+            let mut buf = Buf::new();
+            Ok(match f.val_json(cx, me, args, &mut buf)? {
+                Some(v) => cx.json_to_decimal(v.get(), f.func_name().as_bytes()),
+                None => None,
+            })
+        }
         _ => {
             let mut buf = Buf::new();
             let some = f.str_op(cx, me, args, &mut buf)?.is_some();

@@ -188,6 +188,21 @@ impl Items {
                 }
                 _ => false,
             },
+            // `Item_func_json_extract::eq`: paths are equal in every collation of their character set.
+            (Func(f), Func(g))
+                if (f.imp.functype(), g.imp.functype()) == (Functype::JsonExtract, Functype::JsonExtract) =>
+            {
+                let same = |&(&a, &b): &(&ItemId, &ItemId)| match (&self[a].kind, &self[b].kind) {
+                    (Literal(s), Literal(t)) => match (&s.value, &t.value) {
+                        (CachedValue::String(v), CachedValue::String(w)) => {
+                            v.charset().csname == w.charset().csname && strings::stringcmp(v, w).is_eq()
+                        }
+                        _ => self.eq(a, b),
+                    },
+                    _ => self.eq(a, b),
+                };
+                f.args.len() == g.args.len() && f.args.iter().zip(&g.args).all(|pair| same(&pair))
+            }
             (Func(f), Func(g)) => {
                 f.imp.functype() == g.imp.functype()
                     && f.imp.func_name().eq_ignore_ascii_case(g.imp.func_name())

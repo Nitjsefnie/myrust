@@ -8,11 +8,13 @@
 //! the value as NULL and goes on.
 
 use crate::*;
-use handler::{Field, FieldType, ItemResult, Record};
+use handler::{Field, FieldType, ItemResult, Record, json_to_string};
+use json::{JsonRef, JsonWrapper};
 use mysys::my_decimal::*;
 use mysys::my_time::*;
 use session::sql_time::*;
 use session::{Reported, Severity};
+use std::sync::Arc;
 use strings::CharsetInfo;
 
 #[inline]
@@ -303,6 +305,7 @@ impl CachedValue {
             CachedValue::Date(d) => d.to_int() as i64,
             CachedValue::Time(t) => cx.time_to_int(*t),
             CachedValue::Datetime(dt) => return cx.datetime_to_int(dt),
+            CachedValue::Json(v) => cx.json_to_int(JsonRef::Dom(v), b"")?,
         }))
     }
 
@@ -312,6 +315,7 @@ impl CachedValue {
             CachedValue::Int(v) => int_as_double(*v, me.unsigned_flag),
             CachedValue::Real(v) => *v,
             CachedValue::String(s) => cx.string_to_double(s, true),
+            CachedValue::Json(v) => cx.json_to_real(JsonRef::Dom(v), b"").unwrap_or(0.0),
             _ => my_decimal2double(&self.to_decimal(cx, me)?),
         })
     }
@@ -326,6 +330,7 @@ impl CachedValue {
             CachedValue::Date(d) => cx.date_to_decimal(*d),
             CachedValue::Time(t) => cx.time_to_decimal(*t),
             CachedValue::Datetime(dt) => cx.datetime_to_decimal(dt),
+            CachedValue::Json(v) => cx.json_to_decimal(JsonRef::Dom(v), b"").unwrap_or_default(),
         })
     }
 
@@ -342,6 +347,9 @@ impl CachedValue {
             CachedValue::Date(d) => cx.date_to_string(*d, out),
             CachedValue::Time(t) => cx.time_to_string(*t, me.decimals, out),
             CachedValue::Datetime(dt) => cx.datetime_to_string(dt, me.decimals, out),
+            CachedValue::Json(v) => {
+                return json_to_string(cx.thd, JsonRef::Dom(v), true, b"", out).unwrap_or(None);
+            }
         }
         Some(())
     }
@@ -390,6 +398,7 @@ impl CachedValue {
             CachedValue::Date(d) => Ok((d.check_date(flags) == 0).then_some(*d)),
             CachedValue::Datetime(_) => Ok(self.to_datetime(cx, flags)?.map(|dt| DateVal::strip_time(&dt))),
             CachedValue::Time(t) => Ok(Some(cx.time_to_date(*t))),
+            CachedValue::Json(v) => cx.json_to_date(JsonRef::Dom(v), flags, b""),
             _ => cx.value_to_date(self, flags),
         }
     }
@@ -399,6 +408,7 @@ impl CachedValue {
             CachedValue::Date(d) => Ok((d.check_date(flags) == 0).then(|| d.to_datetime())),
             CachedValue::Datetime(dt) => Ok((!check_date(dt, non_zero_date(dt), flags, &mut 0)).then_some(*dt)),
             CachedValue::Time(t) => Ok(Some(cx.time_to_datetime(*t))),
+            CachedValue::Json(v) => cx.json_to_datetime(JsonRef::Dom(v), flags, b""),
             _ => cx.value_to_datetime(self, flags),
         }
     }
@@ -408,6 +418,7 @@ impl CachedValue {
             CachedValue::Date(_) => Ok(Some(TimeVal::default())),
             CachedValue::Datetime(dt) => Ok(Some(TimeVal::strip_date(dt))),
             CachedValue::Time(t) => Ok(Some(*t)),
+            CachedValue::Json(v) => cx.json_to_time(JsonRef::Dom(v), b""),
             _ => cx.value_to_time(self),
         }
     }
@@ -770,6 +781,15 @@ impl EvalContext<'_> {
             FieldType::Time => self.val_time(id)?.map(CachedValue::Time),
             FieldType::Datetime | FieldType::Timestamp => self.val_datetime(id, 0)?.map(CachedValue::Datetime),
             FieldType::Bit => self.val_native_string(id)?,
+            FieldType::Json => {
+                let mut buf = Buf::new();
+                let value = self.val_json(id, &mut buf)?;
+                match value {
+                    Some(JsonWrapper::Shared(dom)) => Some(CachedValue::Json(dom)),
+                    Some(value) => Some(CachedValue::Json(Arc::new(self.into_dom(value)?))),
+                    None => None,
+                }
+            }
             _ => match result_type {
                 ItemResult::Int => self.val_int(id)?.map(CachedValue::Int),
                 ItemResult::Real => self.val_real(id)?.map(CachedValue::Real),
@@ -779,6 +799,53 @@ impl EvalContext<'_> {
             },
         };
         Ok(v.unwrap_or(CachedValue::Null))
+    }
+
+    /// `val_json`. `buf` takes the bytes of a column, so that the row can go on.
+    pub fn val_json<'b>(&mut self, id: ItemId, buf: &'b mut SqlString) -> Val<JsonWrapper<'b>> {
+        let items = self.items;
+        let Item { base, kind } = &items[id];
+        let kept = match kind {
+            ItemKind::Func(f) => return f.imp.val_json(self, base, &f.args, buf),
+            ItemKind::Ref(r) if self.is_null_row(r) => return Ok(None),
+            ItemKind::Ref(r) => return self.val_json(items.ref_item(r), buf),
+            ItemKind::NameConst { value: r, .. } | ItemKind::ValuesColumn(r) => return self.val_json(*r, buf),
+            ItemKind::Null => return Ok(None),
+            ItemKind::Field(_)
+            | ItemKind::DefaultValue(Some(_))
+            | ItemKind::InsertValue(_)
+            | ItemKind::TriggerField { .. } => {
+                let Some((field, row)) = column(self.tables, self.services, items, kind) else {
+                    return Ok(None);
+                };
+                field.val_json(self.thd, row)?;
+                buf.copy_from(field.blob_data(row), my_charset_bin);
+                return Ok(Some(json::parse_binary(buf.as_bytes()).into()));
+            }
+            ItemKind::Cache(c) => {
+                self.fill_cache(base, c)?;
+                c.value.borrow().clone().expect("the cache was filled")
+            }
+            ItemKind::Param(p) => {
+                return Ok(self
+                    .sql_scalar_to_json(id, "cast_as_json", p.json_as_scalar)?
+                    .map(JsonWrapper::Owned));
+            }
+            ItemKind::Sum(s) => {
+                let held = s.held.borrow();
+                match &*held {
+                    Some(held) => held.value(self, base)?,
+                    None => s.imp.value(self, base)?,
+                }
+            }
+            ItemKind::Literal(l) => l.value.clone(),
+            _ => self.computed_value(id)?,
+        };
+        Ok(match kept {
+            CachedValue::Json(dom) => Some(JsonWrapper::Shared(dom)),
+            CachedValue::Null => None,
+            _ => unreachable!("an item of type JSON keeps JSON"),
+        })
     }
 
     fn val_native_string(&mut self, id: ItemId) -> Val<CachedValue> {

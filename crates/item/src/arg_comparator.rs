@@ -30,6 +30,8 @@ enum Compare {
     Time,
     Date,
     Datetime(Moment, Moment),
+    /// `compare_json`
+    Json,
     Row(Vec<ArgComparator>),
 }
 
@@ -103,7 +105,9 @@ impl ArgComparator {
 
     /// `can_use_as_hash_key`: equal operands have the same key, others another one.
     pub fn is_hashable(&self) -> bool {
-        !matches!(self.how, Compare::Row(_) | Compare::RealFixed(_)) && self.left.is_none() && self.right.is_none()
+        !matches!(self.how, Compare::Row(_) | Compare::RealFixed(_) | Compare::Json)
+            && self.left.is_none()
+            && self.right.is_none()
     }
 
     /// `append_join_key_for_hash_join`: the left or the right operand as bytes that are the same for equal values only.
@@ -151,7 +155,7 @@ impl ArgComparator {
                 let how = if of_left { *of_l } else { *of_r };
                 moment(cx, how, item, other)?
             }
-            Compare::RealFixed(_) | Compare::Row(_) => unreachable!("asked by is_hashable"),
+            Compare::RealFixed(_) | Compare::Row(_) | Compare::Json => unreachable!("asked by is_hashable"),
         };
         Ok(number.map(|n| out.extend(n.to_le_bytes())))
     }
@@ -187,9 +191,7 @@ impl ArgComparator {
         let (a, b) = (&cx.items[*left], &cx.items[*right]);
         let types = (a.base.data_type, b.base.data_type);
         if types.0 == FieldType::Json || types.1 == FieldType::Json {
-            return Err(cx
-                .thd
-                .my_error(errors::ER_NOT_SUPPORTED_YET, &["comparison of JSON".into()]));
+            return done(Compare::Json);
         }
         if types == (FieldType::Time, FieldType::Time) {
             return done(Compare::Time);
@@ -389,6 +391,16 @@ impl ArgComparator {
                     return Ok(None);
                 };
                 a.cmp(&b)
+            }
+            Compare::Json => {
+                let (mut a, mut b) = (Buf::new(), Buf::new());
+                let Some(a) = cx.json_atom(left, "<=", &mut a)? else {
+                    return Ok(None);
+                };
+                let Some(b) = cx.json_atom(right, "<=", &mut b)? else {
+                    return Ok(None);
+                };
+                a.get().compare(b.get(), None)
             }
             Compare::Row(columns) => return compare_row(cx, columns, owner, ignore_unknown, left, right),
         }))
@@ -603,6 +615,7 @@ pub enum CmpItem {
     /// `cmp_item_datetime`, with its `warn_item`.
     Datetime(ItemId),
     Time,
+    Json,
     Row(Vec<CmpItem>),
 }
 
@@ -613,6 +626,7 @@ pub enum Stored {
     Int(i64),
     Real(f64),
     Decimal(Box<MyDecimal>),
+    Json(json::JsonWrapper<'static>),
     Row(Vec<Stored>),
 }
 
@@ -663,6 +677,13 @@ impl CmpItem {
                 None if !cx.is_null(id)? => Stored::Int(-1),
                 None => Stored::Null,
             },
+            CmpItem::Json => {
+                let mut buf = Buf::new();
+                match cx.json_atom(id, "IN", &mut buf)? {
+                    Some(v) => Stored::Json(v.into_owned().expect("it was looked at when it was read")),
+                    None => Stored::Null,
+                }
+            }
             CmpItem::Row(columns) => {
                 let mut row = Vec::with_capacity(columns.len());
                 for (i, c) in columns.iter().enumerate() {
@@ -705,6 +726,7 @@ impl CmpItem {
                 strings::sortcmp(a, b, cs) == 0
             }
             (Stored::Int(a), Stored::Int(b)) => a == b,
+            (Stored::Json(a), Stored::Json(b)) => a.get().compare(b.get(), None).is_eq(),
             (Stored::Real(a), Stored::Real(b)) => a == b,
             (Stored::Decimal(a), Stored::Decimal(b)) => my_decimal_cmp(a, b).is_eq(),
             _ => unreachable!("both are stored in the same way"),

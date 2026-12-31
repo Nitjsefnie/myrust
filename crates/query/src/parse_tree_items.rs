@@ -12,13 +12,15 @@ use item::item_cmpfunc::*;
 use item::item_create::*;
 use item::item_func::*;
 use item::item_func_var::*;
+use item::item_json_func::*;
+use item::item_json_value::*;
 use item::item_regexp_func::*;
 use item::item_strfunc::*;
 use item::item_timefunc::*;
 use item::*;
 use parser::{
-    CompCreator, Expr, FuncClass, FuncDecClass, GrammarSelector, LexString, PartialTree, PtExpr, PtExprKind,
-    PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
+    CastTarget, CompCreator, Expr, FuncClass, FuncDecClass, GrammarSelector, JsonOnResponse, LexString, PartialTree,
+    PtExpr, PtExprKind, PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
 use session::set_var::{SystemVariableRef, VarType};
 use session::{Reported, Sqlcom};
@@ -72,6 +74,30 @@ fn bool_test(test: parser::BoolTest) -> BoolTest {
         parser::BoolTest::NotTrue => BoolTest::NotTrue,
         parser::BoolTest::NotFalse => BoolTest::NotFalse,
         parser::BoolTest::Negated => BoolTest::Negated,
+    }
+}
+
+/// `Cast_type`, for the functions that make a value of JSON one of another type.
+fn json_cast(target: CastTarget, cs: Option<&'static CharsetInfo>, length: u32, precision: u32) -> JsonCast {
+    match target {
+        CastTarget::SignedInt => JsonCast::SignedInt,
+        CastTarget::UnsignedInt => JsonCast::UnsignedInt,
+        CastTarget::Date => JsonCast::Date,
+        CastTarget::Time => JsonCast::Time(precision as u8),
+        CastTarget::Datetime => JsonCast::Datetime(precision as u8),
+        CastTarget::Year => JsonCast::Year,
+        CastTarget::Char => JsonCast::Char(length, cs),
+        CastTarget::Decimal => JsonCast::Decimal(length, precision as u8),
+        CastTarget::Json => JsonCast::Json,
+        CastTarget::Float => JsonCast::Float,
+        CastTarget::Double => JsonCast::Double,
+        CastTarget::Point => JsonCast::Geometry("POINT"),
+        CastTarget::Linestring => JsonCast::Geometry("LINESTRING"),
+        CastTarget::Polygon => JsonCast::Geometry("POLYGON"),
+        CastTarget::Multipoint => JsonCast::Geometry("MULTIPOINT"),
+        CastTarget::Multilinestring => JsonCast::Geometry("MULTILINESTRING"),
+        CastTarget::Multipolygon => JsonCast::Geometry("MULTIPOLYGON"),
+        CastTarget::Geometrycollection => JsonCast::Geometry("GEOMETRYCOLLECTION"),
     }
 }
 
@@ -140,6 +166,10 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
         FuncClass::ItemFuncInterval => Box::<ItemFuncInterval>::default(),
         FuncClass::ItemFuncCoalesce => Box::new(ItemFuncCoalesce("coalesce")),
         FuncClass::ItemFuncIf => Box::new(ItemFuncIf),
+        FuncClass::ItemTypecastJson => Box::new(ItemJsonFunc::new(JsonKind::Cast)),
+        FuncClass::ItemFuncJsonExtract => Box::new(ItemJsonFunc::new(JsonKind::Extract)),
+        FuncClass::ItemFuncJsonUnquote => Box::new(ItemFuncJsonStr(JsonStrKind::Unquote)),
+        FuncClass::ItemFuncMemberOf => Box::new(ItemFuncJsonInt::new(JsonIntKind::MemberOf)),
         _ => return None,
     })
 }
@@ -159,7 +189,9 @@ fn new_sum(class: SumClass, distinct: bool) -> Option<Box<dyn SumImpl>> {
         SumClass::StdSamp => Box::new(ItemSumVariance::new(true, true)),
         SumClass::Variance => Box::new(ItemSumVariance::new(false, false)),
         SumClass::VarianceSamp => Box::new(ItemSumVariance::new(false, true)),
-        SumClass::Collect | SumClass::JsonArray(_) | SumClass::JsonObject => return None,
+        SumClass::JsonArray(_) => Box::new(ItemSumJson::new(false)),
+        SumClass::JsonObject => Box::new(ItemSumJson::new(true)),
+        SumClass::Collect => return None,
     })
 }
 
@@ -284,6 +316,15 @@ impl Resolver<'_> {
                 item.base.item_name = ItemName::default();
                 set_cs_specified(&mut item);
                 item
+            }
+            PtExprKind::NegLiteral { literal } => {
+                let id = self.itemize(pc, literal)?;
+                let Item { base, kind } = &self.items[id];
+                let (base, kind) = match kind {
+                    ItemKind::Literal(l) => (base.clone(), ItemKind::Literal(l.clone())),
+                    _ => return Err(self.not_supported("a sign before this")),
+                };
+                Item { base, kind }.negated_literal()
             }
             PtExprKind::TextLiteral(literal) => self.text_literal(*literal),
             PtExprKind::String { str } => {
@@ -569,6 +610,39 @@ impl Resolver<'_> {
             PtExprKind::TypecastChar { a, length, charset } => {
                 let args = self.itemize_args(pc, [a], "cast_as_char")?;
                 Item::func(Box::new(ItemCharsetConversion::cast(charset, length)), args)
+            }
+            PtExprKind::FuncJsonValue(value) => {
+                let parser::ItemFuncJsonValue {
+                    arg,
+                    path,
+                    cast_type,
+                    length,
+                    precision,
+                    on_empty,
+                    on_error,
+                } = *value;
+                let mut args = self.itemize_args(pc, [arg, path], "json_value")?;
+                let mut responses = [JsonResponse::Implicit; 2];
+                for (place, response) in responses.iter_mut().zip([on_empty, on_error]) {
+                    *place = match response {
+                        JsonOnResponse::Error => JsonResponse::Error,
+                        JsonOnResponse::NullValue => JsonResponse::NullValue,
+                        JsonOnResponse::Implicit => JsonResponse::Implicit,
+                        JsonOnResponse::Default(_) => JsonResponse::Default,
+                    };
+                    let value = match response {
+                        JsonOnResponse::Default(expr) => self.itemize_args(pc, [expr], "json_value")?[0],
+                        _ => self.items.add(Item::null()),
+                    };
+                    args.push(value);
+                }
+                let target = json_cast(cast_type.target, cast_type.charset, length as u32, precision);
+                if let JsonCast::Geometry(name) = target {
+                    let args = ["JSON".into(), name.into()];
+                    return Err(self.thd.my_error(ER_INVALID_CAST_TO_GEOMETRY, &args));
+                }
+                let [on_empty, on_error] = responses;
+                Item::func(Box::new(ItemFuncJsonValue::new(target, on_empty, on_error)), args)
             }
             PtExprKind::FuncSetCollation { expr, collation } => {
                 let args = self.itemize_args(pc, [expr], "collate")?;

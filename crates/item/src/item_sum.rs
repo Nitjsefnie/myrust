@@ -11,6 +11,7 @@ use crate::eval::round_to_i64;
 use crate::item_func::{BitOp, real_to_string};
 use crate::*;
 use handler::{CreateField, Field, FieldKind, FieldPlace, FieldType, ItemResult, Record};
+use json::{JsonDom, JsonObject};
 use mysys::decimal::{E_DEC_FATAL_ERROR, E_DEC_OK};
 use mysys::my_decimal::*;
 use mysys::my_time::TIME_to_longlong_datetime_packed;
@@ -19,6 +20,7 @@ use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use strings::{CharsetInfo, my_charset_bin};
 
 mod field;
@@ -41,6 +43,9 @@ pub trait SumImpl: Send {
     // The values in the other types, as `Item_sum_num` has them.
     fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Val<i64> {
         match self.value(cx, me)? {
+            CachedValue::Json(v) => cx
+                .json_to_int(json::JsonRef::Dom(&v), self.func_name().as_bytes())
+                .map(Some),
             CachedValue::Real(v) => round_to_i64(v)
                 .map(Some)
                 .ok_or_else(|| raise_sum_overflow(cx, me, sum, "BIGINT")),
@@ -257,6 +262,9 @@ fn distinct_key(cx: &mut EvalContext, me: &ItemBase, value: &CachedValue, key: &
             let length = cs.strnxfrm(&mut weights, text.len() as u32, text, 0);
             key.extend((length as u32).to_le_bytes());
             key.extend(&weights[..length]);
+        }
+        CachedValue::Json(v) => {
+            json::JsonRef::Dom(v).append_distinct_key(key);
         }
         CachedValue::Date(d) => key.extend(d.for_comparison().to_le_bytes()),
         CachedValue::Time(t) => key.extend(t.for_comparison().to_le_bytes()),
@@ -1094,6 +1102,9 @@ fn compare_stored(a: &CachedValue, b: &CachedValue) -> Ordering {
     match (a, b) {
         (Null, Null) => Ordering::Equal,
         (Null, b) => compare_stored(b, a).reverse(),
+        (Json(a), Json(b)) => json::JsonRef::Dom(a).compare(json::JsonRef::Dom(b), None),
+        // An empty document counts as null.
+        (Json(a), _) => json::JsonRef::Dom(a).compare(json::JsonRef::Dom(&JsonDom::Null), None),
         (Int(a), b) => a.cmp(&if let Int(b) = b { *b } else { 0 }),
         (Real(a), b) => a.total_cmp(&if let Real(b) = b { *b } else { 0.0 }),
         (Decimal(a), Decimal(b)) => my_decimal_cmp(a, b),
@@ -1269,5 +1280,79 @@ impl SumImpl for ItemFuncGroupConcat {
         p.text(" separator '");
         p.escaped(&self.separator);
         p.text("')");
+    }
+}
+
+/// `Item_sum_json_array`, `Item_sum_json_object`: `JSON_ARRAYAGG(value)`, `JSON_OBJECTAGG(key, value)`.
+pub struct ItemSumJson {
+    is_object: bool,
+    /// `m_wrapper`; `None`: the group has no rows, and the value is NULL.
+    gathered: RefCell<Option<Arc<JsonDom>>>,
+}
+
+impl ItemSumJson {
+    pub fn new(is_object: bool) -> ItemSumJson {
+        ItemSumJson {
+            is_object,
+            gathered: RefCell::default(),
+        }
+    }
+}
+
+impl SumImpl for ItemSumJson {
+    fn func_name(&self) -> &'static str {
+        if self.is_object {
+            "json_objectagg"
+        } else {
+            "json_arrayagg"
+        }
+    }
+    fn functype(&self) -> Sumfunctype {
+        if self.is_object {
+            Sumfunctype::JsonObjectagg
+        } else {
+            Sumfunctype::JsonArrayagg
+        }
+    }
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_is_default(args, FieldType::Varchar)?;
+        cx.reject_args(self.func_name(), args, FieldType::Vector)?;
+        me.set_data_type_json();
+        me.nullable = true;
+        Ok(())
+    }
+    fn clear(&self) {
+        *self.gathered.borrow_mut() = None;
+    }
+    fn add(&self, cx: &mut EvalContext, _me: &ItemBase, sum: &ItemSum) -> Result<(), Reported> {
+        let mut gathered = self.gathered.borrow_mut();
+        if self.is_object {
+            let key = cx.json_member_name(sum.args[0])?;
+            let value = cx.json_atom_or_null(sum.args[1], self.func_name())?;
+            let object = gathered.get_or_insert_with(|| Arc::new(JsonDom::Object(JsonObject::default())));
+            if let JsonDom::Object(object) = Arc::make_mut(object) {
+                object.add(key, value);
+            }
+        } else {
+            let value = cx.json_atom_or_null(sum.args[0], self.func_name())?;
+            if let JsonDom::Array(array) =
+                Arc::make_mut(gathered.get_or_insert_with(|| Arc::new(JsonDom::Array(Vec::new()))))
+            {
+                array.push(value);
+            }
+        }
+        Ok(())
+    }
+    fn value(&self, _: &mut EvalContext, _: &ItemBase) -> Result<CachedValue, Reported> {
+        Ok(self
+            .gathered
+            .borrow()
+            .clone()
+            .map_or(CachedValue::Null, CachedValue::Json))
     }
 }

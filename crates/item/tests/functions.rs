@@ -46,3 +46,8 @@ fn aggregates_are_mysqls() {
     let table = TestTable::new(include_str!("sum_table.tsv"));
     common::check_file(include_str!("aggregates.tsv"), Some(&table));
 }
+
+#[test]
+fn functions_of_json_are_mysqls() {
+    common::check_file(include_str!("json.tsv"), None);
+}

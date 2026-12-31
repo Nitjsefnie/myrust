@@ -536,7 +536,15 @@ impl Items {
                 };
                 return Some(self.add(Item::func(Box::new(ItemFuncXor), args)));
             }
-            op => Box::new(ItemFuncComparison::new(ItemFuncComparison::negated(op)?)),
+            op => {
+                let mut negated = ItemFuncComparison::new(ItemFuncComparison::negated(op)?);
+                if let ItemKind::Func(f) = &self[id].kind
+                    && let Some(old) = f.imp.as_any().downcast_ref::<ItemFuncComparison>()
+                {
+                    negated.implicit_ne_zero = old.implicit_ne_zero;
+                }
+                Box::new(negated)
+            }
         };
         Some(self.add(Item::func(new, args)))
     }
@@ -927,6 +935,18 @@ impl FuncImpl for ItemFuncBetween {
 /// The value functions of a function whose value is that of one of its arguments, which `pick` chooses.
 macro_rules! picks_an_argument {
     () => {
+        fn val_json<'b>(
+            &self,
+            cx: &mut EvalContext,
+            _me: &ItemBase,
+            args: &[ItemId],
+            buf: &'b mut SqlString,
+        ) -> Val<json::JsonWrapper<'b>> {
+            match self.pick(cx, args)? {
+                Some(arg) => cx.val_json(arg, buf),
+                None => Ok(None),
+            }
+        }
         fn val_int(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
             match self.pick(cx, args)? {
                 Some(arg) => cx.val_int(arg),
@@ -1341,6 +1361,21 @@ impl FuncImpl for ItemFuncCoalesce {
     fn str_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
         self.first(cx, args, |cx, a| cx.eval_string_arg(me.collation.collation, a, out))
     }
+    fn val_json<'b>(
+        &self,
+        cx: &mut EvalContext,
+        _me: &ItemBase,
+        args: &[ItemId],
+        buf: &'b mut SqlString,
+    ) -> Val<json::JsonWrapper<'b>> {
+        let (&last, before) = args.split_last().expect("it has arguments");
+        for &arg in before {
+            if let Some(v) = cx.val_json(arg, buf)? {
+                return Ok(v.into_owned());
+            }
+        }
+        cx.val_json(last, buf)
+    }
     func_boilerplate!();
 }
 
@@ -1534,11 +1569,6 @@ impl FuncImpl for ItemFuncIn {
         me.max_length = 1;
         cx.param_type_uses_non_param(args, FieldType::Varchar)?;
         let left_type = cx.result_type(args[0]);
-        if args.iter().any(|&a| cx.base(a).data_type == FieldType::Json) {
-            return Err(cx
-                .thd
-                .my_error(errors::ER_NOT_SUPPORTED_YET, &["comparison of JSON".into()]));
-        }
         // `collect_cmp_types`
         let mut types: Vec<ItemResult> = Vec::new();
         for &arg in &args[1..] {
@@ -1559,7 +1589,9 @@ impl FuncImpl for ItemFuncIn {
         }
         let mut values_are_const = true;
         let mut need_populate = false;
+        let mut compare_as_json = cx.base(args[0]).data_type == FieldType::Json;
         for &arg in &args[1..] {
+            compare_as_json |= cx.base(arg).data_type == FieldType::Json;
             if !cx.base(arg).const_for_execution() {
                 values_are_const = false;
                 let real = cx.items.real_item(arg);
@@ -1568,6 +1600,25 @@ impl FuncImpl for ItemFuncIn {
                 break;
             }
             need_populate |= !cx.base(arg).const_item();
+        }
+        if compare_as_json {
+            args[1..].iter().for_each(|&arg| cx.mark_json_as_scalar(arg));
+            for t in types {
+                self.cmp_items[t as usize] = Some(match t {
+                    ItemResult::Row => CmpItem::new(cx, t, args[0], my_charset_bin),
+                    _ => CmpItem::Json,
+                });
+            }
+            return Ok(());
+        }
+        if types == [ItemResult::Row] {
+            let columns = |&a: &ItemId| (0..cx.items.cols(a) as usize).map(move |i| (a, i));
+            let mut elements = args.iter().flat_map(columns);
+            if elements.any(|(a, i)| cx.base(cx.items.element_index(a, i)).data_type == FieldType::Json) {
+                let args = ["comparison of JSON within a ROW in the IN operator".into()];
+                cx.thd
+                    .push_warning(session::Severity::Warning, errors::ER_NOT_SUPPORTED_YET, &args);
+            }
         }
         let mut cs = my_charset_bin;
         if types.contains(&ItemResult::String) {

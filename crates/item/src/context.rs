@@ -54,6 +54,10 @@ pub trait ExprServices {
     fn print_const_field(&self, _p: &mut Printer, _field: &ItemField) -> bool {
         false
     }
+    /// The number in `performance_schema.threads` of the session with this one in the process list; `None`: it has none.
+    fn pfs_thread_id(&self, _processlist_id: i64) -> Option<i64> {
+        None
+    }
     /// Writes the text of a subquery, with its parentheses; of a window as it stands after `OVER`.
     fn print_subquery(&self, p: &mut Printer, _item: ItemId, _subselect: &ItemSubselect) {
         p.text("(subquery)");

@@ -238,6 +238,7 @@ fn value_of(resolver: &mut Resolver, expr: Expr) -> Result<SetValue, Reported> {
         CachedValue::Real(v) => SetValue::Real(v),
         CachedValue::Decimal(v) => SetValue::Decimal(mysys::my_decimal::my_decimal2double(&v)),
         CachedValue::String(s) => SetValue::Str(s.as_bytes().to_vec()),
+        CachedValue::Json(ref v) => SetValue::Str(item::json_text(v)),
         CachedValue::Date(_) | CachedValue::Time(_) | CachedValue::Datetime(_) => {
             return Err(resolver.not_supported("SET to a date or time"));
         }

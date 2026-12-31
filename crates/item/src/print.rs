@@ -291,6 +291,11 @@ impl<'a> Printer<'a> {
                 s.print(self.out);
                 return self.out.push(b'\'');
             }
+            CachedValue::Json(v) => {
+                let mut text = Vec::new();
+                let _ = json::JsonRef::Dom(v).to_string(&mut text, true, usize::MAX);
+                return self.out.extend_from_slice(&text);
+            }
             CachedValue::Date(d) => d.to_string(&mut buf),
             CachedValue::Time(t) => t.to_string(&mut buf, base.decimals as u32),
             CachedValue::Datetime(dt) => mysys::my_time::my_datetime_to_str(dt, &mut buf, base.decimals as u32),

@@ -249,6 +249,7 @@ pub enum CachedValue {
     Date(DateVal),
     Time(TimeVal),
     Datetime(DatetimeVal),
+    Json(Arc<json::JsonDom>),
 }
 
 /// A literal of the statement, or a constant that stands for one.
@@ -276,6 +277,8 @@ pub struct ItemParam {
     pub collation_actual: Cell<&'static CharsetInfo>,
     /// `m_type_pinned`: resolving has settled its type, and another needs no new preparation.
     pub type_pinned: bool,
+    /// `mark_json_as_scalar`: a string for a JSON argument is one, and no document.
+    pub json_as_scalar: bool,
     /// `m_type_inherited`
     pub type_inherited: bool,
 }

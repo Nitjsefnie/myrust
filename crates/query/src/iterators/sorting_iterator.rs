@@ -148,9 +148,8 @@ impl SortSource for Source<'_, '_> {
         Ok(value.unwrap_or(SortValue::Null))
     }
 
-    fn json_sort_key(&mut self, _: usize, _: &mut [u8], _: &mut u64) -> Result<Option<usize>, Reported> {
-        let what = ["sorting JSON values".into()];
-        Err(self.cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &what))
+    fn json_sort_key(&mut self, number: usize, to: &mut [u8], hash: &mut u64) -> Result<Option<usize>, Reported> {
+        self.cx.json_sort_key(self.filesort.order[number].item, to, hash)
     }
 }
 

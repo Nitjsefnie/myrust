@@ -7,7 +7,7 @@ use crate::arg_comparator::get_date_from_str;
 use crate::eval::column;
 use crate::*;
 use handler::TypeConversionStatus as Status;
-use handler::{Field, FieldType, ItemResult, Record};
+use handler::{Field, FieldType, ItemResult, Record, json_error};
 pub use handler::{
     Saving, ToStore, field_conv, fields_are_memcpyable, set_field_to_null, set_field_to_null_with_conversions,
 };
@@ -137,6 +137,7 @@ impl EvalContext<'_> {
             }
             ItemKind::DefaultValue(None) => Ok(ToStore::Default),
             ItemKind::Null => Ok(ToStore::Null),
+            _ if me.data_type == FieldType::Json => self.read_json(id, to, buf),
             ItemKind::HexBin(s) => {
                 buf.copy_from(s.as_bytes(), s.charset());
                 Ok(if to.result_type() == ItemResult::String {
@@ -180,6 +181,35 @@ impl EvalContext<'_> {
             },
             _ => self.read_generic(id, buf),
         }
+    }
+
+    /// `Item::save_in_field_inner` of an item of type JSON: as the column's type can be made of it.
+    fn read_json(&mut self, id: ItemId, to: &Field, buf: &mut SqlString) -> Result<ToStore, Reported> {
+        let me = &self.items[id].base;
+        let value = match to.field_type() {
+            FieldType::Json => {
+                let mut document = Buf::new();
+                let Some(value) = self.val_json(id, &mut document)? else {
+                    return Ok(ToStore::PlainNull);
+                };
+                let written = value.get().to_binary(buf.clear());
+                buf.set_charset(my_charset_bin);
+                written.map_err(|e| json_error(self.thd, e))?;
+                Some(ToStore::Json)
+            }
+            FieldType::Time => self.val_time(id)?.map(|v| ToStore::Time(v, me.decimals)),
+            FieldType::Date | FieldType::Newdate => self.val_date(id, 0)?.map(ToStore::Date),
+            FieldType::Datetime | FieldType::Timestamp => self.val_datetime(id, 0)?.map(|v| ToStore::Datetime(v, 6)),
+            FieldType::Newdecimal => self.val_decimal(id)?.map(ToStore::Decimal),
+            FieldType::Float | FieldType::Double => self.val_real(id)?.map(ToStore::Real),
+            t if t.is_integer() => self.val_int(id)?.map(|v| ToStore::Int(v, me.unsigned_flag)),
+            _ => {
+                let cs = me.collation.collation;
+                self.val_str(id, buf)?.map(|()| ToStore::Str(cs))
+            }
+        };
+        self.thd.check_error()?;
+        Ok(value.unwrap_or(ToStore::Null))
     }
 
     /// `Item::save_in_field_inner`: in the type the item is computed in, dates and times as text.
@@ -274,6 +304,7 @@ impl CachedValue {
                 buf.copy_from(s.as_bytes(), s.charset());
                 ToStore::Str(item.collation.collation)
             }
+            CachedValue::Json(_) => unreachable!("read_generic takes JSON"),
             CachedValue::Date(d) => ToStore::Date(*d),
             CachedValue::Time(t) => ToStore::Time(*t, item.decimals),
             CachedValue::Datetime(dt) => ToStore::Datetime(*dt, item.decimals),

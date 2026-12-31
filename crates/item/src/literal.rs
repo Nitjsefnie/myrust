@@ -31,6 +31,30 @@ impl Item {
         item
     }
 
+    /// `Item_num::neg`: a literal with a minus before it, where that is part of the literal.
+    pub fn negated_literal(mut self) -> Item {
+        self.base.max_length += 1;
+        let ItemKind::Literal(l) = &mut self.kind else {
+            unreachable!("only a number has a sign");
+        };
+        l.presentation = None;
+        match &mut l.value {
+            CachedValue::Int(v) if self.base.unsigned_flag => {
+                let mut value = MyDecimal::from(*v as u64);
+                my_decimal_neg(&mut value);
+                return Item::decimal(value);
+            }
+            CachedValue::Int(v) => *v = v.wrapping_neg(),
+            CachedValue::Real(v) => *v = -*v,
+            CachedValue::Decimal(v) => {
+                my_decimal_neg(v);
+                self.base.unsigned_flag = !v.sign;
+            }
+            _ => unreachable!("only a number has a sign"),
+        }
+        self
+    }
+
     /// `Item_int(value, length)`
     pub fn int(value: i64, unsigned_flag: bool, length: u32) -> Item {
         let mut base = ItemBase::default();

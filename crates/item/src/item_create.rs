@@ -7,6 +7,8 @@ use crate::item_cmpfunc::*;
 use crate::item_func::*;
 use crate::item_func_var::*;
 use crate::item_inetfunc::*;
+use crate::item_json_func::*;
+use crate::item_pfs_func::*;
 use crate::item_regexp_func::*;
 use crate::item_strfunc::*;
 use crate::item_timefunc::*;
@@ -114,8 +116,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("field", 2, MANY, Args::Any, Some(|| Box::<ItemFuncField>::default())),
     line("find_in_set", 2, 2, Args::Any, Some(|| Box::<ItemFuncFindInSet>::default())),
     line("floor", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIntVal::floor()))),
-    line("format_bytes", 1, 1, Args::Any, None),
-    line("format_pico_time", 1, 1, Args::Any, None),
+    line("format_bytes", 1, 1, Args::Any, Some(|| Box::new(ItemFuncPfsFormat { is_time: false }))),
+    line("format_pico_time", 1, 1, Args::Any, Some(|| Box::new(ItemFuncPfsFormat { is_time: true }))),
     line("found_rows", 0, 0, Args::Any, Some(|| Box::new(ItemFuncFoundRows))),
     line("from_base64", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromBase64))),
     line("from_days", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromDays))),
@@ -189,34 +191,34 @@ static FUNC_ARRAY: &[Builder] = &[
     line("is_uuid", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsUuid))),
     line("is_visible_dd_object", 1, 3, Args::Internal, None),
     line("isnull", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsnull::new(false)))),
-    line("json_array", 0, MANY, Args::Any, None),
-    line("json_array_append", 3, MANY, Args::Odd, None),
-    line("json_array_insert", 3, MANY, Args::Odd, None),
-    line("json_contains", 2, 3, Args::Any, None),
-    line("json_contains_path", 3, MANY, Args::Any, None),
-    line("json_depth", 1, 1, Args::Any, None),
-    line("json_extract", 2, MANY, Args::Any, None),
-    line("json_insert", 3, MANY, Args::Odd, None),
-    line("json_keys", 1, 2, Args::Any, None),
-    line("json_length", 1, 2, Args::Any, None),
-    line("json_merge", 2, MANY, Args::Any, None),
-    line("json_merge_patch", 2, MANY, Args::Any, None),
-    line("json_merge_preserve", 2, MANY, Args::Any, None),
-    line("json_object", 0, MANY, Args::Even, None),
-    line("json_overlaps", 2, 2, Args::Any, None),
-    line("json_pretty", 1, 1, Args::Any, None),
-    line("json_quote", 1, 1, Args::Any, None),
-    line("json_remove", 2, MANY, Args::Any, None),
-    line("json_replace", 3, MANY, Args::Odd, None),
-    line("json_schema_valid", 2, 2, Args::Any, None),
-    line("json_schema_validation_report", 2, 2, Args::Any, None),
-    line("json_search", 3, MANY, Args::Any, None),
-    line("json_set", 3, MANY, Args::Odd, None),
-    line("json_storage_free", 1, 1, Args::Any, None),
-    line("json_storage_size", 1, 1, Args::Any, None),
-    line("json_type", 1, 1, Args::Any, None),
-    line("json_unquote", 1, 1, Args::Any, None),
-    line("json_valid", 1, 1, Args::Any, None),
+    line("json_array", 0, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Array)))),
+    line("json_array_append", 3, MANY, Args::Odd, Some(|| Box::new(ItemJsonFunc::new(JsonKind::ArrayAppend)))),
+    line("json_array_insert", 3, MANY, Args::Odd, Some(|| Box::new(ItemJsonFunc::new(JsonKind::ArrayInsert)))),
+    line("json_contains", 2, 3, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::Contains)))),
+    line("json_contains_path", 3, MANY, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::ContainsPath)))),
+    line("json_depth", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::Depth)))),
+    line("json_extract", 2, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Extract)))),
+    line("json_insert", 3, MANY, Args::Odd, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Insert)))),
+    line("json_keys", 1, 2, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Keys)))),
+    line("json_length", 1, 2, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::Length)))),
+    line("json_merge", 2, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::MergePreserve)))),
+    line("json_merge_patch", 2, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::MergePatch)))),
+    line("json_merge_preserve", 2, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::MergePreserve)))),
+    line("json_object", 0, MANY, Args::Even, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Object)))),
+    line("json_overlaps", 2, 2, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::Overlaps)))),
+    line("json_pretty", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonStr(JsonStrKind::Pretty)))),
+    line("json_quote", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonStr(JsonStrKind::Quote)))),
+    line("json_remove", 2, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Remove)))),
+    line("json_replace", 3, MANY, Args::Odd, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Replace)))),
+    line("json_schema_valid", 2, 2, Args::Any, Some(|| Box::new(ItemFuncJsonSchema::new(false)))),
+    line("json_schema_validation_report", 2, 2, Args::Any, Some(|| Box::new(ItemFuncJsonSchema::new(true)))),
+    line("json_search", 3, MANY, Args::Any, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Search)))),
+    line("json_set", 3, MANY, Args::Odd, Some(|| Box::new(ItemJsonFunc::new(JsonKind::Set)))),
+    line("json_storage_free", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::StorageFree)))),
+    line("json_storage_size", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::StorageSize)))),
+    line("json_type", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonStr(JsonStrKind::Type)))),
+    line("json_unquote", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonStr(JsonStrKind::Unquote)))),
+    line("json_valid", 1, 1, Args::Any, Some(|| Box::new(ItemFuncJsonInt::new(JsonIntKind::Valid)))),
     line("last_day", 1, 1, Args::Any, Some(|| Box::new(ItemFuncLastDay))),
     line("last_insert_id", 0, 1, Args::Any, Some(|| Box::new(ItemFuncLastInsertId))),
     line("lcase", 1, 1, Args::Any, Some(|| Box::new(ItemStrConv { upper: false }))),
@@ -255,8 +257,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("pi", 0, 0, Args::Any, None),
     line("pow", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPow))),
     line("power", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPow))),
-    line("ps_current_thread_id", 0, 0, Args::Any, None),
-    line("ps_thread_id", 1, 1, Args::Any, None),
+    line("ps_current_thread_id", 0, 0, Args::Any, Some(|| Box::new(ItemFuncPfsThreadId { current: true }))),
+    line("ps_thread_id", 1, 1, Args::Any, Some(|| Box::new(ItemFuncPfsThreadId { current: false }))),
     line("quote", 1, 1, Args::Any, Some(|| Box::new(ItemFuncQuote))),
     line("radians", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnits::radians()))),
     line("rand", 0, 1, Args::Any, Some(|| Box::<ItemFuncRand>::default())),
@@ -480,6 +482,19 @@ pub fn create_native(
             let time = cx.items.add(Item::func(imp, [time]));
             let format_func = Box::new(ItemFuncDateFormat { is_time_format: false });
             return Ok(cx.items.add(Item::func(format_func, [time, format])));
+        }
+        _ => {}
+    }
+    match (builder.name, &args[..]) {
+        // `Json_length_instantiator`: of a part of the document.
+        ("json_length", &[doc, path]) => {
+            let extract = Box::new(ItemJsonFunc::new(JsonKind::Extract));
+            args = vec![cx.items.add(Item::func(extract, [doc, path]))];
+        }
+        ("json_merge", _) => {
+            let values = ["JSON_MERGE".into(), "JSON_MERGE_PRESERVE/JSON_MERGE_PATCH".into()];
+            cx.thd
+                .push_warning(session::Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, &values);
         }
         _ => {}
     }
