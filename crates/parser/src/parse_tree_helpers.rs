@@ -7,16 +7,21 @@
 use crate::error::{ErrorArg, Message, Reported};
 use crate::json_syntax_check::{JsonError, check_json_syntax};
 use crate::lex_string::LexString;
+use crate::lex_user::LexUser;
 use crate::parse_location::Pos;
 use crate::parse_tree_column_attrs::*;
+use crate::parse_tree_dml::*;
+use crate::parse_tree_hints::PtHintList;
 use crate::parse_tree_items::*;
 use crate::parse_tree_node_base::Node;
 use crate::parse_tree_nodes::*;
+use crate::parse_tree_set::*;
+use crate::parse_tree_show::*;
 use crate::parse_tree_window::PtWindow;
 use crate::reported;
 use crate::sql_lex;
 use crate::sql_parse::Parser;
-use crate::statement::{PartialTree, Statement};
+use crate::statement::*;
 use errors::*;
 use mysys::my_strtoll10::my_strtoll10;
 use smallvec::SmallVec;
@@ -301,6 +306,199 @@ fn check_table_name(name: &[u8]) -> IdentNameCheck {
     }
 }
 
+/// `ErrConvString` of a string in `utf8mb3`.
+fn err_conv_string(s: &[u8]) -> Vec<u8> {
+    let mut shown = Vec::new();
+    let cs = my_charset_utf8mb3_general_ci;
+    let room = cs.well_formed_len(&s[..s.len().min(511)], usize::MAX).0;
+    strings::copy_and_convert(&mut shown, cs, &s[..room], cs);
+    c_str(&shown).to_vec()
+}
+
+/// `check_string_char_length` without an error.
+pub(crate) fn is_longer_than(s: &[u8], max_char_length: usize) -> bool {
+    let (well_formed, wrong) = my_charset_utf8mb3_general_ci.well_formed_len(s, max_char_length);
+    wrong || well_formed != s.len()
+}
+
+/// `check_string_char_length`; `what` is a message that names the string.
+pub(crate) fn check_string_char_length(s: &[u8], what: u32, max_char_length: usize) -> Result<()> {
+    match is_longer_than(s, max_char_length) {
+        true => Err(wrong_string_length(s, what, max_char_length)),
+        false => Ok(()),
+    }
+}
+
+/// `check_string_byte_length`
+pub(crate) fn check_string_byte_length(s: &[u8], what: u32, max_byte_length: usize) -> Result<()> {
+    match s.len() > max_byte_length {
+        true => Err(wrong_string_length(s, what, max_byte_length)),
+        false => Ok(()),
+    }
+}
+
+fn wrong_string_length(s: &[u8], what: u32, most: usize) -> Reported {
+    let args = vec![
+        (&err_conv_string(s)[..]).into(),
+        ErrorArg::Text(what),
+        (most as i64).into(),
+    ];
+    crate::error::my_error(ER_WRONG_STRING_LENGTH, args)
+}
+
+/// `check_column_name`: whether the name is a wrong one.
+pub(crate) fn check_column_name(name: &[u8]) -> bool {
+    let (well_formed, wrong) = my_charset_utf8mb3_general_ci.well_formed_len(name, usize::MAX);
+    let name = c_str(name);
+    wrong
+        || well_formed < name.len()
+        || name.last().is_none_or(|c| matches!(c, b' ' | b'\t'..=b'\r'))
+        || my_charset_utf8mb3_general_ci.numchars(name) > NAME_CHAR_LEN
+}
+
+/// `old_or_new_charset_name`
+pub(crate) fn old_or_new_charset_name(name: &[u8]) -> Result<&'static CharsetInfo> {
+    // `old_conv`; its other names stand for character sets that are gone too.
+    const OLD: [(&[u8], &[u8]); 7] = [
+        (b"cp1251_koi8", b"cp1251"),
+        (b"cp1250_latin2", b"cp1250"),
+        (b"kam_latin2", b"keybcs2"),
+        (b"mac_latin2", b"macroman"),
+        (b"macce_latin2", b"macce"),
+        (b"koi8_cp1251", b"koi8r"),
+        (b"koi8_ukr_win1251ukr", b"koi8u"),
+    ];
+    let old = || {
+        let (_, new) = OLD.iter().find(|(old, _)| old.eq_ignore_ascii_case(c_str(name)))?;
+        sql_lex::get_charset_by_csname(new)
+    };
+    sql_lex::get_charset_by_csname(name)
+        .or_else(old)
+        .ok_or_else(|| reported!(ER_UNKNOWN_CHARACTER_SET, c_str(name)))
+}
+
+/// `size_number: IDENT_sys`: a number with one of the letters `k`, `m`, `g`.
+pub(crate) fn size_number(text: &[u8]) -> Result<u64> {
+    let wrong = || reported!(ER_WRONG_SIZE_NUMBER);
+    let digits = text.iter().take_while(|c| c.is_ascii_digit()).count();
+    let shift = match text[digits..] {
+        [b'g' | b'G'] => 30,
+        [b'm' | b'M'] => 20,
+        [b'k' | b'K'] => 10,
+        _ => return Err(wrong()),
+    };
+    let prefix = my_strtoll10(&text[..digits]).value;
+    match prefix >> 31 {
+        0 => Ok((prefix as u64) << shift),
+        _ => Err(reported!(ER_SIZE_OVERFLOW_ERROR)),
+    }
+}
+
+/// `LEX::set_channel_name`: names of channels are in lower case.
+pub(crate) fn channel_name(name: Option<LexString>) -> Option<LexString> {
+    name.map(|name| {
+        let mut name = name.to_vec();
+        my_charset_utf8mb3_general_ci.casedn(&mut name);
+        name.into()
+    })
+}
+
+/// `Table_ident::change_db`
+pub(crate) fn change_db(mut table: Box<TableIdent>, db: Option<LexString>) -> Box<TableIdent> {
+    if db.is_some() {
+        table.db = db;
+    }
+    table
+}
+
+/// The values of `SET`, whose first one is `head`.
+pub(crate) fn option_values(head: PtOptionValue, tail: Vec<PtOptionValue>) -> PtStartOptionValueList {
+    let mut values = vec![head];
+    values.extend(tail);
+    PtStartOptionValueList::Values(values)
+}
+
+/// `PT_alter_user_default_role`
+pub(crate) fn default_role(
+    if_exists: bool,
+    users: Vec<LexUser>,
+    roles: Vec<LexUser>,
+    role_type: RoleEnum,
+) -> Box<Statement> {
+    Box::new(Statement::AlterUserDefaultRole {
+        if_exists,
+        users,
+        roles,
+        role_type,
+    })
+}
+
+/// `opt_explain_options`: `INTO` needs an explicit `FORMAT = JSON`.
+pub(crate) fn explain_options(
+    is_analyze: bool,
+    explain_format_type: Option<ExplainFormatType>,
+    explain_into_variable_name: Option<LexString>,
+) -> Result<Box<ExplainOptions>> {
+    let into = explain_into_variable_name.filter(|name| !name.is_empty());
+    match explain_format_type {
+        None if into.is_some() => return Err(reported!(ER_EXPLAIN_INTO_IMPLICIT_FORMAT_NOT_SUPPORTED)),
+        Some(format) if into.is_some() && format != ExplainFormatType::Json => {
+            return Err(reported!(ER_EXPLAIN_INTO_FORMAT_NOT_SUPPORTED, format.name()));
+        }
+        _ => {}
+    }
+    Ok(Box::new(ExplainOptions {
+        is_analyze,
+        explain_format_type,
+        explain_into_variable_name: into,
+    }))
+}
+
+/// `REPLACE`
+pub(crate) fn replace(
+    pos: Pos,
+    opt_hints: Option<Box<PtHintList>>,
+    lock_option: LockOption,
+    table_ident: TableIdent,
+    opt_use_partition: Option<Vec<LexString>>,
+    (column_list, source): (Args, InsertSource),
+) -> Box<PtInsert> {
+    Box::new(PtInsert {
+        pos,
+        is_replace: true,
+        opt_hints,
+        lock_option,
+        ignore: false,
+        table_ident,
+        opt_use_partition,
+        column_list,
+        source,
+        opt_values_table_alias: None,
+        opt_values_column_list: Vec::new(),
+        opt_on_duplicate: None,
+    })
+}
+
+/// What the options of one `RESET` add to `LEX`.
+#[derive(Default)]
+pub struct ResetOptions {
+    pub type_: u32,
+    pub replica_all: bool,
+    pub channel_name: Option<LexString>,
+    pub next_binlog_file_nr: Option<u64>,
+}
+
+impl ResetOptions {
+    pub(crate) fn merge(&mut self, next: ResetOptions) {
+        self.type_ |= next.type_;
+        if next.type_ == REFRESH_REPLICA {
+            self.replica_all = next.replica_all;
+            self.channel_name = next.channel_name;
+        }
+        self.next_binlog_file_nr = next.next_binlog_file_nr.or(self.next_binlog_file_nr);
+    }
+}
+
 /// The text of a message as MySQL's `%s` takes it: up to a NUL.
 pub(crate) fn c_str(s: &[u8]) -> &[u8] {
     s.split(|&c| c == 0).next().unwrap()
@@ -312,6 +510,7 @@ impl Parser<'_> {
         self.lip.push_warning(Message {
             code,
             text,
+            format: None,
             args: vec![],
         });
     }
@@ -331,10 +530,62 @@ impl Parser<'_> {
         self.lip.parse_error_at(self.lip.tok_start(), ErrorArg::Text(text))
     }
 
+    /// `THD::syntax_error_at(pos, text)`
+    pub(crate) fn syntax_error_text(&self, pos: Pos, text: &str) -> Reported {
+        self.lip.parse_error_at(pos.raw.start, text.into())
+    }
+
+    /// An error of `make_cmd()`.
+    pub(crate) fn defer_error(&mut self, error: Reported) {
+        self.deferred.get_or_insert(error);
+    }
+
+    /// `ER_SP_BADSTATEMENT`: a statement that a stored program cannot have.
+    pub(crate) fn not_in_stored_program(&self, what: &str) -> Result<()> {
+        match self.in_stored_program() {
+            true => Err(reported!(ER_SP_BADSTATEMENT, what)),
+            false => Ok(()),
+        }
+    }
+
+    /// `ER_WARN_LEGACY_SYNTAX_CONVERTED`
+    pub(crate) fn legacy_syntax_converted(&mut self, old: &str, new: &str) {
+        let message = Message::new(ER_WARN_LEGACY_SYNTAX_CONVERTED, vec![old.into(), new.into()]);
+        self.lip.push_warning(message);
+    }
+
+    /// `xid`
+    pub(crate) fn xid(&self, format_id: u64, gtrid: LexString, bqual: LexString) -> Result<Box<Xid>> {
+        const MAXGTRIDSIZE: usize = 64;
+        const MAXBQUALSIZE: usize = 64;
+        match i64::try_from(format_id) {
+            Ok(format_id) if gtrid.len() <= MAXGTRIDSIZE && bqual.len() <= MAXBQUALSIZE => Ok(Box::new(Xid {
+                format_id,
+                gtrid,
+                bqual,
+            })),
+            _ => Err(self.syntax_error()),
+        }
+    }
+
+    /// `sp_pcontext::find_variable` in the stored program around.
+    pub(crate) fn find_sp_variable(&self, _name: &[u8]) -> bool {
+        false
+    }
+
+    /// `is_any_transition_variable_prefix`: `NEW` or `OLD` in a trigger.
+    pub(crate) fn is_transition_variable_prefix(&self, _prefix: &[u8]) -> bool {
+        false
+    }
+
+    /// `SET NEW.x = ...`, `SET OLD.x = ...` in a trigger.
+    pub(crate) fn check_transition_variable(&self, _prefix: &[u8], _expr_pos: Pos, _has_expr: bool) -> Result<()> {
+        Ok(())
+    }
+
     /// `sql_statement: END_OF_INPUT`
     pub(crate) fn empty_query(&self) -> Result<()> {
-        // The bootstrap thread of MySQL may send nothing.
-        match self.lip.has_comment {
+        match self.lip.has_comment || self.bootstrap_system_thread {
             true => Ok(()),
             false => Err(reported!(ER_EMPTY_QUERY)),
         }
@@ -405,6 +656,7 @@ impl Parser<'_> {
             self.lip.push_warning(Message {
                 code: ER_INVALID_CHARACTER_STRING,
                 text: ER_CANNOT_CONVERT_STRING,
+                format: None,
                 args,
             });
         }
@@ -573,7 +825,7 @@ impl Parser<'_> {
     }
 
     /// Whether a stored program is being parsed; its blocks have no nodes yet.
-    fn in_stored_program(&self) -> bool {
+    pub(crate) fn in_stored_program(&self) -> bool {
         false
     }
 

@@ -419,6 +419,7 @@ impl<'a> LexInputStream<'a> {
         self.push_warning(Message {
             code: ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT,
             text: ER_WARN_DEPRECATED_NESTED_COMMENT_SYNTAX,
+            format: None,
             args: vec![],
         });
     }

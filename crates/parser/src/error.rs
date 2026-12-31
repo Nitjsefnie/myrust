@@ -9,6 +9,7 @@ use errors::Arg;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorArg {
     Int(i64),
+    Uint(u64),
     Str(Box<[u8]>),
     /// The text of another message, `ER_THD(thd, code)`.
     Text(u32),
@@ -29,6 +30,11 @@ impl From<&crate::LexString> for ErrorArg {
         ErrorArg::Str(s.as_bytes().into())
     }
 }
+impl From<u64> for ErrorArg {
+    fn from(n: u64) -> Self {
+        ErrorArg::Uint(n)
+    }
+}
 impl From<i64> for ErrorArg {
     fn from(n: i64) -> Self {
         ErrorArg::Int(n)
@@ -40,12 +46,19 @@ pub struct Message {
     pub code: u32,
     /// Whose text it has: `code`, but for a few warnings.
     pub text: u32,
+    /// A text of its own, `my_printf_error(code, format)`.
+    pub format: Option<&'static str>,
     pub args: Vec<ErrorArg>,
 }
 
 impl Message {
     pub fn new(code: u32, args: Vec<ErrorArg>) -> Message {
-        Message { code, text: code, args }
+        Message {
+            code,
+            text: code,
+            format: None,
+            args,
+        }
     }
 
     /// The whole message in a language of `errors::LANGUAGES`.
@@ -55,11 +68,13 @@ impl Message {
             .iter()
             .map(|arg| match arg {
                 ErrorArg::Int(n) => Arg::Int(*n),
+                ErrorArg::Uint(n) => Arg::Uint(*n),
                 ErrorArg::Str(s) => Arg::Str(s),
                 ErrorArg::Text(code) => Arg::Str(errors::text_in(*code, language).as_bytes()),
             })
             .collect();
-        errors::format(errors::text_in(self.text, language), &args)
+        let format = self.format.unwrap_or_else(|| errors::text_in(self.text, language));
+        errors::format(format, &args)
     }
 
     pub fn to_text(&self) -> Vec<u8> {

@@ -521,6 +521,10 @@ pub enum PtExprKind {
     UserVariable {
         name: LexString,
     },
+    /// `Item_user_var_as_out_param(name)`: `@a` in the list of `LOAD DATA`.
+    UserVarAsOutParam {
+        name: LexString,
+    },
     /// `PTI_variable_aux_set_var(name, value)`: `@a := value`
     VariableAuxSetVar {
         name: LexString,
@@ -813,6 +817,7 @@ impl PtExpr {
             | TemporalLiteral { .. }
             | Param { .. }
             | UserVariable { .. }
+            | UserVarAsOutParam { .. }
             | GetSystemVariable { .. }
             | IntSplocal { .. }
             | LimitOptionIdent { .. }

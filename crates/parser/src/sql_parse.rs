@@ -67,6 +67,8 @@ pub struct ParserOptions<'a> {
     pub client_no_schema: bool,
     /// The definition of a JSON duality view that is stored already, or a condition for one.
     pub parsing_json_duality_view: bool,
+    /// The session starts the server (`THD::is_bootstrap_system_thread`): it may send nothing.
+    pub bootstrap_system_thread: bool,
 }
 
 impl Default for ParserOptions<'_> {
@@ -83,6 +85,7 @@ impl Default for ParserOptions<'_> {
             lower_case_table_names: 0,
             client_no_schema: false,
             parsing_json_duality_view: false,
+            bootstrap_system_thread: false,
         }
     }
 }
@@ -97,6 +100,13 @@ pub(crate) struct Parser<'a> {
     pub parsing_json_duality_view: bool,
     /// `LEX::create_view_type` is `JSON_DUALITY_VIEW`.
     pub create_json_duality_view: bool,
+    pub bootstrap_system_thread: bool,
+    /// `LEX::contains_plaintext_password`
+    pub contains_plaintext_password: bool,
+    /// `LEX::query_tables` is not empty, for `FLUSH TABLES`.
+    pub has_query_tables: bool,
+    /// The first error of `make_cmd()`, which comes after a syntax error anywhere in the statement.
+    pub deferred: Option<Reported>,
     /// Where the parameters stand in the raw text.
     pub param_list: Vec<u32>,
     pub statement: Statement,
@@ -109,6 +119,8 @@ pub struct Parsed {
     /// Where each `?` stands in the raw text.
     pub param_list: Vec<u32>,
     pub warnings: Vec<Warning>,
+    /// The text must not come into a log as it is.
+    pub contains_plaintext_password: bool,
     /// Where the next statement begins, if there is one.
     pub next_statement: Option<usize>,
     /// How to get the text without version comments, in which `Pos::cpp` counts.
@@ -128,6 +140,10 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         parsing_json_duality_view: options.parsing_json_duality_view
             || options.selector == GrammarSelector::DerivedExpr,
         create_json_duality_view: false,
+        bootstrap_system_thread: options.bootstrap_system_thread,
+        contains_plaintext_password: false,
+        has_query_tables: false,
+        deferred: None,
         param_list: Vec::new(),
         statement: Statement::Empty,
     };
@@ -140,13 +156,14 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         |p, at| Err::<(), Reported>(p.lip.parse_error_at(at.raw.start, ErrorArg::Text(ER_SYNTAX_ERROR))),
     );
     let warnings = std::mem::take(&mut parser.lip.warnings);
-    match result {
+    match result.and_then(|()| parser.deferred.take().map_or(Ok(()), |error| Err(Stop::Abort(error)))) {
         Ok(()) => {
             let (cpp, patches) = parser.lip.take_cpp();
             Ok(Parsed {
                 statement: parser.statement,
                 param_list: parser.param_list,
                 warnings,
+                contains_plaintext_password: parser.contains_plaintext_password,
                 next_statement: parser.lip.found_semicolon.map(|at| at as usize),
                 cpp,
                 patches,
