@@ -4050,14 +4050,14 @@ alter_user_stmt:
             })));
           }
         | alter_user_command user_func identified_by_random_password opt_replace_password opt_retain_current_password
-          { $$ = alter_one_user($1, $2.with_password($3, $4, $5)); }
+          { $$ = alter_one_user($1, *$2.with_password(*$3, $4, $5)); }
         | alter_user_command user_func identified_by_password opt_replace_password opt_retain_current_password
-          { $$ = alter_one_user($1, $2.with_password($3, $4, $5)); }
+          { $$ = alter_one_user($1, *$2.with_password(*$3, $4, $5)); }
         | alter_user_command user_func DISCARD_SYM OLD_SYM PASSWORD
           {
             let mut user = $2;
             user.discard_old_password = true;
-            $$ = alter_one_user($1, user);
+            $$ = alter_one_user($1, *user);
           }
         | alter_user_command user DEFAULT_SYM ROLE_SYM ALL
           { $$ = default_role($1, vec![*$2], Vec::new(), RoleEnum::All); }
@@ -4065,8 +4065,8 @@ alter_user_stmt:
           { $$ = default_role($1, vec![*$2], Vec::new(), RoleEnum::None); }
         | alter_user_command user DEFAULT_SYM ROLE_SYM role_list
           { $$ = default_role($1, vec![*$2], $5, RoleEnum::Name); }
-        | alter_user_command user opt_user_registration { $$ = alter_one_user($1, $2.with_factors(vec![*$3])); }
-        | alter_user_command user_func opt_user_registration { $$ = alter_one_user($1, $2.with_factors(vec![*$3])); }
+        | alter_user_command user opt_user_registration { $$ = alter_one_user($1, *$2.with_factors(vec![*$3])); }
+        | alter_user_command user_func opt_user_registration { $$ = alter_one_user($1, *$2.with_factors(vec![*$3])); }
         ;
 
 opt_replace_password:
@@ -9292,18 +9292,18 @@ opt_initial_auth:
 
 alter_user:
           user identified_by_password REPLACE_SYM TEXT_STRING_password opt_retain_current_password
-          { $$ = $1.with_password($2, Some($4), $5); }
+          { $$ = $1.with_password(*$2, Some($4), $5); }
         | user identified_with_plugin_by_password REPLACE_SYM TEXT_STRING_password opt_retain_current_password
-          { $$ = $1.with_password($2, Some($4), $5); }
-        | user identified_by_password opt_retain_current_password { $$ = $1.with_password($2, None, $3); }
-        | user identified_by_random_password opt_retain_current_password { $$ = $1.with_password($2, None, $3); }
+          { $$ = $1.with_password(*$2, Some($4), $5); }
+        | user identified_by_password opt_retain_current_password { $$ = $1.with_password(*$2, None, $3); }
+        | user identified_by_random_password opt_retain_current_password { $$ = $1.with_password(*$2, None, $3); }
         | user identified_by_random_password REPLACE_SYM TEXT_STRING_password opt_retain_current_password
-          { $$ = $1.with_password($2, Some($4), $5); }
-        | user identified_with_plugin { $$ = $1.with_password($2, None, false); }
-        | user identified_with_plugin_as_auth opt_retain_current_password { $$ = $1.with_password($2, None, $3); }
-        | user identified_with_plugin_by_password opt_retain_current_password { $$ = $1.with_password($2, None, $3); }
+          { $$ = $1.with_password(*$2, Some($4), $5); }
+        | user identified_with_plugin { $$ = $1.with_password(*$2, None, false); }
+        | user identified_with_plugin_as_auth opt_retain_current_password { $$ = $1.with_password(*$2, None, $3); }
+        | user identified_with_plugin_by_password opt_retain_current_password { $$ = $1.with_password(*$2, None, $3); }
         | user identified_with_plugin_by_random_password opt_retain_current_password
-          { $$ = $1.with_password($2, None, $3); }
+          { $$ = $1.with_password(*$2, None, $3); }
         | user opt_discard_old_password
           {
             $$ = $1;

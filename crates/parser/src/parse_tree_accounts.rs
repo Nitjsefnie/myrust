@@ -315,11 +315,11 @@ impl LexUser {
     /// The password of `ALTER USER`.
     pub(crate) fn with_password(
         mut self: Box<Self>,
-        auth: Box<LexMfa>,
+        auth: LexMfa,
         current_auth: Option<LexString>,
         retain_current_password: bool,
     ) -> Box<LexUser> {
-        self.first_factor_auth_info = *auth;
+        self.first_factor_auth_info = auth;
         self.current_auth = current_auth;
         self.retain_current_password = retain_current_password;
         self

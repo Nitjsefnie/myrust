@@ -530,10 +530,10 @@ pub(crate) fn static_privilege(errpos: Pos, grant: u32, columns: Vec<LexString>)
 }
 
 /// `ALTER USER` of one account, without the clauses for all.
-pub(crate) fn alter_one_user(if_exists: bool, user: Box<LexUser>) -> Box<Statement> {
+pub(crate) fn alter_one_user(if_exists: bool, user: LexUser) -> Box<Statement> {
     Box::new(Statement::AlterUser(Box::new(UserStatement {
         if_exists,
-        users: vec![*user],
+        users: vec![user],
         ..Default::default()
     })))
 }
