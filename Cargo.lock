@@ -284,10 +284,12 @@ dependencies = [
  "errors",
  "handler",
  "item",
+ "mysys",
  "parser",
  "protocol",
  "query",
  "session",
+ "strings",
 ]
 
 [[package]]

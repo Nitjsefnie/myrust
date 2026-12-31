@@ -572,7 +572,7 @@ impl Resolver<'_> {
     }
 
     /// `Query_block::resolve_limits`
-    fn resolve_limits(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub fn resolve_limits(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         let limits = [self.lex[block].offset_limit, self.lex[block].select_limit];
         for mut item in limits.into_iter().flatten() {
             self.fix_fields(&mut item)?;

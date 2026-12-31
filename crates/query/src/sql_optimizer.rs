@@ -53,7 +53,7 @@ impl Resolver<'_> {
     }
 
     /// `Query_expression::set_limit`: `select_limit_cnt` has the offset in it.
-    fn set_limit(&mut self, expression: QueryExpressionId, provider: QueryBlockId) -> Result<(), Reported> {
+    pub fn set_limit(&mut self, expression: QueryExpressionId, provider: QueryBlockId) -> Result<(), Reported> {
         let (offset, limit) = (self.lex[provider].offset_limit, self.lex[provider].select_limit);
         let default = match self.lex[provider].m_use_select_limit {
             true => self.thd.variables.sql_select_limit,

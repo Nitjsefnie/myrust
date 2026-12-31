@@ -3,9 +3,9 @@
 
 //! Runs the statements of a COM_QUERY one after the other.
 
-use crate::{Sql, sql_select};
+use crate::{Sql, set_var, sql_error, sql_select};
 use errors::ER_NOT_SUPPORTED_YET;
-use parser::{Parsed, ParserOptions, Statement};
+use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Protocol, PsParam};
 use query::{parse_sql, parser_options};
@@ -72,7 +72,10 @@ fn mysql_execute_command(
     keep_conditions: bool,
 ) -> Result<(), Reported> {
     thd.da().reset_status();
-    if !keep_conditions {
+    // `DA_KEEP_DIAGNOSTICS`: these show the conditions of the statement before.
+    let shows_conditions = matches!(&parsed.statement, Statement::Show(show) if matches!(**show,
+        PtShow::Warnings { .. } | PtShow::Errors { .. } | PtShow::CountWarnings | PtShow::CountErrors));
+    if !keep_conditions && !shows_conditions {
         thd.da().reset_conditions();
     }
     if let Some(command) = sql_command(&parsed.statement) {
@@ -91,8 +94,21 @@ fn mysql_execute_command(
         }
         Statement::Select(select) => sql_select::execute(command, *select, Sqlcom::Select),
         Statement::Do(select) => sql_select::execute(command, *select, Sqlcom::Do),
+        Statement::Set(set) => set_var::execute(command, *set),
+        Statement::Show(show) => match *show {
+            PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
+            PtShow::Errors { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, true),
+            show => {
+                // The name of the variant is the name of the statement.
+                let name = format!("{show:?}");
+                let end = name.find(|c: char| !c.is_alphanumeric()).unwrap_or(name.len());
+                let what = format!("SHOW {}", &name[..end]);
+                Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.as_str().into()]))
+            }
+        },
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
+        _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
     };
     if thd.shared.killed() != KilledState::NotKilled {
         thd.check_killed()?;
@@ -106,6 +122,12 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Empty => Sqlcom::EmptyQuery,
         Statement::Select(_) => Sqlcom::Select,
         Statement::Do(_) => Sqlcom::Do,
-        Statement::Todo(_) | Statement::Partial(_) => return None,
+        Statement::Set(_) => Sqlcom::SetOption,
+        Statement::Show(show) => match **show {
+            PtShow::Warnings { .. } | PtShow::CountWarnings => Sqlcom::ShowWarns,
+            PtShow::Errors { .. } | PtShow::CountErrors => Sqlcom::ShowErrors,
+            _ => return None,
+        },
+        _ => return None,
     })
 }
