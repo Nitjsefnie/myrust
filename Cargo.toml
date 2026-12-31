@@ -27,6 +27,7 @@ parser = { path = "crates/parser" }
 session = { path = "crates/session" }
 smallvec = "2.0"
 item = { path = "crates/item" }
+json = { path = "crates/json" }
 protocol = { path = "crates/protocol" }
 query = { path = "crates/query" }
 sql = { path = "crates/sql" }

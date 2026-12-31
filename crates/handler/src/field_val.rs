@@ -18,7 +18,7 @@ use strings::*;
 
 type Status = TypeConversionStatus;
 
-/// What JSON and geometry wait for their crates with.
+/// What a geometry waits for its crate with.
 #[cold]
 fn not_supported(thd: &mut Thd, what: &str) -> Reported {
     thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[what.into()])
@@ -45,11 +45,12 @@ impl Field {
             FieldKind::Bit { .. } | FieldKind::BitAsChar => self.bit_store_str(thd, row, from),
             FieldKind::Vector => self.vector_store(thd, row, from, cs),
             FieldKind::Null => Status::Ok,
-            // shortcut: no text of JSON, no check of a geometry, until crates `json` and `gis` are there.
-            FieldKind::Json | FieldKind::TypedArray { .. } => {
-                let _ = not_supported(thd, "JSON");
+            FieldKind::Json => self.json_store_str(thd, row, from, cs),
+            FieldKind::TypedArray { .. } => {
+                let _ = not_supported(thd, "a multi-valued key");
                 Status::ErrBadValue
             }
+            // shortcut: no check of a geometry, until crate `gis` is there.
             FieldKind::Geometry { .. } => {
                 let _ = if from.len() < 13 {
                     self.set_blob_data(row, b"");
@@ -346,7 +347,7 @@ impl Field {
             FieldKind::Bit { .. } | FieldKind::BitAsChar => Ok(self.bit_val(row) as i64),
             FieldKind::Geometry { .. } => self.longstr_val_int(thd, row),
             FieldKind::Null => Ok(0),
-            _ => Err(not_supported(thd, "JSON")),
+            _ => self.json_val_int(thd, row),
         }
     }
 
@@ -361,7 +362,7 @@ impl Field {
             FieldKind::Bit { .. } | FieldKind::BitAsChar => Ok(self.bit_val(row) as f64),
             FieldKind::Geometry { .. } => self.longstr_val_real(thd, row),
             FieldKind::Null => Ok(0.0),
-            _ => Err(not_supported(thd, "JSON")),
+            _ => self.json_val_real(thd, row),
         }
     }
 
@@ -372,7 +373,7 @@ impl Field {
             FieldKind::Enum { .. } | FieldKind::Set { .. } => MyDecimal::from(self.enum_val(row) as i64),
             FieldKind::Bit { .. } | FieldKind::BitAsChar => self.bit_val_decimal(row),
             FieldKind::Null => MyDecimal::ZERO,
-            FieldKind::Json | FieldKind::TypedArray { .. } => return Err(not_supported(thd, "JSON")),
+            FieldKind::Json | FieldKind::TypedArray { .. } => return self.json_val_decimal(thd, row),
             _ => return self.longstr_val_decimal(thd, row),
         };
         thd.check_error()?;
@@ -391,7 +392,7 @@ impl Field {
                 buf.copy_from(&self.bit_val(row).to_be_bytes()[8 - length..], my_charset_bin);
             }
             FieldKind::Null => return Ok(b""),
-            FieldKind::Json | FieldKind::TypedArray { .. } => return Err(not_supported(thd, "JSON")),
+            FieldKind::Json | FieldKind::TypedArray { .. } => self.json_val_str(thd, row, buf)?,
             _ if self.is_num() => self.num_val_str(thd, self.ptr(row), buf),
             _ => self.temporal_val_str(thd, row, buf),
         }
@@ -401,7 +402,13 @@ impl Field {
 
     /// `val_str` into a string of its own.
     pub fn val_str_into(&self, thd: &mut Thd, row: &Record, out: &mut SqlString) -> Result<(), Reported> {
-        if self.is_num() || self.is_temporal() || matches!(self.kind, FieldKind::Set { .. } | FieldKind::Bit { .. }) {
+        if self.is_num()
+            || self.is_temporal()
+            || matches!(
+                self.kind,
+                FieldKind::Set { .. } | FieldKind::Bit { .. } | FieldKind::Json | FieldKind::TypedArray { .. }
+            )
+        {
             self.val_str(thd, row, out)?;
         } else {
             out.copy_from(self.val_str(thd, row, &mut SqlString::default())?, self.charset);
@@ -419,6 +426,7 @@ impl Field {
     /// `val_date`; `None` is NULL.
     pub fn val_date(&self, thd: &mut Thd, row: &Record, flags: MyTimeFlags) -> Result<Option<DateVal>, Reported> {
         match self.kind {
+            FieldKind::Json | FieldKind::TypedArray { .. } => self.json_val_date(thd, row, flags),
             _ if self.is_temporal() => Ok(self.temporal_val_date(thd, row, flags)),
             FieldKind::Year => Ok(Some(DateVal::new(self.num_val_int(thd, self.ptr(row))? as u32, 1, 1))),
             FieldKind::NewDecimal { .. } => {
@@ -447,6 +455,7 @@ impl Field {
         flags: MyTimeFlags,
     ) -> Result<Option<DatetimeVal>, Reported> {
         match self.kind {
+            FieldKind::Json | FieldKind::TypedArray { .. } => self.json_val_datetime(thd, row, flags),
             _ if self.is_temporal() => Ok(self.temporal_val_datetime(thd, row, flags)),
             FieldKind::Year => {
                 let year = self.num_val_int(thd, self.ptr(row))? as u32;
@@ -478,6 +487,7 @@ impl Field {
 
     pub fn val_time(&self, thd: &mut Thd, row: &Record) -> Result<Option<TimeVal>, Reported> {
         match self.kind {
+            FieldKind::Json | FieldKind::TypedArray { .. } => self.json_val_time(thd, row),
             _ if self.is_temporal() => Ok(Some(self.temporal_val_time(thd, row))),
             FieldKind::Year => Ok(Some(TimeVal::ZERO)),
             FieldKind::NewDecimal { .. } => {
@@ -589,6 +599,7 @@ impl Field {
                     a.cmp(b)
                 }
             }
+            FieldKind::Json => self.json_ref(a).compare(self.json_ref(b), None),
             _ if self.is_blob() => {
                 let (a, b) = (self.blob_data(a), self.blob_data(b));
                 a[..cut(a)].cmp(&b[..cut(b)])
@@ -675,7 +686,7 @@ impl Field {
                 put_key(to, &self.bit_val(row).to_be_bytes()[8 - length..])
             }
             FieldKind::Null => to.len(),
-            FieldKind::Json | FieldKind::TypedArray { .. } => todo!("sql/field.cc: Field_json::make_sort_key"),
+            FieldKind::Json | FieldKind::TypedArray { .. } => self.json_ref(row).make_sort_key(to).0,
             _ => {
                 let cs = self.charset;
                 let trunc_pos = trunc_pos.unwrap_or(self.char_length()) as usize;

@@ -193,6 +193,7 @@ version = "0.0.0"
 dependencies = [
  "error_log",
  "errors",
+ "json",
  "libc",
  "mysys",
  "session",
@@ -244,6 +245,7 @@ version = "0.0.0"
 dependencies = [
  "errors",
  "handler",
+ "json",
  "miniz_oxide",
  "mysys",
  "parser",
@@ -252,6 +254,16 @@ dependencies = [
  "session",
  "sha2",
  "smallvec 2.0.0",
+ "strings",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "json"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "mysys",
  "strings",
  "xxhash-rust",
 ]

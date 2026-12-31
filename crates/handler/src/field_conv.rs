@@ -49,6 +49,8 @@ pub enum ToStore {
     Default,
     /// Bytes in hexadecimal, for a number.
     HexNumber,
+    /// A JSON document in its binary form, for a JSON column.
+    Json,
 }
 
 /// `set_field_to_null`
@@ -178,6 +180,10 @@ pub fn read_field(
         to.result_type(),
         ItemResult::Int | ItemResult::Real | ItemResult::Decimal
     );
+    if (from_type, to_type) == (Json, Json) {
+        buf.copy_from(from.blob_data(row), my_charset_bin);
+        return ok(ToStore::Json);
+    }
     if to_type == Blob {
         from.val_str_into(thd, row, buf)?;
         return ok(ToStore::Str(from.charset));
@@ -215,6 +221,24 @@ pub fn read_field(
     }
     if temporal(from_type) && temporal(to_type) {
         return read_temporal(thd, from, row);
+    }
+    if from_type == Json {
+        let value = match to_type {
+            _ if to_type.is_integer() || to_type == Year => ToStore::Int(from.val_int(thd, row)?, from.is_unsigned()),
+            Newdecimal => ToStore::Decimal(from.val_decimal(thd, row)?),
+            Float | Double => ToStore::Real(from.val_real(thd, row)?),
+            // What is no date or time counts as zero.
+            Time => ToStore::Time(from.val_time(thd, row)?.unwrap_or_default(), 6),
+            Date | Newdate => ToStore::Date(from.val_date(thd, row, 0)?.unwrap_or_default()),
+            Datetime | Timestamp => {
+                let dt = from.val_datetime(thd, row, 0)?.unwrap_or(MysqlTime::ZERO_DATETIME);
+                ToStore::Datetime(dt, 6)
+            }
+            _ => ToStore::Same,
+        };
+        if !matches!(value, ToStore::Same) {
+            return ok(value);
+        }
     }
     let numbered = matches!(from_real, Enum | Set);
     if from.result_type() == ItemResult::String && (to.result_type() == ItemResult::String || !numbered) {
@@ -271,6 +295,7 @@ impl ToStore {
                 to.store_type(row, 0);
                 Status::Ok
             }
+            ToStore::Json => to.store_json_binary(thd, row, buf.as_bytes()),
             ToStore::HexNumber => store_hex_number(thd, to, row, buf.as_bytes()),
             _ => unreachable!("done above"),
         }

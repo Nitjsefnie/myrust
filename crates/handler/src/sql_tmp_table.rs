@@ -773,6 +773,9 @@ fn is_different(field: &Field, a: &Record, b: &Record) -> bool {
         (false, false) => {}
         (a, b) => return a != b,
     }
+    if matches!(field.kind, FieldKind::Json) {
+        return field.json_ref(a).compare(field.json_ref(b), None).is_ne();
+    }
     let (length_a, length_b) = (data(field, a).len(), data(field, b).len());
     if !field.is_text_key_type() && length_a != length_b {
         return true;
@@ -786,7 +789,7 @@ pub fn calc_field_hash(field: &Field, row: &Record, hash: &mut u64) {
     if field.is_null(row) {
         crc = (crc << 8).wrapping_add(511).wrapping_add(crc >> 24);
     } else if matches!(field.kind, FieldKind::Json) {
-        todo!("sql/sql_executor.cc: calc_field_hash of JSON");
+        crc = field.json_ref(row).make_hash_key(crc);
     } else if field.is_text_key_type() {
         let (mut seed1, mut seed2) = (0, 4);
         field.charset.hash_sort(data(field, row), &mut seed1, &mut seed2);
