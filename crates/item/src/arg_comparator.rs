@@ -143,12 +143,17 @@ impl ArgComparator {
                 if !coll.aggregate(&y, MY_COLL_FOR_COMPARISON) || coll.derivation == Derivation::None {
                     let args = [
                         x.collation.m_coll_name.into(),
-                        x.derivation.name().into(),
+                        derivation_name(x.derivation).into(),
                         y.collation.m_coll_name.into(),
-                        y.derivation.name().into(),
+                        derivation_name(y.derivation).into(),
                         name.into(),
                     ];
                     return Err(cx.thd.my_error(errors::ER_CANT_AGGREGATE_2COLLATIONS, &args));
+                }
+                for id in [l, r] {
+                    if cx.base(id).collation.collation != coll.collation {
+                        cx.items.disable_constant_propagation(id);
+                    }
                 }
                 Compare::String(coll.collation)
             }
@@ -231,7 +236,7 @@ impl ArgComparator {
         }
         Ok(Some(match &self.how {
             Compare::String(cs) => {
-                let (mut a, mut b) = (SqlString::default(), SqlString::default());
+                let (mut a, mut b) = (Buf::new(), Buf::new());
                 if cx.eval_string_arg(cs, left, &mut a)?.is_none() || cx.eval_string_arg(cs, right, &mut b)?.is_none() {
                     return Ok(None);
                 }
@@ -340,10 +345,11 @@ fn get_date_from_const(cx: &mut ResolveContext, date: ItemId, string: ItemId) ->
         if cx.eval().val_str(string, &mut text)?.is_none() {
             return Ok(None);
         }
-        let to = cx.base(date).clone();
-        let value = get_date_from_str(cx.thd, &text, &to)?;
+        let to = cx.base(date).data_type;
+        let name = cx.items[date].base.item_name.name.as_deref();
+        let value = get_date_from_str(cx.thd, &text, to, name)?;
         if value.is_none() {
-            let type_name = match to.data_type {
+            let type_name = match to {
                 FieldType::Date => "DATE",
                 FieldType::Datetime => "DATETIME",
                 _ => "TIMESTAMP",
@@ -370,7 +376,12 @@ fn get_date_from_const(cx: &mut ResolveContext, date: ItemId, string: ItemId) ->
 }
 
 /// `get_date_from_str`: `None` when the string is no date, after a warning that names the item it is compared with.
-fn get_date_from_str(thd: &mut session::Thd, text: &SqlString, compared_with: &ItemBase) -> Val<i64> {
+pub(crate) fn get_date_from_str(
+    thd: &mut session::Thd,
+    text: &SqlString,
+    data_type: FieldType,
+    name: Option<&[u8]>,
+) -> Val<i64> {
     let mut dt = MysqlTime::ZERO_DATETIME;
     let mut status = MysqlTimeStatus::default();
     let failed = session::sql_time::str_to_datetime(
@@ -392,13 +403,12 @@ fn get_date_from_str(thd: &mut session::Thd, text: &SqlString, compared_with: &I
         status.warnings = MYSQL_TIME_WARN_TRUNCATED;
     }
     if status.warnings > 0 {
-        let time_type = if compared_with.data_type == FieldType::Date {
+        let time_type = if data_type == FieldType::Date {
             TimestampType::Date
         } else {
             TimestampType::Datetime
         };
         let shown = ErrConvString::from_bytes(text.as_bytes(), text.charset());
-        let name = compared_with.item_name.name.as_deref();
         make_truncated_value_warning(thd, Severity::Warning, &shown, time_type, name)?;
     }
     Ok(good.then(|| TIME_to_longlong_datetime_packed(&dt)))
@@ -419,14 +429,13 @@ impl EvalContext<'_> {
             return self.val_date_temporal(id);
         }
         if item.result_type() == ItemResult::String {
-            let mut text = SqlString::default();
+            let mut text = Buf::new();
             if self.val_str(id, &mut text)?.is_none() {
                 return Ok(None);
             }
-            let items = self.items;
-            return Ok(Some(
-                get_date_from_str(self.thd, &text, &items[warn_item].base)?.unwrap_or(0),
-            ));
+            let warn = &self.items[warn_item].base;
+            let packed = get_date_from_str(self.thd, &text, warn.data_type, warn.item_name.name.as_deref())?;
+            return Ok(Some(packed.unwrap_or(0)));
         }
         let packed = self
             .val_datetime(id, 0)?
@@ -447,7 +456,7 @@ impl EvalContext<'_> {
         let time = if matches!(self.items[id].base.data_type, FieldType::Time | FieldType::Null) {
             self.val_time(id)?
         } else {
-            let mut text = SqlString::default();
+            let mut text = Buf::new();
             if self.val_str(id, &mut text)?.is_none() {
                 return Ok(None);
             }

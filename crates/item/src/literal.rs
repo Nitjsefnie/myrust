@@ -17,6 +17,7 @@ impl Item {
                 presentation: None,
                 cs_specified: false,
                 typed: false,
+                converted_from: None,
             }),
         }
     }

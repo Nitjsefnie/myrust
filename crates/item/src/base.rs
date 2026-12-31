@@ -8,54 +8,35 @@ use handler::{FieldType, ItemResult};
 use mysys::my_decimal::{my_decimal_length_to_precision, my_decimal_precision_to_length_no_truncation};
 use strings::CharsetInfo;
 use strings::MY_CS_PUREASCII;
-use strings::{my_charset_bin, my_charset_latin1, my_charset_utf8mb4_bin};
+use strings::{my_charset_bin, my_charset_utf8mb4_bin};
 
-/// `my_charset_numeric`: numbers, dates and times as text.
-#[allow(non_upper_case_globals)]
-pub const my_charset_numeric: &CharsetInfo = my_charset_latin1;
+pub use handler::{
+    DECIMAL_NOT_SPECIFIED, Derivation, MAX_DATE_WIDTH, MAX_DATETIME_WIDTH, MAX_FIELD_CHARLENGTH, MAX_TIME_WIDTH,
+    my_charset_numeric,
+};
 
 pub const DECIMAL_MAX_PRECISION: u32 = 65;
 pub const DECIMAL_MAX_SCALE: u32 = 30;
-/// The number of decimals is not fixed: a double, or no number at all.
-pub const DECIMAL_NOT_SPECIFIED: u8 = 31;
 pub const DATETIME_MAX_DECIMALS: u8 = 6;
 pub const MAX_BLOB_WIDTH: u32 = 16777216;
-pub const MAX_FIELD_CHARLENGTH: u32 = 255;
-pub const MAX_DATE_WIDTH: u32 = 10;
-pub const MAX_TIME_WIDTH: u32 = 10;
-pub const MAX_DATETIME_WIDTH: u32 = 19;
-pub const MAX_FLOAT_STR_LENGTH: usize = 12;
-pub const MAX_DOUBLE_STR_LENGTH: usize = 22;
+pub const MAX_FLOAT_STR_LENGTH: usize = handler::MAX_FLOAT_STR_LENGTH as usize;
+pub const MAX_DOUBLE_STR_LENGTH: usize = handler::MAX_DOUBLE_STR_LENGTH as usize;
 /// `Field::MAX_VARCHAR_WIDTH`, `Field::MAX_MEDIUM_BLOB_WIDTH`, `Field::MAX_LONG_BLOB_WIDTH`
 pub const MAX_VARCHAR_WIDTH: u32 = 65535;
 pub const MAX_MEDIUM_BLOB_WIDTH: u32 = (1 << 24) - 1;
 pub const MAX_LONG_BLOB_WIDTH: u32 = u32::MAX;
 const DBL_DIG: u32 = 15;
 
-/// `Derivation`: how strongly an expression holds its collation; the lowest wins.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Derivation {
-    Explicit = 0,
-    Implicit = 2,
-    Sysconst = 3,
-    Coercible = 4,
-    Numeric = 5,
-    Null = 6,
-    None = 7,
-}
-
-impl Derivation {
-    /// `DTCollation::derivation_name`
-    pub fn name(self) -> &'static str {
-        match self {
-            Derivation::Explicit => "EXPLICIT",
-            Derivation::Implicit => "IMPLICIT",
-            Derivation::Sysconst => "SYSCONST",
-            Derivation::Coercible => "COERCIBLE",
-            Derivation::Numeric => "NUMERIC",
-            Derivation::Null => "NULL",
-            Derivation::None => "NONE",
-        }
+/// `DTCollation::derivation_name`
+pub fn derivation_name(derivation: Derivation) -> &'static str {
+    match derivation {
+        Derivation::Explicit => "EXPLICIT",
+        Derivation::Implicit => "IMPLICIT",
+        Derivation::Sysconst => "SYSCONST",
+        Derivation::Coercible => "COERCIBLE",
+        Derivation::Numeric => "NUMERIC",
+        Derivation::Null => "NULL",
+        Derivation::None => "NONE",
     }
 }
 
@@ -452,6 +433,29 @@ impl ItemBase {
         self.collation = DTCollation::numeric();
         self.max_length = max_bits;
         self.unsigned_flag = true;
+    }
+
+    /// The part of `Item_field::set_field` that is about the type.
+    pub fn set_field_properties(&mut self, field: &handler::Field) {
+        self.nullable = field.is_nullable();
+        self.collation = DTCollation {
+            collation: field.charset,
+            derivation: field.derivation,
+            repertoire: field.repertoire() as u8,
+        };
+        self.data_type = field.field_type();
+        self.decimals = field.dec;
+        // The flag, since a BIT has it too.
+        self.unsigned_flag = field.flags & handler::UNSIGNED_FLAG != 0;
+        // `adjust_max_effective_column_length`
+        let sign = !field.is_unsigned() as u32;
+        let displayed = match self.data_type {
+            FieldType::Int24 => field.max_display_length() + sign,
+            FieldType::Long | FieldType::Tiny | FieldType::Short => field.max_display_length() - 1 + sign,
+            _ => field.max_display_length(),
+        };
+        let bytes = field.char_length().saturating_mul(field.charset.mbmaxlen);
+        self.max_length = bytes.max(displayed);
     }
 
     pub fn set_data_type_from_item(&mut self, item: &ItemBase) {

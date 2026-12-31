@@ -8,7 +8,7 @@
 //! the value as NULL and goes on.
 
 use crate::*;
-use handler::{FieldType, ItemResult};
+use handler::{Field, FieldType, ItemResult, Record};
 use mysys::my_decimal::*;
 use mysys::my_time::*;
 use session::sql_time::*;
@@ -403,9 +403,50 @@ impl CachedValue {
     }
 }
 
+/// The field that an item reads, and its row; `None`: it is NULL.
+#[inline]
+pub(crate) fn column<'t>(
+    tables: &'t OpenTables,
+    services: &'t dyn ExprServices,
+    items: &'t Items,
+    kind: &ItemKind,
+) -> Option<(&'t Field, &'t Record)> {
+    let of = |id: ItemId| match &items[items.real_item(id)].kind {
+        ItemKind::Field(f) => (f.table.expect("the column is resolved"), f.field_index),
+        _ => unreachable!("DEFAULT() and VALUES() are of a column"),
+    };
+    let (table, field_index, row) = match kind {
+        ItemKind::Field(f) => {
+            let table = &tables[f.table.expect("the column is resolved")];
+            if table.null_row {
+                return None;
+            }
+            (table, f.field_index, &table.record[0])
+        }
+        ItemKind::DefaultValue(Some(id)) => {
+            let (table, field_index) = of(*id);
+            (&tables[table], field_index, &tables[table].share.default_values)
+        }
+        ItemKind::InsertValue(id) => {
+            let (table, field_index) = of(*id);
+            (&tables[table], field_index, services.insert_values(tables, table))
+        }
+        ItemKind::TriggerField {
+            new_row, field_index, ..
+        } => {
+            let (table, row) = services.trigger_row(tables, *new_row);
+            (table, *field_index, row)
+        }
+        _ => unreachable!("no column"),
+    };
+    let field = &table.share.fields[field_index as usize];
+    (!field.is_null(row)).then_some((field, row))
+}
+
 /// Each value function: a function's own method, a column's field, or a value that lies in the item.
 macro_rules! by_class {
-    ($cx:ident, $id:ident, $what:literal, $f:ident, $base:ident => $func:expr, $v:ident => $value:expr, $kept:ident => $cached:expr, $r:ident => $recurse:expr) => {{
+    ($cx:ident, $id:ident, $what:literal, $f:ident, $base:ident => $func:expr, $v:ident => $value:expr, $kept:ident => $cached:expr, $r:ident => $recurse:expr,
+     $field:ident, $row:ident => $column:expr) => {{
         let items = $cx.items;
         let Item { base: $base, kind } = &items[$id];
         match kind {
@@ -469,12 +510,13 @@ macro_rules! by_class {
             ItemKind::TypeHolder(_) | ItemKind::Asterisk { .. } | ItemKind::DefaultValue(None) => {
                 unreachable!("{} of an item without a value", $what)
             }
-            ItemKind::Field(_)
+            kind @ (ItemKind::Field(_)
             | ItemKind::DefaultValue(Some(_))
             | ItemKind::InsertValue(_)
-            | ItemKind::TriggerField { .. } => {
-                todo!(concat!("sql/item.cc: Item_field::", $what))
-            }
+            | ItemKind::TriggerField { .. }) => match column($cx.tables, $cx.services, items, kind) {
+                Some(($field, $row)) => $column,
+                None => Ok(None),
+            },
         }
     }};
 }
@@ -483,17 +525,20 @@ macro_rules! by_class {
 impl EvalContext<'_> {
     pub fn val_int(&mut self, id: ItemId) -> Val<i64> {
         by_class!(self, id, "val_int", f, me => f.imp.val_int(self, me, &f.args), v => v.to_int(self, me),
-            v => v.cached_to_int(self, me), r => self.val_int(r))
+            v => v.cached_to_int(self, me), r => self.val_int(r),
+            field, row => field.val_int(self.thd, row).map(Some))
     }
 
     pub fn val_real(&mut self, id: ItemId) -> Val<f64> {
         by_class!(self, id, "val_real", f, me => f.imp.val_real(self, me, &f.args), v => Ok(v.to_real(self, me)),
-            v => Ok(v.cached_to_real(self, me)), r => self.val_real(r))
+            v => Ok(v.cached_to_real(self, me)), r => self.val_real(r),
+            field, row => field.val_real(self.thd, row).map(Some))
     }
 
     pub fn val_decimal(&mut self, id: ItemId) -> Val<MyDecimal> {
         by_class!(self, id, "val_decimal", f, me => f.imp.val_decimal(self, me, &f.args), v => Ok(v.to_decimal(self, me)),
-            v => Ok(v.cached_to_decimal(self, me)), r => self.val_decimal(r))
+            v => Ok(v.cached_to_decimal(self, me)), r => self.val_decimal(r),
+            field, row => field.val_decimal(self.thd, row).map(Some))
     }
 
     /// Writes the value into `out`, with its character set.
@@ -503,26 +548,45 @@ impl EvalContext<'_> {
             return Ok(Some(()));
         }
         by_class!(self, id, "val_str", f, me => f.imp.val_str(self, me, &f.args, out), v => Ok(v.write(self, me, out)),
-            v => Ok(v.cached_write(self, me, out)), r => self.val_str(r, out))
+            v => Ok(v.cached_write(self, me, out)), r => self.val_str(r, out),
+            field, row => field.val_str_into(self.thd, row, out).map(Some))
     }
 
     pub fn val_date(&mut self, id: ItemId, flags: u32) -> Val<DateVal> {
         by_class!(self, id, "val_date", f, me => f.imp.val_date(self, me, &f.args, flags), v => v.to_date(self, flags),
-            v => v.to_date(self, flags), r => self.val_date(r, flags))
+            v => v.to_date(self, flags), r => self.val_date(r, flags),
+            field, row => field.val_date(self.thd, row, flags))
     }
 
     pub fn val_datetime(&mut self, id: ItemId, flags: u32) -> Val<DatetimeVal> {
         by_class!(self, id, "val_datetime", f, me => f.imp.val_datetime(self, me, &f.args, flags),
-            v => v.to_datetime(self, flags), v => v.to_datetime(self, flags), r => self.val_datetime(r, flags))
+            v => v.to_datetime(self, flags), v => v.to_datetime(self, flags), r => self.val_datetime(r, flags),
+            field, row => field.val_datetime(self.thd, row, flags))
     }
 
     pub fn val_time(&mut self, id: ItemId) -> Val<TimeVal> {
         by_class!(self, id, "val_time", f, me => f.imp.val_time(self, me, &f.args), v => v.to_time(self),
-            v => v.to_time(self), r => self.val_time(r))
+            v => v.to_time(self), r => self.val_time(r),
+            field, row => field.val_time(self.thd, row))
     }
 
     /// `val_date_temporal`: a date and time as one number that orders as it does; the SQL mode decides which dates are none.
     pub fn val_date_temporal(&mut self, id: ItemId) -> Val<i64> {
+        let items = self.items;
+        match &items[id].kind {
+            kind @ ItemKind::Field(_) if items[id].base.is_temporal() => {
+                return Ok(column(self.tables, self.services, items, kind)
+                    .map(|(field, row)| field.val_date_temporal(self.thd, row, false)));
+            }
+            // `Item_datetime_with_ref`: whatever dates the SQL mode allows.
+            ItemKind::Literal(Literal {
+                value: CachedValue::Datetime(dt),
+                converted_from: Some(_),
+                ..
+            }) => return Ok(Some(TIME_to_longlong_datetime_packed(dt))),
+            ItemKind::Ref(r) if !self.is_null_row(r) => return self.val_date_temporal(items.ref_item(r)),
+            _ => {}
+        }
         let mode = self.thd.variables.sql_mode;
         let mut flags = 0;
         for (on, flag) in [
@@ -540,6 +604,13 @@ impl EvalContext<'_> {
 
     /// `get_timeval`: the moment in seconds since 1970; one that does not exist is 0, with a bit in `warnings`.
     pub fn get_timeval(&mut self, id: ItemId, warnings: &mut i32) -> Val<MyTimeval> {
+        let items = self.items;
+        if let kind @ ItemKind::Field(_) = &items[id].kind {
+            return Ok(match column(self.tables, self.services, items, kind) {
+                Some((field, row)) => Some(field.get_timestamp(self.thd, row, warnings)?.unwrap_or_default()),
+                None => None,
+            });
+        }
         let Some(dt) = self.val_datetime(id, 0)? else {
             return Ok(None);
         };
@@ -549,7 +620,7 @@ impl EvalContext<'_> {
     }
 
     /// An `Item_view_ref` whose row an outer join has filled up with NULL (`has_null_row`).
-    fn is_null_row(&self, r: &ItemRef) -> bool {
+    pub(crate) fn is_null_row(&self, r: &ItemRef) -> bool {
         matches!(r.kind, RefKind::View { first_inner_table: Some(table), .. } if self.tables[table].null_row)
     }
 
@@ -630,6 +701,7 @@ impl EvalContext<'_> {
                 self.is_null(items.ref_item(r))
             }
             ItemKind::Row(_) => Ok(false),
+            kind @ ItemKind::Field(_) => Ok(column(self.tables, self.services, items, kind).is_none()),
             _ => Ok(matches!(self.val_native(id)?, CachedValue::Null)),
         }
     }

@@ -1,8 +1,8 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/table.h.
 
-use crate::{CachedValue, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, Val};
-use handler::Table;
+use crate::{CachedValue, ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, Val};
+use handler::{Record, Table};
 use session::{Reported, Thd};
 
 /// The tables of a statement, by `TableId`: opened ones and the temporary ones of its execution.
@@ -50,6 +50,18 @@ pub trait ExprServices {
     /// The value of a variable of the stored program that runs (`Item_splocal::this_item`).
     fn sp_local(&self, _cx: &mut EvalContext, _offset: u32) -> Result<CachedValue, Reported> {
         unreachable!("a variable of a stored program is only read in one")
+    }
+    /// The row that `VALUES(col)` reads (`TABLE::insert_values`).
+    fn insert_values<'a>(&'a self, _tables: &'a OpenTables, _table: TableId) -> &'a Record {
+        unreachable!("VALUES() is only read in ON DUPLICATE KEY UPDATE")
+    }
+    /// The table a trigger belongs to, and its row after the change (`NEW`) or before it (`OLD`).
+    fn trigger_row<'a>(&'a self, _tables: &'a OpenTables, _new_row: bool) -> (&'a Table, &'a Record) {
+        unreachable!("NEW and OLD are only read in a trigger")
+    }
+    /// Writes the value of a column of a table that was found to be constant, in quotes, instead of its name.
+    fn print_const_field(&self, _p: &mut Printer, _field: &ItemField) -> bool {
+        false
     }
     /// Writes the text of a subquery, with its parentheses; of a window as it stands after `OVER`.
     fn print_subquery(&self, p: &mut Printer, _item: ItemId, _subselect: &ItemSubselect) {
@@ -120,6 +132,19 @@ pub trait NameResolver {
         tables: &mut OpenTables,
         item: &mut ItemId,
     ) -> Result<(), Reported>;
+    /// Whether an item is resolved as part of a condition whose operands all have to hold, for the first time (`resolve_place`,
+    /// `condition_context`, `first_execution`).
+    fn in_and_condition(&self) -> bool {
+        false
+    }
+    /// It is the whole of WHERE (`where_cond() == this`).
+    fn is_where_cond(&self, _item: ItemId) -> bool {
+        false
+    }
+    /// `is_outer_field`: the column's table stands in an outer join.
+    fn is_outer_field(&self, _items: &Items, _field: ItemId) -> bool {
+        false
+    }
     /// `Item_sum::init_sum_func_check`, before the arguments of an aggregate are resolved, and `check_sum_func` after it: they work on the
     /// nesting of the query blocks.
     fn init_sum_func_check(&mut self, thd: &mut Thd, items: &mut Items, item: ItemId) -> Result<(), Reported>;

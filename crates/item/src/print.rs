@@ -124,7 +124,19 @@ impl<'a> Printer<'a> {
         let Item { base, kind } = &items[id];
         let normalized = self.has(QT_NORMALIZED_FORMAT);
         match kind {
-            ItemKind::Field(f) => self.ident(&f.ident, &base.item_name),
+            ItemKind::Field(f) => {
+                if let Some(field) = items.field_of(id).filter(|f| f.is_field_for_functional_index()) {
+                    let gcol = field.gcol_info.as_ref().expect("such a column is generated");
+                    return self.out.extend_from_slice(&gcol.expr);
+                }
+                let constant = !self.has(QT_NO_DATA_EXPANSION)
+                    && self
+                        .services
+                        .is_some_and(|services| services.print_const_field(self, f));
+                if !constant {
+                    self.ident(&f.ident, &base.item_name);
+                }
+            }
             ItemKind::Func(f) => f.imp.print(self, base, &f.args),
             ItemKind::Cond(c) => {
                 self.out.push(b'(');

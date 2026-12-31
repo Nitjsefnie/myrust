@@ -25,6 +25,11 @@
 //! `Err` when an error has been reported. `val_native` gives it in the item's own type. Evaluating takes `&Items`; what an item remembers between rows lies
 //! in cells of its own. A subquery, a stored function and a variable of a stored program are asked of the caller's [`ExprServices`].
 //!
+//! # Columns
+//!
+//! `items.set_field(id, table, &tables[table], index)` once a column is found; it is read from `record[0]` of the table. `EvalContext::save_in_field`
+//! stores an item in a field: of a table of the statement, or of a record of the caller's own, as the buffer of a key (`Place`).
+//!
 //! # A result
 //!
 //! `items.send_result_metadata(thd, protocol, fields, flags)`, then for each row `EvalContext::send_result_set_row(protocol, fields, &mut buffer)`. The parts:
@@ -41,8 +46,10 @@
 mod aggregate;
 mod arg_comparator;
 mod base;
+mod buf;
 mod context;
 mod eval;
+mod field_conv;
 mod func;
 mod item;
 pub mod item_cmpfunc;
@@ -59,8 +66,10 @@ mod walk;
 pub use aggregate::*;
 pub use arg_comparator::*;
 pub use base::*;
+pub use buf::Buf;
 pub use context::{EvalContext, ExprServices, NameResolver, NoServices, OpenTables, ResolveContext};
 pub use eval::{int_as_double, round_to_i64};
+pub use field_conv::*;
 pub use func::*;
 pub use item::*;
 pub use print::*;

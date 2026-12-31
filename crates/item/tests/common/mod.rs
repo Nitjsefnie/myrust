@@ -14,14 +14,25 @@ use strings::my_charset_utf8mb4_0900_ai_ci;
 pub struct NoNames;
 
 impl NameResolver for NoNames {
+    /// A column of the only table.
     fn resolve_field(
         &mut self,
         _: &mut Thd,
-        _: &mut Items,
-        _: &mut OpenTables,
-        _: &mut ItemId,
+        items: &mut Items,
+        tables: &mut OpenTables,
+        item: &mut ItemId,
     ) -> Result<(), Reported> {
-        unreachable!()
+        let table = &tables[TableId(0)];
+        let name = items[*item].base.item_name.as_bytes();
+        let found = table.share.fields.iter().position(|f| f.field_name.as_bytes() == name);
+        let index = found.expect("the column is in the table");
+        items.set_field(*item, TableId(0), table, index as u16);
+        items[*item].base.used_tables = 1;
+        if let ItemKind::Field(f) = &mut items[*item].kind {
+            f.ident.db_name = Some(table.share.db.as_bytes().into());
+            f.ident.table_name = Some(table.share.table_name.as_bytes().into());
+        }
+        Ok(())
     }
     fn resolve_ref(&mut self, _: &mut Thd, _: &mut Items, _: &mut OpenTables, _: &mut ItemId) -> Result<(), Reported> {
         unreachable!()
@@ -345,6 +356,12 @@ impl<'a, 'b> ExpressionParser<'a, 'b> {
 
 /// The literal as the grammar makes it.
 pub fn literal(text: &str) -> Item {
+    if text.starts_with(|c: char| c.is_ascii_lowercase()) && !text.starts_with("b'") {
+        return Item::field(ItemIdent {
+            field_name: text.as_bytes().into(),
+            ..Default::default()
+        });
+    }
     let quoted = |s: &str| s.trim_matches('\'').replace("\\\\", "\\").into_bytes();
     if text == "NULL" {
         Item::null()
@@ -366,13 +383,12 @@ pub fn literal(text: &str) -> Item {
 }
 
 /// Value, error, warnings, type, length, decimals and flags: a line of a file made by `tools/expression_cases.py` without the expression.
-fn evaluate(thd: &mut Thd, expression: &str) -> [String; 7] {
+fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String; 7] {
     let mut items = Items::default();
-    let mut tables = OpenTables::default();
     let mut cx = ResolveContext {
         thd,
         items: &mut items,
-        tables: &mut tables,
+        tables,
         names: &mut NoNames,
         view_context_analysis: false,
     };
@@ -399,7 +415,10 @@ fn evaluate(thd: &mut Thd, expression: &str) -> [String; 7] {
         t => format!("{t:?}").to_uppercase(),
     };
     let value = some.map_or("NULL".into(), |()| {
-        String::from_utf8_lossy(value.as_bytes()).trim_end().to_owned()
+        String::from_utf8_lossy(value.as_bytes())
+            .replace('\0', "")
+            .trim_end()
+            .to_owned()
     });
     let mut flags = Vec::new();
     for (flag, name) in [
@@ -411,12 +430,24 @@ fn evaluate(thd: &mut Thd, expression: &str) -> [String; 7] {
             flags.push(name);
         }
     }
-    let (length, decimals) = (field.length.to_string(), field.decimals.to_string());
+    // `Protocol::send_field_metadata`: as long as it can be in the character set of the client.
+    let cs = items.charset_for_protocol(id);
+    let length = if cs == my_charset_bin {
+        field.length
+    } else {
+        field.length / cs.mbmaxlen * 4
+    };
+    let (length, decimals) = (length.to_string(), field.decimals.to_string());
     [value, error, warnings, type_name, length, decimals, flags.join(" ")]
 }
 
 /// Evaluates every expression of the file and compares with what MySQL said.
 pub fn check_file(cases: &str) {
+    check_file_with(cases, &mut OpenTables::default(), |_, _, _| {});
+}
+
+/// The same for expressions of the columns of a table: `load` puts the row of that number, which stands behind the expression, in its place.
+pub fn check_file_with(cases: &str, tables: &mut OpenTables, load: impl Fn(&mut Thd, &mut OpenTables, usize)) {
     let mut thd = Thd::new(1);
     // As `tools/expression_cases.py` sets them.
     thd.variables.time_zone = Some(b"+00:00"[..].into());
@@ -432,12 +463,24 @@ pub fn check_file(cases: &str) {
             .filter(|w| ["NOT_NULL", "UNSIGNED", "BINARY"].contains(w));
         let flags = flags.collect::<Vec<_>>().join(" ");
         let expected = [f[1], f[2], f[3], f[4], f[5], f[6], &flags];
-        let got = evaluate(&mut thd, f[0]);
+        let expression = match f[0].split_once(" @") {
+            Some((expression, row)) => {
+                load(&mut thd, tables, row.parse().expect("the number of a row"));
+                expression
+            }
+            None => f[0],
+        };
+        let got = evaluate(&mut thd, expression, tables);
         if got != expected {
             wrong.push(format!("{}\n  MySQL {expected:?}\n  ours  {got:?}", f[0]));
         }
     }
-    let first = wrong.iter().take(25).cloned().collect::<Vec<_>>().join("\n");
+    let first = wrong
+        .iter()
+        .take(std::env::var("SHOW").map_or(25, |n| n.parse().expect("a number")))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         wrong.is_empty(),
         "{} of {} differ:\n{first}",

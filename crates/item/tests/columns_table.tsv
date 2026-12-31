@@ -1,0 +1,19 @@
+ti	tinyint	5	-128	\N
+bi	bigint	5	-9223372036854775808	\N
+bu	bigint unsigned	5	18446744073709551615	\N
+nn	int not null	5	0	-1
+zf	int(6) zerofill	5	123456	\N
+dc	decimal(10,2)	5.50	-99999999.99	\N
+db	double	5.5	1e300	\N
+yr	year	2020	0	\N
+da	date	2020-01-01	0000-00-00	\N
+dn	date not null	2020-01-01	0000-00-00	2021-12-31
+tm	time(2)	10:11:12.50	-838:59:59	\N
+dt	datetime(3)	2020-01-01 00:00:00.000	2020-02-29 23:59:59.999	\N
+ts	timestamp	2020-01-01 00:00:00	1970-01-01 00:00:01	\N
+vc	varchar(20) character set utf8mb4	5	Abc	\N
+ch	char(5) character set latin1	a	z	\N
+vb	varbinary(10)	5	A	\N
+en	enum('a','bb','10') character set utf8mb4	bb	10	\N
+st	set('a','bb','c') character set latin1	a,c		\N
+bt	bit(9)	A	0	\N

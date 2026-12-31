@@ -4,8 +4,9 @@
 //! Resolving items: `fix_fields`, the types of parameters, the common type and collation of several items.
 
 use crate::*;
-use handler::{FieldType, ItemResult};
+use handler::{FieldKind, FieldType, ItemResult};
 use session::Reported;
+use std::sync::Arc;
 use strings::*;
 
 pub const MY_COLL_ALLOW_SUPERSET_CONV: u32 = 1;
@@ -109,10 +110,14 @@ impl ResolveContext<'_> {
             ItemKind::Ref(_) => self.fix_ref(id),
             ItemKind::Cond(_) => self.fix_cond(id),
             ItemKind::Sum(_) => self.fix_sum(id),
-            ItemKind::DefaultValue(_)
-            | ItemKind::InsertValue(_)
-            | ItemKind::TriggerField { .. }
-            | ItemKind::SpLocal { .. } => self.names.resolve_field(self.thd, self.items, self.tables, id),
+            ItemKind::DefaultValue(None) => {
+                self.items[*id].base.fixed = true;
+                Ok(())
+            }
+            ItemKind::DefaultValue(Some(_)) => self.fix_default_value(*id),
+            ItemKind::InsertValue(_) | ItemKind::TriggerField { .. } | ItemKind::SpLocal { .. } => {
+                self.names.resolve_field(self.thd, self.items, self.tables, id)
+            }
             _ => {
                 self.items[*id].base.fixed = true;
                 Ok(())
@@ -165,6 +170,33 @@ impl ResolveContext<'_> {
             base.data_type = FieldType::Null;
         }
         base.fixed = true;
+        Ok(())
+    }
+
+    /// `Item_default_value::fix_fields`, for `DEFAULT(col)`.
+    fn fix_default_value(&mut self, id: ItemId) -> Result<(), Reported> {
+        let mut arg = self.items.children(id)[0];
+        self.fix_fields(&mut arg)?;
+        self.items.set_child(id, 0, arg);
+        let name = self.base(arg).item_name.as_bytes().to_vec();
+        let Some(field) = self.items.field_of(arg) else {
+            return Err(self.thd.my_error(errors::ER_NO_DEFAULT_FOR_FIELD, &[(&name).into()]));
+        };
+        if field.flags & handler::NO_DEFAULT_VALUE_FLAG != 0 || field.is_gcol() {
+            let args = [(&field.field_name).into()];
+            return Err(self.thd.my_error(errors::ER_NO_DEFAULT_FOR_FIELD, &args));
+        }
+        if field.has_insert_default_general_value_expression() {
+            return Err(self.thd.my_error(errors::ER_DEFAULT_AS_VAL_GENERATED, &[]));
+        }
+        let mut base = self.items[id].base.clone();
+        base.set_field_properties(field);
+        let from = self.base(self.items.real_item(arg));
+        base.nullable |= from.nullable;
+        base.used_tables = from.used_tables;
+        base.not_null_tables = from.not_null_tables;
+        base.fixed = true;
+        self.items[id].base = base;
         Ok(())
     }
 
@@ -325,6 +357,7 @@ impl ResolveContext<'_> {
 
     /// `Item_func::fix_fields`
     fn fix_func(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        let me_id = *id;
         let replacement = self.with_func(*id, |cx, me, func| {
             for i in func.imp.condition_args() {
                 cx.items.apply_is_true(func.args[i]);
@@ -348,7 +381,7 @@ impl ResolveContext<'_> {
             }
             me.used_tables = func.imp.used_tables(cx.items, me, &func.args, me.used_tables);
             me.fixed = true;
-            let mut new = func.imp.replacement(cx, &mut func.args)?;
+            let mut new = func.imp.replacement(cx, me_id, &mut func.args)?;
             if let Some(new) = &mut new {
                 new.base.item_name = me.item_name.clone();
             }
@@ -516,7 +549,7 @@ impl ResolveContext<'_> {
         for &arg in args {
             let c = self.items[arg].base.collation;
             values.push(c.collation.m_coll_name.into());
-            values.push(c.derivation.name().into());
+            values.push(derivation_name(c.derivation).into());
         }
         values.push(name.into());
         self.thd.my_error(code, &values)
@@ -693,8 +726,70 @@ impl Items {
     }
 
     /// `Item_field::set_field`: the column has been found; the item takes over its type.
-    pub fn set_field(&mut self, _id: ItemId, _table_id: TableId, _table: &handler::Table, _field_index: u16) {
-        todo!("sql/item.cc: Item_field::set_field")
+    ///
+    /// The names (`ItemIdent`) and what only the query knows of the table are the caller's: `used_tables`, `not_null_tables`, and that
+    /// it is nullable because of an outer join.
+    pub fn set_field(&mut self, id: ItemId, table_id: TableId, table: &handler::Table, field_index: u16) {
+        let field = &table.share.fields[field_index as usize];
+        let Item { base, kind } = &mut self[id];
+        base.set_field_properties(field);
+        base.nullable |= field.is_tmp_nullable(&table.record[0]);
+        base.fixed = true;
+        if let ItemKind::Field(f) = kind {
+            f.table = Some(table_id);
+            f.field_index = field_index;
+            f.share = Some(table.share.clone());
+        }
+    }
+
+    /// The field that an item is, behind references.
+    pub fn field_of(&self, id: ItemId) -> Option<&handler::Field> {
+        match &self[self.real_item(id)].kind {
+            ItemKind::Field(ItemField {
+                share: Some(share),
+                field_index,
+                ..
+            }) => Some(&share.fields[*field_index as usize]),
+            _ => None,
+        }
+    }
+
+    /// `get_typelib`: the values of the ENUM or SET that the item is.
+    pub fn typelib(&self, id: ItemId) -> Option<&Arc<handler::Typelib>> {
+        let real = self.real_item(id);
+        match &self[real].kind {
+            ItemKind::Field(_) => match &self.field_of(real)?.kind {
+                FieldKind::Enum { typelib, .. } | FieldKind::Set { typelib, .. } => Some(typelib),
+                _ => None,
+            },
+            ItemKind::Func(f) => f.args[f.imp.typelib_args()].iter().find_map(|&a| self.typelib(a)),
+            ItemKind::Sum(s) if s.imp.keep_field_type() => self.typelib(s.args[0]),
+            ItemKind::TypeHolder(a) => self.typelib(*a),
+            _ => None,
+        }
+    }
+
+    /// `cast_to_int_type`: which value function gives the item as an integer.
+    pub fn cast_to_int_type(&self, id: ItemId) -> ItemResult {
+        match &self[id].kind {
+            ItemKind::Field(_) => self
+                .field_of(id)
+                .map_or(self[id].result_type(), handler::Field::cast_to_int_type),
+            ItemKind::Ref(ItemRef { target: Some(slot), .. }) => self.cast_to_int_type(self.slot(*slot)),
+            ItemKind::HexBin(_) => ItemResult::Int,
+            ItemKind::Func(f) => f.imp.cast_to_int_type(&self[id].base),
+            _ => self[id].result_type(),
+        }
+    }
+
+    /// `disable_constant_propagation`, for all columns of an operand that is compared in another collation than its own.
+    pub fn disable_constant_propagation(&mut self, id: ItemId) {
+        for child in self.children(id) {
+            self.disable_constant_propagation(child);
+        }
+        if let ItemKind::Field(f) = &mut self[id].kind {
+            f.no_constant_propagation = true;
+        }
     }
 
     /// `Item_ref::set_properties`

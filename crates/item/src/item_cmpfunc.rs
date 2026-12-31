@@ -5,7 +5,7 @@
 //! (`get_filtering_effect`) is the optimizer's.
 
 use crate::*;
-use handler::{FieldType, ItemResult};
+use handler::{Field, FieldType, ItemResult, Record, TypeConversionStatus};
 use mysys::my_decimal::{my_decimal_cmp, my_decimal2double};
 use session::Reported;
 use std::cell::{Cell, RefCell};
@@ -74,6 +74,112 @@ impl ItemFuncComparison {
     }
 }
 
+/// `convert_constant_item`: a constant that is compared with a column becomes the value the column has when it is stored there, if that is the same
+/// value: it is converted once, and an index can be searched for it.
+pub(crate) fn convert_constant_item(
+    cx: &mut ResolveContext,
+    column: ItemId,
+    item: &mut ItemId,
+) -> Result<bool, Reported> {
+    let real = cx.items.real_item(column);
+    let field_type = cx.base(real).data_type;
+    let constant = &cx.items[*item];
+    if !cx.may_evaluate_const(*item)
+        || constant.base.data_type == field_type && constant.basic_const_item()
+        || cx.eval().is_null(*item)?
+    {
+        return Ok(false);
+    }
+    let ItemKind::Field(ItemField {
+        share: Some(share),
+        field_index,
+        ..
+    }) = &cx.items[real].kind
+    else {
+        unreachable!("the caller looked");
+    };
+    let share = share.clone();
+    let field = &share.fields[*field_index as usize];
+    let (mode, check) = (cx.thd.variables.sql_mode, cx.thd.check_for_truncated_fields);
+    cx.thd.variables.sql_mode = mode & !session::MODE_NO_ZERO_DATE | session::MODE_INVALID_DATES;
+    cx.thd.check_for_truncated_fields = session::CheckFields::Ignore;
+    let converted = stored_constant(cx, field, share.new_record(), *item);
+    cx.thd.variables.sql_mode = mode;
+    cx.thd.check_for_truncated_fields = check;
+    let Some(new) = converted? else {
+        return Ok(false);
+    };
+    *item = cx.items.add(new);
+    Ok(true)
+}
+
+/// The constant as the field gives it back, or `None` where that is another value.
+fn stored_constant(
+    cx: &mut ResolveContext,
+    field: &Field,
+    mut row: Record,
+    item: ItemId,
+) -> Result<Option<Item>, Reported> {
+    let mut eval = cx.eval();
+    let how = Saving {
+        no_conversions: true,
+        ..Default::default()
+    };
+    let status = eval.save_in_field(item, field, Place::Row(&mut row), how);
+    eval.thd.check_error()?;
+    if !matches!(
+        status,
+        TypeConversionStatus::Ok | TypeConversionStatus::NoteTimeTruncated
+    ) {
+        return Ok(None);
+    }
+    let field_type = field.field_type();
+    if field_type == FieldType::Longlong && eval.stored_field_cmp_to_item(field, &row, item)? != Ordering::Equal {
+        return Ok(None);
+    }
+    let mut base = ItemBase::default();
+    let value = match field_type {
+        FieldType::Time => {
+            base.set_data_type_time(field.dec);
+            field.val_time(eval.thd, &row)?.map(CachedValue::Time)
+        }
+        FieldType::Date => {
+            base.set_data_type_date();
+            field.val_date(eval.thd, &row, 0)?.map(CachedValue::Date)
+        }
+        FieldType::Datetime | FieldType::Timestamp => {
+            base.set_data_type_datetime(field.dec);
+            base.data_type = field_type;
+            field.val_datetime(eval.thd, &row, 0)?.map(CachedValue::Datetime)
+        }
+        _ => {
+            let unsigned = field.is_unsigned();
+            base = Item::int(0, unsigned, 21).base;
+            base.data_type = field_type;
+            Some(CachedValue::Int(field.val_int(eval.thd, &row)?))
+        }
+    };
+    let mut new = Item::literal(base, value.unwrap_or(CachedValue::Null));
+    if let ItemKind::Literal(l) = &mut new.kind {
+        l.typed = matches!(field_type, FieldType::Time | FieldType::Date);
+        l.converted_from = (!l.typed && field_type != FieldType::Year).then_some(item);
+    }
+    Ok(Some(new))
+}
+
+/// `Item_bool_func2::convert_constant_arg`
+fn convert_constant_arg(cx: &mut ResolveContext, field: ItemId, item: &mut ItemId) -> Result<bool, Reported> {
+    let Some(f) = cx.items.field_of(field) else {
+        return Ok(false);
+    };
+    if !f.can_be_compared_as_longlong()
+        || f.field_type().is_temporal_with_date() && cx.result_type(*item) == ItemResult::String
+    {
+        return Ok(false);
+    }
+    convert_constant_item(cx, field, item)
+}
+
 /// `Item_bool_func2::resolve_type`: the operands get one collation, and the comparison is chosen.
 fn resolve_comparison(
     cx: &mut ResolveContext,
@@ -95,19 +201,26 @@ fn resolve_comparison(
         .filter(|&&a| cx.base(a).data_type == FieldType::Vector)
         .count();
     match f.functype() {
-        Functype::Eq | Functype::Equal if vectors != 0 && vectors != args.len() => {
+        Functype::Eq if vectors != 0 && vectors != args.len() => {
             return Err(cx.thd.my_error(errors::ER_WRONG_ARGUMENTS, &[f.func_name().into()]));
         }
         Functype::Lt | Functype::Le | Functype::Ge | Functype::Gt => cx.reject_geometry_vector(f.func_name(), args)?,
         _ => {}
     }
-    if implicit_ne_zero && cx.base(args[1]).data_type == FieldType::Json {
-        cx.thd
-            .push_warning(session::Severity::Warning, errors::ER_IMPLICIT_COMPARISON_FOR_JSON, &[]);
-    }
     let [left, right] = args else {
         unreachable!("a comparison has two operands");
     };
+    let converted = convert_constant_arg(cx, *left, right)? | convert_constant_arg(cx, *right, left)?;
+    if converted {
+        for arg in [*left, *right] {
+            cx.items[arg].base.cmp_context = Some(ItemResult::Int);
+        }
+        return ArgComparator::with_type(cx, f.func_name(), left, right, ItemResult::Int);
+    }
+    if implicit_ne_zero && cx.base(*right).data_type == FieldType::Json {
+        cx.thd
+            .push_warning(session::Severity::Warning, errors::ER_IMPLICIT_COMPARISON_FOR_JSON, &[]);
+    }
     ArgComparator::new(cx, f.func_name(), left, right)
 }
 
@@ -424,7 +537,7 @@ impl FuncImpl for ItemFuncStrcmp {
     }
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
         let cs = self.0.expect("it is resolved");
-        let (mut a, mut b) = (SqlString::default(), SqlString::default());
+        let (mut a, mut b) = (Buf::new(), Buf::new());
         if cx.eval_string_arg(cs, args[0], &mut a)?.is_none() || cx.eval_string_arg(cs, args[1], &mut b)?.is_none() {
             return Ok(None);
         }
@@ -595,7 +708,7 @@ impl FuncImpl for ItemFuncBetween {
         Some(of(0) | of(1) & of(2))
     }
     /// `x BETWEEN a AND a` is `x = a`.
-    fn replacement(&self, cx: &mut ResolveContext, args: &mut [ItemId]) -> Result<Option<Item>, Reported> {
+    fn replacement(&self, cx: &mut ResolveContext, _: ItemId, args: &mut [ItemId]) -> Result<Option<Item>, Reported> {
         if self.negated || !cx.base(args[1]).const_item() || !cx.base(args[2]).const_item() {
             return Ok(None);
         }
@@ -634,20 +747,43 @@ impl FuncImpl for ItemFuncBetween {
         };
         cx.reject_geometry_vector("between", args)?;
         cx.unsupported_json_comparison(args, "comparison of JSON in the BETWEEN operator");
-        self.how = match (cmp_type, coll) {
-            (ItemResult::String, Some(coll)) => {
-                let count = |t: &[FieldType]| args.iter().filter(|&&a| t.contains(&cx.base(a).data_type)).count();
-                let times = count(&[FieldType::Time]);
-                let dates = count(&[FieldType::Date]);
-                let datetimes = count(&[FieldType::Datetime, FieldType::Timestamp]);
-                match (times, dates, datetimes) {
-                    (3, ..) => BetweenHow::Times,
-                    (_, 3, _) => BetweenHow::Dates,
-                    _ if times + dates + datetimes == 3 => BetweenHow::Datetimes,
-                    (_, 0, 0) => BetweenHow::String(coll),
-                    _ => BetweenHow::DatetimesWithStrings,
-                }
+        if let Some(coll) = coll {
+            let count = |t: &[FieldType]| args.iter().filter(|&&a| t.contains(&cx.base(a).data_type)).count();
+            let times = count(&[FieldType::Time]);
+            let dates = count(&[FieldType::Date]);
+            let datetimes = count(&[FieldType::Datetime, FieldType::Timestamp]);
+            self.how = match (times, dates, datetimes) {
+                (3, ..) => BetweenHow::Times,
+                (_, 3, _) => BetweenHow::Dates,
+                _ if times + dates + datetimes == 3 => BetweenHow::Datetimes,
+                (_, 0, 0) => BetweenHow::String(coll),
+                _ => BetweenHow::DatetimesWithStrings,
+            };
+            if !matches!(self.how, BetweenHow::String(_)) {
+                return Ok(());
             }
+        }
+        let field = cx.items.field_of(args[0]);
+        let mut cmp_type = cmp_type;
+        if field.is_some_and(Field::can_be_compared_as_longlong) {
+            let first = convert_constant_item(cx, args[0], &mut args[1])?;
+            let second = convert_constant_item(cx, args[0], &mut args[2])?;
+            let field_type = cx.base(args[0]).data_type;
+            if first && second || (first || second) && field_type.is_temporal() {
+                cmp_type = ItemResult::Int;
+            }
+            let moment = |a: &ItemId| cx.base(*a).is_temporal() && cx.base(*a).data_type != FieldType::Year;
+            if args.iter().all(moment) {
+                self.how = match field_type {
+                    FieldType::Time => BetweenHow::Times,
+                    FieldType::Date => BetweenHow::Dates,
+                    _ => BetweenHow::Datetimes,
+                };
+                return Ok(());
+            }
+        }
+        self.how = match (cmp_type, coll) {
+            (ItemResult::String, Some(coll)) => BetweenHow::String(coll),
             (ItemResult::Int, _) => BetweenHow::Int,
             (ItemResult::Decimal, _) => BetweenHow::Decimal,
             _ => BetweenHow::Real,
@@ -682,10 +818,10 @@ impl FuncImpl for ItemFuncBetween {
             }
             BetweenHow::String(cs) => compare!(
                 |cx: &mut EvalContext, id| {
-                    let mut s = SqlString::default();
+                    let mut s = Buf::new();
                     Ok::<_, Reported>(cx.eval_string_arg(cs, id, &mut s)?.map(|()| s))
                 },
-                |a: &SqlString, b: &SqlString| strings::sortcmp(a, b, cs).cmp(&0)
+                |a: &Buf, b: &Buf| strings::sortcmp(a, b, cs).cmp(&0)
             ),
             BetweenHow::Int => compare!(
                 |cx: &mut EvalContext, id: ItemId| {
@@ -814,6 +950,9 @@ impl FuncImpl for ItemFuncIf {
     fn condition_args(&self) -> std::ops::Range<usize> {
         0..1
     }
+    fn typelib_args(&self) -> std::ops::Range<usize> {
+        1..3
+    }
     fn not_null_tables(&self, items: &Items, args: &[ItemId]) -> Option<TableMap> {
         Some(items[args[1]].base.not_null_tables & items[args[2]].base.not_null_tables)
     }
@@ -863,6 +1002,9 @@ impl FuncImpl for ItemFuncNullif {
     }
     fn result_type(&self, me: &ItemBase) -> ItemResult {
         me.result_type()
+    }
+    fn typelib_args(&self) -> std::ops::Range<usize> {
+        0..1
     }
     fn resolve_type(
         &mut self,
@@ -1253,7 +1395,7 @@ impl InVector {
                 let InVector::String(cs) = self else {
                     unreachable!("strings are found as strings");
                 };
-                let mut s = SqlString::default();
+                let mut s = Buf::new();
                 let some = cx.eval_string_arg(cs, id, &mut s)?;
                 some.map(|()| v.binary_search_by(|x| strings::sortcmp(x, &s, cs).cmp(&0)).is_ok())
             }
@@ -1366,6 +1508,7 @@ impl FuncImpl for ItemFuncIn {
         }
         let mut cmp_type = types[0];
         let mut temporal: Option<(FieldType, ItemId)> = None;
+        let one_type = types.len() == 1;
         if types.len() == 1 {
             let is_datetime = |t| matches!(t, FieldType::Datetime | FieldType::Timestamp);
             match cmp_type {
@@ -1391,7 +1534,20 @@ impl FuncImpl for ItemFuncIn {
                 }
                 ItemResult::Real if cx.base(args[0]).data_type == FieldType::Longlong => {
                     // Without a column on the left MySQL takes the constants for integers here, whatever they are.
-                    if values_are_const {
+                    let mut consts_are_integer = true;
+                    if cx.items.field_of(args[0]).is_some() {
+                        let (column, list) = args.split_first_mut().expect("IN has operands");
+                        for arg in list {
+                            if convert_constant_item(cx, *column, arg)? {
+                                let t = item_cmp_type(left_type, cx.result_type(*arg));
+                                if !types.contains(&t) {
+                                    types.push(t);
+                                }
+                            }
+                            consts_are_integer &= cx.base(*arg).data_type.is_integer();
+                        }
+                    }
+                    if values_are_const && consts_are_integer {
                         cmp_type = ItemResult::Int;
                     }
                 }
@@ -1401,7 +1557,7 @@ impl FuncImpl for ItemFuncIn {
                 *t = FieldType::Datetime;
             }
         }
-        if types.len() == 1 && values_are_const && cmp_type != ItemResult::Row {
+        if one_type && values_are_const && cmp_type != ItemResult::Row {
             self.bisect = Some(match (cmp_type, temporal) {
                 (ItemResult::String, Some((FieldType::Time, _))) => InVector::Time,
                 (ItemResult::String, Some((FieldType::Date, _))) => InVector::Date,
@@ -1551,6 +1707,36 @@ impl FuncImpl for ItemFuncIsnull {
         }
         Ok(())
     }
+    /// `Item_func_isnull::fix_fields`: a zero date counts as NULL where a condition asks for `date_column IS NULL`, and `auto_increment_column
+    /// IS NULL` finds the row that was inserted last. ODBC clients want both.
+    fn replacement(&self, cx: &mut ResolveContext, me: ItemId, args: &mut [ItemId]) -> Result<Option<Item>, Reported> {
+        let ItemKind::Field(_) = cx.items[args[0]].kind else {
+            return Ok(None);
+        };
+        let Some(field) = cx.items.field_of(args[0]).filter(|_| !self.negated) else {
+            return Ok(None);
+        };
+        let zero_dates = matches!(field.field_type(), FieldType::Date | FieldType::Datetime) && !field.is_nullable();
+        let last_insert_id = cx.thd.variables.option_bits & session::query_options::OPTION_AUTO_IS_NULL != 0
+            && field.flags & handler::AUTO_INCREMENT_FLAG != 0
+            && !cx.base(args[0]).nullable;
+        if zero_dates && cx.names.in_and_condition() {
+            let zero = cx.items.add(Item::int(0, false, 21));
+            let eq = Item::func(Box::new(ItemFuncComparison::new(Functype::Eq)), [args[0], zero]);
+            if !cx.names.is_outer_field(cx.items, args[0]) {
+                return Ok(Some(eq));
+            }
+            let eq = cx.items.add(eq);
+            let or = cx.items.new_cond(false, vec![eq, me]);
+            return Ok(Some(cx.items.take(or)));
+        }
+        if last_insert_id && cx.names.is_where_cond(me) {
+            return Err(cx
+                .thd
+                .my_error(errors::ER_NOT_SUPPORTED_YET, &["sql_auto_is_null".into()]));
+        }
+        Ok(None)
+    }
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
         let null = match self.cached_value {
             Some(v) => v,
@@ -1688,7 +1874,7 @@ impl FuncImpl for ItemFuncLike {
             }
         };
         let cs = self.collation.expect("it is resolved");
-        let (mut text, mut pattern) = (SqlString::default(), SqlString::default());
+        let (mut text, mut pattern) = (Buf::new(), Buf::new());
         if cx.eval_string_arg(cs, args[0], &mut text)?.is_none()
             || cx.eval_string_arg(cs, args[1], &mut pattern)?.is_none()
         {

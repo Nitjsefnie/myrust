@@ -106,7 +106,13 @@ pub trait FuncImpl: Send {
         0..0
     }
     /// What takes its place once it is resolved (`fix_fields` with another item in `ref`).
-    fn replacement(&self, _cx: &mut ResolveContext, _args: &mut [ItemId]) -> Result<Option<Item>, Reported> {
+    /// `me` is its number, under which it stands in the arena again afterwards.
+    fn replacement(
+        &self,
+        _cx: &mut ResolveContext,
+        _me: ItemId,
+        _args: &mut [ItemId],
+    ) -> Result<Option<Item>, Reported> {
         Ok(None)
     }
     /// `default_data_type`: what a parameter in its place becomes.
@@ -192,7 +198,7 @@ pub trait FuncImpl: Send {
                 None => Ok(None),
             },
             _ => {
-                let mut buf = SqlString::default();
+                let mut buf = Buf::new();
                 let some = self.str_op(cx, me, args, &mut buf)?.is_some();
                 Ok(some.then(|| cx.string_to_int(&buf, self.base() == Base::Str, me.unsigned_flag as i32)))
             }
@@ -208,7 +214,7 @@ pub trait FuncImpl: Send {
                 .val_decimal(cx, me, args)?
                 .map(|v| mysys::my_decimal::my_decimal2double(&v))),
             _ => {
-                let mut buf = SqlString::default();
+                let mut buf = Buf::new();
                 let some = self.str_op(cx, me, args, &mut buf)?.is_some();
                 Ok(some.then(|| cx.string_to_double(&buf, self.base() == Base::Str)))
             }
@@ -236,7 +242,7 @@ pub trait FuncImpl: Send {
             Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_decimal(t))),
             Base::Datetime => Ok(self.datetime_op(cx, me, args, 0)?.map(|dt| cx.datetime_to_decimal(&dt))),
             _ => {
-                let mut buf = SqlString::default();
+                let mut buf = Buf::new();
                 let some = self.str_op(cx, me, args, &mut buf)?.is_some();
                 Ok(some.then(|| cx.func_string_to_decimal(&buf)))
             }
@@ -348,6 +354,19 @@ pub trait FuncImpl: Send {
         })
     }
 
+    /// `save_in_field_inner`, without storing: what goes into a field. `None`: the value as `Item::save_in_field_inner` takes it.
+    fn to_store(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Result<Option<ToStore>, Reported> {
+        let value = match self.base() {
+            Base::Date => self.date_op(cx, me, args, 0)?.map(ToStore::Date),
+            Base::Time => self.time_op(cx, me, args)?.map(|t| ToStore::Time(t, me.decimals)),
+            Base::Datetime => self
+                .datetime_op(cx, me, args, 0)?
+                .map(|dt| ToStore::Datetime(dt, me.decimals)),
+            _ => return Ok(None),
+        };
+        Ok(Some(value.unwrap_or(ToStore::Null)))
+    }
+
     /// `print`
     fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
         match self.notation() {
@@ -377,6 +396,14 @@ pub trait FuncImpl: Send {
     /// `not_null_tables` where it is not the union of those of the arguments, which `null_on_null` asks for (`update_not_null_tables`).
     fn not_null_tables(&self, _items: &Items, _args: &[ItemId]) -> Option<TableMap> {
         None
+    }
+    /// `get_typelib`: the argument whose values of ENUM or SET are those of the result.
+    fn typelib_args(&self) -> std::ops::Range<usize> {
+        0..0
+    }
+    /// `cast_to_int_type`
+    fn cast_to_int_type(&self, me: &ItemBase) -> ItemResult {
+        self.result_type(me)
     }
     fn as_any(&self) -> &dyn std::any::Any;
     fn boxed_clone(&self) -> Box<dyn FuncImpl>;

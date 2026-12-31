@@ -60,7 +60,16 @@ fn fieldtype2str(t: FieldType) -> &'static str {
 impl Items {
     /// `real_data_type`: the type of the column an item is, with the difference between ENUM and a string.
     fn real_data_type(&self, id: ItemId) -> FieldType {
-        let item = &self[self.real_item(id)];
+        let id = self.real_item(id);
+        let item = &self[id];
+        if let Some(field) = self.field_of(id) {
+            return field.real_type();
+        }
+        if let ItemKind::Sum(s) = &item.kind
+            && s.imp.keep_field_type()
+        {
+            return self.real_data_type(s.args[0]);
+        }
         if let ItemKind::Func(f) = &item.kind
             && f.imp.functype() == Functype::Guservar
         {

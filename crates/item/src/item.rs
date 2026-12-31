@@ -2,8 +2,10 @@
 // Ported from MySQL 9.7.4, sql/item.h, sql/item.cc.
 
 use crate::{ItemBase, ItemFunc, Sumfunctype};
+use handler::TableShare;
 use session::Reported;
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use strings::CharsetInfo;
 
 pub use mysys::my_temporal::{DateVal, DatetimeVal, TimeVal};
@@ -115,6 +117,8 @@ pub struct ItemField {
     /// `None` until it is resolved.
     pub table: Option<TableId>,
     pub field_index: u16,
+    /// The definition of its table, for what is asked of the field without a row (`Items::field_of`).
+    pub share: Option<Arc<TableShare>>,
     /// `item_equal`: the multiple equality it is part of.
     pub item_equal: Option<ItemId>,
     pub no_constant_propagation: bool,
@@ -217,6 +221,10 @@ pub trait SumImpl: Send {
     fn eq_specific(&self, _other: &dyn SumImpl) -> bool {
         true
     }
+    /// `keep_field_type`: it is of the type of the column it takes, ENUM and SET included.
+    fn keep_field_type(&self) -> bool {
+        false
+    }
     fn as_any(&self) -> &dyn std::any::Any;
     fn boxed_clone(&self) -> Box<dyn SumImpl>;
 }
@@ -283,6 +291,8 @@ pub struct Literal {
     pub cs_specified: bool,
     /// A date or time written with its type (`DATE'2020-01-01'`), which MySQL has functions for; not one the server made of a string.
     pub typed: bool,
+    /// `Item_int_with_ref`, `Item_datetime_with_ref`: the constant that was converted to the type of the column it is compared with.
+    pub converted_from: Option<ItemId>,
 }
 
 /// `Item_param`: a `?`. See `param.rs`.
@@ -340,6 +350,12 @@ impl Items {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// Takes the last item back out of the arena, to be put elsewhere.
+    pub(crate) fn take(&mut self, id: ItemId) -> Item {
+        assert_eq!(id.0 + 1, self.len(), "only the last item can be taken");
+        self.items.pop().expect("just asked")
     }
 
     /// Forgets the items an execution added to a prepared statement.
