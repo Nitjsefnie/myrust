@@ -3,10 +3,16 @@
 
 use crate::filesort::*;
 use crate::priority_queue::PriorityQueue;
+use errors::HaError;
 use handler::tree::{Path, SIZEOF_TREE_ELEMENT, Tree};
+use handler::{
+    Table, TypeConversionStatus, check_unique_fields, close_tmp_table, create_duplicate_weedout_tmp_table,
+    create_ondisk_from_heap,
+};
 use session::io_cache::{DISK_BUFFER_SIZE, IO_SIZE, IoCache, READ_RECORD_BUFFER};
 use session::{Reported, Thd};
 use std::cmp::Ordering;
+use strings::my_charset_bin;
 
 /// `Unique`: values of one length, of which each is kept once. They stand in a tree; when it is larger than the memory it may have it goes to a file,
 /// sorted, and the files are merged when the values are read. `compare` is their order.
@@ -238,6 +244,51 @@ impl<C: Fn(&[u8], &[u8]) -> Ordering> UniqueMerge<'_, C> {
             }
         }
         Ok(())
+    }
+}
+
+/// `Unique_on_insert`: tells at once whether a row position is new. The positions stand in a temporary table with a key, which goes to disk when
+/// it is full.
+pub struct UniqueOnInsert {
+    table: Table,
+}
+
+impl UniqueOnInsert {
+    /// `init`, for positions of `size` bytes.
+    pub fn new(thd: &mut Thd, size: u32) -> Result<UniqueOnInsert, Reported> {
+        let table = create_duplicate_weedout_tmp_table(thd, size)?;
+        Ok(UniqueOnInsert { table })
+    }
+
+    /// `unique_add`: `false` if the position is there already.
+    pub fn unique_add(&mut self, thd: &mut Thd, position: &[u8]) -> Result<bool, Reported> {
+        let table = &mut self.table;
+        let share = table.share.clone();
+        let field = &share.fields[table.hidden_field_count as usize];
+        if field.store_str(thd, &mut table.record[0], position, my_charset_bin) != TypeConversionStatus::Ok
+            || !check_unique_fields(thd, table)
+        {
+            return Ok(false);
+        }
+        match table.ha_write_row(thd) {
+            Ok(()) => Ok(true),
+            Err(HaError::FOUND_DUPP_KEY) => Ok(false),
+            Err(e) => Ok(!create_ondisk_from_heap(thd, &mut [table], e, true, false)?),
+        }
+    }
+
+    /// `reset`: forgets all positions; `reinit` begins again.
+    pub fn reset(&mut self, thd: &mut Thd, reinit: bool) {
+        let _ = self.table.ha_index_or_rnd_end();
+        let _ = self.table.ha_delete_all_rows(thd);
+        if reinit {
+            let _ = self.table.ha_index_init(thd, 0, true);
+        }
+    }
+
+    pub fn cleanup(mut self, thd: &mut Thd) {
+        self.reset(thd, false);
+        close_tmp_table(thd, &mut self.table);
     }
 }
 

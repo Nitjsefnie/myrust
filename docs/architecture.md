@@ -32,7 +32,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `gis` | `sql/gis/` | geometries and reference systems |
 | `parser` | `sql/sql_yacc.yy`, `sql/sql_lex.cc` (the scanner), `sql/lex.h`, `sql/parse_tree_*.h` | text to parse tree (`PT_*`), no knowledge of tables or sessions |
 | `session` | `sql/sql_class.h`, `sql/sql_error.cc`, `sql/sys_vars.cc`, `sql/tztime.cc` | `Thd`, diagnostics area, system and status variables, time zones |
-| `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h` | `Field`, the record format, `TableShare`, `Table`, the traits a storage engine implements |
+| `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h`, `sql/sql_tmp_table.cc` | `Field`, the record format, temporary tables without their items, `TableShare`, `Table`, the traits a storage engine implements |
 | `filesort` | `sql/filesort.cc`, `sql/uniques.cc` | sorting rows and collecting row positions, in memory and with files; who sorts gives the values |
 | `protocol` | `sql/protocol_classic.cc`, `sql-common/net_serv.cc` | packets, result sets, and the trait `Dispatcher`, through which the program hands a statement to the crates above |
 | `item` | `sql/item*.cc` | `Item`, functions, aggregates |

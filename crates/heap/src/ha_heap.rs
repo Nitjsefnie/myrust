@@ -15,8 +15,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const HEAP_STATS_UPDATE_THRESHOLD: u64 = 10;
-/// `DB_TYPE_HEAP`
-const DB_TYPE_HEAP: u8 = 6;
 
 /// A table, for all who have it open.
 #[derive(Debug)]

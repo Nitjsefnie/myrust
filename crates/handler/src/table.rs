@@ -6,6 +6,7 @@ use errors::HaError;
 use session::{Reported, Thd};
 use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 use strings::CharsetInfo;
 
 /// `row_type`
@@ -124,6 +125,10 @@ pub struct TableShare {
     pub ha_share: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     /// `se_private_id`, `se_private_data` and the like: the dictionary's object, which only the `dd` crate and the engine read.
     pub dd_table: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// The engine or the server itself keeps a second equal row out of a temporary table.
+    pub is_distinct: bool,
+    /// How many have a temporary table of the server open; the last one drops it.
+    pub tmp_open_count: Arc<AtomicU32>,
 }
 
 impl TableShare {
@@ -189,6 +194,8 @@ impl TableShare {
             mysql_version: 0,
             ha_share: std::sync::OnceLock::new(),
             dd_table: None,
+            is_distinct: false,
+            tmp_open_count: Arc::default(),
         }
     }
 
@@ -266,6 +273,25 @@ pub struct Table {
     pub generators: Option<Box<dyn ValueGenerators>>,
     /// Its rows are not written to the binary log.
     pub no_replicate: bool,
+    /// Of a temporary table: how many of its first columns belong to the query only, the hash number and the counter among them.
+    pub hidden_field_count: u16,
+    /// `hash_field`: the column with a hash number of the row or its group, where these cannot be a key themselves (`check_unique_fields`).
+    pub hash_field: Option<u16>,
+    /// The columns of GROUP BY, of which the table has each combination once.
+    pub group: Option<Vec<u16>>,
+    /// It is filled by INTERSECT or EXCEPT.
+    pub set_op: Option<SetOperation>,
+}
+
+/// `TABLE::set_set_op`: how INTERSECT or EXCEPT works on a temporary table.
+#[derive(Clone, Copy, Debug)]
+pub struct SetOperation {
+    /// The column that counts the equal rows.
+    pub set_counter: u16,
+    pub is_except: bool,
+    pub last_operation_is_distinct: bool,
+    /// Rows are found by a hash table in memory first (`uses_hash_map`), so that the table has no key.
+    pub use_hash_map: bool,
 }
 
 impl Table {
@@ -298,6 +324,10 @@ impl Table {
             fields_set_during_insert: None,
             generators: None,
             no_replicate: false,
+            hidden_field_count: 0,
+            hash_field: None,
+            group: None,
+            set_op: None,
             share,
         }
     }

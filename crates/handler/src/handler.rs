@@ -8,7 +8,7 @@ use crate::*;
 use errors::HaError;
 use session::{Reported, Thd};
 use std::cmp::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use strings::CharsetInfo;
 
 pub type HaResult<T> = Result<T, HaError>;
@@ -597,6 +597,45 @@ pub const HTON_NO_TRIGGER_SUPPORT: u32 = 1 << 20;
 pub const HTON_SUPPORTS_EXTERNAL_SOURCE: u32 = 1 << 21;
 pub const HTON_SUPPORTS_BULK_LOAD: u32 = 1 << 22;
 pub const HTON_NO_DEFAULT_ENGINE_SUPPORT: u32 = 1 << 24;
+
+// `legacy_db_type`
+pub const DB_TYPE_HEAP: u8 = 6;
+pub const DB_TYPE_MYISAM: u8 = 9;
+pub const DB_TYPE_MRG_MYISAM: u8 = 10;
+pub const DB_TYPE_INNODB: u8 = 12;
+pub const DB_TYPE_EXAMPLE_DB: u8 = 15;
+pub const DB_TYPE_ARCHIVE_DB: u8 = 16;
+pub const DB_TYPE_CSV_DB: u8 = 17;
+pub const DB_TYPE_BLACKHOLE_DB: u8 = 19;
+pub const DB_TYPE_PERFORMANCE_SCHEMA: u8 = 28;
+pub const DB_TYPE_TEMPTABLE: u8 = 29;
+
+/// `installed_htons`, `hton2plugin`: the engines of this server.
+static INSTALLED: RwLock<Vec<Arc<dyn Handlerton>>> = RwLock::new(Vec::new());
+
+/// `ha_initialize_handlerton`: the program adds its engines when it starts, and a test those that it needs. One of the same type takes the place of
+/// the other.
+pub fn ha_install_engine(engine: Arc<dyn Handlerton>) {
+    let mut installed = INSTALLED.write().unwrap();
+    installed.retain(|e| e.db_type() != engine.db_type());
+    installed.push(engine);
+}
+
+/// `ha_resolve_by_name`: an engine by its name, or an old name of it, in any case.
+pub fn ha_resolve_by_name(name: &str) -> Option<Arc<dyn Handlerton>> {
+    // `sys_table_aliases`
+    let aliases = [("INNOBASE", "INNODB"), ("HEAP", "MEMORY"), ("MERGE", "MRG_MYISAM")];
+    let alias = aliases.iter().find(|a| a.0.eq_ignore_ascii_case(name));
+    let name = alias.map_or(name, |a| a.1);
+    let installed = INSTALLED.read().unwrap();
+    installed.iter().find(|e| e.name().eq_ignore_ascii_case(name)).cloned()
+}
+
+/// `ha_resolve_by_legacy_type`
+pub fn ha_resolve_by_legacy_type(db_type: u8) -> Option<Arc<dyn Handlerton>> {
+    let installed = INSTALLED.read().unwrap();
+    installed.iter().find(|e| e.db_type() == db_type).cloned()
+}
 
 // `HA_OPTION_…`: options of CREATE TABLE.
 pub const HA_OPTION_PACK_RECORD: u64 = 1;

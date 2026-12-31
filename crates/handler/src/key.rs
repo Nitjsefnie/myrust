@@ -101,6 +101,7 @@ pub const HA_PART_KEY_SEG: u16 = 4;
 pub const HA_VAR_LENGTH_PART: u16 = 8;
 pub const HA_BLOB_PART: u16 = 32;
 pub const HA_REVERSE_SORT: u16 = 128;
+pub const HA_END_SPACE_ARE_EQUAL: u16 = 512;
 pub const HA_BIT_PART: u16 = 1024;
 /// `HA_KEY_BLOB_LENGTH`: the length bytes of a variable part of a key.
 pub const HA_KEY_BLOB_LENGTH: u16 = 2;
