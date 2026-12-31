@@ -250,3 +250,45 @@ ALTER TABLE t DROP COLUMN r
 ALTER TABLE t DROP FOREIGN KEY t_ibfk_1
 sdi e t
 DROP DATABASE e
+CREATE DATABASE w
+USE w
+create table t1 (a int not null, b varchar(20) default 'x', c decimal(10,2), d datetime(3), key(b))
+create view v1 as select a, b from t1
+create or replace view v1 as select a+1, concat(b,'x'), c*2, d, now(), 1.5, 'abc', a from t1
+create view v2 (x,y) as select a, b from t1 where a > 1 order by b
+create view v2 as select 1
+create view if not exists v2 as select 1
+alter view v2 as select a from t1 with check option
+create view v3 as select * from v2 join t1 using (a)
+create view v4 as select count(*) c, max(a), min(d), avg(c), sum(c), group_concat(b) from t1 group by b
+create algorithm=merge view v5 as select count(*) from t1
+create view v6 as select a from t1 union select 5
+create view v7 as select * from (select a from t1) x
+create view v8 as select a from t1 where a in (select a from v1) and exists (select 1) limit 3
+create view v9 as select @a
+create view v9 as select a, a from t1
+create view v9 as select a from t1 into @x
+create view v9 as select 1, 1, 'x' as `1`
+create view v9 as select a as x, b as x from t1
+create view v9 (a,b,c) as select 1
+create view v9 (a,a) as select 1,2
+create view v9 as select a from nosuch
+create view v9 as select nosuch from t1
+create view nodb.v9 as select 1
+create view v9 as select * from v9
+create or replace view v1 as select * from v1
+create or replace view t1 as select 1
+alter view t1 as select 1
+alter view nosuch as select 1
+create view v10 as select count(*) from t1 with check option
+drop view v1, nosuch
+drop view t1
+drop view if exists nosuch, t1
+drop table t1
+create table t1 (a int)
+drop view v2
+rename table v7 to v77
+drop view v3, v4
+create view v3 as with q as (select a from t1), r(z) as (select 2) select * from q, r, q as q2
+create view v11 as select a from t1 as `x y` left join (select 1 as z) y on y.z = `x y`.a where not (a = 3 or a is null) group by a having a > 1 order by a desc
+DROP DATABASE w

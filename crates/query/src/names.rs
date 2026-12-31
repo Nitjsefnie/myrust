@@ -36,8 +36,17 @@ impl NameResolver for Lex {
             tables,
             lex: self,
         };
-        match r.items[*item].kind {
-            ItemKind::Field(_) => r.fix_field(item),
+        match &r.items[*item].kind {
+            ItemKind::Field(field) => {
+                let Some(view) = r.lex[ContextId(field.ident.context)].view_error_handler_arg else {
+                    return r.fix_field(item);
+                };
+                let handler = crate::ViewErrorHandler::new(r.thd, r.lex, view);
+                r.thd.push_internal_handler(handler);
+                let result = r.fix_field(item);
+                r.thd.pop_internal_handler();
+                result
+            }
             ItemKind::InsertValue(_) => r.fix_insert_value(item),
             _ => Err(r.not_supported("variables of stored programs")),
         }

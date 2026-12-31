@@ -1496,7 +1496,7 @@ macro_rules! hybrid_values {
 }
 
 /// `interval_names`
-const INTERVAL_NAMES: [&str; 20] = [
+pub const INTERVAL_NAMES: [&str; 20] = [
     "year",
     "quarter",
     "month",

@@ -11,6 +11,7 @@ errors.workspace = true
 handler.workspace = true
 miniz_oxide.workspace = true
 mysys.workspace = true
+parser.workspace = true
 protocol.workspace = true
 session.workspace = true
 sha2.workspace = true
@@ -19,7 +20,6 @@ strings.workspace = true
 xxhash-rust.workspace = true
 
 [dev-dependencies]
-parser.workspace = true
 query.workspace = true
 
 [lints]

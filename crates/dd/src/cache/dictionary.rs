@@ -49,6 +49,13 @@ pub fn set_dictionary(dictionary: Dictionary) {
     let _ = DICTIONARY.set(dictionary);
 }
 
+/// Counts the changes that were committed: what was read from the dictionary before is still true while this is the same.
+pub fn version() -> u64 {
+    VERSION.load(Relaxed)
+}
+
+static VERSION: AtomicU64 = AtomicU64::new(0);
+
 /// `name.casedn` of the collation that the names of these objects are compared in: file names as the file system tells
 /// them apart, tablespaces exactly, routines and events in any case.
 pub fn name_for_key(kind: Kind, name: &str) -> Vec<u8> {
@@ -61,7 +68,8 @@ pub fn name_for_key(kind: Kind, name: &str) -> Vec<u8> {
         return name.into();
     }
     // Two names are the same when their weights are.
-    let mut weights = vec![0; system_charset_info.strnxfrmlen(name.len())];
+    let mut weights =
+        vec![0; system_charset_info.strnxfrmlen(name.chars().count() * system_charset_info.mbmaxlen as usize)];
     let len = system_charset_info.strnxfrm(&mut weights, name.chars().count() as u32, name.as_bytes(), 0);
     weights.truncate(len);
     weights
@@ -73,7 +81,8 @@ impl Dictionary {
         let entries = storage.entries()?;
         let capacity = |kind| match kind {
             Kind::Schema => GLOBAL.schema_definition_cache.get(),
-            Kind::AbstractTable => GLOBAL.max_connections.get(),
+            // shortcut: all of them, since `information_schema` reads every one and a file is slow; `max_connections` once they lie in InnoDB.
+            Kind::AbstractTable => u32::MAX.into(),
             Kind::Tablespace => GLOBAL.tablespace_definition_cache.get(),
             Kind::Routine => GLOBAL.stored_program_definition_cache.get(),
             // STORED_PROGRAM_DEF_CACHE_DEFAULT
@@ -153,6 +162,7 @@ impl Dictionary {
     pub(crate) fn commit(&self, changes: Vec<Change>) -> Result<(), StorageError> {
         self.storage.commit(&changes)?;
         let mut names = self.names.write();
+        VERSION.fetch_add(1, Relaxed);
         for change in changes {
             let (kind, id) = change.target();
             names.remove(kind, id);

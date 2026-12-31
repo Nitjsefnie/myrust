@@ -585,7 +585,10 @@ impl Resolver<'_> {
                 };
                 let args = self.itemize_args(pc, opt_udf_expr_list, builder.name)?;
                 self.lex.note_function(pc.select, builder.name);
-                return create_native(&mut self.items_context(), builder, &ident, &args, false);
+                return {
+                    let of_system_view = self.lex.parsing_system_view;
+                    create_native(&mut self.items_context(), builder, &ident, &args, of_system_view)
+                };
             }
             PtExprKind::FunctionCallGeneric2d { db, func, .. } => {
                 self.check_and_convert_db_name(&db)?;

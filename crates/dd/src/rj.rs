@@ -138,6 +138,49 @@ impl Json {
         }
     }
 
+    /// `Json_wrapper::to_string`: as the server writes a value of type JSON, with spaces, and shorter keys first.
+    pub fn to_text(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.append(&mut out);
+        out
+    }
+
+    fn append(&self, out: &mut Vec<u8>) {
+        let scalar = |out: &mut Vec<u8>, write: &dyn Fn(&mut Writer)| {
+            let mut writer = Writer::default();
+            write(&mut writer);
+            out.extend(writer.into_bytes());
+        };
+        match self {
+            Json::Null => scalar(out, &|w| w.raw(b"null")),
+            Json::Bool(v) => scalar(out, &|w| w.bool(*v)),
+            Json::Uint(v) => scalar(out, &|w| w.uint(*v)),
+            Json::Int(v) => scalar(out, &|w| w.int(*v)),
+            Json::Real(v) => scalar(out, &|w| w.raw(format!("{v:?}").as_bytes())),
+            Json::String(v) => scalar(out, &|w| w.string(v)),
+            Json::Array(values) => {
+                out.push(b'[');
+                for (i, value) in values.iter().enumerate() {
+                    out.extend_from_slice(if i > 0 { b", " } else { b"" });
+                    value.append(out);
+                }
+                out.push(b']');
+            }
+            Json::Object(members) => {
+                let mut members: Vec<_> = members.iter().collect();
+                members.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
+                out.push(b'{');
+                for (i, (key, value)) in members.into_iter().enumerate() {
+                    out.extend_from_slice(if i > 0 { b", " } else { b"" });
+                    scalar(out, &|w| w.string(key));
+                    out.extend_from_slice(b": ");
+                    value.append(out);
+                }
+                out.push(b'}');
+            }
+        }
+    }
+
     /// `None` for what is no JSON.
     pub fn parse(text: &[u8]) -> Option<Json> {
         let mut p = Parser { text, at: 0 };

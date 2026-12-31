@@ -6,7 +6,7 @@
 //! vector of its own and is named by its index, so that the resolver and the optimizer can change the graph in place.
 
 use crate::sql_base::MarkColumns;
-use crate::{AccessPath, Join};
+use crate::{AccessPath, Join, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
@@ -208,6 +208,8 @@ pub struct TableRef {
     pub derived: Option<QueryExpressionId>,
     pub derived_column_names: Option<Vec<Box<[u8]>>>,
     pub is_view: bool,
+    /// Set with `is_view`.
+    pub view: Option<Box<ViewRef>>,
     pub is_recursive_reference: bool,
     pub is_table_function: bool,
     pub field_translation: Option<Vec<FieldTranslator>>,
@@ -653,6 +655,8 @@ pub struct Lex {
     /// `set_var_list`: the `@a := x` of the statement.
     pub set_var_list: Vec<ItemId>,
     pub parsing_options: ParsingOptions,
+    /// `THD::parsing_system_view`: it may call the functions that are not for users.
+    pub parsing_system_view: bool,
     /// `keep_diagnostics == DA_KEEP_COUNTS`: it reads `@@warning_count`, so the last statement's conditions stay.
     pub keep_diagnostics: bool,
     /// The text `Pos::cpp` counts in.

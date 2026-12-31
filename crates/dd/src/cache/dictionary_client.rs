@@ -253,6 +253,16 @@ impl DictionaryClient {
         found.map(|e| (e.name, e.is_view)).collect()
     }
 
+    /// `fetch_global_components`: all objects of a kind, of all schemas.
+    pub fn fetch_components(thd: &mut Thd, kind: Kind) -> Result<Vec<Object>, Reported> {
+        let found = Self::entries(thd, kind, |_| true);
+        let mut objects = Vec::with_capacity(found.len());
+        for entry in found {
+            objects.extend(Self::acquire_by_id(thd, kind, entry.id)?);
+        }
+        Ok(objects)
+    }
+
     /// `fetch_schema_components`: the objects themselves, hidden ones too.
     pub fn fetch_schema_components(thd: &mut Thd, schema_id: ObjectId, kind: Kind) -> Result<Vec<Object>, Reported> {
         let found = Self::entries(thd, kind, |e| e.schema_id == schema_id);
@@ -284,7 +294,7 @@ impl DictionaryClient {
         let same = |a: &str, b: &str| name_for_key(Kind::AbstractTable, a) == name_for_key(Kind::AbstractTable, b);
         let fits = |e: &Entry| e.references.iter().any(|(s, t)| same(s, schema) && same(t, table));
         let mut parents = Vec::new();
-        for entry in Self::entries(thd, Kind::AbstractTable, fits) {
+        for entry in Self::entries(thd, Kind::AbstractTable, |e| !e.is_view && fits(e)) {
             let Some(Object::Table(child)) = Self::acquire_by_id(thd, Kind::AbstractTable, entry.id)? else {
                 continue;
             };
@@ -311,6 +321,16 @@ impl DictionaryClient {
             key(a).cmp(&key(b))
         });
         Ok(parents)
+    }
+
+    /// `fetch_referencing_views_object_id`: the numbers of the views that read this table or view.
+    pub fn fetch_referencing_views_object_id(thd: &mut Thd, schema: &str, table: &str) -> Vec<ObjectId> {
+        let same = |a: &str, b: &str| name_for_key(Kind::AbstractTable, a) == name_for_key(Kind::AbstractTable, b);
+        let fits = |e: &Entry| e.is_view && e.references.iter().any(|(s, t)| same(s, schema) && same(t, table));
+        Self::entries(thd, Kind::AbstractTable, fits)
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
     }
 
     /// `check_foreign_key_exists`, `check_constraint_exists`: a name of a constraint is used once in a schema.

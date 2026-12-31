@@ -4,25 +4,61 @@
 //! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
 use crate::lock_tables;
-use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_table};
+use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
+use crate::sql_view::open_view;
+use crate::system_tables;
 use crate::table::TableName;
-use errors::{ER_CANT_REOPEN_TABLE, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_UPDATE_TABLE_USED};
-use handler::{ExternalLock, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
+use errors::{
+    ER_CANT_REOPEN_TABLE, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS,
+    ER_UPDATE_TABLE_USED,
+};
+use handler::{ExternalLock, MdlType, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
-use query::{Lex, Resolver};
-use session::{Reported, Thd};
+use query::{Lex, Resolver, ViewErrorHandler};
+use session::{Reported, Sqlcom, Thd};
 
 /// The base tables that the statement names, in its order.
 fn base_tables(lex: &Lex) -> Vec<TableId> {
-    let is_wanted = |&t: &TableId| lex[t].is_base_table() && lex[t].common_table_expr.is_none();
-    lex.query_tables.iter().copied().filter(is_wanted).collect()
+    lex.query_tables
+        .iter()
+        .copied()
+        .filter(|&t| is_wanted(lex, t))
+        .collect()
+}
+
+fn is_wanted(lex: &Lex, t: TableId) -> bool {
+    lex[t].is_base_table() && lex[t].common_table_expr.is_none()
+}
+
+/// A table that the view needs and that is not there makes the view invalid, whose name alone is told.
+fn open_table_of_view(
+    resolver: &mut Resolver,
+    view: TableId,
+    name: &TableName,
+    mdl_type: MdlType,
+) -> Result<OpenedTable, Reported> {
+    let handler = ViewErrorHandler::new(resolver.thd, resolver.lex, view);
+    let thd = &mut *resolver.thd;
+    if resolver.lex.sql_command != Sqlcom::ShowCreate {
+        thd.push_internal_handler(handler);
+        let opened = open_base_table(thd, name, mdl_type);
+        thd.pop_internal_handler();
+        return opened;
+    }
+    open_base_table(thd, name, mdl_type)
 }
 
 /// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
 pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
-    let count = resolver.lex.table_refs.len();
-    resolver.tables.tables.resize_with(count, || None);
-    for t in base_tables(resolver.lex) {
+    let mut next = 0;
+    // A view puts its tables behind it.
+    while let Some(&t) = resolver.lex.query_tables.get(next) {
+        next += 1;
+        let count = resolver.lex.table_refs.len();
+        resolver.tables.tables.resize_with(count, || None);
+        if !is_wanted(resolver.lex, t) {
+            continue;
+        }
         let table = &mut resolver.lex[t];
         (table.updatable, table.insertable) = (true, true);
         let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
@@ -32,11 +68,26 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
         };
         let (mdl_type, place) = (table.mdl_type, t.0 as usize);
         let (alias, is_write) = (table.alias.clone(), table.lock_type >= ThrLockType::WriteAllowWrite);
-        if let Some(table) = lock_tables::take(resolver.thd, &name, &alias, is_write, place)? {
+        // Only a view of the server may read the tables of the dictionary.
+        let is_of_system_view = |view: TableId| resolver.lex[view].view.as_ref().is_some_and(|v| v.is_system_view);
+        let is_allowed = resolver.lex[t].referencing_view.is_some_and(is_of_system_view)
+            || resolver.thd.is_bootstrap_system_thread();
+        if system_tables::is_dd_table(&name.db, &name.table_name) && !is_allowed {
+            let args = [
+                "data dictionary table".into(),
+                (&name.db).into(),
+                (&name.table_name).into(),
+            ];
+            return Err(resolver.thd.my_error(ER_NO_SYSTEM_TABLE_ACCESS, &args));
+        }
+        let is_own = system_tables::find(&name.db, &name.table_name).is_some()
+            || name.db == dd::bootstrapper::INFORMATION_SCHEMA_NAME;
+        // LOCK TABLES leaves the server's own tables open to everybody.
+        if !is_own && let Some(table) = lock_tables::take(resolver.thd, &name, &alias, is_write, place)? {
             resolver.tables.tables[place] = Some(table);
             continue;
         }
-        if is_temporary_in_use(resolver.thd, &name) {
+        if resolver.lex[t].belong_to_view.is_none() && is_temporary_in_use(resolver.thd, &name) {
             let open = &resolver.tables.tables;
             let is_same = |&&o: &&TableId| {
                 let (o, t) = (&resolver.lex[o], &resolver.lex[t]);
@@ -51,9 +102,13 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
             let alias = resolver.lex[user].alias.clone();
             return Err(resolver.thd.my_error(ER_CANT_REOPEN_TABLE, &[(&alias[..]).into()]));
         }
-        match open_table(resolver.thd, &name, mdl_type)? {
+        let opened = match resolver.lex[t].belong_to_view {
+            Some(view) => open_table_of_view(resolver, view, &name, mdl_type),
+            None => open_table(resolver.thd, &name, mdl_type),
+        };
+        match opened? {
             OpenedTable::Table(table) => resolver.tables.tables[t.0 as usize] = Some(table),
-            OpenedTable::View(_) => return Err(resolver.not_supported("views")),
+            OpenedTable::View(view) => open_view(resolver, t, &view)?,
         }
     }
     Ok(())

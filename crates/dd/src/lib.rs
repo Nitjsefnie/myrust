@@ -10,6 +10,7 @@ pub mod dd_table;
 pub mod dd_table_share;
 pub mod object_id;
 pub mod properties;
+pub mod raw;
 pub mod rj;
 pub mod sdi;
 pub mod types;

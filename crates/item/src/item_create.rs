@@ -417,6 +417,9 @@ pub fn find_native_function_builder(name: &[u8]) -> Option<&'static Builder> {
     FUNC_ARRAY.binary_search_by(known).ok().map(|i| &FUNC_ARRAY[i])
 }
 
+/// Makes the functions that a crate above has: they read its dictionary.
+pub static INTERNAL_FUNCTIONS: std::sync::OnceLock<fn(&str) -> Option<Box<dyn FuncImpl>>> = std::sync::OnceLock::new();
+
 /// `Create_func::create_func`: a call of the function, not resolved. `system_view`: the statement is one of the server's own views
 /// (`parsing_system_view`).
 pub fn create_native(
@@ -461,7 +464,8 @@ pub fn create_native(
         let days = [args[0], args[1]].map(|a| cx.items.add(Item::func(Box::new(ItemFuncToDays), [a])));
         return Ok(cx.items.add(Item::func(Box::new(ItemFuncMinus), days)));
     }
-    let Some(make) = builder.make else {
+    let internal = || INTERNAL_FUNCTIONS.get().and_then(|make| make(builder.name));
+    let Some(imp) = builder.make.map(|make| make()).or_else(internal) else {
         return Err(cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[name.into()]));
     };
     let mut args = args.to_vec();
@@ -473,7 +477,7 @@ pub fn create_native(
         ("weekofyear", _) => args.push(cx.items.add(Item::int(3, false, 1))),
         ("yearweek", [_]) => args.push(cx.items.add(Item::int(0, false, 1))),
         ("from_unixtime", &[time, format]) => {
-            let time = cx.items.add(Item::func(make(), [time]));
+            let time = cx.items.add(Item::func(imp, [time]));
             let format_func = Box::new(ItemFuncDateFormat { is_time_format: false });
             return Ok(cx.items.add(Item::func(format_func, [time, format])));
         }
@@ -485,7 +489,7 @@ pub fn create_native(
     if builder.name == "round" && args.len() == 1 {
         args.push(cx.items.add(Item::int(0, false, 1)));
     }
-    Ok(cx.items.add(Item::func(make(), args)))
+    Ok(cx.items.add(Item::func(imp, args)))
 }
 
 /// `Item_static_string_func`: a function whose value never changes.

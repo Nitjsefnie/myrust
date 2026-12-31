@@ -1,0 +1,492 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_lex.cc (Query_expression::print, Query_block::print, Table_ref::print), sql/query_term.cc (print_order),
+// sql/item_subselect.cc (print), sql/window.cc (print), sql/parse_tree_nodes.cc (PT_with_clause::print).
+
+//! A query written back as text: the definition of a view, and the note of EXPLAIN.
+
+use crate::sql_lex::*;
+use item::{
+    EvalContext, ExprServices, Functype, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
+    QT_DERIVED_TABLE_ONLY_ALIAS, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB, QT_NORMALIZED_FORMAT,
+    QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId, QueryExpressionId, SubselectKind, TableId,
+    Val,
+};
+use parser::{
+    INDEX_HINT_MASK_ALL, INDEX_HINT_MASK_GROUP, INDEX_HINT_MASK_JOIN, INDEX_HINT_MASK_ORDER, IndexHint, IndexHintType,
+    WindowBorderType, WindowFrameUnit,
+};
+use session::Reported;
+use session::query_options::*;
+use strings::{my_charset_utf8mb3_bin, my_charset_utf8mb3_general_ci as system_charset_info};
+
+/// Puts the texts of subqueries and windows into those of expressions.
+struct OfLex<'a>(&'a Lex);
+
+impl ExprServices for OfLex<'_> {
+    fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported> {
+        NoServices.exec_subquery(cx, query, item)
+    }
+
+    fn call_function(&self, cx: &mut EvalContext, item: ItemId) -> Val<()> {
+        NoServices.call_function(cx, item)
+    }
+
+    /// `Item_subselect::print` and those of its subclasses
+    fn print_subquery(&self, p: &mut Printer, _: ItemId, subselect: &ItemSubselect) {
+        let negated = matches!(subselect.kind, SubselectKind::Exists { negated: true });
+        match subselect.kind {
+            SubselectKind::SingleRow => {}
+            SubselectKind::Exists { .. } => p.text(if negated { "(not exists" } else { "exists" }),
+            SubselectKind::In { left, negated } => {
+                p.item(left);
+                p.text(if negated { " not in " } else { " in " });
+            }
+            SubselectKind::AllAny { left, op, all } => {
+                p.item(left);
+                p.text(match op {
+                    Functype::Eq => " = ",
+                    Functype::Ne => " <> ",
+                    Functype::Lt => " < ",
+                    Functype::Le => " <= ",
+                    Functype::Gt => " > ",
+                    Functype::Ge => " >= ",
+                    _ => unreachable!("only comparisons take ALL and ANY"),
+                });
+                p.text(if all { "all " } else { "any " });
+            }
+        }
+        p.text("(");
+        if p.has(QT_SUBSELECT_AS_ONLY_SELECT_NUMBER) {
+            let first = self.0[subselect.query].query_blocks[0];
+            p.text(&format!("select #{}", self.0[first].select_number));
+        } else {
+            self.0.print_expression(p, subselect.query);
+        }
+        p.text(if negated { "))" } else { ")" });
+    }
+
+    /// `Window::print`
+    fn print_window(&self, p: &mut Printer, window: u32) {
+        let w = &self.0.windows[window as usize];
+        match &w.name {
+            Some(name) => p.identifier(name),
+            None => self.0.print_window(p, w),
+        }
+    }
+}
+
+/// `print_derived_column_names`
+fn print_derived_column_names(p: &mut Printer, names: &[Box<[u8]>]) {
+    p.text(" (");
+    for (i, name) in names.iter().enumerate() {
+        p.text(if i > 0 { "," } else { "" });
+        p.identifier(name);
+    }
+    p.text(")");
+}
+
+/// `Index_hint::print`
+fn print_index_hint(p: &mut Printer, hint: &IndexHint) {
+    p.text(match hint.hint_type {
+        IndexHintType::Ignore => "IGNORE INDEX",
+        IndexHintType::Use => "USE INDEX",
+        IndexHintType::Force => "FORCE INDEX",
+    });
+    p.text(match hint.clause {
+        INDEX_HINT_MASK_JOIN => " FOR JOIN",
+        INDEX_HINT_MASK_ORDER => " FOR ORDER BY",
+        INDEX_HINT_MASK_GROUP => " FOR GROUP BY",
+        INDEX_HINT_MASK_ALL => "",
+        _ => "",
+    });
+    p.text(" (");
+    match &hint.key_name {
+        Some(name) if system_charset_info.strnncoll(name, b"PRIMARY", false) == 0 => p.text("PRIMARY"),
+        Some(name) => p.identifier(name),
+        None => {}
+    }
+    p.text(")");
+}
+
+/// `print_select_options`
+fn print_select_options(p: &mut Printer, options: u64) {
+    for (option, text) in [
+        (SELECT_STRAIGHT_JOIN, "straight_join "),
+        (SELECT_HIGH_PRIORITY, "high_priority "),
+        (SELECT_DISTINCT, "distinct "),
+        (SELECT_SMALL_RESULT, "sql_small_result "),
+        (SELECT_BIG_RESULT, "sql_big_result "),
+        (OPTION_BUFFER_RESULT, "sql_buffer_result "),
+        (OPTION_FOUND_ROWS, "sql_calc_found_rows "),
+    ] {
+        p.text(if options & option != 0 { text } else { "" });
+    }
+}
+
+impl Lex {
+    /// `Query_expression::print` with the subqueries in it. `p.services` need not be set.
+    pub fn print(&self, p: &mut Printer, expression: QueryExpressionId) {
+        let services = OfLex(self);
+        let mut inner = Printer {
+            items: p.items,
+            out: p.out,
+            query_type: p.query_type,
+            quote: p.quote,
+            quote_only_if_needed: p.quote_only_if_needed,
+            default_db: p.default_db,
+            services: Some(&services),
+        };
+        self.print_expression(&mut inner, expression);
+    }
+
+    /// `Query_expression::print`
+    fn print_expression(&self, p: &mut Printer, expression: QueryExpressionId) {
+        if let Some(with) = self[expression].with_clause {
+            self.print_with(p, &self.with_clauses[with as usize]);
+        }
+        let term = self[expression].query_term.expect("the query expression is complete");
+        if self.is_simple(expression) {
+            self.print_block(p, self[term].query_block);
+        } else {
+            self.print_set_operation(p, term, 0);
+        }
+    }
+
+    /// `PT_with_clause::print`, `PT_common_table_expr::print`
+    fn print_with(&self, p: &mut Printer, with: &WithClause) {
+        let mut first = true;
+        for element in &with.list {
+            // One that no reference keeps as a query of its own is not told.
+            let query = |&&t: &&TableId| !self[t].is_merged() && self[t].derived.is_some();
+            let Some(&table) = element.references.iter().find(query) else {
+                continue;
+            };
+            p.text(match (first, with.recursive) {
+                (true, true) => "with recursive ",
+                (true, false) => "with ",
+                (false, _) => ", ",
+            });
+            first = false;
+            p.identifier(&element.name);
+            if !element.column_names.is_empty() {
+                print_derived_column_names(p, &element.column_names);
+            }
+            p.text(" as (");
+            self.print_expression(p, self[table].derived.expect("just looked at"));
+            p.text(")");
+        }
+        p.text(if first { "" } else { " " });
+    }
+
+    /// `print_set_operation`
+    fn print_set_operation(&self, p: &mut Printer, term: QueryTermId, level: u32) {
+        let t = &self[term];
+        let block = &self[t.query_block];
+        if t.term_type == QueryTermType::QueryBlock {
+            let parens = block.has_limit() || block.is_ordered();
+            p.text(if parens { "(" } else { "" });
+            self.print_block(p, t.query_block);
+            p.text(if parens { ")" } else { "" });
+            return;
+        }
+        p.text(if level > 0 { "(" } else { "" });
+        for (i, &child) in t.children.iter().enumerate() {
+            self.print_set_operation(p, child, level + 1);
+            if i + 1 < t.children.len() {
+                p.text(match t.term_type {
+                    QueryTermType::Union => " union ",
+                    QueryTermType::Intersect => " intersect ",
+                    QueryTermType::Except => " except ",
+                    QueryTermType::Unary | QueryTermType::QueryBlock => unreachable!("it has one operand"),
+                });
+                p.text(if i + 1 > t.last_distinct { "all " } else { "" });
+            }
+        }
+        if block.is_ordered() {
+            p.text(" order by ");
+            self.print_order(p, &block.order_list);
+        }
+        self.print_limit(p, t.query_block);
+        p.text(if level > 0 { ")" } else { "" });
+    }
+
+    /// `Query_term::print_order`, `Item::print_for_order`
+    fn print_order(&self, p: &mut Printer, list: &[Order]) {
+        for (i, order) in list.iter().enumerate() {
+            p.text(if i > 0 { "," } else { "" });
+            let item = p.items.slot(order.item);
+            if p.has(QT_NORMALIZED_FORMAT) {
+                p.text("?");
+            } else if let Some(alias) = &order.used_alias {
+                p.identifier(alias);
+            } else if matches!(&p.items[item].kind, ItemKind::Literal(l) if matches!(l.value, item::CachedValue::Int(_)))
+            {
+                // A number would mean a column of the select list.
+                p.text("''");
+            } else {
+                p.item(item);
+            }
+            p.text(if order.direction == OrderDirection::Desc {
+                " desc"
+            } else {
+                ""
+            });
+        }
+    }
+
+    /// `Query_block::print_limit`
+    fn print_limit(&self, p: &mut Printer, block: QueryBlockId) {
+        let b = &self[block];
+        let expression = b.master.expect("it is part of a query");
+        if let Some(item) = self[expression].item
+            && self.global_parameters(expression) == block
+            && !matches!(&p.items[item].kind, ItemKind::Subselect(s) if s.kind == SubselectKind::SingleRow)
+        {
+            return;
+        }
+        let Some(limit) = b.select_limit.filter(|_| !b.m_internal_limit) else {
+            return;
+        };
+        p.text(" limit ");
+        if let Some(offset) = b.offset_limit {
+            p.item(offset);
+            p.text(",");
+        }
+        p.item(limit);
+    }
+
+    /// `Query_block::print`, of a query; `print_update` and the like are not needed yet.
+    fn print_block(&self, p: &mut Printer, block: QueryBlockId) {
+        let b = &self[block];
+        if let (true, Some(rows)) = (b.is_table_value_constructor, &b.row_value_list) {
+            p.text("values ");
+            for (i, row) in rows.iter().enumerate() {
+                p.text(if i > 0 { ",row(" } else { "row(" });
+                p.args(row);
+                p.text(")");
+            }
+            return;
+        }
+        self.print_query_block(p, block);
+    }
+
+    /// `Query_block::print_query_block`
+    fn print_query_block(&self, p: &mut Printer, block: QueryBlockId) {
+        let b = &self[block];
+        if p.has(QT_SHOW_SELECT_NUMBER) {
+            p.text(&format!("/* select#{} */ ", b.select_number));
+        }
+        p.text("select ");
+        // shortcut: hints are not applied yet (`opt_hints`), so none are printed.
+        print_select_options(p, b.active_options);
+        self.print_item_list(p, block);
+        if !b.table_nest.is_empty() {
+            p.text(" from ");
+            self.print_join(p, &b.table_nest);
+        } else if b.where_cond.is_some() {
+            p.text(" from DUAL ");
+        }
+        // Once the block is optimized the conditions are those of the plan.
+        let where_cond = b.join.as_ref().map_or(b.where_cond, |join| join.where_cond);
+        if let Some(cond) = where_cond {
+            p.text(" where ");
+            p.item(cond);
+        }
+        if b.is_explicitly_grouped() {
+            p.text(match b.olap {
+                OlapType::Cube => " group by cube (",
+                OlapType::GroupingSets => " group by grouping sets (",
+                _ => " group by ",
+            });
+            self.print_order(p, &b.group_list);
+            p.text(match b.olap {
+                OlapType::Rollup => " with rollup",
+                OlapType::Cube | OlapType::GroupingSets => ")",
+                OlapType::Unspecified => "",
+            });
+        }
+        if let Some(cond) = b.having_cond {
+            p.text(" having ");
+            p.item(cond);
+        }
+        let named = b.windows.iter().map(|&w| &self.windows[w as usize]);
+        for (i, (w, name)) in named.filter_map(|w| Some((w, w.name.as_ref()?))).enumerate() {
+            p.text(if i > 0 { ", " } else { " window " });
+            p.identifier(name);
+            p.text(" AS ");
+            self.print_window(p, w);
+        }
+        if let Some(cond) = b.qualify_cond {
+            p.text(" qualify ");
+            p.item(cond);
+        }
+        if b.is_ordered() {
+            p.text(" order by ");
+            self.print_order(p, &b.order_list);
+        }
+        self.print_limit(p, block);
+    }
+
+    /// `Query_block::print_item_list`, `Item::print_item_w_name`
+    fn print_item_list(&self, p: &mut Printer, block: QueryBlockId) {
+        let is_subquery = self[self[block].master.expect("it is part of a query")].item.is_some();
+        let visible = self[block].fields.iter().filter(|&&i| !p.items[i].base.hidden);
+        for (i, &item) in visible.enumerate() {
+            p.text(if i > 0 { "," } else { "" });
+            p.item(item);
+            let items = p.items;
+            let name = &items[item].base.item_name;
+            if !(is_subquery && name.is_autogenerated || p.has(QT_NORMALIZED_FORMAT))
+                && let Some(name) = &name.name
+            {
+                p.text(" AS ");
+                p.identifier(name);
+            }
+        }
+    }
+
+    /// `print_join`, `print_table_array`: the lists have the last table first.
+    fn print_join(&self, p: &mut Printer, tables: &[TableId]) {
+        let is_shown = |&&t: &&TableId| {
+            let table = &self[t];
+            !table.alias.is_empty() && (p.has(QT_NO_DATA_EXPANSION) || !table.optimized_away)
+        };
+        let shown: Vec<TableId> = tables.iter().rev().filter(is_shown).copied().collect();
+        if shown.is_empty() {
+            return p.text("dual");
+        }
+        for (i, &t) in shown.iter().enumerate() {
+            let table = &self[t];
+            let op = if table.is_aj_nest() {
+                " anti join "
+            } else if table.is_sj_nest() {
+                " semi join "
+            } else if table.outer_join {
+                " left join "
+            } else if i > 0 || table.join_cond.is_some() {
+                if table.straight { " straight_join " } else { " join " }
+            } else {
+                ""
+            };
+            p.text(if i == 0 && !op.is_empty() {
+                "<constant table>"
+            } else {
+                ""
+            });
+            p.text(op);
+            self.print_table(p, t);
+            if let Some(cond) = table.join_cond {
+                p.text(" on(");
+                p.item(cond);
+                p.text(")");
+            }
+        }
+    }
+
+    /// `Table_ref::print`
+    fn print_table(&self, p: &mut Printer, table: TableId) {
+        let t = &self[table];
+        if let Some(nest) = &t.nested_join {
+            p.text("(");
+            self.print_join(p, &nest.tables);
+            return p.text(")");
+        }
+        let is_own_query = t.is_derived() && t.common_table_expr.is_none();
+        let mut name: &[u8] = &t.table_name;
+        if is_own_query && !t.is_merged() {
+            if !p.has(QT_DERIVED_TABLE_ONLY_ALIAS) {
+                let query = t.derived.expect("it is derived");
+                p.text(if self[query].m_lateral_deps != 0 {
+                    "lateral ("
+                } else {
+                    "("
+                });
+                self.print_expression(p, query);
+                p.text(")");
+            }
+            name = b"";
+        } else {
+            let is_default = p.has(QT_NO_DEFAULT_DB) && p.default_db == Some(&t.db);
+            if !t.db.is_empty() && !p.has(QT_NO_DB) && !is_default {
+                p.identifier(&t.db);
+                p.text(".");
+            }
+            p.identifier(&t.table_name);
+            if let Some(partitions) = t.partition_names.as_ref().filter(|names| !names.is_empty()) {
+                for (i, partition) in partitions.iter().enumerate() {
+                    p.text(if i > 0 { "," } else { " PARTITION (" });
+                    p.identifier(partition);
+                }
+                p.text(")");
+            }
+        }
+        let lower_case = session::GLOBAL.lower_case_table_names.get();
+        let table_alias_charset = if lower_case != 0 {
+            system_charset_info
+        } else {
+            my_charset_utf8mb3_bin
+        };
+        if table_alias_charset.strcasecmp(name, &t.alias) != 0 {
+            let mut alias = t.alias.to_vec();
+            if lower_case == 1 {
+                system_charset_info.casedn(&mut alias);
+            }
+            p.text(" ");
+            p.identifier(&alias);
+        }
+        if let (true, Some(names)) = (is_own_query, &t.derived_column_names) {
+            print_derived_column_names(p, names);
+        }
+        for hint in &t.index_hints {
+            p.text(" ");
+            print_index_hint(p, hint);
+        }
+    }
+
+    /// `Window::print` of the definition
+    fn print_window(&self, p: &mut Printer, w: &Window) {
+        p.text("(");
+        if let Some(ancestor) = &w.inherit_from {
+            p.identifier(ancestor);
+            p.text(" ");
+        }
+        for (list, text) in [(&w.partition_by, "PARTITION BY "), (&w.order_by, "ORDER BY ")] {
+            if !list.is_empty() {
+                p.text(text);
+                self.print_order(p, list);
+                p.text(" ");
+            }
+        }
+        if let Some(frame) = w.frame.as_ref().filter(|f| !f.originally_absent) {
+            p.text(match frame.unit {
+                WindowFrameUnit::Rows => "ROWS BETWEEN ",
+                WindowFrameUnit::Range => "RANGE BETWEEN ",
+                WindowFrameUnit::Groups => "GROUPS BETWEEN ",
+            });
+            print_border(p, &frame.from);
+            p.text(" AND ");
+            print_border(p, &frame.to);
+        }
+        p.text(") ");
+    }
+}
+
+/// `Window::print_border`
+fn print_border(p: &mut Printer, border: &WindowBorder) {
+    if let Some(value) = border.value {
+        p.text(if border.int_type.is_some() { "INTERVAL " } else { "" });
+        p.item(value);
+        if let Some(interval) = border.int_type {
+            p.text(" ");
+            p.text(item::item_timefunc::INTERVAL_NAMES[interval as usize]);
+            p.text(" ");
+        }
+    }
+    p.text(match border.border_type {
+        WindowBorderType::CurrentRow => "CURRENT ROW",
+        WindowBorderType::ValuePreceding => " PRECEDING",
+        WindowBorderType::ValueFollowing => " FOLLOWING",
+        WindowBorderType::UnboundedPreceding => "UNBOUNDED PRECEDING",
+        WindowBorderType::UnboundedFollowing => "UNBOUNDED FOLLOWING",
+    });
+}

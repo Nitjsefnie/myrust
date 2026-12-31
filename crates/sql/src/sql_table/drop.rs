@@ -4,6 +4,7 @@
 //! DROP TABLE.
 
 use super::{FN_IS_TMP, build_table_filename};
+use crate::dd_sql_view::mark_referencing_views_invalid;
 use crate::handler::{cannot_drop, ha_delete_table, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_base::{TemporaryTables, find_temporary_table};
@@ -174,7 +175,7 @@ fn drop_base_table(thd: &mut Thd, table: &TableName, def: &Table, how: DropTable
     }
     adjust_fk_children_for_parent_drop(thd, table)?;
     DictionaryClient::drop(thd, Kind::AbstractTable, def.id);
-    Ok(())
+    mark_referencing_views_invalid(thd, table, how.drop_database.then_some(&table.db))
 }
 
 /// `mysql_rm_table_no_locks`. The tables of engines whose changes cannot be taken back go first, each with a commit of
@@ -196,8 +197,9 @@ pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTab
     for (table, def) in &ctx.base_atomic {
         drop_base_table(thd, table, def, how)?;
     }
-    for (_, id) in &ctx.views {
+    for (view, id) in &ctx.views {
         DictionaryClient::drop(thd, Kind::AbstractTable, *id);
+        mark_referencing_views_invalid(thd, view, Some(&view.db))?;
     }
     for table in &ctx.temporary {
         drop_temporary_table(thd, table);

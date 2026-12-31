@@ -89,6 +89,7 @@ pub use parse_tree_show::*;
 pub use parse_tree_window::*;
 pub use sp_name::SpName;
 pub use sql_lex::CppText;
+pub use sql_lex_hash::is_keyword;
 pub use sql_parse::{GrammarSelector, Parsed, ParserOptions, parse};
 pub use statement::*;
 

@@ -5,6 +5,7 @@
 //! SET.
 
 use crate::sql_parse::Command;
+use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use errors::ER_COLLATION_CHARSET_MISMATCH;
 use item::item_func_var::{ItemFuncSetUserVar, UserVarUpdate};
 use item::{CachedValue, Item, ItemKind, Items, OpenTables, QueryBlockId};
@@ -33,7 +34,9 @@ pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
         tables: &mut tables,
         lex: &mut lex,
     };
-    let mut list = assignments(&mut resolver, set.list)?;
+    let list = assignments(&mut resolver, set.list);
+    close_thread_tables(thd, &mut tables);
+    let mut list = list?;
     sql_set_variables(thd, &mut list)?;
     thd.check_error()?;
     thd.my_ok(0, 0, b"");
@@ -153,6 +156,7 @@ fn user_variable(resolver: &mut Resolver, name: &[u8], expr: Expr) -> Result<Ass
     let arg = resolver.itemize(&mut ParseContext::new(block), expr)?;
     let set = ItemFuncSetUserVar::new(name);
     let mut item = resolver.items.add(Item::func(Box::new(set.clone()), [arg]));
+    open_and_lock_tables(resolver)?;
     resolver.fix_fields(&mut item)?;
     optimize_subqueries(resolver, block)?;
     let args = resolver.items.children(item);
@@ -165,6 +169,15 @@ fn top_level_block(resolver: &mut Resolver) -> Result<QueryBlockId, Reported> {
         Some(unit) => Ok(resolver.lex[unit].query_blocks[0]),
         None => resolver.new_top_level_query(),
     }
+}
+
+/// The tables of the subqueries in one value; those of the values before it are done with.
+fn open_and_lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+    close_thread_tables(resolver.thd, resolver.tables);
+    open_tables(resolver)?;
+    lock_tables(resolver)?;
+    resolver.lex.query_tables.clear();
+    Ok(())
 }
 
 fn optimize_subqueries(resolver: &mut Resolver, block: QueryBlockId) -> Result<(), Reported> {
@@ -211,6 +224,7 @@ fn value_of(resolver: &mut Resolver, expr: Expr) -> Result<SetValue, Reported> {
         // A name is a word here: `SET default_storage_engine = InnoDB`.
         return Ok(SetValue::Str(f.ident.field_name.to_vec()));
     }
+    open_and_lock_tables(resolver)?;
     resolver.fix_fields(&mut item)?;
     resolver.check_cols(item, 1)?;
     optimize_subqueries(resolver, block)?;

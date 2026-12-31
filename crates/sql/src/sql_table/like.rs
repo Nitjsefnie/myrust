@@ -4,6 +4,7 @@
 //! CREATE TABLE … LIKE.
 
 use super::create::{create_from_definition, end_statement, table_exists};
+use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::lock_table_names;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
@@ -115,6 +116,9 @@ pub(super) fn create_like_table(
         db_type: Some(hton.clone()),
         ..HaCreateInfo::default()
     };
-    let created = create_from_definition(thd, name, &info, &hton, def);
+    let created = create_from_definition(thd, name, &info, &hton, def).and_then(|()| match is_temporary {
+        true => Ok(()),
+        false => update_referencing_views_metadata(thd, name, None, Change::Update),
+    });
     end_statement(thd, created)
 }

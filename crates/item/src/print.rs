@@ -78,10 +78,12 @@ impl<'a> Printer<'a> {
 
     /// `append_identifier`
     pub fn identifier(&mut self, name: &[u8]) {
-        // shortcut: a keyword is not recognized here, so with `sql_quote_show_create = 0` it lacks its quotes; the list is the parser's.
+        // `require_quotes`
         let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
         if self.quote_only_if_needed
             && !name.is_empty()
+            && name[0] != b'$'
+            && !parser::is_keyword(name)
             && name.iter().all(|&c| plain(c))
             && !name.iter().all(u8::is_ascii_digit)
         {

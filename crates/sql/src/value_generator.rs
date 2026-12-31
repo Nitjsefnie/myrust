@@ -40,7 +40,7 @@ pub enum DefaultLiteral {
 }
 
 /// `Sql_mode_parse_guard`: the text is one that the default SQL mode reads the same.
-fn with_parse_mode<R>(thd: &mut Thd, f: impl FnOnce(&mut Thd) -> R) -> R {
+pub(crate) fn with_parse_mode<R>(thd: &mut Thd, f: impl FnOnce(&mut Thd) -> R) -> R {
     let mode = thd.variables.sql_mode;
     thd.variables.sql_mode &=
         !(MODE_ANSI_QUOTES | MODE_PIPES_AS_CONCAT | MODE_IGNORE_SPACE | MODE_NO_BACKSLASH_ESCAPES | MODE_ANSI);

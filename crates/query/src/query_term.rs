@@ -115,9 +115,6 @@ impl Resolver<'_> {
         if self.lex[expression].m_lateral_deps != 0 {
             return Err(self.not_supported("LATERAL"));
         }
-        if self.lex[table].is_view {
-            return Err(self.not_supported("a view"));
-        }
         if !self.lex[expression].prepared {
             self.lex[expression].derived_table = Some(table);
             self.prepare_expression(expression, 0, 0)?;

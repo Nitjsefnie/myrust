@@ -9,6 +9,7 @@ use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use super::prepare::Prepare;
 use super::rename::mysql_rename_table;
 use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
+use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_alter::*;
@@ -167,7 +168,22 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             A::PartitionBy(_) | A::RemovePartitioning => return not_supported(thd, "partitioned tables"),
         }
     }
-    let altered = mysql_alter_table(thd, &name, new_name, create_info, info, items, stmt.flags);
+    // `is_view_metadata_update_needed`
+    let changes_views = info.flags
+        & (ALTER_ADD_COLUMN
+            | ALTER_DROP_COLUMN
+            | ALTER_CHANGE_COLUMN
+            | ALTER_RENAME
+            | ALTER_OPTIONS
+            | ALTER_CHANGE_COLUMN_DEFAULT)
+        != 0;
+    let to = new_name.clone();
+    let altered = mysql_alter_table(thd, &name, new_name, create_info, info, items, stmt.flags).and_then(|copied| {
+        if changes_views {
+            update_referencing_views_metadata(thd, &name, to.as_ref(), Change::Update)?;
+        }
+        Ok(copied)
+    });
     end_alter(thd, altered)
 }
 

@@ -8,6 +8,7 @@
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use super::prepare::Prepare;
 use super::{FN_REFLEN, build_table_filename, build_tmptable_filename};
+use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
 use crate::lock::{lock_constraint_names, lock_fk_tables, lock_table_names};
 use crate::mdl::Namespace;
@@ -22,7 +23,7 @@ use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Kind, Schema, Table};
 use errors::*;
 use handler::*;
-use parser::{CreateTableDefinition, KeyType, PtCreateTableStmt, TableType};
+use parser::{CreateTableDefinition, KeyType, PtCreateTableStmt, Statement, TableType};
 use session::charset::CollationId;
 use session::sql_mode::{MODE_NO_DIR_IN_CREATE, MODE_NO_ENGINE_SUBSTITUTION};
 use session::stages::stage_creating_table;
@@ -80,11 +81,74 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
         &mut items,
         stmt.only_if_not_exists,
     );
+    let created = created.and_then(|()| match create_info.is_temporary() {
+        true => Ok(()),
+        false => update_referencing_views_metadata(thd, &name, None, Change::Update),
+    });
     end_statement(thd, created)
 }
 
+/// The object that a CREATE TABLE statement describes, without a lock or a trace of it in the dictionary: for the tables of the server that
+/// `hton` computes.
+pub(crate) fn definition_of(
+    thd: &mut Thd,
+    text: &str,
+    hton: &Arc<dyn Handlerton>,
+) -> Result<(String, Table), Reported> {
+    let options = query::parser_options(thd)?;
+    let (parsed, _) = query::parse_sql(thd, text.as_bytes(), &options)?;
+    let Statement::CreateTable(stmt) = parsed.statement else {
+        unreachable!("the server's own definitions are of tables")
+    };
+    let name = table_name(thd, &stmt.table_name)?;
+    let CreateTableDefinition::Elements(elements) = stmt.definition else {
+        unreachable!("the server's own definitions have columns")
+    };
+    let mut items = StatementItems::new(text.as_bytes());
+    let (mut alter_info, mut create_info) = (AlterInfo::default(), CreateInfo::default());
+    for element in elements.opt_table_element_list.unwrap_or_default() {
+        alter_info.add_element(thd, &mut items, &name, element)?;
+    }
+    for option in elements.opt_create_table_options {
+        create_info.add_option(thd, &mut alter_info, option)?;
+    }
+    create_info.info.db_type = Some(hton.clone());
+    let schema = Schema {
+        name: name.db.clone(),
+        default_collation_id: strings::my_charset_utf8mb4_0900_ai_ci.number.into(),
+        ..Schema::default()
+    };
+    set_table_default_charset(thd, &mut create_info, &schema)?;
+    let file = hton.create_handler(false);
+    let mut prepare = Prepare {
+        db: &name.db,
+        table_name: &name.table_name,
+        create_info: &mut create_info,
+        alter_info: &mut alter_info,
+        items: &mut items,
+        file: &*file,
+        select_field_count: 0,
+        is_alter: false,
+    };
+    let keys = prepare.prepare(thd)?;
+    prepare.finish(thd)?;
+    let def = table_definition(
+        thd,
+        &schema,
+        &name,
+        &create_info,
+        &alter_info,
+        &mut items,
+        &keys,
+        &[],
+        &*file,
+        Vec::new(),
+    )?;
+    Ok((name.db, def))
+}
+
 /// What ends every statement of DDL: the commit and the answer, or the way back.
-pub(super) fn end_statement(thd: &mut Thd, done: Result<(), Reported>) -> Result<(), Reported> {
+pub(crate) fn end_statement(thd: &mut Thd, done: Result<(), Reported>) -> Result<(), Reported> {
     match done.and_then(|()| DictionaryClient::commit_modified_objects(thd)) {
         Ok(()) => {
             thd.my_ok(0, 0, b"");

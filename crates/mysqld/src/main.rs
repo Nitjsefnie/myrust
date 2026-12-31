@@ -18,7 +18,8 @@ impl ServerHooks for Hooks {
         ha_initialize_handlerton(Arc::new(csv::TinaHton));
         ha_initialize_handlerton(Arc::new(blackhole::BlackholeHton));
         // The server works in its data directory.
-        dd::bootstrapper::init(Path::new("."), initialize)
+        dd::bootstrapper::init(Path::new("."), initialize)?;
+        sql::system_tables::init(initialize)
     }
 }
 
@@ -38,6 +39,7 @@ impl AclLookup for RootOnly {
 }
 
 fn main() {
+    let _ = sql::sql_reload::KILL_MYSQL.set(mysqld::connection::kill_mysql);
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {
         dispatcher: Box::new(sql::Sql),

@@ -4,7 +4,7 @@
 //! The statements that change the dictionary, each handed to its function.
 
 use crate::mdl::MdlContext;
-use crate::{sql_db, sql_table};
+use crate::{sql_db, sql_table, sql_view};
 use parser::{LexString, Statement};
 use session::{Reported, Sqlcom, Thd};
 
@@ -22,6 +22,8 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::CreateIndex(_) => Sqlcom::CreateIndex,
         Statement::DropIndex(_) => Sqlcom::DropIndex,
         Statement::TruncateTable(_) => Sqlcom::Truncate,
+        Statement::CreateView(_) => Sqlcom::CreateView,
+        Statement::DropView { .. } => Sqlcom::DropView,
         _ => return None,
     })
 }
@@ -73,6 +75,8 @@ fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(
         Statement::CreateIndex(stmt) => sql_table::create_index(thd, text, *stmt),
         Statement::DropIndex(stmt) => sql_table::drop_index(thd, text, *stmt),
         Statement::TruncateTable(table) => sql_table::truncate_table(thd, &table),
+        Statement::CreateView(stmt) => sql_view::create_view(thd, text, *stmt),
+        Statement::DropView { drop_if_exists, tables } => sql_view::drop_view(thd, drop_if_exists, &tables),
         _ => unreachable!("`sql_command` knows only the ones above"),
     }
 }

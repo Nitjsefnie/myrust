@@ -20,6 +20,7 @@ mod pack_rows;
 mod parse_sql;
 mod parse_tree_items;
 mod parse_tree_nodes;
+mod print;
 mod query_result;
 mod query_term;
 mod sql_base;
@@ -32,6 +33,7 @@ mod sql_resolver;
 mod sql_tmp_table;
 mod sql_union;
 mod tmp_engine;
+mod view;
 
 pub use access_path::*;
 pub use filesort::*;
@@ -45,6 +47,7 @@ pub use sql_opt_exec_shared::*;
 pub use sql_optimizer::*;
 pub use sql_tmp_table::*;
 pub use sql_union::Executor;
+pub use view::{ViewErrorHandler, ViewRef};
 
 use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};
 use session::{Reported, Thd};

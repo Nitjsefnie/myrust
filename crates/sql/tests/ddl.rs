@@ -213,6 +213,7 @@ fn statements_end_as_on_mysql() {
     sql::handler::ha_initialize_handlerton(Arc::new(Innodb));
     dd::bootstrapper::init(".".as_ref(), true).unwrap();
     let mut thd = Thd::new(1);
+    (thd.security_ctx.priv_user, thd.security_ctx.priv_host) = (b"root".to_vec(), b"localhost".to_vec());
     thd.variables.time_zone = Some(session::Str::Static("+00:00"));
     let (mut wrong, mut count) = (Vec::new(), 0);
     for line in include_str!("ddl.tsv").lines() {
@@ -299,11 +300,10 @@ fn tables_are_shared_and_locked(thd: &mut Thd) {
     close_table(thd, first);
     close_table(thd, second);
     assert_eq!(cached_tables(), (1, 2));
+    let hits = |thd: &Thd| thd.shared.status.table_open_cache_hits.get();
+    let before = hits(thd);
     let again = open(thd, "t").unwrap();
-    assert_eq!(
-        (cached_tables(), thd.shared.status.table_open_cache_hits.get()),
-        ((1, 1), 1)
-    );
+    assert_eq!((cached_tables(), hits(thd)), ((1, 1), before + 1));
     // The temporary table can be used once at a time.
     let temporary = open(thd, "tt").unwrap();
     assert_eq!(open(thd, "tt").err(), Some(errors::ER_CANT_REOPEN_TABLE));

@@ -8,12 +8,13 @@ use crate::handler::table_storage_engine;
 use crate::lock::table_lock;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_table::build_table_filename;
+use crate::system_tables;
 use crate::table::{TableName, same_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use dd::cache::name_for_key;
 use dd::dd_table_share::{OpenAs, open_table_def};
 use dd::{AbstractTable, DictionaryClient, Kind, TableHidden, View};
-use errors::{ER_BAD_DB_ERROR, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE};
+use errors::{ER_BAD_DB_ERROR, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE};
 use handler::{Table, TableCategory, TableShare, TmpTableType};
 use parking_lot::Mutex;
 use session::{GLOBAL, Reported, Slot, Thd};
@@ -73,6 +74,16 @@ pub fn cached_tables() -> (usize, usize) {
     (SHARES.lock().len(), FREE_TABLES.load(Relaxed))
 }
 
+/// `list_open_tables`: the tables that are described here, with how many have each open.
+pub fn list_open_tables() -> Vec<(String, String, u64)> {
+    let shares = SHARES.lock();
+    let row = |c: &CachedShare| {
+        let used = Arc::strong_count(&c.share) - 1 - c.free.len();
+        (c.share.db.clone(), c.share.table_name.clone(), used as u64)
+    };
+    shares.values().map(row).collect()
+}
+
 /// `get_table_category`
 pub fn get_table_category(db: &str, table_name: &str) -> TableCategory {
     let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -105,6 +116,11 @@ pub fn open_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<Ope
             None => Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&name.table_name).into()])),
         };
     }
+    open_base_table(thd, name, type_)
+}
+
+/// `open_table` with `OT_BASE_ONLY`: a view does not see temporary tables.
+pub fn open_base_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<OpenedTable, Reported> {
     if type_ >= MdlType::SharedWrite {
         let ix = MdlType::IntentionExclusive;
         let global = MdlRequest::new(Namespace::Global, "", "", ix, MdlDuration::Statement);
@@ -143,10 +159,19 @@ fn next_number() -> u64 {
 
 /// `get_table_share`: reads the description, and keeps it for the others.
 fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableShare>, Arc<View>>, Reported> {
-    let def = match DictionaryClient::acquire_abstract_table(thd, &name.db, &name.table_name)? {
+    let computed = system_tables::find(&name.db, &name.table_name).map(AbstractTable::Table);
+    let found = match computed {
+        Some(table) => Some(table),
+        None => DictionaryClient::acquire_abstract_table(thd, &name.db, &name.table_name)?,
+    };
+    let def = match found {
         Some(AbstractTable::View(view)) => return Ok(Err(view)),
         Some(AbstractTable::Table(def)) if def.hidden != TableHidden::HiddenSe => def,
         _ => {
+            if name.db == dd::bootstrapper::INFORMATION_SCHEMA_NAME {
+                let args = [(&name.table_name).into(), (&name.db).into()];
+                return Err(thd.my_error(ER_UNKNOWN_TABLE, &args));
+            }
             if DictionaryClient::acquire_schema(thd, &name.db)?.is_none() {
                 return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&name.db).into()]));
             }

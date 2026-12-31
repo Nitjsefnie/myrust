@@ -120,7 +120,23 @@ Page latches are ours (shared, shared-exclusive, exclusive, as InnoDB's `rw_lock
 
 The objects of `sql/dd` (`Schema`, `Table`, `Column`, …) with MySQL's serialized form (SDI), and MySQL's dictionary tables in `mysql.ibd` as their
 storage. Until InnoDB can hold these tables, the dictionary lies in the data directory as SDI files, a format MySQL has anyway:
-only the storage adapter changes then. `information_schema` consists of views on the dictionary tables, as in MySQL.
+only the storage adapter changes then.
+
+## Metadata: `information_schema` and SHOW
+
+As in MySQL, `information_schema` is made of views on the tables of the dictionary, and SHOW is rewritten into a query on these views, a derived
+table with the LIKE or WHERE of the statement around it. So privileges, sorting, collations and warnings come from one place, and a view that a
+user writes on `information_schema` works like any other. The definitions of the tables and views are taken from MySQL's sources by a tool, as statements.
+
+What a dictionary table contains is computed from the objects by `dd::raw`, one function for each kind of object that gives the rows in the order of the
+columns. As long as the dictionary lies in files, an engine of the server's own shows these rows when somebody reads the table, keeps them until
+the dictionary changes, and has every key of the definition as an order of the rows. When InnoDB holds the tables, the storage adapter
+writes the same rows and the engine is no longer asked; views, functions and SHOW stay as they are. *Not taken:* answering SHOW from the objects directly
+(every column of `information_schema` would be written twice, and the two would differ), and copying the dictionary into a MEMORY table
+(which has no BLOB and would have to be kept up to date).
+
+The same engine shows what is no part of the dictionary: the tables of `information_schema` that MySQL fills itself (PROCESSLIST, ENGINES, …) and
+those of `performance_schema` that SHOW VARIABLES and SHOW STATUS read. Their rows are made for the statement that reads them.
 
 ## Character sets and collations
 

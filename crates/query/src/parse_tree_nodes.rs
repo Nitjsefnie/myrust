@@ -159,7 +159,7 @@ impl Lex {
     }
 
     /// `Query_expression::include_down`
-    fn include_down(&mut self, expression: QueryExpressionId, outer: QueryBlockId) {
+    pub(crate) fn include_down(&mut self, expression: QueryExpressionId, outer: QueryBlockId) {
         self[outer].inner_query_expressions.insert(0, expression);
         self[expression].outer_query_block = Some(outer);
         self.renumber_selects(expression);
@@ -1375,6 +1375,7 @@ impl Resolver<'_> {
                 let args = [(&user).into(), (&host).into(), "information_schema".into()];
                 return Err(self.thd.my_error(ER_DBACCESS_DENIED_ERROR, &args));
             }
+            self.lex[id].db = b"information_schema"[..].into();
             self.lex[id].table_name = self.lex[id].table_name.to_ascii_uppercase().into();
         }
         if new.lock_type != ThrLockType::Ignore {

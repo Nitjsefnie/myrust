@@ -7,8 +7,8 @@ use crate::mdl::MdlContext;
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
-    Sql, lock_tables, set_var, sql_cmd_ddl, sql_db, sql_delete, sql_error, sql_insert, sql_load, sql_prepare,
-    sql_select, sql_table, sql_update,
+    Sql, lock_tables, set_var, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load, sql_prepare, sql_reload,
+    sql_select, sql_show, sql_table, sql_update,
 };
 use errors::ER_NOT_SUPPORTED_YET;
 use item::UserLocks;
@@ -134,8 +134,8 @@ pub fn mysql_execute_command(
     if !keep_conditions && !shows_conditions {
         thd.da().reset_conditions();
     }
-    if let Some(command) = sql_command(&parsed.statement) {
-        thd.shared.status.com[command as usize].add(1);
+    if let Some(place) = sql_command(&parsed.statement).and_then(Sqlcom::com_index) {
+        thd.shared.status.com[place].add(1);
     }
     let command = Command {
         thd,
@@ -170,17 +170,7 @@ pub fn mysql_execute_command(
             sql_prepare::sql_deallocate(command, &prepared_stmt_name)
         }
         Statement::Set(set) => set_var::execute(command, *set),
-        Statement::Show(show) => match *show {
-            PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
-            PtShow::Errors { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, true),
-            show => {
-                // The name of the variant is the name of the statement.
-                let name = format!("{show:?}");
-                let end = name.find(|c: char| !c.is_alphanumeric()).unwrap_or(name.len());
-                let what = format!("SHOW {}", &name[..end]);
-                Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.as_str().into()]))
-            }
-        },
+        Statement::Show(show) => sql_show::execute(command, *show),
         Statement::LoadTable(tree) => {
             sql_select::execute(command, Sqlcom::Load, Box::new(|r| sql_load::make_cmd(r, *tree)))
         }
@@ -197,6 +187,7 @@ pub fn mysql_execute_command(
                 done
             })
         }
+        admin if sql_reload::is_reload(&admin) => sql_reload::execute(command, admin),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
@@ -250,11 +241,11 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::LockTables(_) => Sqlcom::LockTables,
         Statement::UnlockTables => Sqlcom::UnlockTables,
         Statement::Set(_) => Sqlcom::SetOption,
-        Statement::Show(show) => match **show {
-            PtShow::Warnings { .. } | PtShow::CountWarnings => Sqlcom::ShowWarns,
-            PtShow::Errors { .. } | PtShow::CountErrors => Sqlcom::ShowErrors,
-            _ => return None,
-        },
+        Statement::Show(show) => sql_show::sql_command(show),
+        Statement::Kill { .. } => Sqlcom::Kill,
+        Statement::Shutdown => Sqlcom::Shutdown,
+        Statement::Flush { .. } => Sqlcom::Flush,
+        Statement::ResetPersist { .. } => Sqlcom::Reset,
         ddl => return sql_cmd_ddl::sql_command(ddl),
     })
 }

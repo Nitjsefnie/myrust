@@ -54,6 +54,11 @@ pub fn sql_keyword(name: &[u8]) -> Option<&'static Symbol> {
     get(false, name).filter(|s| s.group != Group::Functions)
 }
 
+/// `is_keyword`: a name that must be quoted.
+pub fn is_keyword(name: &[u8]) -> bool {
+    sql_keyword(name).is_some()
+}
+
 /// `Lex_hash::sql_keywords_and_funcs`
 pub fn sql_keyword_or_func(name: &[u8]) -> Option<&'static Symbol> {
     get(false, name)

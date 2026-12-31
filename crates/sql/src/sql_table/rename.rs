@@ -6,6 +6,7 @@
 
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use super::{FN_IS_TMP, build_table_filename};
+use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::table::{TableName, table_name};
@@ -29,7 +30,11 @@ pub fn mysql_rename_tables(thd: &mut Thd, pairs: &[(TableIdent, TableIdent)]) ->
     let (mut done, mut committed) = (0, false);
     let mut result = Ok(());
     for (from, to) in &renames {
-        match do_rename(thd, from, to) {
+        let renamed = do_rename(thd, from, to).and_then(|is_atomic| {
+            update_referencing_views_metadata(thd, from, Some(to), Change::Update)?;
+            Ok(is_atomic)
+        });
+        match renamed {
             Ok(is_atomic) => {
                 if !is_atomic {
                     result = DictionaryClient::commit_modified_objects(thd);

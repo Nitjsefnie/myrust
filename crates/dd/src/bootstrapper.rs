@@ -39,6 +39,18 @@ fn storage_failed(error: StorageError) -> Logged {
     })
 }
 
+/// The session in which the server sets up its dictionary.
+pub fn new_bootstrap_session(initialize: bool) -> Thd {
+    let mut thd = Thd::from_shared(Arc::new(ThdShared::new_system(1)));
+    thd.system_thread = if initialize {
+        ThreadType::DdInitialize
+    } else {
+        ThreadType::DdRestart
+    };
+    thd.set_time();
+    thd
+}
+
 /// `Dictionary_impl::init`: with `initialize` for an empty data directory (`DD_INITIALIZE`), else on what is there
 /// (`DD_RESTART_OR_UPGRADE`).
 pub fn init(datadir: &Path, initialize: bool) -> Result<(), Logged> {
@@ -49,13 +61,7 @@ pub fn init(datadir: &Path, initialize: bool) -> Result<(), Logged> {
     };
     let dictionary = files.and_then(|files| Dictionary::new(Box::new(files)));
     set_dictionary(dictionary.map_err(storage_failed)?);
-    let mut thd = Thd::from_shared(Arc::new(ThdShared::new_system(1)));
-    thd.system_thread = if initialize {
-        ThreadType::DdInitialize
-    } else {
-        ThreadType::DdRestart
-    };
-    thd.set_time();
+    let mut thd = new_bootstrap_session(initialize);
     let done = if initialize {
         initialize_dictionary(&mut thd, datadir)
     } else {
