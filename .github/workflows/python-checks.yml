@@ -44,4 +44,5 @@ jobs:
         run: xargs -0 -a "$RUNNER_TEMP/scripts" pylint
       - name: doctest
         if: ${{ !cancelled() }}
-        run: xargs -0 -a "$RUNNER_TEMP/scripts" python3 -m doctest
+        # only the scripts with an example: doctest imports what it reads, and a generator may do its work on import
+        run: git grep -lz '>>> ' -- '*.py' | xargs -0 python3 -m doctest
