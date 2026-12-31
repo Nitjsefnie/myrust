@@ -7,6 +7,7 @@ use crate::error_handler::IgnoreErrorHandler;
 use crate::sql_parse::Command;
 use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
+use crate::transaction::statement_ends;
 use item::{Items, OpenTables};
 use parser::PtSelectStmt;
 use protocol::Protocol;
@@ -69,6 +70,7 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     if result.is_ok() {
         thd.previous_found_rows = thd.current_found_rows;
     }
+    let result = statement_ends(thd, result);
     close_thread_tables(thd, resolver.tables);
     result
 }

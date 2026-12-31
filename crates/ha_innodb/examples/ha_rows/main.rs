@@ -3,7 +3,6 @@
 //!
 //! With SEED rows are deleted, changed and inserted before: rows get values of other rows.
 
-#[path = "../tests/common/mod.rs"]
 mod common;
 
 use common::*;
@@ -104,7 +103,9 @@ fn main() {
     let system = Datafile::open_read_only(&Path::new(&args[0]).join("ibdata1")).unwrap();
     innodb::univ::srv_page_size_set(system.page_size.logical);
     charsets_init();
-    let hton = InnobaseHton::start(&Dir::config(Path::new(&args[0])), |_| None).unwrap();
+    let cfg = config(Path::new(&args[0]));
+    let hton = InnobaseHton::start(&cfg).unwrap();
+    hton.dict_recover(&cfg, |_| None).unwrap();
     let mut seed = args.get(2).map(|s| s.parse::<u64>().unwrap());
     let thd = &mut Thd::new(1);
     let mut out = std::io::stdout().lock();

@@ -11,6 +11,7 @@ use crate::data0data::*;
 use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
+use crate::dict0sdi::*;
 use crate::mach0data::*;
 use crate::rem0rec::*;
 use crate::univ::*;
@@ -475,6 +476,9 @@ impl dict_sys_t {
     pub fn open_on_id(&self, id: table_id_t) -> DbResult<Option<Arc<dict_table_t>>> {
         if let Some(t) = self.get(id) {
             return Ok(Some(t));
+        }
+        if id >= DICT_SDI_TABLE_ID_BASE {
+            return dict_sdi_get_table(id as space_id_t);
         }
         let Some(t) = self.loader.read().as_ref().map_or(Ok(None), |l| l(id))? else {
             return Ok(None);

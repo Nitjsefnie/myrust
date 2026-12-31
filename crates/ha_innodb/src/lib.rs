@@ -5,8 +5,9 @@
 //! its dictionary.
 //!
 //! 1. `innodb::univ::srv_page_size_set`, [`charsets_init`], then [`InnobaseHton::start`] on a data directory; an empty one is
-//!    filled. The loader finds tables of the dictionary that nobody has opened, for rollback and purge.
-//! 2. The engine is given to the server's list of engines.
+//!    filled. The engine is given to the server's list of engines.
+//! 2. When the dictionary is there, [`InnobaseHton::dict_recover`]: it finds tables that nobody has opened, for rollback and
+//!    purge.
 //! 3. [`InnobaseHton::shutdown`] when no session is left.
 
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
@@ -19,4 +20,4 @@ mod hton;
 pub use charsets::charsets_init;
 pub use dict0dd::{dd_fill_dict_table, get_extra_columns_and_keys};
 pub use ha_innodb::HaInnobase;
-pub use hton::InnobaseHton;
+pub use hton::{InnobaseHton, innodb_init_params, predefined_tablespaces};

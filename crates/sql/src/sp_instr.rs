@@ -13,6 +13,7 @@ use crate::sql_cursor::QueryResultMaterialize;
 use crate::sql_parse::{Command, execute_command};
 use crate::sql_select::execute_into;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
+use crate::transaction::statement_ends;
 use errors::*;
 use item::{EvalContext, Functype, Item, ItemBase, ItemId, ItemKind, Items, NoServices, OpenTables, Walk};
 use parser::{SpExpr, SpInstrKind, SpPcontextId, SpQuery, Statement, SymbolLocation};
@@ -271,6 +272,7 @@ impl SpHead {
         };
         let result = resolve_and_use(&mut r, expr, case_id, use_it);
         let uses_tables = !r.lex.query_tables.is_empty();
+        let result = statement_ends(r.thd, result);
         close_thread_tables(r.thd, r.tables);
         if uses_tables || !r.lex.sroutines.is_empty() {
             release_locks(r.thd);

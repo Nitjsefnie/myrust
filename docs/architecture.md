@@ -116,11 +116,20 @@ nothing is thrown away:
 
 Page latches are ours (shared, shared-exclusive, exclusive, as InnoDB's `rw_lock_t`), since the standard library has no such lock.
 
+## Foreign keys
+
+The server checks them, not InnoDB: `check_all_parent_fk_ref` and `check_all_child_fk_ref` of `sql/sql_foreign_key_constraint.cc`, which `write_record`
+(`sql/sql_insert.cc`), `Sql_cmd_update` (`sql/sql_update.cc`) and `sql/sql_delete.cc` call for each row, with the cascades as reads and changes through the
+handler. `innodb_native_foreign_keys`, OFF by default, gives the work back to InnoDB: `is_sql_fk_checks_enabled` (`sql/sql_class.h`) is the switch,
+and `row0ins.cc` and `row0upd.cc` do nothing of it while it is on the server's side. So `innodb` has no foreign keys, and the server's file is ported.
+
 ## Data dictionary
 
 The objects of `sql/dd` (`Schema`, `Table`, `Column`, …) with MySQL's serialized form (SDI), and MySQL's dictionary tables in `mysql.ibd` as their
-storage. Until InnoDB can hold these tables, the dictionary lies in the data directory as SDI files, a format MySQL has anyway:
-only the storage adapter changes then.
+storage. Those tables are made by MySQL's own statements (`dd::tables::TABLES`), and their places in the file are the same in every server, so
+that they can be read before there is a dictionary. A row is described once for both directions (`dd::raw_table::Exchange`). The changes of a session are
+written when it commits, in one transaction of the dictionary's own, with the SDI in the tablespaces of the tables. `information_schema`
+consists of views on the dictionary tables, as in MySQL. Tests without InnoDB keep the dictionary as SDI files (`SdiFiles`).
 
 ## Metadata: `information_schema` and SHOW
 
@@ -129,9 +138,8 @@ table with the LIKE or WHERE of the statement around it. So privileges, sorting,
 user writes on `information_schema` works like any other. The definitions of the tables and views are taken from MySQL's sources by a tool, as statements.
 
 What a dictionary table contains is computed from the objects by `dd::raw`, one function for each kind of object that gives the rows in the order of the
-columns. As long as the dictionary lies in files, an engine of the server's own shows these rows when somebody reads the table, keeps them until
-the dictionary changes, and has every key of the definition as an order of the rows. When InnoDB holds the tables, the storage adapter
-writes the same rows and the engine is no longer asked; views, functions and SHOW stay as they are. *Not taken:* answering SHOW from the objects directly
+columns. An engine of the server's own shows these rows when somebody reads the table, keeps them until the dictionary changes, and has every key of
+the definition as an order of the rows. The tables in `mysql.ibd` have the same rows; the next step is to read those and to ask the engine no longer. *Not taken:* answering SHOW from the objects directly
 (every column of `information_schema` would be written twice, and the two would differ), and copying the dictionary into a MEMORY table
 (which has no BLOB and would have to be kept up to date).
 

@@ -38,6 +38,7 @@ pub mod dict0boot;
 pub mod dict0crea;
 pub mod dict0dict;
 pub mod dict0mem;
+pub mod dict0persist;
 pub mod dict0sdi;
 pub mod dict0stats;
 pub mod fil0fil;

@@ -153,13 +153,18 @@ fn lock_type_of(thd: &Thd, lock_type: ThrLockType) -> ThrLockType {
     }
 }
 
-/// `lock_tables`, `mysql_lock_tables`
-pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+/// `get_lock_data`, `lock_external`: each engine hears what the statement does with its tables.
+fn lock_external(resolver: &mut Resolver) -> Result<(), Reported> {
     let wanted = base_tables(resolver.lex);
     for &t in &wanted {
         if lock_tables::is_locked(resolver.thd, t.0 as usize) {
             if resolver.lex[t].lock_type >= ThrLockType::WriteAllowWrite {
                 lock_tables::check_lock(resolver.thd, t.0 as usize, &resolver.lex[t].alias)?;
+            }
+            let lock_type = lock_type_of(resolver.thd, resolver.lex[t].lock_type);
+            let table = &mut resolver.tables[t];
+            if let Err(error) = table.ha_start_stmt(resolver.thd, lock_type) {
+                return Err(table.print_error(resolver.thd, error));
             }
             continue;
         }
@@ -169,20 +174,34 @@ pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
         } else {
             ExternalLock::Read
         };
+        let action = resolver.lex[t].locked_row_action;
         let table = &mut resolver.tables[t];
         table.lock_type = lock_type;
+        // An engine that locks rows hears what the statement wants before the statement begins (`get_lock_data`).
+        table.file.set_locked_row_action(action);
+        table.file.store_lock(resolver.thd, lock_type);
         if let Err(error) = table.ha_external_lock(resolver.thd, how) {
             return Err(table.print_error(resolver.thd, error));
         }
     }
+    Ok(())
+}
+
+/// `lock_tables`, `mysql_lock_tables`
+pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+    let begun = lock_external(resolver);
     // The locks of all tables are taken together.
     let mut data = Vec::new();
     for (i, table) in resolver.tables.tables.iter_mut().enumerate() {
         let Some(table) = table else { continue };
-        if table.state.lock_type != ExternalLock::Unlock && !lock_tables::is_locked(resolver.thd, i) {
-            let lock_type = table.lock_type;
-            data.extend(table.file.store_lock(resolver.thd, lock_type));
+        if !lock_tables::is_locked(resolver.thd, i) {
+            data.extend(table.file.store_lock(resolver.thd, ThrLockType::Ignore));
         }
+    }
+    if begun.is_err() {
+        // They were named, but nobody has them.
+        data.iter_mut().for_each(|d| d.lock_type = ThrLockType::Unlock);
+        return begun;
     }
     let timeout = resolver.thd.variables.lock_wait_timeout;
     let result = thr_multi_lock(resolver.thd, &mut data, timeout);

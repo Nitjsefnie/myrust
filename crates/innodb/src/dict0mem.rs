@@ -162,6 +162,8 @@ pub struct dict_stats_t {
 pub struct dict_table_state {
     /// The next AUTO_INCREMENT; 0 if it is not known yet
     pub autoinc: ib_mutex_t<u64>,
+    /// The greatest one that the log or the dictionary has
+    pub autoinc_persisted: AtomicU64,
     pub stats: RwLock<dict_stats_t>,
     /// `stat_n_rows`: about how many rows there are
     pub n_rows: AtomicI64,
@@ -173,6 +175,7 @@ impl Default for dict_table_state {
     fn default() -> Self {
         dict_table_state {
             autoinc: ib_mutex_t::new(SYNC_DICT_AUTOINC_MUTEX, 0),
+            autoinc_persisted: AtomicU64::new(0),
             stats: RwLock::default(),
             n_rows: AtomicI64::new(0),
             n_modified: AtomicU64::new(0),
@@ -216,6 +219,10 @@ pub struct dict_table_def {
     pub n_instant_cols: usize,
     pub v_cols: Vec<dict_col_t>,
     pub current_row_version: row_version_t,
+    /// The place in `cols` of the AUTO_INCREMENT column
+    pub autoinc_col: Option<usize>,
+    /// Counts what has been said anew of `innodb_dynamic_metadata`
+    pub version: u64,
     pub initial_col_count: usize,
     pub current_col_count: usize,
     pub total_col_count: usize,

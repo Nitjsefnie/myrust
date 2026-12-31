@@ -120,6 +120,11 @@ pub fn set_thread_id(id: u32) -> u32 {
     THREAD_ID.replace(id)
 }
 
+/// What `set_thread_id` said last.
+pub fn thread_id() -> u32 {
+    THREAD_ID.get()
+}
+
 fn log() -> MutexGuard<'static, Log> {
     LOG.lock().unwrap_or_else(|e| e.into_inner())
 }

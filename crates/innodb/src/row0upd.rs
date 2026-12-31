@@ -9,6 +9,7 @@ use crate::data0data::*;
 use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
+use crate::dict0persist::{dict_table_autoinc_log, row_upd_get_new_autoinc_counter};
 use crate::lob0impl::*;
 use crate::lob0lob::*;
 use crate::lock0lock::*;
@@ -452,6 +453,9 @@ impl upd_node_t {
         trx: &mut trx_t,
     ) -> DbResult<()> {
         let (flags, info, trx_id) = (flags | BTR_NO_LOCKING_FLAG, self.cmpl_info, trx.id);
+        if let Some(n) = row_upd_get_new_autoinc_counter(index, &self.update) {
+            dict_table_autoinc_log(&mut mtr, &index.table, n);
+        }
         let (u, c) = (&mut self.update, &mut pcur.btr_cur);
         let r = btr_cur_optimistic_update(&mut mtr, flags, index, c, offsets, u, info, Some(trx), trx_id);
         if !matches!(r, Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW)) {

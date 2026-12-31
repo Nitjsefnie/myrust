@@ -1,8 +1,8 @@
 // Copyright (c) 2014, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/dd/impl/cache/storage_adapter.h, sql/dd/cache/object_registry.h.
 
-//! What the caches need of the storage. MySQL's is the tables of `mysql.ibd`; until InnoDB can hold them it is a file for
-//! each object ([`super::SdiFiles`]).
+//! What the caches need of the storage: the tables of `mysql.ibd` ([`super::DictionaryTables`]), or a file for each object
+//! ([`super::SdiFiles`]), which serves tests without InnoDB.
 
 use crate::object_id::ObjectId;
 use crate::sdi::SdiError;
@@ -179,6 +179,8 @@ pub enum StorageError {
     Write(PathBuf, std::io::Error),
     /// It is not one of ours, or is damaged.
     Invalid(PathBuf, SdiError),
+    /// The error of the tables, and its text.
+    Tables(u32, Vec<u8>),
 }
 
 /// `Storage_adapter`

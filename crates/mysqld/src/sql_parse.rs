@@ -229,7 +229,7 @@ fn cleanup_connection(thd: &mut Thd, protocol: &Protocol, server: &Server) {
     thd.user_time = 0;
     thd.first_successful_insert_id_in_prev_stmt = 0;
     thd.forced_insert_id = 0;
-    thd.one_shot_tx = (None, None);
+    thd.trans_reset_one_shot_chistics();
     thd.server_status = SERVER_STATUS_AUTOCOMMIT;
     set_protocol_dependent_variables(thd, protocol);
     thd.da().reset_status();

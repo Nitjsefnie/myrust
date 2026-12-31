@@ -3,7 +3,6 @@
 
 //! A stored program and how it is run.
 
-use crate::mdl::MdlContext;
 use crate::sp_instr::{Next, SpInstrState};
 use crate::sp_rcontext::{SpRcontext, SpTriggerRows, constant_like, set_sp_variable};
 use crate::sql_db::mysql_change_db;
@@ -398,15 +397,8 @@ pub fn set_user_variable(thd: &mut Thd, name: &[u8], value: Item) -> Result<(), 
     update.update(thd)
 }
 
-/// What `mysql_execute_command` does at the end of a statement, unless it stands in a function or trigger.
+/// The end of what was no statement of its own (`sp_lex_instr::reset_lex_and_exec_core`): an expression with tables, a cursor, the
+/// arguments of CALL. Its tables are closed.
 pub fn release_locks(thd: &mut Thd) {
-    use session::{SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS};
-    if thd.in_sub_stmt != 0 {
-        return;
-    }
-    MdlContext::release_statement_locks(thd);
-    // Without a transaction each statement is one of its own.
-    if thd.server_status & (SERVER_STATUS_IN_TRANS | SERVER_STATUS_AUTOCOMMIT) == SERVER_STATUS_AUTOCOMMIT {
-        MdlContext::release_transactional_locks(thd);
-    }
+    let _ = crate::transaction::after_statement(thd, false, Ok(()));
 }

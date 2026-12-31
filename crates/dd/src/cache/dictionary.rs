@@ -7,12 +7,12 @@
 
 use super::storage_adapter::*;
 use crate::object_id::ObjectId;
-use crate::types::EnumRoutineType;
+use crate::types::{EnumRoutineType, Table};
 use parking_lot::{Mutex, RwLock};
 use session::GLOBAL;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 /// Each kind has its limit (`Shared_dictionary_cache::init`); an object that somebody holds stays alive beyond it.
@@ -108,6 +108,18 @@ impl Dictionary {
         Ok(dictionary)
     }
 
+    /// What the storage has now, and nothing else: it had only the dictionary's own tables before.
+    pub(crate) fn reload(&self) -> Result<(), StorageError> {
+        let entries = self.storage.entries()?;
+        *self.names.write() = Names::default();
+        self.reset_cache();
+        for (kind, entry) in entries {
+            self.next_id(kind).fetch_max(entry.id + 1, Relaxed);
+            self.names.write().insert(kind, entry);
+        }
+        Ok(())
+    }
+
     fn place(kind: Kind) -> usize {
         Kind::ALL.iter().position(|k| *k == kind).expect("it is one of all")
     }
@@ -156,6 +168,16 @@ impl Dictionary {
         let names = self.names.read();
         let all = names.entries.range((kind, 0)..=(kind, ObjectId::MAX));
         all.map(|e| e.1).filter(|e| fits(e)).cloned().collect()
+    }
+
+    /// `get_table_by_se_private_id`, for the engine itself: the committed table with this number of the engine's.
+    pub fn table_by_se_private_id(&self, engine: &str, se_private_id: ObjectId) -> Option<Arc<Table>> {
+        let fits = |e: &Entry| e.se_private_id == se_private_id && e.engine == engine;
+        let found = self.entries(Kind::AbstractTable, fits).into_iter().next()?;
+        match self.get(Kind::AbstractTable, found.id) {
+            Ok(Some(Object::Table(t))) => Some(t),
+            _ => None,
+        }
     }
 
     /// Stores the changes of a session, then shows them to all.

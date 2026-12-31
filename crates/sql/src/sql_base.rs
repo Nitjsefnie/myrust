@@ -14,7 +14,9 @@ use crate::table_generators::{open_generators, set_base_columns};
 use dd::cache::name_for_key;
 use dd::dd_table_share::{OpenAs, open_table_def};
 use dd::{AbstractTable, DictionaryClient, Kind, TableHidden, View};
-use errors::{ER_BAD_DB_ERROR, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE};
+use errors::{
+    ER_BAD_DB_ERROR, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE,
+};
 use handler::{Table, TableCategory, TableShare, TmpTableType};
 use parking_lot::Mutex;
 use session::{GLOBAL, Reported, Slot, Thd};
@@ -122,6 +124,9 @@ pub fn open_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<Ope
 /// `open_table` with `OT_BASE_ONLY`: a view does not see temporary tables.
 pub fn open_base_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<OpenedTable, Reported> {
     if type_ >= MdlType::SharedWrite {
+        if thd.tx_read_only {
+            return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
+        }
         let ix = MdlType::IntentionExclusive;
         let global = MdlRequest::new(Namespace::Global, "", "", ix, MdlDuration::Statement);
         MdlContext::acquire_lock(thd, &global)?;

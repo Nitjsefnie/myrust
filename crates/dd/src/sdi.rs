@@ -266,6 +266,15 @@ macro_rules! dd_enum {
             }
         }
 
+        impl $crate::raw_table::DdEnum for $name {
+            fn number(self) -> u64 {
+                self as u64
+            }
+            fn of_number(n: u64) -> Option<$name> {
+                $name::from_number(n)
+            }
+        }
+
         impl $crate::sdi::SdiField for $name {
             fn write(&self, key: &str, w: &mut $crate::rj::Writer, ctx: &dyn $crate::sdi::SdiContext) {
                 (*self as u64).write(key, w, ctx);

@@ -12,6 +12,7 @@ use innodb::data0data::*;
 use innodb::data0type::*;
 use innodb::db0err::*;
 use innodb::dict0mem::*;
+use innodb::dict0persist::dict_table_autoinc_loaded;
 use innodb::dict0stats::*;
 use innodb::lob0lob::btr_copy_externally_stored_field;
 use innodb::lock0lock::*;
@@ -23,7 +24,7 @@ use innodb::row0row::row_init;
 use innodb::row0sel::*;
 use innodb::row0upd::*;
 use innodb::trx0trx::*;
-use session::Thd;
+use session::{Sqlcom, Thd};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -352,10 +353,12 @@ impl HaInnobase {
         self.prebuilt.idx_cond = cx.index_cond.is_some();
         let active = cx.state.active_index as usize;
         let end_range = cx.state.end_range.as_ref().zip(cx.share.keys.get(active));
-        let mut session = cx.thd.take_slot::<innodb_session_t>();
-        let trx = &mut session.trx;
-        trx.lock_wait_timeout = std::time::Duration::from_secs(cx.thd.variables.innodb_lock_wait_timeout);
+        let timeout = cx.thd.variables.innodb_lock_wait_timeout;
         let killed = cx.thd.shared.killed() != session::KilledState::NotKilled;
+        thd_to_trx(cx.thd);
+        let mut own = cx.thd.slot::<innodb_session_t>().trx.take().expect("just made");
+        let trx = &mut *own;
+        trx.lock_wait_timeout = std::time::Duration::from_secs(timeout);
         trx.shared.killed.store(killed, std::sync::atomic::Ordering::Relaxed);
         let mut sink = ToRecord {
             thd: cx.thd,
@@ -372,7 +375,7 @@ impl HaInnobase {
         if r == Err(dberr_t::DB_DEADLOCK) {
             r = trx.rollback().and(r);
         }
-        cx.thd.put_slot(session);
+        cx.thd.slot::<innodb_session_t>().trx = Some(own);
         r
     }
 
@@ -431,7 +434,7 @@ impl HaInnobase {
         let table = self.table()?.clone();
         self.errkey = None;
         let timeout = cx.thd.variables.innodb_lock_wait_timeout;
-        let trx = &mut cx.thd.slot::<innodb_session_t>().trx;
+        let trx = thd_to_trx(cx.thd);
         trx.lock_wait_timeout = std::time::Duration::from_secs(timeout);
         trx.allow_duplicates = self.allow_duplicates;
         let r = f(self, &table, trx);
@@ -458,6 +461,15 @@ impl HaInnobase {
         }
     }
 
+    /// `innobase_set_max_autoinc`: the next number comes after `value`.
+    fn set_max_autoinc(&self, thd: &Thd, value: u64, max: u64) -> HaResult<()> {
+        let v = &thd.variables;
+        let next = innobase_next_autoinc(value, 1, v.auto_increment_increment, v.auto_increment_offset, max);
+        let mut autoinc = self.table()?.state.autoinc.enter();
+        *autoinc = next.max(*autoinc);
+        Ok(())
+    }
+
     /// `innobase_initialize_autoinc`: behind the greatest value in the table
     fn initialize_autoinc(&mut self, cx: &mut HaContext) -> HaResult<()> {
         let share = cx.share.clone();
@@ -480,7 +492,7 @@ impl HaInnobase {
         let said = options
             .and_then(|t| t.se_private_data.get::<u64>("autoinc"))
             .unwrap_or(0);
-        *autoinc = max.saturating_add(1).max(said + 1);
+        *autoinc = max.max(dict_table_autoinc_loaded(&table, said)).saturating_add(1);
         Ok(())
     }
 }
@@ -624,47 +636,76 @@ impl Handler for HaInnobase {
         if lock == ExternalLock::Unlock {
             return statement_unlocks(cx.thd).map_err(convert_error);
         }
-        let level = tx_isolation(cx.thd);
-        let s = cx.thd.slot::<innodb_session_t>();
-        s.n_mysql_tables_in_use += 1;
-        if !s.trx.is_started() {
-            s.trx.isolation_level = level;
-        }
-        self.trx = Some(s.trx.shared.clone());
+        let multi = cx.thd.in_multi_stmt_transaction_mode();
+        cx.thd.slot::<innodb_session_t>().n_mysql_tables_in_use += 1;
+        let trx = thd_to_trx(cx.thd);
+        self.trx = Some(trx.shared.clone());
         self.prebuilt.sql_stat_start = true;
-        self.prebuilt.select_mode = SELECT_ORDINARY;
-        self.prebuilt.select_lock_type = match lock {
-            ExternalLock::Write => LOCK_X,
-            _ if self.stored_select_lock_type == LOCK_NONE && level == SERIALIZABLE && in_transaction(cx.thd) => LOCK_S,
+        if lock == ExternalLock::Write {
+            self.stored_select_lock_type = LOCK_X;
+        } else if self.stored_select_lock_type == LOCK_NONE && trx.isolation_level == SERIALIZABLE && multi {
+            self.stored_select_lock_type = LOCK_S;
+        }
+        self.prebuilt.select_lock_type = self.stored_select_lock_type;
+        register_trx(cx.thd, &cx.share.db_type);
+        Ok(())
+    }
+
+    fn start_stmt(&mut self, cx: &mut HaContext, lock: ThrLockType) -> HaResult<()> {
+        self.built = false;
+        self.prebuilt.sql_stat_start = true;
+        self.prebuilt.clear_scan();
+        let (level, command) = (tx_isolation(cx.thd), cx.thd.sql_command);
+        let consistent = level != SERIALIZABLE && lock == ThrLockType::Read && command == Sqlcom::Select
+            || level <= READ_COMMITTED
+                && matches!(lock, ThrLockType::Read | ThrLockType::ReadNoInsert)
+                && matches!(
+                    command,
+                    Sqlcom::InsertSelect | Sqlcom::ReplaceSelect | Sqlcom::Update | Sqlcom::CreateTable
+                );
+        self.prebuilt.select_lock_type = match cx.state.lock_type {
+            ExternalLock::Unlock => LOCK_X,
+            _ if consistent => LOCK_NONE,
             _ => self.stored_select_lock_type,
         };
         register_trx(cx.thd, &cx.share.db_type);
         Ok(())
     }
 
-    fn start_stmt(&mut self, cx: &mut HaContext, lock: ThrLockType) -> HaResult<()> {
-        self.store_lock(cx.thd, lock);
-        self.built = false;
-        self.prebuilt.sql_stat_start = true;
-        self.prebuilt.clear_scan();
-        if cx.state.lock_type == ExternalLock::Write {
-            self.prebuilt.select_lock_type = LOCK_X;
-        } else {
-            self.prebuilt.select_lock_type = self.stored_select_lock_type;
-        }
-        register_trx(cx.thd, &cx.share.db_type);
-        Ok(())
-    }
-
     /// InnoDB locks rows: the server's lock is not needed.
     fn store_lock(&mut self, thd: &mut Thd, lock_type: ThrLockType) -> Option<&mut ThrLockData> {
-        self.stored_select_lock_type = match lock_type {
-            ThrLockType::Ignore => self.stored_select_lock_type,
-            ThrLockType::Read | ThrLockType::ReadHighPriority | ThrLockType::ReadDefault => LOCK_NONE,
-            ThrLockType::ReadNoInsert if tx_isolation(thd) <= READ_COMMITTED => LOCK_NONE,
-            _ => LOCK_S,
-        };
+        if lock_type == ThrLockType::Ignore {
+            return None;
+        }
+        let (level, command) = (tx_isolation(thd), thd.sql_command);
+        if thd.slot::<innodb_session_t>().n_mysql_tables_in_use == 0 {
+            let trx = thd_to_trx(thd);
+            trx.isolation_level = level;
+            if level <= READ_COMMITTED {
+                trx.close_read_view();
+            }
+        }
+        use Sqlcom::*;
+        use ThrLockType::*;
+        let locks = matches!(lock_type, ReadWithSharedLocks | ReadNoInsert)
+            || thd.in_lock_tables && matches!(lock_type, Read | ReadHighPriority)
+            || command != Select;
+        // A statement that is to be repeated from the binary log locks what it reads, unless gaps are not locked anyway.
+        let spared = command == Checksum
+            || level <= READ_COMMITTED
+                && matches!(lock_type, Read | ReadNoInsert)
+                && matches!(command, InsertSelect | ReplaceSelect | Update | CreateTable);
+        self.stored_select_lock_type = if locks && !spared { LOCK_S } else { LOCK_NONE };
+        self.prebuilt.select_lock_type = self.stored_select_lock_type;
         None
+    }
+
+    fn set_locked_row_action(&mut self, action: ThrLockedRowAction) {
+        self.prebuilt.select_mode = match action {
+            ThrLockedRowAction::Skip => SELECT_SKIP_LOCKED,
+            ThrLockedRowAction::Nowait => SELECT_NOWAIT,
+            _ => SELECT_ORDINARY,
+        };
     }
 
     fn reset(&mut self) -> HaResult<()> {
@@ -849,11 +890,7 @@ impl Handler for HaInnobase {
             let f = &cx.share.fields[n as usize];
             let (value, max) = (f.val_int(cx.thd, row).unwrap_or(0) as u64, Self::autoinc_max(f));
             if value <= max && value >= self.autoinc_last_value && (f.is_unsigned() || (value as i64) > 0) {
-                let v = &cx.thd.variables;
-                let (step, offset) = (v.auto_increment_increment, v.auto_increment_offset);
-                let next = innobase_next_autoinc(value, 1, step, offset, max);
-                let mut autoinc = self.table()?.state.autoinc.enter();
-                *autoinc = next.max(*autoinc);
+                self.set_max_autoinc(cx.thd, value, max)?;
             }
         }
         r
@@ -880,7 +917,17 @@ impl Handler for HaInnobase {
         }
         self.change(cx, |h, table, trx| {
             row_update_for_mysql(table, &mut h.prebuilt, &mut h.upd, trx)
-        })
+        })?;
+        // `row_upd_check_autoinc_counter`: a greater value moves the counter.
+        if let Some(n) = cx.share.found_next_number_field {
+            let f = &cx.share.fields[usize::from(n)];
+            let (from, to) = (f.val_int(cx.thd, old).unwrap_or(0), f.val_int(cx.thd, new).unwrap_or(0));
+            let max = Self::autoinc_max(f);
+            if to > from && to as u64 <= max {
+                self.set_max_autoinc(cx.thd, to as u64, max)?;
+            }
+        }
+        Ok(())
     }
 
     fn delete_row(&mut self, cx: &mut HaContext, _row: &Record) -> HaResult<()> {

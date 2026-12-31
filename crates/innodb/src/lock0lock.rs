@@ -925,6 +925,14 @@ pub fn lock_unlock_table_autoinc(trx: &trx_t) {
 /// again what he had begun. Errors: `DB_DEADLOCK` (the transaction has to be rolled back), `DB_LOCK_WAIT_TIMEOUT`,
 /// `DB_INTERRUPTED`.
 pub fn lock_wait_suspend_thread(trx: &trx_t, timeout: Duration) -> DbResult<()> {
+    let tell = |begins| trx.wait_hook.as_ref().inspect(|h| h(begins));
+    tell(true);
+    let waited = lock_wait(trx, timeout);
+    tell(false);
+    waited
+}
+
+fn lock_wait(trx: &trx_t, timeout: Duration) -> DbResult<()> {
     let t = &trx.shared;
     let end = Instant::now() + timeout;
     let mut l = LOCKS.enter();

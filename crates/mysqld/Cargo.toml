@@ -12,7 +12,10 @@ csv.workspace = true
 dd.workspace = true
 error_log.workspace = true
 errors.workspace = true
+ha_innodb.workspace = true
+handler.workspace = true
 heap.workspace = true
+innodb.workspace = true
 libc.workspace = true
 protocol.workspace = true
 session.workspace = true
@@ -21,7 +24,6 @@ sql.workspace = true
 temptable.workspace = true
 
 [dev-dependencies]
-handler.workspace = true
 strings.workspace = true
 
 [lints]

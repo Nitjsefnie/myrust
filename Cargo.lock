@@ -183,6 +183,7 @@ dependencies = [
  "innodb",
  "parking_lot",
  "session",
+ "sql",
  "strings",
 ]
 
@@ -288,8 +289,10 @@ dependencies = [
  "dd",
  "error_log",
  "errors",
+ "ha_innodb",
  "handler",
  "heap",
+ "innodb",
  "libc",
  "protocol",
  "session",

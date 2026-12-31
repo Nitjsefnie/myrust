@@ -305,25 +305,36 @@ impl Table {
         file.info(&mut cx, flag)
     }
 
+    fn mark_trx_read_write(&mut self, thd: &mut Thd) {
+        if !self.state.trx_read_write && self.share.tmp_table == TmpTableType::NoTmpTable {
+            self.state.trx_read_write = true;
+            mark_trx_read_write(thd, &self.share.db_type);
+        }
+    }
+
     /// Writes `record[0]`.
     pub fn ha_write_row(&mut self, thd: &mut Thd) -> HaResult<()> {
+        self.mark_trx_read_write(thd);
         let (file, mut cx, record) = self.parts(thd);
         file.write_row(&mut cx, &mut record[0])
     }
 
     /// `record[1]` is the old row, `record[0]` the new one.
     pub fn ha_update_row(&mut self, thd: &mut Thd) -> HaResult<()> {
+        self.mark_trx_read_write(thd);
         let (file, mut cx, [new, old]) = self.parts(thd);
         file.update_row(&mut cx, old, new)
     }
 
     /// Deletes the current row, which is `record[record]`.
     pub fn ha_delete_row(&mut self, thd: &mut Thd, record: usize) -> HaResult<()> {
+        self.mark_trx_read_write(thd);
         let (file, mut cx, records) = self.parts(thd);
         file.delete_row(&mut cx, &records[record])
     }
 
     pub fn ha_delete_all_rows(&mut self, thd: &mut Thd) -> HaResult<()> {
+        self.mark_trx_read_write(thd);
         let (file, mut cx, _) = self.parts(thd);
         file.delete_all_rows(&mut cx)
     }
@@ -343,8 +354,16 @@ impl Table {
         let (file, mut cx, _) = self.parts(thd);
         file.external_lock(&mut cx, lock)?;
         self.state.lock_type = lock;
+        self.state.trx_read_write = false;
         self.state.cached_table_flags = self.file.table_flags(thd);
         Ok(())
+    }
+
+    /// `start_stmt`: a statement begins with a table that LOCK TABLES has locked.
+    pub fn ha_start_stmt(&mut self, thd: &mut Thd, lock_type: ThrLockType) -> HaResult<()> {
+        self.state.trx_read_write = false;
+        let (file, mut cx, _) = self.parts(thd);
+        file.start_stmt(&mut cx, lock_type)
     }
 
     pub fn ha_check(&mut self, thd: &mut Thd, flags: u32) -> HaAdmin {

@@ -32,6 +32,7 @@ fn report(thd: &mut Thd, error: StorageError) -> Reported {
             let text = format!("{}: {reason:?}", path.display());
             return thd.my_error(ER_INVALID_JSON_DATA, &["deserialize()".into(), (&text).into()]);
         }
+        StorageError::Tables(code, text) => return thd.my_message(code, text),
     };
     let path = path.display().to_string();
     let errno = e.raw_os_error().unwrap_or(0);

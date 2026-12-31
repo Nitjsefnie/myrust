@@ -47,6 +47,7 @@ pub mod system_tables;
 pub mod table;
 mod table_generators;
 mod thread_tables;
+pub mod transaction;
 pub mod value_generator;
 
 /// Tells the lower crates what they ask of this one. Called once, at the start of the server.
@@ -56,3 +57,5 @@ pub fn init() {
 
 /// The statements of all sessions are answered by it.
 pub struct Sql;
+
+pub use sql_parse::execute_query;

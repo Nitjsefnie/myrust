@@ -4,22 +4,22 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
-use crate::sp_head::release_locks;
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
     Sql, lock_tables, set_var, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load, sql_prepare, sql_reload,
-    sql_select, sql_show, sql_table, sql_update,
+    sql_select, sql_show, sql_table, sql_update, transaction,
 };
 use crate::{sp, sql_get_diagnostics, sql_signal, sql_trigger};
-use errors::ER_NOT_SUPPORTED_YET;
+use errors::{ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_NOT_SUPPORTED_YET};
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::EnumSpType;
 use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
-use protocol::{Dispatcher, Protocol, PsParam, StmtExecute, StmtParam};
+use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
+use session::query_options::OPTION_TABLE_LOCK;
 use session::{KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
 use std::sync::Arc;
 
@@ -96,9 +96,20 @@ impl Dispatcher for Sql {
         thd.slot::<UserVars>().clear();
         thd.slot::<UserLocks>().release_all();
         sql_table::close_temporary_tables(thd);
+        // `THD::cleanup`, `ha_close_connection`
+        let _ = transaction::trans_rollback_implicit(thd);
+        handler::ha_close_connection(thd);
         // The locks are given back when the context goes.
         thd.take_slot::<MdlContext>();
     }
+}
+
+/// `dd::execute_query`: a statement of the server itself, whose answer nobody reads
+pub fn execute_query(thd: &mut Thd, text: &str) -> Result<(), Reported> {
+    let mut protocol = Protocol::new(Net::new(None, thd.shared.clone()));
+    thd.set_query(Some(text.as_bytes().into()));
+    dispatch_sql_command(thd, &mut protocol, text.as_bytes());
+    thd.check_error()
 }
 
 /// `dispatch_sql_command`: runs the first statement of the text. Gives the place of the next one, if there is one.
@@ -152,19 +163,19 @@ fn create_program(
     statement: Statement,
     keep_conditions: bool,
 ) -> Result<(), Reported> {
-    begin_statement(thd, &statement, keep_conditions);
+    begin_statement(thd, &statement, keep_conditions)?;
     let result = match statement {
         Statement::CreateRoutine(create) => sp::create_routine(thd, raw, text, *create),
         Statement::CreateTrigger(create) => sql_trigger::create_trigger(thd, raw, text, *create),
         _ => unreachable!("the caller looked"),
     };
+    let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();
-    MdlContext::release_transactional_locks(thd);
-    result
+    transaction::after_statement(thd, true, result)
 }
 
-/// The start of `mysql_execute_command`.
-fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) {
+/// The start of `mysql_execute_command`. Tells whether the statement commits what it meets.
+fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) -> Result<bool, Reported> {
     thd.da().reset_status();
     // `DA_KEEP_DIAGNOSTICS`: these show the conditions of the statement before.
     let shows_conditions = match statement {
@@ -179,15 +190,27 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
     if !keep_conditions && !shows_conditions {
         thd.da().reset_conditions();
     }
-    if let Some(place) = sql_command(statement).and_then(Sqlcom::com_index) {
+    let sql_command = sql_command(statement);
+    if let Some(place) = sql_command.and_then(Sqlcom::com_index) {
         thd.shared.status.com[place].add(1);
     }
+    thd.sql_command = sql_command.unwrap_or_default();
+    let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
+    if causes_implicit_commit {
+        transaction::trans_commit_implicit(thd)?;
+        MdlContext::release_transactional_locks(thd);
+    }
+    if thd.tx_read_only && transaction::is_disallowed_in_ro_trans(statement) {
+        return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
+    }
+    Ok(causes_implicit_commit)
 }
 
 /// `mysql_execute_command` of a statement of the client or of a stored program.
 pub(crate) fn execute_command(command: Command, statement: Statement, keep_conditions: bool) -> Result<(), Reported> {
     let thd = command.thd;
-    begin_statement(thd, &statement, keep_conditions);
+    let outer_command = thd.sql_command;
+    let causes_implicit_commit = begin_statement(thd, &statement, keep_conditions)?;
     let command = Command {
         thd: &mut *thd,
         ..command
@@ -218,11 +241,31 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         }
         Statement::Set(set) => set_var::execute(command, *set),
         Statement::Show(show) => sql_show::execute(command, *show),
+        Statement::Begin { start_transaction_opt } => {
+            transaction::trans_begin(command.thd, start_transaction_opt).map(|()| command.thd.my_ok(0, 0, b""))
+        }
+        Statement::Commit { tx_chain, tx_release } => {
+            transaction::commit_or_rollback(command.thd, false, tx_chain, tx_release)
+        }
+        Statement::Rollback { tx_chain, tx_release } => {
+            transaction::commit_or_rollback(command.thd, true, tx_chain, tx_release)
+        }
+        Statement::Savepoint(name) => savepoint(command.thd, &name, transaction::trans_savepoint),
+        Statement::RollbackToSavepoint(name) => savepoint(command.thd, &name, transaction::trans_rollback_to_savepoint),
+        Statement::ReleaseSavepoint(name) => savepoint(command.thd, &name, transaction::trans_release_savepoint),
         Statement::LoadTable(tree) => {
             sql_select::execute(command, Sqlcom::Load, Box::new(|r| sql_load::make_cmd(r, *tree)))
         }
-        Statement::LockTables(tables) => lock_tables::execute(command, tables),
-        Statement::UnlockTables => lock_tables::unlock(command),
+        Statement::LockTables(tables) => {
+            transaction::commit_before_lock_tables(command.thd).and_then(|()| lock_tables::execute(command, tables))
+        }
+        Statement::UnlockTables => {
+            let committed = match command.thd.variables.option_bits & OPTION_TABLE_LOCK {
+                0 => Ok(()),
+                _ => transaction::commit_before_lock_tables(command.thd),
+            };
+            committed.and_then(|()| lock_tables::unlock(command))
+        }
         ddl if sql_cmd_ddl::sql_command(&ddl).is_some() => {
             lock_tables::before_ddl(command.thd, &ddl).and_then(|closed| {
                 let renamed = match &ddl {
@@ -254,12 +297,19 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
     };
+    let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();
-    release_locks(thd);
-    if thd.shared.killed() != KilledState::NotKilled {
-        thd.check_killed()?;
+    if thd.in_sub_stmt != 0 {
+        // The statement around it goes on.
+        thd.sql_command = outer_command;
     }
-    result
+    transaction::after_statement(thd, causes_implicit_commit, result)
+}
+
+fn savepoint(thd: &mut Thd, name: &[u8], run: fn(&mut Thd, &str) -> Result<(), Reported>) -> Result<(), Reported> {
+    run(thd, &String::from_utf8_lossy(name))?;
+    thd.my_ok(0, 0, b"");
+    Ok(())
 }
 
 /// The statements on rows: their command, and what takes their tree apart. Another statement comes back.
@@ -322,6 +372,12 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Signal(signal) if signal.is_resignal => Sqlcom::Resignal,
         Statement::Signal(_) => Sqlcom::Signal,
         Statement::GetDiagnostics(_) => Sqlcom::GetDiagnostics,
+        Statement::Begin { .. } => Sqlcom::Begin,
+        Statement::Commit { .. } => Sqlcom::Commit,
+        Statement::Rollback { .. } => Sqlcom::Rollback,
+        Statement::Savepoint(_) => Sqlcom::Savepoint,
+        Statement::RollbackToSavepoint(_) => Sqlcom::RollbackToSavepoint,
+        Statement::ReleaseSavepoint(_) => Sqlcom::ReleaseSavepoint,
         ddl => return sql_cmd_ddl::sql_command(ddl),
     })
 }

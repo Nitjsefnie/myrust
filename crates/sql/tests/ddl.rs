@@ -181,6 +181,8 @@ fn run(thd: &mut Thd, statement: &str) -> (String, String) {
         }
         let text = parsed.cpp.text(statement.as_bytes()).to_vec();
         let ended = sql_cmd_ddl::execute(thd, &text, parsed.statement);
+        // `mysql_execute_command` does this at the end of a statement.
+        MdlContext::release_transactional_locks(thd);
         assert_eq!(ended.is_err(), thd.da().is_error(), "{statement}");
     }
     let utf8 = |text: &[u8]| String::from_utf8_lossy(text).into_owned();
@@ -211,7 +213,7 @@ fn statements_end_as_on_mysql() {
     std::fs::create_dir(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();
     sql::handler::ha_initialize_handlerton(Arc::new(Innodb));
-    dd::bootstrapper::init(".".as_ref(), true).unwrap();
+    dd::bootstrapper::init_files(".".as_ref()).unwrap();
     let mut thd = Thd::new(1);
     (thd.security_ctx.priv_user, thd.security_ctx.priv_host) = (b"root".to_vec(), b"localhost".to_vec());
     thd.variables.time_zone = Some(session::Str::Static("+00:00"));

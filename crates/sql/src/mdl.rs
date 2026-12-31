@@ -564,6 +564,28 @@ impl MdlContext {
             .release(|h| h.duration != MdlDuration::Explicit);
     }
 
+    /// `mdl_savepoint`: how many locks there are that end with the statement, and with the transaction.
+    pub fn mdl_savepoint(thd: &mut Thd) -> (usize, usize) {
+        let held = &thd.slot::<MdlContext>().held;
+        let count = |duration| held.iter().filter(|h| h.duration == duration).count();
+        (count(MdlDuration::Statement), count(MdlDuration::Transaction))
+    }
+
+    /// `rollback_to_savepoint`: gives back the locks that came later.
+    pub fn rollback_to_savepoint(thd: &mut Thd, savepoint: (usize, usize)) {
+        let (mut statement, mut transaction) = savepoint;
+        thd.slot::<MdlContext>().release(|h| {
+            let left = match h.duration {
+                MdlDuration::Statement => &mut statement,
+                MdlDuration::Transaction => &mut transaction,
+                MdlDuration::Explicit => return false,
+            };
+            let is_older = *left > 0;
+            *left -= usize::from(is_older);
+            !is_older
+        });
+    }
+
     /// `release_lock` of an explicit lock; one of them, if there are more.
     pub fn release_explicit_lock(thd: &mut Thd, key: &MdlKey) -> bool {
         let mut found = false;

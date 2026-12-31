@@ -204,9 +204,9 @@ fn tx_update(thd: &mut Thd, set: &SetVar) {
     if one_shot || !(thd.in_active_multi_stmt_transaction() || thd.in_sub_stmt != 0) {
         let n = set.save.as_u64();
         if set.var.name == "transaction_isolation" {
-            thd.one_shot_tx.0 = one_shot.then_some(n);
+            thd.tx_isolation = n;
         } else {
-            thd.one_shot_tx.1 = one_shot.then_some(n != 0);
+            thd.tx_read_only = n != 0;
         }
     }
 }

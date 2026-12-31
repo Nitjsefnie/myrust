@@ -11,9 +11,11 @@ use crate::buf0dblwr::*;
 use crate::buf0flu::*;
 use crate::db0err::*;
 use crate::dict0boot::*;
+use crate::dict0crea::btr_sdi_create_index;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
 use crate::fil0fil::*;
+use crate::fil0types::{FIL_PAGE_TYPE, FIL_PAGE_TYPE_LEGACY_DBLWR};
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
 use crate::log0files_io::*;
@@ -21,6 +23,7 @@ use crate::log0log::*;
 use crate::log0recv::*;
 use crate::mtr0mtr::*;
 use crate::os0file::*;
+use crate::sync0rw::RW_X_LATCH;
 use crate::trx0purge::*;
 use crate::trx0roll::*;
 use crate::trx0rseg::*;
@@ -80,8 +83,12 @@ const TEMP_SPACE_NAME: &str = "innodb_temporary";
 /// `innodb_temp_data_file_path`
 const TEMP_SPACE_FILE: &str = "./ibtmp1";
 
-/// The flags of the system tablespace
-fn system_flags() -> u32 {
+/// `dict_sys_t::s_dd_space_name`, `s_dd_space_file_name`
+pub const DICT_SPACE_NAME: &str = "mysql";
+pub const DICT_SPACE_FILE: &str = "mysql.ibd";
+
+/// `predefined_flags`: of the system tablespace and of the dictionary's
+pub fn predefined_flags() -> u32 {
     let flags = fsp_flags_init(
         page_size_t::uncompressed(srv_page_size()),
         false,
@@ -100,7 +107,7 @@ pub fn srv_create_files(cfg: &srv_config_t) -> DbResult<()> {
     let file = os_file_create(&path, true, OS_DATA_FILE, false).map_err(io)?;
     os_file_set_size(&file, 0, SYSTEM_SPACE_SIZE)?;
     let mut page = aligned_buf_t::new(srv_page_size());
-    fsp_header_init_fields(&mut page, TRX_SYS_SPACE, system_flags());
+    fsp_header_init_fields(&mut page, TRX_SYS_SPACE, predefined_flags());
     buf_flush_init_for_writing(&mut page, 0, srv_checksum_algorithm_t::CRC32, false);
     os_file_write(&file, &page, 0)?;
     os_file_flush(&file);
@@ -144,6 +151,8 @@ fn create_new_db(cfg: &srv_config_t) -> DbResult<()> {
     mtr.restart();
     dict_hdr_create(&mut mtr)?;
     drop(mtr);
+    btr_sdi_create_index(TRX_SYS_SPACE)?;
+    dblwr_v1_create()?;
     let flags = fsp_flags_init(
         page_size_t::uncompressed(srv_page_size()),
         false,
@@ -162,6 +171,67 @@ fn create_new_db(cfg: &srv_config_t) -> DbResult<()> {
         create_rsegs(id, cfg.rollback_segments)?;
     }
     Ok(())
+}
+
+/// `dblwr::v1::create`: two extents that nothing uses any more, but every server expects them in their place.
+fn dblwr_v1_create() -> DbResult<()> {
+    let at = srv_page_size() - TRX_SYS_DOUBLEWRITE;
+    let extent = fsp_extent_size(srv_page_size());
+    let page = page_id_t::new(TRX_SYS_SPACE, FSP_TRX_SYS_PAGE_NO);
+    let mut mtr = mtr_t::start();
+    let b = mtr.page_get(page, RW_X_LATCH)?;
+    let seg = ptr_t::new(b, at + TRX_SYS_DOUBLEWRITE_FSEG);
+    fseg_create_general(&mut mtr, TRX_SYS_SPACE, Some(seg), at + TRX_SYS_DOUBLEWRITE_FSEG, false)?;
+    let mut prev = 0;
+    for i in 0..2 * extent + extent / 2 {
+        if i % 16 == 0 {
+            mtr.restart();
+        }
+        let b = mtr.page_get(page, RW_X_LATCH)?;
+        let header = fseg_header_read(mtr.page(b), at + TRX_SYS_DOUBLEWRITE_FSEG);
+        let new = fseg_alloc_free_page_general(&mut mtr, header, prev + 1, FSP_UP, false)?;
+        prev = mtr.id(new).page_no;
+        mtr.write_2(ptr_t::new(new, FIL_PAGE_TYPE), FIL_PAGE_TYPE_LEGACY_DBLWR as usize);
+        let block = match i {
+            _ if i == extent / 2 => TRX_SYS_DOUBLEWRITE_BLOCK1,
+            _ if i == extent / 2 + extent => TRX_SYS_DOUBLEWRITE_BLOCK2,
+            _ => continue,
+        };
+        if prev != (i + extent / 2) {
+            return Err(dberr_t::DB_ERROR);
+        }
+        for repeat in [0, TRX_SYS_DOUBLEWRITE_REPEAT] {
+            mtr.write_4(ptr_t::new(b, at + block + repeat), prev);
+        }
+    }
+    let b = mtr.page_get(page, RW_X_LATCH)?;
+    for repeat in [0, TRX_SYS_DOUBLEWRITE_REPEAT] {
+        mtr.write_4(
+            ptr_t::new(b, at + TRX_SYS_DOUBLEWRITE_MAGIC + repeat),
+            TRX_SYS_DOUBLEWRITE_MAGIC_N,
+        );
+    }
+    let stored = ptr_t::new(b, at + TRX_SYS_DOUBLEWRITE_SPACE_ID_STORED);
+    mtr.write_4(stored, TRX_SYS_DOUBLEWRITE_SPACE_ID_STORED_N);
+    Ok(())
+}
+
+/// `dd_create_hardcoded`: the tablespace of the dictionary's own tables, still without them
+fn create_dict_space() -> DbResult<()> {
+    let (id, size) = (DICT_SPACE_ID, FIL_IBD_FILE_INITIAL_SIZE);
+    let file = format!("./{DICT_SPACE_FILE}");
+    fil_create_tablespace(
+        id,
+        DICT_SPACE_NAME,
+        &file,
+        predefined_flags(),
+        size,
+        FIL_TYPE_TABLESPACE,
+    )?;
+    let mut mtr = mtr_t::start();
+    fsp_header_init(&mut mtr, id, size)?;
+    drop(mtr);
+    btr_sdi_create_index(id)
 }
 
 /// `srv_open_tmp_tablespace`: made anew at every start. Returns its rollback segments.
@@ -229,6 +299,10 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     };
     if create {
         create_new_db(cfg)?;
+        create_dict_space()?;
+    } else if let Some(path) = fil_system().get_scanned_filename_by_space_id(DICT_SPACE_ID) {
+        // `dd_open_hardcoded`
+        fil_ibd_open(DICT_SPACE_ID, DICT_SPACE_NAME, &path)?;
     }
     // `srv_undo_tablespaces_open`
     let mut undo_spaces: Vec<_> = fil_system().scanned_ids();
@@ -272,12 +346,14 @@ impl srv_t {
         trx_purge_sys_close();
         trx_sys_close();
         dict_sys().clear();
+        crate::dict0persist::dict_persist_close();
     }
 
     /// `srv_shutdown`: everything goes to its place, so that the next start has nothing to do. Transactions have to have
     /// ended, but for those found at the start and prepared ones.
     pub fn shutdown(mut self) -> DbResult<()> {
         self.purge = None;
+        crate::dict0persist::dict_persist_to_dd_table_buffer();
         self.close();
         // The temporary tablespace is thrown away.
         fil_delete_tablespace(SRV_TMP_SPACE_ID)?;

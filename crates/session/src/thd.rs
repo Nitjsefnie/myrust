@@ -2,8 +2,9 @@
 // Ported from MySQL 9.7.4, sql/sql_class.h, sql/sql_class.cc.
 
 use crate::command::EnumServerCommand;
-use crate::query_options::OPTION_SQL_NOTES;
+use crate::query_options::{OPTION_BEGIN, OPTION_NOT_AUTOCOMMIT, OPTION_SQL_NOTES};
 use crate::security_ctx::SecurityContext;
+use crate::sql_command::Sqlcom;
 use crate::sql_error::*;
 use crate::sql_mode::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES};
 use crate::stages::Stage;
@@ -267,8 +268,11 @@ pub struct Thd {
     pub forced_insert_id: u64,
     /// `SET rand_seed1`, `rand_seed2`
     pub rand_seeds: [u32; 2],
-    /// `SET TRANSACTION` for the next transaction only: isolation level, read only.
-    pub one_shot_tx: (Option<u64>, Option<bool>),
+    /// Of the transaction that runs or comes next: the variables of the session, or what `SET TRANSACTION` said for one transaction.
+    pub tx_isolation: u64,
+    pub tx_read_only: bool,
+    /// `lex->sql_command` of the statement that runs.
+    pub sql_command: Sqlcom,
     /// The variables that the statement has set, for the session tracker of the OK packet, which empties the list.
     pub changed_sysvars: Vec<&'static str>,
     pub check_for_truncated_fields: CheckFields,
@@ -350,7 +354,6 @@ impl Thd {
         let locale = crate::sql_locale::my_locale_by_number(variables.lc_messages);
         Thd {
             message_language: locale.map_or("eng", |l| l.language()),
-            variables,
             shared,
             da: vec![DiagnosticsArea::default()],
             handlers: Vec::new(),
@@ -377,7 +380,9 @@ impl Thd {
             arg_of_last_insert_id_function: false,
             forced_insert_id: 0,
             rand_seeds: [0; 2],
-            one_shot_tx: (None, None),
+            tx_isolation: variables.transaction_isolation,
+            tx_read_only: variables.transaction_read_only,
+            sql_command: Sqlcom::EmptyQuery,
             changed_sysvars: Vec::new(),
             check_for_truncated_fields: CheckFields::Ignore,
             num_truncated_fields: 0,
@@ -388,6 +393,7 @@ impl Thd {
             strict_error_handler: false,
             client_capabilities: 0,
             connection_attributes: Vec::new(),
+            variables,
         }
     }
 
@@ -398,6 +404,17 @@ impl Thd {
     /// The statement comes from the server itself or from `--init-file`: nobody reads its answer.
     pub fn is_bootstrap_system_thread(&self) -> bool {
         self.is_dd_system_thread() || matches!(self.system_thread, ThreadType::ServerInitialize | ThreadType::InitFile)
+    }
+
+    /// `trans_reset_one_shot_chistics`: what `SET TRANSACTION` said is over.
+    pub fn trans_reset_one_shot_chistics(&mut self) {
+        self.tx_isolation = self.variables.transaction_isolation;
+        self.tx_read_only = self.variables.transaction_read_only;
+    }
+
+    /// `in_multi_stmt_transaction_mode`
+    pub fn in_multi_stmt_transaction_mode(&self) -> bool {
+        self.variables.option_bits & (OPTION_NOT_AUTOCOMMIT | OPTION_BEGIN) != 0
     }
 
     /// `in_active_multi_stmt_transaction`

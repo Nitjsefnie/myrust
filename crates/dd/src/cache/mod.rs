@@ -6,10 +6,12 @@
 
 mod dictionary;
 mod dictionary_client;
+mod dictionary_tables;
 mod sdi_files;
 mod storage_adapter;
 
 pub use dictionary::*;
 pub use dictionary_client::*;
+pub use dictionary_tables::*;
 pub use sdi_files::*;
 pub use storage_adapter::*;

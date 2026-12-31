@@ -16,5 +16,8 @@ parking_lot.workspace = true
 session.workspace = true
 strings.workspace = true
 
+[dev-dependencies]
+sql.workspace = true
+
 [lints]
 workspace = true

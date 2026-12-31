@@ -831,6 +831,7 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
             lex: &mut lex,
         };
         let done = eval_arguments(&mut r, &sp, &rctx, args);
+        let done = crate::transaction::statement_ends(r.thd, done);
         close_thread_tables(r.thd, r.tables);
         release_locks(thd);
         done?;

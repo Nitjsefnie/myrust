@@ -15,8 +15,8 @@ use crate::sync0types::*;
 use crate::trx0sys::dict_hdr::*;
 use crate::univ::*;
 
-/// The first numbers that are not reserved
-pub const DICT_HDR_FIRST_ID: u64 = 10;
+/// `dict0dd.h`: numbers of tables up to here are for those of the dictionary.
+pub const DICT_MAX_DD_TABLES: table_id_t = 1024;
 
 /// Numbers of the change buffer's tree: this and the tablespace
 pub const DICT_IBUF_ID_MIN: index_id_t = 0xFFFF_FFFF_0000_0000;
@@ -87,11 +87,12 @@ pub fn dict_hdr_create(mtr: &mut mtr_t) -> DbResult<()> {
     }
     mtr.write_2(ptr_t::new(b, FIL_PAGE_TYPE), FIL_PAGE_TYPE_SYS as usize);
     let hdr = ptr_t::new(b, DICT_HDR);
-    for f in [DICT_HDR_ROW_ID, DICT_HDR_TABLE_ID, DICT_HDR_INDEX_ID] {
-        mtr.write_8(hdr.at(f), DICT_HDR_FIRST_ID);
-    }
+    mtr.write_8(hdr.at(DICT_HDR_ROW_ID), 0);
+    // The tables of the dictionary have numbers of their own.
+    mtr.write_8(hdr.at(DICT_HDR_TABLE_ID), DICT_MAX_DD_TABLES);
+    mtr.write_8(hdr.at(DICT_HDR_INDEX_ID), 0);
     mtr.write_4(hdr.at(DICT_HDR_MAX_SPACE_ID), 0);
-    mtr.write_4(hdr.at(DICT_HDR_MIX_ID_LOW), DICT_HDR_FIRST_ID as u32);
+    mtr.write_4(hdr.at(DICT_HDR_MIX_ID_LOW), 0);
     const { assert!(FSEG_HEADER_SIZE == 10) };
     Ok(())
 }

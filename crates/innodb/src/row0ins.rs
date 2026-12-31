@@ -13,6 +13,7 @@ use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0boot::*;
 use crate::dict0mem::*;
+use crate::dict0persist::*;
 use crate::lob0impl::*;
 use crate::lock0lock::*;
 use crate::log0log::*;
@@ -222,6 +223,9 @@ fn clust_index_entry_low(index: &dict_index_t, entry: &mut dtuple_t, trx: &mut t
         return clust_by_modify(&mut mtr, &mut pcur, flags, index, entry, trx, tree);
     }
     let mut offsets = Offsets::new();
+    if let Some(n) = row_get_autoinc_counter(index, entry) {
+        dict_table_autoinc_log(&mut mtr, &index.table, n);
+    }
     let r = btr_cur_optimistic_insert(&mut mtr, flags, index, cursor, &mut offsets, entry, Some(trx));
     let (_, big_rec) = if tree && matches!(r, Err(dberr_t::DB_FAIL)) {
         btr_cur_pessimistic_insert(&mut mtr, flags, index, cursor, &mut offsets, entry, Some(trx))?

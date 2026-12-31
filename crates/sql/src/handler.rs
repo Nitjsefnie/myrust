@@ -79,8 +79,6 @@ pub fn table_storage_engine(thd: &mut Thd, table: &dd::Table) -> Result<Arc<dyn 
 }
 
 /// `initialize_storage_engine` for `--default-storage-engine` and `--default-tmp-storage-engine`, once the engines are there.
-///
-/// shortcut: a missing InnoDB is no error, so that the server starts without it until it is one of the engines.
 pub fn initialize_default_engines() -> Result<(), error_log::Logged> {
     use session::mysqld_options::OPT;
     use session::system_variables::global_system_variables_mut;
@@ -94,9 +92,6 @@ pub fn initialize_default_engines() -> Result<(), error_log::Logged> {
             .find(|n| same_name(&name, n.1))
             .map_or(name.as_str(), |n| n.0);
         let Some(engine) = ha_resolve_by_name_raw(known) else {
-            if same_name(known, "InnoDB") {
-                continue;
-            }
             error_log::log_err!(
                 error_log::ERROR_LEVEL,
                 errors::ER_UNKNOWN_UNSUPPORTED_STORAGE_ENGINE,

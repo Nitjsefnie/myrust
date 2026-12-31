@@ -112,7 +112,7 @@ fn stored_programs() {
     let mut thd = Thd::new(1);
     sql::handler::ha_initialize_handlerton(Arc::new(heap::HeapHton));
     sql::init();
-    dd::bootstrapper::init(&dir, true).unwrap();
+    dd::bootstrapper::init_files(&dir).unwrap();
     thd.security_ctx.priv_user = b"root".into();
     thd.security_ctx.priv_host = b"%".into();
     let listener = Listener::default();

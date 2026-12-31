@@ -10,6 +10,8 @@ use crate::btr0btr::*;
 use crate::db0err::*;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
+use crate::dict0persist::dict_persist_remove;
+use crate::dict0sdi::{DICT_SDI_INDEX_ID, DICT_SDI_TABLE_ID_BASE};
 use crate::fil0fil::*;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
@@ -17,8 +19,10 @@ use crate::mtr0mtr::*;
 use crate::sync0rw::*;
 use crate::univ::*;
 
-/// `dict_sdi_get_index_id`
-const SDI_INDEX_ID: index_id_t = index_id_t::MAX;
+/// `fsp_is_shared_tablespace`: the tablespaces of the server, which hold many tables. There are no others yet.
+pub fn fsp_is_shared(space: space_id_t) -> bool {
+    matches!(space, TRX_SYS_SPACE | DICT_SPACE_ID)
+}
 
 /// `dict_tf_to_fsp_flags` for a tablespace of one table
 pub fn dict_tf_to_fsp_flags(table_flags: u32) -> u32 {
@@ -31,7 +35,7 @@ pub fn dict_tf_to_fsp_flags(table_flags: u32) -> u32 {
 pub fn btr_sdi_create_index(space: space_id_t) -> DbResult<()> {
     let mut mtr = mtr_t::start();
     let typ = DICT_CLUSTERED | DICT_UNIQUE | DICT_SDI;
-    let root = btr_create(&mut mtr, typ, space, SDI_INDEX_ID, true)?;
+    let root = btr_create(&mut mtr, typ, space, DICT_SDI_INDEX_ID, true)?;
     let page0 = mtr.page_get(page_id_t::new(space, 0), RW_X_LATCH)?;
     fsp_sdi_write_root_to_page(&mut mtr, page0, page_size_t::uncompressed(srv_page_size()), root);
     Ok(())
@@ -59,7 +63,11 @@ pub fn dict_create_index_tree(space: space_id_t, typ: u32, id: index_id_t, comp:
 pub fn dict_drop_table(table: &dict_table_t) -> DbResult<()> {
     let _no_purge = dict_sys().operation_lock.write();
     dict_sys().remove(table.id);
-    if !table.is_temporary() {
+    if table.autoinc_col.is_some() {
+        dict_persist_remove(table.id);
+    }
+    if !table.is_temporary() && !fsp_is_shared(table.space) {
+        dict_sys().remove(DICT_SDI_TABLE_ID_BASE | table.space as u64);
         return fil_delete_tablespace(table.space);
     }
     for i in &table.indexes {
@@ -72,8 +80,9 @@ pub fn dict_drop_table(table: &dict_table_t) -> DbResult<()> {
 pub fn dict_rename_table(table: &dict_table_t, new_name: &str, new_path: &str) -> DbResult<()> {
     let _no_purge = dict_sys().operation_lock.write();
     dict_sys().remove(table.id);
-    if table.is_temporary() {
+    if table.is_temporary() || fsp_is_shared(table.space) {
         return Ok(());
     }
+    dict_sys().remove(DICT_SDI_TABLE_ID_BASE | table.space as u64);
     fil_rename_tablespace(table.space, new_name, new_path)
 }

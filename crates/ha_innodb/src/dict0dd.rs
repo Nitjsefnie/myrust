@@ -130,6 +130,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     let space = dd_space_id(t).ok_or(bad)?;
     let mut def = dict_table_def {
         id: t.se_private_id,
+        version: t.se_private_data.get("version").unwrap_or(0),
         name: format!("{}/{}", t.schema_ref, t.name),
         space,
         flags,
@@ -160,6 +161,9 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             col.instant_default = Some(None);
         } else if let Some(d) = p.get_str("default") {
             col.instant_default = Some(Some(unhex(d).into()));
+        }
+        if c.is_auto_increment {
+            def.autoinc_col = Some(def.cols.len());
         }
         if c.is_virtual {
             place.push(Some((def.v_cols.len(), true)));
@@ -278,7 +282,7 @@ pub fn get_extra_columns_and_keys(t: &mut Table) {
         let mut primary = Index {
             name: "PRIMARY".into(),
             hidden: true,
-            type_: EnumIndexType::Primary,
+            type_: EnumIndexType::Unique,
             algorithm: EnumIndexAlgorithm::Btree,
             engine: t.engine.clone(),
             ..Default::default()

@@ -970,9 +970,17 @@ fn copy_table(
         let mut to = handler::Table::open(thd, Arc::new(new_share), 0)?;
         open_generators(thd, &mut from)?;
         open_generators(thd, &mut to)?;
-        let copied = copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name);
-        let _ = (from.close(), to.close());
-        copied
+        let locked = lock_for_copy(thd, &mut from, ExternalLock::Read);
+        let locked = locked.and_then(|()| lock_for_copy(thd, &mut to, ExternalLock::Write));
+        let copied = locked.and_then(|()| copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name));
+        // `mysql_trans_commit_alter_copy_data`: the rows are a transaction of their own.
+        let end = if copied.is_ok() { ha_commit_low } else { ha_rollback_low };
+        let ended = end(thd, false).and_then(|()| end(thd, true));
+        for table in [&mut from, &mut to] {
+            let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
+            let _ = table.close();
+        }
+        copied.and_then(|copied| ended.map(|()| copied))
     });
     let old_hton = table_storage_engine(thd, old)?;
     let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
@@ -997,6 +1005,21 @@ fn copy_table(
         return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
     }
     Ok(copied)
+}
+
+/// A statement begins with the table, which all may read and nobody may change.
+fn lock_for_copy(thd: &mut Thd, table: &mut handler::Table, lock: ExternalLock) -> Result<(), Reported> {
+    let is_write = lock == ExternalLock::Write;
+    let lock_type = if is_write {
+        ThrLockType::Write
+    } else {
+        ThrLockType::ReadNoInsert
+    };
+    if let Some(data) = table.file.store_lock(thd, lock_type) {
+        // The lock on the name keeps everybody else off: this one is not taken.
+        data.lock_type = ThrLockType::Unlock;
+    }
+    table.ha_external_lock(thd, lock).map_err(|e| table.print_error(thd, e))
 }
 
 /// `copy_data_between_tables`

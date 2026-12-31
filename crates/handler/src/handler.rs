@@ -181,6 +181,8 @@ pub struct HandlerState {
     pub bulk_insert_row_cnt: u64,
     pub cached_table_flags: TableFlags,
     pub lock_type: ExternalLock,
+    /// `mark_trx_read_write` was called for this statement.
+    pub trx_read_write: bool,
 }
 
 /// `F_UNLCK`, `F_RDLCK`, `F_WRLCK` as `external_lock` gets them.
@@ -273,6 +275,8 @@ pub trait Handler: Send {
     fn store_lock(&mut self, _thd: &mut Thd, _lock_type: ThrLockType) -> Option<&mut ThrLockData> {
         None
     }
+    /// `lock_descriptor().action`: what a read that locks does where a row is locked. Told before `store_lock`.
+    fn set_locked_row_action(&mut self, _action: ThrLockedRowAction) {}
     /// `reset`: the statement is over.
     fn reset(&mut self) -> HaResult<()> {
         Ok(())
@@ -606,10 +610,26 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     fn savepoint_release(&self, _thd: &mut Thd, _name: &str) -> HaResult<()> {
         Ok(())
     }
-    fn start_consistent_snapshot(&self, _thd: &mut Thd) -> HaResult<()> {
-        Ok(())
+    /// Whether the locks on names taken after the savepoint may go: the engine then holds nothing on those tables.
+    fn savepoint_rollback_can_release_mdl(&self, _thd: &mut Thd) -> bool {
+        false
+    }
+    /// `START TRANSACTION WITH CONSISTENT SNAPSHOT`; `this` is the engine as `trans_register_ha` wants it.
+    fn start_consistent_snapshot(&self, _thd: &mut Thd, _this: &Arc<dyn Handlerton>) -> HaResult<()> {
+        Err(HaError::UNSUPPORTED)
     }
     fn close_connection(&self, _thd: &mut Thd) {}
+    /// `sdi_set`, and without a text `sdi_delete`: the serialized form of an object (`key`: its kind and number) in a tablespace of the
+    /// dictionary.
+    fn sdi_set(
+        &self,
+        _thd: &mut Thd,
+        _tablespace: &dyn std::any::Any,
+        _key: (u32, u64),
+        _sdi: Option<&[u8]>,
+    ) -> HaResult<()> {
+        Ok(())
+    }
     fn drop_database(&self, _path: &str) {}
     fn flush_logs(&self) -> HaResult<()> {
         Ok(())

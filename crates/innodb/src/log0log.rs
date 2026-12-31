@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::buf0buf::*;
 use crate::db0err::*;
+use crate::dict0persist::dict_persist_to_dd_table_buffer;
 use crate::fil0fil::*;
 use crate::log0files_io::*;
 use crate::os0file::*;
@@ -512,8 +513,9 @@ impl log_t {
     /// `log_checkpoint`: everything before the first change that is not yet in the files is done with. True if the
     /// checkpoint moved.
     pub fn checkpoint(&self) -> bool {
+        let limit = dict_persist_to_dd_table_buffer();
         let b = self.buf.enter();
-        let lsn = b.lsn;
+        let lsn = b.lsn.min(limit);
         // Who has appended is in the flush list before the next one gets in here.
         let order = self.flush_order.enter();
         drop(b);
@@ -543,6 +545,7 @@ impl log_t {
 
     /// `log_make_latest_checkpoint`: writes all dirty pages first. The caller has no latch.
     pub fn make_checkpoint_at_latest(&self) {
+        dict_persist_to_dd_table_buffer();
         self.flush_to_disk();
         buf_pool().flush_sync(lsn_t::MAX);
         self.checkpoint();

@@ -112,6 +112,9 @@ pub struct trx_t {
     pub error_index: Option<index_id_t>,
     /// End of the redo of the last commit
     pub commit_lsn: lsn_t,
+    /// Called with `true` when a wait for a lock begins, and with `false` at its end: the owner sees to it that a kill
+    /// calls `lock_trx_kill` meanwhile.
+    pub wait_hook: Option<Box<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl Default for trx_t {
@@ -140,6 +143,7 @@ impl trx_t {
             undo_buf: Vec::new(),
             read_view: None,
             isolation_level: REPEATABLE_READ,
+            wait_hook: None,
             is_recovered: false,
             allow_duplicates: false,
             lock_wait_timeout: Duration::from_secs(50),
