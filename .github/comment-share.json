@@ -35,13 +35,13 @@
     775,
     1942
   ],
-  "crates/item/src/func.rs": [
-    847,
-    2271
-  ],
   "crates/item/src/item.rs": [
     2756,
     9030
+  ],
+  "crates/item/src/item_create.rs": [
+    365,
+    1114
   ],
   "crates/item/src/lib.rs": [
     556,
@@ -99,8 +99,12 @@
     239,
     746
   ],
-  "crates/strings/src/charset_info.rs": [
-    1282,
-    4125
+  "crates/strings/src/lib.rs": [
+    1488,
+    2286
+  ],
+  "crates/strings/src/tables.rs": [
+    2324,
+    7448
   ]
 }
