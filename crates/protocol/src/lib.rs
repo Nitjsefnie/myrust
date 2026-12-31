@@ -29,8 +29,9 @@
 //! Integers of all types arrive as `i64`; only `store_longlong` has to know whether it is unsigned. A `store_…` cannot
 //! fail; what sends can, and has reported it then. Text is converted to `character_set_results` here.
 //!
-//! What differs from MySQL: the protocol is an argument, no member of `Thd`. `store_field` is missing: it belongs here
-//! too, as a `match` on `FieldKind`, once `handler::Field` can read its value.
+//! `store_field` does it for a column of a table, and `make_send_field` describes one.
+//!
+//! What differs from MySQL: the protocol is an argument, no member of `Thd`.
 
 mod com_data;
 mod dispatcher;
@@ -38,6 +39,7 @@ mod my_compress;
 pub mod mysql_com;
 mod net_serv;
 mod protocol_classic;
+mod store_field;
 mod vio;
 
 pub use com_data::*;
@@ -45,4 +47,5 @@ pub use dispatcher::*;
 pub use my_compress::{CompressContext, CompressionAlgorithm};
 pub use net_serv::{Net, NetError, NetErrorState};
 pub use protocol_classic::*;
+pub use store_field::make_send_field;
 pub use vio::{Vio, VioType, is_timeout};

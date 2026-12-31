@@ -15,7 +15,9 @@ use mysys::int2str::longlong10_to_str;
 use mysys::my_decimal::DECIMAL_MAX_STR_LENGTH;
 use mysys::{MyDecimal, MysqlTime};
 use session::{DiagnosticsStatus, EnumServerCommand, MYSQL_ERRMSG_SIZE, Reported, SERVER_MORE_RESULTS_EXISTS, Thd};
-use strings::{CharsetInfo, my_charset_bin, my_charset_same, my_charset_utf8mb3_general_ci};
+use strings::{
+    CharsetInfo, SqlString, copy_and_convert, my_charset_bin, my_charset_same, my_charset_utf8mb3_general_ci,
+};
 
 /// `enum_protocol_type`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,9 @@ pub struct Protocol {
     sending_flags: u32,
     /// What text is converted to; `None` sends it as it is.
     result_cs: Option<&'static CharsetInfo>,
+    /// `convert`, and the text of a SET or BIT: their memory is used again for the next row.
+    convert: Vec<u8>,
+    pub(crate) field_text: SqlString,
 }
 
 /// `Date_val`, `Time_val` and datetimes as text; the parts are in their ranges.
@@ -85,12 +90,12 @@ fn my_time_to_str(t: &MysqlTime, precision: u32) -> String {
     text
 }
 
-/// `copy_and_convert`, for text whose bytes are the same in both character sets.
+/// `convert_error_message`, for text whose bytes are the same in both character sets.
 fn convert(out: &mut Vec<u8>, from: &[u8], from_cs: &CharsetInfo, to_cs: &CharsetInfo) {
     let same = from_cs.is_ascii_based() && to_cs.is_ascii_based() && from.is_ascii()
         || from_cs.csname == "utf8mb3" && to_cs.csname == "utf8mb4";
     if !same {
-        todo!("sql-common/sql_string.cc: copy_and_convert")
+        todo!("sql/sql_error.cc: convert_error_message")
     }
     out.extend_from_slice(from);
 }
@@ -109,6 +114,8 @@ impl Protocol {
             send_metadata: false,
             sending_flags: 0,
             result_cs: None,
+            convert: Vec::new(),
+            field_text: SqlString::default(),
         }
     }
 
@@ -357,9 +364,9 @@ impl Protocol {
         self.field_pos += 1;
         match self.result_cs {
             Some(cs) if !my_charset_same(from_cs, cs) && from_cs != my_charset_bin && cs != my_charset_bin => {
-                let mut converted = Vec::with_capacity(from.len());
-                convert(&mut converted, from, from_cs, cs);
-                net_store_data(&mut self.packet, &converted);
+                self.convert.clear();
+                copy_and_convert(&mut self.convert, cs, from, from_cs);
+                net_store_data(&mut self.packet, &self.convert);
             }
             _ => net_store_data(&mut self.packet, from),
         }
