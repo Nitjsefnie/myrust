@@ -10,7 +10,8 @@
       ],
       "crates/innodb/Cargo.toml": [
         0.59,
-        12.32
+        12.32,
+        4.72
       ],
       "crates/item/Cargo.toml": [
         0.01
