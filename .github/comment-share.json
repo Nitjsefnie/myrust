@@ -51,9 +51,9 @@
     556,
     755
   ],
-  "crates/item/tests/comparison.rs": [
-    190,
-    286
+  "crates/item/tests/functions.rs": [
+    189,
+    374
   ],
   "crates/mysqld/build.rs": [
     60,
@@ -95,6 +95,10 @@
     7127,
     19457
   ],
+  "crates/parser/src/parse_tree_set.rs": [
+    1759,
+    5175
+  ],
   "crates/parser/src/sql_mode.rs": [
     193,
     411
@@ -108,8 +112,8 @@
     3921
   ],
   "crates/protocol/src/lib.rs": [
-    1602,
-    1901
+    1576,
+    1925
   ],
   "crates/protocol/src/vio.rs": [
     525,
