@@ -33,6 +33,7 @@ mod ctype_simple;
 mod ctype_uca;
 mod ctype_utf8;
 mod my_decimal;
+mod printable;
 mod sql_string;
 mod tables;
 
@@ -45,4 +46,5 @@ pub use charset_list::{
 };
 pub use ctype::*;
 pub use my_decimal::{my_decimal2string, str_set_decimal, str2my_decimal};
+pub use printable::convert_to_printable;
 pub use sql_string::{SqlString, needs_conversion, needs_conversion_on_storage, sortcmp, stringcmp};
