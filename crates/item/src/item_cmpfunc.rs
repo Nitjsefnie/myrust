@@ -4,7 +4,10 @@
 //! Comparisons, conditions, and the functions that choose among their arguments. How much of a table a condition lets through
 //! (`get_filtering_effect`) is the optimizer's.
 
+use crate::arg_comparator::CastTo;
+use crate::item_func::ItemTypecastReal;
 use crate::item_func_var::ItemFuncLastInsertId;
+use crate::item_timefunc::{ItemTypecastDate, ItemTypecastDatetime, ItemTypecastTime};
 use crate::*;
 use handler::{Field, FieldType, ItemResult, Record, TypeConversionStatus};
 use mysys::my_decimal::{my_decimal_cmp, my_decimal2double};
@@ -223,6 +226,60 @@ fn resolve_comparison(
             .push_warning(session::Severity::Warning, errors::ER_IMPLICIT_COMPARISON_FOR_JSON, &[]);
     }
     ArgComparator::new(cx, f.func_name(), left, right)
+}
+
+impl ResolveContext<'_> {
+    /// `walk(&Item::cast_incompatible_args)`: the optimizer calls it for the conditions, the select list, GROUP BY and HAVING of a query block
+    /// with tables, once its plan stands. A comparison of two columns of different types gets casts, so that a join can use either as a key.
+    pub fn cast_incompatible_args(&mut self, id: ItemId) -> Result<(), Reported> {
+        let children = self.items.children(id);
+        for &child in &children {
+            self.cast_incompatible_args(child)?;
+        }
+        let ItemKind::Func(f) = &self.items[id].kind else {
+            return Ok(());
+        };
+        let Some(func) = f.imp.as_any().downcast_ref::<ItemFuncComparison>() else {
+            return Ok(());
+        };
+        let (Some(cmp), &[left, right]) = (&func.cmp, &children[..]) else {
+            return Ok(());
+        };
+        let name = func.func_name();
+        let casts = cmp.casts(self, left, right);
+        if casts == [None; 2] {
+            return Ok(());
+        }
+        let mut sides = [left, right];
+        for (i, to) in casts.into_iter().enumerate() {
+            let cast: Box<dyn FuncImpl> = match to {
+                None => continue,
+                Some(CastTo::Double) => Box::new(ItemTypecastReal { as_double: true }),
+                Some(CastTo::Datetime) => Box::new(ItemTypecastDatetime {
+                    decimals: None,
+                    explicit: false,
+                }),
+                Some(CastTo::Date) => Box::new(ItemTypecastDate { explicit: false }),
+                Some(CastTo::Time) => Box::new(ItemTypecastTime { decimals: None }),
+            };
+            sides[i] = self.items.add(Item::func(cast, [sides[i]]));
+            self.fix_fields(&mut sides[i])?;
+            self.items.set_child(id, i, sides[i]);
+        }
+        let [mut left, mut right] = sides;
+        let made = ArgComparator::new(self, name, &mut left, &mut right)?;
+        if let ItemKind::Func(f) = &mut self.items[id].kind {
+            let mut func = f
+                .imp
+                .as_any()
+                .downcast_ref::<ItemFuncComparison>()
+                .expect("just asked")
+                .clone();
+            func.cmp = Some(made);
+            f.imp = Box::new(func);
+        }
+        Ok(())
+    }
 }
 
 impl FuncImpl for ItemFuncComparison {

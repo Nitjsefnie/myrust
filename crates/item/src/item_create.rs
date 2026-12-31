@@ -6,7 +6,9 @@
 use crate::item_cmpfunc::*;
 use crate::item_func::*;
 use crate::item_func_var::*;
+use crate::item_inetfunc::*;
 use crate::item_strfunc::*;
+use crate::item_timefunc::*;
 use crate::*;
 use handler::FieldType;
 use mysys::my_time::{MysqlTimeStatus, TimestampType};
@@ -56,7 +58,7 @@ const fn line(
 static FUNC_ARRAY: &[Builder] = &[
     line("abs", 1, 1, Args::Any, Some(|| Box::new(ItemFuncAbs))),
     line("acos", 1, 1, Args::Any, Some(|| Box::new(ItemFuncAcos))),
-    line("addtime", 2, 2, Args::Any, None),
+    line("addtime", 2, 2, Args::Any, Some(|| Box::new(ItemFuncAddTime { datetime: false, subtract: false }))),
     line("aes_decrypt", 2, 6, Args::Any, Some(|| Box::new(ItemFuncAes { encrypts: false }))),
     line("aes_encrypt", 2, 6, Args::Any, Some(|| Box::new(ItemFuncAes { encrypts: true }))),
     line("any_value", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCoalesce("any_value")))),
@@ -89,19 +91,19 @@ static FUNC_ARRAY: &[Builder] = &[
     line("conv", 3, 3, Args::Any, Some(|| Box::new(ItemFuncConv))),
     line("convert_cpu_id_mask", 1, 1, Args::Internal, None),
     line("convert_interval_to_user_interval", 2, 2, Args::Internal, None),
-    line("convert_tz", 3, 3, Args::Any, None),
+    line("convert_tz", 3, 3, Args::Any, Some(|| Box::<ItemFuncConvertTz>::default())),
     line("cos", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCos))),
     line("cot", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCot))),
     line("crc32", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCrc32))),
     line("current_role", 0, 0, Args::Any, Some(|| Box::new(ItemFuncCurrentRole))),
     line("current_role_in", 1, 1, Args::Any, None),
     line("current_user_in", 1, 1, Args::Any, None),
-    line("date_format", 2, 2, Args::Any, None),
+    line("date_format", 2, 2, Args::Any, Some(|| Box::new(ItemFuncDateFormat { is_time_format: false }))),
     line("datediff", 2, 2, Args::Any, None),
-    line("dayname", 1, 1, Args::Any, None),
-    line("dayofmonth", 1, 1, Args::Any, None),
-    line("dayofweek", 1, 1, Args::Any, None),
-    line("dayofyear", 1, 1, Args::Any, None),
+    line("dayname", 1, 1, Args::Any, Some(|| Box::new(ItemFuncName::new(true)))),
+    line("dayofmonth", 1, 1, Args::Any, Some(|| Box::new(ItemFuncDayofmonth))),
+    line("dayofweek", 1, 1, Args::Any, Some(|| Box::new(ItemFuncWeekday { odbc_type: true }))),
+    line("dayofyear", 1, 1, Args::Any, Some(|| Box::new(ItemFuncDayofyear))),
     line("degrees", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnits::degrees()))),
     line("elt", 2, MANY, Args::Any, Some(|| Box::new(ItemFuncElt))),
     line("etag", 1, MANY, Args::Any, Some(|| Box::new(ItemFuncEtag))),
@@ -115,8 +117,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("format_pico_time", 1, 1, Args::Any, None),
     line("found_rows", 0, 0, Args::Any, Some(|| Box::new(ItemFuncFoundRows))),
     line("from_base64", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromBase64))),
-    line("from_days", 1, 1, Args::Any, None),
-    line("from_unixtime", 1, 2, Args::Any, None),
+    line("from_days", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromDays))),
+    line("from_unixtime", 1, 2, Args::Any, Some(|| Box::new(ItemFuncFromUnixtime))),
     line("from_vector", 1, 1, Args::Any, None),
     line("get_dd_column_privileges", 3, 3, Args::Internal, None),
     line("get_dd_create_options", 3, 3, Args::Internal, None),
@@ -133,10 +135,10 @@ static FUNC_ARRAY: &[Builder] = &[
     line("hex", 1, 1, Args::Any, Some(|| Box::new(ItemFuncHex))),
     line("icu_version", 0, 0, Args::Any, None),
     line("ifnull", 2, 2, Args::Any, Some(|| Box::new(ItemFuncCoalesce("ifnull")))),
-    line("inet6_aton", 1, 1, Args::Any, None),
-    line("inet6_ntoa", 1, 1, Args::Any, None),
-    line("inet_aton", 1, 1, Args::Any, None),
-    line("inet_ntoa", 1, 1, Args::Any, None),
+    line("inet6_aton", 1, 1, Args::Any, Some(|| Box::new(ItemFuncInet6 { to_text: false }))),
+    line("inet6_ntoa", 1, 1, Args::Any, Some(|| Box::new(ItemFuncInet6 { to_text: true }))),
+    line("inet_aton", 1, 1, Args::Any, Some(|| Box::new(ItemFuncInetAton))),
+    line("inet_ntoa", 1, 1, Args::Any, Some(|| Box::new(ItemFuncInetNtoa))),
     line("instr", 2, 2, Args::Any, Some(|| Box::new(ItemFuncLocate { is_instr: true }))),
     line("internal_auto_increment", 9, 10, Args::Internal, None),
     line("internal_avg_row_length", 8, 9, Args::Internal, None),
@@ -178,10 +180,10 @@ static FUNC_ARRAY: &[Builder] = &[
     line("internal_update_time", 8, 9, Args::Internal, None),
     line("internal_use_terminology_previous", 0, 0, Args::Internal, None),
     line("is_free_lock", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUserLock("is_free_lock")))),
-    line("is_ipv4", 1, 1, Args::Any, None),
-    line("is_ipv4_compat", 1, 1, Args::Any, None),
-    line("is_ipv4_mapped", 1, 1, Args::Any, None),
-    line("is_ipv6", 1, 1, Args::Any, None),
+    line("is_ipv4", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsIp("is_ipv4")))),
+    line("is_ipv4_compat", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsIp("is_ipv4_compat")))),
+    line("is_ipv4_mapped", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsIp("is_ipv4_mapped")))),
+    line("is_ipv6", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsIp("is_ipv6")))),
     line("is_used_lock", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUserLock("is_used_lock")))),
     line("is_uuid", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsUuid))),
     line("is_visible_dd_object", 1, 3, Args::Internal, None),
@@ -214,7 +216,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("json_type", 1, 1, Args::Any, None),
     line("json_unquote", 1, 1, Args::Any, None),
     line("json_valid", 1, 1, Args::Any, None),
-    line("last_day", 1, 1, Args::Any, None),
+    line("last_day", 1, 1, Args::Any, Some(|| Box::new(ItemFuncLastDay))),
     line("last_insert_id", 0, 1, Args::Any, Some(|| Box::new(ItemFuncLastInsertId))),
     line("lcase", 1, 1, Args::Any, Some(|| Box::new(ItemStrConv { upper: false }))),
     line("least", 2, MANY, Args::Any, Some(|| Box::new(ItemFuncMinMax::least()))),
@@ -229,8 +231,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("lpad", 3, 3, Args::Any, Some(|| Box::new(ItemFuncPad { right: false }))),
     line("ltrim", 1, 1, Args::Any, Some(|| Box::new(ItemFuncTrim(TrimMode::Ltrim)))),
     line("make_set", 2, MANY, Args::Any, Some(|| Box::new(ItemFuncMakeSet))),
-    line("makedate", 2, 2, Args::Any, None),
-    line("maketime", 3, 3, Args::Any, None),
+    line("makedate", 2, 2, Args::Any, Some(|| Box::new(ItemFuncMakedate))),
+    line("maketime", 3, 3, Args::Any, Some(|| Box::new(ItemFuncMaketime))),
     line("master_pos_wait", 2, 4, Args::Any, None),
     line("mbrcontains", 2, 2, Args::Any, None),
     line("mbrcoveredby", 2, 2, Args::Any, None),
@@ -241,14 +243,14 @@ static FUNC_ARRAY: &[Builder] = &[
     line("mbroverlaps", 2, 2, Args::Any, None),
     line("mbrtouches", 2, 2, Args::Any, None),
     line("mbrwithin", 2, 2, Args::Any, None),
-    line("monthname", 1, 1, Args::Any, None),
+    line("monthname", 1, 1, Args::Any, Some(|| Box::new(ItemFuncName::new(false)))),
     line("name_const", 2, 2, Args::Any, None),
     line("nullif", 2, 2, Args::Any, Some(|| Box::<ItemFuncNullif>::default())),
     line("oct", 1, 1, Args::Any, Some(|| Box::new(ItemFuncConv))),
     line("octet_length", 1, 1, Args::Any, Some(|| Box::new(ItemFuncLength))),
     line("ord", 1, 1, Args::Any, Some(|| Box::new(ItemFuncOrd))),
-    line("period_add", 2, 2, Args::Any, None),
-    line("period_diff", 2, 2, Args::Any, None),
+    line("period_add", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPeriod { diff: false }))),
+    line("period_diff", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPeriod { diff: true }))),
     line("pi", 0, 0, Args::Any, None),
     line("pow", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPow))),
     line("power", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPow))),
@@ -270,7 +272,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("round", 1, 2, Args::Any, Some(|| Box::new(ItemFuncRound { truncate: false }))),
     line("rpad", 3, 3, Args::Any, Some(|| Box::new(ItemFuncPad { right: true }))),
     line("rtrim", 1, 1, Args::Any, Some(|| Box::new(ItemFuncTrim(TrimMode::Rtrim)))),
-    line("sec_to_time", 1, 1, Args::Any, None),
+    line("sec_to_time", 1, 1, Args::Any, Some(|| Box::new(ItemFuncSecToTime))),
     line("sha2", 2, 2, Args::Any, Some(|| Box::new(ItemFuncSha2))),
     line("sign", 1, 1, Args::Any, Some(|| Box::new(ItemFuncSign))),
     line("sin", 1, 1, Args::Any, Some(|| Box::new(ItemFuncSin))),
@@ -374,24 +376,24 @@ static FUNC_ARRAY: &[Builder] = &[
     line("st_y", 1, 2, Args::Any, None),
     line("statement_digest", 1, 1, Args::Any, None),
     line("statement_digest_text", 1, 1, Args::Any, None),
-    line("str_to_date", 2, 2, Args::Any, None),
+    line("str_to_date", 2, 2, Args::Any, Some(|| Box::<ItemFuncStrToTemporal>::default())),
     line("strcmp", 2, 2, Args::Any, Some(|| Box::<ItemFuncStrcmp>::default())),
     line("string_to_vector", 1, 1, Args::Any, None),
     line("substring_index", 3, 3, Args::Any, Some(|| Box::new(ItemFuncSubstrIndex))),
-    line("subtime", 2, 2, Args::Any, None),
+    line("subtime", 2, 2, Args::Any, Some(|| Box::new(ItemFuncAddTime { datetime: false, subtract: true }))),
     line("tan", 1, 1, Args::Any, Some(|| Box::new(ItemFuncTan))),
-    line("time_format", 2, 2, Args::Any, None),
-    line("time_to_sec", 1, 1, Args::Any, None),
-    line("timediff", 2, 2, Args::Any, None),
+    line("time_format", 2, 2, Args::Any, Some(|| Box::new(ItemFuncDateFormat { is_time_format: true }))),
+    line("time_to_sec", 1, 1, Args::Any, Some(|| Box::new(ItemFuncTimeToSec))),
+    line("timediff", 2, 2, Args::Any, Some(|| Box::new(ItemFuncTimediff))),
     line("to_base64", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToBase64))),
-    line("to_days", 1, 1, Args::Any, None),
-    line("to_seconds", 1, 1, Args::Any, None),
+    line("to_days", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToDays))),
+    line("to_seconds", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToSeconds))),
     line("to_vector", 1, 1, Args::Any, None),
     line("ucase", 1, 1, Args::Any, Some(|| Box::new(ItemStrConv { upper: true }))),
     line("uncompress", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUncompress))),
     line("uncompressed_length", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUncompressedLength))),
     line("unhex", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnhex))),
-    line("unix_timestamp", 0, 1, Args::Any, None),
+    line("unix_timestamp", 0, 1, Args::Any, Some(|| Box::new(ItemFuncUnixTimestamp))),
     line("updatexml", 3, 3, Args::Any, None),
     line("upper", 1, 1, Args::Any, Some(|| Box::new(ItemStrConv { upper: true }))),
     line("uuid", 0, 0, Args::Any, Some(|| Box::new(ItemFuncUuid))),
@@ -403,9 +405,9 @@ static FUNC_ARRAY: &[Builder] = &[
     line("version", 0, 0, Args::Any, None),
     line("version_with_update", 0, 0, Args::Any, None),
     line("wait_for_executed_gtid_set", 1, 2, Args::Any, None),
-    line("weekday", 1, 1, Args::Any, None),
-    line("weekofyear", 1, 1, Args::Any, None),
-    line("yearweek", 1, 2, Args::Any, None),
+    line("weekday", 1, 1, Args::Any, Some(|| Box::new(ItemFuncWeekday { odbc_type: false }))),
+    line("weekofyear", 1, 1, Args::Any, Some(|| Box::new(ItemFuncWeek { with_year: false }))),
+    line("yearweek", 1, 2, Args::Any, Some(|| Box::new(ItemFuncWeek { with_year: true }))),
 ];
 
 /// `find_native_function_builder`
@@ -454,6 +456,10 @@ pub fn create_native(
         }
         return Ok(cx.items.add(item));
     }
+    if builder.name == "datediff" {
+        let days = [args[0], args[1]].map(|a| cx.items.add(Item::func(Box::new(ItemFuncToDays), [a])));
+        return Ok(cx.items.add(Item::func(Box::new(ItemFuncMinus), days)));
+    }
     let Some(make) = builder.make else {
         return Err(cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[name.into()]));
     };
@@ -461,6 +467,16 @@ pub fn create_native(
     if let Some(base) = [("bin", 2), ("oct", 8)].iter().find(|b| b.0 == builder.name) {
         args.push(cx.items.add(Item::int(10, false, 2)));
         args.push(cx.items.add(Item::int(base.1, false, 1)));
+    }
+    match (builder.name, &args[..]) {
+        ("weekofyear", _) => args.push(cx.items.add(Item::int(3, false, 1))),
+        ("yearweek", [_]) => args.push(cx.items.add(Item::int(0, false, 1))),
+        ("from_unixtime", &[time, format]) => {
+            let time = cx.items.add(Item::func(make(), [time]));
+            let format_func = Box::new(ItemFuncDateFormat { is_time_format: false });
+            return Ok(cx.items.add(Item::func(format_func, [time, format])));
+        }
+        _ => {}
     }
     if builder.name == "locate" {
         args.swap(0, 1);

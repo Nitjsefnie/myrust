@@ -52,7 +52,55 @@ fn can_compare_as_dates(a: &Item, b: &Item) -> bool {
         || string(a) && is_temporal_with_date(&b.base)
 }
 
+/// What a comparison of two types casts its operands to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CastTo {
+    Double,
+    Datetime,
+    Date,
+    Time,
+}
+
 impl ArgComparator {
+    /// `inject_cast_nodes`: what each operand is to be cast to.
+    pub(crate) fn casts(&self, cx: &ResolveContext, left: ItemId, right: ItemId) -> [Option<CastTo>; 2] {
+        let sides = [left, right].map(|id| &cx.items[cx.items.real_item(id)]);
+        let varies = |item: &Item| {
+            !item.base.const_for_execution()
+                && matches!(item.kind, ItemKind::Field(_) | ItemKind::Func(_) | ItemKind::Sum(_))
+        };
+        if !sides.iter().all(|s| varies(s)) {
+            return [None; 2];
+        }
+        let types = sides.map(|s| s.base.data_type);
+        match self.how {
+            Compare::Real | Compare::RealFixed(_) => {
+                let results = sides.map(Item::result_type);
+                let is_number = |r| matches!(r, ItemResult::Int | ItemResult::Real | ItemResult::Decimal);
+                let mixed = results.contains(&ItemResult::String) && results.into_iter().any(is_number);
+                if !mixed || types.contains(&FieldType::Year) && types.contains(&FieldType::Time) {
+                    return [None; 2];
+                }
+                results.map(|r| (r != ItemResult::Real).then_some(CastTo::Double))
+            }
+            Compare::Datetime(..) | Compare::Date if types[0] != types[1] && !types.contains(&FieldType::Year) => {
+                let is_datetime = types.map(|t| matches!(t, FieldType::Datetime | FieldType::Timestamp));
+                let is_date = types.map(|t| t.is_temporal_with_date());
+                let is_time = types.map(|t| t == FieldType::Time);
+                let other = |known: bool, to| if known { [None, Some(to)] } else { [Some(to), None] };
+                match (is_datetime, is_date) {
+                    ([true, true], _) => [None; 2],
+                    ([a, b], _) if a || b => other(a, CastTo::Datetime),
+                    (_, [true, _]) if is_time[1] => [Some(CastTo::Datetime); 2],
+                    (_, [_, true]) if is_time[0] => [Some(CastTo::Datetime); 2],
+                    (_, [a, b]) if a || b => other(a, CastTo::Date),
+                    _ => other(is_time[0], CastTo::Time),
+                }
+            }
+            _ => [None; 2],
+        }
+    }
+
     /// `set_cmp_func`: `name` and `null_safe` are of the function that compares. Constant operands may be converted.
     pub fn new(
         cx: &mut ResolveContext,

@@ -605,6 +605,14 @@ impl EvalContext<'_> {
             }
             _ => {}
         }
+        if let ItemKind::Func(f) = &items[id].kind
+            && matches!(f.imp.base(), Base::Date | Base::Datetime)
+        {
+            // `Item_date_func`, `Item_datetime_func`: any date.
+            return Ok(self
+                .val_datetime(id, 0)?
+                .map(|dt| TIME_to_longlong_datetime_packed(&dt)));
+        }
         let mode = self.thd.variables.sql_mode;
         let mut flags = 0;
         for (on, flag) in [
@@ -630,7 +638,8 @@ impl EvalContext<'_> {
             });
         }
         let Some(dt) = self.val_datetime(id, 0)? else {
-            return Ok(None);
+            // What is no date is the moment 0.
+            return Ok((!self.is_null(id)?).then(MyTimeval::default));
         };
         let tz = self.thd.time_zone();
         let tm = mysys::sql_time::datetime_to_timeval(&dt, &tz, warnings);

@@ -1,0 +1,323 @@
+INET_ATON('1.2.3.4')	16909060			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1.2.3.4')				VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1.2.3.4'))	01020304			VAR_STRING	128	31	+----------+
+IS_IPV4('1.2.3.4')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1.2.3.4'))	1.2.3.4			VAR_STRING	156	31	+---------+
+INET6_NTOA('1.2.3.4')	NULL		1411 Incorrect string value: ''1.2.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('255.255.255.255')	4294967295			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('255.255.255.255')	����			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('255.255.255.255'))	FFFFFFFF			VAR_STRING	128	31	+----------+
+IS_IPV4('255.255.255.255')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('255.255.255.255')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('255.255.255.255'))	255.255.255.255			VAR_STRING	156	31	+-----------------+
+INET6_NTOA('255.255.255.255')	NULL		1411 Incorrect string value: ''255.255.255.255'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('256.1.1.1')	NULL		1411 Incorrect string value: ''256.1.1.1'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('256.1.1.1')	NULL		1411 Incorrect string value: ''256.1.1.1'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('256.1.1.1'))	NULL		1411 Incorrect string value: ''256.1.1.1'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('256.1.1.1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('256.1.1.1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('256.1.1.1'))	NULL		1411 Incorrect string value: ''256.1.1.1'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('256.1.1.1')	NULL		1411 Incorrect string value: ''256.1.1.1'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1.2')	16777218			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1.2')	NULL		1411 Incorrect string value: ''1.2'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1.2'))	NULL		1411 Incorrect string value: ''1.2'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1.2')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1.2')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1.2'))	NULL		1411 Incorrect string value: ''1.2'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1.2')	NULL		1411 Incorrect string value: ''1.2'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1.2.3')	16908291			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1.2.3')	NULL		1411 Incorrect string value: ''1.2.3'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1.2.3'))	NULL		1411 Incorrect string value: ''1.2.3'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1.2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1.2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1.2.3'))	NULL		1411 Incorrect string value: ''1.2.3'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1.2.3')	NULL		1411 Incorrect string value: ''1.2.3'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('127')	127			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('127')	NULL		1411 Incorrect string value: ''127'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('127'))	NULL		1411 Incorrect string value: ''127'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('127')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('127')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('127'))	NULL		1411 Incorrect string value: ''127'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('127')	NULL		1411 Incorrect string value: ''127'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1.2.3.4.5')	NULL		1411 Incorrect string value: ''1.2.3.4.5'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1.2.3.4.5')	NULL		1411 Incorrect string value: ''1.2.3.4.5'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1.2.3.4.5'))	NULL		1411 Incorrect string value: ''1.2.3.4.5'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1.2.3.4.5')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1.2.3.4.5')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1.2.3.4.5'))	NULL		1411 Incorrect string value: ''1.2.3.4.5'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1.2.3.4.5')	NULL		1411 Incorrect string value: ''1.2.3.4.5'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1.2.3.')	NULL		1411 Incorrect string value: ''1.2.3.'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1.2.3.')	NULL		1411 Incorrect string value: ''1.2.3.'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1.2.3.'))	NULL		1411 Incorrect string value: ''1.2.3.'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1.2.3.')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1.2.3.')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1.2.3.'))	NULL		1411 Incorrect string value: ''1.2.3.'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1.2.3.')	NULL		1411 Incorrect string value: ''1.2.3.'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('.1.2.3')	66051			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('.1.2.3')	NULL		1411 Incorrect string value: ''.1.2.3'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('.1.2.3'))	NULL		1411 Incorrect string value: ''.1.2.3'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('.1.2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('.1.2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('.1.2.3'))	NULL		1411 Incorrect string value: ''.1.2.3'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('.1.2.3')	NULL		1411 Incorrect string value: ''.1.2.3'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('01.002.3.4')	16909060			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('01.002.3.4')				VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('01.002.3.4'))	01020304			VAR_STRING	128	31	+----------+
+IS_IPV4('01.002.3.4')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('01.002.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('01.002.3.4'))	1.2.3.4			VAR_STRING	156	31	+---------+
+INET6_NTOA('01.002.3.4')	NULL		1411 Incorrect string value: ''01.002.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('0001.2.3.4')	16909060			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('0001.2.3.4')	NULL		1411 Incorrect string value: ''0001.2.3.4'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('0001.2.3.4'))	NULL		1411 Incorrect string value: ''0001.2.3.4'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('0001.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('0001.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('0001.2.3.4'))	NULL		1411 Incorrect string value: ''0001.2.3.4'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('0001.2.3.4')	NULL		1411 Incorrect string value: ''0001.2.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1..2.3')	16777731			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1..2.3')	NULL		1411 Incorrect string value: ''1..2.3'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1..2.3'))	NULL		1411 Incorrect string value: ''1..2.3'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1..2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1..2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1..2.3'))	NULL		1411 Incorrect string value: ''1..2.3'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1..2.3')	NULL		1411 Incorrect string value: ''1..2.3'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('')	NULL		1411 Incorrect string value: '''' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('')	NULL		1411 Incorrect string value: '''' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON(''))	NULL		1411 Incorrect string value: '''' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON(''))	NULL		1411 Incorrect string value: '''' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('')	NULL		1411 Incorrect string value: '''' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('a.b.c.d')	NULL		1411 Incorrect string value: ''a.b.c.d'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('a.b.c.d')	NULL		1411 Incorrect string value: ''a.b.c.d'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('a.b.c.d'))	NULL		1411 Incorrect string value: ''a.b.c.d'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('a.b.c.d')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('a.b.c.d')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('a.b.c.d'))	NULL		1411 Incorrect string value: ''a.b.c.d'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('a.b.c.d')	NULL		1411 Incorrect string value: ''a.b.c.d'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('::')	NULL		1411 Incorrect string value: ''::'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('::')				VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('::'))	00000000000000000000000000000000			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('::')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('::'))	::			VAR_STRING	156	31	+------+
+INET6_NTOA('::')	NULL		1411 Incorrect string value: ''::'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('::1')	NULL		1411 Incorrect string value: ''::1'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('::1')				VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('::1'))	00000000000000000000000000000001			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('::1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('::1')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('::1'))	::1			VAR_STRING	156	31	+------+
+INET6_NTOA('::1')	NULL		1411 Incorrect string value: ''::1'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1::')	NULL		1411 Incorrect string value: ''1::'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1::')				VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1::'))	00010000000000000000000000000000			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('1::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1::')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1::'))	1::			VAR_STRING	156	31	+------+
+INET6_NTOA('1::')	NULL		1411 Incorrect string value: ''1::'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('fe80::1:2:3:4')	NULL		1411 Incorrect string value: ''fe80::1:2:3:4'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('fe80::1:2:3:4')	��          			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('fe80::1:2:3:4'))	FE800000000000000001000200030004			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('fe80::1:2:3:4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('fe80::1:2:3:4')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('fe80::1:2:3:4'))	fe80::1:2:3:4			VAR_STRING	156	31	+---------------+
+INET6_NTOA('fe80::1:2:3:4')	NULL		1411 Incorrect string value: ''fe80::1:2:3:4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('2001:DB8::ff00:42:8329')	NULL		1411 Incorrect string value: ''2001:DB8::ff00:42:8329'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('2001:DB8::ff00:42:8329')	�      �  B�)			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('2001:DB8::ff00:42:8329'))	20010DB8000000000000FF0000428329			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('2001:DB8::ff00:42:8329')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('2001:DB8::ff00:42:8329')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('2001:DB8::ff00:42:8329'))	2001:db8::ff00:42:8329			VAR_STRING	156	31	+------------------------+
+INET6_NTOA('2001:DB8::ff00:42:8329')	NULL		1411 Incorrect string value: ''2001:DB8::ff00:42:8329'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:2:3:4:5:6:7:8')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:2:3:4:5:6:7:8')	       			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:2:3:4:5:6:7:8'))	00010002000300040005000600070008			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('1:2:3:4:5:6:7:8')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:2:3:4:5:6:7:8')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:2:3:4:5:6:7:8'))	1:2:3:4:5:6:7:8			VAR_STRING	156	31	+-----------------+
+INET6_NTOA('1:2:3:4:5:6:7:8')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:2:3:4:5:6:7:8:9')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8:9'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:2:3:4:5:6:7:8:9')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8:9'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:2:3:4:5:6:7:8:9'))	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8:9'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1:2:3:4:5:6:7:8:9')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:2:3:4:5:6:7:8:9')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:2:3:4:5:6:7:8:9'))	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8:9'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1:2:3:4:5:6:7:8:9')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:8:9'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:2:3:4:5:6:7::')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7::'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:2:3:4:5:6:7::')	      			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:2:3:4:5:6:7::'))	00010002000300040005000600070000			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('1:2:3:4:5:6:7::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:2:3:4:5:6:7::')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:2:3:4:5:6:7::'))	1:2:3:4:5:6:7::			VAR_STRING	156	31	+-----------------+
+INET6_NTOA('1:2:3:4:5:6:7::')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7::'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('::ffff:1.2.3.4')	NULL		1411 Incorrect string value: ''::ffff:1.2.3.4'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('::ffff:1.2.3.4')	��			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('::ffff:1.2.3.4'))	00000000000000000000FFFF01020304			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('::ffff:1.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('::ffff:1.2.3.4')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('::ffff:1.2.3.4'))	::ffff:1.2.3.4			VAR_STRING	156	31	+----------------+
+INET6_NTOA('::ffff:1.2.3.4')	NULL		1411 Incorrect string value: ''::ffff:1.2.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('::1.2.3.4')	NULL		1411 Incorrect string value: ''::1.2.3.4'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('::1.2.3.4')				VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('::1.2.3.4'))	00000000000000000000000001020304			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('::1.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('::1.2.3.4')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('::1.2.3.4'))	::1.2.3.4			VAR_STRING	156	31	+-----------+
+INET6_NTOA('::1.2.3.4')	NULL		1411 Incorrect string value: ''::1.2.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:2:3:4:5:6:1.2.3.4')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:1.2.3.4'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:2:3:4:5:6:1.2.3.4')	     			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:2:3:4:5:6:1.2.3.4'))	00010002000300040005000601020304			VAR_STRING	128	31	+----------------------------------+
+IS_IPV4('1:2:3:4:5:6:1.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:2:3:4:5:6:1.2.3.4')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:2:3:4:5:6:1.2.3.4'))	1:2:3:4:5:6:102:304			VAR_STRING	156	31	+---------------------+
+INET6_NTOA('1:2:3:4:5:6:1.2.3.4')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:1.2.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:2:3:4:5:6:7:1.2.3.4')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:1.2.3.4'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:2:3:4:5:6:7:1.2.3.4')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:1.2.3.4'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:2:3:4:5:6:7:1.2.3.4'))	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:1.2.3.4'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1:2:3:4:5:6:7:1.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:2:3:4:5:6:7:1.2.3.4')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:2:3:4:5:6:7:1.2.3.4'))	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:1.2.3.4'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1:2:3:4:5:6:7:1.2.3.4')	NULL		1411 Incorrect string value: ''1:2:3:4:5:6:7:1.2.3.4'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:')	NULL		1411 Incorrect string value: ''1:'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:')	NULL		1411 Incorrect string value: ''1:'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:'))	NULL		1411 Incorrect string value: ''1:'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1:')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:'))	NULL		1411 Incorrect string value: ''1:'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1:')	NULL		1411 Incorrect string value: ''1:'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON(':1')	NULL		1411 Incorrect string value: '':1'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON(':1')	NULL		1411 Incorrect string value: '':1'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON(':1'))	NULL		1411 Incorrect string value: '':1'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4(':1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6(':1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON(':1'))	NULL		1411 Incorrect string value: '':1'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA(':1')	NULL		1411 Incorrect string value: '':1'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:::2')	NULL		1411 Incorrect string value: ''1:::2'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:::2')	NULL		1411 Incorrect string value: ''1:::2'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:::2'))	NULL		1411 Incorrect string value: ''1:::2'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1:::2')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:::2')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:::2'))	NULL		1411 Incorrect string value: ''1:::2'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1:::2')	NULL		1411 Incorrect string value: ''1:::2'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1::2::3')	NULL		1411 Incorrect string value: ''1::2::3'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1::2::3')	NULL		1411 Incorrect string value: ''1::2::3'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1::2::3'))	NULL		1411 Incorrect string value: ''1::2::3'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1::2::3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1::2::3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1::2::3'))	NULL		1411 Incorrect string value: ''1::2::3'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1::2::3')	NULL		1411 Incorrect string value: ''1::2::3'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('12345::')	NULL		1411 Incorrect string value: ''12345::'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('12345::')	NULL		1411 Incorrect string value: ''12345::'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('12345::'))	NULL		1411 Incorrect string value: ''12345::'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('12345::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('12345::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('12345::'))	NULL		1411 Incorrect string value: ''12345::'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('12345::')	NULL		1411 Incorrect string value: ''12345::'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('g::')	NULL		1411 Incorrect string value: ''g::'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('g::')	NULL		1411 Incorrect string value: ''g::'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('g::'))	NULL		1411 Incorrect string value: ''g::'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('g::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('g::')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('g::'))	NULL		1411 Incorrect string value: ''g::'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('g::')	NULL		1411 Incorrect string value: ''g::'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('::1.2.3')	NULL		1411 Incorrect string value: ''::1.2.3'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('::1.2.3')	NULL		1411 Incorrect string value: ''::1.2.3'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('::1.2.3'))	NULL		1411 Incorrect string value: ''::1.2.3'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('::1.2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('::1.2.3')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('::1.2.3'))	NULL		1411 Incorrect string value: ''::1.2.3'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('::1.2.3')	NULL		1411 Incorrect string value: ''::1.2.3'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON(' ::1')	NULL		1411 Incorrect string value: '' ::1'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON(' ::1')	NULL		1411 Incorrect string value: '' ::1'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON(' ::1'))	NULL		1411 Incorrect string value: '' ::1'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4(' ::1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6(' ::1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON(' ::1'))	NULL		1411 Incorrect string value: '' ::1'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA(' ::1')	NULL		1411 Incorrect string value: '' ::1'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON('1:2')	NULL		1411 Incorrect string value: ''1:2'' for function inet_aton	LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON('1:2')	NULL		1411 Incorrect string value: ''1:2'' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON('1:2'))	NULL		1411 Incorrect string value: ''1:2'' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4('1:2')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6('1:2')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON('1:2'))	NULL		1411 Incorrect string value: ''1:2'' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA('1:2')	NULL		1411 Incorrect string value: ''1:2'' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON(NULL)	NULL			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON(NULL)	NULL			VAR_STRING	16	31	BINARY
+HEX(INET6_ATON(NULL))	NULL			VAR_STRING	128	31	+------+
+IS_IPV4(NULL)	NULL			LONGLONG	1	0	BINARY NUM
+IS_IPV6(NULL)	NULL			LONGLONG	1	0	BINARY NUM
+INET6_NTOA(INET6_ATON(NULL))	NULL			VAR_STRING	156	31	+------+
+INET6_NTOA(NULL)	NULL			VAR_STRING	156	31	+------+
+INET_ATON(5)	5			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON(5)	NULL		1411 Incorrect string value: '5' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON(5))	NULL		1411 Incorrect string value: '5' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4(5)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6(5)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON(5))	NULL		1411 Incorrect string value: '5' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA(5)	NULL		1411 Incorrect string value: '5' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET_ATON(1.5)	16777221			LONGLONG	21	0	UNSIGNED BINARY NUM
+INET6_ATON(1.5)	NULL		1411 Incorrect string value: '1.5' for function inet6_aton	VAR_STRING	16	31	BINARY
+HEX(INET6_ATON(1.5))	NULL		1411 Incorrect string value: '1.5' for function inet6_aton	VAR_STRING	128	31	+------+
+IS_IPV4(1.5)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV6(1.5)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(INET6_ATON(1.5))	NULL		1411 Incorrect string value: '1.5' for function inet6_aton	VAR_STRING	156	31	+------+
+INET6_NTOA(1.5)	NULL		1411 Incorrect string value: '1.5' for function inet6_ntoa	VAR_STRING	156	31	+------+
+INET6_NTOA(x'01020304')	1.2.3.4			VAR_STRING	156	31	+---------+
+IS_IPV4_COMPAT(x'01020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'01020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'01020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00000000000000000000000000000001')	::1			VAR_STRING	156	31	+------+
+IS_IPV4_COMPAT(x'00000000000000000000000000000001')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00000000000000000000000000000001')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00000000000000000000000000000001')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00000000000000000000000001020304')	::1.2.3.4			VAR_STRING	156	31	+-----------+
+IS_IPV4_COMPAT(x'00000000000000000000000001020304')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00000000000000000000000001020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00000000000000000000000001020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00000000000000000000ffff01020304')	::ffff:1.2.3.4			VAR_STRING	156	31	+----------------+
+IS_IPV4_COMPAT(x'00000000000000000000ffff01020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00000000000000000000ffff01020304')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00000000000000000000ffff01020304')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00010000000000000001000000000001')	1::1:0:0:1			VAR_STRING	156	31	+------------+
+IS_IPV4_COMPAT(x'00010000000000000001000000000001')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00010000000000000001000000000001')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00010000000000000001000000000001')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00010002000300040005000600070008')	1:2:3:4:5:6:7:8			VAR_STRING	156	31	+-----------------+
+IS_IPV4_COMPAT(x'00010002000300040005000600070008')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00010002000300040005000600070008')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00010002000300040005000600070008')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00000000000000000000000000000000')	::			VAR_STRING	156	31	+------+
+IS_IPV4_COMPAT(x'00000000000000000000000000000000')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00000000000000000000000000000000')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00000000000000000000000000000000')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'0102')	NULL		1411 Incorrect string value: '0x0102' for function inet6_ntoa	VAR_STRING	156	31	+------+
+IS_IPV4_COMPAT(x'0102')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'0102')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'0102')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'00010000000300000005000600070008')	1::3:0:5:6:7:8			VAR_STRING	156	31	+----------------+
+IS_IPV4_COMPAT(x'00010000000300000005000600070008')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'00010000000300000005000600070008')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'00010000000300000005000600070008')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET6_NTOA(x'20010db8000000000000ff0000428329')	2001:db8::ff00:42:8329			VAR_STRING	156	31	+------------------------+
+IS_IPV4_COMPAT(x'20010db8000000000000ff0000428329')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(x'20010db8000000000000ff0000428329')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(x'20010db8000000000000ff0000428329')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_COMPAT('::1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED('::1')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_COMPAT(NULL)	NULL			LONGLONG	1	0	BINARY NUM
+IS_IPV4_MAPPED(NULL)	NULL			LONGLONG	1	0	BINARY NUM
+INET6_NTOA(1)	NULL		1411 Incorrect string value: '1' for function inet6_ntoa	VAR_STRING	156	31	+------+
+IS_IPV4_COMPAT(1)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4_MAPPED(1)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+IS_IPV4(1)	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+INET_NTOA(0)	0.0.0.0			VAR_STRING	124	31	+---------+
+INET_NTOA(1)	0.0.0.1			VAR_STRING	124	31	+---------+
+INET_NTOA(4294967295)	255.255.255.255			VAR_STRING	124	31	+-----------------+
+INET_NTOA(4294967296)	NULL		1411 Incorrect integer value: '4294967296' for function inet_ntoa	VAR_STRING	124	31	+------+
+INET_NTOA(-1)	NULL		1411 Incorrect integer value: '-(1)' for function inet_ntoa	VAR_STRING	124	31	+------+
+INET_NTOA(NULL)	NULL			VAR_STRING	124	31	+------+
+INET_NTOA('16909060')	1.2.3.4			VAR_STRING	124	31	+---------+
+INET_NTOA(167773449.6)	10.0.5.10			VAR_STRING	124	31	+-----------+
+INET_NTOA('x')	0.0.0.0		1292 Truncated incorrect INTEGER value: 'x'	VAR_STRING	124	31	+---------+

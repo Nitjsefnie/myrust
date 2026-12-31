@@ -196,7 +196,99 @@ def strings():
     return out
 
 
-GROUPS = {"aggregates": aggregates, "strings": strings, "lengths": lengths, "comparison": comparison, "numeric": numeric}
+MOMENTS = ("'2024-02-29'", "'2023-12-31 23:59:59.999999'", "DATE'2020-01-01'", "TIME'10:11:12.5'", "TIME'-838:59:59'", "TIMESTAMP'2021-06-15 12:30:45'",
+           "20200131",
+           "20200131101112.5", "101112", "'10:11:12.123456'", "'-1:2:3'", "'2020-00-00'", "'0000-00-00'", "'2020-02-30'", "'abc'", "''", "NULL", "0",
+           "'9999-12-31'",
+           "'2020-1-2'", "'2020-01-01T10:11:12+02:00'", "1e7", "'1 10:11:12'", "12.5", "'20:59x'")
+UNITS = ("YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND",
+         "HOUR_MINUTE",
+         "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND")
+
+
+def times():
+    """`item_timefunc.cc`"""
+    one = "TO_DAYS({0})|TO_SECONDS({0})|DAYOFYEAR({0})|DAYOFMONTH({0})|DAYOFWEEK({0})|WEEKDAY({0})|MONTH({0})|QUARTER({0})|HOUR({0})|MINUTE({0})|SECOND({0})"
+    one += "|MICROSECOND({0})"
+    one += "|TIME_TO_SEC({0})|YEAR({0})|WEEK({0})|WEEK({0}, 3)|YEARWEEK({0})|YEARWEEK({0}, 1)|WEEKOFYEAR({0})|MONTHNAME({0})|DAYNAME({0})|LAST_DAY({0})"
+    one += "|UNIX_TIMESTAMP({0})"
+    one += "|CAST({0} AS DATE)|CAST({0} AS TIME)|CAST({0} AS TIME(3))|CAST({0} AS DATETIME)|CAST({0} AS DATETIME(2))|CAST({0} AS YEAR)|DATE({0})|TIME({0})"
+    one += "|TIMESTAMP({0})|FROM_DAYS({0})"
+    one += "|SEC_TO_TIME({0})|FROM_UNIXTIME({0})|DATE_FORMAT({0}, '%Y-%m-%d %H:%i:%s.%f')|TIME_FORMAT({0}, '%H %k %h %I %l %i %s %p %r %T')"
+    one += "|TIMEDIFF({0}, '10:00:00')"
+    one += "|TIMEDIFF({0}, '2020-01-01 10:00:00')|ADDTIME({0}, '1:00:00.5')|SUBTIME({0}, '1:00:00')|TIMESTAMP({0}, '1:00:00')"
+    one += "|CONVERT_TZ({0}, '+00:00', '+02:30')|DATEDIFF({0}, '2020-01-01')"
+    one += "|CAST({0} AS DATE) + 0|CAST({0} AS DATETIME) + 0|CAST({0} AS TIME) + 0|DATE({0}) = '2020-01-01'|TIMESTAMPDIFF(MONTH, {0}, '2024-01-31')"
+    one += "|CONCAT(TIMESTAMP({0}))|LAST_DAY({0}) + 1"
+    one += "|DATE_FORMAT({0}, '%a %b %c %D %e %j %M %p %U %u %V %v %W %w %X %x %y %% %q')|TIME_FORMAT({0}, '%f %j')|CAST({0} AS TIME) = '10:11:12.5'"
+    one += "|MAKETIME({0}, 1, 2)|MAKEDATE(2020, {0})"
+    out = each(one.split("|"), MOMENTS)
+    out += each([f"EXTRACT({unit} FROM {{0}})" for unit in UNITS], MOMENTS[:10] + MOMENTS[14:17] + MOMENTS[19:22])
+    out += each([f"{{0}} + INTERVAL {{1}} {unit}" for unit in UNITS], MOMENTS[:4] + MOMENTS[5:10], ("1", "-1.5", "'1:2'", "'a'", "NULL", "99999999"))
+    out += each([f"{{0}} - INTERVAL {{1}} {unit}" for unit in UNITS],
+                ("'2020-03-31'", "TIMESTAMP'2020-01-01 00:00:00.25'", "TIME'01:00:00'", "'0001-01-01'"), ("1", "'1 2:3:4.5'", "'-3'"))
+    out += each([f"TIMESTAMPDIFF({unit}, {{0}}, {{1}})" for unit in UNITS[:9]], ("'2020-01-31 10:00:00'", "'2024-02-29'", "DATE'2019-12-31'", "NULL"),
+                ("'2020-02-29 09:59:59.5'", "'2019-03-01'", "TIME'10:00:00'"))
+    texts = ("'2020-01-31 10:11:12'", "'31.01.20'", "'Jan 5 2020'", "'10:11:12 PM'", "'2020 5 Sunday'", "'2020 60'", "'abc'", "''", "'13:00:00 AM'",
+             "'2020-02-30'", "'12.5'", "NULL", "'00:00:00'", "'5th May 2020 x'")
+    formats = ("'%Y-%m-%d %H:%i:%s'", "'%d.%m.%y'", "'%b %e %Y'", "'%r'", "'%h:%i:%s %p'", "'%Y %U %W'", "'%Y %j'", "'%T'", "'%s.%f'", "'%D %M %Y'",
+               "'%X %V %a'", "'%q'", "NULL", "''", "'%H:%i:%s'")
+    out += each(("STR_TO_DATE({0}, {1})",), texts, formats)
+    out += each(("PERIOD_ADD({0}, {1})", "PERIOD_DIFF({0}, {1})"), ("202001", "2001", "202013", "0", "NULL", "9912"), ("1", "-13", "201912", "NULL"))
+    out += each(("MAKEDATE({0}, {1})",), ("2020", "20", "99", "-1", "9999", "10000", "NULL"), ("1", "366", "0", "367", "100000"))
+    out += each(
+        ("MAKETIME({0}, {1}, {2})",), ("10", "-1", "838", "839", "-900", "99999999999", "18446744073709551615"), ("0", "59", "60"), ("0", "59.9999999", "5.5",
+                                                                                                                                     "60", "-1"))
+    out += each(("SEC_TO_TIME({0})", "FROM_UNIXTIME({0})", "FROM_UNIXTIME({0}, '%Y %D %M')", "FROM_DAYS({0})"),
+                ("3661.5", "-1", "3020399", "3020400", "1e10", "32536771199", "32536771200", "1600000000.123456789", "0.9999999", "'12.5'", "737791",
+                 "366", "365", "3652424", "3652425", "4000000000000"))
+    out += each(
+        ("WEEK({0}, {1})", "YEARWEEK({0}, {1})"), ("'2020-01-01'", "'2023-01-01'", "'2021-12-31'", "'2024-12-30'"), ("0", "1", "2", "3", "4", "5", "6", "7",
+                                                                                                                     "-1", "8", "NULL"))
+    out += each(
+        ("GET_FORMAT(DATE, {0})", "GET_FORMAT(TIME, {0})", "GET_FORMAT(DATETIME, {0})", "GET_FORMAT(TIMESTAMP, {0})"), ("'USA'", "'jis'", "'EUR'",
+                                                                                                                        "'INTERNAL'", "'x'", "NULL"))
+    out += each(
+        ("CONVERT_TZ('2020-06-01 12:00:00', {0}, {1})",), ("'+00:00'", "'-05:00'", "'nowhere'", "NULL", "'+14:00'"), ("'+01:00'",
+                                                                                                                      "'+15:00'"))
+    out += ["NOW()", "NOW(3)", "NOW(6) + 0", "NOW(7)", "CURDATE()", "CURDATE() + 0", "CURTIME()", "CURTIME(2)", "UTC_DATE()", "UTC_TIME()", "UTC_TIME(3)",
+            "UTC_TIMESTAMP()", "UTC_TIMESTAMP(6)",
+            "UNIX_TIMESTAMP()", "UNIX_TIMESTAMP() + 0.5", "UNIX_TIMESTAMP('2020-01-01 00:00:00.123')", "UNIX_TIMESTAMP('1969-01-01')",
+            "UNIX_TIMESTAMP('4000-01-01')", "NOW() = CURDATE()", "NOW() > '2000-01-01'",
+            "CURDATE() - INTERVAL 1 DAY", "NOW() + INTERVAL 1 MICROSECOND", "ADDTIME('10:00:00', '839:00:00')", "ADDTIME('9999-12-31 23:00:00', '2:00:00')",
+            "SUBTIME('0001-01-01', '2:00:00')",
+            "ADDTIME(TIME'838:59:59', '1:00:00')", "TIMEDIFF('2020-01-01', '10:00:00')", "TIMEDIFF('2020-01-01 00:00:00', '2010-01-01 00:00:00')",
+            "TIMEDIFF(TIME'10:00:00', TIME'11:00:00.5')",
+            "CAST('2020-01-01 23:59:59.9999999' AS DATETIME)", "CAST('9999-12-31 23:59:59.9' AS DATETIME)", "CAST('23:59:59.9' AS TIME)",
+            "CAST('70' AS YEAR)", "CAST(1900 AS YEAR)", "CAST('x' AS YEAR)",
+            "TIMESTAMP'2020-01-01 10:00:00' AT TIME ZONE '+00:00'", "DATE_FORMAT('2020-01-01', '')", "DATE_FORMAT('2020-01-01', NULL)",
+            "DATE_FORMAT('2020-01-01', 5)", "SYSDATE() > '2020-01-01'", "SYSDATE(9)",
+            "'2020-01-01' + INTERVAL 5 DAY = '2020-01-06'", "DATE'2020-01-01' + INTERVAL 1 DAY IN ('2020-01-02', '2020-01-03')",
+            "GREATEST(NOW(), '2030-01-01')", "COALESCE(NULL, NOW())", "IF(1, CURDATE(), NOW())",
+            "NOW() BETWEEN '2020-01-01' AND '2021-01-01'", "HEX(WEIGHT_STRING(TIME'10:11:12'))", "HEX(WEIGHT_STRING(NOW()))", "CAST(NOW() AS CHAR(4))",
+            "CAST(TIME'10:11:12.6' AS SIGNED)", "CAST(NOW(6) AS DECIMAL(20,3))"]
+    return out
+
+
+def addresses():
+    """`item_inetfunc.cc`"""
+    texts = ("1.2.3.4", "255.255.255.255", "256.1.1.1", "1.2", "1.2.3", "127", "1.2.3.4.5", "1.2.3.", ".1.2.3", "01.002.3.4", "0001.2.3.4", "1..2.3",
+             "", "a.b.c.d", "::",
+             "::1", "1::",
+             "fe80::1:2:3:4", "2001:DB8::ff00:42:8329", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::", "::ffff:1.2.3.4", "::1.2.3.4",
+             "1:2:3:4:5:6:1.2.3.4",
+             "1:2:3:4:5:6:7:1.2.3.4", "1:", ":1", "1:::2", "1::2::3", "12345::", "g::", "::1.2.3", " ::1", "1:2")
+    binary = ("x'01020304'", "x'00000000000000000000000000000001'", "x'00000000000000000000000001020304'", "x'00000000000000000000ffff01020304'",
+              "x'00010000000000000001000000000001'", "x'00010002000300040005000600070008'", "x'00000000000000000000000000000000'", "x'0102'",
+              "x'00010000000300000005000600070008'", "x'20010db8000000000000ff0000428329'")
+    out = each("INET_ATON({0})|INET6_ATON({0})|HEX(INET6_ATON({0}))|IS_IPV4({0})|IS_IPV6({0})|INET6_NTOA(INET6_ATON({0}))|INET6_NTOA({0})".split("|"),
+               [f"'{t}'" for t in texts] + ["NULL", "5", "1.5"])
+    out += each("INET6_NTOA({0})|IS_IPV4_COMPAT({0})|IS_IPV4_MAPPED({0})|IS_IPV4({0})".split("|"), binary + ("'::1'", "NULL", "1"))
+    return out + each(("INET_NTOA({0})",), ("0", "1", "4294967295", "4294967296", "-1", "NULL", "'16909060'", "167773449.6", "'x'"))
+
+
+GROUPS = {"aggregates": aggregates, "addresses": addresses, "times": times, "strings": strings, "lengths": lengths, "comparison": comparison,
+          "numeric": numeric}
 
 
 def main():

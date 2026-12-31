@@ -184,6 +184,9 @@ fn evaluate(
     };
     let result = made.and_then(|mut id| {
         cx.fix_fields(&mut id)?;
+        if rows.is_some() {
+            cx.cast_incompatible_args(id)?;
+        }
         let mut aggregates = Vec::new();
         cx.items.aggregates(id, &mut aggregates);
         let mut cx = cx.eval();

@@ -2414,10 +2414,10 @@ pub struct ItemFuncWeightString {
 }
 
 impl ItemFuncWeightString {
-    /// `m_field_ref`: a column of a date or time, whose sort key it gives.
+    /// `m_field_ref`: a column of a date or time, whose sort key is the longest it gives.
     fn field_ref(items: &Items, arg: ItemId) -> Option<&handler::Field> {
         let Item { base, kind } = &items[arg];
-        let is_date = matches!(kind, ItemKind::Field(_)) && base.is_temporal();
+        let is_date = matches!(kind, ItemKind::Field(_)) && base.is_temporal() && base.data_type != FieldType::Year;
         items.field_of(arg).filter(|_| is_date)
     }
 }
@@ -2459,12 +2459,17 @@ impl FuncImpl for ItemFuncWeightString {
         let item = &cx.items[args[0]];
         let cs = item.base.collation.collation;
         let max_length = cx.thd.variables.max_allowed_packet;
-        let field = ItemFuncWeightString::field_ref(cx.items, args[0]).map(|f| f.pack_length() as usize);
-        if field.is_none() && (item.base.is_temporal() || item.result_type() == ItemResult::Int) {
+        let is_temporal = item.base.is_temporal() && item.base.data_type != FieldType::Year;
+        // The number of an ENUM or SET is what it is sorted by.
+        let is_enum = cx
+            .items
+            .field_of(args[0])
+            .is_some_and(|f| matches!(f.kind, handler::FieldKind::Enum { .. } | handler::FieldKind::Set { .. }));
+        if is_temporal || is_enum || item.result_type() == ItemResult::Int {
             let value = match item.base.data_type {
                 FieldType::Time => cx.val_time(args[0])?.map(|t| t.for_comparison()),
                 FieldType::Date => cx.val_date(args[0], 0)?.map(|d| d.for_comparison().into()),
-                _ if item.base.is_temporal() => cx.val_date_temporal(args[0])?,
+                _ if is_temporal => cx.val_date_temporal(args[0])?,
                 _ => cx.val_int(args[0])?,
             };
             let sign = if item.base.unsigned_flag { 0 } else { 1 << 63 };
@@ -2478,10 +2483,9 @@ impl FuncImpl for ItemFuncWeightString {
             return Ok(None);
         }
         let wanted = self.num_codepoints as usize;
-        let size = match field {
-            Some(length) => length,
-            None if self.result_length > 0 => self.result_length as usize,
-            None => cs.strnxfrmlen(cs.mbmaxlen as usize * input.len().max(wanted)),
+        let size = match self.result_length {
+            0 => cs.strnxfrmlen(cs.mbmaxlen as usize * input.len().max(wanted)),
+            length => length as usize,
         };
         let even = size + size % 2;
         if even as u64 > max_length {
@@ -2489,15 +2493,6 @@ impl FuncImpl for ItemFuncWeightString {
         }
         out.copy_from(b"", my_charset_bin);
         out.as_mut_vec().resize(even, 0);
-        if field.is_some() {
-            let items = cx.items;
-            let mode = cx.thd.variables.sql_mode;
-            if let Some((field, row)) = crate::eval::column(cx.tables, cx.services, items, &items[args[0]].kind) {
-                field.make_sort_key(mode, row, out.as_mut_vec(), None);
-            }
-            out.truncate(size);
-            return Ok(Some(()));
-        }
         let mut text = input.as_bytes();
         let mut codepoints = wanted;
         if wanted > 0 {

@@ -17,7 +17,7 @@ fn columns_are_mysqls() {
             && !line.starts_with("dn IN (18446744073709551615, 5) @2")
     };
     let cases = include_str!("columns.tsv").lines().filter(open).collect::<Vec<_>>();
-    assert_eq!(cases.len(), 8584);
+    assert_eq!(cases.len(), 9973);
     let table = TestTable::new(include_str!("columns_table.tsv"));
     common::check_file(&cases.join("\n"), Some(&table));
 }

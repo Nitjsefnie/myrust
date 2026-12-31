@@ -13,10 +13,11 @@ use item::item_create::*;
 use item::item_func::*;
 use item::item_func_var::*;
 use item::item_strfunc::*;
+use item::item_timefunc::*;
 use item::*;
 use parser::{
-    CompCreator, Expr, FuncClass, GrammarSelector, LexString, PartialTree, PtExpr, PtExprKind, PtSubquery,
-    PtiTextLiteral, Statement, SumClass, TextLiteralClass,
+    CompCreator, Expr, FuncClass, FuncDecClass, GrammarSelector, LexString, PartialTree, PtExpr, PtExprKind,
+    PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
 use session::set_var::{SystemVariableRef, VarType};
 use session::{Reported, Sqlcom};
@@ -95,6 +96,24 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
         FuncClass::ItemFuncBitNeg => Box::new(ItemFuncBit::new(BitOp::Neg)),
         FuncClass::ItemFuncShiftLeft => Box::new(ItemFuncBit::new(BitOp::ShiftLeft)),
         FuncClass::ItemFuncShiftRight => Box::new(ItemFuncBit::new(BitOp::ShiftRight)),
+        FuncClass::ItemFuncDayofmonth => Box::new(ItemFuncDayofmonth),
+        FuncClass::ItemFuncHour => Box::new(ItemFuncHour),
+        FuncClass::ItemFuncMinute => Box::new(ItemFuncMinute),
+        FuncClass::ItemFuncSecond => Box::new(ItemFuncSecond),
+        FuncClass::ItemFuncMicrosecond => Box::new(ItemFuncMicrosecond),
+        FuncClass::ItemFuncMonth => Box::new(ItemFuncMonth),
+        FuncClass::ItemFuncQuarter => Box::new(ItemFuncQuarter),
+        FuncClass::ItemFuncYear => Box::new(ItemFuncYear),
+        FuncClass::ItemFuncWeek => Box::new(ItemFuncWeek { with_year: false }),
+        FuncClass::ItemFuncCurdateLocal => Box::new(ItemFuncCurdate { utc: false }),
+        FuncClass::ItemFuncCurdateUtc => Box::new(ItemFuncCurdate { utc: true }),
+        FuncClass::ItemTypecastDate => Box::new(ItemTypecastDate { explicit: true }),
+        FuncClass::ItemTypecastTime => Box::new(ItemTypecastTime { decimals: None }),
+        FuncClass::ItemTypecastDatetime => Box::new(ItemTypecastDatetime {
+            decimals: None,
+            explicit: true,
+        }),
+        FuncClass::ItemTypecastYear => Box::new(ItemTypecastYear),
         FuncClass::ItemFuncConcat => Box::new(ItemFuncConcat),
         FuncClass::ItemFuncInsert => Box::new(ItemFuncInsert),
         FuncClass::ItemFuncLeft => Box::new(ItemFuncLeftRight { right: false }),
@@ -414,6 +433,73 @@ impl Resolver<'_> {
                 let args = self.itemize_args(pc, args, "truncate")?;
                 Item::func(Box::new(ItemFuncRound { truncate: true }), args)
             }
+            PtExprKind::FuncDec { class, args, dec } => {
+                let decimals = dec;
+                let imp: Box<dyn FuncImpl> = match class {
+                    FuncDecClass::PtiFunctionCallNonkeywordSysdate if !self.thd.variables.sysdate_is_now => {
+                        self.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_SYSTEM_FUNCTION;
+                        Box::new(ItemFuncSysdate { decimals })
+                    }
+                    FuncDecClass::ItemFuncNowLocal
+                    | FuncDecClass::PtiFunctionCallNonkeywordNow
+                    | FuncDecClass::PtiFunctionCallNonkeywordSysdate => Box::new(ItemFuncNow { utc: false, decimals }),
+                    FuncDecClass::ItemFuncNowUtc => Box::new(ItemFuncNow { utc: true, decimals }),
+                    FuncDecClass::ItemFuncCurtimeLocal => Box::new(ItemFuncCurtime { utc: false, decimals }),
+                    FuncDecClass::ItemFuncCurtimeUtc => Box::new(ItemFuncCurtime { utc: true, decimals }),
+                    FuncDecClass::ItemTypecastTime => Box::new(ItemTypecastTime {
+                        decimals: Some(decimals),
+                    }),
+                    FuncDecClass::ItemTypecastDatetime => Box::new(ItemTypecastDatetime {
+                        decimals: Some(decimals),
+                        explicit: true,
+                    }),
+                };
+                self.lex.safe_to_cache_query = false;
+                let args = self.itemize_args(pc, args, imp.func_name())?;
+                Item::func(imp, args)
+            }
+            PtExprKind::FuncAddInterval {
+                a,
+                b,
+                int_type: interval_type,
+                subtract,
+            } => {
+                let args = self.itemize_args(pc, [a, b], "date_add_interval")?;
+                let imp = ItemFuncAddInterval {
+                    interval_type,
+                    subtract,
+                };
+                Item::func(Box::new(imp), args)
+            }
+            PtExprKind::FuncAddTime { args } => {
+                let args = self.itemize_args(pc, args, "add_time")?;
+                let imp = ItemFuncAddTime {
+                    datetime: true,
+                    subtract: false,
+                };
+                Item::func(Box::new(imp), args)
+            }
+            PtExprKind::FuncTimestampDiff { a, b, int_type } => {
+                let args = self.itemize_args(pc, [a, b], "timestampdiff")?;
+                Item::func(Box::new(ItemFuncTimestampDiff(int_type)), args)
+            }
+            PtExprKind::Extract { int_type, expr } => {
+                let args = self.itemize_args(pc, [expr], "extract")?;
+                Item::func(Box::new(ItemExtract(int_type)), args)
+            }
+            PtExprKind::FuncGetFormat { date_type, expr } => {
+                let args = self.itemize_args(pc, [expr], "get_format")?;
+                Item::func(Box::new(ItemFuncGetFormat(date_type)), args)
+            }
+            PtExprKind::FuncAtTimeZone {
+                datetime,
+                specifier,
+                is_interval,
+            } => {
+                let args = self.itemize_args(pc, [datetime], "time_zone")?;
+                let specifier = specifier.as_bytes().into();
+                Item::func(Box::new(ItemFuncAtTimeZone { specifier, is_interval }), args)
+            }
             PtExprKind::FuncTrim { args, mode } => {
                 let mode = match mode {
                     parser::TrimMode::BothDefault => TrimMode::BothDefault,
@@ -642,6 +728,10 @@ impl Resolver<'_> {
             return Err(self.not_supported(class.cpp_name()));
         };
         let mut args = self.itemize_args(pc, args, imp.func_name())?;
+        if class == FuncClass::ItemFuncWeek && args.len() == 1 {
+            let format = self.thd.variables.default_week_format as i64;
+            args.push(self.items.add(Item::int(format, false, 1)));
+        }
         if class == FuncClass::ItemFuncXor {
             for id in &mut args {
                 *id = self.items.make_condition(*id);

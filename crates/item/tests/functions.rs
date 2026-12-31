@@ -27,6 +27,16 @@ fn string_functions_are_mysqls() {
 }
 
 #[test]
+fn functions_of_time_are_mysqls() {
+    common::check_file(include_str!("times.tsv"), None);
+}
+
+#[test]
+fn functions_of_addresses_are_mysqls() {
+    common::check_file(include_str!("addresses.tsv"), None);
+}
+
+#[test]
 fn aggregates_are_mysqls() {
     let table = TestTable::new(include_str!("sum_table.tsv"));
     common::check_file(include_str!("aggregates.tsv"), Some(&table));
