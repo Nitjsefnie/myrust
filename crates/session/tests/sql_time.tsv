@@ -1,0 +1,537 @@
+0	utf8mb4		DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: ''
+0	utf8mb4		DATE	NULL	Warning 1292 Truncated incorrect date value: ''
+0	utf8mb4		TIME(6)	NULL	Warning 1292 Truncated incorrect time value: ''
+0	utf8mb4	20	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: ' '
+0	utf8mb4	20	DATE	NULL	Warning 1292 Truncated incorrect date value: ' '
+0	utf8mb4	20	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: ' ' | Warning 4096 Delimiter ' ' in position 0 in datetime value ' ' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	616263	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: 'abc'
+0	utf8mb4	616263	DATE	NULL	Warning 1292 Truncated incorrect date value: 'abc'
+0	utf8mb4	616263	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: 'abc'
+0	utf8mb4	30	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '0'
+0	utf8mb4	30	DATE	NULL	Warning 1292 Truncated incorrect date value: '0'
+0	utf8mb4	30	TIME(6)	00:00:00.000000	
+0	utf8mb4	3130	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10'
+0	utf8mb4	3130	DATE	NULL	Warning 1292 Truncated incorrect date value: '10'
+0	utf8mb4	3130	TIME(6)	00:00:10.000000	
+0	utf8mb4	313031	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '101'
+0	utf8mb4	313031	DATE	NULL	Warning 1292 Truncated incorrect date value: '101'
+0	utf8mb4	313031	TIME(6)	00:01:01.000000	
+0	utf8mb4	3230303130323033	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	utf8mb4	3230303130323033	DATE	2001-02-03	
+0	utf8mb4	3230303130323033	TIME(6)	838:59:59.000000	Warning 1292 Truncated incorrect time value: '20010203'
+0	utf8mb4	303130323033	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	utf8mb4	303130323033	DATE	2001-02-03	
+0	utf8mb4	303130323033	TIME(6)	01:02:03.000000	
+0	utf8mb4	3230303130323033303430353036	DATETIME(6)	2001-02-03 04:05:06.000000	
+0	utf8mb4	3230303130323033303430353036	DATE	2001-02-03	
+0	utf8mb4	3230303130323033303430353036	TIME(6)	04:05:06.000000	
+0	utf8mb4	32303031303230333034303530362e31323334353637	DATETIME(6)	2001-02-03 04:05:06.123457	
+0	utf8mb4	32303031303230333034303530362e31323334353637	DATE	2001-02-03	
+0	utf8mb4	32303031303230333034303530362e31323334353637	TIME(6)	04:05:06.123457	
+0	utf8mb4	323030312d30322d3033	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	utf8mb4	323030312d30322d3033	DATE	2001-02-03	
+0	utf8mb4	323030312d30322d3033	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03'
+0	utf8mb4	323030312d322d3320343a353a36	DATETIME(6)	2001-02-03 04:05:06.000000	
+0	utf8mb4	323030312d322d3320343a353a36	DATE	2001-02-03	
+0	utf8mb4	323030312d322d3320343a353a36	TIME(6)	04:05:06.000000	
+0	utf8mb4	323030312d30322d30332030343a30353a30362e393939393939393939	DATETIME(6)	2001-02-03 04:05:07.000000	
+0	utf8mb4	323030312d30322d30332030343a30353a30362e393939393939393939	DATE	2001-02-03	
+0	utf8mb4	323030312d30322d30332030343a30353a30362e393939393939393939	TIME(6)	04:05:07.000000	
+0	utf8mb4	393939392d31322d33312032333a35393a35392e39393939393939	DATETIME(6)	NULL	Warning 1441 Datetime function: datetime field overflow | Warning 1292 Truncated incorrect datetime value: '9999-12-31 23:59:59.9999999'
+0	utf8mb4	393939392d31322d33312032333a35393a35392e39393939393939	DATE	NULL	Warning 1441 Datetime function: datetime field overflow | Warning 1292 Truncated incorrect date value: '9999-12-31 23:59:59.9999999'
+0	utf8mb4	393939392d31322d33312032333a35393a35392e39393939393939	TIME(6)	24:00:00.000000	
+0	utf8mb4	323030312d30322d3239	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-02-29'
+0	utf8mb4	323030312d30322d3239	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-02-29'
+0	utf8mb4	323030312d30322d3239	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-29'
+0	utf8mb4	323030312d30322d33312031303a30303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-02-31 10:00:00'
+0	utf8mb4	323030312d30322d33312031303a30303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-02-31 10:00:00'
+0	utf8mb4	323030312d30322d33312031303a30303a3030	TIME(6)	10:00:00.000000	
+0	utf8mb4	323030312d30302d3130	DATETIME(6)	2001-00-10 00:00:00.000000	
+0	utf8mb4	323030312d30302d3130	DATE	2001-00-10	
+0	utf8mb4	323030312d30302d3130	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-00-10'
+0	utf8mb4	323030312d31302d3030	DATETIME(6)	2001-10-00 00:00:00.000000	
+0	utf8mb4	323030312d31302d3030	DATE	2001-10-00	
+0	utf8mb4	323030312d31302d3030	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-10-00'
+0	utf8mb4	303030302d30302d3030	DATETIME(6)	0000-00-00 00:00:00.000000	
+0	utf8mb4	303030302d30302d3030	DATE	0000-00-00	
+0	utf8mb4	303030302d30302d3030	TIME(6)	00:00:00.000000	Warning 1292 Truncated incorrect time value: '0000-00-00'
+0	utf8mb4	303030302d30302d30302030303a30303a3030	DATETIME(6)	0000-00-00 00:00:00.000000	
+0	utf8mb4	303030302d30302d30302030303a30303a3030	DATE	0000-00-00	
+0	utf8mb4	303030302d30302d30302030303a30303a3030	TIME(6)	00:00:00.000000	
+0	utf8mb4	303030302d30312d3031	DATETIME(6)	0000-01-01 00:00:00.000000	
+0	utf8mb4	303030302d30312d3031	DATE	0000-01-01	
+0	utf8mb4	303030302d30312d3031	TIME(6)	00:00:00.000000	Warning 1292 Truncated incorrect time value: '0000-01-01'
+0	utf8mb4	323030312d31332d3031	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-13-01'
+0	utf8mb4	323030312d31332d3031	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-13-01'
+0	utf8mb4	323030312d31332d3031	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-13-01'
+0	utf8mb4	323030312d31322d3332	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-12-32'
+0	utf8mb4	323030312d31322d3332	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-12-32'
+0	utf8mb4	323030312d31322d3332	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-12-32'
+0	utf8mb4	36392d30312d3031	DATETIME(6)	2069-01-01 00:00:00.000000	
+0	utf8mb4	36392d30312d3031	DATE	2069-01-01	
+0	utf8mb4	36392d30312d3031	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '69-01-01'
+0	utf8mb4	37302d30312d3031	DATETIME(6)	1970-01-01 00:00:00.000000	
+0	utf8mb4	37302d30312d3031	DATE	1970-01-01	
+0	utf8mb4	37302d30312d3031	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '70-01-01'
+0	utf8mb4	323030312d30322d30332032343a30303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-02-03 24:00:00'
+0	utf8mb4	323030312d30322d30332032343a30303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-02-03 24:00:00'
+0	utf8mb4	323030312d30322d30332032343a30303a3030	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '2001-02-03 24:00:00'
+0	utf8mb4	323030312d30322d30332031303a36303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-02-03 10:60:00'
+0	utf8mb4	323030312d30322d30332031303a36303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-02-03 10:60:00'
+0	utf8mb4	323030312d30322d30332031303a36303a3030	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '2001-02-03 10:60:00'
+0	utf8mb4	323030312d30322d30335430343a30353a3036	DATETIME(6)	2001-02-03 04:05:06.000000	
+0	utf8mb4	323030312d30322d30335430343a30353a3036	DATE	2001-02-03	
+0	utf8mb4	323030312d30322d30335430343a30353a3036	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03T04:05:06'
+0	utf8mb4	323030312f30322f3033	DATETIME(6)	2001-02-03 00:00:00.000000	Warning 4095 Delimiter '/' in position 4 in datetime value '2001/02/03' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	323030312f30322f3033	DATE	2001-02-03	Warning 4095 Delimiter '/' in position 4 in datetime value '2001/02/03' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	323030312f30322f3033	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001/02/03'
+0	utf8mb4	323030312e30322e30332030342d30352d3036	DATETIME(6)	2001-02-03 04:05:06.000000	Warning 4095 Delimiter '.' in position 4 in datetime value '2001.02.03 04-05-06' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	323030312e30322e30332030342d30352d3036	DATE	2001-02-03	Warning 4095 Delimiter '.' in position 4 in datetime value '2001.02.03 04-05-06' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	323030312e30322e30332030342d30352d3036	TIME(6)	04:05:06.000000	Warning 4095 Delimiter '.' in position 4 in datetime value '2001.02.03 04-05-06' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	323030312d30322d30330930343a30353a3036	DATETIME(6)	2001-02-03 04:05:06.000000	Warning 4095 Delimiter '\\t' in position 10 in datetime value '2001-02-03\t04:05:06' at row 1 is deprecated. Prefer the standard ' '.
+0	utf8mb4	323030312d30322d30330930343a30353a3036	DATE	2001-02-03	Warning 4095 Delimiter '\\t' in position 10 in datetime value '2001-02-03\t04:05:06' at row 1 is deprecated. Prefer the standard ' '.
+0	utf8mb4	323030312d30322d30330930343a30353a3036	TIME(6)	04:05:06.000000	Warning 4095 Delimiter '\\t' in position 10 in datetime value '2001-02-03\t04:05:06' at row 1 is deprecated. Prefer the standard ' '.
+0	utf8mb4	323030312d30322d3033202030343a30353a3036	DATETIME(6)	2001-02-03 04:05:06.000000	Warning 4096 Delimiter ' ' in position 11 in datetime value '2001-02-03  04:05:06' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d3033202030343a30353a3036	DATE	2001-02-03	Warning 4096 Delimiter ' ' in position 11 in datetime value '2001-02-03  04:05:06' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d3033202030343a30353a3036	TIME(6)	04:05:06.000000	Warning 4096 Delimiter ' ' in position 11 in datetime value '2001-02-03  04:05:06' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	20323030312d30322d3033	DATETIME(6)	2001-02-03 00:00:00.000000	Warning 4096 Delimiter ' ' in position 0 in datetime value ' 2001-02-03' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	20323030312d30322d3033	DATE	2001-02-03	Warning 4096 Delimiter ' ' in position 0 in datetime value ' 2001-02-03' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	20323030312d30322d3033	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: ' 2001-02-03' | Warning 4096 Delimiter ' ' in position 0 in datetime value ' 2001-02-03' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d303320	DATETIME(6)	2001-02-03 00:00:00.000000	Warning 4096 Delimiter ' ' in position 10 in datetime value '2001-02-03 ' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d303320	DATE	2001-02-03	Warning 4096 Delimiter ' ' in position 10 in datetime value '2001-02-03 ' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d303320	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03 '
+0	utf8mb4	323030312d30322d30334030343a30353a3036	DATETIME(6)	2001-02-03 04:05:06.000000	Warning 4095 Delimiter '@' in position 10 in datetime value '2001-02-03@04:05:06' at row 1 is deprecated. Prefer the standard ' '.
+0	utf8mb4	323030312d30322d30334030343a30353a3036	DATE	2001-02-03	Warning 4095 Delimiter '@' in position 10 in datetime value '2001-02-03@04:05:06' at row 1 is deprecated. Prefer the standard ' '.
+0	utf8mb4	323030312d30322d30334030343a30353a3036	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03@04:05:06'
+0	utf8mb4	323030312d30322d30332030343a30353a30362078	DATETIME(6)	2001-02-03 04:05:06.000000	Warning 1292 Truncated incorrect datetime value: '2001-02-03 04:05:06 x' | Warning 4096 Delimiter ' ' in position 19 in datetime value '2001-02-03 04:05:06 x' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d30332030343a30353a30362078	DATE	2001-02-03	Warning 1292 Truncated incorrect date value: '2001-02-03 04:05:06 x' | Warning 4096 Delimiter ' ' in position 19 in datetime value '2001-02-03 04:05:06 x' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d30332030343a30353a30362078	TIME(6)	04:05:06.000000	Warning 1292 Truncated incorrect time value: '2001-02-03 04:05:06 x' | Warning 4096 Delimiter ' ' in position 19 in datetime value '2001-02-03 04:05:06 x' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	323030312d30322d303378	DATETIME(6)	2001-02-03 00:00:00.000000	Warning 1292 Truncated incorrect date value: '2001-02-03x'
+0	utf8mb4	323030312d30322d303378	DATE	2001-02-03	Warning 1292 Truncated incorrect date value: '2001-02-03x'
+0	utf8mb4	323030312d30322d303378	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03x'
+0	utf8mb4	323030312d30322d30332030343a30353a30362b30323a3030	DATETIME(6)	2001-02-03 07:35:06.000000	
+0	utf8mb4	323030312d30322d30332030343a30353a30362b30323a3030	DATE	2001-02-03	
+0	utf8mb4	323030312d30322d30332030343a30353a30362b30323a3030	TIME(6)	07:35:06.000000	
+0	utf8mb4	323030312d30322d30332030343a30353a30362e352d31343a3030	DATETIME(6)	2001-02-03 23:35:06.500000	
+0	utf8mb4	323030312d30322d30332030343a30353a30362e352d31343a3030	DATE	2001-02-03	
+0	utf8mb4	323030312d30322d30332030343a30353a30362e352d31343a3030	TIME(6)	23:35:06.500000	
+0	utf8mb4	323030312d30322d30332030343a30353a30362b31353a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-02-03 04:05:06+15:00'
+0	utf8mb4	323030312d30322d30332030343a30353a30362b31353a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-02-03 04:05:06+15:00'
+0	utf8mb4	323030312d30322d30332030343a30353a30362b31353a3030	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03 04:05:06+15:00'
+0	utf8mb4	323030312d30302d30332030343a30353a30362b30323a3030	DATETIME(6)	error	Error 1292 Truncated incorrect temporal value: '2001-00-03 04:05:06+2:00'
+0	utf8mb4	323030312d30302d30332030343a30353a30362b30323a3030	DATE	error	Error 1292 Truncated incorrect temporal value: '2001-00-03 04:05:06+2:00'
+0	utf8mb4	323030312d30302d30332030343a30353a30362b30323a3030	TIME(6)	error	Error 1292 Truncated incorrect temporal value: '2001-00-03 04:05:06+2:00'
+0	utf8mb4	303030302d30312d30312030303a30303a30302b31343a3030	DATETIME(6)	error	Error 1292 Truncated incorrect temporal value: '0095-12-31 15:30:00'
+0	utf8mb4	303030302d30312d30312030303a30303a30302b31343a3030	DATE	error	Error 1292 Truncated incorrect temporal value: '0095-12-31 15:30:00'
+0	utf8mb4	303030302d30312d30312030303a30303a30302b31343a3030	TIME(6)	error	Error 1292 Truncated incorrect temporal value: '0095-12-31 15:30:00'
+0	utf8mb4	393939392d31322d33312032333a30303a30302d30353a3030	DATETIME(6)	error	Error 1292 Truncated incorrect temporal value: '0000-01-01 09:30:00'
+0	utf8mb4	393939392d31322d33312032333a30303a30302d30353a3030	DATE	error	Error 1292 Truncated incorrect temporal value: '0000-01-01 09:30:00'
+0	utf8mb4	393939392d31322d33312032333a30303a30302d30353a3030	TIME(6)	error	Error 1292 Truncated incorrect temporal value: '0000-01-01 09:30:00'
+0	utf8mb4	31303a32303a3330	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20:30'
+0	utf8mb4	31303a32303a3330	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20:30'
+0	utf8mb4	31303a32303a3330	TIME(6)	10:20:30.000000	
+0	utf8mb4	2d31303a32303a33302e35	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-10:20:30.5'
+0	utf8mb4	2d31303a32303a33302e35	DATE	NULL	Warning 1292 Truncated incorrect date value: '-10:20:30.5'
+0	utf8mb4	2d31303a32303a33302e35	TIME(6)	-10:20:30.500000	
+0	utf8mb4	312031303a32303a3330	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1 10:20:30'
+0	utf8mb4	312031303a32303a3330	DATE	NULL	Warning 1292 Truncated incorrect date value: '1 10:20:30'
+0	utf8mb4	312031303a32303a3330	TIME(6)	34:20:30.000000	
+0	utf8mb4	3833383a35393a3539	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '838:59:59'
+0	utf8mb4	3833383a35393a3539	DATE	NULL	Warning 1292 Truncated incorrect date value: '838:59:59'
+0	utf8mb4	3833383a35393a3539	TIME(6)	838:59:59.000000	
+0	utf8mb4	3833383a35393a35392e35	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '838:59:59.5'
+0	utf8mb4	3833383a35393a35392e35	DATE	NULL	Warning 1292 Truncated incorrect date value: '838:59:59.5'
+0	utf8mb4	3833383a35393a35392e35	TIME(6)	838:59:59.000000	Warning 1292 Truncated incorrect time value: '838:59:59.5'
+0	utf8mb4	3833393a30303a3030	DATETIME(6)	0839-00-00 00:00:00.000000	Warning 4095 Delimiter ':' in position 3 in datetime value '839:00:00' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	3833393a30303a3030	DATE	0839-00-00	Warning 4095 Delimiter ':' in position 3 in datetime value '839:00:00' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	3833393a30303a3030	TIME(6)	838:59:59.000000	Warning 1292 Truncated incorrect time value: '839:00:00'
+0	utf8mb4	2d3833393a30303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-839:00:00'
+0	utf8mb4	2d3833393a30303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '-839:00:00'
+0	utf8mb4	2d3833393a30303a3030	TIME(6)	-838:59:59.000000	Warning 1292 Truncated incorrect time value: '-839:00:00'
+0	utf8mb4	31303a36303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:60:00'
+0	utf8mb4	31303a36303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:60:00'
+0	utf8mb4	31303a36303a3030	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '10:60:00'
+0	utf8mb4	31303a3230	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20'
+0	utf8mb4	31303a3230	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20'
+0	utf8mb4	31303a3230	TIME(6)	10:20:00.000000	
+0	utf8mb4	31303a32303a33302e31323334353637	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20:30.1234567'
+0	utf8mb4	31303a32303a33302e31323334353637	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20:30.1234567'
+0	utf8mb4	31303a32303a33302e31323334353637	TIME(6)	10:20:30.123457	
+0	utf8mb4	31303a32303a333020	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20:30 '
+0	utf8mb4	31303a32303a333020	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20:30 '
+0	utf8mb4	31303a32303a333020	TIME(6)	10:20:30.000000	Warning 4096 Delimiter ' ' in position 8 in datetime value '10:20:30 ' at row 1 is superfluous and is deprecated. Please remove.
+0	utf8mb4	31303a32303a333078	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20:30x'
+0	utf8mb4	31303a32303a333078	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20:30x'
+0	utf8mb4	31303a32303a333078	TIME(6)	10:20:30.000000	Warning 1292 Truncated incorrect time value: '10:20:30x'
+0	utf8mb4	313a323a33	DATETIME(6)	0001-02-03 00:00:00.000000	Warning 4095 Delimiter ':' in position 1 in datetime value '1:2:3' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	313a323a33	DATE	0001-02-03	Warning 4095 Delimiter ':' in position 1 in datetime value '1:2:3' at row 1 is deprecated. Prefer the standard '-'.
+0	utf8mb4	313a323a33	TIME(6)	01:02:03.000000	
+0	utf8mb4	2d303a303a30	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-0:0:0'
+0	utf8mb4	2d303a303a30	DATE	NULL	Warning 1292 Truncated incorrect date value: '-0:0:0'
+0	utf8mb4	2d303a303a30	TIME(6)	00:00:00.000000	
+0	utf8mb4	2d	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-'
+0	utf8mb4	2d	DATE	NULL	Warning 1292 Truncated incorrect date value: '-'
+0	utf8mb4	2d	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-'
+0	utf8mb4	2d3230303130323033303430353036	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-20010203040506'
+0	utf8mb4	2d3230303130323033303430353036	DATE	NULL	Warning 1292 Truncated incorrect date value: '-20010203040506'
+0	utf8mb4	2d3230303130323033303430353036	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-20010203040506'
+0	utf8mb4	313032303330	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '102030'
+0	utf8mb4	313032303330	DATE	NULL	Warning 1292 Truncated incorrect date value: '102030'
+0	utf8mb4	313032303330	TIME(6)	10:20:30.000000	
+0	utf8mb4	313036303330	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '106030'
+0	utf8mb4	313036303330	DATE	NULL	Warning 1292 Truncated incorrect date value: '106030'
+0	utf8mb4	313036303330	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '106030'
+0	utf8mb4	316535	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1e5'
+0	utf8mb4	316535	DATE	NULL	Warning 1292 Truncated incorrect date value: '1e5'
+0	utf8mb4	316535	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '1e5'
+0	utf8mb4	3939393939393939393939	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '99999999999'
+0	utf8mb4	3939393939393939393939	DATE	NULL	Warning 1292 Truncated incorrect date value: '99999999999'
+0	utf8mb4	3939393939393939393939	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '99999999999'
+0	utf8mb4	34323934393637323936	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '4294967296'
+0	utf8mb4	34323934393637323936	DATE	NULL	Warning 1292 Truncated incorrect date value: '4294967296'
+0	utf8mb4	34323934393637323936	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '4294967296'
+0	utf8mb4	31322e3334	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '12.34'
+0	utf8mb4	31322e3334	DATE	NULL	Warning 1292 Truncated incorrect date value: '12.34'
+0	utf8mb4	31322e3334	TIME(6)	00:00:12.340000	
+0	utf8mb4	323030312d30322d30332030343a30353a3036610a	DATETIME(6)	2001-02-03 04:05:06.000000	Warning 1292 Truncated incorrect datetime value: '2001-02-03 04:05:06a\n'
+0	utf8mb4	323030312d30322d30332030343a30353a3036610a	DATE	2001-02-03	Warning 1292 Truncated incorrect date value: '2001-02-03 04:05:06a\n'
+0	utf8mb4	323030312d30322d30332030343a30353a3036610a	TIME(6)	04:05:06.000000	Warning 1292 Truncated incorrect time value: '2001-02-03 04:05:06a\n'
+0	utf8mb4	323030312d30322d303320c3a9e282acf09f9880	DATETIME(6)	2001-02-03 00:00:00.000000	Warning 1292 Truncated incorrect date value: '2001-02-03 é€?'
+0	utf8mb4	323030312d30322d303320c3a9e282acf09f9880	DATE	2001-02-03	Warning 1292 Truncated incorrect date value: '2001-02-03 é€?'
+0	utf8mb4	323030312d30322d303320c3a9e282acf09f9880	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '2001-02-03 é€?'
+0	latin1	31303a32303a333020e9	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20:30 é'
+0	latin1	31303a32303a333020e9	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20:30 é'
+0	latin1	31303a32303a333020e9	TIME(6)	10:20:30.000000	Warning 1292 Truncated incorrect time value: '10:20:30 é' | Warning 4096 Delimiter ' ' in position 8 in datetime value '10:20:30 é' at row 1 is superfluous and is deprecated. Please remove.
+0	ucs2	0032003000300031002d00300032002d00300033	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	ucs2	0032003000300031002d00300032002d00300033	DATE	2001-02-03	
+0	ucs2	0032003000300031002d00300032002d00300033	TIME(6)	00:20:01.000000	Warning 1292 Truncated incorrect time value: '2001-02-03'
+0	utf16le	310030003a00320030003a00330030002e003500	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '10:20:30.5'
+0	utf16le	310030003a00320030003a00330030002e003500	DATE	NULL	Warning 1292 Truncated incorrect date value: '10:20:30.5'
+0	utf16le	310030003a00320030003a00330030002e003500	TIME(6)	10:20:30.500000	
+0	utf32	000000320000003000000030000000310000002d00000030000000320000002d00000030000000330000002000000031000000300000003a00000031000000310000003a00000031000000320000002000000078	DATETIME(6)	2001-02-03 10:11:12.000000	Warning 1292 Truncated incorrect datetime value: '2001-02-03 10:11:12 x' | Warning 4096 Delimiter ' ' in position 19 in datetime value '?????' at row 1 is superfluous and is deprecated. Please remove.
+0	utf32	000000320000003000000030000000310000002d00000030000000320000002d00000030000000330000002000000031000000300000003a00000031000000310000003a00000031000000320000002000000078	DATE	2001-02-03	Warning 1292 Truncated incorrect date value: '2001-02-03 10:11:12 x' | Warning 4096 Delimiter ' ' in position 19 in datetime value '?????' at row 1 is superfluous and is deprecated. Please remove.
+0	utf32	000000320000003000000030000000310000002d00000030000000320000002d00000030000000330000002000000031000000300000003a00000031000000310000003a00000031000000320000002000000078	TIME(6)	10:11:12.000000	Warning 1292 Truncated incorrect time value: '2001-02-03 10:11:12 x' | Warning 4096 Delimiter ' ' in position 19 in datetime value '?????' at row 1 is superfluous and is deprecated. Please remove.
+0	binary	323030312d30322d303320c3a9	DATETIME(6)	2001-02-03 00:00:00.000000	Warning 1292 Truncated incorrect date value: '2001-02-03 \\xC3\\xA9'
+0	binary	323030312d30322d303320c3a9	DATE	2001-02-03	Warning 1292 Truncated incorrect date value: '2001-02-03 \\xC3\\xA9'
+0	binary	323030312d30322d303320c3a9	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '2001-02-03 \\xC3\\xA9'
+0	utf8mb4	c3a9	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: 'é'
+0	utf8mb4	c3a9	DATE	NULL	Warning 1292 Truncated incorrect date value: 'é'
+0	utf8mb4	c3a9	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: 'é'
+0	ucs2	0078	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: 'x'
+0	ucs2	0078	DATE	NULL	Warning 1292 Truncated incorrect date value: 'x'
+0	ucs2	0078	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: 'x'
+0	int	0	DATETIME(6)	0000-00-00 00:00:00.000000	
+0	int	0	DATE	2000-00-00	
+0	int	0	TIME(6)	00:00:00.000000	
+0	decimal	0.0	DATETIME(6)	0000-00-00 00:00:00.000000	
+0	decimal	0.0	DATE	2000-00-00	
+0	decimal	0.0	TIME(6)	00:00:00.000000	
+0	double	0.0	DATETIME(6)	0000-00-00 00:00:00.000000	
+0	double	0.0	DATE	2000-00-00	
+0	double	0.0	TIME(6)	00:00:00.000000	
+0	int	1	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1'
+0	int	1	DATE	2000-00-01	
+0	int	1	TIME(6)	00:00:01.000000	
+0	decimal	1.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1.5'
+0	decimal	1.5	DATE	2000-00-01	
+0	decimal	1.5	TIME(6)	00:00:01.500000	
+0	double	1.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1.5'
+0	double	1.5	DATE	2000-00-01	
+0	double	1.5	TIME(6)	00:00:01.500000	
+0	int	100	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '100'
+0	int	100	DATE	2000-01-00	
+0	int	100	TIME(6)	00:01:00.000000	
+0	decimal	100.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '100.123456789'
+0	decimal	100.123456789	DATE	2000-01-00	
+0	decimal	100.123456789	TIME(6)	00:01:00.123457	
+0	double	100.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '100.123456789'
+0	double	100.123456789	DATE	2000-01-00	
+0	double	100.123456789	TIME(6)	00:01:00.123457	
+0	int	101	DATETIME(6)	2000-01-01 00:00:00.000000	
+0	int	101	DATE	2000-01-01	
+0	int	101	TIME(6)	00:01:01.000000	
+0	decimal	101.9999999	DATETIME(6)	2000-01-01 00:00:00.000000	
+0	decimal	101.9999999	DATE	2000-01-01	
+0	decimal	101.9999999	TIME(6)	00:01:02.000000	
+0	double	101.9999999	DATETIME(6)	2000-01-01 00:00:00.000000	
+0	double	101.9999999	DATE	2000-01-01	
+0	double	101.9999999	TIME(6)	00:01:02.000000	
+0	int	691231	DATETIME(6)	2069-12-31 00:00:00.000000	
+0	int	691231	DATE	2069-12-31	
+0	int	691231	TIME(6)	69:12:31.000000	
+0	decimal	691231.0	DATETIME(6)	2069-12-31 00:00:00.000000	
+0	decimal	691231.0	DATE	2069-12-31	
+0	decimal	691231.0	TIME(6)	69:12:31.000000	
+0	double	691231.0	DATETIME(6)	2069-12-31 00:00:00.000000	
+0	double	691231.0	DATE	2069-12-31	
+0	double	691231.0	TIME(6)	69:12:31.000000	
+0	int	700101	DATETIME(6)	1970-01-01 00:00:00.000000	
+0	int	700101	DATE	1970-01-01	
+0	int	700101	TIME(6)	70:01:01.000000	
+0	decimal	700101.5	DATETIME(6)	1970-01-01 00:00:00.000000	
+0	decimal	700101.5	DATE	1970-01-01	
+0	decimal	700101.5	TIME(6)	70:01:01.500000	
+0	double	700101.5	DATETIME(6)	1970-01-01 00:00:00.000000	
+0	double	700101.5	DATE	1970-01-01	
+0	double	700101.5	TIME(6)	70:01:01.500000	
+0	int	991231	DATETIME(6)	1999-12-31 00:00:00.000000	
+0	int	991231	DATE	1999-12-31	
+0	int	991231	TIME(6)	99:12:31.000000	
+0	decimal	991231.123456789	DATETIME(6)	1999-12-31 00:00:00.000000	
+0	decimal	991231.123456789	DATE	1999-12-31	
+0	decimal	991231.123456789	TIME(6)	99:12:31.123457	
+0	double	991231.123456789	DATETIME(6)	1999-12-31 00:00:00.000000	
+0	double	991231.123456789	DATE	1999-12-31	
+0	double	991231.123456789	TIME(6)	99:12:31.123457	
+0	int	991232	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '991232'
+0	int	991232	DATE	NULL	Warning 1292 Incorrect datetime value: '991232'
+0	int	991232	TIME(6)	99:12:32.000000	
+0	decimal	991232.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '991232.9999999'
+0	decimal	991232.9999999	DATE	NULL	Warning 1292 Truncated incorrect date value: '991232.9999999'
+0	decimal	991232.9999999	TIME(6)	99:12:33.000000	
+0	double	991232.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '991232.9999999'
+0	double	991232.9999999	DATE	NULL	Warning 1292 Incorrect datetime value: '991232'
+0	double	991232.9999999	TIME(6)	99:12:33.000000	
+0	int	1000101	DATETIME(6)	0100-01-01 00:00:00.000000	
+0	int	1000101	DATE	0100-01-01	
+0	int	1000101	TIME(6)	100:01:01.000000	
+0	decimal	1000101.0	DATETIME(6)	0100-01-01 00:00:00.000000	
+0	decimal	1000101.0	DATE	0100-01-01	
+0	decimal	1000101.0	TIME(6)	100:01:01.000000	
+0	double	1000101.0	DATETIME(6)	0100-01-01 00:00:00.000000	
+0	double	1000101.0	DATE	0100-01-01	
+0	double	1000101.0	TIME(6)	100:01:01.000000	
+0	int	20010203	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	int	20010203	DATE	2001-02-03	
+0	int	20010203	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010203'
+0	decimal	20010203.5	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	decimal	20010203.5	DATE	2001-02-03	
+0	decimal	20010203.5	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010203.5'
+0	double	20010203.5	DATETIME(6)	2001-02-03 00:00:00.000000	
+0	double	20010203.5	DATE	2001-02-03	
+0	double	20010203.5	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010203.5'
+0	int	20010229	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010229'
+0	int	20010229	DATE	NULL	Warning 1292 Incorrect datetime value: '20010229'
+0	int	20010229	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010229'
+0	decimal	20010229.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010229.123456789'
+0	decimal	20010229.123456789	DATE	NULL	Warning 1292 Truncated incorrect date value: '20010229.123456789'
+0	decimal	20010229.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010229.123456789'
+0	double	20010229.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010229.123456787'
+0	double	20010229.123456789	DATE	NULL	Warning 1292 Incorrect datetime value: '20010229'
+0	double	20010229.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010229.123456787'
+0	int	20010200	DATETIME(6)	2001-02-00 00:00:00.000000	
+0	int	20010200	DATE	2001-02-00	
+0	int	20010200	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010200'
+0	decimal	20010200.9999999	DATETIME(6)	2001-02-00 00:00:00.000000	
+0	decimal	20010200.9999999	DATE	2001-02-00	
+0	decimal	20010200.9999999	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010200.9999999'
+0	double	20010200.9999999	DATETIME(6)	2001-02-00 00:00:00.000000	
+0	double	20010200.9999999	DATE	2001-02-00	
+0	double	20010200.9999999	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010200.9999999'
+0	int	20011301	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20011301'
+0	int	20011301	DATE	NULL	Warning 1292 Incorrect datetime value: '20011301'
+0	int	20011301	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20011301'
+0	decimal	20011301.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20011301.0'
+0	decimal	20011301.0	DATE	NULL	Warning 1292 Truncated incorrect date value: '20011301.0'
+0	decimal	20011301.0	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20011301.0'
+0	double	20011301.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20011301'
+0	double	20011301.0	DATE	NULL	Warning 1292 Incorrect datetime value: '20011301'
+0	double	20011301.0	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20011301'
+0	int	20010203040506	DATETIME(6)	2001-02-03 04:05:06.000000	
+0	int	20010203040506	DATE	2001-02-03	
+0	int	20010203040506	TIME(6)	04:05:06.000000	
+0	decimal	20010203040506.5	DATETIME(6)	2001-02-03 04:05:06.500000	
+0	decimal	20010203040506.5	DATE	2001-02-03	
+0	decimal	20010203040506.5	TIME(6)	04:05:06.500000	
+0	double	20010203040506.5	DATETIME(6)	2001-02-03 04:05:06.500000	
+0	double	20010203040506.5	DATE	2001-02-03	
+0	double	20010203040506.5	TIME(6)	04:05:06.500000	
+0	int	20010203246060	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010203246060'
+0	int	20010203246060	DATE	2001-02-03	
+0	int	20010203246060	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010203246060'
+0	decimal	20010203246060.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010203246060.123456789'
+0	decimal	20010203246060.123456789	DATE	2001-02-03	
+0	decimal	20010203246060.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010203246060.123456789'
+0	double	20010203246060.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010203246060.125'
+0	double	20010203246060.123456789	DATE	2001-02-03	
+0	double	20010203246060.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '20010203246060.125'
+0	int	99991231235959	DATETIME(6)	9999-12-31 23:59:59.000000	
+0	int	99991231235959	DATE	9999-12-31	
+0	int	99991231235959	TIME(6)	23:59:59.000000	
+0	decimal	99991231235959.9999999	DATETIME(6)	NULL	Warning 1441 Datetime function: datetime field overflow | Warning 1292 Truncated incorrect datetime value: '99991231235959.9999999'
+0	decimal	99991231235959.9999999	DATE	9999-12-31	
+0	decimal	99991231235959.9999999	TIME(6)	24:00:00.000000	
+0	double	99991231235959.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '99991231235960'
+0	double	99991231235959.9999999	DATE	9999-12-31	
+0	double	99991231235959.9999999	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '99991231235960'
+0	int	100000000000000	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '100000000000000'
+0	int	100000000000000	DATE	NULL	Warning 1292 Incorrect datetime value: '100000000000000'
+0	int	100000000000000	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '100000000000000'
+0	decimal	100000000000000.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '100000000000000.0'
+0	decimal	100000000000000.0	DATE	NULL	Warning 1292 Truncated incorrect date value: '100000000000000.0'
+0	decimal	100000000000000.0	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '100000000000000.0'
+0	double	100000000000000.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '100000000000000'
+0	double	100000000000000.0	DATE	NULL	Warning 1292 Incorrect datetime value: '100000000000000'
+0	double	100000000000000.0	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '100000000000000'
+0	int	-1	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-1'
+0	int	-1	DATE	NULL	Warning 1292 Incorrect datetime value: '-1'
+0	int	-1	TIME(6)	-00:00:01.000000	
+0	decimal	-1.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-1.5'
+0	decimal	-1.5	DATE	NULL	Warning 1292 Truncated incorrect date value: '-1.5'
+0	decimal	-1.5	TIME(6)	-00:00:01.500000	
+0	double	-1.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-1.5'
+0	double	-1.5	DATE	NULL	Warning 1292 Incorrect datetime value: '-1'
+0	double	-1.5	TIME(6)	-00:00:01.500000	
+0	int	-20010203	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-20010203'
+0	int	-20010203	DATE	NULL	Warning 1292 Incorrect datetime value: '-20010203'
+0	int	-20010203	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-20010203'
+0	decimal	-20010203.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-20010203.123456789'
+0	decimal	-20010203.123456789	DATE	NULL	Warning 1292 Truncated incorrect date value: '-20010203.123456789'
+0	decimal	-20010203.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-20010203.123456789'
+0	double	-20010203.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-20010203.123456787'
+0	double	-20010203.123456789	DATE	NULL	Warning 1292 Incorrect datetime value: '-20010203'
+0	double	-20010203.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-20010203.123456787'
+0	int	102030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '102030'
+0	int	102030	DATE	NULL	Warning 1292 Incorrect datetime value: '102030'
+0	int	102030	TIME(6)	10:20:30.000000	
+0	decimal	102030.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '102030.9999999'
+0	decimal	102030.9999999	DATE	NULL	Warning 1292 Truncated incorrect date value: '102030.9999999'
+0	decimal	102030.9999999	TIME(6)	10:20:31.000000	
+0	double	102030.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '102030.9999999'
+0	double	102030.9999999	DATE	NULL	Warning 1292 Incorrect datetime value: '102030'
+0	double	102030.9999999	TIME(6)	10:20:31.000000	
+0	int	8385959	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '8385959'
+0	int	8385959	DATE	NULL	Warning 1292 Incorrect datetime value: '8385959'
+0	int	8385959	TIME(6)	838:59:59.000000	
+0	decimal	8385959.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '8385959.0'
+0	decimal	8385959.0	DATE	NULL	Warning 1292 Truncated incorrect date value: '8385959.0'
+0	decimal	8385959.0	TIME(6)	838:59:59.000000	
+0	double	8385959.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '8385959'
+0	double	8385959.0	DATE	NULL	Warning 1292 Incorrect datetime value: '8385959'
+0	double	8385959.0	TIME(6)	838:59:59.000000	
+0	int	8386000	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '8386000'
+0	int	8386000	DATE	NULL	Warning 1292 Incorrect datetime value: '8386000'
+0	int	8386000	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '8386000'
+0	decimal	8386000.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '8386000.5'
+0	decimal	8386000.5	DATE	NULL	Warning 1292 Truncated incorrect date value: '8386000.5'
+0	decimal	8386000.5	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '8386000.5'
+0	double	8386000.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '8386000.5'
+0	double	8386000.5	DATE	NULL	Warning 1292 Incorrect datetime value: '8386000'
+0	double	8386000.5	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '8386000.5'
+0	int	-8385959	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-8385959'
+0	int	-8385959	DATE	NULL	Warning 1292 Incorrect datetime value: '-8385959'
+0	int	-8385959	TIME(6)	-838:59:59.000000	
+0	decimal	-8385959.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-8385959.123456789'
+0	decimal	-8385959.123456789	DATE	NULL	Warning 1292 Truncated incorrect date value: '-8385959.123456789'
+0	decimal	-8385959.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-8385959.123456789'
+0	double	-8385959.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-8385959.123456789'
+0	double	-8385959.123456789	DATE	NULL	Warning 1292 Incorrect datetime value: '-8385959'
+0	double	-8385959.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-8385959.123456789'
+0	int	-8390000	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-8390000'
+0	int	-8390000	DATE	NULL	Warning 1292 Incorrect datetime value: '-8390000'
+0	int	-8390000	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-8390000'
+0	decimal	-8390000.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-8390000.9999999'
+0	decimal	-8390000.9999999	DATE	NULL	Warning 1292 Truncated incorrect date value: '-8390000.9999999'
+0	decimal	-8390000.9999999	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-8390000.9999999'
+0	double	-8390000.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '-8390000.9999999'
+0	double	-8390000.9999999	DATE	NULL	Warning 1292 Incorrect datetime value: '-8390000'
+0	double	-8390000.9999999	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '-8390000.9999999'
+0	int	106000	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '106000'
+0	int	106000	DATE	NULL	Warning 1292 Incorrect datetime value: '106000'
+0	int	106000	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '106000'
+0	decimal	106000.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '106000.0'
+0	decimal	106000.0	DATE	NULL	Warning 1292 Truncated incorrect date value: '106000.0'
+0	decimal	106000.0	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '106000.0'
+0	double	106000.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '106000'
+0	double	106000.0	DATE	NULL	Warning 1292 Incorrect datetime value: '106000'
+0	double	106000.0	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '106000'
+0	int	1060	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1060'
+0	int	1060	DATE	NULL	Warning 1292 Incorrect datetime value: '1060'
+0	int	1060	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '1060'
+0	decimal	1060.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1060.5'
+0	decimal	1060.5	DATE	NULL	Warning 1292 Truncated incorrect date value: '1060.5'
+0	decimal	1060.5	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '1060.5'
+0	double	1060.5	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '1060.5'
+0	double	1060.5	DATE	NULL	Warning 1292 Incorrect datetime value: '1060'
+0	double	1060.5	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '1060.5'
+0	int	9223372036854775807	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '9223372036854775807'
+0	int	9223372036854775807	DATE	NULL	Warning 1292 Incorrect datetime value: '9223372036854775807'
+0	int	9223372036854775807	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '9223372036854775807'
+0	decimal	9223372036854775807.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '9223372036854775807.123456789'
+0	decimal	9223372036854775807.123456789	DATE	NULL	Warning 1292 Truncated incorrect date value: '9223372036854775807.123456789'
+0	decimal	9223372036854775807.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '9223372036854775807.123456789'
+0	double	9223372036854775807.123456789	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '9.223372036854776e18'
+0	double	9223372036854775807.123456789	DATE	NULL	Warning 1292 Truncated incorrect date value: '9.223372036854776e18'
+0	double	9223372036854775807.123456789	TIME(6)	NULL	Warning 1292 Truncated incorrect time value: '9.223372036854776e18'
+0	time	00:00:00	DATETIME(6)	2023-11-15 00:00:00.000000	
+0	time	00:00:00	DATE	2023-11-15	
+0	time	10:20:30.5	DATETIME(6)	2023-11-15 10:20:30.500000	
+0	time	10:20:30.5	DATE	2023-11-15	
+0	time	24:00:00	DATETIME(6)	2023-11-16 00:00:00.000000	
+0	time	24:00:00	DATE	2023-11-16	
+0	time	-01:00:00.25	DATETIME(6)	2023-11-14 22:59:59.750000	
+0	time	-01:00:00.25	DATE	2023-11-15	
+0	time	838:59:59	DATETIME(6)	2023-12-19 22:59:59.000000	
+0	time	838:59:59	DATE	2023-12-20	
+0	time	-838:59:59	DATETIME(6)	2023-10-11 01:00:01.000000	
+0	time	-838:59:59	DATE	2023-10-11	
+1	utf8mb4	323030312d30302d3130	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-00-10'
+1	utf8mb4	323030312d30302d3130	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-00-10'
+1	utf8mb4	323030312d31302d3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-10-00'
+1	utf8mb4	323030312d31302d3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-10-00'
+1	utf8mb4	303030302d30302d3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '0000-00-00'
+1	utf8mb4	303030302d30302d3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '0000-00-00'
+1	utf8mb4	303030302d30302d30302030303a30303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '0000-00-00 00:00:00'
+1	utf8mb4	303030302d30302d30302030303a30303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '0000-00-00 00:00:00'
+1	utf8mb4	323030312d30302d30332030343a30353a30362b30323a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '2001-00-03 04:05:06+02:00'
+1	utf8mb4	323030312d30302d30332030343a30353a30362b30323a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '2001-00-03 04:05:06+02:00'
+1	utf8mb4	3833393a30303a3030	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '839:00:00'
+1	utf8mb4	3833393a30303a3030	DATE	NULL	Warning 1292 Truncated incorrect date value: '839:00:00'
+1	int	0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '0'
+1	int	0	DATE	NULL	Warning 1292 Incorrect datetime value: '0'
+1	decimal	0.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '0.0'
+1	decimal	0.0	DATE	NULL	Warning 1292 Truncated incorrect date value: '0.0'
+1	double	0.0	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '0'
+1	double	0.0	DATE	NULL	Warning 1292 Incorrect datetime value: '0'
+1	int	1	DATE	NULL	Warning 1292 Incorrect datetime value: '1'
+1	decimal	1.5	DATE	NULL	Warning 1292 Truncated incorrect date value: '1.5'
+1	double	1.5	DATE	NULL	Warning 1292 Incorrect datetime value: '1'
+1	int	100	DATE	NULL	Warning 1292 Incorrect datetime value: '100'
+1	decimal	100.123456789	DATE	NULL	Warning 1292 Truncated incorrect date value: '100.123456789'
+1	double	100.123456789	DATE	NULL	Warning 1292 Incorrect datetime value: '100'
+1	int	20010200	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010200'
+1	int	20010200	DATE	NULL	Warning 1292 Incorrect datetime value: '20010200'
+1	decimal	20010200.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010200.9999999'
+1	decimal	20010200.9999999	DATE	NULL	Warning 1292 Truncated incorrect date value: '20010200.9999999'
+1	double	20010200.9999999	DATETIME(6)	NULL	Warning 1292 Incorrect datetime value: '20010200.9999999'
+1	double	20010200.9999999	DATE	NULL	Warning 1292 Incorrect datetime value: '20010200'
+2	utf8mb4	32303031303230333034303530362e31323334353637	DATETIME(6)	2001-02-03 04:05:06.123456	
+2	utf8mb4	32303031303230333034303530362e31323334353637	TIME(6)	04:05:06.123456	
+2	utf8mb4	323030312d30322d30332030343a30353a30362e393939393939393939	DATETIME(6)	2001-02-03 04:05:06.999999	
+2	utf8mb4	323030312d30322d30332030343a30353a30362e393939393939393939	TIME(6)	04:05:06.999999	
+2	utf8mb4	393939392d31322d33312032333a35393a35392e39393939393939	DATETIME(6)	9999-12-31 23:59:59.999999	
+2	utf8mb4	393939392d31322d33312032333a35393a35392e39393939393939	DATE	9999-12-31	
+2	utf8mb4	393939392d31322d33312032333a35393a35392e39393939393939	TIME(6)	23:59:59.999999	
+2	utf8mb4	323030312d30322d3239	DATETIME(6)	2001-02-29 00:00:00.000000	
+2	utf8mb4	323030312d30322d3239	DATE	2001-02-29	
+2	utf8mb4	323030312d30322d33312031303a30303a3030	DATETIME(6)	2001-02-31 10:00:00.000000	
+2	utf8mb4	323030312d30322d33312031303a30303a3030	DATE	2001-02-31	
+2	utf8mb4	31303a32303a33302e31323334353637	TIME(6)	10:20:30.123456	
+2	decimal	100.123456789	TIME(6)	00:01:00.123456	
+2	double	100.123456789	TIME(6)	00:01:00.123456	
+2	decimal	101.9999999	TIME(6)	00:01:01.999999	
+2	double	101.9999999	TIME(6)	00:01:01.999999	
+2	decimal	991231.123456789	TIME(6)	99:12:31.123456	
+2	double	991231.123456789	TIME(6)	99:12:31.123456	
+2	decimal	991232.9999999	TIME(6)	99:12:32.999999	
+2	double	991232.9999999	TIME(6)	99:12:32.999999	
+2	int	20010229	DATETIME(6)	2001-02-29 00:00:00.000000	
+2	int	20010229	DATE	2001-02-29	
+2	decimal	20010229.123456789	DATETIME(6)	2001-02-29 00:00:00.000000	
+2	decimal	20010229.123456789	DATE	2001-02-29	
+2	double	20010229.123456789	DATETIME(6)	2001-02-29 00:00:00.000000	
+2	double	20010229.123456789	DATE	2001-02-29	
+2	decimal	99991231235959.9999999	DATETIME(6)	9999-12-31 23:59:59.999999	
+2	decimal	99991231235959.9999999	TIME(6)	23:59:59.999999	
+2	decimal	102030.9999999	TIME(6)	10:20:30.999999	
+2	double	102030.9999999	TIME(6)	10:20:30.999999	

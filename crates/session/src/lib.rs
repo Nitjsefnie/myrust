@@ -12,6 +12,7 @@ pub mod set_var;
 mod sql_error;
 pub mod sql_locale;
 mod sql_mode;
+pub mod sql_time;
 pub mod status_vars;
 mod status_vars_def;
 pub mod sys_str;
