@@ -44,13 +44,19 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, kind: &str, text: &str)
     };
 }
 
-/// The conditions as SHOW WARNINGS and the client write them.
+/// The conditions as SHOW WARNINGS gives them, in utf8mb3.
 fn warnings_of(thd: &mut Thd) -> String {
     let conditions = thd.da().conditions.iter().map(|c| {
-        let text = String::from_utf8_lossy(&c.message_text).into_owned();
-        format!("{:?} {} {}", c.severity, c.mysql_errno, text.replace('\\', "\\\\"))
+        let text = String::from_utf8_lossy(&c.message_text);
+        let text = text.replace(|c| c > '\u{ffff}', "????");
+        format!("{:?} {} {}", c.severity, c.mysql_errno, text)
     });
     conditions.collect::<Vec<_>>().join(" | ")
+}
+
+/// The same as the client writes it: a backslash twice.
+fn client_warnings_of(thd: &mut Thd) -> String {
+    warnings_of(thd).replace('\\', "\\\\")
 }
 
 /// Fails with some of the differences.
@@ -94,7 +100,7 @@ fn stored_values_are_those_of_mysql() {
         thd.da().reset_conditions();
         let row = &mut Record::new(400, 1);
         store(thd, field, row, kind, text);
-        let mut ours = vec![warnings_of(thd)];
+        let mut ours = vec![client_warnings_of(thd)];
         let mut expected = vec![warnings.to_string()];
         if thd.da().is_error() {
             ours.push("-".to_owned());
@@ -283,7 +289,7 @@ fn check_value(column: &mut Column, values: &[&str]) -> Vec<String> {
             session::sql_time::my_TIME_to_str(&t, &mut out, if i == 0 { 0 } else { 6 });
             String::from_utf8_lossy(out.as_bytes()).into_owned()
         });
-        let warnings = warnings_of(thd);
+        let warnings = client_warnings_of(thd);
         if [&text, &warnings] != answer {
             wrong.push(format!("cast {i}: MySQL {answer:?}, ours {text} {warnings:?}"));
         }
@@ -299,7 +305,7 @@ fn check_create(column: &str, mode: &str) -> String {
     let thd = &mut Thd::new(1);
     thd.variables.sql_mode = if mode.is_empty() { 0 } else { MODE_STRICT_ALL_TABLES };
     let created = column_of(thd, column, my_charset_latin1);
-    let mut out = vec![warnings_of(thd)];
+    let mut out = vec![client_warnings_of(thd)];
     if let Ok(column) = created.as_ref()
         && !thd.da().is_error()
     {
@@ -381,6 +387,90 @@ fn operations_are_those_of_mysql() {
                 }
             }
             _ => panic!("{line}"),
+        }
+    }
+    report(wrong, count);
+}
+
+/// Values that go from a column to another, against `field_copy.tsv` of `tools/field_copy.py`.
+#[test]
+fn copied_values_are_those_of_mysql() {
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    let mut pair = None;
+    for line in include_str!("field_copy.tsv").lines() {
+        let thd = &mut Thd::new(1);
+        thd.variables.time_zone = Some(session::Str::Static("+01:00"));
+        thd.user_time = 1_709_200_000_000_000;
+        thd.variables.sql_mode = 0;
+        let columns: Vec<&str> = line.split('\t').collect();
+        if let ["P", source, target, from_nullable, to_nullable, values] = columns[..] {
+            let mut field = |sql_type: &str, nullable: &str| {
+                let place = FieldPlace {
+                    offset: 3,
+                    null_bit: 6,
+                    ..FieldPlace::default()
+                };
+                let mut column = column_of(thd, sql_type, my_charset_utf8mb4_0900_ai_ci).unwrap();
+                column.is_nullable = nullable == "1";
+                column.flags = column.flags & !NOT_NULL_FLAG | if column.is_nullable { 0 } else { NOT_NULL_FLAG };
+                column.make_field(place).unwrap()
+            };
+            let (from, to) = (field(source, from_nullable), field(target, to_nullable));
+            let rows: Vec<_> = values
+                .split('|')
+                .map(|value| {
+                    let mut row = Record::new(1300, 1);
+                    if value == "NULL" {
+                        from.set_null(thd, &mut row);
+                    } else {
+                        store(thd, &from, &mut row, "s", value);
+                    }
+                    row
+                })
+                .collect();
+            pair = Some((line, from, to, rows));
+            continue;
+        }
+        let (what, from, to, rows): &(&str, Field, Field, Vec<Record>) = pair.as_ref().unwrap();
+        let [kind, warnings, values] = columns[..] else {
+            panic!("{line}")
+        };
+        if kind.ends_with('S') {
+            thd.variables.sql_mode = MODE_STRICT_ALL_TABLES;
+        }
+        thd.strict_error_handler = true;
+        thd.is_insert = kind.starts_with('I');
+        thd.check_for_truncated_fields = CheckFields::Warn;
+        thd.da().reset_conditions();
+        let copy = CopyField::new(thd, to, from, from.is_nullable(), false, false);
+        let mut ours = Vec::new();
+        for from_row in rows {
+            let row = &mut Record::new(1300, 1);
+            if kind.starts_with('A') {
+                copy.copy(thd, to, row, from, from_row, false, None);
+            } else {
+                let _ = field_conv(thd, to, row, from, from_row, Saving::default());
+            }
+            if thd.da().is_error() {
+                ours.clear();
+                break;
+            }
+            ours.push(if to.is_null(row) {
+                "NULL".to_owned()
+            } else {
+                let mut buf = SqlString::default();
+                hex(to.val_str(thd, row, &mut buf).unwrap()).to_uppercase()
+            });
+            thd.da().current_row_for_condition += 1;
+        }
+        count += 1;
+        let ours = [warnings_of(thd), ours.join("|")];
+        if ours != [warnings, values] {
+            wrong.push(format!(
+                "{what}\n  {kind}\n    MySQL {warnings:?} {values}\n    ours  {:?} {}",
+                ours[0], ours[1]
+            ));
         }
     }
     report(wrong, count);
