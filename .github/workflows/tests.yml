@@ -1,0 +1,89 @@
+name: tests
+
+# The workspace's tests, by Nitjsefnie-Actions/test-ratchet: `plan` spreads the packages over the shards by their recorded times,
+# `report` comments on the pull request and keeps the times on main.
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    # the last two are what the ratchets commit
+    paths-ignore: ['**/*.md', LICENSE, .gitignore, .github/*.json, pyright-baseline.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # checkout ends a slow fetch, retries
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+
+concurrency:
+  # On main one at a time and the newest commit next, a pull request's older run is cancelled by its caller.
+  group: ${{ github.workflow == 'tests' && format('tests-{0}', github.ref) || format('tests-called-{0}', github.run_id) }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        uses: Nitjsefnie-Actions/test-ratchet/plan@6e695916cd12b313beaa329f8dfcbecdd762814e # v2.9.0
+        with:
+          tests: crates/**/Cargo.toml
+          times: .github/test-times.json
+          shards: 3
+
+  test:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix).shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+      - uses: Nitjsefnie-Actions/test-ratchet/run@6e695916cd12b313beaa329f8dfcbecdd762814e # v2.9.0
+        with:
+          runner: cargo
+          tests: crates/**/Cargo.toml
+          times: .github/test-times.json
+          cell: ubuntu-latest
+          shard: ${{ matrix.shard }}
+          args: --locked
+
+  report:
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch && format('{0}-push', github.event.repository.default_branch) || '' }}
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Nitjsefnie-Actions/test-ratchet/report@6e695916cd12b313beaa329f8dfcbecdd762814e # v2.9.0
+        with:
+          github-token: ${{ github.token }}
+          cell: ubuntu-latest
+          times: .github/test-times.json
+          push-key: ${{ secrets.MASTER_PUSH_DEPLOY_KEY }}

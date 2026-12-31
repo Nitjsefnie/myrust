@@ -1,0 +1,42 @@
+name: rust checks
+
+# rustfmt and clippy over the whole workspace: a warning of either is an error.
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+    # not only sources: build scripts read the message files and the grammar
+    paths: [crates/**, Cargo.toml, Cargo.lock, rust-toolchain.toml, rustfmt.toml, .github/workflows/rust-checks.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+  CARGO_TERM_COLOR: never
+
+concurrency:
+  # On main one at a time and the newest commit next.
+  group: ${{ github.workflow == 'rust checks' && format('rust-checks-{0}', github.ref) || format('rust-checks-called-{0}', github.run_id) }}
+
+jobs:
+  rustfmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
