@@ -26,7 +26,11 @@ impl SqlString {
 /// `nbytes` of the string are looked at, all when it is 0.
 pub fn convert_to_printable(to_len: usize, from: &[u8], from_cs: &CharsetInfo, nbytes: usize) -> Vec<u8> {
     let room = to_len - 1;
-    let looked_at = if nbytes == 0 { from } else { &from[..from.len().min(nbytes)] };
+    let looked_at = if nbytes == 0 {
+        from
+    } else {
+        &from[..from.len().min(nbytes)]
+    };
     let mut to = Vec::with_capacity(room);
     let (mut dots, mut read) = (0, 0);
     for &c in looked_at {
