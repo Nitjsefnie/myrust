@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::btr0btr::*;
 use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
@@ -15,13 +16,6 @@ use crate::page0page::*;
 use crate::rem0rec::*;
 use crate::row0mysql::*;
 use crate::univ::*;
-
-/// `btr_node_ptr_get_child_page_no`: the last field of a node pointer
-pub fn btr_node_ptr_get_child_page_no(p: &[u8], rec: usize, offsets: &Offsets) -> page_no_t {
-    let (o, len) = offsets.nth_low(offsets.n_fields() - 1);
-    debug_assert_eq!(len as usize, REC_NODE_PTR_SIZE);
-    mach_read_from_4(p, rec + o)
-}
 
 /// Calls `f` for every record of the leaf level that is not marked deleted, in key order, whatever transaction wrote it.
 /// `f` returns whether to go on.

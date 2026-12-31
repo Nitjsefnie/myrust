@@ -166,7 +166,7 @@ pub fn fseg_page_is_free<S: PageSource>(src: &S, space: space_id_t, page: page_n
     })
 }
 
-/// A segment's header, which points at its inode
+/// A segment's header, which points at its inode. It never changes as long as the segment is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct fseg_header_t {
     pub space: space_id_t,
@@ -679,13 +679,12 @@ fn fsp_free_seg_inode(mtr: &mut mtr_t, space: &fil_space_t, inode: fseg_inode_t)
 }
 
 /// `fseg_inode_try_get`: `None` if the segment has been freed
-fn fseg_inode_try_get(mtr: &mut mtr_t, header: ptr_t) -> DbResult<Option<fseg_inode_t>> {
-    let h = fseg_header_read(mtr.page(header.b), header.o);
+fn fseg_inode_try_get(mtr: &mut mtr_t, header: fseg_header_t) -> DbResult<Option<fseg_inode_t>> {
     let addr = fil_addr_t {
-        page: h.page_no,
-        boffset: h.offset,
+        page: header.page_no,
+        boffset: header.offset,
     };
-    let inode = mtr.fut_get_ptr(mtr.id(header.b).space, addr, RW_X_LATCH)?;
+    let inode = mtr.fut_get_ptr(header.space, addr, RW_X_LATCH)?;
     if mtr.read_8(inode.at(FSEG_ID)) == 0 {
         return Ok(None);
     }
@@ -695,7 +694,7 @@ fn fseg_inode_try_get(mtr: &mut mtr_t, header: ptr_t) -> DbResult<Option<fseg_in
     Ok(Some(inode))
 }
 
-fn fseg_inode_get(mtr: &mut mtr_t, header: ptr_t) -> DbResult<fseg_inode_t> {
+fn fseg_inode_get(mtr: &mut mtr_t, header: fseg_header_t) -> DbResult<fseg_inode_t> {
     fseg_inode_try_get(mtr, header)?.ok_or(dberr_t::DB_CORRUPTION)
 }
 
@@ -972,12 +971,12 @@ fn fseg_alloc_page_no(
 /// `fseg_alloc_free_page_general`: a new page of the segment, X-latched and cleared.
 pub fn fseg_alloc_free_page_general(
     mtr: &mut mtr_t,
-    seg_header: ptr_t,
+    seg_header: fseg_header_t,
     hint: page_no_t,
     direction: u8,
     has_done_reservation: bool,
 ) -> DbResult<block_t> {
-    let space = fil_space_acquire(mtr.id(seg_header.b).space)?;
+    let space = fil_space_acquire(seg_header.space)?;
     mtr.x_lock_space(&space);
     let inode = fseg_inode_get(mtr, seg_header)?;
     let mut n_reserved = 0;
@@ -1129,8 +1128,8 @@ fn fseg_free_page_low(mtr: &mut mtr_t, inode: fseg_inode_t, space: &fil_space_t,
 }
 
 /// `fseg_free_page`
-pub fn fseg_free_page(mtr: &mut mtr_t, seg_header: ptr_t, page_no: page_no_t) -> DbResult<()> {
-    let space = fil_space_acquire(mtr.id(seg_header.b).space)?;
+pub fn fseg_free_page(mtr: &mut mtr_t, seg_header: fseg_header_t, page_no: page_no_t) -> DbResult<()> {
+    let space = fil_space_acquire(seg_header.space)?;
     mtr.x_lock_space(&space);
     let inode = fseg_inode_get(mtr, seg_header)?;
     fseg_free_page_low(mtr, inode, &space, page_no)
@@ -1166,8 +1165,8 @@ fn fseg_get_first_extent(mtr: &mut mtr_t, inode: fseg_inode_t, space: &fil_space
 
 /// `fseg_free_step`: frees an extent or a single page of the segment, in the end its inode. True when nothing is left.
 /// Called again and again, each time in a new mini-transaction, it frees a segment of any size.
-pub fn fseg_free_step(mtr: &mut mtr_t, header: ptr_t) -> DbResult<bool> {
-    let space = fil_space_acquire(mtr.id(header.b).space)?;
+pub fn fseg_free_step(mtr: &mut mtr_t, header: fseg_header_t) -> DbResult<bool> {
+    let space = fil_space_acquire(header.space)?;
     mtr.x_lock_space(&space);
     let Some(inode) = fseg_inode_try_get(mtr, header)? else {
         return Ok(true);
@@ -1186,9 +1185,9 @@ pub fn fseg_free_step(mtr: &mut mtr_t, header: ptr_t) -> DbResult<bool> {
     Ok(true)
 }
 
-/// `fseg_free_step_not_header`: the same, but the page with the segment's header stays. True when only it is left.
-pub fn fseg_free_step_not_header(mtr: &mut mtr_t, header: ptr_t) -> DbResult<bool> {
-    let space = fil_space_acquire(mtr.id(header.b).space)?;
+/// `fseg_free_step_not_header`: the same, but the page `header_page` with the segment's header stays. True when only it is left.
+pub fn fseg_free_step_not_header(mtr: &mut mtr_t, header: fseg_header_t, header_page: page_no_t) -> DbResult<bool> {
+    let space = fil_space_acquire(header.space)?;
     mtr.x_lock_space(&space);
     let inode = fseg_inode_get(mtr, header)?;
     if let Some(descr) = fseg_get_first_extent(mtr, inode, &space)? {
@@ -1196,7 +1195,7 @@ pub fn fseg_free_step_not_header(mtr: &mut mtr_t, header: ptr_t) -> DbResult<boo
         return Ok(false);
     }
     let page_no = fseg_last_frag(mtr, inode).ok_or(dberr_t::DB_CORRUPTION)?;
-    if page_no == mtr.id(header.b).page_no {
+    if page_no == header_page {
         return Ok(true);
     }
     fseg_free_page_low(mtr, inode, &space, page_no)?;

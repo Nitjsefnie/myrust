@@ -25,6 +25,7 @@
 
 pub mod btr0btr;
 pub mod btr0cur;
+pub mod btr0pcur;
 pub mod buf0buf;
 pub mod buf0checksum;
 pub mod buf0dblwr;
@@ -42,7 +43,11 @@ pub mod fsp0fsp;
 pub mod fsp0types;
 pub mod fut0lst;
 pub mod ibuf0ibuf;
+pub mod lob0impl;
+pub mod lob0ins;
 pub mod lob0lob;
+pub mod lob0purge;
+pub mod lock0lock;
 pub mod log0files_io;
 pub mod log0log;
 pub mod log0recv;
@@ -66,6 +71,7 @@ pub mod sync0sync;
 pub mod sync0types;
 pub mod trx0rec;
 pub mod trx0sys;
+pub mod trx0trx;
 pub mod trx0undo;
 pub mod univ;
 pub mod ut0crc32;

@@ -122,6 +122,17 @@ pub fn page_cur_search(page: &[u8], index: &dict_index_t, tuple: &dtuple_t, mode
     page_cur_search_with_match(page, index, tuple, mode, &mut Default::default(), &mut Offsets::new())
 }
 
+/// `page_cur_open_on_rnd_user_rec`; the infimum of an empty page
+pub fn page_cur_open_on_rnd_user_rec(page: &[u8]) -> usize {
+    use std::hash::BuildHasher;
+    let n = page_get_n_recs(page) as u64;
+    if n == 0 {
+        return page_get_infimum_offset(page);
+    }
+    let r = std::hash::RandomState::new().hash_one(n);
+    page_rec_get_nth(page, 1 + (r % n) as usize)
+}
+
 fn base_extra_size(comp: bool) -> usize {
     if comp {
         REC_N_NEW_EXTRA_BYTES

@@ -21,9 +21,9 @@ struct Segment {
 
 const HEADER: usize = 100;
 
-fn header(mtr: &mut mtr_t, space: space_id_t, s: &Segment) -> ptr_t {
+fn header(mtr: &mut mtr_t, space: space_id_t, s: &Segment) -> fseg_header_t {
     let b = mtr.page_get(page_id_t::new(space, s.header), RW_X_LATCH).unwrap();
-    ptr_t::new(b, HEADER)
+    fseg_header_read(mtr.page(b), HEADER)
 }
 
 #[test]
@@ -95,7 +95,6 @@ fn segments() {
         for s in &segments {
             let mut mtr = mtr_t::start();
             let h = header(&mut mtr, 77, s);
-            let h = fseg_header_read(mtr.page(h.b), h.o);
             drop(mtr);
             let (reserved, n) = fseg_n_reserved_pages(&pool(), h).unwrap();
             assert!(reserved >= n);

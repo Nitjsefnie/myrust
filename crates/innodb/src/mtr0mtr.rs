@@ -28,6 +28,11 @@ use crate::univ::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct block_t(u32);
 
+impl block_t {
+    /// No page
+    pub const NONE: block_t = block_t(u32::MAX);
+}
+
 /// A place in a page held by a mini-transaction: what C++ has as a pointer into a frame
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ptr_t {
@@ -123,6 +128,11 @@ impl mtr_t {
     /// The page, if the mini-transaction holds it
     pub fn memo_contains_page(&self, id: page_id_t) -> Option<block_t> {
         self.find(id).map(|i| block_t(i as u32))
+    }
+
+    /// Whether the page is still held by its place in the memo
+    pub fn is_held(&self, b: block_t) -> bool {
+        matches!(self.memo.get(b.0 as usize), Some(Page { .. }))
     }
 
     pub fn latch_of(&self, b: block_t) -> u32 {
@@ -305,8 +315,8 @@ impl mtr_t {
         self.guard_mut(b).modify_clock_inc();
     }
 
-    pub fn dbg_add_level(&self, b: block_t, level: latch_level_t) {
-        self.guard(b).dbg_add_level(level);
+    pub fn dbg_add_level(&mut self, b: block_t, level: latch_level_t) {
+        self.guard_mut(b).dbg_add_level(level);
     }
 
     fn index_lock(&mut self, index: &dict_index_t, latch: u32) {
@@ -330,6 +340,14 @@ impl mtr_t {
     /// `mtr_memo_contains_flagged(dict_index_get_lock(index), SX | X)`
     pub fn owns_index(&self, index: &dict_index_t) -> bool {
         index.state.lock.own(RW_X_LATCH) || index.state.lock.own(RW_SX_LATCH)
+    }
+
+    /// `mtr_memo_release(dict_index_get_lock(index), …)`: gives up the latch taken last on the tree.
+    pub fn release_index_lock(&mut self, index: &dict_index_t) {
+        let mine = |s: &mtr_memo_slot_t| matches!(s, Index(l, _) if Arc::ptr_eq(l, &index.state));
+        if let Some(i) = self.memo.iter().rposition(mine) {
+            self.release_slot(i, 0, 0);
+        }
     }
 
     pub fn x_lock_space(&mut self, space: &Arc<fil_space_t>) {

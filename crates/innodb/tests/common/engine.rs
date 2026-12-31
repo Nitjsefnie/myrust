@@ -29,7 +29,8 @@ impl TestDir {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         let mut system = vec![0; 16 * page_size];
-        fsp_header_init_fields(&mut system, TRX_SYS_SPACE, 0);
+        let flags = fsp_flags_init(page_size_t::uncompressed(page_size), false, false, false, false, false);
+        fsp_header_init_fields(&mut system, TRX_SYS_SPACE, flags);
         buf_flush_init_for_writing(&mut system[..page_size], 0, srv_checksum_algorithm_t::CRC32, false);
         std::fs::write(path.join("ibdata1"), &system).unwrap();
         log_files_create(&path, 8192, 16 << 20, 1).unwrap();

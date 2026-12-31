@@ -158,6 +158,21 @@ impl dtuple_t {
         self.fields[i].ext = false;
     }
 
+    /// `dtuple_t::ignore_trailing_default`: a record of a table with columns added the old instant way ends before the
+    /// first of them if they all have their defaults.
+    pub fn ignore_trailing_default(&mut self, index: &dict_index_t) {
+        let min = index.get_instant_fields();
+        let mut n = self.fields.len();
+        while n > min {
+            match &index.get_col(n - 1).instant_default {
+                Some(d) if d.as_deref() == self.field(n - 1) => n -= 1,
+                _ => break,
+            }
+        }
+        self.fields.truncate(n);
+        self.n_fields_cmp = self.n_fields_cmp.min(n);
+    }
+
     pub fn has_ext(&self) -> bool {
         self.fields.iter().any(|f| f.ext)
     }

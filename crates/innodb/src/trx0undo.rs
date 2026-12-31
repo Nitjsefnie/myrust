@@ -64,6 +64,14 @@ pub const TRX_UNDO_LOG_GTID_HDR_SIZE: usize = TRX_UNDO_LOG_GTID + TRX_UNDO_LOG_G
 pub const TRX_UNDO_LOG_GTID_XA: usize = TRX_UNDO_LOG_GTID_HDR_SIZE;
 pub const TRX_UNDO_LOG_GTID_XA_HDR_SIZE: usize = TRX_UNDO_LOG_GTID_XA + TRX_UNDO_LOG_GTID_LEN;
 
+/// Types of undo records
+pub const TRX_UNDO_INSERT_REC: u8 = 11;
+/// Update of a record that is not marked deleted
+pub const TRX_UNDO_UPD_EXIST_REC: u8 = 12;
+/// Update of one that is: it comes back as another row.
+pub const TRX_UNDO_UPD_DEL_REC: u8 = 13;
+pub const TRX_UNDO_DEL_MARK_REC: u8 = 14;
+
 /// `DB_ROLL_PTR`: where the undo record of a record's last change is
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RollPtr {

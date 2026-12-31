@@ -258,6 +258,50 @@ pub fn dict_index_copy_types(tuple: &mut dtuple_t, index: &dict_index_t, n_field
     }
 }
 
+/// `get_field_max_size`: longest stored form of a field in a record, with its length in the header of a COMPACT one.
+/// `pos` is its position in the index.
+fn get_field_max_size(index: &dict_index_t, pos: usize) -> usize {
+    let field = index.get_field(pos);
+    let typ = &field.col.typ;
+    if field.fixed_len != 0 {
+        return field.fixed_len as usize;
+    }
+    if index.is_spatial() && typ.mtype == DATA_GEOMETRY {
+        return DATA_MBR_LEN + 1;
+    }
+    let mut max = typ.get_max_size();
+    let mut ext = if typ.is_big() { 2 } else { 1 };
+    if field.prefix_len != 0 {
+        max = max.min(field.prefix_len as usize);
+    } else if pos >= index.n_unique_in_tree()
+        && max > BTR_EXTERN_LOCAL_STORED_MAX_SIZE
+        && typ.is_big()
+        && index.is_clustered()
+    {
+        let local = BTR_EXTERN_FIELD_REF_SIZE + DICT_ANTELOPE_MAX_INDEX_COL_LEN;
+        if index.table.has_atomic_blobs() {
+            (max, ext) = (BTR_EXTERN_LOCAL_STORED_MAX_SIZE, 1);
+        } else if max > local {
+            (max, ext) = (local, 2);
+        }
+    }
+    max.saturating_add(if index.table.is_comp() { ext } else { 0 })
+}
+
+/// `dict_index_node_ptr_max_size`
+pub fn dict_index_node_ptr_max_size(index: &dict_index_t) -> usize {
+    if index.is_ibuf() {
+        return srv_page_size() / 8 * 3 + 512;
+    }
+    let head = if index.table.is_comp() {
+        4 + 1 + REC_N_NEW_EXTRA_BYTES + UT_BITS_IN_BYTES(index.n_nullable)
+    } else {
+        4 + 2 + REC_N_OLD_EXTRA_BYTES + 2 * index.n_fields
+    };
+    let n = index.n_unique_in_tree_nonleaf();
+    (0..n).fold(head, |sum, i| sum.saturating_add(get_field_max_size(index, i)))
+}
+
 /// Makes in `tuple` the node pointer to page `page_no`, whose first record is `rec`.
 pub fn dict_index_build_node_ptr(
     index: &dict_index_t,

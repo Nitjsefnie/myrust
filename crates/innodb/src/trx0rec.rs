@@ -3,11 +3,42 @@
 // storage/innobase/include/trx0rec.ic.
 //! Undo records.
 
+use crate::data0data::*;
+use crate::db0err::*;
+use crate::dict0mem::*;
 use crate::fil0types::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
+use crate::rem0rec::*;
+use crate::row0upd::*;
+use crate::trx0trx::*;
 use crate::trx0undo::*;
+use crate::univ::*;
+
+/// What a transaction does to a record of the clustered index, for its undo record
+pub enum UndoOp<'a> {
+    Insert(&'a dtuple_t),
+    Update {
+        page: &'a [u8],
+        rec: usize,
+        offsets: &'a Offsets,
+        update: &'a upd_t,
+        cmpl_info: u32,
+    },
+    DeleteMark {
+        page: &'a [u8],
+        rec: usize,
+        offsets: &'a Offsets,
+        /// The row, if columns that indexes need are not in the record
+        entry: Option<&'a dtuple_t>,
+    },
+}
+
+/// Writes the undo record of a change; returns the roll pointer to it.
+pub fn trx_undo_report_row_operation(_trx: &mut trx_t, _index: &dict_index_t, _op: UndoOp<'_>) -> DbResult<roll_ptr_t> {
+    todo!("trx0rec.cc: trx_undo_report_row_operation")
+}
 
 /// `trx_undof_page_add_undo_rec_log`
 pub fn trx_undof_page_add_undo_rec_log(page: &[u8], old_free: usize, new_free: usize, log: &mut mlog_t) {

@@ -141,6 +141,31 @@ pub fn page_rec_is_user_rec(rec: usize) -> bool {
     !page_rec_is_supremum(rec) && !page_rec_is_infimum(rec)
 }
 
+/// `page_rec_is_first`: the first user record of the page
+pub fn page_rec_is_first(page: &[u8], rec: usize) -> bool {
+    page_rec_get_next(page, page_get_infimum_offset(page)) == rec
+}
+
+/// `page_rec_is_last`
+pub fn page_rec_is_last(page: &[u8], rec: usize) -> bool {
+    page_rec_get_next(page, rec) == page_get_supremum_offset(page)
+}
+
+/// `page_rec_distance_is_at_most`
+pub fn page_rec_distance_is_at_most(page: &[u8], left: usize, right: usize, n: usize) -> bool {
+    let mut rec = left;
+    for _ in 0..=n {
+        if rec == right {
+            return true;
+        }
+        if page_rec_is_supremum(rec) {
+            return false;
+        }
+        rec = page_rec_get_next(page, rec);
+    }
+    false
+}
+
 /// Record after `rec`; 0 after the supremum
 #[inline]
 pub fn page_rec_get_next(page: &[u8], rec: usize) -> usize {

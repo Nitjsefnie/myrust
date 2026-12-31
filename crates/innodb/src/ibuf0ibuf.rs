@@ -76,6 +76,21 @@ pub fn ibuf_update_free_bits_low(mtr: &mut mtr_t, b: block_t, max_ins_size: usiz
     Ok(())
 }
 
+/// `ibuf_update_free_bits_if_full`: after an insert of `increase` bytes in a page that had room for `max_ins_size`. In
+/// a mini-transaction of its own, for the bits may only promise less than there is.
+pub fn ibuf_update_free_bits_if_full(mtr: &mtr_t, b: block_t, max_ins_size: usize, increase: usize) -> DbResult<()> {
+    let page = mtr.page(b);
+    let before = ibuf_index_page_calc_free_bits(page.len(), max_ins_size);
+    let after = match max_ins_size.checked_sub(increase) {
+        Some(n) => ibuf_index_page_calc_free_bits(page.len(), n),
+        None => ibuf_index_page_calc_free(page),
+    };
+    if before > after && page_is_leaf(page) {
+        ibuf_set_free_bits(mtr.id(b), after)?;
+    }
+    Ok(())
+}
+
 /// `ibuf_update_free_bits_for_two_pages_low`
 pub fn ibuf_update_free_bits_for_two_pages_low(mtr: &mut mtr_t, b1: block_t, b2: block_t) -> DbResult<()> {
     for b in [b1, b2] {

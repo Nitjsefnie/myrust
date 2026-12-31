@@ -21,7 +21,6 @@ use innodb::page0cur::*;
 use innodb::page0page::*;
 use innodb::rem0rec::*;
 use innodb::row0row::*;
-use innodb::row0sel::*;
 use innodb::row0upd::*;
 use innodb::sync0rw::*;
 use innodb::univ::*;

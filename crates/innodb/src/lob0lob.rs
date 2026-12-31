@@ -105,6 +105,15 @@ impl ref_t {
         r
     }
 
+    /// `is_null_relaxed`: no value yet, whether one is being written or not
+    pub fn is_null_relaxed(&self) -> bool {
+        self.space_id == 0
+            && self.page_no == 0
+            && self.version == 0
+            && self.length == 0
+            && self.flags & !BTR_EXTERN_BEING_MODIFIED_FLAG == 0
+    }
+
     pub fn is_owner(&self) -> bool {
         self.flags & BTR_EXTERN_OWNER_FLAG == 0
     }

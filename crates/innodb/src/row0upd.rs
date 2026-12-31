@@ -136,3 +136,74 @@ pub fn row_upd_rec_sys_fields_in_recovery(
     mach_write_to_6(p, rec + o, trx_id);
     mach_write_to_7(p, rec + o + DATA_TRX_ID_LEN, roll_ptr);
 }
+
+/// `row_upd_changes_field_size_or_external`: whether the record cannot be changed where it is
+pub fn row_upd_changes_field_size_or_external(index: &dict_index_t, offsets: &Offsets, update: &upd_t) -> bool {
+    let comp = offsets.comp();
+    update.fields.iter().enumerate().any(|(i, f)| {
+        let new = &update.vals.fields[i];
+        let n = f.field_no;
+        let new_len = if new.is_null() && !comp {
+            index.get_col(n).typ.get_fixed_size(false) as u32
+        } else {
+            new.len()
+        };
+        let old_len = if offsets.nth_default(index, n) {
+            UNIV_SQL_ADD_COL_DEFAULT
+        } else if comp && offsets.nth_sql_null(index, n) {
+            UNIV_SQL_NULL
+        } else {
+            offsets.nth_size(index, n) as u32
+        };
+        new.ext || old_len != new_len || offsets.nth_extern(index, n)
+    })
+}
+
+/// `row_upd_index_replace_new_col_vals_index_pos`: the new values of an update of this very index. The update learns
+/// which old values were stored externally. With `order_only` only the fields that are the key.
+pub fn row_upd_index_replace_new_col_vals_index_pos(
+    entry: &mut dtuple_t,
+    index: &dict_index_t,
+    update: &mut upd_t,
+    order_only: bool,
+) {
+    entry.info_bits = update.info_bits;
+    let n = if order_only { index.n_uniq } else { index.n_fields };
+    for i in 0..update.fields.len() {
+        let f = &mut update.fields[i];
+        if f.field_no < n.min(entry.n_fields()) {
+            f.ext_in_old = entry.fields[f.field_no].ext;
+            entry.copy_field(f.field_no, &update.vals, i);
+        }
+    }
+}
+
+/// Where a record of the clustered index has `DB_TRX_ID`: `row_get_trx_id_offset`
+pub fn row_get_trx_id_offset(index: &dict_index_t, offsets: &Offsets) -> usize {
+    if index.trx_id_offset != 0 {
+        return index.trx_id_offset;
+    }
+    let pos = index.get_sys_col_pos(DATA_TRX_ID).expect("a clustered index");
+    offsets.nth(index, pos).0
+}
+
+/// `row_upd_rec_sys_fields`
+pub fn row_upd_rec_sys_fields(
+    p: &mut [u8],
+    rec: usize,
+    index: &dict_index_t,
+    offsets: &Offsets,
+    trx_id: trx_id_t,
+    roll_ptr: roll_ptr_t,
+) {
+    let o = rec + row_get_trx_id_offset(index, offsets);
+    mach_write_to_6(p, o, trx_id);
+    mach_write_to_7(p, o + DATA_TRX_ID_LEN, roll_ptr);
+}
+
+/// `row_upd_index_entry_sys_field`
+pub fn row_upd_index_entry_sys_field(entry: &mut dtuple_t, index: &dict_index_t, typ: u32, val: u64) {
+    let pos = index.get_sys_col_pos(typ).expect("a clustered index");
+    let len = if typ == DATA_TRX_ID { 6 } else { DATA_ROLL_PTR_LEN };
+    entry.set_field(pos, Some(&val.to_be_bytes()[8 - len..]));
+}

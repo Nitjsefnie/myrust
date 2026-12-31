@@ -363,6 +363,7 @@ impl buf_pool_t {
             block,
             latch,
             modified: false,
+            has_level: false,
             not_send: PhantomData,
         })
     }
@@ -427,6 +428,7 @@ impl buf_pool_t {
             block,
             latch,
             modified: false,
+            has_level: false,
             not_send: PhantomData,
         })
     }
@@ -507,6 +509,7 @@ impl buf_pool_t {
             block,
             latch: RW_X_LATCH,
             modified: false,
+            has_level: false,
             not_send: PhantomData,
         };
         block.access_time.store(self.now(), Relaxed);
@@ -547,6 +550,8 @@ pub struct buf_page_guard {
     latch: u32,
     /// Written to since the last `note_modification()`
     modified: bool,
+    /// The check of the latching order knows of it.
+    has_level: bool,
     /// The thread owns the latch.
     not_send: PhantomData<*const ()>,
 }
@@ -609,8 +614,10 @@ impl buf_page_guard {
     }
 
     /// `buf_block_dbg_add_level`: what the page is, for the check of the latching order.
-    pub fn dbg_add_level(&self, level: latch_level_t) {
-        sync_check_lock(&raw const self.block.lock as usize, level);
+    pub fn dbg_add_level(&mut self, level: latch_level_t) {
+        if !std::mem::replace(&mut self.has_level, true) {
+            sync_check_lock(&raw const self.block.lock as usize, level);
+        }
     }
 
     pub fn is_modified(&self) -> bool {

@@ -7,6 +7,7 @@
 use std::sync::{Arc, OnceLock};
 
 use crate::data0type::*;
+use crate::fsp0fsp::fseg_header_t;
 use crate::sync0rw::*;
 use crate::sync0types::*;
 use crate::univ::*;
@@ -234,12 +235,16 @@ impl dict_table_def {
 pub struct dict_index_state {
     /// Guards the tree above its leaves.
     pub lock: rw_lock_t,
+    /// Headers of the segments of the leaves and of the other pages, as the root page has them: so nobody needs the
+    /// root for a page to be given out.
+    pub segs: OnceLock<[fseg_header_t; 2]>,
 }
 
 impl Default for dict_index_state {
     fn default() -> Self {
         dict_index_state {
             lock: rw_lock_t::new(SYNC_INDEX_TREE),
+            segs: OnceLock::new(),
         }
     }
 }
