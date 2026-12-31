@@ -11,6 +11,10 @@
     405,
     581
   ],
+  "crates/handler/src/lock_types.rs": [
+    556,
+    1403
+  ],
   "crates/handler/src/record.rs": [
     527,
     923
@@ -31,6 +35,10 @@
     1203,
     3532
   ],
+  "crates/item/src/buf.rs": [
+    381,
+    1200
+  ],
   "crates/item/src/context.rs": [
     775,
     1942
@@ -50,6 +58,14 @@
   "crates/mysqld/build.rs": [
     60,
     172
+  ],
+  "crates/mysqld/src/hooks.rs": [
+    1813,
+    2304
+  ],
+  "crates/mysqld/src/rnd.rs": [
+    133,
+    299
   ],
   "crates/mysqld/src/sys.rs": [
     668,
@@ -75,9 +91,17 @@
     404,
     1154
   ],
+  "crates/parser/src/parse_tree_items.rs": [
+    7127,
+    19457
+  ],
   "crates/parser/src/sql_mode.rs": [
     193,
     411
+  ],
+  "crates/parser/src/statement.rs": [
+    525,
+    838
   ],
   "crates/protocol/src/dispatcher.rs": [
     2094,
