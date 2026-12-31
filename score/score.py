@@ -133,11 +133,11 @@ def share(tests, times, i, n):
 
 
 def recorded():
-    """From the runs on MySQL: the milliseconds of each test, what passes, and the result of each combination that fails."""
+    """From the runs on MySQL: the milliseconds of each test, the combinations that pass, and the results of those that fail."""
     times, good, failed = {}, set(), {}
     for line in (HERE / "reference.tsv").read_text().splitlines():
-        test, _, ms = line.split("\t")
-        good.add(test)
+        test, combination, ms = line.split("\t")
+        good.add((test, combination))
         times[test] = times.get(test, 0) + int(ms)
     for line in (HERE / "left-out.tsv").read_text().splitlines():
         test, combination, status, ms, reason = line.split("\t", 4)
@@ -159,10 +159,11 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
     results = {}
     times, good, failed = recorded()
     if not tests:
+        passing = {test for test, _ in good}
         # It would only take that long again, and a second time when it is tried again.
-        stopped = {k: r for k, r in failed.items() if int(r[1]) >= LONG and k[0] not in good}
+        stopped = {k: r for k, r in failed.items() if int(r[1]) >= LONG and k[0] not in passing}
         times.update({test: 0 for test, _ in stopped})
-        tests = share(good if scored else every_test(base), times, *map(int, shard.split("/")))
+        tests = share(passing if scored else every_test(base), times, *map(int, shard.split("/")))
         results = {k: r for k, r in stopped.items() if k[0] in tests}
         tests = [t for t in tests if not any(t == k[0] for k in results)]
     out = out.resolve()
@@ -172,7 +173,7 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
     with open(f"{out}.log", "w", buffering=1) as log:
         left, on_disk = tests, False
         while left:
-            full, unset = False, set()
+            full, unset, before = False, set(), len(results)
             for chosen in selections(left, lists):
                 p = mtr(base, lists, memory, on_disk, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
                         # What it keeps of failed tests fills the memory that the servers need.
@@ -183,7 +184,11 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
                 for line in p.stdout:
                     log.write(line)
                     unset.update(UNSET.findall(line))
-                    full = full or bool(FULL.search(line))
+                    if not full and FULL.search(line):
+                        full = True
+                        if not on_disk:
+                            # Servers that wait for room would hold the runner until its time is over.
+                            subprocess.run(["docker", "kill", f"myrust-mtr-{os.getpid()}"], stdout=subprocess.DEVNULL, check=False)
                     m = RESULT.match(line)
                     if m and m["status"] in STATUS:
                         key = m["test"], (m["combination"] or "").strip("'")
@@ -192,10 +197,12 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
                         ms = int(m["ms"] or 1000 * (now - ended.get(m["worker"], start)) * (STATUS[m["status"]] == "fail"))
                         ended[m["worker"]] = now
                         # A test the runner tried again is written once for every try: one pass is a pass.
-                        before = results.get(key, ("", 0))
-                        if before[0] != "pass":
-                            results[key] = STATUS[m["status"]], int(before[1]) + ms, m["comment"].strip()
+                        earlier = results.get(key, ("", 0))
+                        if earlier[0] != "pass":
+                            results[key] = STATUS[m["status"]], int(earlier[1]) + ms, m["comment"].strip()
                 p.wait()
+                if full and not on_disk:
+                    break
             # A runner that lost a worker leaves tests out: they get another one, as long as that brings results.
             # One whose options need what this setup lacks ends the worker: it is named, and the rest goes on without it.
             seen = {test for test, _ in results}
@@ -204,17 +211,17 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
                 if variable:
                     results[t, ""] = "fail", 0, f"its .opt file needs {variable}, which the runner does not set"
                     seen.add(t)
-            again = [t for t in left if t not in seen]
-            if len(again) == len(left):
-                break
-            left = again
+            cut_short = {test for test, combination in good if (test, combination) not in results}
+            left = [t for t in left if t not in seen or t in cut_short]
             if full and not on_disk:
                 # The files of a few tests are larger than the memory, and fail those that run beside them, too.
                 # What fails on MySQL every time has had its run on the disk already.
                 on_disk = True
                 left = sorted({*left, *(k[0] for k, r in results.items() if r[0] == "fail" and k not in failed)} & {*tests})
-    for t in left:
-        results[t, ""] = "fail", "0", NO_RESULT
+            elif len(results) == before:
+                break
+    for t in {*left} - {test for test, _ in results}:
+        results[t, ""] = "fail", 0, NO_RESULT
     with open(out, "w") as f:
         for (test, combination), rest in sorted(results.items()):
             print(test, combination, *rest, sep="\t", file=f)

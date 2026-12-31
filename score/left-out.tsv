@@ -471,7 +471,7 @@ binlog_nogtid.compression_non_trans	mix	skip	0	Doesn't support --binlog-format =
 binlog_nogtid.compression_non_trans	stmt	skip	0	Doesn't support --binlog-format = 'statement'
 classic_hashing.fips		skip	0	The OpenSSL library in use is not built with FIPS module support.
 clone.ddl_alter_copy		skip	0	Test requires 'have_debug_sync'
-clone.ddl_alter_inplace		fail	0	the runner gave no result
+clone.ddl_alter_inplace		skip	0	Test requires 'have_debug_sync'
 clone.ddl_basic		skip	0	Test requires 'have_debug_sync'
 clone.ddl_compress		skip	0	Test requires 'have_debug_sync'
 clone.ddl_compress_encrypt		skip	0	Test requires 'have_debug_sync'
@@ -507,9 +507,9 @@ clone.remote_boundary		skip	0	Test requires 'have_debug_sync'
 clone.remote_compress		skip	0	Test requires 'have_debug_sync'
 clone.remote_ddl_alter_copy		skip	0	Test requires 'have_debug_sync'
 clone.remote_ddl_alter_inplace		skip	0	Test requires 'have_debug_sync'
-clone.remote_ddl_basic		fail	0	the runner gave no result
+clone.remote_ddl_basic		skip	0	Test requires 'have_debug_sync'
 clone.remote_ddl_basic_restart		skip	0	Test needs debug binaries.
-clone.remote_ddl_compress		fail	0	the runner gave no result
+clone.remote_ddl_compress		skip	0	Test requires 'have_debug_sync'
 clone.remote_ddl_compress_encrypt		skip	0	Test requires 'have_debug_sync'
 clone.remote_ddl_encrypt		skip	0	Test requires 'have_debug_sync'
 clone.remote_ddl_mix		skip	0	Test requires 'have_debug_sync'
@@ -581,22 +581,22 @@ encryption.rename_table		skip	0	Test needs debug binaries.
 encryption.tablespace		skip	0	Test needs debug binaries.
 encryption.tablespace_with_tables		skip	0	Test needs debug binaries.
 encryption.upgrade		skip	0	Test needs debug binaries.
-engines/rr_trx.init_innodb		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_c_count_not_zero		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_c_stats		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_i_40-44		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_id_3		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_id_900		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_insert_select_2		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_iud_rollback-multi-50		fail	6000	fails on MySQL itself in this setup
-engines/rr_trx.rr_replace_7-8		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_s_select-uncommitted		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_sc_select-limit-nolimit_4		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_sc_select-same_2		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_sc_sum_total		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_u_10-19		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_u_10-19_nolimit		fail	4000	fails on MySQL itself in this setup
-engines/rr_trx.rr_u_4		fail	4000	fails on MySQL itself in this setup
+engines/rr_trx.init_innodb		fail	6861	fails on MySQL itself in this setup
+engines/rr_trx.rr_c_count_not_zero		fail	6419	fails on MySQL itself in this setup
+engines/rr_trx.rr_c_stats		fail	6521	fails on MySQL itself in this setup
+engines/rr_trx.rr_i_40-44		fail	6220	fails on MySQL itself in this setup
+engines/rr_trx.rr_id_3		fail	6612	fails on MySQL itself in this setup
+engines/rr_trx.rr_id_900		fail	6230	fails on MySQL itself in this setup
+engines/rr_trx.rr_insert_select_2		fail	6546	fails on MySQL itself in this setup
+engines/rr_trx.rr_iud_rollback-multi-50		fail	6205	fails on MySQL itself in this setup
+engines/rr_trx.rr_replace_7-8		fail	6244	fails on MySQL itself in this setup
+engines/rr_trx.rr_s_select-uncommitted		fail	6868	fails on MySQL itself in this setup
+engines/rr_trx.rr_sc_select-limit-nolimit_4		fail	6593	fails on MySQL itself in this setup
+engines/rr_trx.rr_sc_select-same_2		fail	6432	fails on MySQL itself in this setup
+engines/rr_trx.rr_sc_sum_total		fail	6613	fails on MySQL itself in this setup
+engines/rr_trx.rr_u_10-19		fail	6570	fails on MySQL itself in this setup
+engines/rr_trx.rr_u_10-19_nolimit		fail	6230	fails on MySQL itself in this setup
+engines/rr_trx.rr_u_4		fail	6856	fails on MySQL itself in this setup
 federated.federated_bug_25714		skip	0	Need bug25714 test program
 federated.federated_bug_33500956		skip	0	Test needs debug binaries.
 federated.federated_bug_33962357		skip	0	Test needs debug binaries.
@@ -808,7 +808,7 @@ group_replication.gr_logged_view_change_events		skip	0	Test needs debug binaries
 group_replication.gr_lower_case_table_names_different		skip	0	Test requires 'have_debug_sync'
 group_replication.gr_lower_version_member		skip	0	Test needs debug binaries.
 group_replication.gr_majority_loss_5_to_2_recovery		skip	0	Test requires 'have_debug_sync'
-group_replication.gr_majority_loss_restored_after_timeout		fail	204000	Found warnings/errors in error log file!
+group_replication.gr_majority_loss_restored_after_timeout		fail	213808	Found warnings/errors in error log file!
 group_replication.gr_max_group_size		skip	0	Test needs debug binaries.
 group_replication.gr_mem_cnt_sql_keys		skip	0	Test needs debug binaries.
 group_replication.gr_member_actions_enable_disable_errors_2		skip	0	Test needs debug binaries.
@@ -1049,7 +1049,7 @@ group_replication.gr_stop_with_gtid_gaps_applier		skip	0	Test requires 'have_deb
 group_replication.gr_stop_with_gtid_gaps_applier_no_vcle		skip	0	Test requires 'have_debug_sync'
 group_replication.gr_stop_with_running_channel		skip	0	Test requires 'have_debug_sync'
 group_replication.gr_super_read_only_version_module		skip	0	Test needs debug binaries.
-group_replication.gr_suspect_member_resumes_after_crash_join_retries		fail	126000	Found warnings/errors in error log file!
+group_replication.gr_suspect_member_resumes_after_crash_join_retries		fail	137652	Found warnings/errors in error log file!
 group_replication.gr_switch_primary_timeout_begin_transactions_rollback		skip	0	Test requires 'have_debug_sync'
 group_replication.gr_switch_primary_timeout_channel_data		skip	0	Test requires 'have_debug_sync'
 group_replication.gr_switch_primary_timeout_client_disconnect		skip	0	Test requires 'have_debug_sync'
@@ -1108,7 +1108,7 @@ innodb.alter_rename_files		skip	0	Test needs debug binaries.
 innodb.alter_table_rebuild_duplicate_record		skip	0	Test needs debug binaries.
 innodb.alter_table_rebuild_missing_record		skip	0	Test needs debug binaries.
 innodb.alter_table_update_primary_key		skip	0	Test needs debug binaries.
-innodb.alter_tablespace_partition		fail	8000	fails on MySQL itself in this setup
+innodb.alter_tablespace_partition		fail	8952	fails on MySQL itself in this setup
 innodb.atomic_rename_debug_database		skip	0	Test needs debug binaries.
 innodb.atomic_truncate_crash		skip	0	Test needs debug binaries.
 innodb.attachable_trx		skip	0	Test needs debug binaries.
@@ -1151,7 +1151,7 @@ innodb.create_table		skip	0	Test needs debug binaries.
 innodb.create_table_select		skip	0	Test requires 'have_debug_sync'
 innodb.create_table_sys_tablespace_extend		skip	0	Test needs debug binaries.
 innodb.create_tablespace_debug		skip	0	Test needs debug binaries.
-innodb.create_tablespace_partition		fail	6000	fails on MySQL itself in this setup
+innodb.create_tablespace_partition		fail	4194	fails on MySQL itself in this setup
 innodb.dblwr_disable		skip	0	Test needs debug binaries.
 innodb.dblwr_encrypt		skip	0	Test needs debug binaries.
 innodb.dblwr_encrypt_recover		skip	0	Test needs debug binaries.
@@ -1222,7 +1222,7 @@ innodb.ibuf_sys_tablespace_extend		skip	0	Test needs debug binaries.
 innodb.ibuf_with_validate_tablespace		skip	0	Test needs debug binaries.
 innodb.implicit_to_explicit_conversion		skip	0	Test requires 'have_debug_sync'
 innodb.import_cfg		skip	0	Test needs debug binaries.
-innodb.import_compress_encrypt		fail	12000	fails on MySQL itself in this setup
+innodb.import_compress_encrypt		fail	13533	fails on MySQL itself in this setup
 innodb.import_compress_no_punch_hole		skip	0	Test requires 'no Punch hole support'
 innodb.import_tablespace_page_corrupt		skip	0	Test needs debug binaries.
 innodb.index-create-dml-rollback		skip	0	Test requires 'have_debug_sync'
@@ -1315,7 +1315,7 @@ innodb.instant_ddl_import_partition_debug		skip	0	Test needs debug binaries.
 innodb.instant_ddl_index_log_version		skip	0	Test needs debug binaries.
 innodb.instant_ddl_misc		skip	0	Test needs debug binaries.
 innodb.instant_ddl_recovery_debug		skip	0	Test needs debug binaries.
-innodb.instant_ddl_recovery_old		fail	10000	fails on MySQL itself in this setup
+innodb.instant_ddl_recovery_old		fail	11141	fails on MySQL itself in this setup
 innodb.instant_ddl_rollback_debug		skip	0	Test needs debug binaries.
 innodb.instant_ddl_update_debug		skip	0	Test needs debug binaries.
 innodb.instant_ddl_upgrade_debug		skip	0	Test needs debug binaries.
@@ -1396,7 +1396,7 @@ innodb.minrecflag		skip	0	Test needs debug binaries.
 innodb.mixed_case_1		skip	0	Test requires 'lower_case_table_names = 1'
 innodb.mixed_case_2		skip	0	Test requires 'lower_case_table_names = 2'
 innodb.monitor_restart		skip	0	Test needs debug binaries.
-innodb.multi_value_basic		fail	12000	fails on MySQL itself in this setup
+innodb.multi_value_basic		fail	18468	fails on MySQL itself in this setup
 innodb.multi_value_debug		skip	0	Test needs debug binaries.
 innodb.multi_value_index_merge_mvcc		skip	0	Test needs debug binaries.
 innodb.mvcc_cache		skip	0	Test needs debug binaries.
@@ -1413,7 +1413,7 @@ innodb.parallel_read		skip	0	Test needs debug binaries.
 innodb.parallel_read_1		skip	0	Test needs debug binaries.
 innodb.parallel_read_kill		skip	0	Test needs debug binaries.
 innodb.partition_debug		skip	0	Test needs debug binaries.
-innodb.portability_tablespace_linux		fail	8000	fails on MySQL itself in this setup
+innodb.portability_tablespace_linux		fail	9356	fails on MySQL itself in this setup
 innodb.portability_tablespace_windows		skip	0	Need windows
 innodb.records_in_range		skip	0	Test needs debug binaries.
 innodb.recovery_ibuf_redo_overflow		skip	0	Test needs debug binaries.
@@ -1431,9 +1431,9 @@ innodb.sdi_fail		skip	0	Test needs debug binaries.
 innodb.session_temp_tablespaces		skip	0	Test needs debug binaries.
 innodb.shutdown_threads		skip	0	Test needs debug binaries.
 innodb.skip_locked_nowait		skip	0	Test needs debug binaries.
-innodb.slow_shutdown		fail	6000	fails on MySQL itself in this setup
+innodb.slow_shutdown		fail	4733	fails on MySQL itself in this setup
 innodb.strict_checksum		skip	0	Test needs debug binaries.
-innodb.subpartition		fail	4000	fails on MySQL itself in this setup
+innodb.subpartition		fail	3339	fails on MySQL itself in this setup
 innodb.table_compress		skip	0	Test needs debug binaries.
 innodb.table_encrypt_1		skip	0	Test needs debug binaries.
 innodb.table_encrypt_4		skip	0	Test needs debug binaries.
@@ -1461,7 +1461,7 @@ innodb.tablespace_truncate_stress_debug		skip	0	Test needs debug binaries.
 innodb.temptable_write_row		skip	0	Test needs debug binaries.
 innodb.too_many_concurrent_trxs		skip	0	Test needs debug binaries.
 innodb.transportable_tbsp-debug		skip	0	Test needs debug binaries.
-innodb.truncate		fail	4000	fails on MySQL itself in this setup
+innodb.truncate		fail	3263	fails on MySQL itself in this setup
 innodb.truncate_debug		skip	0	Test needs debug binaries.
 innodb.trx_cleanup_at_startup		skip	0	Test needs debug binaries.
 innodb.undetected_deadlock		skip	0	Test requires 'have_debug_sync'
@@ -1532,18 +1532,18 @@ innodb_gis.rtree_split		skip	0	Test needs debug binaries.
 innodb_gis.rtree_split_geographic		skip	0	Test needs debug binaries.
 innodb_gis.types		skip	0	Test needs debug binaries.
 innodb_gis.update_root		skip	0	Test needs debug binaries.
-innodb_stress.innodb_bigstress		fail	48000	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_blob		fail	70000	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_blob_nocompress		fail	76000	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_nocompress		fail	26000	fails on MySQL itself in this setup
+innodb_stress.innodb_bigstress		fail	34231	fails on MySQL itself in this setup
+innodb_stress.innodb_bigstress_blob		fail	106702	fails on MySQL itself in this setup
+innodb_stress.innodb_bigstress_blob_nocompress		fail	104778	fails on MySQL itself in this setup
+innodb_stress.innodb_bigstress_nocompress		fail	26815	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress		fail	570000	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_blob		fail	824000	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_blob_nocompress		fail	836000	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_nocompress		fail	386000	fails on MySQL itself in this setup
-innodb_stress.innodb_stress		fail	6000	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_blob		fail	8000	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_blob_nocompress		fail	10000	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_nocompress		fail	6000	fails on MySQL itself in this setup
+innodb_stress.innodb_stress		fail	8605	fails on MySQL itself in this setup
+innodb_stress.innodb_stress_blob		fail	12683	fails on MySQL itself in this setup
+innodb_stress.innodb_stress_blob_nocompress		fail	13806	fails on MySQL itself in this setup
+innodb_stress.innodb_stress_nocompress		fail	7213	fails on MySQL itself in this setup
 innodb_undo.purge_on_replica		skip	0	Test needs debug binaries.
 innodb_undo.truncate		skip	0	Test needs debug binaries.
 innodb_undo.truncate_explicit		skip	0	Test needs debug binaries.
@@ -1580,7 +1580,7 @@ json_ndb.json_functions_ndb		skip	0	ndbcluster disabled
 json_ndb.json_group_concat_ndb		skip	0	ndbcluster disabled
 json_ndb.json_insert_ndb		skip	0	ndbcluster disabled
 large_tests.alter_table		fail	3600000	timeout after 1800 seconds
-lock_order.cycle		fail	6000	fails on MySQL itself in this setup
+lock_order.cycle		fail	12137	fails on MySQL itself in this setup
 main.all_persisted_variables		skip	0	Test needs debug binaries.
 main.alter_debug		skip	0	Test needs debug binaries.
 main.alter_sync		skip	0	Test requires 'have_debug_sync'
@@ -1594,7 +1594,7 @@ main.archive_debug		skip	0	Test needs debug binaries.
 main.archive_plugin		skip	0	archive plugin not available
 main.atomic_create_schema		skip	0	Test needs debug binaries.
 main.atomic_drop_schema		skip	0	Test needs debug binaries.
-main.basedir		fail	24000	fails on MySQL itself in this setup
+main.basedir		fail	23303	fails on MySQL itself in this setup
 main.blackhole_plugin		skip	0	blackhole plugin not available;
 main.bug12368203		skip	0	Doesn't support --binlog-format = 'STATEMENT'
 main.bug39022		skip	0	Test cannot run with binlog_format ROW
@@ -1618,9 +1618,9 @@ main.dd_schema_definition_after_upgrade_80_debug		skip	0	Test needs debug binari
 main.dd_schema_definition_debug		skip	0	Test needs debug binaries.
 main.dd_table_access		skip	0	Test needs debug binaries.
 main.dd_upgrade_ci		skip	0	Test requires 'case_insensitive_file_system'
-main.dd_upgrade_cs		fail	8000	fails on MySQL itself in this setup
+main.dd_upgrade_cs		fail	7837	fails on MySQL itself in this setup
 main.dd_upgrade_error_ci		skip	0	Test requires 'case_insensitive_file_system'
-main.dd_upgrade_error_cs		fail	16000	fails on MySQL itself in this setup
+main.dd_upgrade_error_cs		fail	14679	fails on MySQL itself in this setup
 main.dd_upgrade_error_debug		skip	0	Test needs debug binaries.
 main.dd_view_columns_debug		skip	0	Test needs debug binaries.
 main.debug_sync		skip	0	Test requires 'have_debug_sync'
@@ -1636,7 +1636,7 @@ main.error_simulation		skip	0	Test needs debug binaries.
 main.event_upgrade		skip	0	Test needs debug binaries.
 main.events_bugs_debug		skip	0	Test needs debug binaries.
 main.events_sql_mode		skip	0	Test needs debug binaries.
-main.execution_constants		fail	22000	fails on MySQL itself in this setup
+main.execution_constants		fail	11960	fails on MySQL itself in this setup
 main.explain_dml		skip	0	Test needs debug binaries.
 main.explain_for_connection_crash		skip	0	Test requires 'have_debug_sync'
 main.explain_for_connection_small_json		skip	0	Test needs debug binaries.
@@ -1748,12 +1748,12 @@ main.non_table_atomic_ddl		skip	0	Test needs debug binaries.
 main.optimizer_debug_sync		skip	0	Test requires 'have_debug_sync'
 main.order_by_limit		skip	0	Test requires 'have_debug_sync'
 main.outfile_fsync_debug		skip	0	Test needs debug binaries.
-main.parser		fail	6000	fails on MySQL itself in this setup
+main.parser		fail	6094	fails on MySQL itself in this setup
 main.partition_debug		skip	0	Test needs debug binaries.
 main.partition_debug_sync		skip	0	Test needs debug binaries.
 main.partition_debug_sync_stmt		skip	0	Test needs debug binaries.
 main.partition_locking_ps_protocol		skip	0	Need ps-protocol
-main.partition_prefixkey_upgrade		fail	8000	fails on MySQL itself in this setup
+main.partition_prefixkey_upgrade		fail	5437	fails on MySQL itself in this setup
 main.partition_sync		skip	0	Test needs debug binaries.
 main.per_thread_connection_handler		skip	0	Test needs debug binaries.
 main.perror-win		skip	0	Need windows
@@ -1764,7 +1764,7 @@ main.print_stacktrace		skip	0	Test needs debug binaries.
 main.ps_1general_ci		skip	0	Test requires 'case_insensitive_file_system'
 main.query_expression_debug		skip	0	Test needs debug binaries.
 main.range_debug		skip	0	Test needs debug binaries.
-main.read_only_ddl		fail	48000	fails on MySQL itself in this setup
+main.read_only_ddl		fail	46091	fails on MySQL itself in this setup
 main.rename_debug		skip	0	Test needs debug binaries.
 main.rename_debug_myisam		skip	0	Test needs debug binaries.
 main.rename_sync		skip	0	Test requires 'have_debug_sync'
@@ -1821,7 +1821,7 @@ main.trigger_debug		skip	0	Test needs debug binaries.
 main.trigger_mdl		skip	0	Test needs debug binaries.
 main.truncate_coverage		skip	0	Test requires 'have_debug_sync'
 main.truncate_debug		skip	0	Test needs debug binaries.
-main.upgrade_with_float_auto_increment		fail	10000	fails on MySQL itself in this setup
+main.upgrade_with_float_auto_increment		fail	12390	fails on MySQL itself in this setup
 main.user_account_password_lock_dbug		skip	0	Test needs debug binaries.
 main.validate_password_component		skip	0	Test needs debug binaries.
 main.validate_password_component_random_password		skip	0	Test needs debug binaries.
@@ -1865,7 +1865,7 @@ main.xa_rollback_failure_before_rollback_engines_mmap		skip	0	Test needs debug b
 main.xa_rollback_failure_before_rollback_tc		skip	0	Test needs debug binaries.
 main.xa_rollback_failure_before_rollback_tc_mmap		skip	0	Test needs debug binaries.
 main.xml_report_invalid_chars		skip	0	Characters replaced in --xml-report: ' " < > &
-max_parts.innodb-import-partition-1		fail	172000	fails on MySQL itself in this setup
+max_parts.innodb-import-partition-1		fail	179963	fails on MySQL itself in this setup
 max_parts.innodb_partition_open_files_limit		skip	0	Need open_files_limit to be lower than 1025
 multi_factor_authentication.webauth_authentication_option_tracker		fail	0	its .opt file needs OPTION_TRACKER_OPT, which the runner does not set
 multi_factor_authentication.webauthn_authentication		skip	0	Test needs debug binaries.
@@ -2582,7 +2582,7 @@ perfschema.show_plugin		skip	0	Test requires 'have_debug_sync'
 perfschema.socket_instances_func_win		skip	0	Need windows
 perfschema.sorting_data_locks		skip	0	Test requires 'have_debug_sync'
 perfschema.telemetry_traces_prepared_stmt		skip	0	Need ps-protocol
-perfschema.threads_history		fail	4000	fails on MySQL itself in this setup
+perfschema.threads_history		fail	3214	fails on MySQL itself in this setup
 perfschema.threads_mysql_freebsd		skip	0	Needs FreeBSD
 perfschema.threads_mysql_windows		skip	0	Need windows
 perfschema.transaction_gtid		skip	0	Test requires 'have_debug_sync'
@@ -3638,7 +3638,7 @@ rpl_gtid.rpl_gtid_only_start_replica_after_clone	mix	skip	0	Doesn't support --bi
 rpl_gtid.rpl_gtid_only_start_replica_after_clone	stmt	skip	0	Doesn't support --binlog-format = 'statement'
 rpl_gtid.rpl_gtid_parallel_pitr	mix	skip	0	Doesn't support --binlog-format = 'mixed'
 rpl_gtid.rpl_gtid_parallel_pitr	stmt	skip	0	Doesn't support --binlog-format = 'statement'
-rpl_gtid.rpl_gtid_perfschema_applier_xa_status	mix	fail	84000	fails on MySQL itself in this setup
+rpl_gtid.rpl_gtid_perfschema_applier_xa_status	mix	fail	84488	fails on MySQL itself in this setup
 rpl_gtid.rpl_gtid_perfschema_applier_xa_status	row	skip	0	Doesn't support --binlog-format = 'row'
 rpl_gtid.rpl_gtid_perfschema_applier_xa_status	stmt	skip	0	Doesn't support --binlog-format = 'statement'
 rpl_gtid.rpl_gtid_purged_fail_to_connect		skip	0	Test needs debug binaries.
@@ -4011,7 +4011,7 @@ rpl_nogtid.rpl_perfschema_applier_status_by_worker	row	skip	0	Doesn't support --
 rpl_nogtid.rpl_perfschema_applier_status_by_worker	stmt	skip	0	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_perfschema_applier_status_by_worker_slave_skip_counter_mts	mix	skip	0	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_perfschema_applier_status_by_worker_slave_skip_counter_mts	stmt	skip	0	Doesn't support --binlog-format = 'statement'
-rpl_nogtid.rpl_perfschema_applier_xa_status_check	mix	fail	84000	fails on MySQL itself in this setup
+rpl_nogtid.rpl_perfschema_applier_xa_status_check	mix	fail	86656	fails on MySQL itself in this setup
 rpl_nogtid.rpl_perfschema_applier_xa_status_check	row	skip	0	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_perfschema_applier_xa_status_check	stmt	skip	0	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_priv_checks_user_minimal	mix	skip	0	Doesn't support --binlog-format = 'mixed'
@@ -4134,7 +4134,7 @@ secondary_engine.load_debug		skip	0	Test needs debug binaries.
 secondary_engine.plan_cost_debug		skip	0	Test needs debug binaries.
 secondary_engine.query_preparation_debug		skip	0	Test needs debug binaries.
 service_udf_registration.udf_registration		skip	0	Test requires 'have_debug_sync'
-special.innodb_dedicated_server		fail	44000	fails on MySQL itself in this setup
+special.innodb_dedicated_server		fail	47221	fails on MySQL itself in this setup
 special.innodb_dedicated_server_gcov		skip	0	Test requires 'debug_dedicated'
 special.innodb_dedicated_server_no_o_direct_no_fsync		skip	0	Test requires 'not to be run on linux'
 sys_vars.debug_a_global_flagset_basic		skip	0	Test needs debug binaries.
@@ -4200,7 +4200,7 @@ sys_vars.sysvars_with_aliases_64bit_debug		skip	0	Test needs debug binaries.
 sys_vars.tmpdir_basic_debug		skip	0	Test needs debug binaries.
 sysschema.v_schema_auto_increment_columns_ci		skip	0	Test requires 'case_insensitive_file_system'
 sysschema.v_schema_redundant_indexes_ci		skip	0	Test requires 'case_insensitive_file_system'
-sysschema.v_wait_classes_global_by_avg_latency		fail	4000	fails on MySQL itself in this setup
+sysschema.v_wait_classes_global_by_avg_latency		fail	3624	fails on MySQL itself in this setup
 test_services.test_execute_prepared_statement		skip	0	Test needs debug binaries.
 test_services.test_execute_regular_statement		skip	0	Test needs debug binaries.
 test_services.test_mysql_command_services_component		skip	0	Test needs debug binaries.
