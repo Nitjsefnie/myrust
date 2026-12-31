@@ -269,6 +269,8 @@ pub struct Thd {
     pub is_ignore: bool,
     /// The statement is INSERT or REPLACE, of values or of a query (`lex->sql_command`).
     pub is_insert: bool,
+    /// `thd_in_lock_tables`: LOCK TABLES is running.
+    pub in_lock_tables: bool,
     /// `get_transaction()->cannot_safely_rollback(STMT)`: the statement has changed a table without transactions.
     pub cannot_safely_rollback_stmt: bool,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
@@ -368,6 +370,7 @@ impl Thd {
             num_truncated_fields: 0,
             is_ignore: false,
             is_insert: false,
+            in_lock_tables: false,
             cannot_safely_rollback_stmt: false,
             strict_error_handler: false,
             client_capabilities: 0,
