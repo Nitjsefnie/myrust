@@ -126,7 +126,7 @@ impl ArgComparator {
                     bytes = &bytes[..cs.lengthsp(bytes)];
                 }
                 let start = out.len() + 4;
-                out.resize(start + cs.strnxfrmlen(bytes.len().max(1)), 0);
+                out.resize(start + cs.strnxfrmlen(bytes.len().max(1) * cs.mbmaxlen as usize), 0);
                 let length = cs.strnxfrm(&mut out[start..], bytes.len() as u32, bytes, 0);
                 out.truncate(start + length);
                 out[start - 4..start].copy_from_slice(&(length as u32).to_le_bytes());

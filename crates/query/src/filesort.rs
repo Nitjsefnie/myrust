@@ -69,7 +69,7 @@ fn make_sortkey_from_item(cx: &mut EvalContext, id: ItemId, out: &mut Vec<u8>) -
             }
             let start = out.len();
             let max = cx.thd.variables.max_sort_length as usize;
-            out.resize(start + cs.strnxfrmlen(bytes.len().max(1)), 0);
+            out.resize(start + cs.strnxfrmlen(bytes.len().max(1) * cs.mbmaxlen as usize), 0);
             let length = cs.strnxfrm(&mut out[start..], bytes.len() as u32, bytes, 0);
             out.truncate(start + length.min(max));
         }
