@@ -86,10 +86,10 @@ impl Handler for NoRows {
         Ok(())
     }
     fn rnd_init(&mut self, _: &mut HaContext, _: bool) -> HaResult<()> {
-        Err(HaError::UNSUPPORTED)
+        Ok(())
     }
     fn rnd_next(&mut self, _: &mut HaContext, _: &mut Record) -> HaResult<()> {
-        Err(HaError::UNSUPPORTED)
+        Err(HaError::END_OF_FILE)
     }
     fn rnd_pos(&mut self, _: &mut HaContext, _: &mut Record, _: &[u8]) -> HaResult<()> {
         Err(HaError::UNSUPPORTED)

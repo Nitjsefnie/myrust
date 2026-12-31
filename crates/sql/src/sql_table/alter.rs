@@ -1,0 +1,1038 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_table.cc (mysql_alter_table, mysql_prepare_alter_table, prepare_fields_and_keys,
+// copy_data_between_tables), sql/parse_tree_nodes.cc (PT_alter_table_…, PT_create_index_stmt, PT_drop_index_stmt).
+
+//! ALTER TABLE, CREATE INDEX and DROP INDEX: a new table that takes over the rows, or a new description of the same one.
+
+use super::create::{check_constraint_names, check_engine, end_statement, prepare_check_constraints, table_definition};
+use super::foreign_key::adjust_fk_children_after_parent_def_change;
+use super::prepare::Prepare;
+use super::rename::mysql_rename_table;
+use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
+use crate::handler::*;
+use crate::lock::{lock_fk_tables, lock_table_names};
+use crate::sql_alter::*;
+use crate::sql_base::find_temporary_table;
+use crate::table::{TableName, same_ident, table_name};
+use crate::value_generator::{DefaultLiteral, Source, StatementItems};
+use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec};
+use dd::dd_table_share::open_table_def;
+use dd::{AbstractTable, DictionaryClient, EnumConstraintState, Table, TableHidden};
+use errors::*;
+use handler::*;
+use item::{Saving, field_conv};
+use parser::{
+    AlterFlags, AlterTableActions, AlterTableAlgorithm, KeyType, PtAlterTableStmt, PtCreateIndexStmt, PtDdlTableOption,
+    PtDropIndexStmt,
+};
+use session::query_options::OPTION_NO_FOREIGN_KEY_CHECKS;
+use session::sql_mode::MODE_NO_AUTO_VALUE_ON_ZERO;
+use session::stages::stage_copy_to_tmp_table;
+use session::{CheckFields, Reported, Thd};
+use std::sync::Arc;
+use strings::CharsetInfo;
+
+/// CREATE INDEX: `Sql_cmd_create_index`
+pub fn create_index(thd: &mut Thd, text: &[u8], stmt: PtCreateIndexStmt) -> Result<(), Reported> {
+    let name = table_name(thd, &stmt.table_ident)?;
+    let (mut items, mut info) = (StatementItems::new(text), AlterInfo::default());
+    let key_name = Some(&stmt.name);
+    info.setup_index(
+        thd,
+        &mut items,
+        stmt.keytype,
+        key_name,
+        stmt.type_,
+        stmt.columns,
+        stmt.options,
+    )?;
+    let altered = mysql_alter_table(thd, &name, None, CreateInfo::default(), info, items, stmt.flags);
+    end_alter(thd, altered)
+}
+
+/// DROP INDEX: `Sql_cmd_drop_index`
+pub fn drop_index(thd: &mut Thd, text: &[u8], stmt: PtDropIndexStmt) -> Result<(), Reported> {
+    let name = table_name(thd, &stmt.table_ident)?;
+    let mut info = AlterInfo::default();
+    info.drop_list.push((DropType::Key, utf8(&stmt.index_name)));
+    info.flags = ALTER_DROP_INDEX;
+    let items = StatementItems::new(text);
+    let altered = mysql_alter_table(thd, &name, None, CreateInfo::default(), info, items, stmt.flags);
+    end_alter(thd, altered)
+}
+
+fn utf8(s: &[u8]) -> String {
+    String::from_utf8_lossy(s).into_owned()
+}
+
+/// ALTER TABLE
+pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result<(), Reported> {
+    let name = table_name(thd, &stmt.table_name)?;
+    let not_supported = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
+    let AlterTableActions::List(actions) = stmt.actions else {
+        return not_supported(thd, "this ALTER TABLE");
+    };
+    let (mut items, mut info) = (StatementItems::new(text), AlterInfo::default());
+    let mut create_info = CreateInfo::default();
+    let mut new_name = None;
+    for action in actions {
+        use PtDdlTableOption as A;
+        let mut drop = |kind, name: &[u8], flag| {
+            info.drop_list.push((kind, utf8(name)));
+            info.flags |= flag;
+        };
+        match action {
+            A::DropColumn(name) => drop(DropType::Column, &name, ALTER_DROP_COLUMN),
+            A::DropForeignKey(name) => drop(DropType::ForeignKey, &name, DROP_FOREIGN_KEY),
+            A::DropKey(name) => drop(DropType::Key, &name, ALTER_DROP_INDEX),
+            A::DropCheckConstraint(name) => drop(DropType::CheckConstraint, &name, DROP_CHECK_CONSTRAINT),
+            A::DropConstraint(name) => drop(DropType::AnyConstraint, &name, DROP_ANY_CONSTRAINT),
+            A::AddColumn(column) => {
+                info.flags |= ALTER_ADD_COLUMN;
+                info.add_column(thd, &mut items, &name, *column)?;
+            }
+            A::AddColumns(elements) => {
+                info.flags |= ALTER_ADD_COLUMN;
+                for element in elements {
+                    info.add_element(thd, &mut items, &name, element)?;
+                }
+            }
+            A::AddConstraint(constraint) => info.add_constraint(thd, &mut items, &name, *constraint)?,
+            A::ChangeColumn(change) => {
+                info.flags |= ALTER_CHANGE_COLUMN;
+                let after = match change.opt_place {
+                    parser::OptPlace::None => None,
+                    parser::OptPlace::First => Some(String::new()),
+                    parser::OptPlace::After(name) => Some(utf8(&name)),
+                };
+                let (old, new) = (utf8(&change.old_name), utf8(&change.new_name));
+                let def = info.read_field_def(thd, &mut items, &new, change.field_def)?;
+                info.add_field(thd, &mut items, &new, def, Some(&old), after)?;
+            }
+            A::EnableKeys(_) => info.flags |= ALTER_KEYS_ONOFF,
+            A::SetDefault { name, expr, .. } => {
+                let change = expr.map_or(AlterColumn::DropDefault, AlterColumn::SetDefault);
+                info.alter_list.push((utf8(&name), change));
+                info.flags |= ALTER_CHANGE_COLUMN_DEFAULT;
+            }
+            A::SetMaskingPolicyName { name, policy_name } => {
+                let policy = policy_name.map(|p| utf8(&p));
+                info.alter_list.push((utf8(&name), AlterColumn::MaskingPolicy(policy)));
+            }
+            A::ColumnVisibility { name, is_visible } => {
+                info.alter_list.push((utf8(&name), AlterColumn::Visible(is_visible)));
+                info.flags |= ALTER_COLUMN_VISIBILITY;
+            }
+            A::IndexVisible { name, is_visible } => {
+                info.alter_index_visibility_list.push((utf8(&name), is_visible));
+                info.flags |= ALTER_INDEX_VISIBILITY;
+            }
+            A::EnforceCheckConstraint { name, is_enforced } => {
+                let change = (DropType::CheckConstraint, utf8(&name), is_enforced);
+                info.alter_constraint_enforcement_list.push(change);
+            }
+            A::EnforceConstraint { name, is_enforced } => {
+                let change = (DropType::AnyConstraint, utf8(&name), is_enforced);
+                info.alter_constraint_enforcement_list.push(change);
+            }
+            A::Rename(ident) => {
+                new_name = Some(table_name(thd, &ident)?);
+                info.flags |= ALTER_RENAME;
+            }
+            A::RenameKey { from, to } => {
+                info.alter_rename_key_list.push((utf8(&from), utf8(&to)));
+                info.flags |= ALTER_RENAME_INDEX;
+            }
+            A::RenameColumn { from, to } => {
+                info.alter_rename_column_list.push((utf8(&from), utf8(&to)));
+                info.flags |= ALTER_CHANGE_COLUMN;
+            }
+            A::ConvertToCharset { charset, collation } => {
+                let default = || thd.variables.collation_database.get();
+                let Some(cs) = collation.or(charset).or_else(default) else {
+                    return not_supported(thd, "this character set");
+                };
+                (create_info.info.table_charset, create_info.info.default_table_charset) = (Some(cs), Some(cs));
+                create_info.info.used_fields |= HA_CREATE_USED_CHARSET | HA_CREATE_USED_DEFAULT_CHARSET;
+                if collation.is_some() {
+                    create_info.info.used_fields |= HA_CREATE_USED_DEFAULT_COLLATE;
+                }
+                info.flags |= ALTER_OPTIONS;
+            }
+            A::Force => info.flags |= ALTER_RECREATE,
+            A::Option(option) => create_info.add_option(thd, &mut info, option)?,
+            A::Order(_) => return not_supported(thd, "ALTER TABLE ... ORDER BY"),
+            A::PartitionBy(_) | A::RemovePartitioning => return not_supported(thd, "partitioned tables"),
+        }
+    }
+    let altered = mysql_alter_table(thd, &name, new_name, create_info, info, items, stmt.flags);
+    end_alter(thd, altered)
+}
+
+/// The answer: how many rows were copied.
+fn end_alter(thd: &mut Thd, altered: Result<u64, Reported>) -> Result<(), Reported> {
+    let copied = *altered.as_ref().unwrap_or(&0);
+    end_statement(thd, altered.map(|_| ()))?;
+    let warnings = thd.da().current_statement_cond_count;
+    let args = [(copied as i64).into(), 0i64.into(), i64::from(warnings).into()];
+    let info = errors::format(errors::text_in(ER_INSERT_INFO, thd.message_language), &args);
+    thd.da().reset_status();
+    thd.my_ok(copied, 0, &info);
+    Ok(())
+}
+
+/// Whether the text of a stored expression names a column.
+fn names_column(expression: &str, column: &str) -> bool {
+    let quoted = format!("`{}`", column.replace('`', "``"));
+    crate::table::lower_case(expression).contains(&crate::table::lower_case(&quoted))
+}
+
+/// `check_if_field_used_by_generated_column_or_default`
+fn check_dependent(thd: &mut Thd, old: &Table, alter_info: &AlterInfo, column: &str) -> Result<(), Reported> {
+    for other in &old.columns {
+        let is_dropped = alter_info
+            .drop_list
+            .iter()
+            .any(|d| d.0 == DropType::Column && same_ident(&d.1, &other.name));
+        if is_dropped || same_ident(&other.name, column) {
+            continue;
+        }
+        let code = if names_column(&other.generation_expression, column) {
+            if other.hidden == dd::ColumnHidden::HiddenSql {
+                ER_DEPENDENT_BY_FUNCTIONAL_INDEX
+            } else {
+                ER_DEPENDENT_BY_GENERATED_COLUMN
+            }
+        } else if names_column(&other.default_option, column) {
+            ER_DEPENDENT_BY_DEFAULT_GENERATED_VALUE
+        } else {
+            continue;
+        };
+        return Err(thd.my_error(code, &[column.into()]));
+    }
+    Ok(())
+}
+
+/// `init_create_options_from_share`: what the statement does not say stays.
+fn init_create_options(create_info: &mut CreateInfo, share: &TableShare, old: &Table) {
+    let used = create_info.info.used_fields;
+    let is = |flag: u64| used & flag != 0;
+    let info = &mut create_info.info;
+    let mut keep = |flag, f: &mut dyn FnMut(&mut HaCreateInfo)| {
+        if !is(flag) {
+            f(info);
+        }
+    };
+    keep(HA_CREATE_USED_MIN_ROWS, &mut |i| i.min_rows = share.min_rows);
+    keep(HA_CREATE_USED_MAX_ROWS, &mut |i| i.max_rows = share.max_rows);
+    keep(HA_CREATE_USED_AVG_ROW_LENGTH, &mut |i| {
+        i.avg_row_length = share.avg_row_length
+    });
+    keep(HA_CREATE_USED_DEFAULT_CHARSET, &mut |i| {
+        i.default_table_charset = Some(share.table_charset)
+    });
+    keep(HA_CREATE_USED_KEY_BLOCK_SIZE, &mut |i| {
+        i.key_block_size = share.key_block_size
+    });
+    keep(HA_CREATE_USED_STATS_SAMPLE_PAGES, &mut |i| {
+        i.stats_sample_pages = share.stats_sample_pages
+    });
+    keep(HA_CREATE_USED_CONNECTION, &mut |i| {
+        i.connect_string.clone_from(&share.connect_string)
+    });
+    keep(HA_CREATE_USED_COMMENT, &mut |i| i.comment.clone_from(&share.comment));
+    keep(HA_CREATE_USED_COMPRESS, &mut |i| i.compress.clone_from(&share.compress));
+    keep(HA_CREATE_USED_ENCRYPT, &mut |i| {
+        i.encrypt_type.clone_from(&share.encrypt_type)
+    });
+    keep(HA_CREATE_USED_ROW_FORMAT, &mut |i| i.row_type = share.row_type);
+    keep(HA_CREATE_USED_SECONDARY_ENGINE, &mut |i| {
+        i.secondary_engine.clone_from(&share.secondary_engine)
+    });
+    keep(HA_CREATE_USED_TABLESPACE, &mut |i| {
+        let is_explicit = old.options.get_bool("explicit_tablespace").unwrap_or(false);
+        i.tablespace = share.tablespace.clone().filter(|_| is_explicit);
+    });
+    for (flag, bits) in [
+        (HA_CREATE_USED_PACK_KEYS, HA_OPTION_PACK_KEYS | HA_OPTION_NO_PACK_KEYS),
+        (HA_CREATE_USED_CHECKSUM, HA_OPTION_CHECKSUM | HA_OPTION_NO_CHECKSUM),
+        (
+            HA_CREATE_USED_DELAY_KEY_WRITE,
+            HA_OPTION_DELAY_KEY_WRITE | HA_OPTION_NO_DELAY_KEY_WRITE,
+        ),
+        (
+            HA_CREATE_USED_STATS_PERSISTENT,
+            HA_OPTION_STATS_PERSISTENT | HA_OPTION_NO_STATS_PERSISTENT,
+        ),
+    ] {
+        keep(flag, &mut |i| i.table_options |= share.db_create_options & bits);
+    }
+    if !is(HA_CREATE_USED_STATS_AUTO_RECALC) {
+        create_info.stats_auto_recalc = old.options.get("stats_auto_recalc").unwrap_or(0);
+    }
+    if create_info.storage_media == 0 {
+        create_info.storage_media = old.options.get("storage").unwrap_or(0);
+    }
+}
+
+/// What `prepare_fields_and_keys` works with.
+struct Alter<'a> {
+    old: &'a Table,
+    share: &'a TableShare,
+    default_charset: &'static CharsetInfo,
+    alter_info: &'a mut AlterInfo,
+    items: &'a mut StatementItems,
+}
+
+impl Alter<'_> {
+    /// Takes the first entry of a kind and name from the list of what is dropped.
+    fn take_drop(&mut self, kind: DropType, name: &str) -> bool {
+        let list = &mut self.alter_info.drop_list;
+        let place = list.iter().position(|d| d.0 == kind && same_ident(&d.1, name));
+        place.map(|i| list.remove(i)).is_some()
+    }
+
+    /// `apply_alter_column_attributes`
+    fn apply_changes(&mut self, thd: &mut Thd, field: &mut CreateField) -> Result<(), Reported> {
+        let list = &mut self.alter_info.alter_list;
+        let Some(place) = list.iter().position(|a| same_ident(&a.0, &field.field_name)) else {
+            return Ok(());
+        };
+        match list.remove(place).1 {
+            AlterColumn::Visible(true) => field.hidden = HiddenType::Visible,
+            AlterColumn::Visible(false) => field.hidden = HiddenType::HiddenUser,
+            AlterColumn::MaskingPolicy(policy) => field.masking_policy = policy.map(Into::into),
+            AlterColumn::DropDefault => {
+                (field.constant_default, field.default_val_expr) = (None, None);
+                field.auto_flags &= !(DEFAULT_NOW | GENERATED_FROM_EXPRESSION);
+                field.flags |= NO_DEFAULT_VALUE_FLAG;
+            }
+            AlterColumn::SetDefault(expr) => {
+                let name = field.field_name.clone();
+                (field.constant_default, field.default_val_expr) = (None, None);
+                field.auto_flags &= !(DEFAULT_NOW | GENERATED_FROM_EXPRESSION);
+                field.flags &= !NO_DEFAULT_VALUE_FLAG;
+                let literal = matches!(
+                    expr.kind,
+                    parser::PtExprKind::Null
+                        | parser::PtExprKind::Int { .. }
+                        | parser::PtExprKind::Uint { .. }
+                        | parser::PtExprKind::Decimal { .. }
+                        | parser::PtExprKind::Float { .. }
+                        | parser::PtExprKind::NegLiteral { .. }
+                        | parser::PtExprKind::HexString { .. }
+                        | parser::PtExprKind::BinString { .. }
+                        | parser::PtExprKind::TextLiteral(_)
+                        | parser::PtExprKind::TemporalLiteral { .. }
+                );
+                if literal {
+                    match self.items.default_literal(thd, expr, field.sql_type)? {
+                        DefaultLiteral::Value(_) if field.flags & BLOB_FLAG != 0 => {
+                            return Err(thd.my_error(ER_BLOB_CANT_HAVE_DEFAULT, &[(&name).into()]));
+                        }
+                        DefaultLiteral::Value(value) => field.constant_default = Some(value),
+                        // NULL is said to a NOT NULL column when its default is made.
+                        _ => field.constant_default = Some(ConstantValue::Null),
+                    }
+                } else {
+                    let item = self.items.itemize(thd, expr)?;
+                    self.items.pre_validate(thd, item, &name, Source::DefaultExpression)?;
+                    field.default_val_expr = Some(Box::new(ValueGenerator {
+                        expr: self.items.print(thd, item),
+                        stored: true,
+                        base_columns: Bitmap::new(0),
+                    }));
+                    field.auto_flags |= GENERATED_FROM_EXPRESSION;
+                    self.alter_info
+                        .generators
+                        .push((name.clone(), item, Source::DefaultExpression));
+                }
+                if field.gcol_info.is_some() {
+                    let args = ["DEFAULT".into(), "generated column".into()];
+                    return Err(thd.my_error(ER_WRONG_USAGE, &args));
+                }
+                if field.auto_flags & NEXT_NUMBER != 0 && field.default_val_expr.is_some() {
+                    return Err(thd.my_error(ER_INVALID_DEFAULT, &[(&name).into()]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The columns of the new table: those there are, changed or not, and the new ones in their places.
+    fn columns(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        let table = self.share.table_name.clone();
+        let mut given = std::mem::take(&mut self.alter_info.create_list);
+        let (mut columns, mut functional): (Vec<CreateField>, Vec<CreateField>) = Default::default();
+        let mut moved = Vec::new();
+        let mut renames = std::mem::take(&mut self.alter_info.alter_rename_column_list);
+        for (i, field) in self.share.fields.iter().enumerate() {
+            let name = field.field_name.as_str();
+            if self.take_drop(DropType::Column, name) {
+                check_dependent(thd, self.old, self.alter_info, name)?;
+                continue;
+            }
+            let changed = given
+                .iter()
+                .position(|g| g.change.as_deref().is_some_and(|c| same_ident(c, name)));
+            if let Some(place) = changed {
+                let mut def = given.remove(place);
+                def.field = Some(i as u16);
+                if !same_ident(&def.field_name, name) {
+                    check_dependent(thd, self.old, self.alter_info, name)?;
+                }
+                if field.gcol_info.as_ref().map(|g| g.stored) != def.gcol_info.as_ref().map(|g| g.stored)
+                    && (field.is_virtual_gcol() || def.is_virtual_gcol())
+                {
+                    let args = ["Changing the STORED status".into()];
+                    return Err(thd.my_error(ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, &args));
+                }
+                if !def.is_explicit_collation {
+                    // `prepare_create_field` takes the character set of a column that is there for one that is asked for.
+                    def.charset = self.default_charset;
+                }
+                if def.after.is_some() {
+                    moved.push(def);
+                } else {
+                    columns.push(def);
+                }
+                continue;
+            }
+            let mut def = CreateField::from_field(thd, field, Some((field, &self.share.default_values)))?;
+            if let Some(column) = self.old.get_column(name) {
+                def.is_explicit_collation = column.is_explicit_collation;
+                (def.is_unsigned, def.is_zerofill) = (column.is_unsigned, column.is_zerofill);
+            }
+            self.apply_changes(thd, &mut def)?;
+            if let Some(place) = renames.iter().position(|r| same_ident(&r.0, name)) {
+                check_dependent(thd, self.old, self.alter_info, name)?;
+                let (from, to) = renames.remove(place);
+                (def.change, def.field_name) = (Some(from), to);
+            }
+            if def.is_field_for_functional_index() {
+                functional.push(def);
+            } else {
+                columns.push(def);
+            }
+        }
+        let bad_field =
+            |thd: &mut Thd, name: &str| Err(thd.my_error(ER_BAD_FIELD_ERROR, &[name.into(), (&table).into()]));
+        if let Some(def) = given.iter().find(|g| g.change.is_some()) {
+            return bad_field(thd, def.change.as_deref().unwrap_or(""));
+        }
+        if let Some((name, _)) = renames.first() {
+            return bad_field(thd, name);
+        }
+        for def in moved.into_iter().chain(given) {
+            let place = match def.after.as_deref() {
+                None => columns.len(),
+                Some("") => 0,
+                Some(after) => match columns.iter().position(|c| same_ident(&c.field_name, after)) {
+                    Some(place) => place + 1,
+                    None => return bad_field(thd, after),
+                },
+            };
+            columns.insert(place, def);
+        }
+        if let Some((name, _)) = self.alter_info.alter_list.first() {
+            return bad_field(thd, name);
+        }
+        columns.extend(functional);
+        if columns.is_empty() {
+            return Err(thd.my_error(ER_CANT_REMOVE_ALL_FIELDS, &[]));
+        }
+        self.alter_info.create_list = columns;
+        Ok(())
+    }
+
+    /// The keys that stay, before the new ones. A key loses the columns that are gone.
+    fn keys(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        let table = self.share.table_name.clone();
+        let mut specs = Vec::new();
+        let mut unseen = self.alter_info.alter_index_visibility_list.clone();
+        for (key_nr, key) in self.share.keys.iter().enumerate() {
+            if self.take_drop(DropType::Key, &key.name) {
+                continue;
+            }
+            let mut dropped = false;
+            let mut parts = Vec::new();
+            for part in key.user_parts() {
+                let field = &self.share.fields[usize::from(part.field_index)];
+                let mut columns = self.alter_info.create_list.iter();
+                let Some(column) = columns.find(|c| c.field == Some(part.field_index)) else {
+                    dropped = true;
+                    continue;
+                };
+                let mbmaxlen = field.charset.mbmaxlen;
+                let mut length = u32::from(part.length);
+                let blob_limit = match column.sql_type {
+                    FieldType::TinyBlob => 0xff,
+                    FieldType::Blob => 0xffff,
+                    FieldType::MediumBlob => 0xff_ffff,
+                    FieldType::LongBlob => usize::MAX,
+                    _ => column.max_display_width_in_codepoints(),
+                };
+                if !field.field_type().can_have_key_part()
+                    || !column.sql_type.can_have_key_part()
+                    || key.flags & HA_SPATIAL != 0
+                    || field.field_length == length && field.field_type() != FieldType::Blob
+                    || blob_limit != 0 && blob_limit < (length / mbmaxlen) as usize
+                {
+                    length = 0;
+                }
+                let mut spec = KeyPartSpec::column(&column.field_name, length / mbmaxlen);
+                spec.is_ascending = !part.is_reverse();
+                parts.push(spec);
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let mut name = key.name.clone();
+            let mut generated = key.flags & HA_GENERATED_KEY != 0;
+            let renames = &mut self.alter_info.alter_rename_key_list;
+            if let Some(place) = renames.iter().position(|r| same_ident(&r.0, &name)) {
+                let (from, to) = renames.remove(place);
+                if let Some(wrong) = [from, to.clone()].iter().find(|n| is_primary_name(n)) {
+                    return Err(thd.my_error(ER_WRONG_NAME_FOR_INDEX, &[wrong.into()]));
+                }
+                (name, generated) = (to, false);
+            }
+            let mut is_visible = key.is_visible;
+            unseen.retain(|(n, visible)| {
+                let is_it = same_ident(n, &name);
+                if is_it {
+                    is_visible = *visible;
+                }
+                !is_it
+            });
+            if !is_visible && key_nr as u32 == self.share.primary_key {
+                return Err(thd.my_error(ER_PK_INDEX_CANT_BE_INVISIBLE, &[]));
+            }
+            let key_type = match () {
+                () if key.flags & HA_SPATIAL != 0 => KeyType::Spatial,
+                () if key.flags & HA_NOSAME != 0 && is_primary_name(&name) => KeyType::Primary,
+                () if key.flags & HA_NOSAME != 0 => KeyType::Unique,
+                () if key.flags & HA_FULLTEXT != 0 => KeyType::Fulltext,
+                () => KeyType::Multiple,
+            };
+            let mut spec = KeySpec::new(key_type, Some(name), parts);
+            spec.generated = generated;
+            spec.check_for_duplicate_indexes = dropped;
+            spec.key_create_info = KeyCreateInfo {
+                algorithm: if key.is_algorithm_explicit {
+                    key.algorithm
+                } else {
+                    KeyAlgorithm::SeSpecific
+                },
+                is_algorithm_explicit: key.is_algorithm_explicit,
+                block_size: if key.flags & HA_USES_BLOCK_SIZE != 0 {
+                    key.block_size
+                } else {
+                    0
+                },
+                parser_name: key.parser_name.clone(),
+                comment: key.comment.clone(),
+                is_visible,
+                engine_attribute: key.engine_attribute.clone(),
+                secondary_engine_attribute: key.secondary_engine_attribute.clone(),
+            };
+            specs.push(spec);
+        }
+        let missing = self.alter_info.alter_rename_key_list.first().map(|r| r.0.clone());
+        if let Some(name) = missing.or(unseen.first().map(|u| u.0.clone())) {
+            return Err(thd.my_error(ER_KEY_DOES_NOT_EXITS, &[(&name).into(), (&table).into()]));
+        }
+        specs.append(&mut self.alter_info.key_list);
+        self.alter_info.key_list = specs;
+        Ok(())
+    }
+
+    /// `transfer_preexisting_foreign_keys`: those that are not dropped, with the names that their columns have now.
+    fn foreign_keys(&mut self, thd: &mut Thd) -> Result<Vec<ForeignKeySpec>, Reported> {
+        let mut kept = Vec::new();
+        for fk in &self.old.foreign_keys {
+            if self.take_drop(DropType::ForeignKey, &fk.name) || self.take_drop(DropType::AnyConstraint, &fk.name) {
+                continue;
+            }
+            let mut columns = Vec::new();
+            for element in &fk.elements {
+                let old = &self.old.columns[element.column_opx as usize].name;
+                let place = self.share.fields.iter().position(|f| same_ident(&f.field_name, old));
+                let mut fields = self.alter_info.create_list.iter();
+                let Some(field) = fields.find(|c| c.field.map(usize::from) == place) else {
+                    return Err(thd.my_error(ER_FK_COLUMN_CANNOT_DROP, &[old.into(), (&fk.name).into()]));
+                };
+                columns.push((field.field_name.clone(), element.referenced_column_name.clone()));
+            }
+            kept.push(ForeignKeySpec {
+                name: fk.name.clone(),
+                unique_index_name: fk.unique_constraint_name.clone(),
+                match_opt: fk.match_option,
+                update_opt: fk.update_rule,
+                delete_opt: fk.delete_rule,
+                ref_db: fk.referenced_table_schema_name.clone(),
+                ref_table: fk.referenced_table_name.clone(),
+                columns,
+            });
+        }
+        Ok(kept)
+    }
+
+    /// `prepare_check_constraints_for_alter`: the checks that stay. One about dropped columns alone goes with them.
+    fn checks(&mut self, thd: &mut Thd) -> Result<Vec<StoredCheck>, Reported> {
+        let mut kept = Vec::new();
+        for check in &self.old.check_constraints {
+            if self.take_drop(DropType::CheckConstraint, &check.name)
+                || self.take_drop(DropType::AnyConstraint, &check.name)
+            {
+                continue;
+            }
+            let clause = utf8(&check.check_clause);
+            let fields = self.share.fields.iter().enumerate();
+            let named: Vec<_> = fields.filter(|(_, f)| names_column(&clause, &f.field_name)).collect();
+            let still = |i: usize, name: &str| {
+                let mut columns = self.alter_info.create_list.iter();
+                columns.any(|c| c.field == Some(i as u16) && same_ident(&c.field_name, name))
+            };
+            let gone: Vec<_> = named.iter().filter(|(i, f)| !still(*i, &f.field_name)).collect();
+            if let Some((i, field)) = gone.first() {
+                let is_dropped = !self.alter_info.create_list.iter().any(|c| c.field == Some(*i as u16));
+                if is_dropped && named.len() == 1 {
+                    continue;
+                }
+                let args = [(&check.name).into(), (&field.field_name).into()];
+                return Err(thd.my_error(ER_DEPENDENT_BY_CHECK_CONSTRAINT, &args));
+            }
+            let mut is_enforced = check.constraint_state == EnumConstraintState::Enforced;
+            self.alter_info
+                .alter_constraint_enforcement_list
+                .retain(|(_, name, enforced)| {
+                    let is_it = same_ident(name, &check.name);
+                    if is_it {
+                        is_enforced = *enforced;
+                    }
+                    !is_it
+                });
+            kept.push(StoredCheck {
+                name: check.name.clone(),
+                check_expr: check.check_clause.clone(),
+                is_enforced,
+            });
+        }
+        if let Some((kind, name, _)) = self.alter_info.alter_constraint_enforcement_list.first() {
+            let code = match kind {
+                DropType::CheckConstraint => ER_CHECK_CONSTRAINT_NOT_FOUND,
+                _ => ER_CONSTRAINT_NOT_FOUND,
+            };
+            return Err(thd.my_error(code, &[name.into()]));
+        }
+        Ok(kept)
+    }
+
+    /// What was to be dropped and is not there. DROP CONSTRAINT may name a key.
+    fn check_all_dropped(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        let Some((kind, name)) = self.alter_info.drop_list.first() else {
+            return Ok(());
+        };
+        let code = match kind {
+            DropType::CheckConstraint => ER_CHECK_CONSTRAINT_NOT_FOUND,
+            DropType::AnyConstraint => ER_CONSTRAINT_NOT_FOUND,
+            _ => ER_CANT_DROP_FIELD_OR_KEY,
+        };
+        Err(thd.my_error(code, &[name.into()]))
+    }
+}
+
+fn is_text(t: FieldType) -> bool {
+    t.is_blob()
+        || matches!(
+            t,
+            FieldType::Varchar | FieldType::String | FieldType::Enum | FieldType::Set
+        )
+}
+
+/// Whether the rows of the old table are rows of the new one, and its keys the same but for their names: then only the
+/// description changes (what `handler::check_if_supported_inplace_alter` allows every engine).
+fn is_description_only(old: &Table, new: &Table) -> bool {
+    let columns = |t: &Table| -> Vec<_> {
+        let seen = t.columns.iter().filter(|c| !c.is_se_hidden());
+        let layout = |c: &dd::Column| {
+            let type_ = (c.type_, c.char_length, c.is_nullable, c.is_unsigned, c.numeric_scale);
+            let elements: Vec<_> = c.elements.iter().map(|e| e.name.clone()).collect();
+            let generated = (c.generation_expression.clone(), c.is_virtual, c.is_auto_increment);
+            (type_, elements, generated, c.column_type_utf8.clone())
+        };
+        seen.map(layout).collect()
+    };
+    let text_collations = |t: &Table| -> Vec<_> {
+        let of_text = |c: &&dd::Column| is_text(dd::dd_table_share::dd_get_old_field_type(c.type_));
+        t.columns.iter().filter(of_text).map(|c| c.collation_id).collect()
+    };
+    let keys = |t: &Table| -> Vec<_> {
+        let seen = t.indexes.iter().filter(|i| !i.hidden);
+        let parts = |i: &dd::Index| -> Vec<_> {
+            let seen = i.elements.iter().filter(|e| !e.hidden);
+            seen.map(|e| (e.column_opx, e.length, e.order)).collect()
+        };
+        seen.map(|i| (i.type_, i.algorithm, parts(i))).collect()
+    };
+    let options = |t: &Table| {
+        let names = ["row_type", "key_block_size", "pack_record", "compress", "encrypt_type"];
+        names.map(|n| t.options.get_str(n).map(str::to_owned))
+    };
+    old.engine == new.engine
+        && options(old) == options(new)
+        && columns(old) == columns(new)
+        && text_collations(old) == text_collations(new)
+        && keys(old) == keys(new)
+}
+
+/// `mysql_alter_table`: the number of rows that were copied.
+///
+/// shortcut: every change of rows or keys copies the table; an engine is not asked whether it can do it in place, so ADD INDEX on
+/// InnoDB answers with the number of its rows where MySQL answers 0. Until InnoDB has `inplace_alter_table`.
+fn mysql_alter_table(
+    thd: &mut Thd,
+    table: &TableName,
+    new_name: Option<TableName>,
+    mut create_info: CreateInfo,
+    mut alter_info: AlterInfo,
+    mut items: StatementItems,
+    flags: AlterFlags,
+) -> Result<u64, Reported> {
+    let target = new_name.unwrap_or_else(|| table.clone());
+    let is_renamed = !table.is(&target.db, &target.table_name);
+    let mut names = vec![table.clone()];
+    if is_renamed {
+        names.push(target.clone());
+    }
+    if find_temporary_table(thd, &table.db, &table.table_name).is_some() {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["ALTER TABLE of a temporary table".into()]));
+    }
+    lock_table_names(thd, &names, true, false)?;
+    let parents = alter_info.key_list.iter().filter_map(|key| key.foreign.as_ref());
+    let parents = parents.map(|fk| TableName {
+        db: fk.ref_db.clone(),
+        table_name: fk.ref_table.clone(),
+    });
+    lock_fk_tables(thd, &names, parents.collect())?;
+    let db_and_name = [(&table.db).into(), (&table.table_name).into()];
+    let old = match DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)? {
+        Some(AbstractTable::Table(def)) => {
+            let mut def = Table::clone(&def);
+            def.sort_constraints();
+            Arc::new(def)
+        }
+        Some(AbstractTable::View(_)) => {
+            let args = [(&table.db).into(), (&table.table_name).into(), "BASE TABLE".into()];
+            return Err(thd.my_error(ER_WRONG_OBJECT, &args));
+        }
+        None => return Err(thd.my_error(ER_NO_SUCH_TABLE, &db_and_name)),
+    };
+    if old.partition_type != dd::EnumPartitionType::None {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partitioned tables".into()]));
+    }
+    if is_renamed && DictionaryClient::acquire_abstract_table(thd, &target.db, &target.table_name)?.is_some() {
+        return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&target.table_name).into()]));
+    }
+    let schema = DictionaryClient::acquire_schema(thd, &target.db)?.expect("its name is locked, and it was there");
+    let old_hton = table_storage_engine(thd, &old)?;
+    if alter_info.flags & !ALTER_RENAME == 0 && create_info.info.used_fields == 0 && alter_info.alter_list.is_empty() {
+        if is_renamed {
+            mysql_rename_table(thd, table, &target, &old, &schema, 0)?;
+        }
+        return Ok(0);
+    }
+    choose_engine_for_alter(thd, &mut create_info, &old_hton)?;
+    let hton = create_info.hton().clone();
+    let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
+    let share = open_table_def(
+        thd,
+        &old,
+        &open_as(&table.db, &table.table_name, &old_path),
+        old_hton.clone(),
+    )?;
+    let share = Arc::new(share);
+    init_create_options(&mut create_info, &share, &old);
+    if create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET)
+        && !create_info.uses(HA_CREATE_USED_DEFAULT_COLLATE)
+        && create_info.info.default_table_charset == Some(strings::my_charset_utf8mb4_0900_ai_ci)
+    {
+        let default = thd.variables.default_collation_for_utf8mb4.get();
+        create_info.info.default_table_charset = default;
+        if create_info.info.table_charset.is_some() {
+            create_info.info.table_charset = default;
+        }
+    }
+    check_engine(thd, &create_info)?;
+    let mut alter = Alter {
+        old: &old,
+        share: &share,
+        default_charset: create_info.info.default_table_charset.unwrap_or(share.table_charset),
+        alter_info: &mut alter_info,
+        items: &mut items,
+    };
+    alter.columns(thd)?;
+    alter.keys(thd)?;
+    let old_fks = alter.foreign_keys(thd)?;
+    let old_checks = alter.checks(thd)?;
+    alter.check_all_dropped(thd)?;
+    // The numbers of the names that the server makes up go on from the highest there is.
+    let highest = |names: &mut dyn Iterator<Item = &String>, middle: &str| {
+        let prefix = format!("{}{middle}", table.table_name);
+        names
+            .filter_map(|n| n.strip_prefix(&prefix)?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0)
+    };
+    let fk_number = highest(&mut old.foreign_keys.iter().map(|f| &f.name), "_ibfk_");
+    let check_number = highest(&mut old.check_constraints.iter().map(|c| &c.name), "_chk_");
+    prepare_check_constraints(thd, &target, &mut alter_info, &items, check_number)?;
+    let file = hton.create_handler(false);
+    let mut prepare = Prepare {
+        db: &target.db,
+        table_name: &target.table_name,
+        create_info: &mut create_info,
+        alter_info: &mut alter_info,
+        items: &mut items,
+        file: &*file,
+        select_field_count: 0,
+        is_alter: true,
+    };
+    let keys = prepare.prepare(thd)?;
+    let find_parents = thd.variables.option_bits & OPTION_NO_FOREIGN_KEY_CHECKS == 0 || !old_fks.is_empty();
+    let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, old_fks, fk_number, find_parents)?;
+    prepare.finish(thd)?;
+    check_constraint_names(thd, &schema, &alter_info, &foreign_keys, old.id)?;
+    let mut new = table_definition(
+        thd,
+        &schema,
+        &target,
+        &create_info,
+        &alter_info,
+        &mut items,
+        &keys,
+        &foreign_keys,
+        &*file,
+        old_checks,
+    )?;
+    (new.id, new.created) = (old.id, old.created);
+    new.triggers.clone_from(&old.triggers);
+    let copies = flags.algo == Some(AlterTableAlgorithm::Copy)
+        || alter_info.flags & ALTER_RECREATE != 0
+        || create_info.uses(HA_CREATE_USED_ENGINE)
+        || !is_description_only(&old, &new);
+    let copied = if copies {
+        if let Some(algorithm @ (AlterTableAlgorithm::Instant | AlterTableAlgorithm::Inplace)) = flags.algo {
+            let name = if algorithm == AlterTableAlgorithm::Instant {
+                "INSTANT"
+            } else {
+                "INPLACE"
+            };
+            let args = [format!("ALGORITHM={name}"), "ALGORITHM=COPY".into()];
+            return Err(thd.my_error(
+                ER_ALTER_OPERATION_NOT_SUPPORTED,
+                &[(&args[0]).into(), (&args[1]).into()],
+            ));
+        }
+        copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?
+    } else {
+        keep_engine_data(&old, &mut new);
+        if is_renamed {
+            DictionaryClient::update(
+                thd,
+                Arc::new(Table {
+                    name: old.name.clone(),
+                    ..new.clone()
+                }),
+            );
+            mysql_rename_table(thd, table, &target, &new, &schema, 0)?;
+            return Ok(0);
+        }
+        0
+    };
+    DictionaryClient::update(thd, Arc::new(new));
+    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
+        adjust_fk_children_after_parent_def_change(thd, &target)?;
+    }
+    Ok(copied)
+}
+
+/// `get_viable_handlerton_for_alter`
+fn choose_engine_for_alter(
+    thd: &mut Thd,
+    create_info: &mut CreateInfo,
+    old: &Arc<dyn Handlerton>,
+) -> Result<(), Reported> {
+    let requested = create_info.info.db_type.clone().filter(|h| h.name() != old.name());
+    let hton = requested.unwrap_or_else(|| old.clone());
+    if ha_is_storage_engine_disabled(&*hton) && hton.name() != old.name() {
+        return Err(thd.my_error(ER_DISABLED_STORAGE_ENGINE, &[hton.name().into()]));
+    }
+    create_info.info.db_type = Some(hton);
+    Ok(())
+}
+
+/// What the engine has written into the old object stays, as its table does.
+fn keep_engine_data(old: &Table, new: &mut Table) {
+    let hidden = old.columns.iter().filter(|c| c.is_se_hidden()).cloned();
+    let seen = old.columns.iter().filter(|c| !c.is_se_hidden());
+    for (from, to) in seen.zip(&mut new.columns) {
+        to.se_private_data.clone_from(&from.se_private_data);
+    }
+    new.columns.extend(hidden);
+    for index in &mut new.indexes {
+        let same = |i: &&dd::Index| i.ordinal_position == index.ordinal_position;
+        if let Some(from) = old.indexes.iter().filter(|i| !i.hidden).find(same) {
+            index.se_private_data.clone_from(&from.se_private_data);
+            index.tablespace_id = from.tablespace_id;
+            index
+                .elements
+                .extend(from.elements.iter().filter(|e| e.hidden).cloned());
+        }
+    }
+    new.indexes.extend(old.indexes.iter().filter(|i| i.hidden).cloned());
+    new.se_private_id = old.se_private_id;
+    new.se_private_data.clone_from(&old.se_private_data);
+    new.tablespace_id = old.tablespace_id;
+}
+
+/// The copy algorithm: a new table under a name of the server's, the rows, then the exchange of the two.
+#[allow(clippy::too_many_arguments)]
+fn copy_table(
+    thd: &mut Thd,
+    table: &TableName,
+    target: &TableName,
+    old: &Arc<Table>,
+    share: &Arc<TableShare>,
+    new: &mut Table,
+    create_info: &CreateInfo,
+    alter_info: &AlterInfo,
+) -> Result<u64, Reported> {
+    let hton = create_info.hton().clone();
+    let tmp_name = format!("{TMP_FILE_PREFIX}-{:x}_{:x}", std::process::id(), thd.shared.thread_id);
+    let tmp_path = build_table_filename(&target.db, &tmp_name, "", FN_IS_TMP);
+    let final_name = std::mem::replace(&mut new.name, tmp_name.clone());
+    new.hidden = TableHidden::HiddenDdl;
+    ha_create_table(thd, &tmp_path, &target.db, &create_info.info, &hton, new)?;
+    let whole = Arc::new(new.clone());
+    let opened = open_table_def(thd, &whole, &open_as(&target.db, &tmp_name, &tmp_path), hton.clone());
+    let copied = opened.and_then(|new_share| {
+        let mut from = handler::Table::open(thd, share.clone(), 0)?;
+        let mut to = handler::Table::open(thd, Arc::new(new_share), 0)?;
+        let copied = copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name);
+        let _ = (from.close(), to.close());
+        copied
+    });
+    let old_hton = table_storage_engine(thd, old)?;
+    let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
+    let path = build_table_filename(&target.db, &target.table_name, "", 0);
+    let exchanged = copied.and_then(|copied| {
+        let deleted = ha_delete_table(thd, &old_hton, &old_path, &table.db, &table.table_name, old, true);
+        deleted.map_err(|e| cannot_drop(thd, e, &table.text()))?;
+        Ok(copied)
+    });
+    let copied = match exchanged {
+        Ok(copied) => copied,
+        Err(reported) => {
+            let _ = ha_delete_table(thd, &hton, &tmp_path, &target.db, &tmp_name, &whole, false);
+            return Err(reported);
+        }
+    };
+    let before = new.clone();
+    (new.name, new.hidden) = (final_name, TableHidden::Visible);
+    if let Err(e) = hton.rename_table(thd, &tmp_path, &path, &before, new) {
+        let why = e.text();
+        let args = [(&tmp_path).into(), (&path).into(), e.0.into(), (&why).into()];
+        return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
+    }
+    Ok(copied)
+}
+
+/// `copy_data_between_tables`
+fn copy_data_between_tables(
+    thd: &mut Thd,
+    from: &mut handler::Table,
+    to: &mut handler::Table,
+    alter_info: &AlterInfo,
+    name: &str,
+) -> Result<u64, Reported> {
+    let columns: Vec<(usize, Option<u16>)> = alter_info
+        .create_list
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.gcol_info.is_none())
+        .map(|(i, c)| (i, c.field))
+        .collect();
+    let stored = alter_info
+        .create_list
+        .iter()
+        .any(|c| c.gcol_info.as_ref().is_some_and(|g| g.stored));
+    let failed = |thd: &mut Thd, table: &mut handler::Table, e| Err(table.print_error(thd, e));
+    thd.enter_stage(stage_copy_to_tmp_table);
+    from.use_all_columns();
+    to.use_all_columns();
+    let (mode, check) = (thd.variables.sql_mode, thd.check_for_truncated_fields);
+    // A row keeps the 0 that it has in an AUTO_INCREMENT column.
+    let numbered = to.share.found_next_number_field;
+    let old_number = columns
+        .iter()
+        .any(|(i, old)| numbered == Some(*i as u16) && old.is_some());
+    if old_number {
+        thd.variables.sql_mode |= MODE_NO_AUTO_VALUE_ON_ZERO;
+    }
+    thd.check_for_truncated_fields = CheckFields::Warn;
+    to.next_number_field = numbered;
+    let mut copied = 0;
+    let mut run = |thd: &mut Thd| -> Result<(), Reported> {
+        if let Err(e) = from.ha_rnd_init(thd, true) {
+            return failed(thd, from, e);
+        }
+        loop {
+            thd.check_killed()?;
+            match from.ha_rnd_next(thd) {
+                Ok(()) => {}
+                Err(HaError::RECORD_DELETED) => continue,
+                Err(HaError::END_OF_FILE) => break,
+                Err(e) => return failed(thd, from, e),
+            }
+            if stored {
+                return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["copying rows into generated columns".into()]));
+            }
+            let share = to.share.clone();
+            to.record[0].copy_from(&share.default_values);
+            for (i, old) in &columns {
+                if let Some(old) = old {
+                    let from_field = &from.share.fields[usize::from(*old)];
+                    // What does not fit is a warning, or an error that strict mode has made of it.
+                    let _ = field_conv(
+                        thd,
+                        &share.fields[*i],
+                        &mut to.record[0],
+                        from_field,
+                        &from.record[0],
+                        Saving::default(),
+                    );
+                }
+            }
+            to.autoinc_field_has_explicit_non_null_value.set(old_number);
+            thd.check_error()?;
+            if let Err(e) = to.ha_write_row(thd) {
+                if e == HaError::FOUND_DUPP_KEY
+                    && let Some(key) = to.get_dup_key(thd, e)
+                    && let Some(key) = share.keys.get(key as usize)
+                {
+                    return Err(to.print_keydup_error(thd, Some(key), Some(name)));
+                }
+                return failed(thd, to, e);
+            }
+            copied += 1;
+            thd.da().current_row_for_condition += 1;
+        }
+        Ok(())
+    };
+    let done = run(thd);
+    let _ = from.ha_rnd_end();
+    (thd.variables.sql_mode, thd.check_for_truncated_fields) = (mode, check);
+    done.map(|()| copied)
+}

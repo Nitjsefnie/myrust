@@ -179,17 +179,18 @@ pub(super) fn prepare_check_constraints(
 }
 
 /// The names of checks and foreign keys are used once in the schema.
-fn check_constraint_names(
+pub(super) fn check_constraint_names(
     thd: &mut Thd,
     schema: &Schema,
     alter_info: &AlterInfo,
     fks: &[ForeignKeySpec],
+    own_id: u64,
 ) -> Result<(), Reported> {
     let checks = alter_info.check_constraint_spec_list.iter().map(|c| &c.name);
     lock_constraint_names(thd, Namespace::CheckConstraint, &schema.name, checks)?;
     lock_constraint_names(thd, Namespace::ForeignKey, &schema.name, fks.iter().map(|fk| &fk.name))?;
     for check in &alter_info.check_constraint_spec_list {
-        let has = |t: &Table| t.check_constraints.iter().any(|c| same_ident(&c.name, &check.name));
+        let has = |t: &Table| t.id != own_id && t.check_constraints.iter().any(|c| same_ident(&c.name, &check.name));
         let twice = alter_info
             .check_constraint_spec_list
             .iter()
@@ -199,7 +200,7 @@ fn check_constraint_names(
         }
     }
     for fk in fks {
-        let has = |t: &Table| t.foreign_keys.iter().any(|f| same_ident(&f.name, &fk.name));
+        let has = |t: &Table| t.id != own_id && t.foreign_keys.iter().any(|f| same_ident(&f.name, &fk.name));
         if DictionaryClient::constraint_exists(thd, schema.id, has)? {
             return Err(thd.my_error(ER_FK_DUP_NAME, &[(&fk.name).into()]));
         }
@@ -342,9 +343,9 @@ pub fn mysql_create_table(
     thd.enter_stage(stage_creating_table);
     ignore_directories(thd, create_info);
     if !is_temporary {
-        check_constraint_names(thd, &schema, alter_info, &foreign_keys)?;
+        check_constraint_names(thd, &schema, alter_info, &foreign_keys, dd::INVALID_OBJECT_ID)?;
     }
-    rea_create_table(
+    let def = table_definition(
         thd,
         &schema,
         table,
@@ -354,7 +355,9 @@ pub fn mysql_create_table(
         &keys,
         &foreign_keys,
         &*file,
+        Vec::new(),
     )?;
+    create_from_definition(thd, table, &create_info.info, &hton, def)?;
     if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 && !is_temporary {
         adjust_fk_children_after_parent_def_change(thd, table)?;
     }
@@ -391,7 +394,7 @@ fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &mut CreateIn
 }
 
 /// `check_engine`
-fn check_engine(thd: &mut Thd, create_info: &CreateInfo) -> Result<(), Reported> {
+pub(super) fn check_engine(thd: &mut Thd, create_info: &CreateInfo) -> Result<(), Reported> {
     let flags = create_info.hton().flags();
     let secondary = flags & (HTON_SUPPORTS_SECONDARY_ENGINE | HTON_IS_SECONDARY_ENGINE) != 0;
     if create_info.uses(HA_CREATE_USED_SECONDARY_ENGINE) && !secondary {
@@ -448,9 +451,10 @@ fn ignore_directories(thd: &mut Thd, create_info: &mut CreateInfo) {
     }
 }
 
-/// `rea_create_base_table`, `rea_create_tmp_table`: the dictionary's object, then the table in its engine.
+/// `dd::create_table`: the dictionary's object of the table that the statement describes. `old_checks` are those that ALTER TABLE
+/// leaves as they are.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn rea_create_table(
+pub(super) fn table_definition(
     thd: &mut Thd,
     schema: &Schema,
     table: &TableName,
@@ -460,18 +464,17 @@ pub(super) fn rea_create_table(
     keys: &[Key],
     foreign_keys: &[ForeignKeySpec],
     file: &dyn Handler,
-) -> Result<(), Reported> {
+    old_checks: Vec<dd_table::CheckConstraintSpec>,
+) -> Result<Table, Reported> {
     let hton = create_info.hton().clone();
     let is_temporary = create_info.is_temporary();
-    let checks: Vec<dd_table::CheckConstraintSpec> = alter_info
-        .check_constraint_spec_list
-        .iter()
-        .map(|check| dd_table::CheckConstraintSpec {
-            name: check.name.clone(),
-            check_expr: items.print(thd, check.check_expr),
-            is_enforced: check.is_enforced,
-        })
-        .collect();
+    let new_checks = alter_info.check_constraint_spec_list.iter();
+    let mut checks = old_checks;
+    checks.extend(new_checks.map(|check| dd_table::CheckConstraintSpec {
+        name: check.name.clone(),
+        check_expr: items.print(thd, check.check_expr),
+        is_enforced: check.is_enforced,
+    }));
     // An engine is asked about the keys of a table.
     let mut asked = TableShare::new(hton.clone());
     asked.keys = keys.to_vec();
@@ -498,7 +501,7 @@ pub(super) fn rea_create_table(
     let checks = alter_info.check_constraint_spec_list.iter();
     let checks: Vec<_> = checks.map(|c| (c.name.clone(), c.check_expr)).collect();
     items.resolve_generators(thd, &alter_info.create_list, &alter_info.generators, &checks)?;
-    create_from_definition(thd, table, &create_info.info, &hton, def)
+    Ok(def)
 }
 
 /// Stores the object and makes the table in its engine. An engine that cannot take it back has the object committed first.

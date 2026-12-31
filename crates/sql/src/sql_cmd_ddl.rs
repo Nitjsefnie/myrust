@@ -18,6 +18,9 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::DropTable { .. } => Sqlcom::DropTable,
         Statement::CreateTable(_) => Sqlcom::CreateTable,
         Statement::RenameTable(_) => Sqlcom::RenameTable,
+        Statement::AlterTable(_) => Sqlcom::AlterTable,
+        Statement::CreateIndex(_) => Sqlcom::CreateIndex,
+        Statement::DropIndex(_) => Sqlcom::DropIndex,
         Statement::TruncateTable(_) => Sqlcom::Truncate,
         _ => return None,
     })
@@ -66,6 +69,9 @@ fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(
         }
         Statement::CreateTable(stmt) => sql_table::create_table(thd, text, *stmt),
         Statement::RenameTable(pairs) => sql_table::mysql_rename_tables(thd, &pairs),
+        Statement::AlterTable(stmt) => sql_table::alter_table(thd, text, *stmt),
+        Statement::CreateIndex(stmt) => sql_table::create_index(thd, text, *stmt),
+        Statement::DropIndex(stmt) => sql_table::drop_index(thd, text, *stmt),
         Statement::TruncateTable(table) => sql_table::truncate_table(thd, &table),
         _ => unreachable!("`sql_command` knows only the ones above"),
     }

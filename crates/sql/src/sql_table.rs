@@ -3,6 +3,7 @@
 
 //! CREATE, ALTER, DROP and RENAME of tables. The parts of MySQL's file stand in files of their own.
 
+mod alter;
 mod create;
 mod drop;
 mod filename;
@@ -12,6 +13,7 @@ mod prepare;
 mod rename;
 mod truncate;
 
+pub use alter::{alter_table, create_index, drop_index};
 pub use create::{create_table, mysql_create_table};
 pub use drop::{DropTables, close_temporary_tables, mysql_rm_table, mysql_rm_table_no_locks};
 pub use filename::*;
