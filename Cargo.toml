@@ -14,6 +14,7 @@ dd = { path = "crates/dd" }
 error_log = { path = "crates/error_log" }
 errors = { path = "crates/errors" }
 handler = { path = "crates/handler" }
+heap = { path = "crates/heap" }
 libc = "0.2"
 mysys = { path = "crates/mysys" }
 parking_lot = "0.12"

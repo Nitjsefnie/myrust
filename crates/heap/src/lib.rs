@@ -11,6 +11,5 @@ mod ha_heap;
 mod hp_block;
 mod hp_hash;
 mod hp_table;
-mod tree;
 
 pub use ha_heap::{HaHeap, HeapHton};

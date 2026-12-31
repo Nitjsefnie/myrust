@@ -3,14 +3,14 @@
 
 //! A red-black tree. Its nodes stand in one vector and are named by their number. Its shape is MySQL's, since `record_pos` guesses by it.
 
-use handler::{HA_POS_ERROR, RkeyFunction};
+use crate::{HA_POS_ERROR, RkeyFunction};
 use std::cmp::Ordering;
 
 /// `null_element`
 const NIL: u32 = 0;
 
-/// `sizeof(TREE_ELEMENT)` and the pointer to the record behind the key.
-const NODE_BYTES: u64 = 24 + 8;
+/// `sizeof(TREE_ELEMENT)`
+pub const SIZEOF_TREE_ELEMENT: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
@@ -30,22 +30,22 @@ impl Side {
 
 /// `TREE_ELEMENT`
 #[derive(Debug, Default)]
-struct Node {
+struct Node<K> {
     child: [u32; 2],
     red: bool,
-    key: Box<[u8]>,
+    key: K,
     rec: u32,
 }
 
-/// `TREE`: keys with the number of a record.
+/// `TREE`: keys with the number of a record. `K` holds a key, or is `()` where the record tells it.
 #[derive(Debug)]
-pub struct Tree {
-    nodes: Vec<Node>,
+pub struct Tree<K> {
+    nodes: Vec<Node<K>>,
     free: Vec<u32>,
     root: u32,
     pub elements_in_tree: u32,
-    /// In the bytes that MySQL takes.
-    pub allocated: u64,
+    /// The way to the node of the last change, kept for its memory.
+    parents: Vec<Link>,
 }
 
 /// The way from the root to a node (`TREE_ELEMENT *parents[]`), and the place of the current one in it.
@@ -57,19 +57,19 @@ pub struct Path {
 /// Where a node hangs: at the root (`None`), or on a side of another.
 type Link = Option<(u32, Side)>;
 
-impl Default for Tree {
-    fn default() -> Tree {
+impl<K: Default> Default for Tree<K> {
+    fn default() -> Tree<K> {
         Tree {
             nodes: vec![Node::default()],
             free: Vec::new(),
             root: NIL,
             elements_in_tree: 0,
-            allocated: 0,
+            parents: Vec::new(),
         }
     }
 }
 
-impl Tree {
+impl<K: Default> Tree<K> {
     fn child(&self, node: u32, side: Side) -> u32 {
         self.nodes[node as usize].child[side as usize]
     }
@@ -103,8 +103,10 @@ impl Tree {
     }
 
     /// The way to where `compare` says `Equal`, or to where it would be. `compare` tells the order of a node with the key that is looked for.
-    fn descend(&self, mut compare: impl FnMut(&[u8], u32) -> Ordering) -> (Vec<Link>, bool) {
-        let mut parents = vec![None];
+    fn descend(&mut self, mut compare: impl FnMut(&K, u32) -> Ordering) -> (Vec<Link>, bool) {
+        let mut parents = std::mem::take(&mut self.parents);
+        parents.clear();
+        parents.push(None);
         let mut element = self.root;
         while element != NIL {
             let node = &self.nodes[element as usize];
@@ -120,17 +122,17 @@ impl Tree {
     }
 
     /// `tree_insert`, with `TREE_NO_DUPS`: `false` if an equal key is there.
-    pub fn insert(&mut self, key: &[u8], rec: u32, compare: impl FnMut(&[u8], u32) -> Ordering) -> bool {
+    pub fn insert(&mut self, key: impl FnOnce() -> K, rec: u32, compare: impl FnMut(&K, u32) -> Ordering) -> bool {
         let (parents, found) = self.descend(compare);
         if found {
+            self.parents = parents;
             return false;
         }
-        self.allocated += NODE_BYTES + key.len() as u64;
         self.elements_in_tree += 1;
         let node = Node {
             child: [NIL; 2],
             red: true,
-            key: key.into(),
+            key: key(),
             rec,
         };
         let leaf = match self.free.pop() {
@@ -145,6 +147,7 @@ impl Tree {
         };
         self.set(parents[parents.len() - 1], leaf);
         self.rb_insert(&parents, leaf);
+        self.parents = parents;
         true
     }
 
@@ -179,11 +182,12 @@ impl Tree {
         self.colour(self.root, false);
     }
 
-    /// `tree_delete`: `false` if there is no such key.
-    pub fn delete(&mut self, compare: impl FnMut(&[u8], u32) -> Ordering) -> bool {
+    /// `tree_delete`: gives the key back, `None` if there is no such one.
+    pub fn delete(&mut self, compare: impl FnMut(&K, u32) -> Ordering) -> Option<K> {
         let (mut parents, found) = self.descend(compare);
         if !found {
-            return false;
+            self.parents = parents;
+            return None;
         }
         let place = parents.len() - 1;
         let element = self.at(parents[place]);
@@ -213,11 +217,11 @@ impl Tree {
         if black {
             self.rb_delete_fixup(&mut parents);
         }
+        self.parents = parents;
         let node = std::mem::take(&mut self.nodes[element as usize]);
-        self.allocated -= NODE_BYTES + node.key.len() as u64;
         self.elements_in_tree -= 1;
         self.free.push(element);
-        true
+        Some(node.key)
     }
 
     fn rb_delete_fixup(&mut self, parents: &mut Vec<Link>) {
@@ -265,12 +269,19 @@ impl Tree {
         *self = Tree::default();
     }
 
+    /// `reset_tree`: as `clear`, but the memory stays.
+    pub fn reset(&mut self) {
+        self.nodes.truncate(1);
+        self.free.clear();
+        (self.root, self.elements_in_tree) = (NIL, 0);
+    }
+
     /// `tree_search_key`: the record of the first or last key that `flag` asks for.
     pub fn search_key(
         &self,
         path: &mut Path,
         flag: RkeyFunction,
-        mut compare: impl FnMut(&[u8], u32) -> Ordering,
+        mut compare: impl FnMut(&K, u32) -> Ordering,
     ) -> Option<u32> {
         use RkeyFunction::*;
         let (mut left_step, mut right_step, mut equal) = (None, None, None);
@@ -366,7 +377,7 @@ impl Tree {
     }
 
     /// `tree_record_pos`: about how many keys are before this one, as the way to it tells.
-    pub fn record_pos(&self, flag: RkeyFunction, mut compare: impl FnMut(&[u8], u32) -> Ordering) -> u64 {
+    pub fn record_pos(&self, flag: RkeyFunction, mut compare: impl FnMut(&K, u32) -> Ordering) -> u64 {
         let (mut left, mut right) = (1.0, self.elements_in_tree as f64);
         let after = match flag {
             RkeyFunction::ReadKeyExact | RkeyFunction::ReadBeforeKey => false,
@@ -409,7 +420,7 @@ mod tests {
     use super::*;
 
     /// The black nodes on the way down, the same on every one; no red node has a red child.
-    fn check(tree: &Tree, node: u32) -> u32 {
+    fn check(tree: &Tree<u16>, node: u32) -> u32 {
         if node == NIL {
             return 0;
         }
@@ -428,13 +439,12 @@ mod tests {
         for step in 0..6000 {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             let n = (seed >> 16) as u16 % 700;
-            let key = n.to_be_bytes();
-            let compare = |a: &[u8], _: u32| a.cmp(&key);
+            let compare = |a: &u16, _: u32| a.cmp(&n);
             // It grows, then shrinks.
             if seed >> 8 & 7 < if step < 3000 { 5 } else { 2 } {
-                assert_eq!(tree.insert(&key, n.into(), compare), model.insert(u32::from(n)));
+                assert_eq!(tree.insert(|| n, n.into(), compare), model.insert(u32::from(n)));
             } else {
-                assert_eq!(tree.delete(compare), model.remove(&n.into()));
+                assert_eq!(tree.delete(compare).is_some(), model.remove(&n.into()));
             }
             if step % 50 == 0 {
                 check(&tree, tree.root);

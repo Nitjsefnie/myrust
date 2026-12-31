@@ -720,6 +720,8 @@ impl Field {
     }
 }
 
+/// Writes as much of `key` as there is room for.
+#[inline]
 fn put_key(to: &mut [u8], key: &[u8]) -> usize {
     let n = key.len().min(to.len());
     to[..n].copy_from_slice(&key[..n]);
@@ -790,6 +792,20 @@ impl Field {
 
     /// `pack`: appends the value without what it does not need, `max_length` bytes of it at most.
     pub fn pack(&self, row: &Record, to: &mut Vec<u8>, max_length: usize) {
+        let at = to.len();
+        let most = if self.is_blob() {
+            self.blob_packlength() + self.blob_data(row).len()
+        } else {
+            self.pack_length() as usize + 2
+        };
+        to.resize(at + most.min(max_length), 0);
+        let length = self.pack_into(row, &mut to[at..]);
+        to.truncate(at + length);
+    }
+
+    /// `pack` into the place `to`, cut at its end; returns the length.
+    #[inline]
+    pub fn pack_into(&self, row: &Record, to: &mut [u8]) -> usize {
         let ptr = self.ptr(row);
         match self.kind {
             FieldKind::String => {
@@ -800,26 +816,24 @@ impl Field {
                 } else {
                     &value[..cs.lengthsp(value)]
                 };
-                pack_string(to, value, self.length_bytes(), max_length);
+                pack_string(to, value, self.length_bytes())
             }
-            FieldKind::Varstring { length_bytes } => {
-                pack_string(to, self.string_data(row), length_bytes.into(), max_length);
-            }
+            FieldKind::Varstring { length_bytes } => pack_string(to, self.string_data(row), length_bytes.into()),
             FieldKind::Bit { bit_len, .. } => {
-                if max_length > 0 {
-                    if bit_len > 0 {
-                        to.push(self.bit_odd_bits(row));
-                    }
-                    to.extend(&ptr[..self.bytes_in_rec().min(max_length - (bit_len > 0) as usize)]);
+                let odd = usize::from(bit_len > 0);
+                if to.is_empty() {
+                    return 0;
                 }
+                if odd > 0 {
+                    to[0] = self.bit_odd_bits(row);
+                }
+                odd + put_key(&mut to[odd..], &ptr[..self.bytes_in_rec()])
             }
             _ if self.is_blob() => {
-                let packlength = self.blob_packlength();
-                to.extend(&ptr[..packlength.min(max_length)]);
-                let value = self.blob_data(row);
-                to.extend(&value[..value.len().min(max_length.saturating_sub(packlength))]);
+                let packlength = put_key(to, &ptr[..self.blob_packlength()]);
+                packlength + put_key(&mut to[packlength..], self.blob_data(row))
             }
-            _ => to.extend(&ptr[..(self.pack_length() as usize).min(max_length)]),
+            _ => put_key(to, &ptr[..self.pack_length() as usize]),
         }
     }
 
@@ -911,8 +925,9 @@ impl Field {
     }
 }
 
-fn pack_string(to: &mut Vec<u8>, value: &[u8], length_bytes: usize, max_length: usize) {
-    let length = value.len().min(max_length.saturating_sub(length_bytes));
-    to.extend(&(length as u16).to_le_bytes()[..length_bytes.min(max_length)]);
-    to.extend(&value[..length]);
+#[inline]
+fn pack_string(to: &mut [u8], value: &[u8], length_bytes: usize) -> usize {
+    let length = value.len().min(to.len().saturating_sub(length_bytes));
+    let at = put_key(to, &(length as u16).to_le_bytes()[..length_bytes]);
+    at + put_key(&mut to[at..], &value[..length])
 }

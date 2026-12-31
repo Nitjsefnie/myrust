@@ -5,8 +5,8 @@
 
 use crate::hp_block::HpBlock;
 use crate::hp_hash::*;
-use crate::tree::{Path, Tree};
 use errors::HaError;
+use handler::tree::{Path, SIZEOF_TREE_ELEMENT, Tree};
 use handler::*;
 
 /// `HASH_INFO`: an entry of a hash index. Those with the same place in the table are linked.
@@ -24,6 +24,9 @@ const SIZEOF_HASH_INFO: usize = 24;
 /// `del_link` where no record is deleted.
 const NO_RECORD: u64 = u64::MAX;
 
+/// The key of a node, as `hp_rb_make_key` makes it.
+type TreeKey = Box<[u8]>;
+
 #[derive(Debug)]
 enum Index {
     Hash {
@@ -31,7 +34,12 @@ enum Index {
         /// Different places in the table that have an entry.
         hash_buckets: u64,
     },
-    Tree(Tree),
+    Tree(Tree<TreeKey>),
+}
+
+/// What MySQL takes for a key in a tree, with the pointer to the record behind it.
+fn node_bytes(key: &[u8]) -> u64 {
+    (SIZEOF_TREE_ELEMENT + key.len() + 8) as u64
 }
 
 /// `HP_KEYDEF`
@@ -465,12 +473,11 @@ impl HpShare {
         };
         let (block, segs, own) = (&self.block, &key.segs, &info.recbuf[..]);
         let order = block.address_order(recpos);
-        let before = tree.allocated;
-        let compare = |a: &[u8], rec| ha_key_cmp(segs, a, own, search, || block.address_order(rec), order);
-        if !tree.insert(own, recpos, compare) {
+        let compare = |a: &TreeKey, rec| ha_key_cmp(segs, a, own, search, || block.address_order(rec), order);
+        if !tree.insert(|| own.into(), recpos, compare) {
             return Err(HaError::FOUND_DUPP_KEY);
         }
-        self.index_length += tree.allocated - before;
+        self.index_length += node_bytes(own);
         Ok(())
     }
 
@@ -486,12 +493,9 @@ impl HpShare {
         hp_rb_make_key(&key.segs, &mut info.recbuf, record);
         let (block, segs, own) = (&self.block, &key.segs, &info.recbuf[..]);
         let order = block.address_order(recpos);
-        let before = tree.allocated;
-        let compare = |a: &[u8], rec| ha_key_cmp(segs, a, own, Search::Same, || block.address_order(rec), order);
-        if !tree.delete(compare) {
-            return Err(info.last_error);
-        }
-        self.index_length -= before - tree.allocated;
+        let compare = |a: &TreeKey, rec| ha_key_cmp(segs, a, own, Search::Same, || block.address_order(rec), order);
+        let key = tree.delete(compare).ok_or(info.last_error)?;
+        self.index_length -= node_bytes(&key);
         Ok(())
     }
 
@@ -799,11 +803,11 @@ impl HpShare {
             unreachable!("asked for by the caller")
         };
         let (block, segs, own) = (&self.block, &key.segs, &info.lastkey[..]);
-        let compare = |a: &[u8], rec| ha_key_cmp(segs, a, own, search, || block.address_order(rec), 0);
+        let compare = |a: &TreeKey, rec| ha_key_cmp(segs, a, own, search, || block.address_order(rec), 0);
         tree.search_key(&mut info.path, flag, compare)
     }
 
-    fn tree(&self, i: usize) -> Option<&Tree> {
+    fn tree(&self, i: usize) -> Option<&Tree<TreeKey>> {
         match &self.keydef[i].index {
             Index::Tree(tree) => Some(tree),
             Index::Hash { .. } => None,

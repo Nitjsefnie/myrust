@@ -84,6 +84,19 @@ name = "errors"
 version = "0.0.0"
 
 [[package]]
+name = "filesort"
+version = "0.0.0"
+dependencies = [
+ "error_log",
+ "errors",
+ "handler",
+ "heap",
+ "mysys",
+ "session",
+ "strings",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -279,6 +292,7 @@ version = "0.0.0"
 dependencies = [
  "error_log",
  "errors",
+ "libc",
  "mysys",
  "strings",
 ]

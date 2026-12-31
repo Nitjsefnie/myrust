@@ -24,6 +24,7 @@ mod record;
 mod table;
 mod table_share;
 mod thr_lock;
+pub mod tree;
 
 pub use bitmap::Bitmap;
 pub use buf::Buf;
