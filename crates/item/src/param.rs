@@ -39,6 +39,20 @@ impl Item {
     }
 }
 
+impl Item {
+    /// The value of an execution: a text keeps its character set.
+    pub fn bind_param(&mut self, value: &CachedValue, unsigned: bool) {
+        let ItemKind::Param(param) = &self.kind else {
+            unreachable!("the caller has a parameter");
+        };
+        if let CachedValue::String(s) = value {
+            param.collation_source.set(s.charset());
+            param.collation_actual.set(s.charset());
+        }
+        param.set(value.clone(), unsigned);
+    }
+}
+
 impl ItemParam {
     /// `data_type_actual`
     pub fn data_type_actual(&self) -> FieldType {

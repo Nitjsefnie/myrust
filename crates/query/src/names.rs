@@ -36,10 +36,10 @@ impl NameResolver for Lex {
             tables,
             lex: self,
         };
-        if matches!(r.items[*item].kind, ItemKind::Field(_)) {
-            r.fix_field(item)
-        } else {
-            Err(r.not_supported("DEFAULT(), VALUES() and variables of stored programs"))
+        match r.items[*item].kind {
+            ItemKind::Field(_) => r.fix_field(item),
+            ItemKind::InsertValue(_) => r.fix_insert_value(item),
+            _ => Err(r.not_supported("variables of stored programs")),
         }
     }
 
@@ -538,6 +538,62 @@ impl Resolver<'_> {
                     self.lex[table].nullable = true;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// `Item_insert_value::fix_fields`: outside of ON DUPLICATE KEY UPDATE it is NULL.
+    fn fix_insert_value(&mut self, item: &mut ItemId) -> Result<(), Reported> {
+        let id = *item;
+        let mut arg = self.items.children(id)[0];
+        // That of an alias of the row is resolved, and is no function in the text.
+        let is_values_function = !self.items[arg].base.fixed;
+        if is_values_function {
+            let ident = item_ident(self.items, arg).expect("the grammar asks for a name");
+            let context = ContextId(ident.context);
+            let first = self.lex[context].first_name_resolution_table;
+            let last = std::mem::replace(&mut self.lex[context].last_name_resolution_table, first);
+            let fixed = self.fix_fields(&mut arg);
+            self.lex[context].last_name_resolution_table = last;
+            fixed?;
+        }
+        let arg = self.items.real_item(arg);
+        let ItemKind::Field(f) = &self.items[arg].kind else {
+            let args = ["".into(), "VALUES() function".into()];
+            return Err(self.thd.my_error(ER_BAD_FIELD_ERROR, &args));
+        };
+        let table = f.table.expect("it is resolved");
+        if self.lex.in_update_value_clause && self.tables[table].insert_values.is_some() {
+            let from = self.items[arg].base.clone();
+            self.items[id].kind = ItemKind::InsertValue(arg);
+            let base = &mut self.items[id].base;
+            let name = base.item_name.clone();
+            *base = from;
+            base.item_name = name;
+            if is_values_function {
+                let args = [
+                    "VALUES function".into(),
+                    "an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY \
+                     UPDATE clause with alias.col"
+                        .into(),
+                ];
+                self.thd
+                    .push_warning(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX, &args);
+            }
+            return Ok(());
+        }
+        let mut null = Item::null();
+        null.base.item_name = self.items[id].base.item_name.clone();
+        *item = self.items.add(null);
+        if self.lex.in_update_value_clause {
+            let language = self.thd.message_language;
+            let text = errors::text_in(ER_WARN_DEPRECATED_VALUES_FUNCTION_ALWAYS_NULL, language);
+            self.thd
+                .push_warning_text(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX, text.into());
+        } else {
+            let args = ["VALUES function".into()];
+            self.thd
+                .push_warning(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT, &args);
         }
         Ok(())
     }

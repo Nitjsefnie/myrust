@@ -13,7 +13,9 @@ use crate::lock::{lock_constraint_names, lock_fk_tables, lock_table_names};
 use crate::mdl::Namespace;
 use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
+use crate::sql_create_select::CreateSelect;
 use crate::table::{TableName, same_ident, table_name};
+use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{Source, StatementItems};
 use dd::dd_table::{self, CreateTable, ForeignKeySpec, GENERATED_INVISIBLE_PK_NAME};
 use dd::utils::my_time_t_to_ull_datetime;
@@ -40,7 +42,6 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
     };
     let not_yet = [
         (elements.opt_partitioning.is_some(), "partitioned tables"),
-        (elements.opt_query_expression.is_some(), "CREATE TABLE ... SELECT"),
         (stmt.table_type == TableType::External, "external tables"),
     ];
     if let Some((_, what)) = not_yet.iter().find(|n| n.0) {
@@ -60,6 +61,17 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
     }
     alter_info.flags &= !ALTER_OPTIONS;
     choose_engine(thd, &mut create_info, &name)?;
+    if let Some(query) = elements.opt_query_expression {
+        let create = CreateSelect {
+            name: &name,
+            create_info: &mut create_info,
+            alter_info: &mut alter_info,
+            items: &mut items,
+            if_not_exists: stmt.only_if_not_exists,
+            on_duplicate: elements.on_duplicate,
+        };
+        return create.execute(thd, text, query);
+    }
     let created = mysql_create_table(
         thd,
         &name,
@@ -271,7 +283,7 @@ fn generate_invisible_primary_key(
 }
 
 /// `promote_first_timestamp_column`: without `explicit_defaults_for_timestamp`.
-pub(super) fn promote_first_timestamp_column(columns: &mut [CreateField]) {
+pub(crate) fn promote_first_timestamp_column(columns: &mut [CreateField]) {
     if let Some(field) = columns.iter_mut().find(|f| f.sql_type.is_timestamp())
         && field.flags & NOT_NULL_FLAG != 0
         && field.constant_default.is_none()
@@ -308,7 +320,7 @@ pub fn mysql_create_table(
         }
     }
     prepare_check_constraints(thd, table, alter_info, items, 0)?;
-    if !thd.variables.explicit_defaults_for_timestamp {
+    if !thd.variables.explicit_defaults_for_timestamp && create_info.select_field_count == 0 {
         promote_first_timestamp_column(&mut alter_info.create_list);
     }
     generate_invisible_primary_key(thd, create_info, alter_info)?;
@@ -327,6 +339,7 @@ pub fn mysql_create_table(
         return Ok(());
     }
     let file = hton.create_handler(false);
+    let select_field_count = create_info.select_field_count;
     let mut prepare = Prepare {
         db: &table.db,
         table_name: &table.table_name,
@@ -334,10 +347,24 @@ pub fn mysql_create_table(
         alter_info,
         items,
         file: &*file,
-        select_field_count: 0,
+        select_field_count,
         is_alter: false,
     };
     let keys = prepare.prepare(thd)?;
+    let flags = file.table_flags(thd);
+    let columns = &prepare.alter_info.create_list;
+    let unsupported = match () {
+        () if flags & HA_GENERATED_COLUMNS == 0 && columns.iter().any(|c| c.gcol_info.is_some()) => {
+            Some(ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN)
+        }
+        () if flags & HA_SUPPORTS_DEFAULT_EXPRESSION == 0 && columns.iter().any(|c| c.default_val_expr.is_some()) => {
+            Some(ER_UNSUPPORTED_ACTION_ON_DEFAULT_VAL_GENERATED)
+        }
+        () => None,
+    };
+    if let Some(code) = unsupported {
+        return Err(thd.my_error(code, &["Specified storage engine".into()]));
+    }
     let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, Vec::new(), 0, true)?;
     prepare.finish(thd)?;
     thd.enter_stage(stage_creating_table);
@@ -427,7 +454,7 @@ fn set_table_default_charset(thd: &mut Thd, create_info: &mut CreateInfo, schema
 }
 
 /// `check_if_table_exists`: a table or a view of the name; for a temporary table another temporary one.
-pub(super) fn table_exists(thd: &mut Thd, table: &TableName, is_temporary: bool) -> Result<bool, Reported> {
+pub(crate) fn table_exists(thd: &mut Thd, table: &TableName, is_temporary: bool) -> Result<bool, Reported> {
     if is_temporary {
         return Ok(find_temporary_table(thd, &table.db, &table.table_name).is_some());
     }
@@ -562,8 +589,10 @@ fn create_temporary_table(
         },
         ..open_as(&table.db, &table.table_name, &path)
     };
-    let share = Arc::new(dd::dd_table_share::open_table_def(thd, &whole, &how, hton.clone())?);
-    let open = handler::Table::open(thd, share.clone(), HA_OPEN_TMP_TABLE)?;
+    let share = dd::dd_table_share::open_table_def(thd, &whole, &how, hton.clone())?;
+    let share = Arc::new(set_base_columns(thd, share)?);
+    let mut open = handler::Table::open(thd, share.clone(), HA_OPEN_TMP_TABLE)?;
+    open_generators(thd, &mut open)?;
     let made = TemporaryTable {
         share,
         tmp_table_def: def,

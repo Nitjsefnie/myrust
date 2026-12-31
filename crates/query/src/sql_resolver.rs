@@ -156,14 +156,15 @@ impl Resolver<'_> {
             self.split_inner_sum_func(block, sum);
         }
         self.lex[block].sj_candidates = None;
-        if self.lex.outer_query_block(block).is_none() && !self.lex.is_view_context_analysis() {
+        let transforms = !self.lex.is_view_context_analysis() && !self.lex[block].skip_local_transforms;
+        if self.lex.outer_query_block(block).is_none() && transforms {
             self.apply_local_transforms(block)?;
         }
         Ok(())
     }
 
     /// `propagate_nullability`: tables on the inner side of outer joins can be NULL-complemented.
-    fn propagate_nullability(&mut self, nest: &[TableId], nullable: bool) {
+    pub fn propagate_nullability(&mut self, nest: &[TableId], nullable: bool) {
         for &t in nest {
             let nullable = nullable || self.lex[t].outer_join;
             if nullable {
@@ -187,7 +188,7 @@ impl Resolver<'_> {
     }
 
     /// `Query_block::setup_tables`
-    fn setup_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub fn setup_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         for table in self.lex[block].table_list.clone() {
             if self.lex[table].derived.is_some() {
                 self.resolve_derived(table)?;
@@ -250,7 +251,7 @@ impl Resolver<'_> {
     }
 
     /// `Query_block::setup_base_ref_items`: a place for each item of the select list, and for every one that may be added to it.
-    fn setup_base_ref_items(&mut self, block: QueryBlockId) {
+    pub fn setup_base_ref_items(&mut self, block: QueryBlockId) {
         let b = &self.lex[block];
         let wanted = b.fields.len()
             + 2 * (b.order_list.len() + b.group_list.len())
@@ -365,7 +366,7 @@ impl Resolver<'_> {
     }
 
     /// `Query_block::setup_conds`
-    fn setup_conds(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub fn setup_conds(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
         if let Some(mut cond) = self.lex[block].where_cond {
             self.lex[block].resolve_place = ResolvePlace::Condition;
@@ -464,7 +465,7 @@ impl Resolver<'_> {
     }
 
     /// `setup_order`
-    fn setup_order(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub fn setup_order(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         self.lex.where_ = "order clause";
         let expression = self.lex[block].master.unwrap();
         let for_set_operation = !self.lex.is_simple(expression) && self.lex.global_parameters(expression) == block;

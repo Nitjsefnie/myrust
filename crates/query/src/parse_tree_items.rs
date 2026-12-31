@@ -284,10 +284,23 @@ impl Resolver<'_> {
                 }
                 let position = self.lex.param_positions.get(index).copied().unwrap_or(pos.raw.start);
                 let param = self.items.add(Item::param(position));
+                if let Some(value) = self.lex.param_values.get(index) {
+                    self.items[param].bind_param(&value.value, value.unsigned);
+                    if let Some(derived) = &value.derived {
+                        self.items[param].base = (**derived).clone();
+                        let base = &self.items[param].base;
+                        if let ItemKind::Param(p) = &self.items[param].kind {
+                            p.convert_value(self.thd, base)?;
+                        }
+                    }
+                }
                 self.lex.param_list.push(param);
                 return Ok(param);
             }
-            PtExprKind::LimitOptionParamMarker { param_marker } => return self.itemize(pc, param_marker),
+            PtExprKind::LimitOptionParamMarker { param_marker } => {
+                let param = self.itemize(pc, param_marker)?;
+                return self.check_limit_param(param);
+            }
             PtExprKind::IntSplocal { name } | PtExprKind::LimitOptionIdent { name } => {
                 return Err(self.thd.my_error(ER_SP_UNDECLARED_VAR, &[name.as_bytes().into()]));
             }
@@ -429,6 +442,10 @@ impl Resolver<'_> {
             PtExprKind::Func { class, args } => return self.itemize_func(pc, class, args),
             PtExprKind::DefaultValue { expr } => Item {
                 kind: ItemKind::DefaultValue(expr.map(|e| self.itemize(pc, e)).transpose()?),
+                base: ItemBase::default(),
+            },
+            PtExprKind::InsertValue { expr } => Item {
+                kind: ItemKind::InsertValue(self.itemize(pc, expr)?),
                 base: ItemBase::default(),
             },
             PtExprKind::FuncRoundTruncate { args } => {
@@ -647,6 +664,28 @@ impl Resolver<'_> {
             }
         };
         Ok(self.items.add(item))
+    }
+
+    /// `Item_param::set_from_user_var` of a parameter whose type is pinned to that of LIMIT.
+    fn check_limit_param(&mut self, param: ItemId) -> Result<ItemId, Reported> {
+        let ItemKind::Param(p) = &self.items[param].kind else {
+            unreachable!("just made");
+        };
+        let place = self.lex.param_list.iter().position(|&id| id == param);
+        let given = place.and_then(|i| self.lex.param_values.get(i));
+        let value = given.map(|given| given.value.clone());
+        match value {
+            None | Some(CachedValue::Null) => Ok(param),
+            Some(CachedValue::Int(v)) if v >= 0 || p.unsigned_actual.get() => {
+                p.unsigned_actual.set(true);
+                Ok(param)
+            }
+            Some(CachedValue::Int(_)) => {
+                let args = ["unsigned integer".into(), "EXECUTE".into()];
+                Err(self.thd.my_error(ER_DATA_OUT_OF_RANGE, &args))
+            }
+            Some(_) => Err(self.thd.my_error(ER_WRONG_ARGUMENTS, &["EXECUTE".into()])),
+        }
     }
 
     /// `get_system_variable`, `PTI_get_system_variable`

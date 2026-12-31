@@ -421,7 +421,9 @@ impl AccessPath {
     pub(crate) fn collect_tables(&self, lex: &Lex, tables: &OpenTables) -> TableCollection {
         let mut used = Vec::new();
         self.used_tables(&mut used);
+        let first = lex.unit.map(|unit| lex[unit].query_blocks[0]);
+        let row_ids = lex.needs_row_ids && used.iter().all(|&t| lex[t].query_block == first);
         let used: Vec<_> = used.into_iter().map(|t| (t, lex[t].map, false)).collect();
-        TableCollection::new(tables, &used, false, 0)
+        TableCollection::new(tables, &used, row_ids, if row_ids { !0 } else { 0 })
     }
 }

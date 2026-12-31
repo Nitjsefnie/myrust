@@ -9,6 +9,7 @@ use crate::lock::table_lock;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_table::build_table_filename;
 use crate::table::{TableName, same_name};
+use crate::table_generators::{open_generators, set_base_columns};
 use dd::cache::name_for_key;
 use dd::dd_table_share::{OpenAs, open_table_def};
 use dd::{AbstractTable, DictionaryClient, Kind, TableHidden, View};
@@ -130,7 +131,9 @@ pub fn open_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<Ope
         },
     };
     thd.shared.status.table_open_cache_misses.add(1);
-    Table::open(thd, share, 0).map(|table| OpenedTable::Table(Box::new(table)))
+    let mut table = Table::open(thd, share, 0)?;
+    open_generators(thd, &mut table)?;
+    Ok(OpenedTable::Table(Box::new(table)))
 }
 
 fn next_number() -> u64 {
@@ -162,7 +165,8 @@ fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableSh
         tmp_table: TmpTableType::NoTmpTable,
         table_map_id: number,
     };
-    let share = Arc::new(open_table_def(thd, &def, &how, hton)?);
+    let share = open_table_def(thd, &def, &how, hton)?;
+    let share = Arc::new(set_base_columns(thd, share)?);
     let mut shares = SHARES.lock();
     if shares.len() >= GLOBAL.table_definition_cache.get() as usize {
         // The one that nobody has used for the longest time.

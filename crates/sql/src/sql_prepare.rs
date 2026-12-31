@@ -1,0 +1,610 @@
+// Copyright (c) 2002, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_prepare.cc.
+
+//! Prepared statements: PREPARE, EXECUTE, DEALLOCATE PREPARE, and COM_STMT_….
+//!
+//! A statement is kept as its text. PREPARE resolves it once, for its errors and for what the client is told of its columns; each execution
+//! parses and resolves it anew with the values at hand, which is what MySQL calls a re-prepare. So a change of the tables needs no check, and
+//! a parameter has the type of its value.
+//! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
+
+use crate::mdl::MdlContext;
+use crate::sql_parse::{Command, command_of, mysql_execute_command};
+use crate::sql_select;
+use errors::*;
+use handler::{FieldType, ItemResult};
+use item::item_func_var::UserVars;
+use item::{CachedValue, ItemBase, ItemId};
+use mysys::my_time::{MysqlTime, TimestampType};
+use parser::{Parsed, ParserOptions, PrepareSrc, PtShow, Statement};
+use protocol::{Protocol, PsParam, SEND_EOF, StmtExecute, StmtParam};
+use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
+use session::{GLOBAL, Reported, Slot, Thd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use strings::{CharsetInfo, SqlString};
+
+/// `Prepared_statement`
+struct PreparedStatement {
+    id: u32,
+    /// `None`: it was made by COM_STMT_PREPARE.
+    name: Option<Box<[u8]>>,
+    text: Arc<[u8]>,
+    /// How the session read texts when it was prepared.
+    options: ParserOptions<'static>,
+    db: Option<Arc<[u8]>>,
+    params: Vec<StmtParam>,
+    long_data: Vec<Vec<u8>>,
+    /// The types that resolving gave the parameters.
+    types: Vec<ItemBase>,
+    in_use: bool,
+}
+
+/// `Prepared_statement_map`
+#[derive(Default)]
+pub struct PreparedStatements {
+    statements: Vec<PreparedStatement>,
+    last_id: u32,
+    /// Those of the statement that was resolved last.
+    types: Vec<ItemBase>,
+}
+
+impl Slot for PreparedStatements {}
+
+/// `prepared_stmt_count`: of all sessions.
+static PREPARED_STMT_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// `Prepared_stmt_count`
+pub fn prepared_stmt_count() -> u32 {
+    PREPARED_STMT_COUNT.load(Relaxed)
+}
+
+impl PreparedStatements {
+    fn by_id(&mut self, id: u32) -> Option<&mut PreparedStatement> {
+        self.statements.iter_mut().find(|s| s.id == id)
+    }
+
+    fn position(&self, name: &[u8]) -> Option<usize> {
+        let same = |s: &PreparedStatement| s.name.as_deref().is_some_and(|n| same_name(n, name));
+        self.statements.iter().position(same)
+    }
+
+    fn remove(&mut self, place: usize) {
+        self.statements.remove(place);
+        PREPARED_STMT_COUNT.fetch_sub(1, Relaxed);
+    }
+
+    /// `Prepared_statement_map::reset`: the session ends, or begins anew.
+    pub fn clear(&mut self) {
+        PREPARED_STMT_COUNT.fetch_sub(self.statements.len() as u32, Relaxed);
+        self.statements.clear();
+    }
+}
+
+/// Whether PREPARE takes the statement (`prepare_query`).
+fn is_preparable(statement: &Statement) -> bool {
+    match statement {
+        Statement::Show(show) => !matches!(
+            **show,
+            PtShow::Warnings { .. } | PtShow::Errors { .. } | PtShow::CountWarnings | PtShow::CountErrors
+        ),
+        Statement::Prepare { .. }
+        | Statement::Execute { .. }
+        | Statement::DeallocatePrepare { .. }
+        | Statement::Begin { .. }
+        | Statement::Savepoint(_)
+        | Statement::RollbackToSavepoint(_)
+        | Statement::ReleaseSavepoint(_)
+        | Statement::Xa(_)
+        | Statement::LockTables(_)
+        | Statement::UnlockTables
+        | Statement::LockInstance
+        | Statement::UnlockInstance
+        | Statement::LoadTable(_)
+        | Statement::Handler(_)
+        | Statement::ChangeDb { .. }
+        | Statement::Help { .. }
+        | Statement::Shutdown
+        | Statement::RestartServer
+        | Statement::Clone(_)
+        | Statement::ImportTable { .. }
+        | Statement::PurgeTo { .. }
+        | Statement::PurgeBefore(_)
+        | Statement::BinlogBase64Event { .. }
+        | Statement::ResetPersist { .. } => false,
+        _ => true,
+    }
+}
+
+/// `Prepared_statement::prepare`: gives the number of the statement. `protocol`: the client is told of it.
+fn prepare(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    name: Option<Box<[u8]>>,
+    text: Arc<[u8]>,
+    is_command: bool,
+) -> Result<u32, Reported> {
+    let max = GLOBAL.max_prepared_stmt_count.get();
+    if u64::from(prepared_stmt_count()) >= max {
+        return Err(thd.my_error(ER_MAX_PREPARED_STMT_COUNT_REACHED, &[max.into()]));
+    }
+    let options = ParserOptions {
+        prepare: true,
+        multi_statements: false,
+        ..parser_options(thd)?
+    };
+    let (parsed, _) = parse_sql(thd, &text, &options)?;
+    let count = parsed.param_list.len();
+    if count > usize::from(u16::MAX) {
+        return Err(thd.my_error(ER_PS_MANY_PARAM, &[]));
+    }
+    if matches!(parsed.statement, Statement::Empty) {
+        return Err(thd.my_error(ER_EMPTY_QUERY, &[]));
+    }
+    if !is_preparable(&parsed.statement) {
+        return Err(thd.my_error(ER_UNSUPPORTED_PS, &[]));
+    }
+    let id = {
+        let all = thd.slot::<PreparedStatements>();
+        all.last_id += 1;
+        all.last_id
+    };
+    prepare_query(thd, protocol, &text, parsed, is_command.then_some(id))?;
+    let param = StmtParam {
+        field_type: FieldType::Invalid,
+        long_data: false,
+    };
+    let db = thd.db().cloned();
+    let types = std::mem::take(&mut thd.slot::<PreparedStatements>().types);
+    thd.slot::<PreparedStatements>().statements.push(PreparedStatement {
+        id,
+        name,
+        text,
+        options,
+        db,
+        params: vec![param; count],
+        long_data: vec![Vec::new(); count],
+        types,
+        in_use: false,
+    });
+    PREPARED_STMT_COUNT.fetch_add(1, Relaxed);
+    Ok(id)
+}
+
+/// `prepare_query`: resolves a statement on rows. `answer`: the number that the client gets with the description.
+fn prepare_query(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    text: &[u8],
+    parsed: Parsed,
+    answer: Option<u32>,
+) -> Result<(), Reported> {
+    let count = parsed.param_list.len() as u16;
+    let command = Command {
+        thd,
+        protocol,
+        text: parsed.cpp.text(text).into(),
+        param_list: parsed.param_list,
+        params: Vec::new(),
+        only_prepare: Some(answer),
+    };
+    match command_of(parsed.statement) {
+        Ok((sqlcom, make_cmd)) => {
+            let prepared = sql_select::execute(command, sqlcom, make_cmd);
+            MdlContext::release_statement_locks(thd);
+            if thd.server_status & session::SERVER_STATUS_IN_TRANS == 0 {
+                MdlContext::release_transactional_locks(thd);
+            }
+            prepared
+        }
+        Err(_) => match answer {
+            Some(id) => {
+                let warnings = thd.da().conditions.len() as u64;
+                protocol.store_ps_status(thd, id, 0, count, warnings)
+            }
+            None => Ok(()),
+        },
+    }
+}
+
+/// `send_statement`: the statement as COM_STMT_PREPARE tells it, once it is resolved.
+pub fn send_statement(r: &mut Resolver, protocol: &mut Protocol, id: u32, has_rows: bool) -> Result<(), Reported> {
+    let unit = r.lex.unit.expect("the statement has a query");
+    let columns: Vec<ItemId> = if has_rows {
+        r.visible_fields(r.lex.global_parameters(unit))
+    } else {
+        Vec::new()
+    };
+    let params = r.lex.param_list.clone();
+    let warnings = r.thd.da().conditions.len() as u64;
+    protocol.store_ps_status(r.thd, id, columns.len() as u16, params.len() as u16, warnings)?;
+    if !params.is_empty() {
+        r.items.send_result_metadata(r.thd, protocol, &params, SEND_EOF)?;
+    }
+    if !columns.is_empty() {
+        r.items.send_result_metadata(r.thd, protocol, &columns, SEND_EOF)?;
+    }
+    Ok(())
+}
+
+/// Notes the types of the parameters once a statement is resolved.
+pub fn keep_types(r: &mut Resolver) {
+    let types = r.lex.param_list.iter().map(|&p| r.items[p].base.clone()).collect();
+    r.thd.slot::<PreparedStatements>().types = types;
+}
+
+/// `check_parameter_types`: whether the value can be taken with the type that the parameter has. A text for a number may become one.
+fn fits(value: &mut ParamValue, to: &ItemBase) -> bool {
+    use CachedValue::*;
+    let is_int = matches!(value.value, Int(_));
+    let is_number = matches!(value.value, Int(_) | Decimal(_) | Real(_));
+    if let String(text) = &value.value {
+        if to.result_type() != ItemResult::Int {
+            return true;
+        }
+        let mut number = mysys::my_decimal::MyDecimal::default();
+        let (error, end) = mysys::decimal::string2decimal(text.as_bytes(), &mut number);
+        if error != mysys::decimal::E_DEC_OK || end < text.as_bytes().len() {
+            return true;
+        }
+        if mysys::my_decimal::my_decimal2int(&mut (), 0, &number, to.unsigned_flag).0 == 0 {
+            return true;
+        }
+        value.value = Decimal(number);
+        return false;
+    }
+    match to.data_type {
+        FieldType::Year => is_int,
+        FieldType::Bool
+        | FieldType::Tiny
+        | FieldType::Short
+        | FieldType::Int24
+        | FieldType::Long
+        | FieldType::Longlong
+        | FieldType::Bit => is_int && value.unsigned == to.unsigned_flag,
+        FieldType::Newdecimal => matches!(value.value, Int(_) | Decimal(_)),
+        FieldType::Float | FieldType::Double => is_number,
+        FieldType::Date => is_number || matches!(value.value, Date(_)),
+        FieldType::Time => is_number || matches!(value.value, Time(_) | Datetime(_)),
+        FieldType::Datetime => true,
+        _ => false,
+    }
+}
+
+/// `execute_loop`
+fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec<ParamValue>) -> Result<(), Reported> {
+    let statement = &mut thd.slot::<PreparedStatements>().statements[place];
+    if statement.in_use {
+        return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
+    }
+    statement.in_use = true;
+    let types = statement.types.clone();
+    statement.long_data.iter_mut().for_each(Vec::clear);
+    statement.params.iter_mut().for_each(|p| p.long_data = false);
+    let (id, text, options, db) = (
+        statement.id,
+        statement.text.clone(),
+        statement.options,
+        statement.db.clone(),
+    );
+    // With one value that does not fit all are taken as they come, which is the statement prepared again.
+    let is_null = |p: &ParamValue| matches!(p.value, CachedValue::Null);
+    if types.len() == params.len() && params.iter_mut().zip(&types).all(|(p, t)| is_null(p) || fits(p, t)) {
+        for (param, to) in params.iter_mut().zip(&types) {
+            param.derived = Some(Box::new(to.clone()));
+        }
+    }
+    thd.slot::<PreparedStatements>().types.clear();
+    // `mysql_opt_change_db`
+    let saved_db = thd.db().cloned();
+    thd.set_db(db);
+    let done = match parse_sql(thd, &text, &options) {
+        Ok((parsed, _)) => mysql_execute_command(thd, protocol, &text, parsed, true, params),
+        Err(reported) => Err(reported),
+    };
+    thd.set_db(saved_db);
+    let all = thd.slot::<PreparedStatements>();
+    let types = std::mem::take(&mut all.types);
+    if let Some(statement) = all.by_id(id) {
+        statement.in_use = false;
+        if !types.is_empty() {
+            statement.types = types;
+        }
+    }
+    done
+}
+
+/// `mysql_sql_stmt_prepare`
+pub fn sql_prepare(command: Command, name: &[u8], code: PrepareSrc) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let place = thd.slot::<PreparedStatements>().position(name);
+    if let Some(place) = place {
+        let all = thd.slot::<PreparedStatements>();
+        if all.statements[place].in_use {
+            return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
+        }
+        all.remove(place);
+    }
+    // `get_dynamic_sql_string`
+    let text: Vec<u8> = match code {
+        PrepareSrc::Text(text) => text.to_vec(),
+        PrepareSrc::Variable(name) => {
+            let client = client_charset(thd);
+            let value = thd.slot::<UserVars>().get(&name).map(|v| v.value.clone());
+            text_of(value.unwrap_or(CachedValue::Null), client)
+        }
+    };
+    prepare(thd, protocol, Some(name.into()), text.into(), false)?;
+    thd.my_ok(0, 0, b"Statement prepared");
+    Ok(())
+}
+
+fn client_charset(thd: &Thd) -> &'static CharsetInfo {
+    thd.variables.character_set_client.get().expect("it cannot be NULL")
+}
+
+/// A variable as the text of a statement: NULL becomes the word, which is a syntax error where it stands.
+fn text_of(value: CachedValue, client: &'static CharsetInfo) -> Vec<u8> {
+    let mut text = SqlString::default();
+    match value {
+        CachedValue::String(s) => {
+            text.copy_converted(s.as_bytes(), s.charset(), client);
+        }
+        CachedValue::Null => return b"NULL".to_vec(),
+        CachedValue::Int(v) => return v.to_string().into_bytes(),
+        CachedValue::Real(v) => return v.to_string().into_bytes(),
+        CachedValue::Decimal(v) => {
+            let mut buf = [0; 82];
+            let (_, length) = mysys::decimal::decimal2string(&v, &mut buf, 0, 0);
+            return buf[..length].to_vec();
+        }
+        _ => unreachable!("a variable has none of the other types"),
+    }
+    text.into_vec()
+}
+
+/// `mysql_sql_stmt_execute`: `names` are the variables after USING.
+pub fn sql_execute(command: Command, name: &[u8], names: &[parser::LexString]) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let unknown = |thd: &mut Thd| Err(thd.my_error(ER_UNKNOWN_STMT_HANDLER, &[name.into(), "EXECUTE".into()]));
+    let Some(place) = thd.slot::<PreparedStatements>().position(name) else {
+        return unknown(thd);
+    };
+    if thd.slot::<PreparedStatements>().statements[place].params.len() != names.len() {
+        return Err(thd.my_error(ER_WRONG_ARGUMENTS, &["EXECUTE".into()]));
+    }
+    let connection = thd.variables.collation_connection.get().expect("it cannot be NULL");
+    let mut params = Vec::with_capacity(names.len());
+    for name in names {
+        let var = thd.slot::<UserVars>().get(name);
+        params.push(var.map_or(ParamValue::null(), |var| {
+            let value = match &var.value {
+                CachedValue::String(s) if s.charset() != connection => {
+                    let mut text = SqlString::default();
+                    text.copy_converted(s.as_bytes(), s.charset(), connection);
+                    CachedValue::String(SqlString::from_vec(text.into_vec(), connection))
+                }
+                value => value.clone(),
+            };
+            ParamValue {
+                value,
+                unsigned: var.unsigned_flag,
+                derived: None,
+            }
+        }));
+    }
+    execute(thd, protocol, place, params)
+}
+
+/// `mysql_sql_stmt_close`
+pub fn sql_deallocate(command: Command, name: &[u8]) -> Result<(), Reported> {
+    let thd = command.thd;
+    let all = thd.slot::<PreparedStatements>();
+    let Some(place) = all.position(name) else {
+        let args = [name.into(), "DEALLOCATE PREPARE".into()];
+        return Err(thd.my_error(ER_UNKNOWN_STMT_HANDLER, &args));
+    };
+    if all.statements[place].in_use {
+        return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
+    }
+    all.remove(place);
+    thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
+/// COM_STMT_PREPARE
+pub fn stmt_prepare(thd: &mut Thd, protocol: &mut Protocol, query: &[u8]) {
+    thd.reset_for_next_command();
+    thd.da().reset_status();
+    thd.da().reset_conditions();
+    if prepare(thd, protocol, None, query.into(), true).is_ok() && protocol.flush(thd).is_ok() {
+        thd.da().disable_status();
+    }
+}
+
+/// What COM_STMT_EXECUTE needs to know before it is read.
+pub fn stmt_params(thd: &mut Thd, id: u32) -> Option<Vec<StmtParam>> {
+    let statement = thd.slot::<PreparedStatements>().by_id(id)?;
+    Some(statement.params.clone())
+}
+
+fn unknown_handler(thd: &mut Thd, id: u32, function: &str) -> Reported {
+    let id = id.to_string();
+    thd.my_error(ER_UNKNOWN_STMT_HANDLER, &[(&id).into(), function.into()])
+}
+
+/// COM_STMT_EXECUTE
+pub fn stmt_execute(thd: &mut Thd, protocol: &mut Protocol, how: StmtExecute<'_>) {
+    thd.reset_for_next_command();
+    thd.da().reset_status();
+    thd.da().reset_conditions();
+    let all = thd.slot::<PreparedStatements>();
+    let Some(place) = all.statements.iter().position(|s| s.id == how.stmt_id) else {
+        unknown_handler(thd, how.stmt_id, "mysqld_stmt_execute");
+        return;
+    };
+    let statement = &mut all.statements[place];
+    let count = statement.params.len();
+    if how.parameters.len() < count {
+        thd.my_error(ER_WRONG_ARGUMENTS, &["mysqld_stmt_execute".into()]);
+        return;
+    }
+    let long: Vec<Option<Vec<u8>>> = (statement.params.iter().zip(&statement.long_data))
+        .map(|(p, data)| p.long_data.then(|| data.clone()))
+        .collect();
+    for (param, sent) in statement.params.iter_mut().zip(how.parameters) {
+        param.field_type = sent.field_type;
+    }
+    let text = statement.text.clone();
+    thd.set_query(Some(text));
+    let mut params = Vec::with_capacity(count);
+    for (sent, long) in how.parameters.iter().zip(long) {
+        match set_parameter(thd, sent, long) {
+            Ok(value) => params.push(value),
+            Err(_) => return,
+        }
+    }
+    // Its error is in the diagnostics area.
+    let _ = execute(thd, protocol, place, params);
+}
+
+/// COM_STMT_SEND_LONG_DATA
+pub fn stmt_send_long_data(thd: &mut Thd, id: u32, param_number: u16, data: &[u8]) {
+    let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) else {
+        return;
+    };
+    let place = param_number as usize;
+    if let Some(param) = statement.params.get_mut(place) {
+        param.long_data = true;
+        statement.long_data[place].extend_from_slice(data);
+    }
+}
+
+/// COM_STMT_CLOSE
+pub fn stmt_close(thd: &mut Thd, id: u32) {
+    let all = thd.slot::<PreparedStatements>();
+    if let Some(place) = all.statements.iter().position(|s| s.id == id) {
+        all.remove(place);
+    }
+}
+
+/// COM_STMT_RESET
+pub fn stmt_reset(thd: &mut Thd, id: u32) {
+    let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) else {
+        unknown_handler(thd, id, "mysqld_stmt_reset");
+        return;
+    };
+    statement.long_data.iter_mut().for_each(Vec::clear);
+    statement.params.iter_mut().for_each(|p| p.long_data = false);
+    thd.my_ok(0, 0, b"");
+}
+
+/// `Prepared_statement::insert_parameters`: a value of the binary protocol.
+fn set_parameter(thd: &mut Thd, sent: &PsParam, long: Option<Vec<u8>>) -> Result<ParamValue, Reported> {
+    let bytes = match (&long, sent.value) {
+        (Some(long), _) => &long[..],
+        (None, Some(value)) => value,
+        (None, None) => return Ok(ParamValue::null()),
+    };
+    let wide = |bytes: &[u8]| {
+        let mut all = [0; 8];
+        let n = bytes.len().min(8);
+        all[..n].copy_from_slice(&bytes[..n]);
+        u64::from_le_bytes(all)
+    };
+    let unsigned = sent.unsigned_type;
+    let value = match sent.field_type {
+        FieldType::Tiny | FieldType::Bool if !unsigned => CachedValue::Int(i64::from(wide(bytes) as i8)),
+        FieldType::Short | FieldType::Year if !unsigned => CachedValue::Int(i64::from(wide(bytes) as i16)),
+        FieldType::Long | FieldType::Int24 if !unsigned => CachedValue::Int(i64::from(wide(bytes) as i32)),
+        FieldType::Tiny
+        | FieldType::Bool
+        | FieldType::Short
+        | FieldType::Year
+        | FieldType::Long
+        | FieldType::Int24
+        | FieldType::Longlong => CachedValue::Int(wide(bytes) as i64),
+        FieldType::Float => CachedValue::Real(f64::from(f32::from_bits(wide(bytes) as u32))),
+        FieldType::Double => CachedValue::Real(f64::from_bits(wide(bytes))),
+        FieldType::Decimal | FieldType::Newdecimal => {
+            let mut value = mysys::my_decimal::MyDecimal::default();
+            mysys::decimal::string2decimal(bytes, &mut value);
+            CachedValue::Decimal(value)
+        }
+        FieldType::Null => CachedValue::Null,
+        FieldType::Time => {
+            let time = binary_time(bytes);
+            CachedValue::Time((&time).into())
+        }
+        FieldType::Date => CachedValue::Date((&binary_datetime(bytes, TimestampType::Date)).into()),
+        FieldType::Datetime | FieldType::Timestamp => {
+            CachedValue::Datetime(binary_datetime(bytes, TimestampType::Datetime))
+        }
+        _ => {
+            let is_binary = sent.field_type.is_blob();
+            let client = client_charset(thd);
+            let connection = thd.variables.collation_connection.get().expect("it cannot be NULL");
+            let (from, to) = match is_binary {
+                true => (strings::my_charset_bin, strings::my_charset_bin),
+                false => (client, connection),
+            };
+            let mut text = SqlString::default();
+            text.copy_converted(bytes, from, to);
+            CachedValue::String(SqlString::from_vec(text.into_vec(), to))
+        }
+    };
+    let is_date = matches!(&value, CachedValue::Date(_) | CachedValue::Datetime(_));
+    if is_date && !is_possible_date(bytes) {
+        let name = if sent.field_type == FieldType::Date {
+            "DATE"
+        } else {
+            "DATETIME"
+        };
+        return Err(thd.my_error(ER_DATA_OUT_OF_RANGE, &[name.into(), "set_parameter_value".into()]));
+    }
+    Ok(ParamValue {
+        value,
+        unsigned,
+        derived: None,
+    })
+}
+
+fn is_possible_date(bytes: &[u8]) -> bool {
+    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
+    at(2) <= 12 && at(3) <= 31 && at(4) <= 23 && at(5) <= 59 && at(6) <= 59
+}
+
+fn number(bytes: &[u8], at: usize, length: usize) -> u32 {
+    let part = bytes.get(at..at + length).unwrap_or_default();
+    part.iter().rev().fold(0, |n, &b| n << 8 | u32::from(b))
+}
+
+/// `set_param_datetime`, `set_param_date`: 0, 4, 7 or 11 bytes.
+fn binary_datetime(bytes: &[u8], time_type: TimestampType) -> MysqlTime {
+    let is_date = time_type == TimestampType::Date;
+    let time = |at, length| if is_date { 0 } else { number(bytes, at, length) };
+    MysqlTime {
+        year: number(bytes, 0, 2),
+        month: number(bytes, 2, 1),
+        day: number(bytes, 3, 1),
+        hour: time(4, 1),
+        minute: time(5, 1),
+        second: time(6, 1),
+        second_part: time(7, 4),
+        time_type,
+        ..MysqlTime::ZERO_DATETIME
+    }
+}
+
+/// `set_param_time`: 0, 8 or 12 bytes.
+fn binary_time(bytes: &[u8]) -> MysqlTime {
+    MysqlTime {
+        neg: number(bytes, 0, 1) != 0,
+        hour: number(bytes, 1, 4) * 24 + number(bytes, 5, 1),
+        minute: number(bytes, 6, 1),
+        second: number(bytes, 7, 1),
+        second_part: number(bytes, 8, 4),
+        time_type: TimestampType::Time,
+        ..MysqlTime::ZERO_DATETIME
+    }
+}

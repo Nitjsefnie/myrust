@@ -228,6 +228,12 @@ pub trait ValueGenerators: Send {
         columns: &Bitmap,
         virtual_only: bool,
     ) -> Result<(), Reported>;
+
+    /// The value of the expression that is the column's default.
+    fn store_default(&mut self, thd: &mut Thd, row: &mut Record, column: u16) -> Result<(), Reported>;
+
+    /// The CHECK constraints: of an UPDATE only those on the columns that are changed.
+    fn check_constraints(&mut self, thd: &mut Thd, row: &mut Record, changed: Option<&Bitmap>) -> Result<(), Reported>;
 }
 
 // Bits of `Table::status`.

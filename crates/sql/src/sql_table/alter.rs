@@ -13,7 +13,9 @@ use crate::handler::*;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_alter::*;
 use crate::sql_base::find_temporary_table;
+use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
 use crate::table::{TableName, same_ident, table_name};
+use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
 use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec};
 use dd::dd_table_share::open_table_def;
@@ -824,6 +826,7 @@ fn mysql_alter_table(
     let copies = flags.algo == Some(AlterTableAlgorithm::Copy)
         || alter_info.flags & ALTER_RECREATE != 0
         || create_info.uses(HA_CREATE_USED_ENGINE)
+        || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced)
         || !is_description_only(&old, &new);
     let copied = if copies {
         if let Some(algorithm @ (AlterTableAlgorithm::Instant | AlterTableAlgorithm::Inplace)) = flags.algo {
@@ -922,7 +925,10 @@ fn copy_table(
     let opened = open_table_def(thd, &whole, &open_as(&target.db, &tmp_name, &tmp_path), hton.clone());
     let copied = opened.and_then(|new_share| {
         let mut from = handler::Table::open(thd, share.clone(), 0)?;
+        let new_share = set_base_columns(thd, new_share)?;
         let mut to = handler::Table::open(thd, Arc::new(new_share), 0)?;
+        open_generators(thd, &mut from)?;
+        open_generators(thd, &mut to)?;
         let copied = copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name);
         let _ = (from.close(), to.close());
         copied
@@ -967,10 +973,9 @@ fn copy_data_between_tables(
         .filter(|(_, c)| c.gcol_info.is_none())
         .map(|(i, c)| (i, c.field))
         .collect();
-    let stored = alter_info
-        .create_list
-        .iter()
-        .any(|c| c.gcol_info.as_ref().is_some_and(|g| g.stored));
+    let new_columns = alter_info.create_list.iter().enumerate();
+    let with_expression = new_columns.filter(|(_, c)| c.field.is_none() && c.default_val_expr.is_some());
+    let new_defaults: Vec<u16> = with_expression.map(|(i, _)| i as u16).collect();
     let failed = |thd: &mut Thd, table: &mut handler::Table, e| Err(table.print_error(thd, e));
     thd.enter_stage(stage_copy_to_tmp_table);
     from.use_all_columns();
@@ -999,9 +1004,6 @@ fn copy_data_between_tables(
                 Err(HaError::END_OF_FILE) => break,
                 Err(e) => return failed(thd, from, e),
             }
-            if stored {
-                return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["copying rows into generated columns".into()]));
-            }
             let share = to.share.clone();
             to.record[0].copy_from(&share.default_values);
             for (i, old) in &columns {
@@ -1018,6 +1020,11 @@ fn copy_data_between_tables(
                     );
                 }
             }
+            for &column in &new_defaults {
+                store_default(thd, to, column)?;
+            }
+            update_generated_write_fields(thd, to, None)?;
+            check_constraints(thd, to, false)?;
             to.autoinc_field_has_explicit_non_null_value.set(old_number);
             thd.check_error()?;
             if let Err(e) = to.ha_write_row(thd) {

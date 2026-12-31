@@ -11,7 +11,7 @@ use crate::sql_lex::*;
 use crate::tmp_engine::RowsEngine;
 use crate::{Lex, Resolver};
 use errors::*;
-use handler::{ColumnDefinition, CreateField, Field, FieldType, NOT_NULL_FLAG, Table, TableShare, TmpTableType};
+use handler::{ColumnDefinition, CreateField, FieldType, NOT_NULL_FLAG, Table, TableShare, TmpTableType};
 use item::*;
 use session::Reported;
 use std::collections::HashMap;
@@ -92,7 +92,19 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn visible_fields(&self, block: QueryBlockId) -> Vec<ItemId> {
+    /// A temporary table for rows of these items that no name in the statement means.
+    pub fn new_result_table(&mut self, items: &[ItemId]) -> Result<TableId, Reported> {
+        let id = self.lex.add_table_ref(TableRef {
+            query_block: self.lex.current_query_block,
+            internal_tmp_table: true,
+            ..Default::default()
+        });
+        let names: Vec<_> = (0..items.len()).map(|i| i.to_string().into_bytes().into()).collect();
+        self.create_result_table(id, items, &names)?;
+        Ok(id)
+    }
+
+    pub fn visible_fields(&self, block: QueryBlockId) -> Vec<ItemId> {
         let fields = self.lex[block].fields.iter().copied();
         fields.filter(|&f| !self.items[f].base.hidden).collect()
     }
@@ -276,7 +288,6 @@ impl MaterializeIterator {
         let mut places: HashMap<Vec<u8>, usize> = HashMap::new();
         let mut counts: Vec<(u64, u64)> = Vec::new();
         let mut rows = Vec::new();
-        let share = cx.tables[self.table].share.clone();
         for (i, operand) in self.operands.iter_mut().enumerate() {
             let fields: Vec<_> = operand
                 .fields
@@ -293,7 +304,7 @@ impl MaterializeIterator {
             operand.source.init(cx)?;
             while operand.source.read(cx)? {
                 cx.thd.check_killed()?;
-                store_row(cx, self.table, &share.fields, &fields)?;
+                store_row(cx, self.table, &fields)?;
                 if !distinct {
                     let write = cx.tables[self.table].ha_write_row(cx.thd);
                     crate::iterators::check(cx, self.table, write)?;
@@ -341,8 +352,9 @@ impl MaterializeIterator {
 }
 
 /// Puts the values of a query into the record of the table.
-fn store_row(cx: &mut EvalContext, table: TableId, to: &[Field], fields: &[ItemId]) -> Result<(), Reported> {
-    for (&item, field) in fields.iter().zip(to) {
+pub fn store_row(cx: &mut EvalContext, table: TableId, fields: &[ItemId]) -> Result<(), Reported> {
+    let share = cx.tables[table].share.clone();
+    for (&item, field) in fields.iter().zip(&share.fields) {
         let _ = cx.save_in_field_no_warnings(item, field, Place::Table(table, 0), false);
         cx.thd.check_error()?;
     }

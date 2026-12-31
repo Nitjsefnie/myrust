@@ -1,0 +1,757 @@
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+create table t(a int, b int default 7, c varchar(5) not null default 'x') engine=memory	OK 0 0 0 ''
+insert into t(a,b) values (1,b+1),(2,a+1)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+insert into t(b,a) values (a, 3)	OK 1 0 0 ''
+insert into t values (4,5,'abcdefg')	1406 'Data too long for column 'c' at row 1'
+insert ignore into t values (4,5,'abcdefg')	OK 1 0 1 ''
+show warnings	('Warning','1265','Data truncated for column 'c' at row 1')
+insert into t(a) values (1),(2,3)	1136 'Column count doesn't match value count at row 2'
+insert into t values (1)	1136 'Column count doesn't match value count at row 1'
+insert into t (a,A) values(1,2)	1110 'Column 'a' specified twice'
+insert into t values (1, nosuch, 1)	1054 'Unknown column 'nosuch' in 'field list''
+insert into t(zz) values(1)	1054 'Unknown column 'zz' in 'field list''
+insert into t values(1,(select max(a) from t),'')	1093 'You can't specify target table 't' for update in FROM clause'
+insert into t values(1,(select 5+a),'q')	OK 1 0 0 ''
+insert into t values(1, sum(1),'')	1111 'Invalid use of group function'
+insert into t values(1,(select max(a) from t t2),'s')	OK 1 0 0 ''
+insert into t(c) values(null)	1048 'Column 'c' cannot be null'
+insert into t(c) values(null),('a')	1048 'Column 'c' cannot be null'
+show warnings	('Error','1048','Column 'c' cannot be null')
+insert ignore into t(c) values(null),('b')	OK 2 0 1 'Records: 2  Duplicates: 0  Warnings: 1'
+show warnings	('Warning','1048','Column 'c' cannot be null')
+insert into t values ()	OK 1 0 0 ''
+insert into t() values (),()	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+insert into t values (default,default,default)	OK 1 0 0 ''
+insert into t set a=9,b=default(b)	OK 1 0 0 ''
+insert into t values row(11,12,'r'),row(13,14,'s')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select * from t	('1','8','x')('2','3','x')('3',NULL,'x')('4','5','abcde')('1','6','q')('1','4','s')(NULL,'7','')(NULL,'7','b')(NULL,'7','x')(NULL,'7','x')(NULL,'7','x')(NULL,'7','x')('9','7','x')('11','12','r')('13','14','s')
+create table k(id int auto_increment primary key, u int unique, n int not null) engine=memory	OK 0 0 0 ''
+insert into k(u,n) values (1,1),(2,2)	OK 2 1 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select last_insert_id()	('1')
+select * from k	('1','1','1')('2','2','2')
+insert into k(u,n) values (1,1)	1062 'Duplicate entry '1' for key 'k.u''
+insert ignore into k(u,n) values (1,1),(3,3)	OK 1 3 1 'Records: 2  Duplicates: 1  Warnings: 1'
+show warnings	('Warning','1062','Duplicate entry '1' for key 'k.u'')
+select last_insert_id()	('3')
+insert into k(u) values (9)	1364 'Field 'n' doesn't have a default value'
+insert ignore into k(u) values (9),(10)	OK 2 4 1 'Records: 2  Duplicates: 0  Warnings: 1'
+show warnings	('Warning','1364','Field 'n' doesn't have a default value')
+replace into k(u,n) values (1,5)	OK 2 6 0 ''
+replace into k values (2,3,7),(50,51,52)	OK 4 50 0 'Records: 2  Duplicates: 2  Warnings: 0'
+select * from k	('6','1','5')('50','51','52')('2','3','7')('4','9','0')('5','10','0')
+insert into k values (0,60,1),(null,61,1),(100,62,1),(null,63,1)	OK 4 51 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select last_insert_id()	('51')
+select * from k	('6','1','5')('50','51','52')('2','3','7')('4','9','0')('5','10','0')('51','60','1')('52','61','1')('100','62','1')('101','63','1')
+insert into k(id,u,n) values (100,1,1)	1062 'Duplicate entry '100' for key 'k.PRIMARY''
+insert into k(u,n) values (last_insert_id(77),1)	OK 1 102 0 ''
+select last_insert_id()	('102')
+set sql_mode=''	OK 0 0 0 ''
+insert into k(u) values (200),(201)	OK 2 103 1 'Records: 2  Duplicates: 0  Warnings: 1'
+show warnings	('Warning','1364','Field 'n' doesn't have a default value')
+insert into k values ('x','y','z')	OK 1 105 3 ''
+show warnings	('Warning','1366','Incorrect integer value: 'x' for column 'id' at row 1')('Warning','1366','Incorrect integer value: 'y' for column 'u' at row 1')('Warning','1366','Incorrect integer value: 'z' for column 'n' at row 1')
+insert into t values (99999999999,1.6,'toolong')	OK 1 0 2 ''
+show warnings	('Warning','1264','Out of range value for column 'a' at row 1')('Warning','1265','Data truncated for column 'c' at row 1')
+insert into t(c) values (null)	1048 'Column 'c' cannot be null'
+insert into t(c) values (null),(null)	OK 2 0 1 'Records: 2  Duplicates: 0  Warnings: 1'
+show warnings	('Warning','1048','Column 'c' cannot be null')
+set auto_increment_increment=10	OK 0 0 0 ''
+insert into k(u,n) values (300,1),(301,1)	OK 2 111 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select * from k	('6','1','5')('50','51','52')('2','3','7')('4','9','0')('5','10','0')('51','60','1')('52','61','1')('100','62','1')('101','63','1')('102','77','1')('103','200','0')('104','201','0')('105','0','0')('111','300','1')('121','301','1')
+set sql_mode=default	OK 0 0 0 ''
+create table d(a int, ts datetime default '2000-01-01', e enum('a','b') not null, i int not null) engine=memory	OK 0 0 0 ''
+insert into d(a) values(1)	1364 'Field 'i' doesn't have a default value'
+insert into d(i) values (1)	OK 1 0 0 ''
+insert into d(i,e) values (1,'c')	1265 'Data truncated for column 'e' at row 1'
+select * from d	(NULL,'2000-01-01 00:00:00','a','1')
+create temporary table tt(a int primary key) engine=memory	OK 0 0 0 ''
+insert into tt values (1),(2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+insert into tt values (1)	1062 'Duplicate entry '1' for key 'tt.PRIMARY''
+insert into tt values(1),(3)	1062 'Duplicate entry '1' for key 'tt.PRIMARY''
+select * from tt	('1')('2')
+insert into nosuch values (1)	1146 'Table 'dml.nosuch' doesn't exist'
+select row_count()	('-1')
+insert into tt values (5),(6)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select row_count()	('2')
+create table n(a int not null auto_increment, b datetime default current_timestamp, primary key(a)) engine=memory	OK 0 0 0 ''
+insert into n(a) values (null),(null)	OK 2 1 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select a, b is null from n	('1','0')('11','0')
+insert into n values (3,'2020-13-01')	1292 'Incorrect datetime value: '2020-13-01' for column 'b' at row 1'
+insert into n values (3,'2020-12-01 10:11:12.6')	OK 1 3 0 ''
+select * from n where a=3	('3','2020-12-01 10:11:13')
+drop database dml	OK 4 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set sql_log_bin=0	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+set default_tmp_storage_engine=memory	OK 0 0 0 ''
+create table s(a int, b varchar(20), c decimal(8,3), d datetime, e double) engine=memory	OK 0 0 0 ''
+insert into s values (1,'one',1.5,'2020-01-01 10:11:12',1.25),(2,'two',null,null,-3e10),(3,'three',99999.999,'2021-02-03','7.5'),(null,'',0,'2000-01-01',0)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+create table t(id int auto_increment primary key, a tinyint, b varchar(4) not null, ts timestamp default current_timestamp) engine=memory	OK 0 0 0 ''
+insert into t(a,b) select a,b from s where a<3	OK 2 1 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select last_insert_id(), row_count()	('1','2')
+select id,a,b from t	('1','1','one')('2','2','two')
+insert into t(a,b) select a,b from s	OK 4 3 1 'Records: 4  Duplicates: 0  Warnings: 1'
+show warnings	('Warning','1265','Data truncated for column 'b' at row 3')
+insert ignore into t(a,b) select a,b from s	OK 4 7 1 'Records: 4  Duplicates: 0  Warnings: 1'
+show warnings	('Warning','1265','Data truncated for column 'b' at row 3')
+set sql_mode=''	OK 0 0 0 ''
+insert into t(a,b) select a*100,b from s	OK 4 11 3 'Records: 4  Duplicates: 0  Warnings: 3'
+show warnings	('Warning','1264','Out of range value for column 'a' at row 2')('Warning','1264','Out of range value for column 'a' at row 3')('Warning','1265','Data truncated for column 'b' at row 3')
+set sql_mode=default	OK 0 0 0 ''
+select id,a,b from t	('1','1','one')('2','2','two')('3','1','one')('4','2','two')('5','3','thre')('6',NULL,'')('7','1','one')('8','2','two')('9','3','thre')('10',NULL,'')('11','100','one')('12','127','two')('13','127','thre')('14',NULL,'')
+insert into t select * from s	1136 'Column count doesn't match value count at row 1'
+insert into t(a) select a from s	1364 'Field 'b' doesn't have a default value'
+insert into t(a,b) select nosuch,b from s	1054 'Unknown column 'nosuch' in 'field list''
+insert into t(zz) select 1	1054 'Unknown column 'zz' in 'field list''
+insert into t(id,a,b) select id+100,a,b from t	OK 14 114 0 'Records: 14  Duplicates: 0  Warnings: 0'
+select last_insert_id()	('11')
+select id,a,b from t order by id	('1','1','one')('2','2','two')('3','1','one')('4','2','two')('5','3','thre')('6',NULL,'')('7','1','one')('8','2','two')('9','3','thre')('10',NULL,'')('11','100','one')('12','127','two')('13','127','thre')('14',NULL,'')('101','1','one')('102','2','two')('103','1','one')('104','2','two')('105','3','thre')('106',NULL,'')('107','1','one')('108','2','two')('109','3','thre')('110',NULL,'')('111','100','one')('112','127','two')('113','127','thre')('114',NULL,'')
+insert into t(a,b) select a,b from t where id<3 order by id desc limit 1	OK 1 115 0 'Records: 1  Duplicates: 0  Warnings: 0'
+select id,a,b from t order by id desc limit 3	('115','2','two')('114',NULL,'')('113','127','thre')
+insert into t(a,b) select count(*),'n' from t	OK 1 116 0 'Records: 1  Duplicates: 0  Warnings: 0'
+insert into t(a,b) select a, count(*) from t group by a	OK 7 117 0 'Records: 7  Duplicates: 0  Warnings: 0'
+select id,a,b from t order by id desc limit 9	('123','29','1')('122','127','4')('121','100','2')('120',NULL,'6')('119','3','4')('118','2','7')('117','1','6')('116','29','n')('115','2','two')
+insert into t(a,b) select 1,'x' union select 2,'y' union all select 2,'y'	OK 3 124 0 'Records: 3  Duplicates: 0  Warnings: 0'
+select id,a,b from t order by id desc limit 4	('126','2','y')('125','2','y')('124','1','x')('123','29','1')
+replace into t(id,a,b) select a,a,'re' from s where a is not null	OK 6 3 0 'Records: 3  Duplicates: 3  Warnings: 0'
+select id,a,b from t order by id limit 4	('1','1','re')('2','2','re')('3','3','re')('4','2','two')
+insert into t(id,a,b) select 1,1,'d'	1062 'Duplicate entry '1' for key 't.PRIMARY''
+insert ignore into t(id,a,b) select 1,1,'d' union select 500,5,'e'	OK 1 500 1 'Records: 2  Duplicates: 1  Warnings: 1'
+show warnings	('Warning','1062','Duplicate entry '1' for key 't.PRIMARY'')
+select last_insert_id()	('124')
+insert into t(id,a,b) select 1,1,'d' on duplicate key update a=a+50, b=concat(values(b),'q')	OK 2 0 1 'Records: 1  Duplicates: 1  Warnings: 1'
+show warnings	('Warning','1287',''VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead')
+select id,a,b from t where id=1	('1','51','dq')
+insert into t(id,a,b) select a,a,b from s where a=2 on duplicate key update a=t.a+s.a, b=s.b	OK 2 0 0 'Records: 1  Duplicates: 1  Warnings: 0'
+select row_count()	('2')
+select id,a,b from t where id=2	('2','4','two')
+insert into t(id,a,b) select id,a,b from t t2 where id<4 on duplicate key update a=t2.a+100, b='z'	1264 'Out of range value for column 'a' at row 1'
+select id,a,b from t where id<4	('1','51','dq')('2','4','two')('3','3','re')
+insert into t(id,a,b) values (1,1,'n') on duplicate key update a=values(a)+3	OK 2 1 1 ''
+show warnings	('Warning','1287',''VALUES function' is deprecated and will be removed in a future release. Please use an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY UPDATE clause with alias.col instead')
+insert into t(id,a,b) values (1,1,'n'),(2,2,'m') as new on duplicate key update a=new.a+5, b=new.b	OK 4 2 0 'Records: 2  Duplicates: 2  Warnings: 0'
+select id,a,b from t where id<3	('1','6','n')('2','7','m')
+insert into t(id,a,b) values (1,1,'n') as new(x,y,z) on duplicate key update a=y+7, b=z	OK 2 1 0 ''
+insert into t(id,a,b) values (1,1,'n') as t on duplicate key update a=1	1066 'Not unique table/alias: 't''
+insert into t(id,a,b) values (1,1,'n') as new(x,y) on duplicate key update a=1	1353 'In definition of view, derived table or common table expression, SELECT list and column names list have different column counts'
+insert into t(id,a,b) values (1,1,'n') as new(x,y,y) on duplicate key update a=1	1060 'Duplicate column name 'y''
+insert into t values (1,1,'n',now()) as new on duplicate key update a=new.a, b=new.nosuch	1054 'Unknown column 'new.nosuch' in 'field list''
+insert into t(id,a,b) values (1,1,'n') on duplicate key update a=a	OK 0 0 0 ''
+select row_count()	('0')
+insert into t(id,a,b) values (1,1,'n') on duplicate key update id=last_insert_id(id), a=9	OK 2 1 0 ''
+select last_insert_id(), row_count()	('1','2')
+insert into t(a,b) values(3,'k')	OK 1 501 0 ''
+select last_insert_id()	('501')
+insert into t(id,a,b) values (1,1,'n') on duplicate key update id=2	1062 'Duplicate entry '2' for key 't.PRIMARY''
+insert ignore into t(id,a,b) values (1,1,'n') on duplicate key update id=2	OK 0 0 1 ''
+show warnings	('Warning','1062','Duplicate entry '2' for key 't.PRIMARY'')
+insert into t(id,a,b) values(1,1,'n') on duplicate key update b=null	1048 'Column 'b' cannot be null'
+insert into t(id,a,b) values(1,1,'n') on duplicate key update a=5000	1264 'Out of range value for column 'a' at row 1'
+select values(a) from t limit 1	(NULL)
+show warnings	('Warning','1681',''VALUES function' is deprecated and will be removed in a future release.')
+insert into t(id,a,b) values (1,values(a),'n') on duplicate key update a=(select max(a) from s)	OK 2 1 1 ''
+select id,a,b from t where id=1	('1','3','n')
+insert into t(id,a,b) values (1,1,'n') on duplicate key update a=(select max(a) from t)	1093 'You can't specify target table 't' for update in FROM clause'
+insert into t(id,a,b) values (1,1,'n') on duplicate key update nosuch=1	1054 'Unknown column 'nosuch' in 'field list''
+insert into t(id,a,b) values (1,1,'n') on duplicate key update a=sum(1)	1111 'Invalid use of group function'
+create table c1 as select a, b, c, d, e from s	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select * from c1	('1','one','1.500','2020-01-01 10:11:12','1.25')('2','two',NULL,NULL,'-30000000000')('3','three','99999.999','2021-02-03 00:00:00','7.5')(NULL,'','0.000','2000-01-01 00:00:00','0')
+create table c2 (x int, a bigint) select a,b from s	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select * from c2	(NULL,'1','one')(NULL,'2','two')(NULL,'3','three')(NULL,NULL,'')
+insert into c2 values()	OK 1 0 0 ''
+select * from c2	(NULL,'1','one')(NULL,'2','two')(NULL,'3','three')(NULL,NULL,'')(NULL,NULL,NULL)
+create table c1 select 1	1050 'Table 'c1' already exists'
+create table if not exists c1 select 1	OK 0 0 1 ''
+show warnings	('Note','1050','Table 'c1' already exists')
+create temporary table c3 engine=memory select a+1 as a1, concat(b,'x') cx, c*2 c2, now() is null n, null nu, 1 one, 'abc' s, 1.5 dd, 1e0 r, count(*) cnt, max(d) md, avg(a) av, sum(c) sc from s group by a,b,c	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select * from c3	('2','onex','3.000','0',NULL,'1','abc','1.5','1','1','2020-01-01 10:11:12','1.0000','1.500')('3','twox',NULL,'0',NULL,'1','abc','1.5','1','1',NULL,'2.0000',NULL)('4','threex','199999.998','0',NULL,'1','abc','1.5','1','1','2021-02-03 00:00:00','3.0000','99999.999')(NULL,'x','0.000','0',NULL,'1','abc','1.5','1','1','2000-01-01 00:00:00',NULL,'0.000')
+insert into c3() values()	OK 1 0 0 ''
+select * from c3	('2','onex','3.000','0',NULL,'1','abc','1.5','1','1','2020-01-01 10:11:12','1.0000','1.500')('3','twox',NULL,'0',NULL,'1','abc','1.5','1','1',NULL,'2.0000',NULL)('4','threex','199999.998','0',NULL,'1','abc','1.5','1','1','2021-02-03 00:00:00','3.0000','99999.999')(NULL,'x','0.000','0',NULL,'1','abc','1.5','1','1','2000-01-01 00:00:00',NULL,'0.000')(NULL,NULL,NULL,'0',NULL,'0','','0.0','0','0',NULL,NULL,NULL)
+create table c4 (id int auto_increment primary key, v int not null) select a from s	1364 'Field 'v' doesn't have a default value'
+create table c4 (id int auto_increment primary key, v int not null default 3) select a from s	OK 4 1 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select * from c4	('1','3','1')('2','3','2')('3','3','3')('4','3',NULL)
+create table c5 (primary key(a)) select a from s where a is not null union all select 1	1062 'Duplicate entry '1' for key 'c5.PRIMARY''
+select * from c5	1146 'Table 'dml.c5' doesn't exist'
+create table c5 (primary key(a)) ignore select a from s where a is not null union all select 1	OK 3 0 1 'Records: 4  Duplicates: 1  Warnings: 1'
+select * from c5	('1')('2')('3')
+drop table c5	OK 0 0 0 ''
+create table c5 (primary key(a)) engine=memory replace select a, b from s where a is not null union all select 1,'rep'	OK 5 0 0 'Records: 4  Duplicates: 1  Warnings: 0'
+select * from c5	('1','rep')('2','two')('3','three')
+create table c6 select nosuch from s	1054 'Unknown column 'nosuch' in 'field list''
+select * from c6	1146 'Table 'dml.c6' doesn't exist'
+create table c7 select * from c1 where 0	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+select * from c7	no rows
+create table c8 select date'2020-01-01' d, time'10:00:00' t, timestamp'2020-01-01 10:00:00.12' ts, year(now())>0 y, repeat('a',600) r, cast('a' as char(5)) ch, cast(1 as unsigned) u, cast(1 as decimal(10,2)) de, x'41' h, b'1' bi, coalesce(a,1) co, if(a,b,c) i, greatest(a,c) g, case a when 1 then 'x' end ca, min(b) mb, round(1.5e0,2) rr from s group by a,b,c limit 2	1163 'The used table type doesn't support BLOB/TEXT columns'
+select * from c8	1146 'Table 'dml.c8' doesn't exist'
+create table c9 select a from s for update	1746 'Can't update table 's' while 'c9' is being created.'
+insert into c1 select * from c1	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select count(*) from c1	('8')
+insert into t(a,b) select a,b from (select a+1 as a,'dt' b from t where id<3) x	OK 2 502 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select id,a,b from t order by id desc limit 2	('503','8','dt')('502','4','dt')
+drop database dml	OK 7 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+set default_tmp_storage_engine=memory	OK 0 0 0 ''
+create table t(id int primary key, a int, b varchar(5) not null default 'd', ts datetime default '2000-01-01' on update current_timestamp, key(a) using btree) engine=memory	OK 0 0 0 ''
+create table u(id int, a int, c varchar(5), key(id)) engine=memory	OK 0 0 0 ''
+create table w(x tinyint unsigned, y int) engine=memory	OK 0 0 0 ''
+insert into t(id,a,b) values (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,''),(5,null,'e'),(6,3,'f')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+insert into u values (1,1,'x'),(2,2,'y'),(2,3,'z'),(9,1,'n'),(null,2,'q')	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+insert into w values (1,1),(1,2),(2,2),(3,3)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+update t set a=5 where id=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,a,b,ts>'2010-01-01' from t	('1','5','a','1')('2','1','b','0')('3','2','c','0')('4','2','','0')('5',NULL,'e','0')('6','3','f','0')
+update t set a=5 where id=1	OK 0 0 0 'Rows matched: 1  Changed: 0  Warnings: 0'
+update t set a=a+1, b=a where a<3	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+select id,a,b,ts>'2010-01-01' n from t	('1','5','a','1')('2','2','2','1')('3','3','3','1')('4','3','3','1')('5',NULL,'e','0')('6','3','f','0')
+update t set b=a, a=a+1 where id=2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,a,b from t where id=2	('2','3','2')
+select row_count()	('-1')
+update t set id=id+1	1062 'Duplicate entry '2' for key 't.PRIMARY''
+select id,a,b from t	('1','5','a')('2','3','2')('3','3','3')('4','3','3')('5',NULL,'e')('6','3','f')
+update t set id=id+1 order by id desc	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
+select id,a,b from t	('2','5','a')('3','3','2')('4','3','3')('5','3','3')('6',NULL,'e')('7','3','f')
+update t set id=3 where id=4	1062 'Duplicate entry '3' for key 't.PRIMARY''
+update ignore t set id=3 where id>3	OK 0 0 4 'Rows matched: 4  Changed: 0  Warnings: 4'
+show warnings	('Warning','1062','Duplicate entry '3' for key 't.PRIMARY'')('Warning','1062','Duplicate entry '3' for key 't.PRIMARY'')('Warning','1062','Duplicate entry '3' for key 't.PRIMARY'')('Warning','1062','Duplicate entry '3' for key 't.PRIMARY'')
+update t set a=7 limit 2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+select id,a,b from t	('2','7','a')('3','7','2')('4','3','3')('5','3','3')('6',NULL,'e')('7','3','f')
+update t set a=8 order by a, id desc limit 3	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+select id,a from t	('2','7')('3','7')('4','3')('5','8')('6','8')('7','8')
+update t set nosuch=1	1054 'Unknown column 'nosuch' in 'field list''
+update t set a=nosuch	1054 'Unknown column 'nosuch' in 'field list''
+update t set a=1 where nosuch=1	1054 'Unknown column 'nosuch' in 'where clause''
+update t set a=1 order by nosuch	1054 'Unknown column 'nosuch' in 'order clause''
+update t set a=1 order by 1	1054 'Unknown column '1' in 'order clause''
+update t set a=sum(a)	1111 'Invalid use of group function'
+update nosuch set a=1	1146 'Table 'dml.nosuch' doesn't exist'
+update t set a=1,a=2 where id=2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select a from t where id=2	('2')
+update t set b=null	1048 'Column 'b' cannot be null'
+update ignore t set b=null where id=2	OK 1 0 1 'Rows matched: 1  Changed: 1  Warnings: 1'
+show warnings	('Warning','1048','Column 'b' cannot be null')
+update t set b=null where id in (2,3)	1048 'Column 'b' cannot be null'
+update t set b='toolong' where id=3	1406 'Data too long for column 'b' at row 1'
+update t set a='x' where id=3	1366 'Incorrect integer value: 'x' for column 'a' at row 1'
+set sql_mode=''	OK 0 0 0 ''
+update t set b='toolong', a='12x' where id>4	OK 3 0 6 'Rows matched: 3  Changed: 3  Warnings: 6'
+show warnings	('Warning','1265','Data truncated for column 'b' at row 4')('Warning','1265','Data truncated for column 'a' at row 4')('Warning','1265','Data truncated for column 'b' at row 5')('Warning','1265','Data truncated for column 'a' at row 5')('Warning','1265','Data truncated for column 'b' at row 6')('Warning','1265','Data truncated for column 'a' at row 6')
+update t set b=null	OK 5 0 6 'Rows matched: 6  Changed: 5  Warnings: 6'
+show warnings	('Warning','1048','Column 'b' cannot be null')('Warning','1048','Column 'b' cannot be null')('Warning','1048','Column 'b' cannot be null')('Warning','1048','Column 'b' cannot be null')('Warning','1048','Column 'b' cannot be null')('Warning','1048','Column 'b' cannot be null')
+update w set x=300	OK 4 0 4 'Rows matched: 4  Changed: 4  Warnings: 4'
+show warnings	('Warning','1264','Out of range value for column 'x' at row 1')('Warning','1264','Out of range value for column 'x' at row 2')('Warning','1264','Out of range value for column 'x' at row 3')('Warning','1264','Out of range value for column 'x' at row 4')
+update w set x=-1,y=2.6 where y=2	OK 2 0 2 'Rows matched: 2  Changed: 2  Warnings: 2'
+show warnings	('Warning','1264','Out of range value for column 'x' at row 2')('Warning','1264','Out of range value for column 'x' at row 3')
+select * from w	('255','1')('0','3')('0','3')('255','3')
+set sql_mode=default	OK 0 0 0 ''
+update w set x=300 where y=1	1264 'Out of range value for column 'x' at row 1'
+update w set x=5 where y='1x'	1292 'Truncated incorrect DOUBLE value: '1x''
+show warnings	('Error','1292','Truncated incorrect DOUBLE value: '1x'')
+update t set a=default, b=default where id=2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,a,b from t where id=2	('2',NULL,'d')
+update t set a=default(id) where id=2	1364 'Field 'id' doesn't have a default value'
+update t set b=default(b) where id=3	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,a,b from t where id=3	('3','7','d')
+update t set a=(select max(y) from w) where id=2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+update t set a=(select max(a) from t)	1093 'You can't specify target table 't' for update in FROM clause'
+update t set a=(select max(a) from (select * from t) d)	OK 3 0 0 'Rows matched: 6  Changed: 3  Warnings: 0'
+select id,a from t	('2','12')('3','12')('4','12')('5','12')('6','12')('7','12')
+update t set a=(select y from w)	1242 'Subquery returns more than 1 row'
+delete from w	OK 4 0 0 ''
+insert into w values (1,1),(1,2),(2,2),(3,3)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+delete from t	OK 6 0 0 ''
+insert into t(id,a,b) values (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,''),(5,null,'e'),(6,3,'f')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+update t, u set t.a=u.a+10, u.c='up' where t.id=u.id	OK 5 0 0 'Rows matched: 5  Changed: 5  Warnings: 0'
+select id,a,b from t	('6','3','f')('5',NULL,'e')('4','2','')('3','2','c')('2','12','b')('1','11','a')
+select * from u	('1','1','up')('2','2','up')('2','3','up')('9','1','n')(NULL,'2','q')
+select row_count()	('-1')
+update t join w on t.id=w.x set t.a=w.y, w.y=t.a	OK 7 0 0 'Rows matched: 7  Changed: 7  Warnings: 0'
+select id,a from t	('6','3')('5',NULL)('4','2')('3','3')('2','2')('1','2')
+select * from w	('3','2')('2','12')('1','11')('1','11')
+update t, w set t.a=t.a+1 where t.id=w.x	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+select id,a from t	('6','3')('5',NULL)('4','2')('3','4')('2','3')('1','3')
+update t left join w on t.id=w.x set w.y=100, t.b=ifnull(w.x,'no')	OK 10 0 0 'Rows matched: 10  Changed: 10  Warnings: 0'
+select id,a,b from t	('6','3','no')('5',NULL,'no')('4','2','no')('3','4','3')('2','3','2')('1','3','1')
+select * from w	('3','100')('2','100')('1','100')('1','100')
+update w a, w b set a.y=b.y+1, b.y=a.y+1 where a.x=b.x	OK 4 0 0 'Rows matched: 8  Changed: 4  Warnings: 0'
+select * from w	('3','101')('2','101')('1','101')('1','101')
+update t,w set t.a=1 order by 1	1221 'Incorrect usage of UPDATE and ORDER BY'
+update t,w set t.a=1 limit 1	1221 'Incorrect usage of UPDATE and LIMIT'
+update t,w set x=1,a=2 where 0	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
+update t, (select 7 as k) d set t.a=d.k where t.id=3	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,a from t where id=3	('3','7')
+update t, (select 7 as k) d set d.k=1	1288 'The target table d of the UPDATE is not updatable'
+update (select 1 k) d set k=2	1288 'The target table d of the UPDATE is not updatable'
+update t set a=1	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
+update t,u set t.a=2 where t.a=1 and u.id=2	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
+select id,a from t	('6','2')('5','2')('4','2')('3','2')('2','2')('1','2')
+update t,w set t.id=t.id+10 where t.id=w.x	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+select id from t	('6')('5')('4')('13')('12')('11')
+update ignore t, w set t.id=12 where t.id>10	OK 0 0 2 'Rows matched: 3  Changed: 0  Warnings: 2'
+show warnings	('Warning','1062','Duplicate entry '12' for key 't.PRIMARY'')('Warning','1062','Duplicate entry '12' for key 't.PRIMARY'')
+select id from t	('6')('5')('4')('13')('12')('11')
+update t, w set t.id=11 where t.id>1	1062 'Duplicate entry '11' for key 't.PRIMARY''
+select id from t	('6')('5')('4')('13')('12')('11')
+update t natural join u set t.b='nat'	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
+select * from u	('1','1','up')('2','2','up')('2','3','up')('9','1','n')(NULL,'2','q')
+update t set b='x' where id in (select x from w where y>100)	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
+update low_priority t set b='lp' where b is not null and a=2	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
+select id,a,b from t	('6','2','lp')('5','2','lp')('4','2','lp')('13','2','lp')('12','2','lp')('11','2','lp')
+set sql_safe_updates=1	OK 0 0 0 ''
+update t set a=1	1175 'You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. '
+update t set b='s' where id=11	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+update t set b='s' limit 1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+update t,w set b='q'	1175 'You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. '
+set sql_safe_updates=0	OK 0 0 0 ''
+with q as (select 11 v) update t,q set b='cte' where id=v	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,b from t	('6','s')('5','lp')('4','lp')('13','lp')('12','lp')('11','cte')
+with q as (select 11 v) update t set b='cte2' where id=(select v from q)	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,b from t	('6','s')('5','lp')('4','lp')('13','lp')('12','lp')('11','cte2')
+update t set id=last_insert_id(id+100) where id=11	OK 1 111 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select last_insert_id()	('111')
+create temporary table tt(a int, b int) engine=memory	OK 0 0 0 ''
+insert into tt values (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+update tt set a=b+1,b=a	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+select * from tt	('2','2')('3','3')
+update tt x, tt y set x.a=1	1137 'Can't reopen table: 'x''
+update dml.t set dml.t.b='fq' where t.id=111	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+select id,b from t	('6','s')('5','lp')('4','lp')('13','lp')('12','lp')('111','fq')
+update t as z set z.b='al', b='al2' where z.id=111	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+update t as z set t.b='al'	1054 'Unknown column 't.b' in 'field list''
+update t set a=1/0	1365 'Division by 0'
+show warnings	('Error','1365','Division by 0')
+create table m(a int auto_increment primary key, e enum('x','y'), s set('p','q'), d date, bb blob, f float, dc decimal(4,1)) engine=memory	1163 'The used table type doesn't support BLOB/TEXT columns'
+create table m(a int auto_increment primary key, e enum('x','y'), s set('p','q'), d date, f float, dc decimal(4,1)) engine=memory	OK 0 0 0 ''
+insert into m values (1,'x','p','2020-01-01',1.5,2.5),(2,null,null,null,null,null)	OK 2 2 0 'Records: 2  Duplicates: 0  Warnings: 0'
+update m set e='y', s='p,q', d='2021-02-30' where a=1	1292 'Incorrect date value: '2021-02-30' for column 'd' at row 1'
+update m set e='z'	1265 'Data truncated for column 'e' at row 1'
+update m set dc=12345	1264 'Out of range value for column 'dc' at row 1'
+update m set d=20210203, f='1e3', dc=dc*2, e=2, s=3	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+select * from m	('1','y','p,q','2021-02-03','1000','5.0')('2','y','p,q','2021-02-03','1000',NULL)
+update m set a=0	1062 'Duplicate entry '0' for key 'm.PRIMARY''
+update m set dc=99.96,f=null	OK 2 0 2 'Rows matched: 2  Changed: 2  Warnings: 2'
+show warnings	('Note','1265','Data truncated for column 'dc' at row 1')('Note','1265','Data truncated for column 'dc' at row 2')
+select * from m	('0','y','p,q','2021-02-03',NULL,'100.0')('2','y','p,q','2021-02-03',NULL,'100.0')
+drop database dml	OK 4 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+set default_tmp_storage_engine=memory	OK 0 0 0 ''
+create table t(id int primary key, a int, b varchar(10), key(a)) engine=memory	OK 0 0 0 ''
+create table u(id int, a int, c varchar(5), key(id) using btree) engine=memory	OK 0 0 0 ''
+create table w(x int, y int) engine=memory	OK 0 0 0 ''
+insert into t values (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,null),(5,null,'e'),(6,3,'f'),(7,3,'g'),(8,4,'h')	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+insert into u values (1,1,'x'),(2,2,'y'),(2,3,'z'),(9,1,'n'),(null,2,'q')	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+insert into w values (1,1),(1,2),(2,2),(3,3)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+delete from t where id=8	OK 1 0 0 ''
+select row_count()	('1')
+delete from t where a=1 and b='b'	OK 1 0 0 ''
+select * from t	('1','1','a')('3','2','c')('4','2',NULL)('5',NULL,'e')('6','3','f')('7','3','g')
+delete from t where nosuch=1	1054 'Unknown column 'nosuch' in 'where clause''
+delete from t order by nosuch	1054 'Unknown column 'nosuch' in 'order clause''
+delete from t order by 1 limit 1	1054 'Unknown column '1' in 'order clause''
+delete from t where sum(a)=1	1111 'Invalid use of group function'
+delete from t order by a desc, id limit 2	OK 2 0 0 ''
+select * from t	('1','1','a')('3','2','c')('4','2',NULL)('5',NULL,'e')
+delete from t limit 0	OK 0 0 0 ''
+delete from t where a is null	OK 1 0 0 ''
+delete from t where 0	OK 0 0 0 ''
+delete from t where a>100	OK 0 0 0 ''
+select * from t	('1','1','a')('3','2','c')('4','2',NULL)
+select row_count()	('-1')
+delete from t where a in (select a from t)	1093 'You can't specify target table 't' for update in FROM clause'
+delete from t where a=(select max(y) from w)	OK 0 0 0 ''
+select * from t	('1','1','a')('3','2','c')('4','2',NULL)
+delete from t where id in (select x from w) limit 1	OK 1 0 0 ''
+select * from t	('3','2','c')('4','2',NULL)
+delete t from t	OK 2 0 0 ''
+select row_count()	('2')
+select * from t	no rows
+insert into t values (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,null),(5,null,'e'),(6,3,'f'),(7,3,'g'),(8,4,'h')	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+delete t from t, u where t.id=u.id	OK 2 0 0 ''
+select row_count()	('2')
+select * from t	('3','2','c')('7','3','g')('4','2',NULL)('6','3','f')('5',NULL,'e')('8','4','h')
+select * from u	('1','1','x')('2','2','y')('2','3','z')('9','1','n')(NULL,'2','q')
+delete t, u from t join u on t.a=u.a	OK 7 0 0 ''
+select row_count()	('7')
+select * from t	('5',NULL,'e')('8','4','h')
+select * from u	('1','1','x')('9','1','n')
+delete from w using w, w w2 where w.x=w2.y and w2.x=1	OK 3 0 0 ''
+select * from w	('3','3')
+delete nosuch from w	1109 'Unknown table 'nosuch' in MULTI DELETE'
+delete w, w from w	1066 'Not unique table/alias: 'w''
+delete w from w x	1109 'Unknown table 'w' in MULTI DELETE'
+delete x from w x where x.y=3	OK 1 0 0 ''
+delete dml.w from dml.w	OK 0 0 0 ''
+delete dml.x from w x	1109 'Unknown table 'x' in MULTI DELETE'
+insert into w values (1,1),(1,2),(2,2),(3,3)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+delete t1 from w t1 left join t on t1.x=t.id where t.id is null	OK 4 0 0 ''
+select * from w	no rows
+delete t from t left join w on w.x=t.id and w.y=5 where w.x is null	OK 2 0 0 ''
+select * from t	no rows
+select row_count()	('-1')
+delete from w x where x.y=1	OK 0 0 0 ''
+delete quick low_priority ignore from w where y=2	OK 0 0 0 ''
+select * from w	no rows
+delete from nosuch	1146 'Table 'dml.nosuch' doesn't exist'
+delete from (select 1) d	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '(select 1) d' at line 1'
+delete d from (select 1 a) d	1288 'The target table d of the DELETE is not updatable'
+set sql_safe_updates=1	OK 0 0 0 ''
+delete from u	1175 'You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. '
+delete from u where id=1	OK 1 0 0 ''
+delete from u limit 1	OK 1 0 0 ''
+delete u from u, w	OK 0 0 0 ''
+delete u from u, w where u.id=9	OK 0 0 0 ''
+select 1	('1')
+set sql_safe_updates=0	OK 0 0 0 ''
+insert into w values (5,5),(6,6)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+with q as (select 5 as v) delete from w where x in (select v from q)	OK 1 0 0 ''
+select * from w	('6','6')
+with q as (select 6 as v) delete w from w, q where x=q.v	OK 1 0 0 ''
+select * from w	no rows
+insert into w values (1,1),(2,2),(3,3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+delete from w where x=2 or y=(select min(y) from (select * from w) d)	OK 2 0 0 ''
+select * from w	('3','3')
+delete from w where x < (select 1 union select 2)	1242 'Subquery returns more than 1 row'
+delete from w where x+'z'=3	1292 'Truncated incorrect DOUBLE value: 'z''
+show warnings	('Error','1292','Truncated incorrect DOUBLE value: 'z'')
+select * from w	('3','3')
+create temporary table tt(a int) engine=memory	OK 0 0 0 ''
+insert into tt values (1),(2),(3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+delete from tt where a>1	OK 2 0 0 ''
+select * from tt	('1')
+delete tt from tt	OK 1 0 0 ''
+select row_count()	('1')
+select * from tt	no rows
+delete from t where id=(select 1 from w,w w2)	OK 0 0 0 ''
+delete a from w a, w a	1066 'Not unique table/alias: 'a''
+delete from w where x=1/0	1365 'Division by 0'
+show warnings	('Error','1365','Division by 0')
+drop database dml	OK 3 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+set default_tmp_storage_engine=memory	OK 0 0 0 ''
+create table t(id int primary key, a int, b varchar(10)) engine=memory	OK 0 0 0 ''
+insert into t values (1,1,'a'),(2,2,'b'),(3,3,'c')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+prepare s from 'select * from t where id=?'	OK 0 0 0 'Statement prepared'
+set @a=2	OK 0 0 0 ''
+execute s using @a	('2','2','b')
+set @a='3'	OK 0 0 0 ''
+execute s using @a	('3','3','c')
+set @a=null	OK 0 0 0 ''
+execute s using @a	no rows
+execute s	1210 'Incorrect arguments to EXECUTE'
+execute s using @a,@a	1210 'Incorrect arguments to EXECUTE'
+execute nosuch	1243 'Unknown prepared statement handler (nosuch) given to EXECUTE'
+deallocate prepare nosuch	1243 'Unknown prepared statement handler (nosuch) given to DEALLOCATE PREPARE'
+deallocate prepare s	OK 0 0 0 ''
+execute s	1243 'Unknown prepared statement handler (s) given to EXECUTE'
+prepare s from 'select ?, ?+1, concat(?, "x")'	OK 0 0 0 'Statement prepared'
+set @i=5, @s='abc', @d=1.50, @f=1e0	OK 0 0 0 ''
+execute s using @i,@i,@i	('5','6','5x')
+execute s using @s,@s,@s	('0','1','abcx')
+execute s using @d,@d,@d	('1.50','2.500000000000000000000000000000','1.50x')
+execute s using @f,@f,@f	('1','2','1x')
+execute s using @nosuch,@i,@s	(NULL,'6','abcx')
+prepare s from 'insert into t values (?,?,?)'	OK 0 0 0 'Statement prepared'
+set @x=10	OK 0 0 0 ''
+execute s using @x,@i,@s	OK 1 0 0 ''
+execute s using @x,@i,@s	1062 'Duplicate entry '10' for key 't.PRIMARY''
+select row_count()	('-1')
+set @x=11	OK 0 0 0 ''
+execute s using @x,@s,@s	1366 'Incorrect integer value: 'abc' for column 'a' at row 1'
+select * from t	('1','1','a')('2','2','b')('3','3','c')('10','5','abc')
+prepare s from 'insert into t values (?,?,?) on duplicate key update a=a+?, b=?'	OK 0 0 0 'Statement prepared'
+execute s using @x,@i,@s,@i,@s	OK 1 0 0 ''
+select row_count()	('1')
+execute s using @x,@i,@s,@i,@i	OK 2 0 0 ''
+select * from t	('1','1','a')('2','2','b')('3','3','c')('10','5','abc')('11','10','5')
+prepare s from 'update t set a=?, b=? where id>?'	OK 0 0 0 'Statement prepared'
+set @y=2	OK 0 0 0 ''
+execute s using @i,@s,@y	OK 2 0 0 'Rows matched: 3  Changed: 2  Warnings: 0'
+select * from t	('1','1','a')('2','2','b')('3','5','abc')('10','5','abc')('11','5','abc')
+prepare s from 'delete from t where id=? or b=?'	OK 0 0 0 'Statement prepared'
+execute s using @x,@i	1292 'Truncated incorrect DOUBLE value: 'a''
+select * from t	('1','1','a')('2','2','b')('3','5','abc')('10','5','abc')('11','5','abc')
+prepare s from 'delete from t limit ?'	OK 0 0 0 'Statement prepared'
+set @l=1	OK 0 0 0 ''
+execute s using @l	OK 1 0 0 ''
+set @l='1'	OK 0 0 0 ''
+execute s using @l	1210 'Incorrect arguments to EXECUTE'
+set @l=-1	OK 0 0 0 ''
+execute s using @l	1690 'unsigned integer value is out of range in 'EXECUTE''
+select * from t	('2','2','b')('3','5','abc')('10','5','abc')('11','5','abc')
+prepare s from 'select id from t order by id limit ?,?'	OK 0 0 0 'Statement prepared'
+set @o=1,@l=2	OK 0 0 0 ''
+execute s using @o,@l	('3')('10')
+prepare s from 'select nosuch from t'	1054 'Unknown column 'nosuch' in 'field list''
+execute s	1243 'Unknown prepared statement handler (s) given to EXECUTE'
+prepare s from 'selec 1'	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'selec 1' at line 1'
+prepare s from ''	1065 'Query was empty'
+prepare s from 'select 1; select 2'	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'select 2' at line 1'
+prepare s from 'prepare q from "select 1"'	1295 'This command is not supported in the prepared statement protocol yet'
+prepare s from 'show warnings'	1295 'This command is not supported in the prepared statement protocol yet'
+prepare s from 'use dml'	1295 'This command is not supported in the prepared statement protocol yet'
+prepare s from 'begin'	1295 'This command is not supported in the prepared statement protocol yet'
+prepare s from @nosuch	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'NULL' at line 1'
+set @q='select 7 as seven'	OK 0 0 0 ''
+prepare s from @q	OK 0 0 0 'Statement prepared'
+execute s	('7')
+prepare S from 'select 8'	OK 0 0 0 'Statement prepared'
+execute s	('8')
+drop prepare S	OK 0 0 0 ''
+prepare s from 'create table p(a int default 3)'	OK 0 0 0 'Statement prepared'
+execute s	OK 0 0 0 ''
+execute s	1050 'Table 'p' already exists'
+insert into p values()	OK 1 0 0 ''
+prepare s2 from 'drop table p'	OK 0 0 0 'Statement prepared'
+prepare s from 'select * from p'	OK 0 0 0 'Statement prepared'
+execute s	('3')
+alter table p add b int	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+execute s	('3',NULL)
+execute s2	OK 0 0 0 ''
+execute s	1146 'Table 'dml.p' doesn't exist'
+create table p(z varchar(3)) engine=memory	OK 0 0 0 ''
+insert into p values('new')	OK 1 0 0 ''
+execute s	('new')
+drop table p	OK 0 0 0 ''
+prepare s from 'select a, count(*) from t group by a having count(*)>=?'	OK 0 0 0 'Statement prepared'
+set @c=1	OK 0 0 0 ''
+execute s using @c	('2','1')('5','3')
+prepare s from 'insert into t select id+?, a, ? from t where id<?'	OK 0 0 0 'Statement prepared'
+set @p=100	OK 0 0 0 ''
+execute s using @p,@s,@p	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+select * from t	('102','2','abc')('2','2','b')('3','5','abc')('10','5','abc')('11','5','abc')('103','5','abc')('110','5','abc')('111','5','abc')
+prepare s from 'select * from t where id in (?,?,?) and b like ?'	OK 0 0 0 'Statement prepared'
+set @k='%c'	OK 0 0 0 ''
+execute s using @i,@p,@y,@k	no rows
+prepare s from 'select (select max(id) from t where id<?) m, ? as n'	OK 0 0 0 'Statement prepared'
+execute s using @p,@s	('11','abc')
+prepare s from 'set @r=?'	OK 0 0 0 'Statement prepared'
+execute s using @s	OK 0 0 0 ''
+select @r	('abc')
+prepare s from 'select @r:=?'	OK 0 0 1 'Statement prepared'
+execute s using @i	('5')
+select @r	('5')
+prepare s from 'do ?'	OK 0 0 0 'Statement prepared'
+execute s using @i	OK 0 0 0 ''
+select ?	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '?' at line 1'
+prepare s from 'select ? from ?'	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '?' at line 1'
+prepare s from 'select last_insert_id(?)'	OK 0 0 0 'Statement prepared'
+set @li=99	OK 0 0 0 ''
+execute s using @li	('99')
+select last_insert_id()	('99')
+use information_schema	OK 0 0 0 ''
+prepare s from 'select database()'	OK 0 0 0 'Statement prepared'
+use dml	OK 0 0 0 ''
+execute s	('information_schema')
+select database()	('dml')
+drop database dml	OK 1 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+create table t(a int, b varchar(10))	OK 0 0 0 ''
+insert into t values (1,'x'),(2,null)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select a,b into @a,@b from t where a=1	OK 1 0 0 ''
+select @a,@b	('1','x')
+select a into @a from t where a>5	OK 0 0 1 ''
+show warnings	('Warning','1329','No data - zero rows fetched, selected, or processed')
+select @a	('1')
+select a,b into @a from t	1222 'The used SELECT statements have a different number of columns'
+select a into @a from t	1172 'Result consisted of more than one row'
+select row_count()	('-1')
+select a into @a from t limit 1	OK 1 0 0 ''
+select max(a)+0.5, 'z' into @m, @z from t	OK 1 0 0 ''
+select @m,@z	('2.5','z')
+select b into @b from t where a=2	OK 1 0 0 ''
+select @b	(NULL)
+select a from t limit 1 into @q	OK 1 0 0 ''
+select @q	('1')
+select 1 into outfile 'nosuchdir/x'	1290 'The MySQL server is running with the --secure-file-priv option so it cannot execute this statement'
+select 1 into dumpfile 'y'	1290 'The MySQL server is running with the --secure-file-priv option so it cannot execute this statement'
+select 1 union select 2 into @u	1172 'Result consisted of more than one row'
+select 3 union select 3 into @u	OK 1 0 0 ''
+select @u	('3')
+drop database dml	OK 1 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+set default_tmp_storage_engine=memory	OK 0 0 0 ''
+set sql_log_bin=0	OK 0 0 0 ''
+create table t(a int)	OK 0 0 0 ''
+create table u(a int)	OK 0 0 0 ''
+create table v(a int)	OK 0 0 0 ''
+create temporary table tt(a int)	OK 0 0 0 ''
+insert into t values (1),(2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+insert into u values (3)	OK 1 0 0 ''
+lock tables t read, u write	OK 0 0 0 ''
+select * from t	('1')('2')
+insert into t values (3)	1099 'Table 't' was locked with a READ lock and can't be updated'
+insert into u values (4)	OK 1 0 0 ''
+select * from v	1100 'Table 'v' was not locked with LOCK TABLES'
+insert into v values(1)	1100 'Table 'v' was not locked with LOCK TABLES'
+insert into tt values (9)	OK 1 0 0 ''
+select * from tt	('9')
+select * from t x	1100 'Table 'x' was not locked with LOCK TABLES'
+select * from t, t y	1100 'Table 'y' was not locked with LOCK TABLES'
+select * from u	('3')('4')
+insert into u select a from t	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select * from u	('3')('4')('1')('2')
+delete from u where a=3	OK 1 0 0 ''
+update t,u set u.a=1	OK 2 0 0 'Rows matched: 3  Changed: 2  Warnings: 0'
+insert into nosuch values(1)	1100 'Table 'nosuch' was not locked with LOCK TABLES'
+create table w(a int)	1100 'Table 'w' was not locked with LOCK TABLES'
+drop table t	1099 'Table 't' was locked with a READ lock and can't be updated'
+drop table v	1100 'Table 'v' was not locked with LOCK TABLES'
+create temporary table t2(a int)	OK 0 0 0 ''
+drop temporary table t2	OK 0 0 0 ''
+drop database dml	1192 'Can't execute the given command because you have active locked tables or an active transaction'
+unlock tables	OK 0 0 0 ''
+insert into v values (1)	OK 1 0 0 ''
+lock tables t as x read, t write	OK 0 0 0 ''
+select * from t	('1')('2')
+select * from x	1100 'Table 'x' was not locked with LOCK TABLES'
+select x.a, t.a from t as x, t	('2','1')('1','1')('2','2')('1','2')
+select * from t z	1100 'Table 'z' was not locked with LOCK TABLES'
+lock tables t read, t read	1066 'Not unique table/alias: 't''
+select * from u	1100 'Table 'u' was not locked with LOCK TABLES'
+unlock tables	OK 0 0 0 ''
+unlock tables	OK 0 0 0 ''
+lock tables nosuch read	1146 'Table 'dml.nosuch' doesn't exist'
+select * from t	('1')('2')
+lock table t write, u read	OK 0 0 0 ''
+alter table t add b int	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+select * from t	('1',NULL)('2',NULL)
+insert into t values(1,2)	OK 1 0 0 ''
+create index i on t(a)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+alter table u add b int	1099 'Table 'u' was locked with a READ lock and can't be updated'
+truncate table t	OK 0 0 0 ''
+select * from t	no rows
+rename table t to t9	OK 0 0 0 ''
+drop table u	1099 'Table 'u' was locked with a READ lock and can't be updated'
+select * from t9	no rows
+unlock tables	OK 0 0 0 ''
+show warnings	no rows
+lock tables t9 write	OK 0 0 0 ''
+drop table t9	OK 0 0 0 ''
+select * from u	('1')('1')('1')
+unlock tables	OK 0 0 0 ''
+lock tables u low_priority write	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'low_priority write' at line 1'
+prepare s from 'insert into u values (?)'	OK 0 0 0 'Statement prepared'
+set @a=7	OK 0 0 0 ''
+execute s using @a	OK 1 0 0 ''
+prepare s from 'select * from v'	OK 0 0 0 'Statement prepared'
+unlock tables	OK 0 0 0 ''
+select * from u	('7')('1')('1')('1')
+drop database dml	OK 2 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+set sql_log_bin=0	OK 0 0 0 ''
+set default_storage_engine=memory	OK 0 0 0 ''
+set default_tmp_storage_engine=memory	OK 0 0 0 ''
+create table g(a int, b int default (a*2), c varchar(5) default (concat('v',b)) , n int not null default (nullif(a,5)), check(a<100), constraint pos check (b>=0), constraint off check (a<>7) not enforced) engine=memory	3774 ''Specified storage engine' is not supported for default value expressions.'
+insert into g(a) values (1),(2)	1146 'Table 'dml.g' doesn't exist'
+insert into g(a,b) values (3,1),(4,default)	1146 'Table 'dml.g' doesn't exist'
+insert into g values (6,default,default,default)	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) values(100)	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) values(-1)	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) values(5)	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) values(7)	1146 'Table 'dml.g' doesn't exist'
+select * from g	1146 'Table 'dml.g' doesn't exist'
+insert ignore into g(a) values (100),(8),(-1)	1146 'Table 'dml.g' doesn't exist'
+show warnings	('Error','1146','Table 'dml.g' doesn't exist')
+insert ignore into g(a) values(5)	1146 'Table 'dml.g' doesn't exist'
+show warnings	('Error','1146','Table 'dml.g' doesn't exist')
+select * from g	1146 'Table 'dml.g' doesn't exist'
+update g set a=1000 where a=1	1146 'Table 'dml.g' doesn't exist'
+update g set b=-1	1146 'Table 'dml.g' doesn't exist'
+update ignore g set a=a+95	1146 'Table 'dml.g' doesn't exist'
+show warnings	('Error','1146','Table 'dml.g' doesn't exist')
+select * from g	1146 'Table 'dml.g' doesn't exist'
+update g set b=default where a=8	1146 'Table 'dml.g' doesn't exist'
+update g set a=b,b=default where a=2	1146 'Table 'dml.g' doesn't exist'
+select * from g	1146 'Table 'dml.g' doesn't exist'
+update g set c='toolong'	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) values (50000) on duplicate key update a=1	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) select a+1 from g where a<8	1146 'Table 'dml.g' doesn't exist'
+select * from g	1146 'Table 'dml.g' doesn't exist'
+insert into g(a) select 200	1146 'Table 'dml.g' doesn't exist'
+insert into g() values()	1146 'Table 'dml.g' doesn't exist'
+select * from g	1146 'Table 'dml.g' doesn't exist'
+replace into g(a) values (300)	1146 'Table 'dml.g' doesn't exist'
+insert into g(a,c) values (1, default(c))	1146 'Table 'dml.g' doesn't exist'
+insert into g set a=9	1146 'Table 'dml.g' doesn't exist'
+insert into g(b,a) values (a,3)	1146 'Table 'dml.g' doesn't exist'
+select * from g where a in (3,9)	1146 'Table 'dml.g' doesn't exist'
+create table p(id int primary key, v int, check(v>0)) engine=memory	OK 0 0 0 ''
+insert into p values (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+insert into p values (1,5) on duplicate key update v=-1	3819 'Check constraint 'p_chk_1' is violated.'
+insert ignore into p values (1,5) on duplicate key update v=-1	OK 0 0 1 ''
+show warnings	('Warning','3819','Check constraint 'p_chk_1' is violated.')
+insert into p values(3,null)	OK 1 0 0 ''
+update p set v=null	OK 2 0 0 'Rows matched: 3  Changed: 2  Warnings: 0'
+update p set id=id+10	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+update p,g set v=0 where p.id=11	1146 'Table 'dml.g' doesn't exist'
+replace into p values(12,-1)	3819 'Check constraint 'p_chk_1' is violated.'
+select * from p	('11',NULL)('12',NULL)('13',NULL)
+insert into p select id+1,-1 from p	3819 'Check constraint 'p_chk_1' is violated.'
+insert into p values(1,1/0)	1365 'Division by 0'
+insert into p values(1,'x')	1366 'Incorrect integer value: 'x' for column 'v' at row 1'
+create table q(a int check (a>0), b int check (b/a>1), c varchar(3) check(c like 'a%'), d date check (d>'2020-01-01'), ts datetime default (now()), u varchar(40) default (uuid()), r double default (rand())) engine=memory	3813 'Column check constraint 'q_chk_2' references other column.'
+insert into q(a,b,c,d) values(1,2,'abc','2021-01-01')	1146 'Table 'dml.q' doesn't exist'
+select a,b,c,d,ts is null,length(u),r between 0 and 1 from q	1146 'Table 'dml.q' doesn't exist'
+insert into q(a,b) values(3,1)	1146 'Table 'dml.q' doesn't exist'
+insert into q(c) values('b')	1146 'Table 'dml.q' doesn't exist'
+insert into q(d) values('2019-01-01')	1146 'Table 'dml.q' doesn't exist'
+set sql_mode=''	OK 0 0 0 ''
+insert into q(a,b) values(0,1)	1146 'Table 'dml.q' doesn't exist'
+insert into q(d) values('garbage')	1146 'Table 'dml.q' doesn't exist'
+show warnings	('Error','1146','Table 'dml.q' doesn't exist')
+insert into q(a,b) values(4,'8x')	1146 'Table 'dml.q' doesn't exist'
+show warnings	('Error','1146','Table 'dml.q' doesn't exist')
+set sql_mode=default	OK 0 0 0 ''
+create temporary table tg(a int, b int default (a+1), check (b<10)) engine=memory	3774 ''Specified storage engine' is not supported for default value expressions.'
+insert into tg(a) values(1),(9)	1146 'Table 'dml.tg' doesn't exist'
+insert into tg(a) values(2)	1146 'Table 'dml.tg' doesn't exist'
+select * from tg	1146 'Table 'dml.tg' doesn't exist'
+create table g3 like g	1146 'Table 'dml.g' doesn't exist'
+insert into g3(a) values(1)	1146 'Table 'dml.g3' doesn't exist'
+select * from g3	1146 'Table 'dml.g3' doesn't exist'
+insert into g3(a) values(100)	1146 'Table 'dml.g3' doesn't exist'
+create table h(a int, b int default (nosuch))	3774 ''Specified storage engine' is not supported for default value expressions.'
+create table h(a int default (b), b int default (a))	3774 ''Specified storage engine' is not supported for default value expressions.'
+create table h(a int check (nosuch>1))	3813 'Column check constraint 'h_chk_1' references other column.'
+create table h(a int default (b), b int default 3) engine=memory	3774 ''Specified storage engine' is not supported for default value expressions.'
+insert into h values()	1146 'Table 'dml.h' doesn't exist'
+insert into h(b) values(5)	1146 'Table 'dml.h' doesn't exist'
+select * from h	1146 'Table 'dml.h' doesn't exist'
+alter table h add c int default (b+1)	1146 'Table 'dml.h' doesn't exist'
+select * from h	1146 'Table 'dml.h' doesn't exist'
+alter table h add check (b>3)	1146 'Table 'dml.h' doesn't exist'
+alter table h add check(b>=3)	1146 'Table 'dml.h' doesn't exist'
+insert into h(b) values (1)	1146 'Table 'dml.h' doesn't exist'
+create table s2 as select * from g limit 2	1146 'Table 'dml.g' doesn't exist'
+select * from s2	1146 'Table 'dml.s2' doesn't exist'
+create table s3 (z int default (5), chk int check (chk<3)) select 1 as chk union all select 2	3774 ''Specified storage engine' is not supported for default value expressions.'
+select * from s3	1146 'Table 'dml.s3' doesn't exist'
+create table s4 (z int default (5), chk int check (chk<3)) select 1 as chk union all select 7	3774 ''Specified storage engine' is not supported for default value expressions.'
+drop database dml	OK 1 0 0 ''

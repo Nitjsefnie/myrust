@@ -89,6 +89,8 @@ pub struct CreateInfo {
     pub autoextend_size: u64,
     /// The bits before the values of a row.
     pub null_bits: u32,
+    /// How many of the last columns come from a SELECT.
+    pub select_field_count: usize,
 }
 
 impl CreateInfo {

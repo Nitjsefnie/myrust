@@ -96,6 +96,9 @@ impl<'a> Executor<'a> {
             send_records += 1;
             result.send_data(cx, fields)?;
             cx.thd.da().current_row_for_condition += 1;
+            if result.is_done() {
+                break;
+            }
         }
         cx.thd.check_error()?;
         cx.thd.current_found_rows = send_records + root.skipped_rows();

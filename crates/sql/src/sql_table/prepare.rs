@@ -218,7 +218,10 @@ fn prepare_blob_field(thd: &mut Thd, field: &mut CreateField, convert_character_
 /// `get_sql_field_charset`; `field.is_explicit_collation` or a type that implies it tells whether `field.charset` counts.
 fn get_sql_field_charset(field: &CreateField, info: &HaCreateInfo) -> &'static CharsetInfo {
     // `CreateField::init` leaves `binary` where MySQL has no character set.
-    let given = field.is_explicit_collation || field.field.is_some() || field.is_field_for_functional_index();
+    let given = field.is_explicit_collation
+        || field.has_charset
+        || field.field.is_some()
+        || field.is_field_for_functional_index();
     let cs = if given {
         field.charset
     } else {
@@ -331,6 +334,7 @@ impl Prepare<'_> {
             // The reference systems come with crate `gis`.
             return Err(thd.my_error(ER_SRS_NOT_FOUND, &[srid.into()]));
         }
+        let count = self.alter_info.create_list.len();
         let mut earlier = self.alter_info.create_list[..place].iter();
         let twice = earlier.position(|other| same_ident(&other.field_name, &name));
         if let Some(dup) = twice {
@@ -353,7 +357,7 @@ impl Prepare<'_> {
                 *select_field_pos -= 1;
             }
         }
-        let replaced = twice.is_some() && self.alter_info.create_list.len() <= place;
+        let replaced = self.alter_info.create_list.len() < count;
         let varchar = field.sql_type == FieldType::Varchar && self.create_info.info.row_type != RowType::Fixed;
         if field.flags & BLOB_FLAG != 0 || varchar {
             self.create_info.info.table_options |= HA_OPTION_PACK_RECORD;

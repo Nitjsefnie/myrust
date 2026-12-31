@@ -8,7 +8,7 @@
 use crate::sql_base::MarkColumns;
 use crate::{AccessPath, Join};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
-use item::{ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
+use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
 use session::Sqlcom;
 use std::ops::{Index, IndexMut};
@@ -640,6 +640,8 @@ pub struct Lex {
     pub windows: Vec<Window>,
     /// `param_list`: the item of each `?`.
     pub param_list: Vec<ItemId>,
+    /// The values of an execution, by the number of the `?`.
+    pub param_values: Vec<ParamValue>,
     /// Where each `?` stands in the raw text (`pos_in_query`).
     pub param_positions: Vec<u32>,
     /// `reparse_common_table_expr_at`: the number of the first `?` of the text being taken apart.
@@ -659,6 +661,27 @@ pub struct Lex {
     pub yacc_lock_type: ThrLockType,
     pub yacc_mdl_type: MdlType,
     pub execute_only_in_secondary_engine: bool,
+    /// UPDATE and DELETE: rows that are put aside keep the positions of the tables' rows (`tables_to_get_rowid_for`).
+    pub needs_row_ids: bool,
+}
+
+/// What EXECUTE gives a parameter.
+#[derive(Clone, Debug)]
+pub struct ParamValue {
+    pub value: CachedValue,
+    pub unsigned: bool,
+    /// The type that the parameter got when the statement was prepared, if the value fits it.
+    pub derived: Option<Box<ItemBase>>,
+}
+
+impl ParamValue {
+    pub fn null() -> ParamValue {
+        ParamValue {
+            value: CachedValue::Null,
+            unsigned: false,
+            derived: None,
+        }
+    }
 }
 
 /// `st_parsing_options`: what may stand in the statement; a view allows less.

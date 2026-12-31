@@ -398,6 +398,8 @@ pub struct CreateField {
     pub charset: &'static CharsetInfo,
     /// The statement names a character set or a collation for the column.
     pub is_explicit_collation: bool,
+    /// `charset` counts all the same: that of a column that a query gives.
+    pub has_charset: bool,
     pub geom_type: GeometryType,
     /// `field`: the number of the column in the table before ALTER TABLE.
     pub field: Option<u16>,
@@ -435,6 +437,7 @@ impl Default for CreateField {
             interval_list: Vec::new(),
             charset: my_charset_bin,
             is_explicit_collation: false,
+            has_charset: false,
             geom_type: GeometryType::Geometry,
             field: None,
             offset: 0,

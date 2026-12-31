@@ -31,6 +31,7 @@ impl SavedRows {
 
     pub fn store(&self, cx: &mut EvalContext) -> Result<Saved, Reported> {
         let mut row = Vec::new();
+        self.tables.request_row_id(cx.tables);
         self.tables.store(cx.tables, &mut row);
         let sums = self.sums.iter().map(|&s| cx.val_native(s));
         Ok((row, sums.collect::<Result<_, _>>()?))

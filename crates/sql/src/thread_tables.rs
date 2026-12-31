@@ -3,11 +3,12 @@
 
 //! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
-use crate::sql_base::{OpenedTable, close_table, open_table};
+use crate::lock_tables;
+use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_table};
 use crate::table::TableName;
-use errors::{ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_UPDATE_TABLE_USED};
+use errors::{ER_CANT_REOPEN_TABLE, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_UPDATE_TABLE_USED};
 use handler::{ExternalLock, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
-use item::{OpenTables, TableId};
+use item::{OpenTables, QueryBlockId, TableId};
 use query::{Lex, Resolver};
 use session::{Reported, Thd};
 
@@ -29,13 +30,39 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
             db: text(&table.db),
             table_name: text(&table.table_name),
         };
-        let mdl_type = table.mdl_type;
+        let (mdl_type, place) = (table.mdl_type, t.0 as usize);
+        let (alias, is_write) = (table.alias.clone(), table.lock_type >= ThrLockType::WriteAllowWrite);
+        if let Some(table) = lock_tables::take(resolver.thd, &name, &alias, is_write, place)? {
+            resolver.tables.tables[place] = Some(table);
+            continue;
+        }
+        if is_temporary_in_use(resolver.thd, &name) {
+            let open = &resolver.tables.tables;
+            let is_same = |&&o: &&TableId| {
+                let (o, t) = (&resolver.lex[o], &resolver.lex[t]);
+                (&o.db, &o.table_name) == (&t.db, &t.table_name)
+            };
+            let mut others = resolver
+                .lex
+                .query_tables
+                .iter()
+                .filter(|t| open[t.0 as usize].is_some());
+            let user = others.find(is_same).copied().unwrap_or(t);
+            let alias = resolver.lex[user].alias.clone();
+            return Err(resolver.thd.my_error(ER_CANT_REOPEN_TABLE, &[(&alias[..]).into()]));
+        }
         match open_table(resolver.thd, &name, mdl_type)? {
             OpenedTable::Table(table) => resolver.tables.tables[t.0 as usize] = Some(table),
             OpenedTable::View(_) => return Err(resolver.not_supported("views")),
         }
     }
     Ok(())
+}
+
+/// A temporary table that the statement, or one around it, has open already.
+fn is_temporary_in_use(thd: &mut Thd, name: &TableName) -> bool {
+    let place = find_temporary_table(thd, &name.db, &name.table_name);
+    place.is_some_and(|i| thd.slot::<TemporaryTables>().tables[i].table.is_none())
 }
 
 /// What `open_tables` makes of the lock that the statement asks for.
@@ -54,6 +81,12 @@ fn lock_type_of(thd: &Thd, lock_type: ThrLockType) -> ThrLockType {
 pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     let wanted = base_tables(resolver.lex);
     for &t in &wanted {
+        if lock_tables::is_locked(resolver.thd, t.0 as usize) {
+            if resolver.lex[t].lock_type >= ThrLockType::WriteAllowWrite {
+                lock_tables::check_lock(resolver.thd, t.0 as usize, &resolver.lex[t].alias)?;
+            }
+            continue;
+        }
         let lock_type = lock_type_of(resolver.thd, resolver.lex[t].lock_type);
         let how = if lock_type >= ThrLockType::WriteAllowWrite {
             ExternalLock::Write
@@ -68,8 +101,9 @@ pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     }
     // The locks of all tables are taken together.
     let mut data = Vec::new();
-    for table in resolver.tables.tables.iter_mut().flatten() {
-        if table.state.lock_type != ExternalLock::Unlock {
+    for (i, table) in resolver.tables.tables.iter_mut().enumerate() {
+        let Some(table) = table else { continue };
+        if table.state.lock_type != ExternalLock::Unlock && !lock_tables::is_locked(resolver.thd, i) {
             let lock_type = table.lock_type;
             data.extend(table.file.store_lock(resolver.thd, lock_type));
         }
@@ -93,7 +127,10 @@ pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
 
 /// `close_thread_tables`
 pub fn close_thread_tables(thd: &mut Thd, tables: &mut OpenTables) {
-    for mut table in tables.tables.drain(..).flatten() {
+    for (i, table) in tables.tables.drain(..).enumerate() {
+        let Some(mut table) = table.and_then(|table| lock_tables::give_back(thd, i, table)) else {
+            continue;
+        };
         if let Some(lock) = table.file.store_lock(thd, ThrLockType::Ignore) {
             lock.unlock();
         }
@@ -124,9 +161,23 @@ pub fn unique_table(r: &Resolver, table: TableId, others: &[TableId], check_alia
             && !is_temporary(other)
             && (&o.db, &o.table_name) == (&t.db, &t.table_name)
             && (!check_alias || o.alias == t.alias)
-            && o.query_block.is_some_and(|b| !r.lex[b].exclude_from_table_unique_test)
+            && o.query_block
+                .is_some_and(|b| !r.lex[b].exclude_from_table_unique_test && !is_materialized(r, b))
     };
     others.iter().find(same).copied()
+}
+
+/// The query fills a derived table before anything is changed.
+fn is_materialized(r: &Resolver, block: QueryBlockId) -> bool {
+    let mut block = Some(block);
+    while let Some(b) = block {
+        let unit = r.lex[b].master.expect("it is part of a query");
+        if r.lex[unit].derived_table.is_some() {
+            return true;
+        }
+        block = r.lex[unit].outer_query_block;
+    }
+    false
 }
 
 /// `update_non_unique_table_error`, but for views.

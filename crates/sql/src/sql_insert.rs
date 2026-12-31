@@ -4,19 +4,22 @@
 //! INSERT and REPLACE.
 
 use crate::sql_data_change::{
-    CopyInfo, Duplicates, OperationType, compare_records, is_fixed_length, print_error, records_are_comparable,
-    update_generated_write_fields,
+    CopyInfo, Duplicates, OperationType, check_constraints, compare_records, is_fixed_length, print_error,
+    records_are_comparable, store_default, update_generated_write_fields,
 };
 use crate::sql_select::SqlCmdDml;
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
 use errors::*;
 use handler::*;
-use item::{EvalContext, ItemId, ItemKind, OpenTables, Place, TableId};
+use item::{EvalContext, ItemId, ItemKind, Items, OpenTables, Place, TableId};
 use parser::{InsertSource, LockOption, PtInsert, PtInsertValuesList, QueryExpressionBody, QueryExpressionBodyKind};
 use protocol::Protocol;
 use protocol::mysql_com::CLIENT_FOUND_ROWS;
-use query::{ColumnPos, ContextId, Executor, NewTable, ParseContext, ParsingContext, Resolver, field_for_view_update};
-use session::query_options::OPTION_WARNINGS;
+use query::{
+    ColumnPos, ContextId, Executor, FieldTranslator, NewTable, ParseContext, ParsingContext, QueryResult, Resolver,
+    ViewAlgorithm, field_for_view_update, store_row,
+};
+use session::query_options::{OPTION_WARNINGS, SELECT_NO_UNLOCK};
 use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -54,9 +57,22 @@ struct SqlCmdInsert {
     insert_many_values: Option<Vec<Vec<ItemId>>>,
     update_field_list: Vec<ItemId>,
     update_value_list: Vec<ItemId>,
+    /// `values_table`, `values_column_list`: `AS new(a, b)`.
+    values_table: Option<(TableId, Vec<Box<[u8]>>)>,
     /// How many columns the statement names, and how many values a row has.
     column_count: usize,
     value_count: usize,
+    /// The query reads the table that is written: its rows are kept here first, with what the update values take of its tables.
+    buffer: Option<Buffer>,
+}
+
+/// The temporary table of `OPTION_BUFFER_RESULT`.
+pub struct Buffer {
+    table: TableId,
+    /// What is stored, and the columns that have it then. The first `visible` are the select list.
+    items: Vec<ItemId>,
+    columns: Vec<ItemId>,
+    visible: usize,
 }
 
 /// `get_row_value_list`: the rows of `INSERT ... VALUES ROW(...)`.
@@ -97,27 +113,59 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         .set_lock_for_table(table, lock_type(tree.lock_option), ThrLockedRowAction::Default);
     let insert_field_list = r.itemize_all(&mut pc, tree.column_list)?;
     let rows = match tree.source {
-        InsertSource::Values(rows) => rows,
-        InsertSource::QueryExpression(query) => match row_value_list(query) {
-            Some(rows) => rows,
-            None => return Err(r.not_supported("INSERT ... SELECT")),
-        },
+        InsertSource::Values(rows) => Some(rows),
+        InsertSource::QueryExpression(query) if query.is_table_value_constructor() => row_value_list(query),
+        InsertSource::QueryExpression(query) => {
+            // From here on the block has the tables of the query only.
+            r.lex[block].table_list.clear();
+            r.contextualize_query(&mut pc, query)?;
+            r.finalize_query_expression(&mut pc)?;
+            None
+        }
     };
-    r.lex[block].parsing_place = ParsingContext::InsertValues;
-    let insert_many_values = Some(r.contextualize_values(&mut pc, rows)?);
-    r.lex[block].parsing_place = ParsingContext::None;
-    if tree.opt_values_table_alias.is_some() || tree.opt_on_duplicate.is_some() {
-        return Err(r.not_supported("ON DUPLICATE KEY UPDATE"));
+    let mut insert_many_values = None;
+    if let Some(rows) = rows {
+        r.lex[block].parsing_place = ParsingContext::InsertValues;
+        insert_many_values = Some(r.contextualize_values(&mut pc, rows)?);
+        r.lex[block].parsing_place = ParsingContext::None;
+    }
+    let mut values_table = None;
+    if let Some(alias) = tree.opt_values_table_alias {
+        if alias.as_bytes() == &*r.lex[table].alias {
+            return Err(r.thd.my_error(ER_NONUNIQ_TABLE, &[alias.as_bytes().into()]));
+        }
+        let new = NewTable {
+            derived: r.lex.unit,
+            alias: Some(alias.as_bytes().into()),
+            lock_type: ThrLockType::Read,
+            ..Default::default()
+        };
+        let names = tree.opt_values_column_list.iter().map(|n| n.as_bytes().into());
+        values_table = Some((r.add_table_to_list(block, new)?, names.collect()));
+    }
+    let (mut update_field_list, mut update_value_list) = (Vec::new(), Vec::new());
+    if let Some(update) = tree.opt_on_duplicate {
+        duplicates = Duplicates::Update;
+        let t = &mut r.lex[table];
+        if t.lock_type == ThrLockType::WriteConcurrentDefault {
+            t.lock_type = ThrLockType::WriteDefault;
+        }
+        r.lex[block].parsing_place = ParsingContext::InsertUpdate;
+        update_field_list = r.itemize_all(&mut pc, update.columns)?;
+        update_value_list = r.itemize_all(&mut pc, update.values)?;
+        r.lex[block].parsing_place = ParsingContext::None;
     }
     Ok(Box::new(SqlCmdInsert {
         duplicates,
         table,
         insert_field_list,
         insert_many_values,
-        update_field_list: Vec::new(),
-        update_value_list: Vec::new(),
+        update_field_list,
+        update_value_list,
+        values_table,
         column_count: 0,
         value_count: 0,
+        buffer: None,
     }))
 }
 
@@ -157,8 +205,8 @@ impl ContextState {
 }
 
 /// The numbers of the columns that are written.
-fn column_numbers(r: &Resolver, columns: &[ItemId]) -> Vec<u16> {
-    let number = |&c: &ItemId| field_for_view_update(r.items, c).expect("it was checked").1;
+pub fn column_numbers(items: &Items, columns: &[ItemId]) -> Vec<u16> {
+    let number = |&c: &ItemId| field_for_view_update(items, c).expect("it was checked").1;
     columns.iter().map(number).collect()
 }
 
@@ -249,6 +297,162 @@ impl SqlCmdInsert {
         Ok(())
     }
 
+    /// `prepare_values_table`: the alias of the new row is a table whose columns are `VALUES(col)`.
+    fn prepare_values_table(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let Some((table, names)) = &mut self.values_table else {
+            return Ok(());
+        };
+        let columns: Vec<ItemId> = self.insert_field_list.iter().map(|&c| r.items.real_item(c)).collect();
+        let columns = if columns.is_empty() {
+            let all = 0..r.tables[self.table].share.fields.len() as u16;
+            let is_shown = |r: &Resolver, i: u16| !r.tables[self.table].share.fields[i as usize].is_hidden_by_system();
+            let mut columns = Vec::new();
+            for i in all {
+                if is_shown(r, i) {
+                    columns.push(r.create_column_item(ColumnPos::Table(self.table, i)));
+                }
+            }
+            columns
+        } else {
+            columns
+        };
+        if names.is_empty() {
+            let name = |&c: &ItemId| r.items.field_of(c).map(|f| f.field_name.as_bytes().into());
+            names.extend(columns.iter().filter_map(name));
+        }
+        // `check_duplicate_names`
+        if names.len() != columns.len() {
+            return Err(r.thd.my_error(ER_VIEW_WRONG_LIST, &[]));
+        }
+        for (i, name) in names.iter().enumerate() {
+            if names[..i].iter().any(|other| query::same_name(other, name)) {
+                return Err(r.thd.my_error(ER_DUP_FIELDNAME, &[(&name[..]).into()]));
+            }
+        }
+        let mut translation = Vec::new();
+        for (&column, name) in columns.iter().zip(&*names) {
+            let base = Default::default();
+            let mut item = r.items.add(item::Item {
+                base,
+                kind: ItemKind::InsertValue(column),
+            });
+            r.lex.in_update_value_clause = true;
+            r.items_context().fix_fields(&mut item)?;
+            r.lex.in_update_value_clause = false;
+            translation.push(FieldTranslator {
+                slot: r.items.add_slot(item),
+                name: name.clone(),
+            });
+        }
+        let table = &mut r.lex[*table];
+        table.field_translation = Some(translation);
+        table.effective_algorithm = ViewAlgorithm::Merge;
+        Ok(())
+    }
+
+    /// `resolve_update_expressions`
+    fn resolve_update_expressions(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        r.lex.in_update_value_clause = true;
+        r.setup_values(&self.update_field_list, &mut self.update_value_list)?;
+        validate_gc_assignment(r, self.table, &self.update_field_list, &self.update_value_list)?;
+        r.lex.in_update_value_clause = false;
+        // `update_value_transformer`: columns of the query are read where its rows were put aside.
+        let Some(buffer) = &mut self.buffer else {
+            return Ok(());
+        };
+        let table = self.table;
+        for value in &mut self.update_value_list {
+            *value = r.items.transform(*value, &mut |items, id| {
+                let is_of_query = matches!(&items[id].kind, ItemKind::Field(f) if f.table != Some(table));
+                if !is_of_query {
+                    return Ok(id);
+                }
+                let copy = items[id].base.clone();
+                let ident = match &items[id].kind {
+                    ItemKind::Field(f) => f.ident.clone(),
+                    _ => unreachable!("just looked"),
+                };
+                let column = items.add(item::Item {
+                    base: copy,
+                    ..item::Item::field(ident)
+                });
+                buffer.items.push(id);
+                buffer.columns.push(column);
+                Ok(column)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The part of `prepare_inner` about the query.
+    fn prepare_query(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let block = r.lex.current();
+        let unit = r.lex.unit.expect("the statement has a query");
+        let context = r.lex[block].context.expect("every block has one");
+        let field_count = self.insert_field_list.len();
+        let others = r.lex.query_tables.clone();
+        if unique_table(r, self.table, &others, false).is_some() {
+            self.buffer = Some(Buffer {
+                table: self.table,
+                items: Vec::new(),
+                columns: Vec::new(),
+                visible: 0,
+            });
+        }
+        let is_simple = r.lex.is_simple(unit);
+        let updates = self.duplicates == Duplicates::Update;
+        if is_simple {
+            r.lex[block].skip_local_transforms = true;
+        } else if updates {
+            self.resolve_update_expressions(r)?;
+        }
+        let first = r.lex[block].table_list.first().copied();
+        r.lex[context].table_list = first;
+        r.lex[context].first_name_resolution_table = first;
+        r.prepare_expression(unit, SELECT_NO_UNLOCK, 0)?;
+        r.lex.current_query_block = Some(block);
+        let fields = r.visible_fields(r.lex.global_parameters(unit));
+        if field_count != fields.len() {
+            return Err(r.thd.my_error(ER_WRONG_VALUE_COUNT_ON_ROW, &[1.into()]));
+        }
+        validate_gc_assignment(r, self.table, &self.insert_field_list, &fields)?;
+        if let Some(buffer) = &mut self.buffer {
+            (buffer.visible, buffer.items) = (fields.len(), fields);
+        }
+        if updates && is_simple {
+            if !r.lex[block].is_grouped() {
+                r.lex[self.table].next_name_resolution_table = r.lex[context].first_name_resolution_table;
+            }
+            r.lex[context].first_name_resolution_table = Some(self.table);
+            if r.lex[block].is_grouped() {
+                r.lex[context].last_name_resolution_table = Some(self.table);
+            }
+            self.resolve_update_expressions(r)?;
+        }
+        if is_simple {
+            r.apply_local_transforms(block)?;
+        }
+        self.make_buffer(r)
+    }
+
+    /// The temporary table for the rows of the query, once it is known what it has to hold.
+    fn make_buffer(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let Some(buffer) = &mut self.buffer else {
+            return Ok(());
+        };
+        let table = r.new_result_table(&buffer.items)?;
+        for (i, &column) in buffer.columns.iter().enumerate() {
+            r.set_field(column, table, (buffer.visible + i) as u16);
+        }
+        let block = r.lex.current();
+        let context = r.lex[block].context.expect("every block has one");
+        let shown = (0..buffer.visible as u16).map(|i| r.new_field_item(context, table, i));
+        let shown: Vec<ItemId> = shown.collect();
+        buffer.columns.splice(0..0, shown);
+        buffer.table = table;
+        Ok(())
+    }
+
     /// `get_default_columns`: what the defaults of columns without a value read.
     fn get_default_columns(&self, r: &mut Resolver) {
         let table = &mut r.tables[self.table];
@@ -274,19 +478,39 @@ impl SqlCmdDml for SqlCmdInsert {
         r.lex.insert_table = Some(table);
         r.lex.in_update_value_clause = false;
         r.lex[table].next_name_resolution_table = None;
+        r.lex.resolve_in_table_list_only(context, Some(table));
         r.setup_tables_of(block, &[table])?;
+        if self.duplicates == Duplicates::Update {
+            // `set_insert_values`
+            let table = &mut r.tables[table];
+            table.insert_values = Some(Box::new(table.share.new_record()));
+        }
         self.check_insert_fields(r)?;
         r.lex[table].inserted = true;
         r.lex[table].deleted = self.duplicates == Duplicates::Replace;
         r.lex[table].updated = self.duplicates == Duplicates::Update;
-        self.prepare_values(r)?;
-        if self.column_count == 0 && self.value_count > 0 {
+        let has_query = self.insert_many_values.is_none();
+        if !has_query {
+            self.prepare_values(r)?;
+        }
+        if self.column_count == 0 && (has_query || self.value_count > 0) {
             r.tables[table].write_set.set_all();
         }
         self.get_default_columns(r);
+        self.prepare_values_table(r)?;
+        r.setup_columns(&mut self.update_field_list, false)?;
+        if has_query {
+            self.prepare_query(r)?;
+            state.restore(r);
+            return Ok(());
+        }
         let others = r.lex.query_tables.clone();
         if unique_table(r, table, &others, true).is_some() {
             return Err(update_non_unique_table_error(r, table));
+        }
+        if self.duplicates == Duplicates::Update {
+            r.lex[table].next_name_resolution_table = state.next;
+            self.resolve_update_expressions(r)?;
         }
         r.apply_local_transforms(block)?;
         state.restore(r);
@@ -295,74 +519,152 @@ impl SqlCmdDml for SqlCmdInsert {
         Ok(())
     }
 
-    /// `Sql_cmd_insert_values::execute_inner`
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
-        let block = r.lex.current();
-        for inner in r.lex[block].inner_query_expressions.clone() {
-            r.optimize_expression(inner)?;
-        }
-        let rows = self.insert_many_values.as_ref().expect("the rows are in the statement");
+        let counts_found = protocol.has_client_capability(CLIENT_FOUND_ROWS);
         let manage_defaults = self.column_count > 0 || self.value_count == 0;
-        let mut target = InsertTarget {
-            id: self.table,
-            share: r.tables[self.table].share.clone(),
-            fixed_length: is_fixed_length(&r.tables[self.table].share),
-            info: CopyInfo::insert(
-                column_numbers(r, &self.insert_field_list),
+        let mut target = InsertTarget::new(
+            self.table,
+            &mut r.tables[self.table],
+            CopyInfo::insert(
+                column_numbers(r.items, &self.insert_field_list),
                 manage_defaults,
                 self.duplicates,
             ),
-            update: CopyInfo::update(
-                column_numbers(r, &self.update_field_list),
-                self.update_value_list.clone(),
-            ),
-        };
-        let table = &mut r.tables[self.table];
-        if self.duplicates != Duplicates::Error {
-            table.prepare_for_position();
+        );
+        target.update = CopyInfo::update(
+            column_numbers(r.items, &self.update_field_list),
+            self.update_value_list.clone(),
+        );
+        match self.insert_many_values.take() {
+            Some(rows) => insert_values(r, target, &rows, counts_found),
+            None => self.insert_select(r, target, counts_found),
         }
-        target.start(table, r.lex.ignore, rows.len() as u64);
-        let thd = &mut *r.thd;
-        thd.check_for_truncated_fields = if rows.len() == 1 && !r.lex.ignore {
-            CheckFields::ErrorForNull
-        } else {
-            CheckFields::Warn
-        };
-        thd.num_truncated_fields = 0;
-        let executor = Executor::new(r.lex);
-        let cx = &mut EvalContext {
-            thd,
-            items: r.items,
-            tables: r.tables,
-            services: &executor,
-        };
-        let written = rows.iter().try_for_each(|values| {
-            let written = target.write_values(cx, values);
-            cx.tables[target.id]
-                .autoinc_field_has_explicit_non_null_value
-                .set(false);
-            written?;
-            cx.thd.da().current_row_for_condition += 1;
-            Ok(())
-        });
-        end_scans(cx.tables);
-        let ended = target.end(cx, written);
-        let id = target.last_insert_id(cx);
-        let thd = &mut *cx.thd;
-        cx.tables[target.id].next_number_field = None;
-        thd.check_for_truncated_fields = CheckFields::Ignore;
-        ended?;
-        let counts_found = protocol.has_client_capability(CLIENT_FOUND_ROWS);
-        let one_row =
-            rows.len() == 1 && (thd.variables.option_bits & OPTION_WARNINGS == 0 || thd.num_truncated_fields == 0);
-        target.info.stats.updated += target.update.stats.updated;
-        target.send_ok(thd, id, counts_found, !one_row);
+    }
+}
+
+/// `Sql_cmd_insert_values::execute_inner`
+fn insert_values(
+    r: &mut Resolver,
+    mut target: InsertTarget,
+    rows: &[Vec<ItemId>],
+    counts_found: bool,
+) -> Result<(), Reported> {
+    let block = r.lex.current();
+    for inner in r.lex[block].inner_query_expressions.clone() {
+        r.optimize_expression(inner)?;
+    }
+    target.start(&mut r.tables[target.id], r.lex.ignore, rows.len() as u64);
+    let thd = &mut *r.thd;
+    thd.check_for_truncated_fields = if rows.len() == 1 && !r.lex.ignore {
+        CheckFields::ErrorForNull
+    } else {
+        CheckFields::Warn
+    };
+    thd.num_truncated_fields = 0;
+    let executor = Executor::new(r.lex);
+    let cx = &mut EvalContext {
+        thd,
+        items: r.items,
+        tables: r.tables,
+        services: &executor,
+    };
+    let written = rows.iter().try_for_each(|values| {
+        let written = target.write_values(cx, values);
+        cx.tables[target.id]
+            .autoinc_field_has_explicit_non_null_value
+            .set(false);
+        written?;
+        cx.thd.da().current_row_for_condition += 1;
+        Ok(())
+    });
+    end_scans(cx.tables);
+    let ended = target.end(cx, written);
+    let id = target.last_insert_id(cx);
+    let thd = &mut *cx.thd;
+    thd.check_for_truncated_fields = CheckFields::Ignore;
+    ended?;
+    let one_row =
+        rows.len() == 1 && (thd.variables.option_bits & OPTION_WARNINGS == 0 || thd.num_truncated_fields == 0);
+    target.send_ok(thd, id, counts_found, !one_row);
+    Ok(())
+}
+
+/// `Query_result_insert`, and `Query_result_create`: the rows of a query go into a table, or into `buffer` first.
+pub struct QueryResultInsert<'a> {
+    pub target: InsertTarget,
+    buffer: Option<&'a Buffer>,
+}
+
+impl QueryResult for QueryResultInsert<'_> {
+    fn send_result_set_metadata(&mut self, _: &mut Thd, _: &Items, _: &[ItemId], _: u32) -> Result<(), Reported> {
+        Ok(())
+    }
+
+    fn send_data(&mut self, cx: &mut EvalContext, fields: &[ItemId]) -> Result<(), Reported> {
+        match self.buffer {
+            Some(buffer) => {
+                store_row(cx, buffer.table, &buffer.items)?;
+                let written = cx.tables[buffer.table].ha_write_row(cx.thd);
+                written.map_err(|error| cx.tables[buffer.table].print_error(cx.thd, error))
+            }
+            None => {
+                let shown: Vec<ItemId> = fields.iter().copied().filter(|&f| !cx.items[f].base.hidden).collect();
+                self.target.send_data(cx, &shown)
+            }
+        }
+    }
+
+    /// The statement ends in `insert_query`, where the tables are at hand.
+    fn send_eof(&mut self, _: &mut Thd) -> Result<(), Reported> {
         Ok(())
     }
 }
 
+/// Runs the query of the statement, whose rows go into `target`, and answers. The target has been started.
+pub fn insert_query(
+    r: &mut Resolver,
+    target: InsertTarget,
+    buffer: Option<&Buffer>,
+    counts_found: bool,
+) -> Result<(), Reported> {
+    r.thd.num_truncated_fields = 0;
+    let mut result = QueryResultInsert { target, buffer };
+    let executor = Executor::new(r.lex);
+    let mut done = executor.execute(r.thd, r.items, r.tables, &mut result);
+    let mut target = result.target;
+    let cx = &mut EvalContext {
+        thd: r.thd,
+        items: r.items,
+        tables: r.tables,
+        services: &executor,
+    };
+    if let (Ok(()), Some(buffer)) = (&done, buffer) {
+        done = target.send_buffer(cx, buffer);
+        end_scans(cx.tables);
+    }
+    let ended = target.end(cx, done);
+    cx.thd.check_for_truncated_fields = CheckFields::Ignore;
+    ended?;
+    cx.thd.check_error()?;
+    let id = target.last_insert_id(cx);
+    target.send_ok(cx.thd, id, counts_found, true);
+    Ok(())
+}
+
+impl SqlCmdInsert {
+    /// `Sql_cmd_dml::execute_inner` with a `Query_result_insert`.
+    fn insert_select(&self, r: &mut Resolver, mut target: InsertTarget, counts_found: bool) -> Result<(), Reported> {
+        let unit = r.lex.unit.expect("the statement has a query");
+        r.optimize_expression(unit)?;
+        r.tables[target.id].restore_default_values();
+        target.start(&mut r.tables[target.id], r.lex.ignore, 0);
+        target.autoinc_value_of_last_inserted_row = Some(0);
+        insert_query(r, target, self.buffer.as_ref(), counts_found)
+    }
+}
+
 /// Subqueries leave the scans of their tables open for the next time.
-fn end_scans(tables: &mut OpenTables) {
+pub fn end_scans(tables: &mut OpenTables) {
     for table in tables.tables.iter_mut().flatten() {
         let _ = table.ha_index_or_rnd_end();
         table.set_keyread(false);
@@ -385,6 +687,10 @@ pub fn fill_record(
             set.set(column.into());
         }
         if field.is_gcol() {
+            continue;
+        }
+        if field.default_val_expr.is_some() && matches!(cx.items[value].kind, ItemKind::DefaultValue(None)) {
+            store_default(cx.thd, table, column)?;
             continue;
         }
         if table.next_number_field == Some(column) {
@@ -462,11 +768,30 @@ pub struct InsertTarget {
     fixed_length: bool,
     pub info: CopyInfo,
     pub update: CopyInfo,
+    /// For the rows of a query, which leave no value in the record.
+    pub autoinc_value_of_last_inserted_row: Option<u64>,
+    /// `Query_result_create`: the columns that the query does not name keep their defaults.
+    creates: bool,
 }
 
 impl InsertTarget {
+    pub fn new(id: TableId, table: &mut Table, info: CopyInfo) -> InsertTarget {
+        if info.handle_duplicates != Duplicates::Error {
+            table.prepare_for_position();
+        }
+        InsertTarget {
+            id,
+            share: table.share.clone(),
+            fixed_length: is_fixed_length(&table.share),
+            info,
+            update: CopyInfo::update(Vec::new(), Vec::new()),
+            autoinc_value_of_last_inserted_row: None,
+            creates: false,
+        }
+    }
+
     /// Before the first row. `rows`: how many there will be, 0 if that is not known.
-    fn start(&mut self, table: &mut Table, ignore: bool, rows: u64) {
+    pub fn start(&mut self, table: &mut Table, ignore: bool, rows: u64) {
         let duplicates = self.info.handle_duplicates;
         self.info.add_function_default_columns(table);
         if duplicates == Duplicates::Update {
@@ -490,14 +815,76 @@ impl InsertTarget {
         table.record[0].reset_states();
     }
 
+    /// `Query_result_create::start_execution`
+    pub fn start_create(&mut self, thd: &mut Thd, table: &mut Table, ignore: bool) -> Result<(), Reported> {
+        self.creates = true;
+        table.restore_default_values();
+        self.start(table, ignore, 0);
+        if let Some(set) = &mut table.fields_set_during_insert {
+            self.info.changed_columns.iter().for_each(|&c| set.set(c.into()));
+            self.info.add_function_default_columns_to(set);
+        }
+        thd.check_for_truncated_fields = CheckFields::Warn;
+        let given = check_that_all_fields_are_given_values(thd, table);
+        thd.check_for_truncated_fields = CheckFields::Ignore;
+        given
+    }
+
     /// A row of VALUES.
     fn write_values(&mut self, cx: &mut EvalContext, values: &[ItemId]) -> Result<(), Reported> {
+        if self.creates {
+            self.info.set_function_defaults(cx, self.id)?;
+            self.fill_record_n_invoke_before_triggers(cx, OperationType::Insert, values)?;
+            return self.check_and_write(cx);
+        }
         let table = &mut cx.tables[self.id];
         table.restore_default_values();
         validate_default_values_of_unset_fields(cx.thd, table)?;
         self.fill_record_n_invoke_before_triggers(cx, OperationType::Insert, values)?;
         check_that_all_fields_are_given_values(cx.thd, &mut cx.tables[self.id])?;
-        self.write_record(cx)
+        self.check_and_write(cx)
+    }
+
+    pub fn check_and_write(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        if check_constraints(cx.thd, &mut cx.tables[self.id], false)? {
+            self.write_record(cx)?;
+        }
+        Ok(())
+    }
+
+    /// `Query_result_insert::send_data`: a row of the query.
+    fn send_data(&mut self, cx: &mut EvalContext, values: &[ItemId]) -> Result<(), Reported> {
+        cx.thd.check_for_truncated_fields = CheckFields::Warn;
+        let written = self.write_values(cx, values);
+        cx.thd.check_for_truncated_fields = CheckFields::ErrorForNull;
+        let table = &mut cx.tables[self.id];
+        table.autoinc_field_has_explicit_non_null_value.set(false);
+        written?;
+        if self.info.handle_duplicates == Duplicates::Update {
+            table.restore_default_values();
+        }
+        if let Some(number) = table.next_number_field {
+            let field = &self.share.fields[number as usize];
+            if cx.thd.first_successful_insert_id_in_cur_stmt == 0 {
+                let value = field.val_int(cx.thd, &table.record[0])?;
+                self.autoinc_value_of_last_inserted_row = Some(value as u64);
+            }
+            let _ = field.reset(&mut table.record[0]);
+        }
+        Ok(())
+    }
+
+    /// The rows that were put aside.
+    fn send_buffer(&mut self, cx: &mut EvalContext, buffer: &Buffer) -> Result<(), Reported> {
+        let started = cx.tables[buffer.table].ha_rnd_init(cx.thd, true);
+        started.map_err(|error| cx.tables[buffer.table].print_error(cx.thd, error))?;
+        cx.thd.da().current_row_for_condition = 1;
+        while cx.tables[buffer.table].ha_rnd_next(cx.thd).is_ok() {
+            cx.thd.check_killed()?;
+            self.send_data(cx, &buffer.columns[..buffer.visible])?;
+            cx.thd.da().current_row_for_condition += 1;
+        }
+        Ok(())
     }
 
     /// `fill_record_n_invoke_before_triggers`: gives whether an UPDATE changes the row. `values` are those of INSERT.
@@ -703,7 +1090,7 @@ impl InsertTarget {
             table.restore_auto_increment(prev_insert_id);
         }
         self.info.stats.touched += 1;
-        if !changed {
+        if !changed || !check_constraints(cx.thd, table, false)? {
             return Ok(());
         }
         match table.ha_update_row(cx.thd) {
@@ -717,7 +1104,7 @@ impl InsertTarget {
     }
 
     /// After the last row, or the one with an error.
-    fn end(&mut self, cx: &mut EvalContext, written: Result<(), Reported>) -> Result<(), Reported> {
+    pub fn end(&mut self, cx: &mut EvalContext, written: Result<(), Reported>) -> Result<(), Reported> {
         let table = &mut cx.tables[self.id];
         table.ha_release_auto_increment();
         let ended = table.ha_end_bulk_insert();
@@ -736,6 +1123,9 @@ impl InsertTarget {
         }
         let table = &cx.tables[self.id];
         match table.next_number_field {
+            Some(_) if self.info.stats.copied > 0 && self.autoinc_value_of_last_inserted_row.is_some() => {
+                self.autoinc_value_of_last_inserted_row.unwrap_or(0)
+            }
             Some(number) if self.info.stats.copied > 0 => self.share.fields[number as usize]
                 .val_int(thd, &table.record[0])
                 .unwrap_or(0) as u64,
@@ -753,6 +1143,8 @@ impl InsertTarget {
         }
         let duplicates = if thd.is_ignore {
             stats.records - stats.copied
+        } else if self.autoinc_value_of_last_inserted_row.is_some() {
+            stats.deleted + stats.updated
         } else {
             stats.deleted + updated
         };

@@ -22,6 +22,10 @@ pub trait QueryResult {
         flags: u32,
     ) -> Result<(), Reported>;
     fn send_data(&mut self, cx: &mut EvalContext, fields: &[ItemId]) -> Result<(), Reported>;
+    /// No further row is wanted.
+    fn is_done(&self) -> bool {
+        false
+    }
     /// `send_eof`: after the last row.
     fn send_eof(&mut self, thd: &mut Thd) -> Result<(), Reported>;
 }

@@ -5,6 +5,7 @@
 
 use crate::error_handler::IgnoreErrorHandler;
 use crate::sql_parse::Command;
+use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use item::{Items, OpenTables};
 use parser::PtSelectStmt;
@@ -24,18 +25,18 @@ pub trait SqlCmdDml {
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported>;
 }
 
+/// Takes a tree apart.
+pub type MakeCmd = Box<dyn FnOnce(&mut Resolver) -> Result<Box<dyn SqlCmdDml>, Reported>>;
+
 /// `make_cmd` of a parse tree and `Sql_cmd_dml::execute`.
-pub fn execute(
-    command: Command,
-    sql_command: Sqlcom,
-    make_cmd: impl FnOnce(&mut Resolver) -> Result<Box<dyn SqlCmdDml>, Reported>,
-) -> Result<(), Reported> {
+pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Result<(), Reported> {
     let (mut items, mut tables) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
         text: command.text,
         param_positions: command.param_list,
         yacc_lock_type: handler::ThrLockType::ReadDefault,
         sql_command,
+        param_values: command.params,
         ..Default::default()
     };
     let mut resolver = Resolver {
@@ -55,7 +56,7 @@ pub fn execute(
         thd.push_internal_handler(Box::new(IgnoreErrorHandler));
     }
     thd.strict_error_handler = changes && !is_ignore && thd.is_strict_mode();
-    let result = execute_prepared(&mut *cmd, &mut resolver, command.protocol);
+    let result = execute_prepared(&mut *cmd, &mut resolver, command.protocol, command.only_prepare);
     let thd = &mut *resolver.thd;
     thd.strict_error_handler = false;
     if is_ignore {
@@ -70,14 +71,37 @@ pub fn execute(
     result
 }
 
-fn execute_prepared(cmd: &mut dyn SqlCmdDml, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
+fn execute_prepared(
+    cmd: &mut dyn SqlCmdDml,
+    r: &mut Resolver,
+    protocol: &mut Protocol,
+    only_prepare: Option<Option<u32>>,
+) -> Result<(), Reported> {
     open_tables(r)?;
     // `mysql_execute_command`: for the commands that do not set it themselves.
     let block = r.lex.current();
     let context = r.lex[block].context.expect("every block has one");
     let first = r.lex[block].table_list.first().copied();
     r.lex.resolve_in_table_list_only(context, first);
+    if only_prepare.is_some() && r.lex.keep_diagnostics {
+        return Err(r.thd.my_error(errors::ER_UNSUPPORTED_PS, &[]));
+    }
     cmd.prepare_inner(r)?;
+    if !r.lex.param_list.is_empty() {
+        sql_prepare::keep_types(r);
+    }
+    match only_prepare {
+        Some(Some(id)) => {
+            return sql_prepare::send_statement(
+                r,
+                protocol,
+                id,
+                r.lex.sql_command == Sqlcom::Select && r.lex.result.is_none(),
+            );
+        }
+        Some(None) => return Ok(()),
+        None => {}
+    }
     lock_tables(r)?;
     cmd.execute_inner(r, protocol)
 }
@@ -88,9 +112,6 @@ struct SqlCmdSelect;
 /// `PT_select_stmt::make_cmd`
 pub fn make_cmd(r: &mut Resolver, select: PtSelectStmt) -> Result<Box<dyn SqlCmdDml>, Reported> {
     r.contextualize_select(select)?;
-    if r.lex.result.is_some() {
-        return Err(r.not_supported("SELECT ... INTO"));
-    }
     Ok(Box::new(SqlCmdSelect))
 }
 
@@ -111,6 +132,11 @@ impl SqlCmdDml for SqlCmdSelect {
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
         let unit = r.lex.unit.expect("a query was made");
         r.optimize_expression(unit)?;
+        if let Some(into) = r.lex.result.take() {
+            let fields = r.visible_fields(r.lex.global_parameters(unit));
+            let mut result = crate::select_into::new_result(r, *into, &fields)?;
+            return Executor::new(r.lex).execute(r.thd, r.items, r.tables, &mut *result);
+        }
         let mut send;
         let mut nowhere = QueryResultDo;
         let result: &mut dyn QueryResult = if r.lex.sql_command == Sqlcom::Do {

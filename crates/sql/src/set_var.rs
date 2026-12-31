@@ -24,6 +24,7 @@ pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
     let mut lex = Lex {
         text: command.text,
         param_positions: command.param_list,
+        param_values: command.params,
         ..Default::default()
     };
     let mut resolver = Resolver {

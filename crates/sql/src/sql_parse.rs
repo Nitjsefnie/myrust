@@ -4,14 +4,19 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
-use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_insert, sql_select, sql_table};
+use crate::sql_prepare::PreparedStatements;
+use crate::sql_select::MakeCmd;
+use crate::{
+    Sql, lock_tables, set_var, sql_cmd_ddl, sql_db, sql_delete, sql_error, sql_insert, sql_load, sql_prepare,
+    sql_select, sql_table, sql_update,
+};
 use errors::ER_NOT_SUPPORTED_YET;
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
-use protocol::{Dispatcher, Protocol, PsParam};
-use query::{parse_sql, parser_options};
+use protocol::{Dispatcher, Protocol, PsParam, StmtExecute, StmtParam};
+use query::{ParamValue, parse_sql, parser_options};
 use session::{
     KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS, Sqlcom, Thd,
     next_query_id,
@@ -26,6 +31,10 @@ pub struct Command<'a> {
     pub text: Box<[u8]>,
     /// Where each `?` stands.
     pub param_list: Vec<u32>,
+    /// What EXECUTE gives them.
+    pub params: Vec<ParamValue>,
+    /// PREPARE: the statement is only resolved; with a number, the client is told of it.
+    pub only_prepare: Option<Option<u32>>,
 }
 
 impl Dispatcher for Sql {
@@ -55,7 +64,33 @@ impl Dispatcher for Sql {
         changed
     }
 
+    fn stmt_params(&self, thd: &mut Thd, stmt_id: u32) -> Option<Vec<StmtParam>> {
+        sql_prepare::stmt_params(thd, stmt_id)
+    }
+
+    fn stmt_prepare(&self, thd: &mut Thd, protocol: &mut Protocol, query: &[u8]) {
+        sql_prepare::stmt_prepare(thd, protocol, query);
+    }
+
+    fn stmt_execute(&self, thd: &mut Thd, protocol: &mut Protocol, execute: StmtExecute<'_>) {
+        sql_prepare::stmt_execute(thd, protocol, execute);
+    }
+
+    fn stmt_send_long_data(&self, thd: &mut Thd, stmt_id: u32, param_number: u16, data: &[u8]) {
+        sql_prepare::stmt_send_long_data(thd, stmt_id, param_number, data);
+    }
+
+    fn stmt_close(&self, thd: &mut Thd, stmt_id: u32) {
+        sql_prepare::stmt_close(thd, stmt_id);
+    }
+
+    fn stmt_reset(&self, thd: &mut Thd, stmt_id: u32) {
+        sql_prepare::stmt_reset(thd, stmt_id);
+    }
+
     fn cleanup(&self, thd: &mut Thd) {
+        thd.slot::<PreparedStatements>().clear();
+        lock_tables::unlock_locked_tables(thd);
         thd.slot::<UserVars>().clear();
         thd.slot::<UserLocks>().release_all();
         sql_table::close_temporary_tables(thd);
@@ -79,17 +114,18 @@ fn dispatch_sql_command(thd: &mut Thd, protocol: &mut Protocol, text: &[u8]) -> 
         thd.server_status |= SERVER_MORE_RESULTS_EXISTS;
     }
     // Its error is reported.
-    let _ = mysql_execute_command(thd, protocol, text, parsed, keep_conditions);
+    let _ = mysql_execute_command(thd, protocol, text, parsed, keep_conditions, Vec::new());
     next
 }
 
 /// `mysql_execute_command`
-fn mysql_execute_command(
+pub fn mysql_execute_command(
     thd: &mut Thd,
     protocol: &mut Protocol,
     text: &[u8],
     parsed: Parsed,
     keep_conditions: bool,
+    params: Vec<ParamValue>,
 ) -> Result<(), Reported> {
     thd.da().reset_status();
     // `DA_KEEP_DIAGNOSTICS`: these show the conditions of the statement before.
@@ -106,15 +142,33 @@ fn mysql_execute_command(
         protocol,
         text: parsed.cpp.text(text).into(),
         param_list: parsed.param_list,
+        params,
+        only_prepare: None,
     };
     let result = match parsed.statement {
         Statement::Empty => {
             command.thd.my_ok(0, 0, b"");
             Ok(())
         }
-        Statement::Select(tree) => sql_select::execute(command, Sqlcom::Select, |r| sql_select::make_cmd(r, *tree)),
-        Statement::Do(tree) => sql_select::execute(command, Sqlcom::Do, |r| sql_select::make_cmd(r, *tree)),
-        Statement::Insert(tree) => sql_select::execute(command, Sqlcom::Insert, |r| sql_insert::make_cmd(r, *tree)),
+        statement @ (Statement::Select(_)
+        | Statement::Do(_)
+        | Statement::Insert(_)
+        | Statement::Update(_)
+        | Statement::Delete(_)) => match command_of(statement) {
+            Ok((sqlcom, make_cmd)) => sql_select::execute(command, sqlcom, make_cmd),
+            Err(_) => unreachable!("they work on rows"),
+        },
+        Statement::Prepare {
+            prepared_stmt_name,
+            code,
+        } => sql_prepare::sql_prepare(command, &prepared_stmt_name, code),
+        Statement::Execute {
+            prepared_stmt_name,
+            params,
+        } => sql_prepare::sql_execute(command, &prepared_stmt_name, &params),
+        Statement::DeallocatePrepare { prepared_stmt_name } => {
+            sql_prepare::sql_deallocate(command, &prepared_stmt_name)
+        }
         Statement::Set(set) => set_var::execute(command, *set),
         Statement::Show(show) => match *show {
             PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
@@ -127,7 +181,22 @@ fn mysql_execute_command(
                 Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.as_str().into()]))
             }
         },
-        ddl if sql_cmd_ddl::sql_command(&ddl).is_some() => sql_cmd_ddl::execute(command.thd, &command.text, ddl),
+        Statement::LoadTable(tree) => {
+            sql_select::execute(command, Sqlcom::Load, Box::new(|r| sql_load::make_cmd(r, *tree)))
+        }
+        Statement::LockTables(tables) => lock_tables::execute(command, tables),
+        Statement::UnlockTables => lock_tables::unlock(command),
+        ddl if sql_cmd_ddl::sql_command(&ddl).is_some() => {
+            lock_tables::before_ddl(command.thd, &ddl).and_then(|closed| {
+                let renamed = match &ddl {
+                    Statement::RenameTable(pairs) => pairs.clone(),
+                    _ => Vec::new(),
+                };
+                let done = sql_cmd_ddl::execute(command.thd, &command.text, ddl);
+                lock_tables::reopen(command.thd, closed, &renamed);
+                done
+            })
+        }
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
@@ -144,6 +213,27 @@ fn mysql_execute_command(
     result
 }
 
+/// The statements on rows: their command, and what takes their tree apart. Another statement comes back.
+pub fn command_of(statement: Statement) -> Result<(Sqlcom, MakeCmd), Box<Statement>> {
+    Ok(match statement {
+        Statement::Select(tree) => (Sqlcom::Select, Box::new(|r| sql_select::make_cmd(r, *tree))),
+        Statement::Do(tree) => (Sqlcom::Do, Box::new(|r| sql_select::make_cmd(r, *tree))),
+        Statement::Insert(tree) => (
+            sql_insert::sql_command(&tree),
+            Box::new(|r| sql_insert::make_cmd(r, *tree)),
+        ),
+        Statement::Update(tree) => (
+            sql_update::sql_command(&tree),
+            Box::new(|r| sql_update::make_cmd(r, *tree)),
+        ),
+        Statement::Delete(tree) => (
+            sql_delete::sql_command(&tree),
+            Box::new(|r| sql_delete::make_cmd(r, *tree)),
+        ),
+        other => return Err(Box::new(other)),
+    })
+}
+
 /// `lex->sql_command`; `None`: the parser does not say yet.
 fn sql_command(statement: &Statement) -> Option<Sqlcom> {
     Some(match statement {
@@ -151,6 +241,14 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Select(_) => Sqlcom::Select,
         Statement::Do(_) => Sqlcom::Do,
         Statement::Insert(insert) => sql_insert::sql_command(insert),
+        Statement::Update(update) => sql_update::sql_command(update),
+        Statement::Delete(delete) => sql_delete::sql_command(delete),
+        Statement::Prepare { .. } => Sqlcom::Prepare,
+        Statement::Execute { .. } => Sqlcom::Execute,
+        Statement::DeallocatePrepare { .. } => Sqlcom::DeallocatePrepare,
+        Statement::LoadTable(_) => Sqlcom::Load,
+        Statement::LockTables(_) => Sqlcom::LockTables,
+        Statement::UnlockTables => Sqlcom::UnlockTables,
         Statement::Set(_) => Sqlcom::SetOption,
         Statement::Show(show) => match **show {
             PtShow::Warnings { .. } | PtShow::CountWarnings => Sqlcom::ShowWarns,

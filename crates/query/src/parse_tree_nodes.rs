@@ -195,7 +195,7 @@ impl Lex {
         }
     }
 
-    pub(crate) fn add_table_ref(&mut self, table: TableRef) -> TableId {
+    pub fn add_table_ref(&mut self, table: TableRef) -> TableId {
         self.table_refs.push(table);
         TableId(self.table_refs.len() as u32 - 1)
     }
@@ -255,7 +255,7 @@ impl Lex {
     }
 
     /// `Query_block::add_joined_table`
-    fn add_joined_table(&mut self, block: QueryBlockId, table: TableId) {
+    pub fn add_joined_table(&mut self, block: QueryBlockId, table: TableId) {
         self.current_nest(block).insert(0, table);
         self[table].join_list = self.join_list(block);
         self[table].embedding = self[block].embedding;
@@ -766,7 +766,7 @@ impl Resolver<'_> {
         result
     }
 
-    fn contextualize_order_and_limit(
+    pub fn contextualize_order_and_limit(
         &mut self,
         pc: &mut ParseContext,
         order: Option<PtOrderList>,
@@ -1111,7 +1111,7 @@ impl Resolver<'_> {
     }
 
     /// `PT_with_clause::do_contextualize`: only noted; a table that names an element takes it apart.
-    fn contextualize_with(&mut self, pc: &ParseContext, node: PtWithClause) {
+    pub fn contextualize_with(&mut self, pc: &ParseContext, node: PtWithClause) {
         let params_before = |r: &Self, at: u32| r.lex.param_positions.partition_point(|&p| p < at) as u32;
         let mut list = Vec::with_capacity(node.list.len());
         for element in node.list {

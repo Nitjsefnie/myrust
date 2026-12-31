@@ -423,6 +423,7 @@ dependencies = [
  "error_log",
  "errors",
  "handler",
+ "heap",
  "item",
  "libc",
  "mysys",

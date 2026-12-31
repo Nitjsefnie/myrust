@@ -9,20 +9,28 @@
 mod error_handler;
 pub mod handler;
 pub mod lock;
+mod lock_tables;
 pub mod mdl;
+mod select_into;
 mod set_var;
 pub mod sql_alter;
 pub mod sql_base;
 pub mod sql_cmd_ddl;
 pub mod sql_db;
 
+mod sql_create_select;
 mod sql_data_change;
+mod sql_delete;
 mod sql_error;
 mod sql_insert;
+mod sql_load;
 mod sql_parse;
+mod sql_prepare;
 mod sql_select;
 pub mod sql_table;
+mod sql_update;
 pub mod table;
+mod table_generators;
 mod thread_tables;
 pub mod value_generator;
 

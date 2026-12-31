@@ -1,0 +1,248 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/table.cc (unpack_value_generator, fix_value_generator_fields, update_generated_columns), sql/sql_base.cc
+// (invoke_table_check_constraints), sql/sql_data_change.cc (set_function_defaults).
+
+//! The expressions of an opened table: its generated columns, defaults and CHECK constraints, made from their texts and computed for a row.
+
+use crate::table::same_ident;
+use errors::*;
+use handler::*;
+use item::{EvalContext, ItemId, ItemKind, Items, NoServices, OpenTables, Place, TableId, Walk};
+use parser::{GrammarSelector, ParserOptions, PartialTree, Statement};
+use query::{Lex, ParseContext, Resolver, parse_sql, parser_options};
+use session::sql_mode::*;
+use session::{Reported, Thd};
+use std::sync::Arc;
+
+/// The items and what they are resolved against: a table of the same definition whose record is lent to them.
+struct Expressions {
+    items: Items,
+    tables: OpenTables,
+    /// The columns by their numbers.
+    generated: Vec<(u16, ItemId)>,
+    defaults: Vec<(u16, ItemId)>,
+    checks: Vec<Check>,
+}
+
+struct Check {
+    name: String,
+    item: ItemId,
+    base_columns: Bitmap,
+}
+
+const TABLE: TableId = TableId(0);
+
+/// Whether a table has expressions at all.
+fn has_expressions(share: &TableShare) -> bool {
+    share.vfields > 0 || share.gen_def_field_count > 0 || enforced_checks(share).next().is_some()
+}
+
+/// The names and texts of the checks.
+fn enforced_checks(share: &TableShare) -> impl Iterator<Item = (&str, &[u8])> {
+    let def = share.dd_table.as_ref().and_then(|t| t.downcast_ref::<dd::Table>());
+    let checks = def.map_or(&[][..], |def| &def.check_constraints);
+    let enforced = checks
+        .iter()
+        .filter(|c| c.constraint_state == dd::EnumConstraintState::Enforced);
+    enforced.map(|c| (c.name.as_str(), c.check_clause_utf8.as_bytes()))
+}
+
+/// Finds out which columns the expressions of a new description read (`base_columns_map`).
+pub fn set_base_columns(thd: &mut Thd, share: TableShare) -> Result<TableShare, Reported> {
+    if share.vfields == 0 && share.gen_def_field_count == 0 {
+        return Ok(share);
+    }
+    let shared = Arc::new(share);
+    let expressions = Expressions::new(thd, &shared)?;
+    let columns: Vec<_> = expressions
+        .generated
+        .iter()
+        .chain(&expressions.defaults)
+        .map(|&(column, item)| (column, expressions.base_columns(item)))
+        .collect();
+    drop(expressions);
+    let mut share = Arc::try_unwrap(shared).unwrap_or_else(|shared| TableShare::clone(&shared));
+    for (column, base_columns) in columns {
+        let field = &mut share.fields[column as usize];
+        for generator in [&mut field.gcol_info, &mut field.default_val_expr]
+            .into_iter()
+            .flatten()
+        {
+            generator.base_columns = base_columns.clone();
+        }
+    }
+    Ok(share)
+}
+
+/// Gives a table that was opened what its expressions are computed with.
+pub fn open_generators(thd: &mut Thd, table: &mut Table) -> Result<(), Reported> {
+    if has_expressions(&table.share) {
+        table.generators = Some(Box::new(Expressions::new(thd, &table.share)?));
+    }
+    Ok(())
+}
+
+impl Expressions {
+    fn new(thd: &mut Thd, share: &Arc<TableShare>) -> Result<Expressions, Reported> {
+        let mut all = Expressions {
+            items: Items::default(),
+            tables: OpenTables {
+                tables: vec![Some(Box::new(Table::new(share.clone())))],
+            },
+            generated: Vec::new(),
+            defaults: Vec::new(),
+            checks: Vec::new(),
+        };
+        // `Sql_mode_parse_guard`: the texts are those that the default SQL mode reads.
+        let saved = thd.variables.sql_mode;
+        thd.variables.sql_mode &=
+            !(MODE_ANSI_QUOTES | MODE_PIPES_AS_CONCAT | MODE_IGNORE_SPACE | MODE_NO_BACKSLASH_ESCAPES | MODE_ANSI);
+        let made = all.unpack(thd, share);
+        thd.variables.sql_mode = saved;
+        made.map(|()| all)
+    }
+
+    fn unpack(&mut self, thd: &mut Thd, share: &TableShare) -> Result<(), Reported> {
+        for field in &share.fields {
+            if let Some(generator) = &field.gcol_info {
+                let item = self.unpack_value_generator(thd, &generator.expr)?;
+                self.generated.push((field.field_index, item));
+            }
+            if let Some(generator) = &field.default_val_expr {
+                let item = self.unpack_value_generator(thd, &generator.expr)?;
+                self.defaults.push((field.field_index, item));
+            }
+        }
+        for (name, expr) in enforced_checks(share) {
+            let item = self.unpack_value_generator(thd, expr)?;
+            self.checks.push(Check {
+                name: name.to_owned(),
+                item,
+                base_columns: self.base_columns(item),
+            });
+        }
+        Ok(())
+    }
+
+    /// `unpack_value_generator`, `fix_value_generator_fields`
+    fn unpack_value_generator(&mut self, thd: &mut Thd, expr: &[u8]) -> Result<ItemId, Reported> {
+        let text = [b"parse_gcol_expr (", expr, b")"].concat();
+        let options = ParserOptions {
+            selector: GrammarSelector::GeneratedColumn,
+            charset: &parser::client_charset::Utf8mb4,
+            ..parser_options(thd)?
+        };
+        let (parsed, _) = parse_sql(thd, &text, &options)?;
+        let Statement::Partial(PartialTree::Expression(tree)) = parsed.statement else {
+            unreachable!("the selector asks for an expression");
+        };
+        let mut lex = Lex {
+            text: parsed.cpp.text(&text).into(),
+            ..Default::default()
+        };
+        let mut r = Resolver {
+            thd,
+            items: &mut self.items,
+            tables: &mut self.tables,
+            lex: &mut lex,
+        };
+        let block = r.new_top_level_query()?;
+        let mut item = r.itemize(&mut ParseContext::new(block), tree)?;
+        let mut names = Vec::new();
+        r.items.walk(item, Walk::Prefix, &mut |items, id| {
+            if let ItemKind::Field(f) = &items[id].kind {
+                names.push((id, String::from_utf8_lossy(&f.ident.field_name).into_owned()));
+            }
+            false
+        });
+        for (id, name) in names {
+            let fields = &r.tables[TABLE].share.fields;
+            let Some(number) = fields.iter().position(|f| same_ident(&f.field_name, &name)) else {
+                let args = [(&name).into(), "generated column function".into()];
+                return Err(r.thd.my_error(ER_BAD_FIELD_ERROR, &args));
+            };
+            r.items.set_field(id, TABLE, &r.tables[TABLE], number as u16);
+        }
+        r.fix_fields(&mut item)?;
+        Ok(item)
+    }
+
+    fn base_columns(&self, item: ItemId) -> Bitmap {
+        let mut columns = Bitmap::new(self.tables[TABLE].share.fields.len() as u32);
+        self.items.walk(item, Walk::Postfix, &mut |items, id| {
+            if let ItemKind::Field(f) = &items[id].kind {
+                columns.set(f.field_index.into());
+            }
+            false
+        });
+        columns
+    }
+
+    /// Lends the row to the items while `f` runs.
+    fn with_row<T>(&mut self, thd: &mut Thd, row: &mut Record, f: impl FnOnce(&mut EvalContext) -> T) -> T {
+        std::mem::swap(row, &mut self.tables[TABLE].record[0]);
+        let result = f(&mut EvalContext {
+            thd,
+            items: &self.items,
+            tables: &mut self.tables,
+            services: &NoServices,
+        });
+        std::mem::swap(row, &mut self.tables[TABLE].record[0]);
+        result
+    }
+}
+
+/// Computes a column from its expression.
+fn save(cx: &mut EvalContext, column: u16, item: ItemId) -> Result<(), Reported> {
+    let share = cx.tables[TABLE].share.clone();
+    let field = &share.fields[column as usize];
+    let _ = cx.save_in_field(item, field, Place::Table(TABLE, 0), Saving::default());
+    cx.thd.check_error()
+}
+
+impl ValueGenerators for Expressions {
+    /// `update_generated_columns`
+    fn update_generated_columns(
+        &mut self,
+        thd: &mut Thd,
+        row: &mut Record,
+        columns: &Bitmap,
+        virtual_only: bool,
+    ) -> Result<(), Reported> {
+        let share = self.tables[TABLE].share.clone();
+        let wanted = |column: u16| {
+            columns.is_set(column.into()) && !(virtual_only && !share.fields[column as usize].is_virtual_gcol())
+        };
+        let generated: Vec<_> = self.generated.iter().copied().filter(|g| wanted(g.0)).collect();
+        if generated.is_empty() {
+            return Ok(());
+        }
+        self.with_row(thd, row, |cx| {
+            generated.iter().try_for_each(|&(column, item)| save(cx, column, item))
+        })
+    }
+
+    fn store_default(&mut self, thd: &mut Thd, row: &mut Record, column: u16) -> Result<(), Reported> {
+        let default = self.defaults.iter().find(|d| d.0 == column);
+        let &(column, item) = default.expect("the column has such a default");
+        self.with_row(thd, row, |cx| save(cx, column, item))
+    }
+
+    /// `invoke_table_check_constraints`
+    fn check_constraints(&mut self, thd: &mut Thd, row: &mut Record, changed: Option<&Bitmap>) -> Result<(), Reported> {
+        let is_asked = |c: &&Check| changed.is_none_or(|changed| c.base_columns.overlaps(changed));
+        let checks: Vec<_> = self.checks.iter().filter(is_asked).map(|c| c.item).collect();
+        for item in checks {
+            let holds = self.with_row(thd, row, |cx| cx.val_bool(item));
+            if thd.check_error().is_err() {
+                thd.da().reset_status();
+            } else if !matches!(holds, Ok(Some(false))) {
+                continue;
+            }
+            let check = self.checks.iter().find(|c| c.item == item);
+            let name = check.map_or(String::new(), |c| c.name.clone());
+            return Err(thd.my_error(ER_CHECK_CONSTRAINT_VIOLATED, &[(&name).into()]));
+        }
+        Ok(())
+    }
+}

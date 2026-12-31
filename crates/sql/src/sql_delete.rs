@@ -1,0 +1,352 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_delete.cc, sql/parse_tree_nodes.cc (PT_delete).
+
+//! DELETE from one table and from several.
+
+use crate::sql_data_change::{check_sql_safe_update, for_each_row, print_error, rows_at, take_plan_apart};
+use crate::sql_insert::end_scans;
+use crate::sql_select::SqlCmdDml;
+use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use errors::*;
+use handler::*;
+use item::{EvalContext, ItemId, Items, TableId};
+use parser::{DELETE_IGNORE, DELETE_LOW_PRIORITY, DELETE_QUICK, DeleteTables, PtDelete, TableIdent};
+use protocol::Protocol;
+use query::{Executor, MarkColumns, NewTable, ParseContext, ParsingContext, QueryResult, Resolver, same_table_name};
+use session::query_options::{OPTION_BUFFER_RESULT, OPTION_QUICK, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
+use session::{Reported, Sqlcom, Thd};
+use std::collections::BTreeSet;
+
+/// `lex->sql_command` of a tree.
+pub fn sql_command(delete: &PtDelete) -> Sqlcom {
+    match delete.tables {
+        DeleteTables::Single { .. } => Sqlcom::Delete,
+        DeleteTables::Multi { .. } => Sqlcom::DeleteMulti,
+    }
+}
+
+/// `Sql_cmd_delete`
+struct SqlCmdDelete {
+    multitable: bool,
+}
+
+/// `PT_delete::make_cmd`
+pub fn make_cmd(r: &mut Resolver, tree: PtDelete) -> Result<Box<dyn SqlCmdDml>, Reported> {
+    r.lex.sql_command = sql_command(&tree);
+    r.lex.ignore = tree.opt_delete_options & DELETE_IGNORE != 0;
+    let block = r.lex.current();
+    let mut pc = ParseContext::new(block);
+    if tree.opt_delete_options & DELETE_QUICK != 0 {
+        r.lex[block].add_base_options(OPTION_QUICK);
+    }
+    if let Some(with) = tree.with_clause {
+        r.contextualize_with(&pc, *with);
+    }
+    let low_priority = tree.opt_delete_options & DELETE_LOW_PRIORITY != 0;
+    let (lock_type, mdl_type) = if low_priority {
+        (ThrLockType::WriteLowPriority, MdlType::SharedWriteLowPrio)
+    } else {
+        (ThrLockType::WriteDefault, MdlType::SharedWrite)
+    };
+    let new_table = |table: TableIdent, alias: Option<Box<[u8]>>, is_name_of_alias: bool| NewTable {
+        name: Some(table),
+        alias,
+        lock_type,
+        mdl_type,
+        updating: true,
+        is_name_of_alias,
+        ..Default::default()
+    };
+    let multitable = matches!(tree.tables, DeleteTables::Multi { .. });
+    let context = r.lex[block].context.expect("every block has one");
+    let mut targets = Vec::new();
+    match tree.tables {
+        DeleteTables::Single {
+            table_ident,
+            opt_table_alias,
+            opt_use_partition,
+        } => {
+            if opt_use_partition.is_some() {
+                return Err(r.not_supported("PARTITION (...)"));
+            }
+            let alias = opt_table_alias.map(|a| a.as_bytes().into());
+            let table = r.add_table_to_list(block, new_table(table_ident, alias, false))?;
+            r.lex.add_joined_table(block, table);
+        }
+        DeleteTables::Multi {
+            table_list,
+            join_table_list,
+        } => {
+            for target in table_list {
+                targets.push(r.add_table_to_list(block, new_table(target, None, true))?);
+            }
+            r.lex[block].table_list.clear();
+            r.lex.query_tables.clear();
+            for table in join_table_list {
+                r.contextualize_table(&mut pc, table)?;
+            }
+        }
+    }
+    let first = r.lex[block].table_list.first().copied();
+    r.lex[context].table_list = first;
+    r.lex[context].first_name_resolution_table = first;
+    let where_cond = r.itemize_clause(&mut pc, tree.opt_where_clause, ParsingContext::Where)?;
+    r.lex[block].where_cond = where_cond;
+    r.contextualize_order_and_limit(&mut pc, tree.opt_order_clause.map(|o| *o), None)?;
+    if let Some(limit) = tree.opt_delete_limit_clause {
+        r.lex[block].select_limit = Some(r.itemize(&mut pc, limit)?);
+    }
+    for target in targets {
+        let table = multi_delete_table_match(r, target)?;
+        r.lex[table].updating = true;
+        r.lex[table].lock_type = lock_type;
+        r.lex[table].mdl_type = mdl_type;
+    }
+    Ok(Box::new(SqlCmdDelete { multitable }))
+}
+
+/// `multi_delete_table_match`: the table of FROM that a target names.
+fn multi_delete_table_match(r: &mut Resolver, target: TableId) -> Result<TableId, Reported> {
+    let block = r.lex.current();
+    let mut found = None;
+    let t = &r.lex[target];
+    for &table in &r.lex[block].table_list {
+        let e = &r.lex[table];
+        if t.is_fqtn && e.is_alias {
+            continue;
+        }
+        let same = if !t.is_fqtn && e.is_alias {
+            same_table_name(&t.alias, &e.alias)
+        } else {
+            same_table_name(&t.table_name, &e.table_name) && t.db == e.db
+        };
+        if !same {
+            continue;
+        }
+        if found.is_some() {
+            let alias = e.alias.clone();
+            return Err(r.thd.my_error(ER_NONUNIQ_TABLE, &[(&alias[..]).into()]));
+        }
+        found = Some(table);
+    }
+    let name = t.table_name.clone();
+    found.ok_or_else(|| {
+        r.thd
+            .my_error(ER_UNKNOWN_TABLE, &[(&name[..]).into(), "MULTI DELETE".into()])
+    })
+}
+
+impl SqlCmdDml for SqlCmdDelete {
+    /// `Sql_cmd_delete::prepare_inner`
+    fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let block = r.lex.current();
+        r.setup_tables(block)?;
+        r.lex.mark_used_columns = MarkColumns::Read;
+        let tables = r.lex[block].table_list.clone();
+        for &t in &tables {
+            if !r.lex[t].updating {
+                continue;
+            }
+            let alias = r.lex[t].alias.clone();
+            if !r.lex[t].updatable {
+                let args = [(&alias[..]).into(), "DELETE".into()];
+                return Err(r.thd.my_error(ER_NON_UPDATABLE_TABLE, &args));
+            }
+            if r.tables[t].file.table_flags(r.thd) & HA_DELETE_NOT_SUPPORTED != 0 {
+                let name = r.lex[t].table_name.clone();
+                return Err(r.thd.my_error(ER_ILLEGAL_HA, &[(&name[..]).into()]));
+            }
+            r.lex[t].deleted = true;
+        }
+        let nest = r.lex[block].table_nest.clone();
+        let session = r.thd.variables.option_bits;
+        if self.multitable {
+            r.propagate_nullability(&nest, false);
+            let added = SELECT_NO_JOIN_CACHE | SELECT_NO_UNLOCK;
+            r.lex[block].make_active_options(session, added, OPTION_BUFFER_RESULT);
+        } else {
+            r.lex[block].make_active_options(session, 0, 0);
+        }
+        r.lex.needs_row_ids = true;
+        if r.lex[block].leaf_tables.len() >= 2 {
+            let context = r.lex[block].context.expect("every block has one");
+            r.setup_natural_join_row_types(&nest, context)?;
+        }
+        r.lex.allow_sum_func = 0;
+        r.setup_conds(block)?;
+        r.resolve_limits(block)?;
+        if r.lex[block].is_ordered() {
+            r.setup_base_ref_items(block);
+            r.setup_order(block)?;
+        }
+        r.lex[block].exclude_from_table_unique_test = true;
+        let all = r.lex.query_tables.clone();
+        for t in tables {
+            if r.lex[t].deleted && unique_table(r, t, &all, false).is_some() {
+                return Err(update_non_unique_table_error(r, t));
+            }
+        }
+        r.lex[block].exclude_from_table_unique_test = false;
+        r.apply_local_transforms(block)?;
+        for t in r.lex[block].leaf_tables.clone() {
+            if r.lex[t].deleted {
+                // Whole rows are read, and what the engine needs to delete them.
+                r.lex[t].covering_keys = 0;
+                r.tables[t].prepare_for_position();
+                r.tables[t].mark_columns_needed_for_delete(false);
+            }
+        }
+        let unit = r.lex.unit.expect("the statement has a query");
+        r.lex[unit].prepared = true;
+        Ok(())
+    }
+
+    fn execute_inner(&mut self, r: &mut Resolver, _: &mut Protocol) -> Result<(), Reported> {
+        let unit = r.lex.unit.expect("the statement has a query");
+        r.optimize_expression(unit)?;
+        check_sql_safe_update(r)?;
+        if self.multitable {
+            return delete_from_tables(r);
+        }
+        let block = r.lex.current();
+        let table = r.lex[block].table_list[0];
+        if r.lex.ignore {
+            let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
+        }
+        let plan = take_plan_apart(r.lex);
+        let mut deleted_rows = 0;
+        let done = for_each_row(r, table, &plan, plan.is_sorted, &mut |cx| {
+            delete_current_row(cx, table, &mut deleted_rows)
+        });
+        note_modified(r.thd, &r.tables[table], deleted_rows);
+        done?;
+        r.thd.my_ok(deleted_rows, 0, b"");
+        Ok(())
+    }
+}
+
+/// `mark_modified_non_trans_table`
+pub fn note_modified(thd: &mut Thd, table: &Table, rows: u64) {
+    if rows > 0 && table.state.cached_table_flags & HA_NO_TRANSACTIONS != 0 {
+        thd.cannot_safely_rollback_stmt = true;
+    }
+}
+
+/// `DeleteCurrentRowAndProcessTriggers`
+fn delete_current_row(cx: &mut EvalContext, table: TableId, deleted_rows: &mut u64) -> Result<(), Reported> {
+    let table = &mut cx.tables[table];
+    let result = table.ha_delete_row(cx.thd, 0);
+    *deleted_rows += u64::from(result.is_ok());
+    print_error(cx.thd, table, result)
+}
+
+/// A table that rows are deleted from.
+struct Target {
+    table: TableId,
+    /// The rows go while the query runs; otherwise after it, when their positions are known.
+    immediate: bool,
+    /// `Unique`: in the order of the positions.
+    positions: BTreeSet<Vec<u8>>,
+}
+
+/// `DeleteRowsIterator`
+struct DeleteRows {
+    targets: Vec<Target>,
+    deleted_rows: u64,
+}
+
+impl QueryResult for DeleteRows {
+    fn send_result_set_metadata(&mut self, _: &mut Thd, _: &Items, _: &[ItemId], _: u32) -> Result<(), Reported> {
+        Ok(())
+    }
+    /// `DoImmediateDeletesAndBufferRowIds`
+    fn send_data(&mut self, cx: &mut EvalContext, _: &[ItemId]) -> Result<(), Reported> {
+        for target in &mut self.targets {
+            let table = &mut cx.tables[target.table];
+            if table.null_row || table.status & (STATUS_DELETED | STATUS_NOT_FOUND) != 0 {
+                continue;
+            }
+            if target.immediate {
+                table.status |= STATUS_DELETED;
+                let before = self.deleted_rows;
+                let deleted = delete_current_row(cx, target.table, &mut self.deleted_rows);
+                note_modified(cx.thd, &cx.tables[target.table], self.deleted_rows - before);
+                deleted?;
+            } else {
+                table.position();
+                if !target.positions.contains(&table.position) {
+                    target.positions.insert(table.position.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+    fn send_eof(&mut self, _: &mut Thd) -> Result<(), Reported> {
+        Ok(())
+    }
+}
+
+/// `GetImmediateDeleteTables`: the constant tables and the first of the others, unless one of them is read twice.
+fn immediate_tables(r: &Resolver, targets: &[TableId]) -> Vec<TableId> {
+    let all = &r.lex.query_tables;
+    if targets.iter().any(|&t| unique_table(r, t, all, false).is_some()) {
+        return Vec::new();
+    }
+    let block = r.lex.current();
+    let Some(join) = &r.lex[block].join else {
+        return Vec::new();
+    };
+    let candidates = join.best_ref.iter().take(join.const_tables + 1);
+    candidates.map(|&tab| join.tabs[tab].table()).collect()
+}
+
+/// `Sql_cmd_dml::execute_inner` with a `Query_result_delete`.
+fn delete_from_tables(r: &mut Resolver) -> Result<(), Reported> {
+    let block = r.lex.current();
+    let leaves = r.lex[block].leaf_tables.iter().copied();
+    let deleted: Vec<TableId> = leaves.filter(|&t| r.lex[t].deleted).collect();
+    let immediate = immediate_tables(r, &deleted);
+    let mut targets = Vec::new();
+    for table in deleted {
+        if r.lex.ignore {
+            let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
+        }
+        targets.push(Target {
+            table,
+            immediate: immediate.contains(&table),
+            positions: BTreeSet::new(),
+        });
+    }
+    let mut rows = DeleteRows {
+        targets,
+        deleted_rows: 0,
+    };
+    let executor = Executor::new(r.lex);
+    let mut done = executor.execute(r.thd, r.items, r.tables, &mut rows);
+    let cx = &mut EvalContext {
+        thd: r.thd,
+        items: r.items,
+        tables: r.tables,
+        services: &executor,
+    };
+    // `DoDelayedDeletes`: after an error, too, where the rows deleted before cannot come back.
+    let after_error = done.is_err() && cx.thd.cannot_safely_rollback_stmt && rows.deleted_rows > 0;
+    if done.is_ok() || after_error {
+        for target in &rows.targets {
+            let positions: Vec<_> = target.positions.iter().cloned().collect();
+            let before = rows.deleted_rows;
+            let deleted = rows_at(cx, target.table, &positions, &mut |cx, _| {
+                delete_current_row(cx, target.table, &mut rows.deleted_rows)
+            });
+            note_modified(cx.thd, &cx.tables[target.table], rows.deleted_rows - before);
+            done = done.and(deleted);
+            if done.is_err() {
+                break;
+            }
+        }
+        end_scans(cx.tables);
+    }
+    done?;
+    cx.thd.my_ok(rows.deleted_rows, 0, b"");
+    Ok(())
+}
