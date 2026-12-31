@@ -4,7 +4,6 @@
 //! A session: `Thd`, its diagnostics area, its variables. It knows no table and no statement.
 
 pub mod charset;
-mod charset_tables;
 mod locale_tables;
 pub mod query_options;
 pub mod security_ctx;

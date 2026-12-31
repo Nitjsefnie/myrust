@@ -555,7 +555,7 @@ impl SysVar {
             Kind::Enum(names) | Kind::MultiEnum(names, _) => name(names.get(n as usize).copied()),
             Kind::Have() => name(HAVE_NAMES.get(n as usize).copied()),
             Kind::Csname() => name(CollationId(n as u16).get().map(|c| c.csname)),
-            Kind::Collation() => name(CollationId(n as u16).get().map(|c| c.name)),
+            Kind::Collation() => name(CollationId(n as u16).get().map(|c| c.m_coll_name)),
             Kind::Locale() => name(MY_LOCALES.get(n as usize).map(|l| l.name)),
             Kind::Set(names) => Value::Str(set_to_string(n, names).as_bytes().into()),
             Kind::Flagset(names) => Value::Str(flagset_to_string(n, names).as_bytes().into()),
@@ -571,7 +571,11 @@ impl SysVar {
             Value::Int(v) => v.to_string().into_bytes(),
             Value::Uint(v) => v.to_string().into_bytes(),
             // SHOW_DOUBLE: my_fcvt(value, 6)
-            Value::Double(v) => format!("{v:.6}").into_bytes(),
+            Value::Double(v) => {
+                let mut text = [0; mysys::dtoa::FLOATING_POINT_BUFFER];
+                let (len, _) = mysys::dtoa::my_fcvt(v, 6, &mut text);
+                text[..len].to_vec()
+            }
             Value::Str(s) => s.to_vec(),
         }
     }

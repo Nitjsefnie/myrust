@@ -189,7 +189,7 @@ impl SetVar {
             SetValue::Null => b"NULL".to_vec(),
             SetValue::Int(v) => v.to_string().into_bytes(),
             SetValue::Uint(v) => v.to_string().into_bytes(),
-            SetValue::Real(v) | SetValue::Decimal(v) => v.to_string().into_bytes(),
+            SetValue::Real(v) | SetValue::Decimal(v) => double_text(*v),
             SetValue::Str(s) => s.clone(),
         }
     }
@@ -556,6 +556,13 @@ pub fn find_set_from_flags(names: Names, current: u64, default: u64, text: &[u8]
         rest = &rest[(end + 1).min(rest.len())..];
     }
     Ok((if defaults { default } else { current } | set) & !clear)
+}
+
+/// `ErrConvString(double)`
+pub(crate) fn double_text(v: f64) -> Vec<u8> {
+    let mut text = [0; 63];
+    let (len, _) = mysys::dtoa::my_gcvt(v, mysys::dtoa::GcvtArg::Double, text.len(), &mut text);
+    text[..len].to_vec()
 }
 
 /// `ErrConvString`: a text for an error message, with what is no character as `\xNN`.

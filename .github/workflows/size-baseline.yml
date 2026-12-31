@@ -34,7 +34,6 @@ jobs:
           overrides: |
             crates/: 6000
           exclude: |
-            crates/session/src/charset_tables.rs
             crates/session/src/locale_tables.rs
             crates/session/src/sys_vars_def.rs
             crates/strings/src/charset_list.rs

@@ -8,7 +8,7 @@
 use crate::charset::*;
 use crate::query_options::*;
 use crate::security_ctx::SUPER_ACL;
-use crate::set_var::{Refusal, SetValue, SetVar, VarType, err_conv_string, throw_bounds_warning};
+use crate::set_var::{Refusal, SetValue, SetVar, VarType, double_text, err_conv_string, throw_bounds_warning};
 use crate::sql_error::{Reported, Severity};
 use crate::sql_locale::{Locale, my_locale_by_name, my_locale_by_number};
 use crate::sql_mode::*;
@@ -329,8 +329,8 @@ fn deprecated(thd: &mut Thd, old: &str, new: &str) {
 }
 
 /// `warn_on_deprecated_charset`
-pub fn warn_on_deprecated_charset(thd: &mut Thd, cs: &Collation, alias: &[u8]) {
-    if CollationId(cs.id) == UTF8MB3_GENERAL_CI {
+pub fn warn_on_deprecated_charset(thd: &mut Thd, cs: &CharsetInfo, alias: &[u8]) {
+    if CollationId(cs.number as u16) == UTF8MB3_GENERAL_CI {
         if alias.eq_ignore_ascii_case(b"utf8") {
             thd.push_warning(Severity::Warning, ER_DEPRECATED_UTF8_ALIAS, &[]);
         } else {
@@ -342,15 +342,15 @@ pub fn warn_on_deprecated_charset(thd: &mut Thd, cs: &Collation, alias: &[u8]) {
 }
 
 /// `warn_on_deprecated_collation`
-pub fn warn_on_deprecated_collation(thd: &mut Thd, cs: &Collation) {
+pub fn warn_on_deprecated_collation(thd: &mut Thd, cs: &CharsetInfo) {
     if cs.csname == "utf8mb3" {
         thd.push_warning(
             Severity::Warning,
             ER_WARN_DEPRECATED_UTF8MB3_COLLATION,
-            &[cs.name.into()],
+            &[cs.m_coll_name.into()],
         );
     } else if is_deprecated(cs.csname) {
-        let args = [cs.name.into(), cs.csname.into(), "utf8mb4".into()];
+        let args = [cs.m_coll_name.into(), cs.csname.into(), "utf8mb4".into()];
         thd.push_warning(Severity::Warning, ER_WARN_DEPRECATED_COLLATION, &args);
     }
 }
@@ -385,10 +385,10 @@ fn check_charset(thd: &mut Thd, set: &mut SetVar) -> Checked {
         if matches!(set.value, SetValue::Str(_)) {
             &given
         } else {
-            cs.name.as_bytes()
+            cs.m_coll_name.as_bytes()
         },
     );
-    set.save = Value::Uint(cs.id.into());
+    set.save = Value::Uint(cs.number.into());
     Ok(())
 }
 
@@ -438,7 +438,7 @@ fn check_collation_not_null(thd: &mut Thd, set: &mut SetVar) -> Checked {
         return Err(thd.my_error(ER_UNKNOWN_COLLATION, &[(&given).into()]).into());
     };
     warn_on_deprecated_collation(thd, cs);
-    set.save = Value::Uint(cs.id.into());
+    set.save = Value::Uint(cs.number.into());
     Ok(())
 }
 
@@ -451,7 +451,7 @@ fn check_default_collation_for_utf8mb4(thd: &mut Thd, set: &mut SetVar) -> Check
     if id == UTF8MB4_0900_AI_CI || id == UTF8MB4_GENERAL_CI {
         return Ok(());
     }
-    let name = id.get().map_or("", |c| c.name);
+    let name = id.get().map_or("", |c| c.m_coll_name);
     Err(thd
         .my_error(ER_INVALID_DEFAULT_UTF8MB4_COLLATION, &[name.into()])
         .into())
@@ -608,8 +608,7 @@ fn check_timestamp(thd: &mut Thd, set: &mut SetVar) -> Checked {
     if set.value == SetValue::Default || v == 0.0 || (1.0..=32536771199.0).contains(&v) {
         return Ok(());
     }
-    let text = v.to_string();
-    Err(set.wrong_value(thd, text.as_bytes()).into())
+    Err(set.wrong_value(thd, &double_text(v)).into())
 }
 
 fn check_init_string(_: &mut Thd, set: &mut SetVar) -> Checked {
