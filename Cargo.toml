@@ -11,7 +11,9 @@ publish = false
 
 [workspace.dependencies]
 errors = { path = "crates/errors" }
+mysys = { path = "crates/mysys" }
 session = { path = "crates/session" }
+strings = { path = "crates/strings" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

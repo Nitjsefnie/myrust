@@ -1,0 +1,17 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, mysys/ and the parts of strings/ that know no character set.
+
+//! Decimals, dates and times, numbers as text.
+
+#![allow(non_snake_case)] // functions keep the names they have in MySQL
+
+pub mod decimal;
+pub mod dtoa;
+pub mod int2str;
+pub mod integer_digits;
+pub mod my_decimal;
+pub mod my_strtoll10;
+pub mod my_time;
+
+pub use my_decimal::MyDecimal;
+pub use my_time::{MysqlTime, TimestampType};
