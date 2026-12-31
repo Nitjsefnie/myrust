@@ -4,13 +4,15 @@
 use crate::com_data::{PsParam, StmtParam};
 use crate::protocol_classic::Protocol;
 use errors::ER_NOT_SUPPORTED_YET;
-use session::{EnumServerCommand, Thd};
+use session::{EnumServerCommand, Reported, Thd};
 
 /// The commands that need tables, statements or accounts. The program answers the others itself.
 ///
 /// A function says how the command ended in the diagnostics area: an error (`my_error`), `my_ok`, `my_eof` after a result
 /// set, or `disable_status` when no answer is due. The caller sends the packet for it (`send_statement_status`), after
-/// each function returns. It has reset the diagnostics area, `server_status`, `query_id` and the clock before.
+/// each function returns. It has reset the status of the diagnostics area, `server_status`, `query_id` and the clock
+/// before. `thd.reset_for_next_command` has run before the `stmt_…` that have an answer; `query` and `field_list` call it
+/// themselves, for each statement, and then `thd.da().reset_conditions()` unless the statement shows the last one's.
 ///
 /// Every function has a body that answers "not supported", so that each can be written when its time comes.
 pub trait Dispatcher: Send + Sync {
@@ -23,10 +25,11 @@ pub trait Dispatcher: Send + Sync {
         false
     }
 
-    /// COM_INIT_DB, and the database of a handshake: `mysql_change_db`. `db` is in `character_set_client`.
-    fn init_db(&self, thd: &mut Thd, db: &[u8]) {
+    /// COM_INIT_DB, and the database of a handshake: `mysql_change_db`. `db` is in `character_set_client`. The caller
+    /// says `my_ok`.
+    fn init_db(&self, thd: &mut Thd, db: &[u8]) -> Result<(), Reported> {
         let _ = db;
-        not_supported(thd, "COM_INIT_DB");
+        Err(not_supported(thd, "COM_INIT_DB"))
     }
 
     /// COM_FIELD_LIST, with the warning that it is deprecated already raised.
@@ -101,6 +104,6 @@ pub struct StmtExecute<'a> {
     pub has_new_types: bool,
 }
 
-fn not_supported(thd: &mut Thd, what: &str) {
-    let _ = thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]);
+fn not_supported(thd: &mut Thd, what: &str) -> Reported {
+    thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])
 }

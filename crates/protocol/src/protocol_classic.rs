@@ -251,7 +251,7 @@ impl Protocol {
     pub fn end_result_metadata(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         self.send_metadata = false;
         if self.sending_flags & SEND_EOF != 0 && !self.has_client_capability(CLIENT_DEPRECATE_EOF) {
-            let warnings = thd.da().warn_count() as u32;
+            let warnings = thd.da().current_statement_cond_count;
             return self.write_eof_packet(thd, warnings);
         }
         Ok(())

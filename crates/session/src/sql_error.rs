@@ -83,6 +83,9 @@ pub struct DiagnosticsArea {
     /// Conditions raised, kept ones and those beyond `max_error_count`, by severity (`Severity as usize`).
     pub counts: [u64; 3],
     pub current_row_for_condition: u64,
+    /// Conditions that this statement raised, as `m_current_statement_cond_count`. A command that is no statement (ping,
+    /// quit) goes on counting from the statement before it.
+    pub current_statement_cond_count: u32,
     /// `m_last_statement_cond_count`: the number of warnings that the OK or EOF packet tells.
     pub last_statement_cond_count: u32,
     /// The answer went out.
@@ -106,14 +109,14 @@ impl DiagnosticsArea {
 
     pub fn set_ok_status(&mut self, status: OkStatus) {
         if self.may_end_well() {
-            self.last_statement_cond_count = self.warn_count() as u32;
+            self.last_statement_cond_count = self.current_statement_cond_count;
             self.status = DiagnosticsStatus::Ok(status);
         }
     }
 
     pub fn set_eof_status(&mut self) {
         if self.may_end_well() {
-            self.last_statement_cond_count = self.warn_count() as u32;
+            self.last_statement_cond_count = self.current_statement_cond_count;
             self.status = DiagnosticsStatus::Eof;
         }
     }
@@ -146,6 +149,7 @@ impl DiagnosticsArea {
     pub fn reset_conditions(&mut self) {
         self.conditions.clear();
         self.counts = [0; 3];
+        self.current_statement_cond_count = 0;
         self.current_row_for_condition = 1;
     }
 
@@ -159,6 +163,7 @@ impl DiagnosticsArea {
 
     pub(crate) fn push(&mut self, condition: SqlCondition, max: u64) {
         self.counts[condition.severity as usize] += 1;
+        self.current_statement_cond_count += 1;
         if (self.conditions.len() as u64) < max {
             self.conditions.push(condition);
         }

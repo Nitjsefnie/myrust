@@ -217,6 +217,8 @@ pub struct Thd {
     pub one_shot_tx: (Option<u64>, Option<bool>),
     /// The variables that the statement has set, for the session tracker of the OK packet, which empties the list.
     pub changed_sysvars: Vec<&'static str>,
+    /// `m_connection_attributes`: names and values, each with its length before it.
+    pub connection_attributes: Vec<u8>,
 }
 
 /// `SERVER_STATUS_…` of `include/mysql_com.h`
@@ -234,6 +236,12 @@ pub const SERVER_QUERY_WAS_SLOW: u32 = 2048;
 pub const SERVER_PS_OUT_PARAMS: u32 = 4096;
 pub const SERVER_STATUS_IN_TRANS_READONLY: u32 = 8192;
 pub const SERVER_SESSION_STATE_CHANGED: u32 = 1 << 14;
+/// `next_query_id`
+pub fn next_query_id() -> u64 {
+    static GLOBAL_QUERY_ID: AtomicU64 = AtomicU64::new(1);
+    GLOBAL_QUERY_ID.fetch_add(1, Relaxed)
+}
+
 /// What a new statement forgets.
 pub const SERVER_STATUS_CLEAR_SET: u32 = SERVER_QUERY_NO_GOOD_INDEX_USED
     | SERVER_QUERY_NO_INDEX_USED
@@ -263,12 +271,17 @@ pub fn my_micro_time() -> u64 {
 
 impl Thd {
     pub fn new(thread_id: u32) -> Thd {
+        Thd::from_shared(Arc::new(ThdShared::new(thread_id)))
+    }
+
+    /// A session whose shared part is known to others already.
+    pub fn from_shared(shared: Arc<ThdShared>) -> Thd {
         let variables = SystemVariables::default();
         let locale = crate::sql_locale::my_locale_by_number(variables.lc_messages);
         Thd {
             message_language: locale.map_or("eng", |l| l.language()),
             variables,
-            shared: Arc::new(ThdShared::new(thread_id)),
+            shared,
             da: vec![DiagnosticsArea::default()],
             handlers: Vec::new(),
             slots: HashMap::new(),
@@ -289,6 +302,7 @@ impl Thd {
             rand_seeds: [0; 2],
             one_shot_tx: (None, None),
             changed_sysvars: Vec::new(),
+            connection_attributes: Vec::new(),
         }
     }
 
@@ -418,6 +432,16 @@ impl Thd {
             self.start_utime
         };
         self.shared.start_time.store(self.start_time, Relaxed);
+    }
+
+    /// `reset_for_next_command`, the part of it that is the session's own: a statement begins. The conditions of the last
+    /// one stay until the statement proves to be none that shows them (`DiagnosticsArea::reset_conditions`).
+    pub fn reset_for_next_command(&mut self) {
+        self.is_fatal_error = false;
+        self.server_status &= !SERVER_STATUS_CLEAR_SET;
+        let da = self.da();
+        da.reset_status();
+        da.current_statement_cond_count = 0;
     }
 
     /// Lets the process list and KILL know who the session is, after `security_ctx` changed.

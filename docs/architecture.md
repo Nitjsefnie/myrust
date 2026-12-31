@@ -32,6 +32,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `parser` | `sql/sql_yacc.yy`, `sql/sql_lex.cc` (the scanner), `sql/lex.h`, `sql/parse_tree_*.h` | text to parse tree (`PT_*`), no knowledge of tables or sessions |
 | `session` | `sql/sql_class.h`, `sql/sql_error.cc`, `sql/sys_vars.cc`, `sql/tztime.cc` | `Thd`, diagnostics area, system and status variables, time zones |
 | `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h` | `Field`, the record format, `TableShare`, `Table`, the traits a storage engine implements |
+| `protocol` | `sql/protocol_classic.cc`, `sql-common/net_serv.cc` | packets, result sets, and the trait `Dispatcher`, through which the program hands a statement to the crates above |
 | `item` | `sql/item*.cc` | `Item`, functions, aggregates |
 | `dd` | `sql/dd/` | the data dictionary: objects, cache, SDI, storage in `mysql.ibd` |
 | `query` | `sql/sql_resolver.cc`, `sql/sql_optimizer.cc`, `sql/range_optimizer/`, `sql/join_optimizer/`, `sql/iterators/`, `sql/opt_explain*.cc` | from parse tree to resolved query, plan and rows |
@@ -40,7 +41,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `heap`, `temptable`, `myisam`, `csv`, `archive`, `blackhole` | `storage/…` | the small engines, one crate each |
 | `perfschema` | `storage/perfschema/`, `sql/sys_schema` | `performance_schema` |
 | `binlog` | `sql/binlog*.cc`, `sql/log_event.cc`, `sql/rpl_*.cc` | binary log, GTIDs, replication |
-| `mysqld` | `sql/mysqld.cc`, `sql/conn_handler/`, `sql/protocol_classic.cc`, `vio/`, `sql/auth/sql_authentication.cc` | the program: options, connections, protocol, logs |
+| `mysqld` | `sql/mysqld.cc`, `sql/conn_handler/`, `vio/`, `sql/auth/sql_authentication.cc` | the program: options, connections, authentication, logs |
 
 ## Sessions, threads, memory
 
