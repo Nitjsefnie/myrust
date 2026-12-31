@@ -2,7 +2,7 @@
 """Compares what crates/parser refuses with what MySQL refuses, on every statement of MySQL's own test suite.
 
 Usage: compare_syntax.py MYSQL_TEST_DIR CACHE_DIR RUST_PROGRAM [SHOWN]
-MySQL listens at 127.0.0.1:33970 (MYSQL_HOST, MYSQL_PORT; root without a password). RUST_PROGRAM is the built example
+MySQL listens at 127.0.0.1:33970 (MYSQL_HOST, MYRUST_MYSQL_PORT; root without a password). RUST_PROGRAM is the built example
 `syntax` of the crate. A statement is only prepared (COM_STMT_PREPARE), so nothing is executed: the server parses it,
 then resolves it or says that it cannot be prepared. Its answers are kept in CACHE_DIR/answers.pickle, by statement.
 Every error the crate reports must be MySQL's, and every error 1064 of MySQL's must be the crate's. SHOWN is how many
@@ -105,7 +105,8 @@ class Connection:
     """As much of the client's side of the protocol as is needed to prepare a text."""
 
     def __init__(self):
-        where = os.environ.get("MYSQL_HOST", "127.0.0.1"), int(os.environ.get("MYSQL_PORT", "33970"))
+        port = os.environ.get("MYRUST_MYSQL_PORT") or os.environ.get("MYSQL_PORT", "33970")
+        where = os.environ.get("MYSQL_HOST", "127.0.0.1"), int(port)
         self.socket = socket.create_connection(where)
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.file = self.socket.makefile("rb")
