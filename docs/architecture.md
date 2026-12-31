@@ -68,22 +68,30 @@ blocks from the nodes, are the first step of `query`.
 
 ## Items
 
-`trait Item` has MySQL's virtual functions; every item class is a struct. MySQL's class layers (`Item` → `Item_func` →
-`Item_int_func` → `Item_func_length`) are generic wrappers: `ItemFunc<F: FuncImpl>` holds what every function has and `F`
-only what differs. A new function touches its own file and one line of the name table.
+An `Item` is `ItemBase` (type, length, collation, name, tables used) and an `ItemKind`: an enum of the classes that the resolver and the
+optimizer tell apart (column, reference, condition, subquery, aggregate, literal, …). A function is `ItemKind::Func` with its arguments and a
+value of its own type behind `dyn FuncImpl`: MySQL's `Item_func_length` is `ItemFuncLength`, and it touches its own file and one line of the name
+table. So the set that other code matches on is closed, and the set of functions is open. MySQL's processors (`walk`, `transform`, `compile`) are
+functions over the arena that match on the kind.
 
 A value is asked for by type (`val_int`, `val_real`, `val_decimal`, `val_str`, `get_date`, `get_time`, `val_json`), as in MySQL: which of
-them is called decides warnings and rounding. After resolving, an item changes only through cells of its own.
+them is called decides warnings and rounding. It comes back as `Result<Option<_>, Reported>`: `None` is NULL. Resolving works on `&mut Items`,
+evaluating on `&Items` and an `EvalContext` (session, open tables, and the services of higher crates: subqueries, stored functions). What an
+item remembers between rows lies in cells of its own.
 
 Later, a hot expression is compiled from the resolved items into a flat program with typed registers. That replaces
 no semantics: the items stay the definition, and the program is checked against them.
 
 ## Rows
 
-A row in the server is MySQL's record buffer: null bits, then every field at its offset, blobs as a length and a reference.
-Keys, sort keys, temporary tables, join buffers, partitioning and `EXPLAIN`'s `key_len` are defined on it, so it is kept. `Field`
-is one enum, not a trait: the set of types is closed, and a `match` on it can be inlined. InnoDB fills only the columns
-the statement reads.
+A row in the server is MySQL's record buffer: null bits, then every field at its offset. Keys, sort keys, temporary tables, join buffers,
+partitioning and `EXPLAIN`'s `key_len` are defined on it, so it is kept. A blob has its length there; where MySQL puts a pointer the bytes stay
+zero, and the value lies beside the buffer (`Record::blobs`). `Field` holds offsets, not pointers, so it belongs to the `TableShare` and a
+table opened by a hundred sessions has its fields once; its type is an enum (`FieldKind`), since the set of types is closed and a `match` can
+be inlined. InnoDB fills only the columns the statement reads.
+
+An engine is a `Handlerton` and, for each opening of a table, a `Handler`. A call gets a `HaContext`: the session, the share and the column
+sets, which `handler` finds through its `table` pointer in MySQL.
 
 ## Queries
 
