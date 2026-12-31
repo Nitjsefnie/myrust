@@ -3,6 +3,10 @@
     299,
     936
   ],
+  "crates/error_log/src/sys.rs": [
+    561,
+    1013
+  ],
   "crates/handler/src/lib.rs": [
     405,
     581
@@ -18,10 +22,6 @@
   "crates/innodb/src/lib.rs": [
     946,
     1372
-  ],
-  "crates/innodb/src/rem0cmp.rs": [
-    620,
-    1332
   ],
   "crates/innodb/src/row0row.rs": [
     231,
@@ -39,13 +39,17 @@
     2756,
     9030
   ],
-  "crates/item/src/item_create.rs": [
-    365,
-    1114
-  ],
   "crates/item/src/lib.rs": [
     556,
     755
+  ],
+  "crates/item/tests/comparison.rs": [
+    190,
+    286
+  ],
+  "crates/mysqld/build.rs": [
+    60,
+    172
   ],
   "crates/mysqld/src/sys.rs": [
     668,
@@ -86,6 +90,10 @@
   "crates/protocol/src/vio.rs": [
     525,
     1223
+  ],
+  "crates/session/src/keycaches.rs": [
+    429,
+    1002
   ],
   "crates/session/src/security_ctx.rs": [
     521,
