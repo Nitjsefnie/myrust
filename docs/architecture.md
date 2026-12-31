@@ -1,0 +1,143 @@
+# Architecture
+
+What myrust is made of, and why. A decision here holds until this file says otherwise. The source it is ported from is
+MySQL Community Server 9.7.4; a path such as `sql/item.cc` means that source tree.
+
+## The rules the rest follows from
+
+1. **A port.** Each Rust module names the C++ file it comes from and keeps its names: `Item_func_abs` is `ItemFuncAbs`,
+   `fix_fields` stays `fix_fields`. What MySQL does by accident, a client can see, so it is ported too.
+2. **Pointers become numbers.** MySQL's parser, resolver and optimizer work on a graph of objects that point at each other
+   and are changed in place. Here every such object lies in an arena that its statement owns, and is named by an index
+   (`ItemId`, `TableId`, `QueryBlockId`). Sharing, identity and change in place work as in MySQL, one drop frees the
+   whole statement, and none of it needs `unsafe` or a lifetime. *Not taken:* references with a lifetime into an arena
+   (a prepared statement would point into itself), and `Rc<RefCell<…>>` (cycles leak, and a borrow error is a crash).
+3. **An error is a `Result`.** `my_error()` writes the error into the session's diagnostics area and returns a `Reported`,
+   a value of no size that only it can make. A function that MySQL lets return `true` returns `Result<T, Reported>`, so
+   an error can neither be lost nor be returned without having been reported. A storage engine returns `HaError`, as
+   `HA_ERR_…`.
+4. **`unsafe` stands in small modules** that say why: page frames of the buffer pool, memory-mapped files, system calls.
+
+## Crates
+
+Lower ones know nothing of higher ones. A new crate is made where a border is, not where a file gets long.
+
+| Crate | From | What it holds |
+|---|---|---|
+| `errors` | `share/messages_to_*.txt`, `include/my_base.h` | every error number, SQLSTATE and message, made from MySQL's own files by its build script |
+| `mysys` | `mysys/`, `strings/decimal.cc`, `strings/dtoa.cc`, `sql-common/my_time.cc` | decimal, dates and times, number formatting, byte order, checksums, hashes |
+| `strings` | `strings/ctype-*.cc` | character sets and collations |
+| `json` | `sql-common/json_*.cc` | JSON values, the binary format, paths, schema |
+| `gis` | `sql/gis/` | geometries and reference systems |
+| `parser` | `sql/sql_yacc.yy`, `sql/sql_lex.cc` (the scanner), `sql/lex.h`, `sql/parse_tree_*.h` | text to parse tree (`PT_*`), no knowledge of tables or sessions |
+| `session` | `sql/sql_class.h`, `sql/sql_error.cc`, `sql/sys_vars.cc`, `sql/tztime.cc` | `Thd`, diagnostics area, system and status variables, time zones |
+| `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h` | `Field`, the record format, `TableShare`, `Table`, the traits a storage engine implements |
+| `item` | `sql/item*.cc` | `Item`, functions, aggregates |
+| `dd` | `sql/dd/` | the data dictionary: objects, cache, SDI, storage in `mysql.ibd` |
+| `query` | `sql/sql_resolver.cc`, `sql/sql_optimizer.cc`, `sql/range_optimizer/`, `sql/join_optimizer/`, `sql/iterators/`, `sql/opt_explain*.cc` | from parse tree to resolved query, plan and rows |
+| `sql` | the other files of `sql/` | statements: DDL, DML, SHOW, stored programs, accounts, prepared statements, locks on names (MDL) |
+| `innodb` | `storage/innobase/` | InnoDB |
+| `heap`, `temptable`, `myisam`, `csv`, `archive`, `blackhole` | `storage/…` | the small engines, one crate each |
+| `perfschema` | `storage/perfschema/`, `sql/sys_schema` | `performance_schema` |
+| `binlog` | `sql/binlog*.cc`, `sql/log_event.cc`, `sql/rpl_*.cc` | binary log, GTIDs, replication |
+| `mysqld` | `sql/mysqld.cc`, `sql/conn_handler/`, `sql/protocol_classic.cc`, `vio/`, `sql/auth/sql_authentication.cc` | the program: options, connections, protocol, logs |
+
+## Sessions, threads, memory
+
+- One thread per connection, as MySQL's default. `performance_schema.threads`, `KILL`, `GET_LOCK` and lock waits are
+  defined by it, and a blocked statement needs no scheduler. The cost of an idle connection is its stack: threads get a
+  small one, and what a statement needs is freed with the statement. *Not taken:* an async runtime, whose gain is idle
+  connections and whose price is every blocking path in the server.
+- `Thd` is owned by its thread and passed as `&mut Thd`; what other threads may see of it (state, statement, kill flag,
+  `SHOW PROCESSLIST`) stands in a shared part of its own behind an `Arc`.
+- Memory follows ownership: a statement's arenas, a table share's `Arc`, the buffer pool's frames. The buffer pool is
+  given to the operating system page by page as it fills, so that a server with a large pool and little data is small.
+- Performance schema instruments cost memory only once they are used.
+
+## Grammar
+
+`crates/parser/src/sql_yacc.yy` is MySQL's grammar: the same tokens with the same numbers, the same rules in the same order,
+the same precedence. Only the actions are Rust. The build script (`build.rs`) is a small LALR(1) generator that resolves
+conflicts as Bison does and refuses a grammar whose number of conflicts is not the declared one. Each rule becomes a
+typed function, `%type` names Rust types, and a wrong action does not compile. The result is compared with Bison's own
+on MySQL's file: the same grammar has the same states. *Not taken:* writing the parser by hand (a syntax error's
+position and text follow from the tables), generators that want another grammar form, and linking Bison's C output.
+
+The actions build parse tree nodes and nothing else. MySQL's `contextualize()` and `itemize()`, which make items and query
+blocks from the nodes, are the first step of `query`.
+
+## Items
+
+`trait Item` has MySQL's virtual functions; every item class is a struct. MySQL's class layers (`Item` → `Item_func` →
+`Item_int_func` → `Item_func_length`) are generic wrappers: `ItemFunc<F: FuncImpl>` holds what every function has and `F`
+only what differs. A new function touches its own file and one line of the name table.
+
+A value is asked for by type (`val_int`, `val_real`, `val_decimal`, `val_str`, `get_date`, `get_time`, `val_json`), as in MySQL: which of
+them is called decides warnings and rounding. After resolving, an item changes only through cells of its own.
+
+Later, a hot expression is compiled from the resolved items into a flat program with typed registers. That replaces
+no semantics: the items stay the definition, and the program is checked against them.
+
+## Rows
+
+A row in the server is MySQL's record buffer: null bits, then every field at its offset, blobs as a length and a reference.
+Keys, sort keys, temporary tables, join buffers, partitioning and `EXPLAIN`'s `key_len` are defined on it, so it is kept. `Field`
+is one enum, not a trait: the set of types is closed, and a `match` on it can be inlined. InnoDB fills only the columns
+the statement reads.
+
+## Queries
+
+The plan is the tree of `AccessPath`s of MySQL 8 and later, and each path becomes a `RowIterator` (`init`, `read`). Both optimizers are ported: the old one
+(`JOIN::optimize`, greedy search, the range optimizer) first, since every expected `EXPLAIN` comes from it, then the hypergraph one. The cost
+model and its constants are MySQL's, because plans are visible.
+
+## InnoDB
+
+The files are InnoDB's own: pages, records, redo log, undo log, doublewrite, system tablespace. It is built from the bottom,
+and every layer is held against files that MySQL wrote and against MySQL's `innochecksum` and `ibd2sdi`, in this order, in which
+nothing is thrown away:
+
+1. Page and record formats, checksums, tablespace files; reading a table that MySQL wrote.
+2. Buffer pool, mini-transactions with real redo records, the B-tree: insert, delete, split, merge; `ha_innobase` on it.
+3. Transactions: undo, read views, record and gap locks, purge.
+4. Recovery from the redo log, MySQL's and our own; then the rest (full text, spatial, compression, encryption, clone, online DDL).
+
+Page latches are ours (shared, shared-exclusive, exclusive, as InnoDB's `rw_lock_t`), since the standard library has no such lock.
+
+## Data dictionary
+
+The objects of `sql/dd` (`Schema`, `Table`, `Column`, …) with MySQL's serialized form (SDI), and MySQL's dictionary tables in `mysql.ibd` as their
+storage. Until InnoDB can hold these tables, the dictionary lies in the data directory as SDI files, a format MySQL has anyway:
+only the storage adapter changes then. `information_schema` consists of views on the dictionary tables, as in MySQL.
+
+## Character sets and collations
+
+Tables and weights are generated from MySQL's own source files into compact binary form by a tool, and checked in. Behaviour (padding, contractions, `LIKE`, case)
+is ported from the `ctype-*.cc` files. Text inside the server is bytes with a collation, never `str`.
+
+## Binary log and replication
+
+Events are written in MySQL's format through one `Log_event` type for writing and applying. The log is a participant in
+commit from the first engine with transactions on, so that adding it does not reorder anything: engines commit through the
+same two phases as in `MYSQL_BIN_LOG::ordered_commit`.
+
+## Dependencies
+
+A crate from outside needs a reason that a port or the standard library cannot meet: cryptography (`sha2`, `rsa`, `aes`, TLS through
+`rustls`), system calls (`libc`), locks without poisoning (`parking_lot`), compression formats. None may link a C or C++ library where
+a sound Rust one exists. New key exchanges and signatures are post-quantum or hybrid; old ones stand where MySQL's protocol asks for them.
+
+## The score
+
+`score/score.py` runs MySQL's own test suite, unchanged, with MySQL's own test runner, in the container of `score/image`. What MySQL
+9.7.4 itself passes there is the denominator (`score/reference.tsv`); what it does not pass is listed with the reason (`score/left-out.tsv`);
+`score/history.tsv` has the score by day, commit and suite. No code knows a test's name, table or text.
+
+## What others taught
+
+- **pgrust** (PostgreSQL in Rust): a file-by-file port keeps faith where a rewrite invents; one crate for every C file makes a workspace nobody can
+  overlook and links slowly, so crates here follow borders; instruction counts, not times, tell whether something got faster; comparing with
+  the original statement by statement finds what a test suite does not.
+- **rusql**: milestones named after statements ("`UPDATE` works") were reached with a small subset of each, and every later feature had to
+  reopen them. Here a file is ported whole.
+- **my-sqweel**: a new engine behind MySQL's protocol is quick to build and can never open MySQL's files or answer as it does.
