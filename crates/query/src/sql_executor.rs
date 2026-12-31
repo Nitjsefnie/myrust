@@ -121,6 +121,10 @@ impl Optimizer<'_, '_> {
                 use_order || t.reversed_access,
                 t.reversed_access,
             ),
+            // One row by a constant key, but not read while the plan was made: the inner table of an outer join.
+            JoinType::Const if t.idx >= self.j.const_tables && t.lookup.key_parts > 0 => {
+                AccessPath::index_lookup(table, t.lookup.clone(), JoinType::EqRef, use_order, false)
+            }
             JoinType::Const | JoinType::System => AccessPath::const_table(table),
             JoinType::IndexScan => AccessPath::index_scan(table, t.index, use_order, t.reversed_access),
             _ if t.range_scan.is_some() && t.use_quick != QuickType::DynamicRange => {

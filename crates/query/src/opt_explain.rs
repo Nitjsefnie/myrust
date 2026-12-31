@@ -110,6 +110,7 @@ impl Explain<'_> {
         };
         let sorts = self.lex[t.query_block].join.as_ref().is_some_and(|j| self.sorts(j));
         self.rows.push(ExplainRow {
+            id: Some(self.lex[t.query_block].select_number.into()),
             select_type,
             table: Some(format!("<{name}{}>", ids.join(","))),
             join_type: Some("ALL"),
