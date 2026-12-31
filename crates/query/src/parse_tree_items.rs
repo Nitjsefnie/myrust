@@ -340,6 +340,10 @@ impl Resolver<'_> {
 
             // Functions.
             PtExprKind::Func { class, args } => return self.itemize_func(pc, class, args),
+            PtExprKind::DefaultValue { expr } => Item {
+                kind: ItemKind::DefaultValue(expr.map(|e| self.itemize(pc, e)).transpose()?),
+                base: ItemBase::default(),
+            },
             PtExprKind::FuncRoundTruncate { args } => {
                 let args = self.itemize_args(pc, args, "truncate")?;
                 Item::func(Box::new(ItemFuncRound { truncate: true }), args)

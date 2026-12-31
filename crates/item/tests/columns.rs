@@ -1,153 +1,16 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-//! Columns of every type in expressions, against the answers of MySQL 9.7.4 (made by `tools/column_expressions.py` and
-//! `tools/expression_cases.py --table`).
+//! Columns of every type in expressions, and stored in columns of every type, against the answers of MySQL 9.7.4 (made by
+//! `tools/column_expressions.py` with `tools/expression_cases.py --table`, and by `tools/save_cases.py`).
 
 mod common;
 
-use handler::*;
-use item::OpenTables;
-use session::Thd;
-use std::sync::Arc;
-use strings::{find_primary, my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
-
-/// The field of a type as the cases write it.
-fn field_of(thd: &mut Thd, column: &str, sql_type: &str, place: FieldPlace) -> Field {
-    let (name, rest) = sql_type.split_at(sql_type.find([' ', '(']).unwrap_or(sql_type.len()));
-    let (args, rest) = match rest.strip_prefix('(') {
-        Some(rest) => rest.split_once(')').unwrap(),
-        None => ("", rest),
-    };
-    let modifier = |word: &str, flag| if rest.contains(word) { flag } else { 0 };
-    let flags = modifier("not null", NOT_NULL_FLAG)
-        | modifier("unsigned", UNSIGNED_FLAG)
-        | modifier("zerofill", ZEROFILL_FLAG | UNSIGNED_FLAG);
-    let charset = match rest.split_once("character set ") {
-        Some((_, name)) => find_primary(name.as_bytes()).unwrap(),
-        None => my_charset_bin,
-    };
-    let (mut length, mut decimals) = match args.split_once(',') {
-        Some((length, decimals)) => (Some(length), Some(decimals)),
-        None => (Some(args).filter(|a| !a.is_empty()), None),
-    };
-    use FieldType::*;
-    let field_type = match name {
-        "tinyint" => Tiny,
-        "smallint" => Short,
-        "mediumint" => Int24,
-        "int" => Long,
-        "bigint" => Longlong,
-        "float" => Float,
-        "double" => Double,
-        "decimal" => Newdecimal,
-        "year" => Year,
-        "date" => Date,
-        "time" => Time2,
-        "datetime" => Datetime2,
-        "timestamp" => Timestamp2,
-        "char" | "binary" => String,
-        "varchar" | "varbinary" => Varchar,
-        "tinyblob" => TinyBlob,
-        "text" => Blob,
-        "bit" => Bit,
-        "enum" => Enum,
-        "set" => Set,
-        _ => panic!("{name}"),
-    };
-    let mut interval = None;
-    if matches!(field_type, Enum | Set) {
-        let names = args
-            .split(',')
-            .map(|v| v.trim_matches('\'').as_bytes().into())
-            .collect();
-        interval = Some(std::sync::Arc::new(Typelib { names }));
-        (length, decimals) = (None, None);
-    } else if field_type.is_temporal() {
-        (length, decimals) = (None, length);
-    }
-    let mut created = CreateField::init(
-        thd,
-        column,
-        field_type,
-        length.map(str::as_bytes),
-        decimals.map(str::as_bytes),
-        flags,
-        None,
-        false,
-        false,
-        b"",
-        None,
-        Vec::new(),
-        Some(charset),
-        true,
-        GeometryType::Geometry,
-        None,
-        None,
-        None,
-        None,
-        HiddenType::Visible,
-        false,
-    )
-    .unwrap();
-    created.interval = interval;
-    created.is_unsigned = flags & UNSIGNED_FLAG != 0;
-    created.is_zerofill = flags & ZEROFILL_FLAG != 0;
-    created.make_field(place).unwrap()
-}
-
-/// The table of `columns_table.tsv`. Every field has eight bytes of null bits before all and sixty-four of its own.
-fn make_table(columns: &[Vec<&str>]) -> Table {
-    let thd = &mut Thd::new(1);
-    let mut fields = Vec::new();
-    for (i, column) in columns.iter().enumerate() {
-        let place = FieldPlace {
-            offset: 8 + 64 * i as u32,
-            null_offset: i as u32 / 4,
-            null_bit: 2 * (i % 4) as u8,
-            blob_index: 0,
-        };
-        let mut field = field_of(thd, column[0], column[1], place);
-        field.field_index = i as u16;
-        fields.push(field);
-    }
-    let length = 8 + 64 * fields.len() as u32;
-    let mut table = Table::new(Arc::new(TableShare {
-        db: "item".into(),
-        table_name: "columns_table".into(),
-        fields,
-        default_values: Record::new(length as usize, 0),
-        null_bytes: 8,
-        reclength: length,
-        stored_rec_length: length,
-        ..TableShare::new(Arc::new(NoEngine::default()))
-    }));
-    table.use_all_columns();
-    table
-}
+use common::table::{field_of, load, open_table};
+use handler::{FieldPlace, Record};
+use item::{Items, Place, ResolveContext, Saving};
+use session::{CheckFields, Thd};
 
 #[test]
 fn columns_are_mysqls() {
-    let columns: Vec<Vec<&str>> = include_str!("columns_table.tsv")
-        .lines()
-        .map(|line| line.split('\t').collect())
-        .collect();
-    let mut tables = OpenTables::default();
-    tables.tables.push(Some(Box::new(make_table(&columns))));
-    let load = |thd: &mut Thd, tables: &mut OpenTables, row: usize| {
-        let table = tables.tables[0].as_mut().expect("the table is open");
-        let share = table.share.clone();
-        let mode = std::mem::replace(&mut thd.variables.sql_mode, 0);
-        for (field, column) in share.fields.iter().zip(&columns) {
-            let record = &mut table.record[0];
-            if column[row + 1] == "\\N" {
-                field.set_null(thd, record);
-            } else {
-                field.set_notnull(record);
-                let _ = field.store_str(thd, record, column[row + 1].as_bytes(), my_charset_utf8mb4_0900_ai_ci);
-            }
-        }
-        thd.variables.sql_mode = mode;
-        thd.da().reset_conditions();
-    };
     // Open: what MySQL keeps for a number in the list of IN that is no date. It is not the zero date, as here.
     let open = |line: &&str| {
         !line.starts_with("da IN (18446744073709551615, 5) @2")
@@ -155,5 +18,67 @@ fn columns_are_mysqls() {
     };
     let cases = include_str!("columns.tsv").lines().filter(open).collect::<Vec<_>>();
     assert_eq!(cases.len(), 8584);
-    common::check_file_with(&cases.join("\n"), &mut tables, load);
+    common::check_file_with(&cases.join("\n"), &mut open_table(), load);
+}
+
+/// INSERT ... SELECT of an expression into a column of its own table: the conditions, and the value in hexadecimal.
+#[test]
+fn values_are_saved_as_mysqls() {
+    let mut tables = open_table();
+    let mut wrong = Vec::new();
+    let cases = include_str!("save.tsv");
+    for line in cases.lines() {
+        let [sql_type, mode, expression, row, conditions, value] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let thd = &mut Thd::new(1);
+        common::set_session(thd);
+        let place = FieldPlace {
+            offset: 8,
+            null_offset: 0,
+            null_bit: 0,
+            blob_index: 0,
+        };
+        let field = field_of(thd, "c", sql_type, place);
+        load(thd, &mut tables, row.parse().expect("the number of a row"));
+        thd.variables.sql_mode = match mode {
+            "strict" => session::MODE_STRICT_ALL_TABLES | session::MODE_NO_ZERO_DATE | session::MODE_NO_ZERO_IN_DATE,
+            _ => 0,
+        };
+        thd.strict_error_handler = true;
+        thd.is_insert = true;
+        thd.check_for_truncated_fields = CheckFields::Warn;
+        let record = &mut Record::new(400, 1);
+        let mut items = Items::default();
+        let made = common::parse(thd, &mut items, &mut tables, expression);
+        let mut cx = ResolveContext {
+            thd,
+            items: &mut items,
+            tables: &mut tables,
+            names: &mut common::NoNames,
+            view_context_analysis: false,
+        };
+        let _ = made.and_then(|mut id| {
+            cx.fix_fields(&mut id)?;
+            let _ = cx
+                .eval()
+                .save_in_field(id, &field, Place::Row(record), Saving::default());
+            Ok(())
+        });
+        let ours = common::conditions(thd);
+        let stored = if thd.da().is_error() {
+            "-".into()
+        } else if field.is_null(record) {
+            "NULL".into()
+        } else {
+            let text = field.val_str(thd, record, &mut Default::default()).unwrap().to_vec();
+            text.iter().map(|b| format!("{b:02X}")).collect::<String>()
+        };
+        if (&*ours, &*stored) != (conditions, value) {
+            wrong.push(format!(
+                "{sql_type} [{mode}] {expression} @{row}\n  MySQL {conditions} {value}\n  ours  {ours} {stored}"
+            ));
+        }
+    }
+    common::report(&wrong, cases.lines().count());
 }

@@ -499,7 +499,10 @@ impl EvalContext<'_> {
         let value = match item.result_type() {
             ItemResult::String => {
                 let cs = item.base.collation.collation;
-                self.val_str(id, buf)?.map(|()| ToStore::Str(cs))
+                let some = self.val_str(id, buf)?;
+                // Only text is not stored after a warning that has become an error; a number adds its own.
+                self.thd.check_error()?;
+                some.map(|()| ToStore::Str(cs))
             }
             ItemResult::Real => self.val_real(id)?.map(ToStore::Real),
             ItemResult::Decimal => self.val_decimal(id)?.map(ToStore::Decimal),
@@ -508,7 +511,6 @@ impl EvalContext<'_> {
                 self.val_int(id)?.map(|v| ToStore::Int(v, unsigned))
             }
         };
-        self.thd.check_error()?;
         Ok(value.unwrap_or(ToStore::Null))
     }
 

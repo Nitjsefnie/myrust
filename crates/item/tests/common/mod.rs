@@ -10,6 +10,8 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub mod table;
+
 /// The expressions of the tests have no names.
 pub struct NoNames;
 
@@ -191,10 +193,7 @@ pub fn check_file(cases: &str) {
 /// The same for expressions of the columns of a table: `load` puts the row of that number, which stands behind the expression, in its place.
 pub fn check_file_with(cases: &str, tables: &mut OpenTables, load: impl Fn(&mut Thd, &mut OpenTables, usize)) {
     let mut thd = Thd::new(1);
-    // As `tools/expression_cases.py` sets them.
-    thd.variables.time_zone = Some(b"+00:00"[..].into());
-    thd.user_time = 1_600_000_000_000_000;
-    thd.set_time();
+    set_session(&mut thd);
     let mut wrong = Vec::new();
     for line in cases.lines() {
         let mut f: Vec<&str> = line.split('\t').collect();
@@ -217,16 +216,28 @@ pub fn check_file_with(cases: &str, tables: &mut OpenTables, load: impl Fn(&mut 
             wrong.push(format!("{}\n  MySQL {expected:?}\n  ours  {got:?}", f[0]));
         }
     }
-    let first = wrong
-        .iter()
-        .take(std::env::var("SHOW").map_or(25, |n| n.parse().expect("a number")))
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        wrong.is_empty(),
-        "{} of {} differ:\n{first}",
-        wrong.len(),
-        cases.lines().count()
-    );
+    report(&wrong, cases.lines().count());
+}
+
+/// Fails with the first differences.
+pub fn report(wrong: &[String], count: usize) {
+    let shown = std::env::var("SHOW").map_or(25, |n| n.parse().expect("a number"));
+    let first = wrong.iter().take(shown).cloned().collect::<Vec<_>>().join("\n");
+    assert!(wrong.is_empty(), "{} of {count} differ:\n{first}", wrong.len());
+}
+
+/// The conditions as SHOW WARNINGS and the client write them.
+pub fn conditions(thd: &mut Thd) -> String {
+    let conditions = thd.da().conditions.iter().map(|c| {
+        let text = String::from_utf8_lossy(&c.message_text).replace('\\', "\\\\");
+        format!("{:?} {} {text}", c.severity, c.mysql_errno)
+    });
+    conditions.collect::<Vec<_>>().join(" | ")
+}
+
+/// Time zone and time as the tools set them.
+pub fn set_session(thd: &mut Thd) {
+    thd.variables.time_zone = Some(b"+00:00"[..].into());
+    thd.user_time = 1_600_000_000_000_000;
+    thd.set_time();
 }
