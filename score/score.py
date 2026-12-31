@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 
 VERSION = "9.7.4"
@@ -32,8 +33,10 @@ PACKAGES = {
 IMAGE = "myrust-mtr"
 NO_RESULT = "the runner gave no result"
 RESULT = re.compile(
-    r"^\[\s*\d+%\]\s+(?P<test>[\w\-/]+\.[\w.\-]+)(?:\s+(?P<combination>'[^']*'))?\s+(?:w\d+\s+)?"
+    r"^\[\s*\d+%\]\s+(?P<test>[\w\-/]+\.[\w.\-]+)(?:\s+(?P<combination>'[^']*'))?\s+(?:(?P<worker>w\d+)\s+)?"
     r"\[ (?P<status>[\w-]+) \]\s*(?P<ms>\d+)?\s*(?P<comment>.*)$")
+UNSET = re.compile(r"\.opt file references '(\w+)' which is not set")
+LONG = 300_000  # milliseconds: a test that fails on MySQL after more than this is not run again
 FULL = re.compile(r"No space left on device|\berrno: 28\b")
 STATUS = {"pass": "pass", "retry-pass": "pass", "fail": "fail", "retry-fail": "fail", "skipped": "skip",
           "disabled": "skip"}
@@ -120,7 +123,7 @@ def share(tests, times, i, n):
     [['a', 'd'], ['b', 'c']]
     """
     load, mine = [0] * n, []
-    # A test without a time is one MySQL skips, or a new one.
+    # A test without a time is a new one.
     for test in sorted(tests, key=lambda t: (-times.get(t, 0), t)):
         shard = load.index(min(load))
         load[shard] += times.get(test, 0) + 200
@@ -129,26 +132,37 @@ def share(tests, times, i, n):
     return mine
 
 
-def recorded(timeout):
-    """From the last run on MySQL: the milliseconds of each test, and what was stopped after `timeout` minutes or more."""
-    times, stopped = {}, {}
+def recorded():
+    """From the runs on MySQL: the milliseconds of each test, what passes, and the result of each combination that fails."""
+    times, good, failed = {}, set(), {}
     for line in (HERE / "reference.tsv").read_text().splitlines():
         test, _, ms = line.split("\t")
+        good.add(test)
         times[test] = times.get(test, 0) + int(ms)
     for line in (HERE / "left-out.tsv").read_text().splitlines():
-        test, combination, _, reason = line.split("\t", 3)
-        m = re.match(r"timeout after (\d+) seconds", reason)
-        if m and int(m[1]) >= timeout * 60:
-            stopped[test, combination] = "fail", "0", reason
-    return times, stopped
+        test, combination, status, ms, reason = line.split("\t", 4)
+        times[test] = times.get(test, 0) + int(ms)
+        if status == "fail" and reason != NO_RESULT:
+            failed[test, combination] = status, ms, reason
+    return times, good, failed
+
+
+def needs(base, test, variables):
+    """The variable of these that an .opt file of the test names, or None."""
+    suite, _, name = test.rpartition(".")
+    folder = base / "mysql-test" / ("t" if suite == "main" else f"suite/{suite}/t")
+    text = "".join(p.read_text(errors="replace") for p in folder.glob(f"{name}-*.opt"))
+    return next((v for v in variables if re.search(rf"\${v}\b", text)), None)
 
 
 def run(base, out, shard, tests, scored, parallel, memory, timeout):
     results = {}
+    times, good, failed = recorded()
     if not tests:
-        times, stopped = recorded(timeout)
-        tests = share(times if scored else every_test(base), times, *map(int, shard.split("/")))
         # It would only take that long again, and a second time when it is tried again.
+        stopped = {k: r for k, r in failed.items() if int(r[1]) >= LONG and k[0] not in good}
+        times.update({test: 0 for test, _ in stopped})
+        tests = share(good if scored else every_test(base), times, *map(int, shard.split("/")))
         results = {k: r for k, r in stopped.items() if k[0] in tests}
         tests = [t for t in tests if not any(t == k[0] for k in results)]
     out = out.resolve()
@@ -158,33 +172,47 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
     with open(f"{out}.log", "w", buffering=1) as log:
         left, on_disk = tests, False
         while left:
-            full = False
+            full, unset = False, set()
             for chosen in selections(left, lists):
                 p = mtr(base, lists, memory, on_disk, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
                         # What it keeps of failed tests fills the memory that the servers need.
                         "--max-save-datadir=1", "--max-save-core=0",
                         f"--parallel={parallel}", f"--testcase-timeout={timeout}", "--suite-timeout=330")
                 assert p.stdout  # a pipe, as mtr() asks for one
+                start, ended = time.monotonic(), {}
                 for line in p.stdout:
                     log.write(line)
+                    unset.update(UNSET.findall(line))
                     full = full or bool(FULL.search(line))
                     m = RESULT.match(line)
                     if m and m["status"] in STATUS:
                         key = m["test"], (m["combination"] or "").strip("'")
+                        # The runner gives no time for a failed test: it is what its worker took since the test before.
+                        now = time.monotonic()
+                        ms = int(m["ms"] or 1000 * (now - ended.get(m["worker"], start)) * (STATUS[m["status"]] == "fail"))
+                        ended[m["worker"]] = now
                         # A test the runner tried again is written once for every try: one pass is a pass.
-                        if results.get(key, ("",))[0] != "pass":
-                            results[key] = STATUS[m["status"]], m["ms"] or "0", m["comment"].strip()
+                        before = results.get(key, ("", 0))
+                        if before[0] != "pass":
+                            results[key] = STATUS[m["status"]], int(before[1]) + ms, m["comment"].strip()
                 p.wait()
             # A runner that lost a worker leaves tests out: they get another one, as long as that brings results.
+            # One whose options need what this setup lacks ends the worker: it is named, and the rest goes on without it.
             seen = {test for test, _ in results}
+            for t in left:
+                variable = needs(base, t, unset) if t not in seen else None
+                if variable:
+                    results[t, ""] = "fail", 0, f"its .opt file needs {variable}, which the runner does not set"
+                    seen.add(t)
             again = [t for t in left if t not in seen]
             if len(again) == len(left):
                 break
             left = again
             if full and not on_disk:
                 # The files of a few tests are larger than the memory, and fail those that run beside them, too.
+                # What fails on MySQL every time has had its run on the disk already.
                 on_disk = True
-                left = sorted({*left, *(test for (test, _), r in results.items() if r[0] == "fail")} & {*tests})
+                left = sorted({*left, *(k[0] for k, r in results.items() if r[0] == "fail" and k not in failed)} & {*tests})
     for t in left:
         results[t, ""] = "fail", "0", NO_RESULT
     with open(out, "w") as f:
@@ -215,14 +243,20 @@ def denominator():
 
 
 def reference(directory):
+    """The denominator only grows: a test that has passed in this setup stays, whatever a later run says of it."""
     rows = read(directory)
+    for line in (HERE / "reference.tsv").read_text().splitlines():
+        test, combination, ms = line.split("\t")
+        if rows.get((test, combination), ("",))[0] != "pass":
+            rows[test, combination] = "pass", int(ms), ""
+    good_tests = {test for (test, _), row in rows.items() if row[0] == "pass"}
     with open(HERE / "reference.tsv", "w") as good, open(HERE / "left-out.tsv", "w") as rest:
         for (test, combination), (status, ms, comment) in sorted(rows.items()):
             if status == "pass":
                 print(test, combination, ms, sep="\t", file=good)
-            else:
+            elif comment != NO_RESULT or test not in good_tests:
                 reason = comment or "fails on MySQL itself in this setup"
-                print(test, combination, status, reason, sep="\t", file=rest)
+                print(test, combination, status, ms, reason, sep="\t", file=rest)
     print(sum(r[0] == "pass" for r in rows.values()), "of", len(rows), "pass on MySQL itself")
 
 
