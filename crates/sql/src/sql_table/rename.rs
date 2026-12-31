@@ -7,7 +7,7 @@
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use super::{FN_IS_TMP, build_table_filename};
 use crate::handler::table_storage_engine;
-use crate::lock::lock_table_names;
+use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::table::{TableName, table_name};
 use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Schema, Table, TableHidden, View};
@@ -25,6 +25,7 @@ pub fn mysql_rename_tables(thd: &mut Thd, pairs: &[(TableIdent, TableIdent)]) ->
     }
     let names: Vec<TableName> = renames.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
     lock_table_names(thd, &names, false, false)?;
+    lock_fk_tables(thd, &names, Vec::new())?;
     let (mut done, mut committed) = (0, false);
     let mut result = Ok(());
     for (from, to) in &renames {

@@ -9,7 +9,8 @@ use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use super::prepare::Prepare;
 use super::{FN_REFLEN, build_table_filename, build_tmptable_filename};
 use crate::handler::*;
-use crate::lock::lock_table_names;
+use crate::lock::{lock_constraint_names, lock_fk_tables, lock_table_names};
+use crate::mdl::Namespace;
 use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
 use crate::table::{TableName, same_ident, table_name};
@@ -177,13 +178,16 @@ pub(super) fn prepare_check_constraints(
     Ok(())
 }
 
-/// The names of the checks are used once in the schema: with locks on them another session cannot take one meanwhile.
+/// The names of checks and foreign keys are used once in the schema.
 fn check_constraint_names(
     thd: &mut Thd,
     schema: &Schema,
     alter_info: &AlterInfo,
     fks: &[ForeignKeySpec],
 ) -> Result<(), Reported> {
+    let checks = alter_info.check_constraint_spec_list.iter().map(|c| &c.name);
+    lock_constraint_names(thd, Namespace::CheckConstraint, &schema.name, checks)?;
+    lock_constraint_names(thd, Namespace::ForeignKey, &schema.name, fks.iter().map(|fk| &fk.name))?;
     for check in &alter_info.check_constraint_spec_list {
         let has = |t: &Table| t.check_constraints.iter().any(|c| same_ident(&c.name, &check.name));
         let twice = alter_info
@@ -293,6 +297,14 @@ pub fn mysql_create_table(
     let is_temporary = create_info.is_temporary();
     if !is_temporary {
         lock_table_names(thd, std::slice::from_ref(table), true, false)?;
+        if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
+            let parents = alter_info.key_list.iter().filter_map(|key| key.foreign.as_ref());
+            let parents = parents.map(|fk| TableName {
+                db: fk.ref_db.clone(),
+                table_name: fk.ref_table.clone(),
+            });
+            lock_fk_tables(thd, std::slice::from_ref(table), parents.collect())?;
+        }
     }
     prepare_check_constraints(thd, table, alter_info, items, 0)?;
     if !thd.variables.explicit_defaults_for_timestamp {

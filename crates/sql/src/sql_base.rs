@@ -1,12 +1,212 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/sql_base.cc.
 
-//! The tables that sessions have open.
+//! The tables that sessions have open: the descriptions of tables in use and the openings that wait for the next statement
+//! (sql/table_cache.h), and the temporary tables of each session.
 
-use crate::table::same_name;
-use handler::{Table, TableShare};
-use session::{Slot, Thd};
-use std::sync::Arc;
+use crate::handler::table_storage_engine;
+use crate::lock::table_lock;
+use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
+use crate::sql_table::build_table_filename;
+use crate::table::{TableName, same_name};
+use dd::cache::name_for_key;
+use dd::dd_table_share::{OpenAs, open_table_def};
+use dd::{AbstractTable, DictionaryClient, Kind, TableHidden, View};
+use errors::{ER_BAD_DB_ERROR, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE};
+use handler::{Table, TableCategory, TableShare, TmpTableType};
+use parking_lot::Mutex;
+use session::{GLOBAL, Reported, Slot, Thd};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock};
+
+/// A table that a statement has opened.
+pub enum OpenedTable {
+    Table(Box<Table>),
+    View(Arc<View>),
+}
+
+/// A description, and its openings that nobody uses.
+struct CachedShare {
+    share: Arc<TableShare>,
+    /// In the boxes in which statements have them, so that none is copied.
+    #[allow(clippy::vec_box)]
+    free: Vec<Box<Table>>,
+    used: u64,
+}
+
+type ShareKey = (Vec<u8>, Vec<u8>);
+
+/// `table_def_cache`, `Table_cache_manager`
+static SHARES: LazyLock<Mutex<HashMap<ShareKey, CachedShare>>> = LazyLock::new(Mutex::default);
+/// How many openings are free, of all tables.
+static FREE_TABLES: AtomicUsize = AtomicUsize::new(0);
+
+fn share_key(db: &str, table_name: &str) -> ShareKey {
+    let name = |name| name_for_key(Kind::AbstractTable, name);
+    (name(db), name(table_name))
+}
+
+/// `tdc_remove_table`: the next one that opens the table reads its description again. The caller has the exclusive lock on the name.
+pub fn tdc_remove_table(db: &str, table_name: &str) {
+    if let Some(cached) = SHARES.lock().remove(&share_key(db, table_name)) {
+        close_free(cached);
+    }
+}
+
+fn close_free(mut cached: CachedShare) {
+    FREE_TABLES.fetch_sub(cached.free.len(), Relaxed);
+    for table in &mut cached.free {
+        let _ = table.close();
+    }
+}
+
+/// FLUSH TABLES, as far as nobody uses the tables: those in use are closed when they are given back.
+pub fn close_cached_tables() {
+    let all: Vec<CachedShare> = SHARES.lock().drain().map(|(_, cached)| cached).collect();
+    all.into_iter().for_each(close_free);
+}
+
+/// `Open_table_definitions`, `Open_tables` that wait
+pub fn cached_tables() -> (usize, usize) {
+    (SHARES.lock().len(), FREE_TABLES.load(Relaxed))
+}
+
+/// `get_table_category`
+pub fn get_table_category(db: &str, table_name: &str) -> TableCategory {
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if is(db, dd::bootstrapper::INFORMATION_SCHEMA_NAME) {
+        return TableCategory::Information;
+    }
+    if is(db, dd::bootstrapper::PERFORMANCE_SCHEMA_DB_NAME) {
+        return TableCategory::Performance;
+    }
+    if db != dd::bootstrapper::MYSQL_SCHEMA_NAME {
+        return TableCategory::User;
+    }
+    match table_name.to_ascii_lowercase().as_str() {
+        "general_log" | "slow_log" => TableCategory::Log,
+        "slave_relay_log_info" | "slave_master_info" | "slave_worker_info" => TableCategory::RplInfo,
+        "gtid_executed" => TableCategory::Gtid,
+        "user" | "db" | "tables_priv" | "columns_priv" | "procs_priv" | "proxies_priv" | "role_edges"
+        | "default_roles" | "global_grants" | "password_history" => TableCategory::AclTable,
+        _ => TableCategory::System,
+    }
+}
+
+/// `open_table`: the session's temporary table of the name, or the table or view of the dictionary with a lock on its name until the
+/// transaction ends (`SharedRead` to read rows, `SharedWrite` to change them, `Shared` for the description alone). It is given back
+/// by `close_table`.
+pub fn open_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<OpenedTable, Reported> {
+    if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
+        return match thd.slot::<TemporaryTables>().tables[place].table.take() {
+            Some(table) => Ok(OpenedTable::Table(Box::new(table))),
+            None => Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&name.table_name).into()])),
+        };
+    }
+    if type_ >= MdlType::SharedWrite {
+        let ix = MdlType::IntentionExclusive;
+        let global = MdlRequest::new(Namespace::Global, "", "", ix, MdlDuration::Statement);
+        MdlContext::acquire_lock(thd, &global)?;
+    }
+    let lock = table_lock(&name.db, &name.table_name, type_, MdlDuration::Transaction);
+    MdlContext::acquire_lock(thd, &lock)?;
+    let key = share_key(&name.db, &name.table_name);
+    let mut found = None;
+    if let Some(cached) = SHARES.lock().get_mut(&key) {
+        cached.used = next_number();
+        if let Some(table) = cached.free.pop() {
+            FREE_TABLES.fetch_sub(1, Relaxed);
+            thd.shared.status.table_open_cache_hits.add(1);
+            return Ok(OpenedTable::Table(table));
+        }
+        found = Some(cached.share.clone());
+    }
+    let share = match found {
+        Some(share) => share,
+        None => match get_table_share(thd, name)? {
+            Ok(share) => share,
+            Err(view) => return Ok(OpenedTable::View(view)),
+        },
+    };
+    thd.shared.status.table_open_cache_misses.add(1);
+    Table::open(thd, share, 0).map(|table| OpenedTable::Table(Box::new(table)))
+}
+
+fn next_number() -> u64 {
+    static NUMBER: AtomicU64 = AtomicU64::new(1);
+    NUMBER.fetch_add(1, Relaxed)
+}
+
+/// `get_table_share`: reads the description, and keeps it for the others.
+fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableShare>, Arc<View>>, Reported> {
+    let def = match DictionaryClient::acquire_abstract_table(thd, &name.db, &name.table_name)? {
+        Some(AbstractTable::View(view)) => return Ok(Err(view)),
+        Some(AbstractTable::Table(def)) if def.hidden != TableHidden::HiddenSe => def,
+        _ => {
+            if DictionaryClient::acquire_schema(thd, &name.db)?.is_none() {
+                return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&name.db).into()]));
+            }
+            let args = [(&name.db).into(), (&name.table_name).into()];
+            return Err(thd.my_error(ER_NO_SUCH_TABLE, &args));
+        }
+    };
+    let hton = table_storage_engine(thd, &def)?;
+    let number = next_number();
+    let path = build_table_filename(&name.db, &name.table_name, "", 0);
+    let how = OpenAs {
+        db: &name.db,
+        table_name: &name.table_name,
+        path: &path,
+        category: get_table_category(&name.db, &name.table_name),
+        tmp_table: TmpTableType::NoTmpTable,
+        table_map_id: number,
+    };
+    let share = Arc::new(open_table_def(thd, &def, &how, hton)?);
+    let mut shares = SHARES.lock();
+    if shares.len() >= GLOBAL.table_definition_cache.get() as usize {
+        // The one that nobody has used for the longest time.
+        let unused = shares
+            .iter()
+            .filter(|(_, c)| Arc::strong_count(&c.share) == 1 + c.free.len());
+        let oldest = unused.min_by_key(|(_, c)| c.used).map(|(key, _)| key.clone());
+        oldest
+            .and_then(|key| shares.remove(&key))
+            .into_iter()
+            .for_each(close_free);
+    }
+    // Two sessions may have read it at the same time; one description serves both.
+    let cached = shares
+        .entry(share_key(&name.db, &name.table_name))
+        .or_insert(CachedShare {
+            share,
+            free: Vec::new(),
+            used: number,
+        });
+    Ok(Ok(cached.share.clone()))
+}
+
+/// `close_thread_table`, `release_table`: the statement is done with the table.
+pub fn close_table(thd: &mut Thd, mut table: Box<Table>) {
+    let _ = table.ha_reset();
+    table.reset();
+    let share = table.share.clone();
+    let mut temporary = thd.slot::<TemporaryTables>().tables.iter_mut();
+    if let Some(own) = temporary.find(|t| Arc::ptr_eq(&t.share, &share)) {
+        own.table = Some(*table);
+        return;
+    }
+    if FREE_TABLES.load(Relaxed) >= GLOBAL.table_open_cache.get() as usize {
+        thd.shared.status.table_open_cache_overflows.add(1);
+    } else if let Some(cached) = SHARES.lock().get_mut(&share_key(&share.db, &share.table_name))
+        && Arc::ptr_eq(&cached.share, &share)
+    {
+        FREE_TABLES.fetch_add(1, Relaxed);
+        cached.free.push(table);
+        return;
+    }
+    let _ = table.close();
+}
 
 /// A temporary table of a session: it is open as long as it exists, and one statement uses it at a time.
 pub struct TemporaryTable {

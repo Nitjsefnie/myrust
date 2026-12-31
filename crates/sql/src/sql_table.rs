@@ -13,7 +13,7 @@ mod rename;
 mod truncate;
 
 pub use create::{create_table, mysql_create_table};
-pub use drop::{DropTables, mysql_rm_table, mysql_rm_table_no_locks};
+pub use drop::{DropTables, close_temporary_tables, mysql_rm_table, mysql_rm_table_no_locks};
 pub use filename::*;
 pub use rename::mysql_rename_tables;
 pub use truncate::truncate_table;

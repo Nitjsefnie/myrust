@@ -11,7 +11,10 @@ use query::{parse_sql, parser_options};
 use session::sys_vars::Value;
 use session::system_variables::find_definition;
 use session::{Severity, Thd};
+use sql::mdl::{MdlContext, MdlType, metadata_locks};
+use sql::sql_base::{OpenedTable, cached_tables, close_table, open_table};
 use sql::sql_cmd_ddl;
+use sql::table::TableName;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -256,6 +259,7 @@ fn statements_end_as_on_mysql() {
             ));
         }
     }
+    tables_are_shared_and_locked(&mut thd);
     std::env::set_current_dir("/").unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
@@ -264,4 +268,57 @@ fn statements_end_as_on_mysql() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A table is opened once for two statements, and DROP TABLE waits for the transaction that reads it.
+fn tables_are_shared_and_locked(thd: &mut Thd) {
+    for statement in [
+        "CREATE DATABASE o",
+        "USE o",
+        "CREATE TABLE t (a INT)",
+        "CREATE TEMPORARY TABLE tt (a INT)",
+    ] {
+        assert_eq!(run(thd, statement).0, "OK");
+    }
+    let name = |table: &str| TableName {
+        db: "o".into(),
+        table_name: table.into(),
+    };
+    let open = |thd: &mut Thd, table: &str| {
+        thd.da().reset_status();
+        match open_table(thd, &name(table), MdlType::SharedRead) {
+            Ok(OpenedTable::Table(table)) => Ok(table),
+            Ok(OpenedTable::View(_)) => panic!("there are no views"),
+            Err(_) => Err(thd.da().error().unwrap().mysql_errno),
+        }
+    };
+    let first = open(thd, "t").unwrap();
+    let share = first.share.clone();
+    let second = open(thd, "t").unwrap();
+    assert!(Arc::ptr_eq(&second.share, &share));
+    close_table(thd, first);
+    close_table(thd, second);
+    assert_eq!(cached_tables(), (1, 2));
+    let again = open(thd, "t").unwrap();
+    assert_eq!(
+        (cached_tables(), thd.shared.status.table_open_cache_hits.get()),
+        ((1, 1), 1)
+    );
+    // The temporary table can be used once at a time.
+    let temporary = open(thd, "tt").unwrap();
+    assert_eq!(open(thd, "tt").err(), Some(errors::ER_CANT_REOPEN_TABLE));
+    close_table(thd, temporary);
+    assert_eq!(open(thd, "nothing").err(), Some(errors::ER_NO_SUCH_TABLE));
+
+    let drop = std::thread::spawn(|| run(&mut Thd::new(2), "DROP TABLE o.t").0);
+    while metadata_locks().iter().all(|l| l.2) {
+        std::thread::yield_now();
+    }
+    close_table(thd, again);
+    MdlContext::release_transactional_locks(thd);
+    assert_eq!(drop.join().unwrap(), "OK");
+    assert_eq!(cached_tables(), (0, 0));
+    run(thd, "DROP DATABASE o");
+    assert_eq!(run(thd, "SELECT 1").0, "no DDL");
+    assert!(metadata_locks().is_empty());
 }

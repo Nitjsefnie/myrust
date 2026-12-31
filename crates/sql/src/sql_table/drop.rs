@@ -5,7 +5,7 @@
 
 use super::{FN_IS_TMP, build_table_filename};
 use crate::handler::{cannot_drop, ha_delete_table, table_storage_engine};
-use crate::lock::lock_table_names;
+use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::table::{TableName, same_name, table_name};
 use dd::{AbstractTable, DictionaryClient, Kind, Table, TableHidden};
@@ -51,6 +51,7 @@ pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> 
         let mut is_base = |t: &&TableName| find_temporary_table(thd, &t.db, &t.table_name).is_none();
         let base: Vec<TableName> = names.iter().filter(|t| is_base(t)).cloned().collect();
         lock_table_names(thd, &base, false, false)?;
+        lock_fk_tables(thd, &base, Vec::new())?;
     }
     thd.push_internal_handler(Box::new(DropTableErrorHandler));
     let dropped = mysql_rm_table_no_locks(thd, &names, how);
@@ -202,6 +203,17 @@ pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTab
         drop_temporary_table(thd, table);
     }
     Ok(())
+}
+
+/// `close_temporary_tables`: the session ends, or begins anew.
+pub fn close_temporary_tables(thd: &mut Thd) {
+    while let Some(table) = thd.slot::<TemporaryTables>().tables.first() {
+        let name = TableName {
+            db: table.share.db.clone(),
+            table_name: table.share.table_name.clone(),
+        };
+        drop_temporary_table(thd, &name);
+    }
 }
 
 /// `drop_temporary_table`, `close_temporary`: a session's own table, which no dictionary knows.

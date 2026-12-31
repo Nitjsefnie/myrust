@@ -8,6 +8,7 @@
 
 pub mod handler;
 pub mod lock;
+pub mod mdl;
 mod set_var;
 pub mod sql_alter;
 pub mod sql_base;

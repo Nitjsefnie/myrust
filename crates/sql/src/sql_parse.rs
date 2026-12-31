@@ -3,7 +3,8 @@
 
 //! Runs the statements of a COM_QUERY one after the other.
 
-use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_select};
+use crate::mdl::MdlContext;
+use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_select, sql_table};
 use errors::ER_NOT_SUPPORTED_YET;
 use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
@@ -44,7 +45,15 @@ impl Dispatcher for Sql {
     }
 
     fn init_db(&self, thd: &mut Thd, db: &[u8]) -> Result<(), Reported> {
-        sql_db::mysql_change_db(thd, db, false)
+        let changed = sql_db::mysql_change_db(thd, db, false);
+        MdlContext::release_statement_locks(thd);
+        changed
+    }
+
+    fn cleanup(&self, thd: &mut Thd) {
+        sql_table::close_temporary_tables(thd);
+        // The locks are given back when the context goes.
+        thd.take_slot::<MdlContext>();
     }
 }
 

@@ -3,6 +3,7 @@
 
 //! The statements that change the dictionary, each handed to its function.
 
+use crate::mdl::MdlContext;
 use crate::{sql_db, sql_table};
 use parser::{LexString, Statement};
 use session::{Reported, Sqlcom, Thd};
@@ -30,8 +31,14 @@ pub fn execute(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), R
         Statement::CreateTable(_) | Statement::AlterTable(_) | Statement::CreateIndex(_) | Statement::DropIndex(_)
     );
     thd.strict_error_handler = makes_columns && thd.is_strict_mode();
+    let ends_transaction = !matches!(statement, Statement::ChangeDb { .. });
     let done = execute_command(thd, text, statement);
     thd.strict_error_handler = false;
+    if ends_transaction {
+        MdlContext::release_transactional_locks(thd);
+    } else {
+        MdlContext::release_statement_locks(thd);
+    }
     done
 }
 
