@@ -5,6 +5,35 @@
 
 use crate::charset_list::{ALL, BY_NAME};
 pub use crate::charset_list::{CharsetHandler, CollationHandler};
+use crate::tables::{CollParam, UcaInfo, UniIdx, UnicaseInfo, Words256};
+
+// What `mb_wc` and `wc_mb` return without a character.
+/// No character begins with these bytes.
+pub const MY_CS_ILSEQ: i32 = 0;
+/// The character set does not have the character.
+pub const MY_CS_ILUNI: i32 = 0;
+/// There are no bytes, or there is no room. The next ones: the character has as many bytes, and not all are there.
+pub const MY_CS_TOOSMALL: i32 = -101;
+pub const MY_CS_TOOSMALL2: i32 = -102;
+pub const MY_CS_TOOSMALL3: i32 = -103;
+pub const MY_CS_TOOSMALL4: i32 = -104;
+pub const MY_CS_TOOSMALL5: i32 = -105;
+
+pub const MY_REPERTOIRE_ASCII: u32 = 1;
+pub const MY_REPERTOIRE_EXTENDED: u32 = 2;
+pub const MY_REPERTOIRE_UNICODE30: u32 = 3;
+
+/// For `strnxfrm`: fill up all of the room.
+pub const MY_STRXFRM_PAD_TO_MAXLEN: u32 = 0x80;
+
+/// What `scan` looks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sequence {
+    /// `MY_SEQ_INTTAIL`: a point and zeros behind it.
+    Inttail,
+    /// `MY_SEQ_SPACES`
+    Spaces,
+}
 
 // Bits of `CharsetInfo::state`.
 pub const MY_CS_COMPILED: u32 = 1 << 0;
@@ -79,15 +108,11 @@ pub struct CharsetInfo {
     pub to_lower: Option<&'static [u8; 256]>,
     pub to_upper: Option<&'static [u8; 256]>,
     pub sort_order: Option<&'static [u8; 256]>,
-}
-
-/// Table `i` of the generated file.
-pub(crate) const fn bytes256(i: usize) -> &'static [u8; 256] {
-    static BYTES: &[u8] = include_bytes!("charset_bytes.bin");
-    match BYTES.split_at(i * 256).1.first_chunk() {
-        Some(table) => table,
-        None => panic!("no such table"),
-    }
+    pub(crate) tab_to_uni: Option<Words256>,
+    pub(crate) tab_from_uni: Option<&'static [UniIdx]>,
+    pub(crate) caseinfo: Option<&'static UnicaseInfo>,
+    pub(crate) uca: Option<&'static UcaInfo>,
+    pub(crate) coll_param: Option<&'static CollParam>,
 }
 
 impl CharsetInfo {
@@ -98,6 +123,78 @@ impl CharsetInfo {
     /// The binary collation of a character set, or `binary`.
     pub fn is_binsort(&self) -> bool {
         self.state & MY_CS_BINSORT != 0
+    }
+
+    /// `use_strnxfrm`: the weights are not simply those of `sort_order`.
+    pub fn use_strnxfrm(&self) -> bool {
+        self.state & MY_CS_STRNXFRM != 0
+    }
+
+    /// The class of a byte, as the other functions of this kind for character sets that contain ASCII.
+    #[inline(always)]
+    pub fn ctype(&self, c: u8) -> u8 {
+        self.ctype.map_or(0, |ctype| ctype[c as usize])
+    }
+
+    pub fn isspace(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_SPC != 0
+    }
+
+    pub fn isdigit(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_NMR != 0
+    }
+
+    pub fn isxdigit(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_X != 0
+    }
+
+    pub fn isalpha(&self, c: u8) -> bool {
+        self.ctype(c) & (MY_CHAR_U | MY_CHAR_L) != 0
+    }
+
+    pub fn isupper(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_U != 0
+    }
+
+    pub fn islower(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_L != 0
+    }
+
+    pub fn isalnum(&self, c: u8) -> bool {
+        self.ctype(c) & (MY_CHAR_U | MY_CHAR_L | MY_CHAR_NMR) != 0
+    }
+
+    pub fn ispunct(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_PNT != 0
+    }
+
+    pub fn isgraph(&self, c: u8) -> bool {
+        self.ctype(c) & (MY_CHAR_PNT | MY_CHAR_U | MY_CHAR_L | MY_CHAR_NMR) != 0
+    }
+
+    pub fn iscntrl(&self, c: u8) -> bool {
+        self.ctype(c) & MY_CHAR_CTR != 0
+    }
+
+    pub fn isvar(&self, c: u8) -> bool {
+        self.isalnum(c) || c == b'_'
+    }
+
+    // Tables that the kind of the collation implies.
+
+    #[inline(always)]
+    pub(crate) fn sort_order(&self) -> &'static [u8; 256] {
+        self.sort_order.expect("a collation with weights of bytes")
+    }
+
+    #[inline(always)]
+    pub(crate) fn caseinfo(&self) -> &'static UnicaseInfo {
+        self.caseinfo.expect("a collation with a table of letters")
+    }
+
+    #[inline(always)]
+    pub(crate) fn uca(&self) -> &'static UcaInfo {
+        self.uca.expect("a collation of UCA")
     }
 
     /// `my_charset_is_ascii_based`

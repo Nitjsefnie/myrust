@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Makes crates/strings/src/charset_list.rs and charset_bytes.bin: every collation compiled into MySQL, with its fields
-and its tables of 256 bytes, as MySQL's own strings library has them once it is initialized.
+"""Makes crates/strings/src/charset_list.rs and the .bin files beside it: every collation compiled into MySQL, with its
+fields and its tables, as MySQL's own strings library has them once it is initialized.
 
 Usage: charset_list.py MYSQL_SOURCE_DIR BUILD_DIR (BUILD_DIR as for oracle.py)
 """
@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 
+from charset_tables import make_tables
 from oracle import build_program
 
 MAIN = r"""
@@ -41,7 +42,8 @@ int main() {
 HEAD = """// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, strings/ctype-*.cc. Made by tools/charset_list.py: do not edit.
 
-use crate::charset_info::{CharsetInfo, Pad, bytes256};
+use crate::charset_info::{CharsetInfo, Pad};
+use crate::tables::*;
 """
 
 
@@ -68,9 +70,10 @@ def main():
         if address and "handler" in name:
             symbols[int(address, 16)] = name[2:]
     tables, kinds, rows = {}, ({}, {}), []
+    larger = make_tables(src, build, lambda block: tables.setdefault(block, len(tables)))
 
     def table(text):
-        return "None" if text == "-" else f"Some(bytes256({tables.setdefault(text, len(tables))}))"
+        return "None" if text == "-" else f"Some(bytes256({tables.setdefault(bytes.fromhex(text), len(tables))}))"
 
     for line in subprocess.run([program], stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines():
         f = line.split("\t")
@@ -89,7 +92,7 @@ def main():
             f"escape_with_backslash_is_dangerous: {'true' if f[15] == '1' else 'false'}, levels_for_compare: {f[16]}, "
             f"pad_attribute: Pad::{pad}, cset: CharsetHandler::{handlers[0]}, coll: CollationHandler::{handlers[1]}, "
             f"ctype: {table(f[20])}, to_lower: {table(f[21])}, to_upper: {table(f[22])}, "
-            f"sort_order: {table(f[23])} }},"
+            f"sort_order: {table(f[23])}, {larger.fields[int(f[0])]} }},"
         )
     filename = rows.pop().strip().rstrip(",")
     names = {r.split('m_coll_name: "')[1].split('"')[0]: i for i, r in enumerate(rows)}
@@ -97,7 +100,7 @@ def main():
     for kind, what, doc in zip(kinds, ("Charset", "Collation"), ("MY_CHARSET_HANDLER", "MY_COLLATION_HANDLER")):
         text += [f"/// Which `{doc}` a collation has.", "#[derive(Clone, Copy, PartialEq, Eq, Debug)]"]
         text += [f"pub enum {what}Handler {{", *(f"    {k}," for k in kind), "}", ""]
-    text += ["/// All collations by id.", f"pub static ALL: [CharsetInfo; {len(rows)}] = [", *rows, "];", ""]
+    text += [*larger.text, "", "/// All collations by id.", f"pub static ALL: [CharsetInfo; {len(rows)}] = [", *rows, "];", ""]
     text += ["/// The encoding of file names. It is not in `ALL`, as in MySQL: no statement can name it."]
     text += [f"pub static my_charset_filename: &CharsetInfo = &{filename};", ""]
     text += ["/// The places in `ALL` in the order of the names.", f"pub(crate) static BY_NAME: [u16; {len(rows)}] = ["]
@@ -118,8 +121,12 @@ def main():
     ):
         text.append(f"pub static my_charset_{symbol}: &CharsetInfo = &ALL[{names[name]}];")
     (out / "charset_list.rs").write_text("\n".join(text) + "\n")
-    (out / "charset_bytes.bin").write_bytes(b"".join(bytes.fromhex(t) for t in tables))
-    print(f"{len(rows)} collations, {len(tables)} tables, handlers: {', '.join(kinds[0])}; {', '.join(kinds[1])}")
+    files = {"charset_bytes": b"".join(tables), "charset_words": larger.words.bytes(), "from_uni": bytes(larger.from_uni)}
+    files |= {"uca900_pages": larger.pages900.bytes(), "uca900_pool": larger.pool900.bytes(), "uca_pool": larger.pool.bytes()}
+    for name, content in files.items():
+        (out / f"{name}.bin").write_bytes(content)
+        print(f"{name}.bin: {len(content)} bytes")
+    print(f"{len(rows)} collations, {len(kinds[0])} kinds of character sets, {len(kinds[1])} of collations")
 
 
 if __name__ == "__main__":

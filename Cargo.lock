@@ -250,6 +250,9 @@ checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 [[package]]
 name = "strings"
 version = "0.0.0"
+dependencies = [
+ "mysys",
+]
 
 [[package]]
 name = "twox-hash"
