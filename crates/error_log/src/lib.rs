@@ -115,9 +115,9 @@ thread_local! {
     static THREAD_ID: Cell<u32> = const { Cell::new(0) };
 }
 
-/// The session whose thread this is; 0 is the server's own.
-pub fn set_thread_id(id: u32) {
-    THREAD_ID.set(id);
+/// The session whose thread this is; 0 is the server's own. Gives the one before.
+pub fn set_thread_id(id: u32) -> u32 {
+    THREAD_ID.replace(id)
 }
 
 fn log() -> MutexGuard<'static, Log> {

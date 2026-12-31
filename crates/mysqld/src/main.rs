@@ -21,7 +21,8 @@ impl ServerHooks for Hooks {
         sql::handler::initialize_default_engines()?;
         // The server works in its data directory.
         dd::bootstrapper::init(Path::new("."), initialize)?;
-        sql::system_tables::init(initialize)
+        sql::system_tables::init(initialize);
+        Ok(())
     }
 }
 
