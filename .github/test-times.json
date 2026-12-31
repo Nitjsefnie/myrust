@@ -23,7 +23,8 @@
       "crates/handler/Cargo.toml": [
         0.05,
         1.21,
-        1.69
+        1.69,
+        2.27
       ],
       "crates/heap/Cargo.toml": [
         0.57
@@ -36,7 +37,8 @@
         43.62,
         44.54,
         41.33,
-        46.42
+        46.42,
+        43.07
       ],
       "crates/item/Cargo.toml": [
         0.01,
@@ -44,7 +46,8 @@
         2.28,
         4.31,
         5.64,
-        4.3
+        4.3,
+        5.72
       ],
       "crates/mysqld/Cargo.toml": [
         0.35
@@ -62,7 +65,8 @@
       ],
       "crates/query/Cargo.toml": [
         0.67,
-        1.76
+        1.76,
+        2.37
       ],
       "crates/session/Cargo.toml": [
         0.72,
