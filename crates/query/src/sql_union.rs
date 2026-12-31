@@ -6,7 +6,9 @@
 use crate::iterators::{RowIterator, Saved, SavedRows};
 use crate::{Lex, QueryResult, UNCACHEABLE_DEPENDENT};
 use errors::ER_SUBQUERY_NO_1_ROW;
-use item::{CachedValue, EvalContext, ExprServices, ItemId, ItemKind, Items, OpenTables, QueryExpressionId, SubselectKind, Val};
+use item::{
+    CachedValue, EvalContext, ExprServices, ItemId, ItemKind, Items, OpenTables, QueryExpressionId, SubselectKind, Val,
+};
 use protocol::{SEND_EOF, SEND_NUM_ROWS};
 use session::{Reported, Thd};
 use std::cell::RefCell;
@@ -164,7 +166,10 @@ impl Executor<'_> {
                 Some(known) => known,
                 None => {
                     let block = self.lex[query].query_blocks[0];
-                    let path = self.lex[query].root_access_path.as_ref().expect("the query was optimized");
+                    let path = self.lex[query]
+                        .root_access_path
+                        .as_ref()
+                        .expect("the query was optimized");
                     let join = self.lex[block].join.as_ref().expect("the query was optimized");
                     let saved = SavedRows::new(path.collect_tables(self.lex, cx.tables), join.sum_funcs.clone());
                     let mut rows = Vec::new();

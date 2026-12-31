@@ -175,12 +175,17 @@ impl Resolver<'_> {
     /// Evaluates something while the plan is being made. Subqueries in it have to be optimized already.
     pub fn eval<T>(&mut self, f: impl FnOnce(&mut EvalContext) -> T) -> T {
         let executor = Executor::new(self.lex);
-        f(&mut EvalContext {
+        let result = f(&mut EvalContext {
             thd: self.thd,
             items: self.items,
             tables: self.tables,
             services: &executor,
-        })
+        });
+        // A subquery that ran leaves its scans to an executor that is gone.
+        for table in self.tables.tables.iter_mut().flatten() {
+            let _ = table.ha_index_or_rnd_end();
+        }
+        result
     }
 
     /// `Query_block::optimize`
