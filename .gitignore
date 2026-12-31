@@ -8,6 +8,12 @@
 !Cargo.lock
 !rust-toolchain.toml
 !rustfmt.toml
+!requirements-lint.txt
+!requirements-test.txt
+!setup.cfg
+!.pylintrc
+!pyrightconfig.json
+!pyright-baseline.json
 !.github/
 !.github/**
 !docs/
