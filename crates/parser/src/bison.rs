@@ -15,6 +15,7 @@ pub struct Tables {
     pub lhs: &'static [u16],
     pub len: &'static [u8],
     /// How many values the action of a rule can see: more than `len` for an action in the middle of a rule.
+    /// 0 with a `len` of 1: the rule passes on its only symbol as it is.
     pub sees: &'static [u8],
     pub translate: &'static [u16],
 }
@@ -121,6 +122,16 @@ impl<V: Default> Stack<V> {
                 let rule = -action as usize;
                 let (len, sees) = (t.len[rule] as usize, t.sees[rule] as usize);
                 let depth = self.states.len();
+                let goto = |from: u16| {
+                    let lhs = t.lhs[rule] as usize;
+                    entry(t, t.pgoto[lhs], from as usize).unwrap_or(t.defgoto[lhs]) as usize
+                };
+                if (len, sees) == (1, 0) {
+                    // An expression goes through a chain of such rules.
+                    state = goto(self.states[depth - 2]);
+                    self.states[depth - 1] = state as u16;
+                    continue;
+                }
                 let location = match len {
                     0 => self.locations[depth - 1].after(),
                     _ => self.locations[depth - len].to(self.locations[depth - 1]),
@@ -135,9 +146,7 @@ impl<V: Default> Stack<V> {
                 ) {
                     Ok(value) => {
                         self.pop(len);
-                        let lhs = t.lhs[rule] as usize;
-                        let from = self.states[depth - len - 1] as usize;
-                        state = entry(t, t.pgoto[lhs], from).unwrap_or(t.defgoto[lhs]) as usize;
+                        state = goto(self.states[depth - len - 1]);
                         self.push(state, value, location);
                         None
                     }

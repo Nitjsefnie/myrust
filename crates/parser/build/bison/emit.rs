@@ -277,7 +277,11 @@ pub fn emit(g: &Grammar) -> String {
     let see: Vec<i32> = g
         .rules
         .iter()
-        .map(|r| r.midrule.as_ref().unwrap_or(&r.rhs).len() as i32)
+        .map(|r| match (&r.midrule, &r.action, &r.rhs[..]) {
+            // The value stays where it is.
+            (None, None, [only]) if tags[*only] == tags[r.lhs] => 0,
+            _ => r.midrule.as_ref().unwrap_or(&r.rhs).len() as i32,
+        })
         .collect();
     array(&mut out, "YYLHS", "u16", &lhs);
     array(&mut out, "YYLEN", "u8", &len);
