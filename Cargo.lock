@@ -212,6 +212,8 @@ dependencies = [
  "errors",
  "handler",
  "item",
+ "mysys",
+ "parser",
  "session",
  "strings",
 ]
