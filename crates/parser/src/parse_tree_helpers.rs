@@ -10,11 +10,13 @@ use crate::lex_string::LexString;
 use crate::lex_user::LexUser;
 use crate::parse_location::Pos;
 use crate::parse_tree_column_attrs::*;
+use crate::parse_tree_ddl::*;
 use crate::parse_tree_dml::*;
 use crate::parse_tree_hints::PtHintList;
 use crate::parse_tree_items::*;
 use crate::parse_tree_node_base::Node;
 use crate::parse_tree_nodes::*;
+use crate::parse_tree_partitions::*;
 use crate::parse_tree_set::*;
 use crate::parse_tree_show::*;
 use crate::parse_tree_window::PtWindow;
@@ -479,6 +481,46 @@ pub(crate) fn replace(
     })
 }
 
+/// Whether a node of the expression is as asked, in the order of the text. What subqueries hold is left out.
+pub(crate) fn any_expr(e: &Expr, mut asked: impl FnMut(&PtExpr) -> bool) -> bool {
+    // A long sum is too deep for calls.
+    let mut open = vec![e];
+    while let Some(e) = open.pop() {
+        if asked(e) {
+            return true;
+        }
+        let first = open.len();
+        e.for_each_child(|child| open.push(child));
+        open[first..].reverse();
+    }
+    false
+}
+
+/// The first definition of a list, whose errors are shown from the parenthesis on.
+pub(crate) fn first_part_def_at(pos: Pos, mut list: Vec<PtPartDefinition>) -> Vec<PtPartDefinition> {
+    list[0].errpos = pos;
+    list
+}
+
+/// `PT_inline_index_definition`
+pub(crate) fn inline_index(
+    pos: Pos,
+    keytype: KeyType,
+    name: Option<LexString>,
+    type_: Option<HaKeyAlg>,
+    columns: Vec<PtKeyPartSpecification>,
+    options: Vec<PtIndexOption>,
+) -> Box<PtTableConstraintDef> {
+    Box::new(PtTableConstraintDef::InlineIndex(PtInlineIndexDefinition {
+        pos,
+        keytype,
+        name,
+        type_,
+        columns,
+        options,
+    }))
+}
+
 /// What the options of one `RESET` add to `LEX`.
 #[derive(Default)]
 pub struct ResetOptions {
@@ -581,6 +623,98 @@ impl Parser<'_> {
     /// `SET NEW.x = ...`, `SET OLD.x = ...` in a trigger.
     pub(crate) fn check_transition_variable(&self, _prefix: &[u8], _expr_pos: Pos, _has_expr: bool) -> Result<()> {
         Ok(())
+    }
+
+    /// `view_tail`: what is checked before the query.
+    pub(crate) fn view_name(&self, pos: Pos, if_not_exists: bool, column_names: &[LexString]) -> Result<()> {
+        if if_not_exists && self.create_view.mode != ViewCreateMode::CreateNew {
+            return Err(self.syntax_error_at(pos));
+        }
+        if self.create_json_duality_view && !column_names.is_empty() {
+            return Err(reported!(ER_JDV_INVALID_DEFINITION_COLUMN_LIST_NOT_SUPPORTED));
+        }
+        match column_names.iter().find(|name| check_column_name(name)) {
+            Some(name) => Err(reported!(ER_WRONG_COLUMN_NAME, c_str(name))),
+            None => Ok(()),
+        }
+    }
+
+    /// `PT_create_table_stmt`, and what its `make_cmd()` refuses.
+    pub(crate) fn create_table(
+        &mut self,
+        pos: Pos,
+        table_type: TableType,
+        only_if_not_exists: bool,
+        table_name: TableIdent,
+        definition: CreateTableDefinition,
+    ) -> Box<PtCreateTableStmt> {
+        if let CreateTableDefinition::Elements(elements) = &definition {
+            let checked = self
+                .check_table_elements(elements.opt_table_element_list.iter().flatten())
+                .and_then(|()| match &elements.opt_partitioning {
+                    Some(partitioning) => self.check_partition(partitioning),
+                    None => Ok(()),
+                });
+            if let Err(error) = checked {
+                self.defer_error(error);
+            }
+        }
+        Box::new(PtCreateTableStmt {
+            pos,
+            table_type,
+            only_if_not_exists,
+            table_name,
+            definition,
+        })
+    }
+
+    fn check_table_elements<'a>(&self, elements: impl IntoIterator<Item = &'a PtTableElement>) -> Result<()> {
+        elements.into_iter().try_for_each(|element| match element {
+            PtTableElement::Column(column) => self.check_field_def(&column.field_def),
+            PtTableElement::Constraint(_) => Ok(()),
+        })
+    }
+
+    /// `PT_alter_table_stmt`, and what its `make_cmd()` refuses.
+    pub(crate) fn alter_table(&mut self, stmt: PtAlterTableStmt) -> Box<PtAlterTableStmt> {
+        let checked = match &stmt.actions {
+            AlterTableActions::List(actions) => actions.iter().try_for_each(|action| match action {
+                PtDdlTableOption::AddColumn(column) => self.check_field_def(&column.field_def),
+                PtDdlTableOption::AddColumns(elements) => self.check_table_elements(elements),
+                PtDdlTableOption::ChangeColumn(change) => self.check_field_def(&change.field_def),
+                PtDdlTableOption::PartitionBy(partition) => self.check_partition(partition),
+                _ => Ok(()),
+            }),
+            AlterTableActions::Standalone(action) => match &**action {
+                PtAlterTableStandaloneAction::AddPartitionDefList { def_list: list, .. }
+                | PtAlterTableStandaloneAction::ReorganizePartitionInto { into: list, .. } => {
+                    self.check_part_def_list(list)
+                }
+                _ => Ok(()),
+            },
+        };
+        if let Err(error) = checked {
+            self.defer_error(error);
+        }
+        Box::new(stmt)
+    }
+
+    /// `LEX::expr_allows_subquery` is off: `PT_subquery::do_contextualize` refuses one.
+    pub(crate) fn no_subquery(&self, e: &Expr) -> Result<()> {
+        let mut found = None;
+        any_expr(e, |e| {
+            found = match &e.kind {
+                PtExprKind::SinglerowSubselect { subselect }
+                | PtExprKind::ExistsSubselect { subselect }
+                | PtExprKind::CompOpAll { subselect, .. }
+                | PtExprKind::InSubselect {
+                    subquery: subselect, ..
+                } => Some(subselect.pos),
+                _ => None,
+            };
+            found.is_some()
+        });
+        found.map_or(Ok(()), |pos| Err(self.syntax_error_at(pos)))
     }
 
     /// `sql_statement: END_OF_INPUT`

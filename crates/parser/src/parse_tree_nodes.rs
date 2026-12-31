@@ -478,7 +478,8 @@ pub struct LineSeparators {
     pub line_start: Option<PtString>,
 }
 
-fn set<T>(mine: &mut Option<T>, other: Option<T>) {
+/// What `other` has wins.
+pub(crate) fn set<T>(mine: &mut Option<T>, other: Option<T>) {
     if other.is_some() {
         *mine = other;
     }

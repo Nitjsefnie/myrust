@@ -1,10 +1,17 @@
 // Copyright (c) 2016, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/parse_tree_column_attrs.h.
 
-//! The type of a column.
+//! The type of a column, and what stands behind it.
 
+use crate::error::{ErrorArg, Message, Reported};
 use crate::lex_string::LexString;
 use crate::parse_location::Pos;
+use crate::parse_tree_ddl::{PtCheckConstraint, StorageMedia, merge_charset_and_collation};
+use crate::parse_tree_items::Expr;
+use crate::reported;
+use crate::sp_name::sp_check_name;
+use crate::sql_parse::Parser;
+use errors::*;
 use strings::{CharsetInfo, my_charset_bin};
 
 /// `enum_field_types`, those that a statement can ask for; the numbers are MySQL's.
@@ -169,4 +176,146 @@ impl From<Option<&'static CharsetInfo>> for CharsetWithOptBinary {
 pub struct Precision {
     pub length: Option<LexString>,
     pub dec: Option<LexString>,
+}
+
+/// `PT_field_def`, `PT_generated_field_def`
+#[derive(Debug)]
+pub struct PtFieldDef {
+    pub pos: Pos,
+    pub type_node: PtType,
+    /// `AS (expr) VIRTUAL`
+    pub generated: Option<PtGenerated>,
+    /// In the order of the text. Of two of a kind the last one counts: `effective_attrs`.
+    pub attrs: Vec<PtColumnAttr>,
+}
+
+#[derive(Debug)]
+pub struct PtGenerated {
+    pub expr: Expr,
+    /// `Virtual_or_stored`
+    pub is_stored: bool,
+}
+
+/// `column_format_type`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnFormatType {
+    Default,
+    Fixed,
+    Dynamic,
+}
+
+/// `PT_column_attr_base`
+#[derive(Debug)]
+pub struct PtColumnAttr {
+    pub pos: Pos,
+    pub kind: ColumnAttrKind,
+}
+
+/// The classes made from `PT_column_attr_base`.
+#[derive(Debug)]
+pub enum ColumnAttrKind {
+    Null,
+    NotNull,
+    /// `NOT SECONDARY`
+    Secondary,
+    Default(Expr),
+    /// `DEFAULT (expr)`
+    GeneratedDefaultVal(Expr),
+    MaskingPolicyName(LexString),
+    /// `ON UPDATE NOW(n)`
+    OnUpdate {
+        precision: u8,
+    },
+    AutoIncrement,
+    SerialDefaultValue,
+    PrimaryKey,
+    UniqueKey,
+    Comment(LexString),
+    Collate(&'static CharsetInfo),
+    ColumnFormat(ColumnFormatType),
+    StorageMedia(StorageMedia),
+    Srid(u32),
+    CheckConstraint(PtCheckConstraint),
+    /// `PT_constraint_enforcement_attr`: never in a list, the check before it takes it.
+    ConstraintEnforcement(bool),
+    EngineAttribute(LexString),
+    SecondaryEngineAttribute(LexString),
+    ExternalFormat(LexString),
+    Visibility(bool),
+}
+
+impl ColumnAttrKind {
+    /// `PT_field_def_base::is_overridden`: a later attribute of the kind replaces it.
+    fn can_be_overridden(&self) -> bool {
+        use ColumnAttrKind::*;
+        // Those of engines add up, checks too; two collations are an error.
+        !matches!(
+            self,
+            EngineAttribute(_) | SecondaryEngineAttribute(_) | ExternalFormat(_) | CheckConstraint(_) | Collate(_)
+        )
+    }
+}
+
+impl PtFieldDef {
+    /// The attributes that `contextualize_attrs` applies, in their order.
+    pub fn effective_attrs(&self) -> impl Iterator<Item = &PtColumnAttr> {
+        self.attrs.iter().enumerate().filter_map(|(i, attr)| {
+            let same = |later: &PtColumnAttr| {
+                std::mem::discriminant(&later.kind) == std::mem::discriminant(&attr.kind)
+                    && attr.kind.can_be_overridden()
+            };
+            (!self.attrs[i + 1..].iter().any(same)).then_some(attr)
+        })
+    }
+}
+
+/// `column_attribute_list: column_attribute_list column_attribute`: `[NOT] ENFORCED` belongs to the `CHECK` before it.
+pub(crate) fn add_column_attr(p: &Parser, list: &mut Vec<PtColumnAttr>, attr: PtColumnAttr) -> Result<(), Reported> {
+    match (attr.kind, list.last_mut()) {
+        (ColumnAttrKind::ConstraintEnforcement(enforced), Some(last)) => match &mut last.kind {
+            ColumnAttrKind::CheckConstraint(check) => check.is_enforced = enforced,
+            _ => return Err(p.syntax_error_at(attr.pos)),
+        },
+        (ColumnAttrKind::ConstraintEnforcement(_), None) => return Err(p.syntax_error_at(attr.pos)),
+        (kind, _) => list.push(PtColumnAttr { pos: attr.pos, kind }),
+    }
+    Ok(())
+}
+
+impl Parser<'_> {
+    /// `PT_field_def_base::do_contextualize`: what it refuses.
+    pub(crate) fn check_field_def(&self, field_def: &PtFieldDef) -> Result<(), Reported> {
+        let mut charset = field_def.type_node.charset;
+        let mut has_explicit_collation = false;
+        for attr in field_def.effective_attrs() {
+            if field_def.generated.is_some() {
+                let what = match attr.kind {
+                    ColumnAttrKind::Default(_) | ColumnAttrKind::GeneratedDefaultVal(_) => "DEFAULT",
+                    ColumnAttrKind::OnUpdate { .. } => "ON UPDATE",
+                    ColumnAttrKind::AutoIncrement => "AUTO_INCREMENT",
+                    ColumnAttrKind::SerialDefaultValue => "SERIAL DEFAULT VALUE",
+                    ColumnAttrKind::ColumnFormat(_) => "COLUMN_FORMAT",
+                    ColumnAttrKind::StorageMedia(_) => "STORAGE",
+                    _ => "",
+                };
+                if !what.is_empty() {
+                    return Err(reported!(ER_WRONG_USAGE, what, "generated column"));
+                }
+            }
+            match &attr.kind {
+                ColumnAttrKind::MaskingPolicyName(name) => sp_check_name(name)?,
+                ColumnAttrKind::Collate(_) if has_explicit_collation => {
+                    let message = Message::new(ER_INVALID_MULTIPLE_CLAUSES, vec!["COLLATE".into()]);
+                    let text = ErrorArg::Message(Box::new(message));
+                    return Err(self.lip.parse_error_at(attr.pos.raw.start, text));
+                }
+                ColumnAttrKind::Collate(collation) => {
+                    charset = Some(merge_charset_and_collation(charset, collation)?);
+                    has_explicit_collation = true;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 }

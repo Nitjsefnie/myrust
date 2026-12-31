@@ -5,9 +5,12 @@
 
 use crate::lex_string::LexString;
 use crate::lex_user::LexUser;
+use crate::parse_tree_admin::{Histogram, KeycacheTable, MiFlags};
+use crate::parse_tree_ddl::*;
 use crate::parse_tree_dml::*;
 use crate::parse_tree_items::{Args, Expr};
 use crate::parse_tree_nodes::{PtSelectStmt, PtSubquery, TableIdent};
+use crate::parse_tree_partitions::PtPartition;
 use crate::parse_tree_set::PtSet;
 use crate::parse_tree_show::{PtExplain, PtShow};
 use crate::sp_name::SpName;
@@ -97,7 +100,76 @@ pub enum Statement {
         prepared_stmt_name: LexString,
     },
 
+    // Tables, indexes, views, databases.
+    CreateTable(Box<PtCreateTableStmt>),
+    AlterTable(Box<PtAlterTableStmt>),
+    DropTable {
+        drop_temporary: bool,
+        drop_if_exists: bool,
+        tables: Vec<TableIdent>,
+    },
+    RenameTable(Vec<(TableIdent, TableIdent)>),
+    CreateIndex(Box<PtCreateIndexStmt>),
+    DropIndex(Box<PtDropIndexStmt>),
+    /// `CREATE VIEW`, `ALTER VIEW`
+    CreateView(Box<CreateView>),
+    DropView {
+        drop_if_exists: bool,
+        tables: Vec<TableIdent>,
+    },
+    CreateDatabase {
+        if_not_exists: bool,
+        name: LexString,
+        options: Box<DatabaseOptions>,
+    },
+    AlterDatabase {
+        /// `None`: the current one.
+        name: Option<LexString>,
+        options: Box<DatabaseOptions>,
+    },
+    DropDatabase {
+        drop_if_exists: bool,
+        name: LexString,
+    },
+    AnalyzeTable {
+        no_write_to_binlog: bool,
+        tables: Vec<TableIdent>,
+        histogram: Box<Histogram>,
+    },
+    CheckTable {
+        tables: Vec<TableIdent>,
+        options: MiFlags,
+    },
+    ChecksumTable {
+        tables: Vec<TableIdent>,
+        /// `T_QUICK`, `T_EXTEND`, or 0.
+        flags: u32,
+    },
+    OptimizeTable {
+        no_write_to_binlog: bool,
+        tables: Vec<TableIdent>,
+    },
+    RepairTable {
+        no_write_to_binlog: bool,
+        tables: Vec<TableIdent>,
+        options: MiFlags,
+    },
+    CacheIndex {
+        tables: Vec<KeycacheTable>,
+        key_cache_name: LexString,
+    },
+    LoadIndex {
+        tables: Vec<KeycacheTable>,
+    },
+
+    // Accounts.
+    RenameUser(Vec<(LexUser, LexUser)>),
+
     // The server.
+    /// `BINLOG '...'`
+    BinlogBase64Event {
+        binlog_stmt_arg: LexString,
+    },
     Flush {
         /// Bits `REFRESH_*`.
         type_: u32,
@@ -143,6 +215,8 @@ pub enum PartialTree {
     /// `GrammarSelector::Expression`, `DerivedExpr`, `MaskingExpr`, and `GeneratedColumn`.
     Expression(Expr),
     CommonTableExpr(PtSubquery),
+    /// `GrammarSelector::Partition`
+    Partition(Box<PtPartition>),
 }
 
 /// `role_enum`

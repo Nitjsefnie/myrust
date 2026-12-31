@@ -6,6 +6,8 @@
 use crate::bison::{Stack, Stop};
 use crate::client_charset::ClientCharset;
 use crate::error::{ErrorArg, Message, ParseError, Reported, Warning};
+use crate::lex_user::LexUser;
+use crate::parse_tree_ddl::{ViewAlgorithm, ViewCreateMode, ViewSuid};
 use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
 use crate::statement::Statement;
@@ -90,6 +92,15 @@ impl Default for ParserOptions<'_> {
     }
 }
 
+/// `LEX::create_view_*`, as far as they are read before the view's name.
+#[derive(Default)]
+pub(crate) struct ViewSettings {
+    pub mode: ViewCreateMode,
+    pub algorithm: ViewAlgorithm,
+    pub materialization: bool,
+    pub suid: ViewSuid,
+}
+
 /// What the actions of the grammar work on.
 pub(crate) struct Parser<'a> {
     pub lip: LexInputStream<'a>,
@@ -103,6 +114,9 @@ pub(crate) struct Parser<'a> {
     pub bootstrap_system_thread: bool,
     /// `LEX::contains_plaintext_password`
     pub contains_plaintext_password: bool,
+    /// `LEX::definer`, as given.
+    pub definer: Option<Box<LexUser>>,
+    pub create_view: ViewSettings,
     /// `LEX::query_tables` is not empty, for `FLUSH TABLES`.
     pub has_query_tables: bool,
     /// The first error of `make_cmd()`, which comes after a syntax error anywhere in the statement.
@@ -142,6 +156,8 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         create_json_duality_view: false,
         bootstrap_system_thread: options.bootstrap_system_thread,
         contains_plaintext_password: false,
+        definer: None,
+        create_view: ViewSettings::default(),
         has_query_tables: false,
         deferred: None,
         param_list: Vec::new(),

@@ -13,6 +13,8 @@ pub enum ErrorArg {
     Str(Box<[u8]>),
     /// The text of another message, `ER_THD(thd, code)`.
     Text(u32),
+    /// Another message with its arguments.
+    Message(Box<Message>),
 }
 
 impl From<&[u8]> for ErrorArg {
@@ -63,10 +65,20 @@ impl Message {
 
     /// The whole message in a language of `errors::LANGUAGES`.
     pub fn text_in(&self, language: &str) -> Vec<u8> {
-        let args: Vec<Arg> = self
+        let inner: Vec<Vec<u8>> = self
             .args
             .iter()
             .map(|arg| match arg {
+                ErrorArg::Message(message) => message.text_in(language),
+                _ => Vec::new(),
+            })
+            .collect();
+        let args: Vec<Arg> = self
+            .args
+            .iter()
+            .zip(&inner)
+            .map(|(arg, inner)| match arg {
+                ErrorArg::Message(_) => Arg::Str(inner),
                 ErrorArg::Int(n) => Arg::Int(*n),
                 ErrorArg::Uint(n) => Arg::Uint(*n),
                 ErrorArg::Str(s) => Arg::Str(s),

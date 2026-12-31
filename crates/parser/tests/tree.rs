@@ -108,6 +108,39 @@ fn errors_of_actions() {
         ("commit and chain release", "1064 near 'release'"),
         ("show parse_tree select 1", "1064 near 'parse_tree select 1'"),
         ("drop database a like 'b'", "1064 near 'like 'b''"),
+        ("create table t (a int enforced)", "1064 near ' enforced)'"),
+        (
+            "create table t (a char(1) collate utf8mb4_bin collate utf8mb4_bin)",
+            "1064 Multiple COLLATE clauses near 'collate utf8mb4_bin)'",
+        ),
+        (
+            "create table t (a int as (1) auto_increment)",
+            "1221 Incorrect usage of AUTO_INCREMENT and generated column",
+        ),
+        (
+            "create table t (a int) partition by range (a) (partition p, partition q)",
+            "1064 Syntax error: RANGE PARTITIONING requires definition of VALUES LESS THAN for each partition near '(partition p, partition q)'",
+        ),
+        (
+            "create table t (a int) partition by list (a) (partition p values in (maxvalue))",
+            "1064 Cannot use MAXVALUE as value in VALUES IN near 'maxvalue))'",
+        ),
+        (
+            "create table t (a int) partition by range columns (a) (partition p values less than (1,2))",
+            "1653 Inconsistency in usage of column lists for partitioning",
+        ),
+        (
+            "create table t (a int) partition by hash ((select 1))",
+            "1064 near '(select 1))'",
+        ),
+        (
+            "create table t (a int) partition by hash (rand())",
+            "1064 Constant, random or timezone-dependent expressions in (sub)partitioning function are not allowed near 'rand())'",
+        ),
+        (
+            "alter database d charset latin1 charset utf8mb4",
+            "1302 Conflicting declarations",
+        ),
     ] {
         let message = parse(text.as_bytes(), &ParserOptions::default()).unwrap_err().message;
         let said = String::from_utf8(message.to_text()).unwrap();
@@ -201,4 +234,79 @@ fn nothing_at_the_start_of_the_server() {
     assert_eq!(parse(b" ", &options).unwrap_err().message.code, errors::ER_EMPTY_QUERY);
     options.bootstrap_system_thread = true;
     assert!(matches!(parse(b" ", &options).unwrap().statement, Statement::Empty));
+}
+
+#[test]
+fn nodes_of_ddl() {
+    for (text, part) in [
+        (
+            "create temporary table if not exists d.t (a int not null default 1 unique, key k using hash (a desc, (a+1)))",
+            "Constraint(InlineIndex(",
+        ),
+        (
+            "create table t (a int check (a > 1) not enforced)",
+            "is_enforced: false",
+        ),
+        (
+            "create table t (a varchar(3) collate utf8mb4_bin as (1) stored comment 'x')",
+            "is_stored: true }), attrs: [PtColumnAttr",
+        ),
+        (
+            "create table t (a int, foreign key f (a) references b.u (x) on delete set null)",
+            "ref_list: [\"x\"], fk_match_option: Undef, fk_update_opt: Undef, fk_delete_opt: SetNull",
+        ),
+        (
+            "create table t engine=innodb row_format=dynamic, max_rows 5 ignore select 1 a",
+            "opt_create_table_options: [Engine(\"innodb\"), RowFormat(Dynamic), MaxRows(5)], opt_partitioning: None, on_duplicate: IgnoreDup",
+        ),
+        (
+            "create table t like a.b",
+            "definition: Like(TableIdent { db: Some(\"a\"), table: \"b\" })",
+        ),
+        (
+            "create table t (a int) partition by range (a) subpartition by key (a) (partition p values less than maxvalue (subpartition s1 comment 'x'))",
+            "values: LessThan(None)",
+        ),
+        (
+            "alter table t add a int first, drop primary key, algorithm=inplace, lock none, rename to u, comment 'c'",
+            "flags: AlterFlags { algo: Some(Inplace), lock: Some(None), validation: None }",
+        ),
+        (
+            "alter table t convert to character set default",
+            "ConvertToCharset { charset: None, collation: None }",
+        ),
+        (
+            "alter table t check partition p1, p2 quick for upgrade",
+            "options: MiFlags { flags: 32768, sql_flags: 2 }",
+        ),
+        (
+            "alter table t algorithm copy, add partition partitions 3",
+            "AddPartitionNum { no_write_to_binlog: false, num_parts: 3 }",
+        ),
+        (
+            "create or replace algorithm=merge definer=a@b sql security invoker view v (x) as select 1 with local check option",
+            "mode: CreateOrReplace, algorithm: Merge, materialization: false, suid: Invoker",
+        ),
+        (
+            "create database d collate latin1_bin encryption 'y'",
+            "used_default_collate: true, encrypt_type: Some(\"y\")",
+        ),
+        ("alter database read only 1", "name: None, options: DatabaseOptions"),
+        (
+            "create fulltext index i on t (a(5)) with parser p lock=shared",
+            "options: [FulltextIndexParserName(\"p\")], flags: AlterFlags { algo: None, lock: Some(Shared)",
+        ),
+        (
+            "analyze local table t update histogram on a, b with 7 buckets auto update",
+            "Buckets { num_buckets: 7, auto_update: true }",
+        ),
+        (
+            "load index into cache t partition (all) key (primary) ignore leaves",
+            "partition: All",
+        ),
+        ("rename table a to b.c, d to e", "RenameTable([(TableIdent"),
+    ] {
+        let shown = format!("{:?}", statement(text));
+        assert!(shown.contains(part), "{text}: {shown}");
+    }
 }
