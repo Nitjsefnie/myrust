@@ -57,6 +57,7 @@ fn store_value(cx: &mut EvalContext, me: &ItemBase, column: ItemId, value: &Cach
         CachedValue::Date(v) => field.store_date(thd, row, *v),
         CachedValue::Time(v) => field.store_time(thd, row, *v, me.decimals),
         CachedValue::Datetime(v) => field.store_datetime(thd, row, v, me.decimals),
+        CachedValue::Json(v) => field.store_json(thd, row, json::JsonRef::Dom(v)),
     };
     thd.check_error()
 }
