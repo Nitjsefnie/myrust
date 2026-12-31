@@ -34,6 +34,7 @@ NO_RESULT = "the runner gave no result"
 RESULT = re.compile(
     r"^\[\s*\d+%\]\s+(?P<test>[\w\-/]+\.[\w.\-]+)(?:\s+(?P<combination>'[^']*'))?\s+(?:w\d+\s+)?"
     r"\[ (?P<status>[\w-]+) \]\s*(?P<ms>\d+)?\s*(?P<comment>.*)$")
+FULL = re.compile(r"No space left on device|\berrno: 28\b")
 STATUS = {"pass": "pass", "retry-pass": "pass", "fail": "fail", "retry-fail": "fail", "skipped": "skip",
           "disabled": "skip"}
 
@@ -67,8 +68,8 @@ def prepare(base, mysqld):
     subprocess.run([*(["sudo"] if os.geteuid() else []), "chown", "-R", "1000:1000", base], check=True)
 
 
-def mtr(base, lists, memory, *options):
-    """The runner, in the container both servers are measured in, as an ordinary user."""
+def mtr(base, lists, memory, on_disk, *options):
+    """The runner, in the container both servers are measured in, as an ordinary user, with its files in memory or on the disk."""
     if not subprocess.run(["docker", "images", "-q", IMAGE], capture_output=True, check=True).stdout:
         subprocess.run(["docker", "build", "-q", "-t", IMAGE, HERE / "image"], check=True)
     command = ["docker", "run", "--rm", "--name", f"myrust-mtr-{os.getpid()}", "--init", "--memory", memory,
@@ -76,7 +77,8 @@ def mtr(base, lists, memory, *options):
                "--mount", "type=tmpfs,destination=/var/mtr,tmpfs-mode=1777",
                # MySQL warns about a container's limits and a refused NUMA policy, and a warning fails a test.
                "--cap-add", "SYS_NICE", "--mount", "type=tmpfs,destination=/sys/fs/cgroup,ro"]
-    command += ["-v", f"{lists}:/lists:ro", "-w", "/base/mysql-test", IMAGE, "./mtr", "--vardir=/var/mtr/v"]
+    command += ["-v", f"{lists}:/lists:ro", "-w", "/base/mysql-test", IMAGE, "./mtr",
+                f"--vardir={'/home/mysql/v' if on_disk else '/var/mtr/v'}"]
     return subprocess.Popen([*command, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace")
 
@@ -154,16 +156,18 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
     lists = out.parent / f"{out.name}.lists"
     lists.mkdir(exist_ok=True)
     with open(f"{out}.log", "w", buffering=1) as log:
-        left = tests
+        left, on_disk = tests, False
         while left:
+            full = False
             for chosen in selections(left, lists):
-                p = mtr(base, lists, memory, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
+                p = mtr(base, lists, memory, on_disk, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
                         # What it keeps of failed tests fills the memory that the servers need.
                         "--max-save-datadir=1", "--max-save-core=0",
                         f"--parallel={parallel}", f"--testcase-timeout={timeout}", "--suite-timeout=330")
                 assert p.stdout  # a pipe, as mtr() asks for one
                 for line in p.stdout:
                     log.write(line)
+                    full = full or bool(FULL.search(line))
                     m = RESULT.match(line)
                     if m and m["status"] in STATUS:
                         key = m["test"], (m["combination"] or "").strip("'")
@@ -177,6 +181,10 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
             if len(again) == len(left):
                 break
             left = again
+            if full and not on_disk:
+                # The files of a few tests are larger than the memory, and fail those that run beside them, too.
+                on_disk = True
+                left = sorted({*left, *(test for (test, _), r in results.items() if r[0] == "fail")} & {*tests})
     for t in left:
         results[t, ""] = "fail", "0", NO_RESULT
     with open(out, "w") as f:
