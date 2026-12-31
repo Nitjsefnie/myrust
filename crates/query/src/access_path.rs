@@ -3,8 +3,10 @@
 
 //! The plan of a query: a tree in which each node says how rows are made from those of its children.
 
+use crate::Lex;
 use crate::iterators::*;
-use item::ItemId;
+use crate::pack_rows::TableCollection;
+use item::{ItemId, OpenTables, QueryBlockId, TableId};
 
 #[derive(Clone, Debug)]
 pub struct AccessPath {
@@ -21,6 +23,21 @@ pub enum AccessPathKind {
     /// No row at all, for the reason that EXPLAIN shows.
     ZeroRows {
         cause: &'static str,
+        /// The tables that need not be read therefore (`child`).
+        pruned_tables: Vec<TableId>,
+    },
+    /// One row all the same: the aggregates of no row.
+    ZeroRowsAggregated {
+        cause: &'static str,
+    },
+    TableScan {
+        table: TableId,
+    },
+    IndexScan {
+        table: TableId,
+        idx: u32,
+        use_order: bool,
+        reverse: bool,
     },
     /// One row that reads nothing: a query without tables.
     FakeSingleRow,
@@ -36,6 +53,9 @@ pub enum AccessPathKind {
         count_all_rows: bool,
         reject_multiple_rows: bool,
     },
+    Aggregate {
+        child: Box<AccessPath>,
+    },
 }
 
 impl AccessPath {
@@ -50,7 +70,26 @@ impl AccessPath {
 
     /// `NewZeroRowsAccessPath`
     pub fn zero_rows(cause: &'static str) -> AccessPath {
-        AccessPath::new(AccessPathKind::ZeroRows { cause }, 0.0)
+        let kind = AccessPathKind::ZeroRows {
+            cause,
+            pruned_tables: Vec::new(),
+        };
+        AccessPath::new(kind, 0.0)
+    }
+
+    /// `NewZeroRowsAggregatedAccessPath`
+    pub fn zero_rows_aggregated(cause: &'static str) -> AccessPath {
+        AccessPath::new(AccessPathKind::ZeroRowsAggregated { cause }, 1.0)
+    }
+
+    /// `NewTableScanAccessPath`
+    pub fn table_scan(table: TableId) -> AccessPath {
+        AccessPath::new(AccessPathKind::TableScan { table }, -1.0)
+    }
+
+    /// `NewAggregateAccessPath`
+    pub fn aggregate(self) -> AccessPath {
+        AccessPath::new(AccessPathKind::Aggregate { child: Box::new(self) }, -1.0)
     }
 
     /// `NewFakeSingleRowAccessPath`
@@ -100,14 +139,34 @@ impl AccessPath {
         path
     }
 
-    /// `CreateIteratorFromAccessPath`
-    pub fn create_iterator(&self) -> Box<dyn RowIterator> {
+    /// `CreateIteratorFromAccessPath`; `block` is the query whose JOIN it belongs to.
+    pub fn create_iterator(&self, lex: &Lex, tables: &OpenTables, block: QueryBlockId) -> Box<dyn RowIterator> {
+        let make = |child: &AccessPath| child.create_iterator(lex, tables, block);
         match &self.kind {
-            AccessPathKind::ZeroRows { .. } => Box::new(ZeroRowsIterator),
+            AccessPathKind::ZeroRows { pruned_tables, .. } => Box::new(ZeroRowsIterator {
+                pruned_tables: pruned_tables.clone(),
+            }),
+            AccessPathKind::ZeroRowsAggregated { .. } => Box::new(ZeroRowsAggregatedIterator {
+                tables: lex[block].leaf_tables.clone(),
+                fields: lex[block].fields.clone(),
+                has_row: false,
+            }),
+            AccessPathKind::TableScan { table } => Box::new(TableScanIterator { table: *table }),
+            AccessPathKind::IndexScan {
+                table,
+                idx,
+                use_order,
+                reverse,
+            } => Box::new(IndexScanIterator {
+                table: *table,
+                idx: *idx,
+                use_order: *use_order,
+                reverse: *reverse,
+                is_covering: lex[*table].covering_keys >> idx & 1 != 0,
+                first: true,
+            }),
             AccessPathKind::FakeSingleRow => Box::new(FakeSingleRowIterator::default()),
-            AccessPathKind::Filter { child, condition } => {
-                Box::new(FilterIterator::new(child.create_iterator(), *condition))
-            }
+            AccessPathKind::Filter { child, condition } => Box::new(FilterIterator::new(make(child), *condition)),
             AccessPathKind::LimitOffset {
                 child,
                 limit,
@@ -115,12 +174,43 @@ impl AccessPath {
                 count_all_rows,
                 reject_multiple_rows,
             } => Box::new(LimitOffsetIterator::new(
-                child.create_iterator(),
+                make(child),
                 *limit,
                 *offset,
                 *count_all_rows,
                 *reject_multiple_rows,
             )),
+            AccessPathKind::Aggregate { child } => {
+                let join = lex[block].join.as_ref().expect("the query was optimized");
+                Box::new(AggregateIterator::new(
+                    make(child),
+                    join.implicit_grouping,
+                    join.sum_funcs.clone(),
+                    &join.group_fields,
+                    lex[block].fields.clone(),
+                    lex[block].leaf_tables.clone(),
+                    child.collect_tables(lex, tables),
+                ))
+            }
         }
+    }
+
+    /// `GetUsedTables`: the tables whose rows it gives, in the order of the plan.
+    pub fn used_tables(&self, out: &mut Vec<TableId>) {
+        match &self.kind {
+            AccessPathKind::TableScan { table } | AccessPathKind::IndexScan { table, .. } => out.push(*table),
+            AccessPathKind::ZeroRows { pruned_tables, .. } => out.extend(pruned_tables),
+            AccessPathKind::FakeSingleRow | AccessPathKind::ZeroRowsAggregated { .. } => {}
+            AccessPathKind::Filter { child, .. }
+            | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Aggregate { child } => child.used_tables(out),
+        }
+    }
+
+    fn collect_tables(&self, lex: &Lex, tables: &OpenTables) -> TableCollection {
+        let mut used = Vec::new();
+        self.used_tables(&mut used);
+        let used: Vec<_> = used.into_iter().map(|t| (t, lex[t].map, false)).collect();
+        TableCollection::new(tables, &used, false, 0)
     }
 }

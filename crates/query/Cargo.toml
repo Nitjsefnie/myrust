@@ -16,5 +16,8 @@ protocol.workspace = true
 session.workspace = true
 strings.workspace = true
 
+[dev-dependencies]
+heap.workspace = true
+
 [lints]
 workspace = true

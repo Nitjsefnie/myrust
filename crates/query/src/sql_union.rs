@@ -26,7 +26,7 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn take_root(&self, expression: QueryExpressionId) -> Box<dyn RowIterator> {
+    fn take_root(&self, tables: &OpenTables, expression: QueryExpressionId) -> Box<dyn RowIterator> {
         let place = expression.0 as usize;
         let mut roots = self.roots.borrow_mut();
         if roots.len() <= place {
@@ -34,7 +34,9 @@ impl<'a> Executor<'a> {
         }
         roots[place].take().unwrap_or_else(|| {
             let path = self.lex[expression].root_access_path.as_ref();
-            path.expect("the query was optimized").create_iterator()
+            let block = self.lex[expression].query_blocks[0];
+            path.expect("the query was optimized")
+                .create_iterator(self.lex, tables, block)
         })
     }
 
@@ -56,13 +58,30 @@ impl<'a> Executor<'a> {
         result.start_execution(thd)?;
         result.send_result_set_metadata(thd, items, fields, SEND_NUM_ROWS | SEND_EOF)?;
         thd.da().current_row_for_condition = 1;
-        let mut root = self.take_root(expression);
+        let mut root = self.take_root(tables, expression);
         let cx = &mut EvalContext {
             thd,
             items,
             tables,
             services: self,
         };
+        let done = self.send_rows(cx, &mut *root, fields, result);
+        // What the destructors of the iterators do.
+        for table in cx.tables.tables.iter_mut().flatten() {
+            let _ = table.ha_index_or_rnd_end();
+            table.set_keyread(false);
+        }
+        done?;
+        result.send_eof(cx.thd)
+    }
+
+    fn send_rows(
+        &self,
+        cx: &mut EvalContext,
+        root: &mut dyn RowIterator,
+        fields: &[ItemId],
+        result: &mut dyn QueryResult,
+    ) -> Result<(), Reported> {
         root.init(cx)?;
         let mut send_records = 0;
         while root.read(cx)? {
@@ -74,7 +93,7 @@ impl<'a> Executor<'a> {
         }
         cx.thd.check_error()?;
         cx.thd.current_found_rows = send_records + root.skipped_rows();
-        result.send_eof(cx.thd)
+        Ok(())
     }
 
     /// The rows of a subquery, each given to `row`, until that returns `false`.
@@ -84,7 +103,7 @@ impl<'a> Executor<'a> {
         expression: QueryExpressionId,
         row: &mut dyn FnMut(&mut EvalContext) -> Result<bool, Reported>,
     ) -> Result<(), Reported> {
-        let mut root = self.take_root(expression);
+        let mut root = self.take_root(cx.tables, expression);
         // It is put back after an error, too: a handler may make the error a warning, and the subquery is asked again.
         let mut run = || {
             root.init(cx)?;

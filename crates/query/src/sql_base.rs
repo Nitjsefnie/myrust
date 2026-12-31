@@ -293,6 +293,17 @@ impl Resolver<'_> {
         let map = self.lex[table].map;
         let nullable = self.lex[table].nullable;
         self.items.set_field(item, table, &self.tables[table], field_index);
+        let t = &self.lex[table];
+        if let ItemKind::Field(f) = &mut self.items[item].kind {
+            let field = &self.tables[table].share.fields[field_index as usize];
+            f.ident.table_name = Some(t.alias.clone());
+            f.ident.db_name = Some(t.db.clone());
+            let origin = |own: &[u8], column: &str| Some(if t.is_derived() { column.as_bytes() } else { own }.into());
+            f.ident.orig_db_name = origin(&t.db, &field.db_name);
+            f.ident.orig_table_name = origin(&t.table_name, &field.table_name);
+            f.ident.orig_field_name = Some(field.field_name.as_bytes().into());
+            f.ident.alias_name_used = t.is_alias;
+        }
         let base = &mut self.items[item].base;
         base.used_tables = map;
         base.not_null_tables = map;

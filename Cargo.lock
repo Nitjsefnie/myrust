@@ -322,6 +322,7 @@ version = "0.0.0"
 dependencies = [
  "errors",
  "handler",
+ "heap",
  "item",
  "mysys",
  "parser",

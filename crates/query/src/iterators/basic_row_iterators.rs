@@ -1,10 +1,12 @@
 // Copyright (c) 2018, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/iterators/basic_row_iterators.h.
+// Ported from MySQL 9.7.4, sql/iterators/basic_row_iterators.h, sql/iterators/basic_row_iterators.cc, sql/iterators/row_iterator.h.
 
 //! Iterators that have no other below them.
 
 use super::RowIterator;
-use item::EvalContext;
+use errors::HaError;
+use handler::{HaResult, Inited};
+use item::{EvalContext, ItemId, ItemKind, TableId};
 use session::Reported;
 
 /// `FakeSingleRowIterator`: one row, which reads no table.
@@ -25,8 +27,10 @@ impl RowIterator for FakeSingleRowIterator {
     fn unlock_row(&mut self, _: &mut EvalContext) {}
 }
 
-/// `ZeroRowsIterator`
-pub struct ZeroRowsIterator;
+/// `ZeroRowsIterator`. The tables are those that the plan does not read since there is no row.
+pub struct ZeroRowsIterator {
+    pub pruned_tables: Vec<TableId>,
+}
 
 impl RowIterator for ZeroRowsIterator {
     fn init(&mut self, _: &mut EvalContext) -> Result<(), Reported> {
@@ -35,6 +39,148 @@ impl RowIterator for ZeroRowsIterator {
     fn read(&mut self, _: &mut EvalContext) -> Result<bool, Reported> {
         Ok(false)
     }
-    fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}
+    fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
+        for &table in &self.pruned_tables {
+            set_null_row(cx, table, null_row);
+        }
+    }
     fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
+
+/// `ZeroRowsAggregatedIterator`: the one row of an aggregation that has no row to aggregate.
+pub struct ZeroRowsAggregatedIterator {
+    pub tables: Vec<TableId>,
+    pub fields: Vec<ItemId>,
+    pub has_row: bool,
+}
+
+impl RowIterator for ZeroRowsAggregatedIterator {
+    fn init(&mut self, _: &mut EvalContext) -> Result<(), Reported> {
+        self.has_row = true;
+        Ok(())
+    }
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        if !std::mem::take(&mut self.has_row) {
+            return Ok(false);
+        }
+        self.tables.iter().for_each(|&t| cx.tables[t].set_null_row());
+        self.fields.iter().for_each(|&f| no_rows_in_result(cx, f));
+        Ok(true)
+    }
+    fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {
+        unreachable!("an aggregation is no table of a join");
+    }
+    fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
+
+/// `Item::no_rows_in_result`
+pub(super) fn no_rows_in_result(cx: &mut EvalContext, item: ItemId) {
+    if let ItemKind::Sum(sum) = &cx.items[item].kind {
+        sum.imp.clear();
+    }
+}
+
+pub(super) fn set_null_row(cx: &mut EvalContext, table: TableId, null_row: bool) {
+    let table = &mut cx.tables[table];
+    if null_row {
+        table.set_null_row();
+    } else {
+        table.reset_null_row();
+    }
+}
+
+/// `TableRowIterator::HandleError`: `false` where there is no more row; an error is reported.
+pub(super) fn handle_error(cx: &mut EvalContext, table: TableId, read: HaResult<()>) -> Result<bool, Reported> {
+    let Err(error) = read else {
+        return Ok(true);
+    };
+    cx.thd.check_killed()?;
+    if matches!(error, HaError::END_OF_FILE | HaError::KEY_NOT_FOUND) {
+        cx.tables[table].set_no_row();
+        return Ok(false);
+    }
+    Err(cx.tables[table].print_error(cx.thd, error))
+}
+
+/// Reports an error of a call that is no read.
+pub(super) fn check(cx: &mut EvalContext, table: TableId, result: HaResult<()>) -> Result<(), Reported> {
+    result.map_err(|error| cx.tables[table].print_error(cx.thd, error))
+}
+
+/// What `TableRowIterator` does for every iterator over one table.
+macro_rules! table_row_iterator {
+    () => {
+        fn set_null_row_flag(&mut self, cx: &mut item::EvalContext, null_row: bool) {
+            $crate::iterators::basic_row_iterators::set_null_row(cx, self.table, null_row);
+        }
+        fn unlock_row(&mut self, cx: &mut item::EvalContext) {
+            cx.tables[self.table].file.unlock_row();
+        }
+    };
+}
+
+/// `TableScanIterator`: all rows, in the order the engine has them.
+pub struct TableScanIterator {
+    pub table: TableId,
+}
+
+impl RowIterator for TableScanIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let table = &mut cx.tables[self.table];
+        // `empty_record`
+        table.restore_default_values();
+        let nulls = table.share.null_bytes as usize;
+        table.record[0].buf[..nulls].fill(0xff);
+        let result = table.ha_rnd_init(cx.thd, true);
+        check(cx, self.table, result)
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        loop {
+            match cx.tables[self.table].ha_rnd_next(cx.thd) {
+                Ok(()) => return Ok(true),
+                Err(HaError::RECORD_DELETED) => cx.thd.check_killed()?,
+                read => return handle_error(cx, self.table, read),
+            }
+        }
+    }
+    table_row_iterator!();
+}
+
+/// `IndexScanIterator`: all rows in the order of an index, or against it.
+pub struct IndexScanIterator {
+    pub table: TableId,
+    pub idx: u32,
+    pub use_order: bool,
+    pub reverse: bool,
+    /// The index has all columns that are read (`covering_keys`).
+    pub is_covering: bool,
+    pub first: bool,
+}
+
+impl RowIterator for IndexScanIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let table = &mut cx.tables[self.table];
+        if table.state.inited == Inited::None {
+            if self.is_covering {
+                table.set_keyread(true);
+            }
+            let result = table.ha_index_init(cx.thd, self.idx, self.use_order);
+            check(cx, self.table, result)?;
+        }
+        self.first = true;
+        Ok(())
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let table = &mut cx.tables[self.table];
+        let read = match (std::mem::take(&mut self.first), self.reverse) {
+            (true, false) => table.ha_index_first(cx.thd),
+            (false, false) => table.ha_index_next(cx.thd),
+            (true, true) => table.ha_index_last(cx.thd),
+            (false, true) => table.ha_index_prev(cx.thd),
+        };
+        handle_error(cx, self.table, read)
+    }
+    table_row_iterator!();
 }

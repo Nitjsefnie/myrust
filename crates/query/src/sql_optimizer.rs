@@ -6,7 +6,7 @@
 
 use crate::sql_union::Executor;
 use crate::{AccessPath, Resolver};
-use item::{EvalContext, ItemId, QueryBlockId, QueryExpressionId};
+use item::{EvalContext, ItemId, ItemKind, QueryBlockId, QueryExpressionId};
 use session::Reported;
 use session::query_options::OPTION_FOUND_ROWS;
 
@@ -25,6 +25,12 @@ pub struct Join {
     pub best_rowcount: u64,
     pub best_read: f64,
     pub root_access_path: Option<AccessPath>,
+    pub grouped: bool,
+    pub implicit_grouping: bool,
+    /// `sum_funcs`: the aggregates that the rows of this query are added to.
+    pub sum_funcs: Vec<ItemId>,
+    /// `group_fields`: the expressions a new value of which begins a group.
+    pub group_fields: Vec<ItemId>,
 }
 
 impl Resolver<'_> {
@@ -107,6 +113,8 @@ impl Resolver<'_> {
             where_cond: b.where_cond,
             having_cond: b.having_cond,
             select_limit: limit,
+            grouped: b.is_explicitly_grouped(),
+            implicit_grouping: b.is_implicitly_grouped(),
             calc_found_rows: b.active_options & OPTION_FOUND_ROWS != 0 && limit != HA_POS_ERROR,
             ..Default::default()
         };
@@ -122,16 +130,22 @@ impl Resolver<'_> {
         if self.is_impossible(&mut join.having_cond)? {
             return self.zero_rows(join, block, "Impossible HAVING");
         }
-        if self.lex[block].has_tables() {
-            return Err(self.not_supported("a query that reads tables"));
+        let b = &self.lex[block];
+        if b.leaf_tables.len() > 1 || b.has_tables() && (b.is_explicitly_grouped() || b.is_distinct() || b.is_ordered())
+        {
+            return Err(self.not_supported("a join, GROUP BY, DISTINCT or ORDER BY of a table"));
         }
-        if self.lex[block].is_implicitly_grouped() {
-            return Err(self.not_supported("aggregate functions"));
-        }
+        self.make_sum_func_list(block, &mut join);
         join.best_rowcount = 1;
-        let mut path = AccessPath::fake_single_row();
+        let mut path = match self.lex[block].leaf_tables.first() {
+            Some(&table) => AccessPath::table_scan(table),
+            None => AccessPath::fake_single_row(),
+        };
         if let Some(condition) = join.where_cond {
             path = path.filter(condition);
+        }
+        if join.implicit_grouping {
+            path = path.aggregate();
         }
         join.root_access_path = Some(self.attach_having_and_limit(expression, &join, path));
         Ok(join)
@@ -155,13 +169,24 @@ impl Resolver<'_> {
 
     /// `create_access_paths_for_zero_rows`
     fn zero_rows(&mut self, mut join: Join, block: QueryBlockId, cause: &'static str) -> Result<Join, Reported> {
-        if self.lex[block].is_implicitly_grouped() {
-            // One row is sent although none was found (`ZERO_ROWS_AGGREGATED`).
-            return Err(self.not_supported("an aggregation without rows"));
-        }
         join.zero_result_cause = Some(cause);
-        join.root_access_path = Some(AccessPath::zero_rows(cause));
+        // `send_row_on_empty_set`
+        join.root_access_path = Some(if join.implicit_grouping && cause != "Impossible HAVING" {
+            let expression = self.lex[block].master.expect("it is part of a query");
+            self.attach_having_and_limit(expression, &join, AccessPath::zero_rows_aggregated(cause))
+        } else {
+            AccessPath::zero_rows(cause)
+        });
         Ok(join)
+    }
+
+    /// `JOIN::make_sum_func_list`
+    fn make_sum_func_list(&self, block: QueryBlockId, join: &mut Join) {
+        let is_own = |&id: &ItemId| {
+            matches!(&self.items[id].kind,
+                ItemKind::Sum(s) if s.window.is_none() && s.aggr_query_block.is_none_or(|b| b == block))
+        };
+        join.sum_funcs = self.lex[block].fields.iter().copied().filter(is_own).collect();
     }
 
     /// `attach_access_paths_for_having_qualify_limit`
