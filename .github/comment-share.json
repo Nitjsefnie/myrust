@@ -51,13 +51,17 @@
     404,
     1154
   ],
-  "crates/session/src/lib.rs": [
-    168,
-    449
+  "crates/session/src/security_ctx.rs": [
+    521,
+    1302
   ],
-  "crates/session/src/system_variables.rs": [
-    182,
-    540
+  "crates/session/src/sql_locale.rs": [
+    418,
+    913
+  ],
+  "crates/session/src/sys_str.rs": [
+    239,
+    746
   ],
   "crates/strings/src/charset_info.rs": [
     1282,
