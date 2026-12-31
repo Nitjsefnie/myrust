@@ -762,7 +762,7 @@ impl Items {
                 FieldKind::Enum { typelib, .. } | FieldKind::Set { typelib, .. } => Some(typelib),
                 _ => None,
             },
-            ItemKind::Func(f) => f.args[f.imp.typelib_args()].iter().find_map(|&a| self.typelib(a)),
+            ItemKind::Func(f) => f.imp.typelib_args(&f.args).iter().find_map(|&a| self.typelib(a)),
             ItemKind::Sum(s) if s.imp.keep_field_type() => self.typelib(s.args[0]),
             ItemKind::TypeHolder(a) => self.typelib(*a),
             _ => None,
@@ -859,6 +859,18 @@ impl Items {
             _ => FieldType::Varchar,
         };
         id
+    }
+
+    /// `Item::cleanup` for the whole statement: its execution is over. Types and tables stay.
+    pub fn cleanup(&self) {
+        for id in (0..self.len()).map(ItemId) {
+            match &self[id].kind {
+                ItemKind::Func(f) => f.imp.cleanup(),
+                ItemKind::Cache(_) => self.clear_cache(id),
+                ItemKind::Subselect(s) => s.assigned.set(false),
+                _ => {}
+            }
+        }
     }
 
     /// `Item_cache::clear`: the value is asked for again.

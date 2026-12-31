@@ -103,6 +103,11 @@ impl EvalContext<'_> {
     }
 
     pub fn date_to_string(&mut self, d: DateVal, out: &mut SqlString) {
+        if d.year() > 9999 {
+            // What stands for no date in LEAST and GREATEST.
+            let text = format!("{}-{:02}-{:02}", d.year(), d.month(), d.day());
+            return out.copy_from(text.as_bytes(), my_charset_numeric);
+        }
         let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
         let len = d.to_string(&mut buf);
         out.copy_from(&buf[..len], my_charset_numeric);

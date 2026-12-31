@@ -3,12 +3,12 @@
 #![allow(dead_code)]
 
 use handler::{BINARY_FLAG, FieldType, NOT_NULL_FLAG, UNSIGNED_FLAG};
-use item::item_cmpfunc::*;
-use item::item_create::{create_native, create_temporal_literal, find_native_function_builder};
-use item::item_func::{ItemFuncMinus, ItemFuncPlus};
 use item::*;
+use protocol::{Net, Protocol, Vio, VioType};
 use session::{Reported, Thd};
-use strings::my_charset_utf8mb4_0900_ai_ci;
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The expressions of the tests have no names.
 pub struct NoNames;
@@ -23,7 +23,10 @@ impl NameResolver for NoNames {
         item: &mut ItemId,
     ) -> Result<(), Reported> {
         let table = &tables[TableId(0)];
-        let name = items[*item].base.item_name.as_bytes();
+        let ItemKind::Field(ItemField { ident, .. }) = &items[*item].kind else {
+            unreachable!("only columns have names");
+        };
+        let name = &*ident.field_name;
         let found = table.share.fields.iter().position(|f| f.field_name.as_bytes() == name);
         let index = found.expect("the column is in the table");
         items.set_field(*item, TableId(0), table, index as u16);
@@ -54,337 +57,83 @@ impl NameResolver for NoNames {
     }
 }
 
-/// Reads an expression of the tests, with the precedence of MySQL's grammar, and makes its items: what crate `query` does from the parse tree.
-pub struct ExpressionParser<'a, 'b> {
-    cx: &'a mut ResolveContext<'b>,
-    tokens: Vec<String>,
-    at: usize,
+/// The items of an expression, as the parser and `itemize` of crate `query` make them; not resolved.
+pub fn parse(thd: &mut Thd, items: &mut Items, tables: &mut OpenTables, expression: &str) -> Result<ItemId, Reported> {
+    let text = format!("SELECT {expression} AS v");
+    thd.set_query(Some(text.as_bytes().into()));
+    let options = parser::ParserOptions {
+        sql_mode: thd.variables.sql_mode,
+        ..Default::default()
+    };
+    let parsed = parser::parse(text.as_bytes(), &options);
+    let parsed = parsed.unwrap_or_else(|e| panic!("{expression}: {:?}", e.message.code));
+    let parser::Statement::Select(select) = parsed.statement else {
+        panic!("{expression} is no expression");
+    };
+    let mut lex = query::Lex {
+        text: text.as_bytes().into(),
+        yacc_lock_type: handler::ThrLockType::ReadDefault,
+        ..Default::default()
+    };
+    let mut resolver = query::Resolver {
+        thd,
+        items,
+        tables,
+        lex: &mut lex,
+    };
+    resolver.new_top_level_query()?;
+    resolver.contextualize_select(*select)?;
+    let block = lex[lex.unit.expect("the query stands")].query_blocks[0];
+    Ok(lex[block].fields[0])
 }
 
-type Made = Result<ItemId, Reported>;
+/// The client of the tests: it only listens.
+#[derive(Clone, Default)]
+struct Listener(Arc<Mutex<Vec<u8>>>);
 
-fn tokens(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut rest = text.trim_start();
-    while let Some(first) = rest.chars().next() {
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
-        let end = if first == '\'' {
-            let mut escaped = false;
-            let close = rest[1..].find(|c| {
-                let end = c == '\'' && !escaped;
-                escaped = c == '\\' && !escaped;
-                end
-            });
-            close.expect("the string ends") + 2
-        } else if word(first) {
-            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
-            // 1e-1
-            let exponent = first.is_ascii_digit() && !rest.starts_with("0x") && rest[..end].ends_with('e');
-            let sign = exponent && rest[end..].starts_with(['-', '+']);
-            if sign {
-                end + 1 + rest[end + 1..].find(|c| !word(c)).unwrap_or(rest.len() - end - 1)
-            } else {
-                end
-            }
-        } else {
-            ["<=>", "<>", "<=", ">="]
-                .iter()
-                .find(|op| rest.starts_with(**op))
-                .map_or(1, |op| op.len())
-        };
-        tokens.push(rest[..end].to_owned());
-        rest = rest[end..].trim_start();
+impl Vio for Listener {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
     }
-    tokens
-}
-
-impl<'a, 'b> ExpressionParser<'a, 'b> {
-    pub fn parse(cx: &'a mut ResolveContext<'b>, text: &str) -> Made {
-        let mut p = ExpressionParser {
-            cx,
-            tokens: tokens(text),
-            at: 0,
-        };
-        let item = p.expr()?;
-        assert_eq!(p.at, p.tokens.len(), "{text} is read to its end");
-        Ok(item)
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
     }
-
-    fn peek(&self, word: &str) -> bool {
-        self.tokens.get(self.at).is_some_and(|t| t.eq_ignore_ascii_case(word))
+    fn set_read_timeout(&mut self, _: Option<Duration>) {}
+    fn set_write_timeout(&mut self, _: Option<Duration>) {}
+    fn vio_type(&self) -> VioType {
+        VioType::Socket
     }
-
-    fn take(&mut self, word: &str) -> bool {
-        let found = self.peek(word);
-        self.at += found as usize;
-        found
-    }
-
-    fn expect(&mut self, word: &str) {
-        assert!(self.take(word), "{word} at {} of {:?}", self.at, self.tokens);
-    }
-
-    fn func(&mut self, imp: impl FuncImpl + 'static, args: &[ItemId]) -> ItemId {
-        self.cx.items.add(Item::func(Box::new(imp), args.iter().copied()))
-    }
-
-    fn cond(&mut self, is_and: bool, a: ItemId, b: ItemId) -> ItemId {
-        let list = [a, b].map(|id| self.cx.items.make_condition(id)).to_vec();
-        self.cx.items.new_cond(is_and, list)
-    }
-
-    fn expr(&mut self) -> Made {
-        let mut left = self.xor()?;
-        while self.take("OR") {
-            let right = self.xor()?;
-            left = self.cond(false, left, right);
-        }
-        Ok(left)
-    }
-
-    fn xor(&mut self) -> Made {
-        let mut left = self.and()?;
-        while self.take("XOR") {
-            let right = self.and()?;
-            let args = [left, right].map(|id| self.cx.items.make_condition(id));
-            left = self.func(ItemFuncXor, &args);
-        }
-        Ok(left)
-    }
-
-    fn and(&mut self) -> Made {
-        let mut left = self.not()?;
-        while self.take("AND") {
-            let right = self.not()?;
-            left = self.cond(true, left, right);
-        }
-        Ok(left)
-    }
-
-    fn not(&mut self) -> Made {
-        if self.take("NOT") {
-            let item = self.not()?;
-            return Ok(self.cx.items.truth_test(item, BoolTest::Negated));
-        }
-        let left = self.bool_pri()?;
-        if !self.take("IS") {
-            return Ok(left);
-        }
-        let not = self.take("NOT");
-        if self.take("NULL") {
-            return Ok(self.func(ItemFuncIsnull::new(not), &[left]));
-        }
-        let of_true = self.take("TRUE");
-        if !of_true {
-            self.expect("FALSE");
-        }
-        let test = match (of_true, not) {
-            (true, false) => BoolTest::IsTrue,
-            (true, true) => BoolTest::NotTrue,
-            (false, false) => BoolTest::IsFalse,
-            (false, true) => BoolTest::NotFalse,
-        };
-        Ok(self.cx.items.truth_test(left, test))
-    }
-
-    fn bool_pri(&mut self) -> Made {
-        let mut left = self.predicate()?;
-        const OPS: [(&str, Functype); 7] = [
-            ("=", Functype::Eq),
-            ("<=>", Functype::Equal),
-            ("<>", Functype::Ne),
-            ("<", Functype::Lt),
-            ("<=", Functype::Le),
-            (">=", Functype::Ge),
-            (">", Functype::Gt),
-        ];
-        while let Some(&(_, op)) = OPS.iter().find(|(name, _)| self.peek(name)) {
-            self.at += 1;
-            let right = self.predicate()?;
-            left = self.cx.items.new_comparison(self.cx.thd, op, left, right)?;
-        }
-        Ok(left)
-    }
-
-    fn predicate(&mut self) -> Made {
-        let left = self.sum()?;
-        let not = self.take("NOT");
-        if self.take("IN") {
-            self.expect("(");
-            let mut args = self.list()?;
-            args.insert(0, left);
-            // `Item_func_in` of one value is a comparison (`PTI_handle_sql2003_note184_exception`).
-            if args.len() == 2 {
-                let op = if not { Functype::Ne } else { Functype::Eq };
-                return Ok(self.func(ItemFuncComparison::new(op), &args));
-            }
-            return Ok(self.func(ItemFuncIn::new(not), &args));
-        }
-        if self.take("BETWEEN") {
-            let low = self.sum()?;
-            self.expect("AND");
-            let high = self.predicate()?;
-            return Ok(self.func(ItemFuncBetween::new(not), &[left, low, high]));
-        }
-        if self.take("LIKE") {
-            let mut args = vec![left, self.sum()?];
-            if self.take("ESCAPE") {
-                args.push(self.sum()?);
-            }
-            let like = self.func(ItemFuncLike::default(), &args);
-            return Ok(if not {
-                self.cx.items.truth_test(like, BoolTest::Negated)
-            } else {
-                like
-            });
-        }
-        assert!(!not, "NOT without a predicate");
-        Ok(left)
-    }
-
-    fn sum(&mut self) -> Made {
-        let mut left = self.simple()?;
-        loop {
-            left = if self.take("+") {
-                let right = self.simple()?;
-                self.func(ItemFuncPlus, &[left, right])
-            } else if self.take("-") {
-                let right = self.simple()?;
-                self.func(ItemFuncMinus, &[left, right])
-            } else {
-                return Ok(left);
-            };
-        }
-    }
-
-    /// To the closing parenthesis.
-    fn list(&mut self) -> Result<Vec<ItemId>, Reported> {
-        let mut list = Vec::new();
-        while !self.take(")") {
-            list.push(self.expr()?);
-            if !self.take(",") {
-                self.expect(")");
-                break;
-            }
-        }
-        Ok(list)
-    }
-
-    fn case(&mut self) -> Made {
-        let first = if self.peek("WHEN") { None } else { Some(self.expr()?) };
-        let mut cases = Vec::new();
-        while self.take("WHEN") {
-            let when = self.expr()?;
-            self.expect("THEN");
-            cases.push((when, self.expr()?));
-        }
-        let otherwise = if self.take("ELSE") { Some(self.expr()?) } else { None };
-        self.expect("END");
-        Ok(self.cx.items.add(ItemFuncCase::item(&cases, first, otherwise)))
-    }
-
-    fn simple(&mut self) -> Made {
-        let token = self.tokens[self.at].clone();
-        self.at += 1;
-        if token == "-" {
-            // A literal of the tests: the function itself is not ported yet.
-            let digits = self.tokens[self.at].clone();
-            self.at += 1;
-            let mut item = Item::int(
-                -digits.parse::<i64>().expect("a small number"),
-                false,
-                digits.len() as u32 + 1,
-            );
-            item.base.item_name.set(format!("-{digits}").as_bytes());
-            return Ok(self.cx.items.add(item));
-        }
-        if token == "(" {
-            let list = self.list()?;
-            if let [one] = list[..] {
-                return Ok(one);
-            }
-            return Ok(self.cx.items.add(Item {
-                base: ItemBase::default(),
-                kind: ItemKind::Row(list),
-            }));
-        }
-        let upper = token.to_uppercase();
-        if ["DATE", "TIME", "TIMESTAMP"].contains(&&*upper) {
-            let data_type = match &*upper {
-                "DATE" => FieldType::Date,
-                "TIME" => FieldType::Time,
-                _ => FieldType::Datetime,
-            };
-            let text = self.tokens[self.at].trim_matches('\'').as_bytes().to_vec();
-            self.at += 1;
-            let text = SqlString::from_vec(text, my_charset_utf8mb4_0900_ai_ci);
-            let item = create_temporal_literal(self.cx.thd, &text, data_type)?;
-            return Ok(self.cx.items.add(item));
-        }
-        if upper == "CASE" {
-            return self.case();
-        }
-        if !self.take("(") {
-            return Ok(self.cx.items.add(literal(&token)));
-        }
-        let args = self.list()?;
-        Ok(match &*upper {
-            "IF" => self.func(ItemFuncIf, &args),
-            "COALESCE" => self.func(ItemFuncCoalesce("coalesce"), &args),
-            "INTERVAL" => self.func(ItemFuncInterval::default(), &args),
-            _ => {
-                let mut at = self.at - 1;
-                // `PTI_udf_expr`: an argument of a function called by name is named after its text.
-                for &arg in args.iter().rev() {
-                    let start = self.tokens[..at]
-                        .iter()
-                        .rposition(|t| t == "," || t == "(")
-                        .unwrap_or(0)
-                        + 1;
-                    if self.cx.base(arg).item_name.name.is_none() {
-                        let name = self.tokens[start.min(at)..at].concat();
-                        self.cx.items[arg].base.item_name.set(name.as_bytes());
-                    }
-                    at = start.saturating_sub(1);
-                }
-                let builder = find_native_function_builder(token.as_bytes()).expect("the function is known");
-                return create_native(self.cx, builder, token.as_bytes(), &args, false);
-            }
-        })
+    fn shutdown_fn(&self) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(|| {})
     }
 }
 
-/// The literal as the grammar makes it.
-pub fn literal(text: &str) -> Item {
-    if text.starts_with(|c: char| c.is_ascii_lowercase()) && !text.starts_with("b'") {
-        return Item::field(ItemIdent {
-            field_name: text.as_bytes().into(),
-            ..Default::default()
-        });
-    }
-    let quoted = |s: &str| s.trim_matches('\'').replace("\\\\", "\\").into_bytes();
-    if text == "NULL" {
-        Item::null()
-    } else if text == "TRUE" {
-        Item::bool(true)
-    } else if let Some(digits) = text.strip_prefix("0x") {
-        Item::hex(digits.as_bytes())
-    } else if let Some(digits) = text.strip_prefix('b') {
-        Item::bin(&quoted(digits))
-    } else if text.starts_with('\'') {
-        Item::string(quoted(text), my_charset_utf8mb4_0900_ai_ci, Derivation::Coercible)
-    } else if text.contains('e') {
-        Item::float_literal(text.as_bytes()).unwrap()
-    } else if text.contains('.') || text.len() > 20 {
-        Item::decimal_literal(text.as_bytes())
-    } else {
-        Item::int_literal(text.as_bytes(), text.parse::<i64>().is_err())
-    }
+/// The value as the client gets it: as the only column of a row.
+fn sent_value(cx: &mut EvalContext, id: ItemId) -> Result<String, Reported> {
+    let listener = Listener::default();
+    let net = Net::new(Some(Box::new(listener.clone())), cx.thd.shared.clone());
+    let mut protocol = Protocol::new(net);
+    cx.send_result_set_row(&mut protocol, &[id], &mut SqlString::default())?;
+    protocol.flush(cx.thd)?;
+    let packet = listener.0.lock().unwrap();
+    // Behind the header of the packet stand the length of the text and the text.
+    let (length, rest) = (packet[4], &packet[5..]);
+    let text = match length {
+        251 => return Ok("NULL".into()),
+        252 => &rest[2..],
+        253 => &rest[3..],
+        254 => &rest[8..],
+        _ => rest,
+    };
+    let text = String::from_utf8_lossy(text).replace('\0', " ");
+    Ok(text.trim_matches(' ').to_owned())
 }
 
 /// Value, error, warnings, type, length, decimals and flags: a line of a file made by `tools/expression_cases.py` without the expression.
 fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String; 7] {
     let mut items = Items::default();
+    let made = parse(thd, &mut items, tables, expression);
     let mut cx = ResolveContext {
         thd,
         items: &mut items,
@@ -392,10 +141,9 @@ fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String
         names: &mut NoNames,
         view_context_analysis: false,
     };
-    let mut value = SqlString::default();
-    let result = ExpressionParser::parse(&mut cx, expression).and_then(|mut id| {
+    let result = made.and_then(|mut id| {
         cx.fix_fields(&mut id)?;
-        Ok((id, cx.eval().val_str(id, &mut value)?))
+        Ok((id, sent_value(&mut cx.eval(), id)?))
     });
     let da = thd.da();
     let of = |severity| {
@@ -406,7 +154,7 @@ fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String
     let (error, warnings) = (of(session::Severity::Error), of(session::Severity::Warning));
     da.reset_status();
     da.reset_conditions();
-    let Ok((id, some)) = result else {
+    let Ok((id, value)) = result else {
         return ["".into(), error, warnings, "".into(), "".into(), "".into(), "".into()];
     };
     let field = items.make_field(id);
@@ -414,12 +162,6 @@ fn evaluate(thd: &mut Thd, expression: &str, tables: &mut OpenTables) -> [String
         FieldType::Varchar => "VAR_STRING".into(),
         t => format!("{t:?}").to_uppercase(),
     };
-    let value = some.map_or("NULL".into(), |()| {
-        String::from_utf8_lossy(value.as_bytes())
-            .replace('\0', "")
-            .trim_end()
-            .to_owned()
-    });
     let mut flags = Vec::new();
     for (flag, name) in [
         (NOT_NULL_FLAG, "NOT_NULL"),
@@ -463,7 +205,7 @@ pub fn check_file_with(cases: &str, tables: &mut OpenTables, load: impl Fn(&mut 
             .filter(|w| ["NOT_NULL", "UNSIGNED", "BINARY"].contains(w));
         let flags = flags.collect::<Vec<_>>().join(" ");
         let expected = [f[1], f[2], f[3], f[4], f[5], f[6], &flags];
-        let expression = match f[0].split_once(" @") {
+        let expression = match f[0].rsplit_once(" @").filter(|(_, row)| row.parse::<u32>().is_ok()) {
             Some((expression, row)) => {
                 load(&mut thd, tables, row.parse().expect("the number of a row"));
                 expression

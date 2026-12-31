@@ -82,6 +82,19 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
         FuncClass::ItemFuncPlus => Box::new(ItemFuncPlus),
         FuncClass::ItemFuncMinus => Box::new(ItemFuncMinus),
         FuncClass::ItemFuncMul => Box::new(ItemFuncMul),
+        FuncClass::ItemFuncDiv => Box::<ItemFuncDiv>::default(),
+        FuncClass::ItemFuncMod => Box::new(ItemFuncMod),
+        FuncClass::ItemFuncDivInt => Box::<ItemFuncDivInt>::default(),
+        FuncClass::ItemFuncNeg => Box::new(ItemFuncNeg),
+        FuncClass::ItemFuncBitOr => Box::new(ItemFuncBit::new(BitOp::Or)),
+        FuncClass::ItemFuncBitAnd => Box::new(ItemFuncBit::new(BitOp::And)),
+        FuncClass::ItemFuncBitXor => Box::new(ItemFuncBit::new(BitOp::Xor)),
+        FuncClass::ItemFuncBitNeg => Box::new(ItemFuncBit::new(BitOp::Neg)),
+        FuncClass::ItemFuncShiftLeft => Box::new(ItemFuncBit::new(BitOp::ShiftLeft)),
+        FuncClass::ItemFuncShiftRight => Box::new(ItemFuncBit::new(BitOp::ShiftRight)),
+        FuncClass::ItemFuncLog => Box::new(ItemFuncLog),
+        FuncClass::ItemTypecastSigned => Box::new(ItemTypecastInt::signed()),
+        FuncClass::ItemTypecastUnsigned => Box::new(ItemTypecastInt::unsigned()),
         FuncClass::ItemFuncInterval => Box::<ItemFuncInterval>::default(),
         FuncClass::ItemFuncCoalesce => Box::new(ItemFuncCoalesce("coalesce")),
         FuncClass::ItemFuncIf => Box::new(ItemFuncIf),
@@ -327,6 +340,19 @@ impl Resolver<'_> {
 
             // Functions.
             PtExprKind::Func { class, args } => return self.itemize_func(pc, class, args),
+            PtExprKind::FuncRoundTruncate { args } => {
+                let args = self.itemize_args(pc, args, "truncate")?;
+                Item::func(Box::new(ItemFuncRound { truncate: true }), args)
+            }
+            PtExprKind::TypecastDecimal { a, length, dec } => {
+                let dec = dec as u8;
+                let args = self.itemize_args(pc, [a], "cast_as_decimal")?;
+                Item::func(Box::new(ItemTypecastDecimal { length, dec }), args)
+            }
+            PtExprKind::TypecastReal { a, as_double } => {
+                let args = self.itemize_args(pc, [a], "cast_as_real")?;
+                Item::func(Box::new(ItemTypecastReal { as_double }), args)
+            }
             PtExprKind::FunctionCallGenericIdentSys {
                 ident,
                 opt_udf_expr_list,

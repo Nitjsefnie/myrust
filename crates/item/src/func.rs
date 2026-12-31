@@ -124,8 +124,15 @@ pub trait FuncImpl: Send {
         }
     }
     /// `resolve_type`: type, length, decimals, collation and nullability from those of the arguments. An argument may be replaced.
-    fn resolve_type(&mut self, cx: &mut ResolveContext, me: &mut ItemBase, args: &mut [ItemId])
-    -> Result<(), Reported>;
+    /// What the constructor has set stands unless a function says otherwise; a parameter takes the type of another argument.
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        _me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_uses_non_param(args, FieldType::Varchar)
+    }
     /// `resolve_type_inner`: the part that `propagate_type` calls once the types of parameters are known.
     fn resolve_type_inner(
         &mut self,
@@ -173,80 +180,17 @@ pub trait FuncImpl: Send {
 
     /// `val_int`
     fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<i64> {
-        match self.native(me) {
-            Base::Int => self.int_op(cx, me, args),
-            Base::Real => match self.real_op(cx, me, args)? {
-                Some(v) => round_to_i64(v).map(Some).ok_or_else(|| {
-                    raise_overflow(
-                        self,
-                        cx,
-                        me,
-                        args,
-                        if me.unsigned_flag { "BIGINT UNSIGNED" } else { "BIGINT" },
-                    )
-                }),
-                None => Ok(None),
-            },
-            Base::Decimal => {
-                let v = self.val_decimal(cx, me, args)?;
-                Ok(v.map(|v| cx.decimal_to_int(&v, me.unsigned_flag)))
-            }
-            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|d| d.to_int() as i64)),
-            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_int(t))),
-            Base::Datetime => match self.datetime_op(cx, me, args, 0)? {
-                Some(dt) => cx.datetime_to_int(&dt),
-                None => Ok(None),
-            },
-            _ => {
-                let mut buf = Buf::new();
-                let some = self.str_op(cx, me, args, &mut buf)?.is_some();
-                Ok(some.then(|| cx.string_to_int(&buf, self.base() == Base::Str, me.unsigned_flag as i32)))
-            }
-        }
+        func_val_int(self, cx, me, args)
     }
 
     /// `val_real`
     fn val_real(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64> {
-        match self.native(me) {
-            Base::Int => Ok(self.int_op(cx, me, args)?.map(|v| int_as_double(v, me.unsigned_flag))),
-            Base::Real => self.real_op(cx, me, args),
-            Base::Decimal | Base::Date | Base::Time | Base::Datetime => Ok(self
-                .val_decimal(cx, me, args)?
-                .map(|v| mysys::my_decimal::my_decimal2double(&v))),
-            _ => {
-                let mut buf = Buf::new();
-                let some = self.str_op(cx, me, args, &mut buf)?.is_some();
-                Ok(some.then(|| cx.string_to_double(&buf, self.base() == Base::Str)))
-            }
-        }
+        func_val_real(self, cx, me, args)
     }
 
     /// `val_decimal`
     fn val_decimal(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<MyDecimal> {
-        match self.native(me) {
-            Base::Int => Ok(self
-                .int_op(cx, me, args)?
-                .map(|v| cx.int_to_decimal(v, me.unsigned_flag))),
-            Base::Real => Ok(self.real_op(cx, me, args)?.map(|v| cx.double_to_decimal(v))),
-            Base::Decimal => {
-                let v = self.decimal_op(cx, me, args)?;
-                Ok(v.map(|v| {
-                    if v.frac > me.decimals as i32 {
-                        cx.round_decimal(&v, me.decimals)
-                    } else {
-                        v
-                    }
-                }))
-            }
-            Base::Date => Ok(self.date_op(cx, me, args, 0)?.map(|d| cx.date_to_decimal(d))),
-            Base::Time => Ok(self.time_op(cx, me, args)?.map(|t| cx.time_to_decimal(t))),
-            Base::Datetime => Ok(self.datetime_op(cx, me, args, 0)?.map(|dt| cx.datetime_to_decimal(&dt))),
-            _ => {
-                let mut buf = Buf::new();
-                let some = self.str_op(cx, me, args, &mut buf)?.is_some();
-                Ok(some.then(|| cx.func_string_to_decimal(&buf)))
-            }
-        }
+        func_val_decimal(self, cx, me, args)
     }
 
     /// `val_str`
@@ -397,14 +341,16 @@ pub trait FuncImpl: Send {
     fn not_null_tables(&self, _items: &Items, _args: &[ItemId]) -> Option<TableMap> {
         None
     }
-    /// `get_typelib`: the argument whose values of ENUM or SET are those of the result.
-    fn typelib_args(&self) -> std::ops::Range<usize> {
-        0..0
+    /// `get_typelib`: the arguments whose values of ENUM or SET are those of the result.
+    fn typelib_args<'a>(&self, _args: &'a [ItemId]) -> &'a [ItemId] {
+        &[]
     }
     /// `cast_to_int_type`
     fn cast_to_int_type(&self, me: &ItemBase) -> ItemResult {
         self.result_type(me)
     }
+    /// `cleanup`: the execution is over; what it remembered is forgotten.
+    fn cleanup(&self) {}
     fn as_any(&self) -> &dyn std::any::Any;
     fn boxed_clone(&self) -> Box<dyn FuncImpl>;
 }
@@ -444,6 +390,97 @@ impl Item {
                 args: args.into_iter().collect(),
                 imp,
             }),
+        }
+    }
+}
+
+/// `val_int` of the base classes, for a function that has one of its own beside it.
+pub(crate) fn func_val_int(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+) -> Val<i64> {
+    match f.native(me) {
+        Base::Int => f.int_op(cx, me, args),
+        Base::Real => match f.real_op(cx, me, args)? {
+            Some(v) => round_to_i64(v).map(Some).ok_or_else(|| {
+                raise_overflow(
+                    f,
+                    cx,
+                    me,
+                    args,
+                    if me.unsigned_flag { "BIGINT UNSIGNED" } else { "BIGINT" },
+                )
+            }),
+            None => Ok(None),
+        },
+        Base::Decimal => {
+            let v = f.val_decimal(cx, me, args)?;
+            Ok(v.map(|v| cx.decimal_to_int(&v, me.unsigned_flag)))
+        }
+        Base::Date => Ok(f.date_op(cx, me, args, 0)?.map(|d| d.to_int() as i64)),
+        Base::Time => Ok(f.time_op(cx, me, args)?.map(|t| cx.time_to_int(t))),
+        Base::Datetime => match f.datetime_op(cx, me, args, 0)? {
+            Some(dt) => cx.datetime_to_int(&dt),
+            None => Ok(None),
+        },
+        _ => {
+            let mut buf = Buf::new();
+            let some = f.str_op(cx, me, args, &mut buf)?.is_some();
+            Ok(some.then(|| cx.string_to_int(&buf, f.base() == Base::Str, me.unsigned_flag as i32)))
+        }
+    }
+}
+
+/// `val_real` of the base classes, for a function that has one of its own beside it.
+pub(crate) fn func_val_real(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+) -> Val<f64> {
+    match f.native(me) {
+        Base::Int => Ok(f.int_op(cx, me, args)?.map(|v| int_as_double(v, me.unsigned_flag))),
+        Base::Real => f.real_op(cx, me, args),
+        Base::Decimal | Base::Date | Base::Time | Base::Datetime => Ok(f
+            .val_decimal(cx, me, args)?
+            .map(|v| mysys::my_decimal::my_decimal2double(&v))),
+        _ => {
+            let mut buf = Buf::new();
+            let some = f.str_op(cx, me, args, &mut buf)?.is_some();
+            Ok(some.then(|| cx.string_to_double(&buf, f.base() == Base::Str)))
+        }
+    }
+}
+
+/// `val_decimal` of the base classes, for a function that has one of its own beside it.
+pub(crate) fn func_val_decimal(
+    f: &(impl FuncImpl + ?Sized),
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    args: &[ItemId],
+) -> Val<MyDecimal> {
+    match f.native(me) {
+        Base::Int => Ok(f.int_op(cx, me, args)?.map(|v| cx.int_to_decimal(v, me.unsigned_flag))),
+        Base::Real => Ok(f.real_op(cx, me, args)?.map(|v| cx.double_to_decimal(v))),
+        Base::Decimal => {
+            let v = f.decimal_op(cx, me, args)?;
+            Ok(v.map(|v| {
+                if v.frac > me.decimals as i32 {
+                    cx.round_decimal(&v, me.decimals)
+                } else {
+                    v
+                }
+            }))
+        }
+        Base::Date => Ok(f.date_op(cx, me, args, 0)?.map(|d| cx.date_to_decimal(d))),
+        Base::Time => Ok(f.time_op(cx, me, args)?.map(|t| cx.time_to_decimal(t))),
+        Base::Datetime => Ok(f.datetime_op(cx, me, args, 0)?.map(|dt| cx.datetime_to_decimal(&dt))),
+        _ => {
+            let mut buf = Buf::new();
+            let some = f.str_op(cx, me, args, &mut buf)?.is_some();
+            Ok(some.then(|| cx.func_string_to_decimal(&buf)))
         }
     }
 }

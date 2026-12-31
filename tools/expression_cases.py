@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-from arithmetic_cases import COLUMN
+COLUMN = re.compile(r"^Type:\s+(\S+)|^Length:\s+(\d+)|^Decimals:\s+(\d+)|^Flags:\s+(.*?)\s*$", re.M)
 
 
 def make_table(path):

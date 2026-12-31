@@ -4,6 +4,7 @@
 //! The functions that are called by name. A function that has syntax of its own is made by the resolver from its parse tree node.
 
 use crate::item_cmpfunc::*;
+use crate::item_func::*;
 use crate::*;
 use handler::FieldType;
 use mysys::my_time::{MysqlTimeStatus, TimestampType};
@@ -51,19 +52,19 @@ const fn line(
 /// Sorted by name; names in lower case.
 #[rustfmt::skip]
 static FUNC_ARRAY: &[Builder] = &[
-    line("abs", 1, 1, Args::Any, None),
-    line("acos", 1, 1, Args::Any, None),
+    line("abs", 1, 1, Args::Any, Some(|| Box::new(ItemFuncAbs))),
+    line("acos", 1, 1, Args::Any, Some(|| Box::new(ItemFuncAcos))),
     line("addtime", 2, 2, Args::Any, None),
     line("aes_decrypt", 2, 6, Args::Any, None),
     line("aes_encrypt", 2, 6, Args::Any, None),
     line("any_value", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCoalesce("any_value")))),
-    line("asin", 1, 1, Args::Any, None),
-    line("atan", 1, 2, Args::Any, None),
-    line("atan2", 1, 2, Args::Any, None),
+    line("asin", 1, 1, Args::Any, Some(|| Box::new(ItemFuncAsin))),
+    line("atan", 1, 2, Args::Any, Some(|| Box::new(ItemFuncAtan))),
+    line("atan2", 1, 2, Args::Any, Some(|| Box::new(ItemFuncAtan))),
     line("benchmark", 2, 2, Args::Any, None),
     line("bin", 1, 1, Args::Any, None),
     line("bin_to_uuid", 1, 2, Args::Any, None),
-    line("bit_count", 1, 1, Args::Any, None),
+    line("bit_count", 1, 1, Args::Any, Some(|| Box::new(ItemFuncBitCount))),
     line("bit_length", 1, 1, Args::Any, None),
     line("can_access_column", 3, 3, Args::Internal, None),
     line("can_access_database", 1, 1, Args::Internal, None),
@@ -74,8 +75,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("can_access_trigger", 2, 2, Args::Internal, None),
     line("can_access_user", 2, 2, Args::Internal, None),
     line("can_access_view", 4, 4, Args::Internal, None),
-    line("ceil", 1, 1, Args::Any, None),
-    line("ceiling", 1, 1, Args::Any, None),
+    line("ceil", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIntVal::ceiling()))),
+    line("ceiling", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIntVal::ceiling()))),
     line("char_length", 1, 1, Args::Any, None),
     line("character_length", 1, 1, Args::Any, None),
     line("coercibility", 1, 1, Args::Any, None),
@@ -87,8 +88,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("convert_cpu_id_mask", 1, 1, Args::Internal, None),
     line("convert_interval_to_user_interval", 2, 2, Args::Internal, None),
     line("convert_tz", 3, 3, Args::Any, None),
-    line("cos", 1, 1, Args::Any, None),
-    line("cot", 1, 1, Args::Any, None),
+    line("cos", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCos))),
+    line("cot", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCot))),
     line("crc32", 1, 1, Args::Any, None),
     line("current_role", 0, 0, Args::Any, None),
     line("current_role_in", 1, 1, Args::Any, None),
@@ -99,15 +100,15 @@ static FUNC_ARRAY: &[Builder] = &[
     line("dayofmonth", 1, 1, Args::Any, None),
     line("dayofweek", 1, 1, Args::Any, None),
     line("dayofyear", 1, 1, Args::Any, None),
-    line("degrees", 1, 1, Args::Any, None),
+    line("degrees", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnits::degrees()))),
     line("elt", 2, MANY, Args::Any, None),
     line("etag", 1, MANY, Args::Any, None),
-    line("exp", 1, 1, Args::Any, None),
+    line("exp", 1, 1, Args::Any, Some(|| Box::new(ItemFuncExp))),
     line("export_set", 3, 5, Args::Any, None),
     line("extractvalue", 2, 2, Args::Any, None),
     line("field", 2, MANY, Args::Any, None),
     line("find_in_set", 2, 2, Args::Any, None),
-    line("floor", 1, 1, Args::Any, None),
+    line("floor", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIntVal::floor()))),
     line("format_bytes", 1, 1, Args::Any, None),
     line("format_pico_time", 1, 1, Args::Any, None),
     line("found_rows", 0, 0, Args::Any, None),
@@ -124,7 +125,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("get_dd_tablespace_private_data", 2, 2, Args::Internal, None),
     line("get_jdv_property_key_value", 4, 4, Args::Internal, None),
     line("get_lock", 2, 2, Args::Any, None),
-    line("greatest", 2, MANY, Args::Any, None),
+    line("greatest", 2, MANY, Args::Any, Some(|| Box::new(ItemFuncMinMax::greatest()))),
     line("gtid_subset", 2, 2, Args::Any, None),
     line("gtid_subtract", 2, 2, Args::Any, None),
     line("hex", 1, 1, Args::Any, None),
@@ -214,14 +215,14 @@ static FUNC_ARRAY: &[Builder] = &[
     line("last_day", 1, 1, Args::Any, None),
     line("last_insert_id", 0, 1, Args::Any, None),
     line("lcase", 1, 1, Args::Any, None),
-    line("least", 2, MANY, Args::Any, None),
+    line("least", 2, MANY, Args::Any, Some(|| Box::new(ItemFuncMinMax::least()))),
     line("length", 1, 1, Args::Any, None),
-    line("ln", 1, 1, Args::Any, None),
+    line("ln", 1, 1, Args::Any, Some(|| Box::new(ItemFuncLn))),
     line("load_file", 1, 1, Args::Any, None),
     line("locate", 2, 3, Args::Any, None),
-    line("log", 1, 2, Args::Any, None),
-    line("log10", 1, 1, Args::Any, None),
-    line("log2", 1, 1, Args::Any, None),
+    line("log", 1, 2, Args::Any, Some(|| Box::new(ItemFuncLog))),
+    line("log10", 1, 1, Args::Any, Some(|| Box::new(ItemFuncLog10))),
+    line("log2", 1, 1, Args::Any, Some(|| Box::new(ItemFuncLog2))),
     line("lower", 1, 1, Args::Any, None),
     line("lpad", 3, 3, Args::Any, None),
     line("ltrim", 1, 1, Args::Any, None),
@@ -247,13 +248,13 @@ static FUNC_ARRAY: &[Builder] = &[
     line("period_add", 2, 2, Args::Any, None),
     line("period_diff", 2, 2, Args::Any, None),
     line("pi", 0, 0, Args::Any, None),
-    line("pow", 2, 2, Args::Any, None),
-    line("power", 2, 2, Args::Any, None),
+    line("pow", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPow))),
+    line("power", 2, 2, Args::Any, Some(|| Box::new(ItemFuncPow))),
     line("ps_current_thread_id", 0, 0, Args::Any, None),
     line("ps_thread_id", 1, 1, Args::Any, None),
     line("quote", 1, 1, Args::Any, None),
-    line("radians", 1, 1, Args::Any, None),
-    line("rand", 0, 1, Args::Any, None),
+    line("radians", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnits::radians()))),
+    line("rand", 0, 1, Args::Any, Some(|| Box::<ItemFuncRand>::default())),
     line("random_bytes", 1, 1, Args::Any, None),
     line("regexp_instr", 2, 6, Args::Any, None),
     line("regexp_like", 2, 3, Args::Any, None),
@@ -264,18 +265,18 @@ static FUNC_ARRAY: &[Builder] = &[
     line("remove_dd_property_key", 2, 2, Args::Internal, None),
     line("reverse", 1, 1, Args::Any, None),
     line("roles_graphml", 0, 0, Args::Any, None),
-    line("round", 1, 2, Args::Any, None),
+    line("round", 1, 2, Args::Any, Some(|| Box::new(ItemFuncRound { truncate: false }))),
     line("rpad", 3, 3, Args::Any, None),
     line("rtrim", 1, 1, Args::Any, None),
     line("sec_to_time", 1, 1, Args::Any, None),
     line("sha2", 2, 2, Args::Any, None),
-    line("sign", 1, 1, Args::Any, None),
-    line("sin", 1, 1, Args::Any, None),
+    line("sign", 1, 1, Args::Any, Some(|| Box::new(ItemFuncSign))),
+    line("sin", 1, 1, Args::Any, Some(|| Box::new(ItemFuncSin))),
     line("sleep", 1, 1, Args::Any, None),
     line("soundex", 1, 1, Args::Any, None),
     line("source_pos_wait", 2, 4, Args::Any, None),
     line("space", 1, 1, Args::Any, None),
-    line("sqrt", 1, 1, Args::Any, None),
+    line("sqrt", 1, 1, Args::Any, Some(|| Box::new(ItemFuncSqrt))),
     line("st_area", 1, 1, Args::Any, None),
     line("st_asbinary", 1, 2, Args::Any, None),
     line("st_asgeojson", 1, 3, Args::Any, None),
@@ -376,7 +377,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("string_to_vector", 1, 1, Args::Any, None),
     line("substring_index", 3, 3, Args::Any, None),
     line("subtime", 2, 2, Args::Any, None),
-    line("tan", 1, 1, Args::Any, None),
+    line("tan", 1, 1, Args::Any, Some(|| Box::new(ItemFuncTan))),
     line("time_format", 2, 2, Args::Any, None),
     line("time_to_sec", 1, 1, Args::Any, None),
     line("timediff", 2, 2, Args::Any, None),
@@ -436,10 +437,21 @@ pub fn create_native(
     if builder.name == "name_const" {
         return cx.name_const(args[0], args[1]);
     }
+    if builder.name == "pi" {
+        let mut pi = Item::float(std::f64::consts::PI, 6, 8);
+        if let ItemKind::Literal(l) = &mut pi.kind {
+            l.presentation = Some(b"pi()"[..].into());
+        }
+        return Ok(cx.items.add(pi));
+    }
     let Some(make) = builder.make else {
         return Err(cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[name.into()]));
     };
-    Ok(cx.items.add(Item::func(make(), args.iter().copied())))
+    let mut args = args.to_vec();
+    if builder.name == "round" && args.len() == 1 {
+        args.push(cx.items.add(Item::int(0, false, 1)));
+    }
+    Ok(cx.items.add(Item::func(make(), args)))
 }
 
 /// `create_temporal_literal`: `DATE'2020-01-01'` and the like; `data_type` is DATE, TIME or DATETIME. A text that is none is an error.

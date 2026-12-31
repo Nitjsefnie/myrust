@@ -950,8 +950,8 @@ impl FuncImpl for ItemFuncIf {
     fn condition_args(&self) -> std::ops::Range<usize> {
         0..1
     }
-    fn typelib_args(&self) -> std::ops::Range<usize> {
-        1..3
+    fn typelib_args<'a>(&self, args: &'a [ItemId]) -> &'a [ItemId] {
+        &args[1..3]
     }
     fn not_null_tables(&self, items: &Items, args: &[ItemId]) -> Option<TableMap> {
         Some(items[args[1]].base.not_null_tables & items[args[2]].base.not_null_tables)
@@ -1003,8 +1003,8 @@ impl FuncImpl for ItemFuncNullif {
     fn result_type(&self, me: &ItemBase) -> ItemResult {
         me.result_type()
     }
-    fn typelib_args(&self) -> std::ops::Range<usize> {
-        0..1
+    fn typelib_args<'a>(&self, args: &'a [ItemId]) -> &'a [ItemId] {
+        &args[0..1]
     }
     fn resolve_type(
         &mut self,
