@@ -60,7 +60,7 @@ fn run(text: &str, most: usize) -> (Result<(), Stop<String>>, Vec<String>) {
         calc.out.push(format!("near '{}'", &calc.text[at.raw.start as usize..]));
         Ok(())
     };
-    let result = Stack::default().parse(&grammar::TABLES, &mut calc, most, Calc::lex, grammar::reduce, error);
+    let result = Stack::default().parse(&grammar::YYTABLES, &mut calc, most, Calc::lex, grammar::reduce, error);
     (result, calc.out)
 }
 
