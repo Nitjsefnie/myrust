@@ -65,34 +65,26 @@ def prepare(base, mysqld):
     subprocess.run([*(["sudo"] if os.geteuid() else []), "chown", "-R", "1000:1000", base], check=True)
 
 
-def mtr(base, scratch, *options, **kw):
+def mtr(base, lists, memory, *options):
     """The runner, in the container both servers are measured in, as an ordinary user."""
     if not subprocess.run(["docker", "images", "-q", IMAGE], capture_output=True, check=True).stdout:
         subprocess.run(["docker", "build", "-q", "-t", IMAGE, HERE / "image"], check=True)
-    command = ["docker", "run", "--rm", "--name", f"myrust-mtr-{os.getpid()}", "--init", "--memory", kw.pop("memory"),
+    command = ["docker", "run", "--rm", "--name", f"myrust-mtr-{os.getpid()}", "--init", "--memory", memory,
                "--ulimit", "core=0", "--ulimit", "nofile=65536", "--shm-size=1g", "-v", f"{base}:/base",
                "--mount", "type=tmpfs,destination=/var/mtr,tmpfs-mode=1777",
                # MySQL warns about a container's limits and a refused NUMA policy, and a warning fails a test.
                "--cap-add", "SYS_NICE", "--mount", "type=tmpfs,destination=/sys/fs/cgroup,ro"]
-    if scratch:
-        command += ["-v", f"{scratch}:/lists:ro"]
-    return subprocess.Popen(command + ["-w", "/base/mysql-test", IMAGE, "./mtr", "--vardir=/var/mtr/v",
-                                       *options], stdout=subprocess.PIPE, text=True, errors="replace", **kw)
-
-
-def suites(base):
-    root = base / "mysql-test/suite"
-    found = {p.parent.relative_to(root) for p in root.glob("**/t")}
-    return ["main", *sorted(map(str, found))]
+    command += ["-v", f"{lists}:/lists:ro", "-w", "/base/mysql-test", IMAGE, "./mtr", "--vardir=/var/mtr/v"]
+    return subprocess.Popen([*command, *options], stdout=subprocess.PIPE, text=True, errors="replace")
 
 
 def every_test(base):
-    """Every test the package holds, by the runner's own listing."""
-    p = mtr(base, None, "--print-testcases", "--big-test", "--force", "--suite=" + ",".join(suites(base)),
-            "--nounit-tests", memory="2g")
-    names = {line.split("=", 1)[1].strip() for line in p.stdout if line.startswith(" name=")}
-    if p.wait() or not names:
-        sys.exit("the runner listed no tests")
+    """Every test file the package holds, named as the runner names it."""
+    root = base / "mysql-test"
+    names = [f"main.{p.stem}" for p in root.glob("t/*.test")]
+    names += [f"{p.parent.parent.relative_to(root / 'suite')}.{p.stem}" for p in root.glob("suite/**/t/*.test")]
+    if not names:
+        sys.exit(f"{base}: no tests")
     return sorted(names)
 
 
@@ -123,8 +115,8 @@ def run(base, out, shard, tests, parallel, memory):
     results = {}
     with open(f"{out}.log", "w") as log:
         for chosen in selections(tests, lists):
-            p = mtr(base, lists, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
-                    f"--parallel={parallel}", "--testcase-timeout=30", "--suite-timeout=330", memory=memory)
+            p = mtr(base, lists, memory, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
+                    f"--parallel={parallel}", "--testcase-timeout=30", "--suite-timeout=330")
             for line in p.stdout:
                 log.write(line)
                 m = RESULT.match(line)
