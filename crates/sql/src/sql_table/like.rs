@@ -1,0 +1,120 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_table.cc (mysql_create_like_table).
+
+//! CREATE TABLE … LIKE.
+
+use super::create::{create_from_definition, end_statement, table_exists};
+use crate::handler::table_storage_engine;
+use crate::lock::lock_table_names;
+use crate::sql_base::{TemporaryTables, find_temporary_table};
+use crate::table::{TableName, table_name};
+use dd::dd_table_share::dd_get_old_field_type;
+use dd::utils::my_time_t_to_ull_datetime;
+use dd::{AbstractTable, DictionaryClient, INVALID_OBJECT_ID, Properties, Table, TablespaceId};
+use errors::*;
+use handler::*;
+use parser::TableIdent;
+use session::{Reported, Severity, Thd};
+
+/// The table that a statement reads, a temporary one before one of the dictionary.
+fn source_definition(thd: &mut Thd, source: &TableName) -> Result<Table, Reported> {
+    if let Some(place) = find_temporary_table(thd, &source.db, &source.table_name) {
+        return Ok(thd.slot::<TemporaryTables>().tables[place].tmp_table_def.clone());
+    }
+    match DictionaryClient::acquire_abstract_table(thd, &source.db, &source.table_name)? {
+        Some(AbstractTable::Table(table)) => Ok(Table::clone(&table)),
+        Some(AbstractTable::View(_)) => {
+            let args = [(&source.db).into(), (&source.table_name).into(), "BASE TABLE".into()];
+            Err(thd.my_error(ER_WRONG_OBJECT, &args))
+        }
+        None => {
+            if DictionaryClient::acquire_schema(thd, &source.db)?.is_none() {
+                return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&source.db).into()]));
+            }
+            Err(thd.my_error(ER_NO_SUCH_TABLE, &[(&source.db).into(), (&source.table_name).into()]))
+        }
+    }
+}
+
+/// The definition without what the engine has added to it, and without what belongs to one table only.
+pub(super) fn without_engine_data(def: &mut Table) {
+    def.columns.retain(|c| !c.is_se_hidden());
+    def.columns
+        .iter_mut()
+        .for_each(|c| c.se_private_data = Properties::default());
+    def.indexes.retain(|i| !i.hidden);
+    for (i, index) in def.indexes.iter_mut().enumerate() {
+        index.ordinal_position = i as u32 + 1;
+        index.elements.retain(|e| !e.hidden);
+        index.se_private_data = Properties::default();
+        index.tablespace_id = TablespaceId::default();
+    }
+    def.se_private_id = INVALID_OBJECT_ID;
+    def.se_private_data = Properties::default();
+    def.id = INVALID_OBJECT_ID;
+    if !def.options.get_bool("explicit_tablespace").unwrap_or(false) {
+        def.tablespace_id = TablespaceId::default();
+    }
+}
+
+/// CREATE [TEMPORARY] TABLE `name` LIKE `source`: with its keys and checks, without its foreign keys.
+pub(super) fn create_like_table(
+    thd: &mut Thd,
+    name: &TableName,
+    source: &TableIdent,
+    is_temporary: bool,
+    if_not_exists: bool,
+) -> Result<(), Reported> {
+    let source = table_name(thd, source)?;
+    if !is_temporary {
+        lock_table_names(thd, std::slice::from_ref(name), true, false)?;
+    }
+    let mut def = source_definition(thd, &source)?;
+    let hton = table_storage_engine(thd, &def)?;
+    if is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0 {
+        let args = [hton.name().into(), "TEMPORARY".into()];
+        return Err(thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &args));
+    }
+    if def.partition_type != dd::EnumPartitionType::None {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partitioned tables".into()]));
+    }
+    let Some(schema) = DictionaryClient::acquire_schema(thd, &name.db)? else {
+        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&name.db).into()]));
+    };
+    if table_exists(thd, name, is_temporary)? {
+        if !if_not_exists {
+            return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&name.table_name).into()]));
+        }
+        thd.push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &[(&name.table_name).into()]);
+        return end_statement(thd, Ok(()));
+    }
+    without_engine_data(&mut def);
+    // A column that is made from a field has the field's character set.
+    for column in &mut def.columns {
+        let t = dd_get_old_field_type(column.type_);
+        if t.is_numeric() || t.is_temporal() || t == FieldType::Year {
+            column.collation_id = my_charset_numeric.number.into();
+        }
+    }
+    def.sort_constraints();
+    def.name.clone_from(&name.table_name);
+    def.schema_ref.clone_from(&schema.name);
+    def.schema_id = schema.id;
+    def.is_temporary = is_temporary;
+    def.foreign_keys.clear();
+    def.triggers.clear();
+    for (check, number) in def.check_constraints.iter_mut().zip(1..) {
+        check.name = format!("{}_chk_{number}", name.table_name);
+    }
+    if def.options.exists("secondary_load") {
+        def.options.set_bool("secondary_load", false);
+    }
+    let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
+    (def.created, def.last_altered) = (now, now);
+    let info = HaCreateInfo {
+        db_type: Some(hton.clone()),
+        ..HaCreateInfo::default()
+    };
+    let created = create_from_definition(thd, name, &info, &hton, def);
+    end_statement(thd, created)
+}

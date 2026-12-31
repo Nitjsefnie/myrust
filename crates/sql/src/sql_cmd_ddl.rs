@@ -15,12 +15,27 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::DropDatabase { .. } => Sqlcom::DropDb,
         Statement::ChangeDb { .. } => Sqlcom::ChangeDb,
         Statement::DropTable { .. } => Sqlcom::DropTable,
+        Statement::CreateTable(_) => Sqlcom::CreateTable,
+        Statement::RenameTable(_) => Sqlcom::RenameTable,
+        Statement::TruncateTable(_) => Sqlcom::Truncate,
         _ => return None,
     })
 }
 
 /// Runs the statement, which answers with an OK. `text` is the one in which the positions of the tree count.
-pub fn execute(thd: &mut Thd, _text: &[u8], statement: Statement) -> Result<(), Reported> {
+pub fn execute(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), Reported> {
+    // What is wrong with a value is an error in strict mode for those that make or change columns.
+    let makes_columns = matches!(
+        statement,
+        Statement::CreateTable(_) | Statement::AlterTable(_) | Statement::CreateIndex(_) | Statement::DropIndex(_)
+    );
+    thd.strict_error_handler = makes_columns && thd.is_strict_mode();
+    let done = execute_command(thd, text, statement);
+    thd.strict_error_handler = false;
+    done
+}
+
+fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), Reported> {
     match statement {
         Statement::CreateDatabase {
             if_not_exists,
@@ -42,6 +57,9 @@ pub fn execute(thd: &mut Thd, _text: &[u8], statement: Statement) -> Result<(), 
             };
             sql_table::mysql_rm_table(thd, &tables, how)
         }
+        Statement::CreateTable(stmt) => sql_table::create_table(thd, text, *stmt),
+        Statement::RenameTable(pairs) => sql_table::mysql_rename_tables(thd, &pairs),
+        Statement::TruncateTable(table) => sql_table::truncate_table(thd, &table),
         _ => unreachable!("`sql_command` knows only the ones above"),
     }
 }

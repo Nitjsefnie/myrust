@@ -19,7 +19,7 @@ pub mod set_var;
 pub mod sql_command;
 mod sql_error;
 pub mod sql_locale;
-mod sql_mode;
+pub mod sql_mode;
 pub mod sql_plugin;
 pub mod sql_time;
 pub mod stages;

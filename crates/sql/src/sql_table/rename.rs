@@ -1,0 +1,188 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_rename.cc, sql/sql_table.cc (mysql_rename_table, adjust_fk_children_after_parent_rename),
+// sql/dd/dd_table.cc (rename_foreign_keys, rename_check_constraints).
+
+//! RENAME TABLE.
+
+use super::foreign_key::adjust_fk_children_after_parent_def_change;
+use super::{FN_IS_TMP, build_table_filename};
+use crate::handler::table_storage_engine;
+use crate::lock::lock_table_names;
+use crate::table::{TableName, table_name};
+use dd::utils::my_time_t_to_ull_datetime;
+use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Schema, Table, TableHidden, View};
+use errors::*;
+use handler::HTON_SUPPORTS_ATOMIC_DDL;
+use parser::TableIdent;
+use session::{GLOBAL, Reported, Severity, Thd};
+use std::sync::Arc;
+
+/// RENAME TABLE a TO b, …: `mysql_rename_tables`, from the left to the right.
+pub fn mysql_rename_tables(thd: &mut Thd, pairs: &[(TableIdent, TableIdent)]) -> Result<(), Reported> {
+    let mut renames = Vec::with_capacity(pairs.len());
+    for (from, to) in pairs {
+        renames.push((table_name(thd, from)?, table_name(thd, to)?));
+    }
+    let names: Vec<TableName> = renames.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
+    lock_table_names(thd, &names, false, false)?;
+    let (mut done, mut committed) = (0, false);
+    let mut result = Ok(());
+    for (from, to) in &renames {
+        match do_rename(thd, from, to) {
+            Ok(is_atomic) => {
+                if !is_atomic {
+                    result = DictionaryClient::commit_modified_objects(thd);
+                    committed = true;
+                }
+                done += 1;
+            }
+            Err(reported) => result = Err(reported),
+        }
+        if result.is_err() {
+            break;
+        }
+    }
+    if result.is_err() && committed {
+        // What an engine cannot take back is renamed back.
+        DictionaryClient::rollback_modified_objects(thd);
+        for (from, to) in renames[..done].iter().rev() {
+            if do_rename(thd, to, from).is_ok() {
+                let _ = DictionaryClient::commit_modified_objects(thd);
+            }
+        }
+    }
+    super::create::end_statement(thd, result)
+}
+
+/// A name that the server made up for a constraint of the table goes with it: `<table><middle><number>`.
+fn renamed_constraint(name: &str, middle: &str, from: &str, to: &str) -> Option<String> {
+    let number = name.strip_prefix(from)?.strip_prefix(middle)?;
+    let is_number = !number.is_empty() && !number.starts_with('0') && number.bytes().all(|c| c.is_ascii_digit());
+    is_number.then(|| format!("{to}{middle}{number}"))
+}
+
+/// `do_rename`; whether the engine can take it back with the transaction.
+fn do_rename(thd: &mut Thd, from: &TableName, to: &TableName) -> Result<bool, Reported> {
+    let from_schema = DictionaryClient::acquire_schema(thd, &from.db)?;
+    let to_schema = DictionaryClient::acquire_schema(thd, &to.db)?;
+    if DictionaryClient::acquire_abstract_table(thd, &to.db, &to.table_name)?.is_some() {
+        return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&to.table_name).into()]));
+    }
+    let (Some(from_schema), Some(to_schema)) = (&from_schema, &to_schema) else {
+        let missing = if from_schema.is_none() { &from.db } else { &to.db };
+        return Err(thd.my_error(ER_BAD_DB_ERROR, &[missing.into()]));
+    };
+    match DictionaryClient::acquire_abstract_table(thd, &from.db, &from.table_name)? {
+        None => Err(thd.my_error(ER_NO_SUCH_TABLE, &[(&from.db).into(), (&from.table_name).into()])),
+        Some(AbstractTable::Table(def)) if def.hidden == TableHidden::HiddenSe => {
+            Err(thd.my_error(ER_NO_SUCH_TABLE, &[(&from.db).into(), (&from.table_name).into()]))
+        }
+        Some(AbstractTable::View(view)) => {
+            if from_schema.id != to_schema.id {
+                let args = [(&from.db).into(), (&to.db).into()];
+                return Err(thd.my_error(ER_FORBID_SCHEMA_CHANGE, &args));
+            }
+            let mut view = View::clone(&view);
+            view.name.clone_from(&to.table_name);
+            DictionaryClient::update(thd, Arc::new(view));
+            Ok(true)
+        }
+        Some(AbstractTable::Table(def)) => {
+            check_new_schema(thd, &def, from_schema, to_schema)?;
+            mysql_rename_table(thd, from, to, &def, to_schema, 0)
+        }
+    }
+}
+
+/// Triggers do not move to another schema, and its encryption may ask for something.
+fn check_new_schema(thd: &mut Thd, def: &Table, from: &Schema, to: &Schema) -> Result<(), Reported> {
+    if from.id == to.id {
+        return Ok(());
+    }
+    if !def.triggers.is_empty() {
+        return Err(thd.my_error(ER_TRG_IN_WRONG_SCHEMA, &[]));
+    }
+    let encrypted = def
+        .options
+        .get_str("encrypt_type")
+        .is_some_and(|e| e.eq_ignore_ascii_case("y"));
+    let default = to.default_encryption == EnumEncryptionType::Yes;
+    if default != encrypted {
+        if GLOBAL.table_encryption_privilege_check.get() {
+            if !thd.security_ctx.has_global_grant("TABLE_ENCRYPTION_ADMIN") {
+                return Err(thd.my_error(ER_CANNOT_SET_TABLE_ENCRYPTION, &[]));
+            }
+        } else if default {
+            thd.push_warning(Severity::Warning, WARN_UNENCRYPTED_TABLE_IN_ENCRYPTED_DB, &[]);
+        }
+    }
+    Ok(())
+}
+
+/// `mysql_rename_table`: in the engine and in the dictionary, with the foreign keys that refer to it. `flags` is `FN_FROM_IS_TMP`
+/// where the old name is one that ALTER TABLE made up.
+pub(super) fn mysql_rename_table(
+    thd: &mut Thd,
+    from: &TableName,
+    to: &TableName,
+    def: &Table,
+    to_schema: &Schema,
+    flags: u32,
+) -> Result<bool, Reported> {
+    let hton = table_storage_engine(thd, def)?;
+    let mut new = def.clone();
+    new.sort_constraints();
+    new.name.clone_from(&to.table_name);
+    new.schema_id = to_schema.id;
+    new.schema_ref.clone_from(&to_schema.name);
+    if flags & FN_IS_TMP != 0 {
+        new.hidden = TableHidden::Visible;
+    } else {
+        new.last_altered = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
+    }
+    for fk in &mut new.foreign_keys {
+        if let Some(name) = renamed_constraint(&fk.name, "_ibfk_", &from.table_name, &to.table_name) {
+            fk.name = name;
+        }
+        if from.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
+            fk.referenced_table_schema_name.clone_from(&to.db);
+            fk.referenced_table_name.clone_from(&to.table_name);
+        }
+    }
+    for check in &mut new.check_constraints {
+        if let Some(name) = renamed_constraint(&check.name, "_chk_", &from.table_name, &to.table_name) {
+            check.name = name;
+        }
+    }
+    let from_path = build_table_filename(&from.db, &from.table_name, "", flags);
+    let to_path = build_table_filename(&to.db, &to.table_name, "", 0);
+    if let Err(e) = hton.rename_table(thd, &from_path, &to_path, def, &mut new) {
+        let why = e.text();
+        let args = [(&from_path).into(), (&to_path).into(), e.0.into(), (&why).into()];
+        return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
+    }
+    // adjust_fk_children_after_parent_rename
+    for parent in DictionaryClient::fetch_foreign_key_parents(thd, &from.db, &from.table_name)? {
+        if from.is(&parent.child_schema_name, &parent.child_table_name) {
+            continue;
+        }
+        let child = DictionaryClient::acquire_table(thd, &parent.child_schema_name, &parent.child_table_name)?;
+        let Some(child) = child else {
+            continue;
+        };
+        let mut child = Table::clone(&child);
+        child.sort_constraints();
+        for fk in &mut child.foreign_keys {
+            if from.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
+                fk.referenced_table_schema_name.clone_from(&to.db);
+                fk.referenced_table_name.clone_from(&to.table_name);
+            }
+        }
+        DictionaryClient::update(thd, Arc::new(child));
+    }
+    DictionaryClient::update(thd, Arc::new(new));
+    if hton.flags() & handler::HTON_SUPPORTS_FOREIGN_KEYS != 0 {
+        adjust_fk_children_after_parent_def_change(thd, to)?;
+    }
+    Ok(hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0)
+}

@@ -3,8 +3,19 @@
 
 //! CREATE, ALTER, DROP and RENAME of tables. The parts of MySQL's file stand in files of their own.
 
+mod create;
 mod drop;
 mod filename;
+mod foreign_key;
+mod like;
+mod prepare;
+mod rename;
+mod truncate;
 
+pub use create::{create_table, mysql_create_table};
 pub use drop::{DropTables, mysql_rm_table, mysql_rm_table_no_locks};
 pub use filename::*;
+pub use rename::mysql_rename_tables;
+pub use truncate::truncate_table;
+
+pub use dd::dd_table::PRIMARY_KEY_NAME;

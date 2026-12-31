@@ -159,7 +159,7 @@ fn prepare_default_value_string(
     let has_default = (!is_blob || f.auto_flags & GENERATED_FROM_EXPRESSION != 0)
         && !column.has_no_default
         && f.auto_flags & NEXT_NUMBER == 0;
-    if field.gcol_info.is_some() || !has_default {
+    if !has_default {
         return Ok(None);
     }
     if field.default_val_expr.is_some() {

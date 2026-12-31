@@ -4,10 +4,141 @@
 //! tools/ddl_cases.py), with the same conditions, and leave the same descriptions of tables, but for what an engine adds to them.
 
 use dd::sdi::{NoTablespaces, deserialize, serialize};
-use dd::{DictionaryClient, *};
+use dd::{DictionaryClient, INVALID_OBJECT_ID, Properties, Table, TablespaceId};
+use errors::HaError;
+use handler::*;
 use query::{parse_sql, parser_options};
+use session::sys_vars::Value;
+use session::system_variables::find_definition;
 use session::{Severity, Thd};
 use sql::sql_cmd_ddl;
+use std::any::Any;
+use std::sync::Arc;
+
+/// The engine as the server asks it while a table is made. It keeps nothing.
+#[derive(Debug)]
+struct Innodb;
+
+struct NoRows(HaStatistics);
+
+impl Handler for NoRows {
+    fn table_type(&self) -> &'static str {
+        "InnoDB"
+    }
+    fn table_flags(&self, _: &Thd) -> TableFlags {
+        HA_PRIMARY_KEY_IN_READ_INDEX
+            | HA_NULL_IN_KEY
+            | HA_CAN_INDEX_BLOBS
+            | HA_CAN_GEOMETRY
+            | HA_CAN_FULLTEXT
+            | HA_CAN_RTREEKEYS
+            | HA_BINLOG_ROW_CAPABLE
+            | HA_GENERATED_COLUMNS
+            | HA_CAN_INDEX_VIRTUAL_GENERATED_COLUMN
+            | HA_DESCENDING_INDEX
+            | HA_SUPPORTS_DEFAULT_EXPRESSION
+            | HA_MULTI_VALUED_KEY_SUPPORT
+    }
+    fn index_flags(&self, share: &TableShare, idx: u32, _: u32, _: bool) -> IndexFlags {
+        if share.keys[idx as usize].algorithm == KeyAlgorithm::Fulltext {
+            return 0;
+        }
+        HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE | HA_KEYREAD_ONLY
+    }
+    fn max_supported_keys(&self) -> u32 {
+        64
+    }
+    fn max_supported_key_length(&self) -> u32 {
+        3500
+    }
+    fn max_supported_key_part_length(&self, info: &HaCreateInfo) -> u32 {
+        match info.row_type {
+            RowType::Compact | RowType::Redundant => 767,
+            _ => 3072,
+        }
+    }
+    fn get_default_index_algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::Btree
+    }
+    fn is_index_algorithm_supported(&self, algorithm: KeyAlgorithm) -> bool {
+        matches!(
+            algorithm,
+            KeyAlgorithm::Btree | KeyAlgorithm::Rtree | KeyAlgorithm::Fulltext
+        )
+    }
+    fn get_real_row_type(&self, info: &HaCreateInfo) -> RowType {
+        match info.row_type {
+            RowType::Redundant | RowType::Compact | RowType::Compressed => info.row_type,
+            _ if info.key_block_size != 0 => RowType::Compressed,
+            _ => RowType::Dynamic,
+        }
+    }
+    fn ref_length(&self) -> u32 {
+        6
+    }
+    fn open(&mut self, _: &mut HaContext, _: &str, _: u32) -> HaResult<()> {
+        Ok(())
+    }
+    fn close(&mut self) -> HaResult<()> {
+        Ok(())
+    }
+    fn rnd_init(&mut self, _: &mut HaContext, _: bool) -> HaResult<()> {
+        Err(HaError::UNSUPPORTED)
+    }
+    fn rnd_next(&mut self, _: &mut HaContext, _: &mut Record) -> HaResult<()> {
+        Err(HaError::UNSUPPORTED)
+    }
+    fn rnd_pos(&mut self, _: &mut HaContext, _: &mut Record, _: &[u8]) -> HaResult<()> {
+        Err(HaError::UNSUPPORTED)
+    }
+    fn position(&mut self, _: &TableShare, _: &Record, _: &mut Vec<u8>) {}
+    fn info(&mut self, _: &mut HaContext, _: u32) -> HaResult<()> {
+        Ok(())
+    }
+    fn stats(&self) -> &HaStatistics {
+        &self.0
+    }
+}
+
+impl Handlerton for Innodb {
+    fn name(&self) -> &'static str {
+        "InnoDB"
+    }
+    fn comment(&self) -> &'static str {
+        ""
+    }
+    fn db_type(&self) -> u8 {
+        12
+    }
+    fn flags(&self) -> u32 {
+        HTON_SUPPORTS_EXTENDED_KEYS
+            | HTON_SUPPORTS_FOREIGN_KEYS
+            | HTON_SUPPORTS_ATOMIC_DDL
+            | HTON_CAN_RECREATE
+            | HTON_SUPPORTS_SECONDARY_ENGINE
+            | HTON_SUPPORTS_TABLE_ENCRYPTION
+            | HTON_SUPPORTS_GENERATED_INVISIBLE_PK
+    }
+    fn create_handler(&self, _: bool) -> Box<dyn Handler> {
+        Box::new(NoRows(HaStatistics::default()))
+    }
+    fn create_table(
+        &self,
+        _: &mut Thd,
+        _: &str,
+        _: &Arc<TableShare>,
+        _: &HaCreateInfo,
+        _: &mut dyn Any,
+    ) -> HaResult<()> {
+        Ok(())
+    }
+    fn delete_table(&self, _: &mut Thd, _: &str, _: &dyn Any) -> HaResult<()> {
+        Ok(())
+    }
+    fn rename_table(&self, _: &mut Thd, _: &str, _: &str, _: &dyn Any, _: &mut dyn Any) -> HaResult<()> {
+        Ok(())
+    }
+}
 
 /// Without the columns, parts of keys and private data of the engine, and without times and numbers.
 fn without_engine(mut t: Table) -> Table {
@@ -76,6 +207,7 @@ fn statements_end_as_on_mysql() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();
+    sql::handler::ha_initialize_handlerton(Arc::new(Innodb));
     dd::bootstrapper::init(".".as_ref(), true).unwrap();
     let mut thd = Thd::new(1);
     thd.variables.time_zone = Some(session::Str::Static("+00:00"));
@@ -87,7 +219,9 @@ fn statements_end_as_on_mysql() {
             let (db, table) = name.split_once(' ').unwrap();
             let ours = DictionaryClient::acquire_table(&mut thd, db, table).unwrap();
             let Some(ours) = ours.map(|t| text(Table::clone(&t))) else {
-                wrong.push(format!("{statement}: it is not there"));
+                if expected != "not there" {
+                    wrong.push(format!("{statement}: it is not there"));
+                }
                 continue;
             };
             let theirs = text(deserialize("Table", expected.as_bytes(), &NoTablespaces).unwrap());
@@ -102,6 +236,16 @@ fn statements_end_as_on_mysql() {
                     near(&theirs)
                 ));
             }
+            continue;
+        }
+        if let Some((name, value)) = statement.strip_prefix("SET ").and_then(|s| s.split_once(" = ")) {
+            let var = find_definition(name).unwrap();
+            let value = match value {
+                "DEFAULT" => var.compiled_default(),
+                "''" => Value::Uint(0),
+                number => Value::Uint(number.parse().unwrap()),
+            };
+            var.store_in(&mut thd.variables, &value);
             continue;
         }
         let (ended, conditions) = run(&mut thd, statement);

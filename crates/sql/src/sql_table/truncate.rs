@@ -1,0 +1,93 @@
+// Copyright (c) 2010, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_truncate.cc.
+
+//! TRUNCATE TABLE.
+
+use super::build_table_filename;
+use super::like::without_engine_data;
+use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, open_as, table_storage_engine};
+use crate::lock::lock_table_names;
+use crate::sql_base::{TemporaryTables, find_temporary_table};
+use crate::table::table_name;
+use dd::{AbstractTable, DictionaryClient, Table};
+use errors::*;
+use handler::*;
+use parser::TableIdent;
+use session::query_options::OPTION_NO_FOREIGN_KEY_CHECKS;
+use session::{Reported, Thd};
+use std::sync::Arc;
+
+/// `Sql_cmd_truncate_table::execute`
+pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported> {
+    let name = table_name(thd, ident)?;
+    if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
+        let mut list = thd.take_slot::<TemporaryTables>();
+        let table = list.tables[place].table.as_mut().expect("no statement has it");
+        let emptied = table.ha_delete_all_rows(thd);
+        let result = emptied.map_err(|e| table.print_error(thd, e));
+        thd.put_slot(list);
+        return super::create::end_statement(thd, result);
+    }
+    lock_table_names(thd, std::slice::from_ref(&name), true, false)?;
+    let no_table = |thd: &mut Thd| {
+        let args = [(&name.db).into(), (&name.table_name).into()];
+        Err(thd.my_error(ER_NO_SUCH_TABLE, &args))
+    };
+    let def = match DictionaryClient::acquire_abstract_table(thd, &name.db, &name.table_name)? {
+        Some(AbstractTable::Table(def)) => def,
+        _ => return no_table(thd),
+    };
+    let hton = table_storage_engine(thd, &def)?;
+    // fk_truncate_illegal_if_parent
+    if thd.variables.option_bits & OPTION_NO_FOREIGN_KEY_CHECKS == 0 {
+        for fk in DictionaryClient::fetch_foreign_key_parents(thd, &name.db, &name.table_name)? {
+            if !name.is(&fk.child_schema_name, &fk.child_table_name) {
+                let text = format!(
+                    "`{}`.`{}`, CONSTRAINT `{}`",
+                    fk.child_schema_name, fk.child_table_name, fk.fk_name
+                );
+                return Err(thd.my_error(ER_TRUNCATE_ILLEGAL_FK, &[(&text).into()]));
+            }
+        }
+    }
+    let path = build_table_filename(&name.db, &name.table_name, "", 0);
+    let mut new = Table::clone(&def);
+    let result = if hton.flags() & HTON_CAN_RECREATE != 0 {
+        // The table is made again; its number stays.
+        let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, true);
+        without_engine_data(&mut new);
+        new.id = def.id;
+        let info = HaCreateInfo {
+            db_type: Some(hton.clone()),
+            ..HaCreateInfo::default()
+        };
+        match deleted {
+            Err(e) => Err(cannot_drop(thd, e, &name.text())),
+            Ok(()) => ha_create_table(thd, &path, &name.db, &info, &hton, &mut new),
+        }
+    } else {
+        handler_truncate(thd, &name.db, &path, &hton, &def, &mut new)
+    };
+    if result.is_ok() {
+        DictionaryClient::update(thd, Arc::new(new));
+    }
+    super::create::end_statement(thd, result)
+}
+
+/// `handler_truncate`: the engine empties the table that is open.
+fn handler_truncate(
+    thd: &mut Thd,
+    db: &str,
+    path: &str,
+    hton: &Arc<dyn Handlerton>,
+    def: &Arc<Table>,
+    new: &mut Table,
+) -> Result<(), Reported> {
+    let share = dd::dd_table_share::open_table_def(thd, def, &open_as(db, &def.name, path), hton.clone())?;
+    let mut table = handler::Table::open(thd, Arc::new(share), 0)?;
+    let (file, mut cx, _) = table.parts(thd);
+    let truncated = file.truncate(&mut cx, new);
+    let result = truncated.map_err(|e| table.print_error(thd, e));
+    let _ = table.close();
+    result
+}

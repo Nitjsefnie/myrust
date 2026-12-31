@@ -143,6 +143,7 @@ fn adjust_fk_children_for_parent_drop(thd: &mut Thd, table: &TableName) -> Resul
             continue;
         };
         let mut child = Table::clone(&child);
+        child.sort_constraints();
         for fk in &mut child.foreign_keys {
             if table.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
                 fk.unique_constraint_name.clear();

@@ -26,7 +26,10 @@ def description(connection: Connection, datadir: pathlib.Path, ibd2sdi: str, sch
     """The SDI of a table, which has a file of its own unless it is one of InnoDB."""
     place = datadir / filename(schema)
     if not (place / f"{filename(table)}.ibd").exists():
-        [found] = place.glob(f"{table}_*.sdi")
+        files = list(place.glob(f"{table}_*.sdi"))
+        if not files:
+            return "not there"
+        [found] = files
         return json.dumps(json.loads(found.read_text(encoding="utf-8")), ensure_ascii=False, separators=(",", ":"))
     # Without this the file has not got its pages yet.
     connection.run(f"FLUSH TABLES `{schema}`.`{table}` FOR EXPORT", "UNLOCK TABLES")

@@ -1,0 +1,559 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_table.cc (mysql_create_table, create_table_impl, rea_create_base_table,
+// prepare_check_constraints_for_create), sql/sql_cmd_ddl_table.cc (Sql_cmd_create_table::execute), sql/sql_gipk.cc,
+// sql/sql_check_constraint.cc.
+
+//! CREATE TABLE.
+
+use super::foreign_key::adjust_fk_children_after_parent_def_change;
+use super::prepare::Prepare;
+use super::{FN_REFLEN, build_table_filename, build_tmptable_filename};
+use crate::handler::*;
+use crate::lock::lock_table_names;
+use crate::sql_alter::*;
+use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
+use crate::table::{TableName, same_ident, table_name};
+use crate::value_generator::{Source, StatementItems};
+use dd::dd_table::{self, CreateTable, ForeignKeySpec, GENERATED_INVISIBLE_PK_NAME};
+use dd::utils::my_time_t_to_ull_datetime;
+use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Kind, Schema, Table};
+use errors::*;
+use handler::*;
+use parser::{CreateTableDefinition, KeyType, PtCreateTableStmt, TableType};
+use session::charset::CollationId;
+use session::sql_mode::{MODE_NO_DIR_IN_CREATE, MODE_NO_ENGINE_SUBSTITUTION};
+use session::stages::stage_creating_table;
+use session::{GLOBAL, Reported, Severity, Thd};
+use std::sync::Arc;
+use strings::my_charset_utf8mb4_0900_ai_ci;
+
+/// CREATE TABLE. `text` is the statement, in which the positions of its tree count.
+pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Result<(), Reported> {
+    let name = table_name(thd, &stmt.table_name)?;
+    let elements = match stmt.definition {
+        CreateTableDefinition::Elements(elements) => *elements,
+        CreateTableDefinition::Like(source) => {
+            let is_temporary = stmt.table_type == TableType::Temporary;
+            return super::like::create_like_table(thd, &name, &source, is_temporary, stmt.only_if_not_exists);
+        }
+    };
+    let not_yet = [
+        (elements.opt_partitioning.is_some(), "partitioned tables"),
+        (elements.opt_query_expression.is_some(), "CREATE TABLE ... SELECT"),
+        (stmt.table_type == TableType::External, "external tables"),
+    ];
+    if let Some((_, what)) = not_yet.iter().find(|n| n.0) {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[(*what).into()]));
+    }
+    let mut items = StatementItems::new(text);
+    let mut alter_info = AlterInfo::default();
+    let mut create_info = CreateInfo::default();
+    if stmt.table_type == TableType::Temporary {
+        create_info.info.options |= HA_LEX_CREATE_TMP_TABLE;
+    }
+    for element in elements.opt_table_element_list.unwrap_or_default() {
+        alter_info.add_element(thd, &mut items, &name, element)?;
+    }
+    for option in elements.opt_create_table_options {
+        create_info.add_option(thd, &mut alter_info, option)?;
+    }
+    alter_info.flags &= !ALTER_OPTIONS;
+    choose_engine(thd, &mut create_info, &name)?;
+    let created = mysql_create_table(
+        thd,
+        &name,
+        &mut create_info,
+        &mut alter_info,
+        &mut items,
+        stmt.only_if_not_exists,
+    );
+    end_statement(thd, created)
+}
+
+/// What ends every statement of DDL: the commit and the answer, or the way back.
+pub(super) fn end_statement(thd: &mut Thd, done: Result<(), Reported>) -> Result<(), Reported> {
+    match done.and_then(|()| DictionaryClient::commit_modified_objects(thd)) {
+        Ok(()) => {
+            thd.my_ok(0, 0, b"");
+            Ok(())
+        }
+        Err(reported) => {
+            DictionaryClient::rollback_modified_objects(thd);
+            Err(reported)
+        }
+    }
+}
+
+/// `HA_CREATE_INFO::set_db_type` and `get_viable_handlerton_for_create`: the engine that is asked for, or another one that may
+/// take its place.
+fn choose_engine(thd: &mut Thd, create_info: &mut CreateInfo, table: &TableName) -> Result<(), Reported> {
+    let is_temporary = create_info.is_temporary();
+    let default = if is_temporary {
+        ha_default_temp_handlerton(thd)
+    } else {
+        ha_default_handlerton(thd)
+    };
+    let is_named = create_info.uses(HA_CREATE_USED_ENGINE);
+    let requested = match create_info.info.db_type.clone().or_else(|| default.clone()) {
+        Some(hton) => hton,
+        None => {
+            let variables = &thd.variables;
+            let name = if is_temporary {
+                variables.default_tmp_storage_engine.as_deref()
+            } else {
+                variables.default_storage_engine.as_deref()
+            };
+            let name = String::from_utf8_lossy(name.unwrap_or_default()).into_owned();
+            return Err(thd.my_error(ER_UNKNOWN_STORAGE_ENGINE, &[(&name).into()]));
+        }
+    };
+    if is_named && create_info.info.db_type.is_none() {
+        let args = [requested.name().into(), (&table.table_name).into()];
+        thd.push_warning(Severity::Warning, ER_WARN_USING_OTHER_HANDLER, &args);
+    }
+    let substitution = is_named && thd.variables.sql_mode & MODE_NO_ENGINE_SUBSTITUTION == 0;
+    let alternate = default.filter(|_| substitution);
+    let is_viable = |hton: &Arc<dyn Handlerton>| {
+        !ha_is_storage_engine_disabled(&**hton) && !(is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0)
+    };
+    let name = requested.name();
+    create_info.info.db_type = Some(match alternate {
+        _ if is_viable(&requested) => requested,
+        Some(other) if is_viable(&other) => {
+            if ha_is_storage_engine_disabled(&*requested) {
+                thd.push_warning(Severity::Warning, ER_DISABLED_STORAGE_ENGINE, &[name.into()]);
+                let args = [other.name().into(), (&table.table_name).into()];
+                thd.push_warning(Severity::Warning, ER_WARN_USING_OTHER_HANDLER, &args);
+            }
+            other
+        }
+        _ if ha_is_storage_engine_disabled(&*requested) => {
+            return Err(thd.my_error(ER_DISABLED_STORAGE_ENGINE, &[name.into()]));
+        }
+        _ => return Err(thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &[name.into(), "TEMPORARY".into()])),
+    });
+    Ok(())
+}
+
+/// `prepare_check_constraints_for_create`: names, and what a check may not be.
+pub(super) fn prepare_check_constraints(
+    thd: &mut Thd,
+    table: &TableName,
+    alter_info: &mut AlterInfo,
+    items: &StatementItems,
+    mut number: u32,
+) -> Result<(), Reported> {
+    for check in &mut alter_info.check_constraint_spec_list {
+        if check.name.is_empty() {
+            number += 1;
+            check.name = format!("{}_chk_{number}", table.table_name);
+        }
+        let name = check.name.as_str();
+        check_ident_length(thd, name)?;
+        let columns = items.columns(check.check_expr);
+        if let Some(column) = &check.column_name
+            && !columns.iter().all(|c| same_ident(c, column))
+        {
+            return Err(thd.my_error(ER_COLUMN_CHECK_CONSTRAINT_REFERENCES_OTHER_COLUMN, &[name.into()]));
+        }
+        if !items.is_bool_func(check.check_expr) {
+            return Err(thd.my_error(ER_NON_BOOLEAN_EXPR_FOR_CHECK_CONSTRAINT, &[name.into()]));
+        }
+        items.pre_validate(thd, check.check_expr, name, Source::CheckConstraint)?;
+    }
+    for check in &alter_info.check_constraint_spec_list {
+        for column in items.columns(check.check_expr) {
+            let mut fields = alter_info.create_list.iter();
+            let Some(field) = fields.find(|f| same_ident(&f.field_name, &column)) else {
+                let args = [(&check.name).into(), (&column).into()];
+                return Err(thd.my_error(ER_CHECK_CONSTRAINT_REFERS_UNKNOWN_COLUMN, &args));
+            };
+            if field.masking_policy.is_some() {
+                let args = [(&column).into(), "be referenced by a CHECK constraint".into()];
+                return Err(thd.my_error(ER_MASKING_POLICY_INCOMPATIBLE_COLUMN_FEATURE, &args));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The names of the checks are used once in the schema: with locks on them another session cannot take one meanwhile.
+fn check_constraint_names(
+    thd: &mut Thd,
+    schema: &Schema,
+    alter_info: &AlterInfo,
+    fks: &[ForeignKeySpec],
+) -> Result<(), Reported> {
+    for check in &alter_info.check_constraint_spec_list {
+        let has = |t: &Table| t.check_constraints.iter().any(|c| same_ident(&c.name, &check.name));
+        let twice = alter_info
+            .check_constraint_spec_list
+            .iter()
+            .filter(|c| same_ident(&c.name, &check.name));
+        if twice.count() > 1 || DictionaryClient::constraint_exists(thd, schema.id, has)? {
+            return Err(thd.my_error(ER_CHECK_CONSTRAINT_DUP_NAME, &[(&check.name).into()]));
+        }
+    }
+    for fk in fks {
+        let has = |t: &Table| t.foreign_keys.iter().any(|f| same_ident(&f.name, &fk.name));
+        if DictionaryClient::constraint_exists(thd, schema.id, has)? {
+            return Err(thd.my_error(ER_FK_DUP_NAME, &[(&fk.name).into()]));
+        }
+    }
+    Ok(())
+}
+
+/// `is_candidate_table_for_invisible_primary_key_generation`, `validate_and_generate_invisible_primary_key`
+fn generate_invisible_primary_key(
+    thd: &mut Thd,
+    create_info: &CreateInfo,
+    alter_info: &mut AlterInfo,
+) -> Result<(), Reported> {
+    if !thd.variables.sql_generate_invisible_primary_key
+        || thd.is_bootstrap_system_thread()
+        || create_info.hton().flags() & HTON_SUPPORTS_GENERATED_INVISIBLE_PK == 0
+    {
+        return Ok(());
+    }
+    let columns = &alter_info.create_list;
+    let serves = |key: &KeySpec| {
+        let whole = |c: &KeyPartSpec| {
+            let mut fields = columns.iter().filter(|f| !f.is_virtual_gcol());
+            let field = fields.find(|f| same_ident(&f.field_name, &c.field_name));
+            c.expression.is_none() && c.prefix_length == 0 && field.is_some_and(|f| f.flags & NOT_NULL_FLAG != 0)
+        };
+        !key.is_foreign()
+            && (key.key_type == KeyType::Primary || key.key_type == KeyType::Unique && key.columns.iter().all(whole))
+    };
+    if alter_info.key_list.iter().any(serves) {
+        return Ok(());
+    }
+    for field in columns {
+        if same_ident(&field.field_name, GENERATED_INVISIBLE_PK_NAME) {
+            return Err(thd.my_error(ER_GIPK_COLUMN_EXISTS, &[]));
+        }
+        if field.auto_flags & NEXT_NUMBER != 0 {
+            return Err(thd.my_error(ER_GIPK_FAILED_AUTOINC_COLUMN_EXISTS, &[]));
+        }
+    }
+    let field = CreateField::init(
+        thd,
+        GENERATED_INVISIBLE_PK_NAME,
+        FieldType::Longlong,
+        None,
+        None,
+        UNSIGNED_FLAG | NOT_NULL_FLAG | AUTO_INCREMENT_FLAG,
+        None,
+        false,
+        false,
+        b"",
+        None,
+        Vec::new(),
+        None,
+        false,
+        GeometryType::Geometry,
+        None,
+        None,
+        None,
+        None,
+        HiddenType::HiddenUser,
+        false,
+    )?;
+    alter_info.create_list.insert(0, field);
+    let columns = vec![KeyPartSpec::column(GENERATED_INVISIBLE_PK_NAME, 0)];
+    alter_info.key_list.push(KeySpec::new(KeyType::Primary, None, columns));
+    Ok(())
+}
+
+/// `promote_first_timestamp_column`: without `explicit_defaults_for_timestamp`.
+pub(super) fn promote_first_timestamp_column(columns: &mut [CreateField]) {
+    if let Some(field) = columns.iter_mut().find(|f| f.sql_type.is_timestamp())
+        && field.flags & NOT_NULL_FLAG != 0
+        && field.constant_default.is_none()
+        && field.gcol_info.is_none()
+        && field.auto_flags == 0
+    {
+        field.auto_flags = DEFAULT_NOW | ON_UPDATE_NOW;
+    }
+}
+
+/// `mysql_create_table`; the caller commits.
+pub fn mysql_create_table(
+    thd: &mut Thd,
+    table: &TableName,
+    create_info: &mut CreateInfo,
+    alter_info: &mut AlterInfo,
+    items: &mut StatementItems,
+    if_not_exists: bool,
+) -> Result<(), Reported> {
+    let hton = create_info.hton().clone();
+    if alter_info.flags & ANY_ENGINE_ATTRIBUTE != 0 && hton.flags() & HTON_SUPPORTS_ENGINE_ATTRIBUTE == 0 {
+        return Err(thd.my_error(ER_ENGINE_ATTRIBUTE_NOT_SUPPORTED, &[hton.name().into()]));
+    }
+    let is_temporary = create_info.is_temporary();
+    if !is_temporary {
+        lock_table_names(thd, std::slice::from_ref(table), true, false)?;
+    }
+    prepare_check_constraints(thd, table, alter_info, items, 0)?;
+    if !thd.variables.explicit_defaults_for_timestamp {
+        promote_first_timestamp_column(&mut alter_info.create_list);
+    }
+    generate_invisible_primary_key(thd, create_info, alter_info)?;
+    // mysql_create_table_no_lock
+    let Some(schema) = DictionaryClient::acquire_schema(thd, &table.db)? else {
+        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&table.db).into()]));
+    };
+    prepare_encryption(thd, &schema, create_info)?;
+    check_engine(thd, create_info)?;
+    set_table_default_charset(thd, create_info, &schema)?;
+    if table_exists(thd, table, is_temporary)? {
+        if !if_not_exists {
+            return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&table.table_name).into()]));
+        }
+        thd.push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &[(&table.table_name).into()]);
+        return Ok(());
+    }
+    let file = hton.create_handler(false);
+    let mut prepare = Prepare {
+        db: &table.db,
+        table_name: &table.table_name,
+        create_info,
+        alter_info,
+        items,
+        file: &*file,
+        select_field_count: 0,
+        is_alter: false,
+    };
+    let keys = prepare.prepare(thd)?;
+    let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, Vec::new(), 0, true)?;
+    prepare.finish(thd)?;
+    thd.enter_stage(stage_creating_table);
+    ignore_directories(thd, create_info);
+    if !is_temporary {
+        check_constraint_names(thd, &schema, alter_info, &foreign_keys)?;
+    }
+    rea_create_table(
+        thd,
+        &schema,
+        table,
+        create_info,
+        alter_info,
+        items,
+        &keys,
+        &foreign_keys,
+        &*file,
+    )?;
+    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 && !is_temporary {
+        adjust_fk_children_after_parent_def_change(thd, table)?;
+    }
+    Ok(())
+}
+
+/// The part of `mysql_create_table_no_lock` about ENCRYPTION.
+fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &mut CreateInfo) -> Result<(), Reported> {
+    let has_clause = !create_info.info.encrypt_type.is_empty();
+    if create_info.is_temporary() {
+        let code = match () {
+            () if has_clause => ER_CANNOT_USE_ENCRYPTION_CLAUSE,
+            () if create_info.autoextend_size > 0 => ER_CANNOT_USE_AUTOEXTEND_SIZE_CLAUSE,
+            () => return Ok(()),
+        };
+        return Err(thd.my_error(code, &["temporary".into()]));
+    }
+    let default = schema.default_encryption == EnumEncryptionType::Yes;
+    if !has_clause && default {
+        create_info.info.encrypt_type = b"Y".to_vec();
+    }
+    let value = &create_info.info.encrypt_type;
+    let requested = !value.is_empty() && !value.eq_ignore_ascii_case(b"n");
+    if (has_clause || create_info.info.tablespace.is_some()) && default != requested {
+        if GLOBAL.table_encryption_privilege_check.get() {
+            if !thd.security_ctx.has_global_grant("TABLE_ENCRYPTION_ADMIN") {
+                return Err(thd.my_error(ER_CANNOT_SET_TABLE_ENCRYPTION, &[]));
+            }
+        } else if default {
+            thd.push_warning(Severity::Warning, WARN_UNENCRYPTED_TABLE_IN_ENCRYPTED_DB, &[]);
+        }
+    }
+    Ok(())
+}
+
+/// `check_engine`
+fn check_engine(thd: &mut Thd, create_info: &CreateInfo) -> Result<(), Reported> {
+    let flags = create_info.hton().flags();
+    let secondary = flags & (HTON_SUPPORTS_SECONDARY_ENGINE | HTON_IS_SECONDARY_ENGINE) != 0;
+    if create_info.uses(HA_CREATE_USED_SECONDARY_ENGINE) && !secondary {
+        return Err(thd.my_error(ER_CHECK_NOT_IMPLEMENTED, &["SECONDARY_ENGINE".into()]));
+    }
+    let encrypted = !matches!(&create_info.info.encrypt_type[..], b"" | b"n" | b"N");
+    if encrypted && flags & HTON_SUPPORTS_TABLE_ENCRYPTION == 0 {
+        return Err(thd.my_error(ER_CHECK_NOT_IMPLEMENTED, &["ENCRYPTION".into()]));
+    }
+    Ok(())
+}
+
+/// `set_table_default_charset`
+fn set_table_default_charset(thd: &mut Thd, create_info: &mut CreateInfo, schema: &Schema) -> Result<(), Reported> {
+    let uses_charset = create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET);
+    let uses_collation = create_info.uses(HA_CREATE_USED_DEFAULT_COLLATE);
+    let info = &mut create_info.info;
+    match info.default_table_charset {
+        None => info.default_table_charset = Some(dd::dd_schema::get_default_db_collation(thd, schema)?),
+        Some(cs) if uses_charset && !uses_collation && cs == my_charset_utf8mb4_0900_ai_ci => {
+            let default: CollationId = thd.variables.default_collation_for_utf8mb4;
+            info.default_table_charset = default.get().or(Some(cs));
+            if info.table_charset.is_some() {
+                info.table_charset = info.default_table_charset;
+            }
+        }
+        Some(_) => {}
+    }
+    Ok(())
+}
+
+/// `check_if_table_exists`: a table or a view of the name; for a temporary table another temporary one.
+pub(super) fn table_exists(thd: &mut Thd, table: &TableName, is_temporary: bool) -> Result<bool, Reported> {
+    if is_temporary {
+        return Ok(find_temporary_table(thd, &table.db, &table.table_name).is_some());
+    }
+    let found = DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)?;
+    Ok(matches!(found, Some(AbstractTable::Table(_) | AbstractTable::View(_))))
+}
+
+/// `NO_DIR_IN_CREATE`
+fn ignore_directories(thd: &mut Thd, create_info: &mut CreateInfo) {
+    if thd.variables.sql_mode & MODE_NO_DIR_IN_CREATE == 0 {
+        return;
+    }
+    let info = &mut create_info.info;
+    for (name, option) in [
+        (&mut info.data_file_name, "DATA DIRECTORY"),
+        (&mut info.index_file_name, "INDEX DIRECTORY"),
+    ] {
+        if name.take().is_some() {
+            thd.push_warning(Severity::Warning, WARN_OPTION_IGNORED, &[option.into()]);
+        }
+    }
+}
+
+/// `rea_create_base_table`, `rea_create_tmp_table`: the dictionary's object, then the table in its engine.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rea_create_table(
+    thd: &mut Thd,
+    schema: &Schema,
+    table: &TableName,
+    create_info: &CreateInfo,
+    alter_info: &AlterInfo,
+    items: &mut StatementItems,
+    keys: &[Key],
+    foreign_keys: &[ForeignKeySpec],
+    file: &dyn Handler,
+) -> Result<(), Reported> {
+    let hton = create_info.hton().clone();
+    let is_temporary = create_info.is_temporary();
+    let checks: Vec<dd_table::CheckConstraintSpec> = alter_info
+        .check_constraint_spec_list
+        .iter()
+        .map(|check| dd_table::CheckConstraintSpec {
+            name: check.name.clone(),
+            check_expr: items.print(thd, check.check_expr),
+            is_enforced: check.is_enforced,
+        })
+        .collect();
+    // An engine is asked about the keys of a table.
+    let mut asked = TableShare::new(hton.clone());
+    asked.keys = keys.to_vec();
+    let info = CreateTable {
+        table_name: &table.table_name,
+        create_info: &create_info.info,
+        stats_auto_recalc: create_info.stats_auto_recalc,
+        storage_media: create_info.storage_media,
+        secondary_load: create_info.secondary_load,
+        is_hidden: false,
+        is_temporary,
+        real_row_type: file.get_real_row_type(&create_info.info),
+        fields: &alter_info.create_list,
+        keys,
+        keys_disabled: false,
+        foreign_keys,
+        check_constraints: &checks,
+        engine: &*hton,
+        index_flags: &|key, part| file.index_flags(&asked, key, part, false),
+    };
+    let mut def = dd_table::create_table(thd, schema, &info)?;
+    let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
+    (def.created, def.last_altered) = (now, now);
+    let checks = alter_info.check_constraint_spec_list.iter();
+    let checks: Vec<_> = checks.map(|c| (c.name.clone(), c.check_expr)).collect();
+    items.resolve_generators(thd, &alter_info.create_list, &alter_info.generators, &checks)?;
+    create_from_definition(thd, table, &create_info.info, &hton, def)
+}
+
+/// Stores the object and makes the table in its engine. An engine that cannot take it back has the object committed first.
+pub(super) fn create_from_definition(
+    thd: &mut Thd,
+    table: &TableName,
+    create_info: &HaCreateInfo,
+    hton: &Arc<dyn Handlerton>,
+    def: Table,
+) -> Result<(), Reported> {
+    if def.is_temporary {
+        return create_temporary_table(thd, table, create_info, hton, def);
+    }
+    let path = build_table_filename(&table.db, &table.table_name, "", 0);
+    if path.len() > FN_REFLEN {
+        return Err(thd.my_error(ER_IDENT_CAUSES_TOO_LONG_PATH, &[FN_REFLEN.into(), (&path).into()]));
+    }
+    let is_atomic = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0;
+    let id = DictionaryClient::store(thd, Arc::new(def))?;
+    if !is_atomic {
+        DictionaryClient::commit_modified_objects(thd)?;
+    }
+    let stored = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)?;
+    let mut def = Table::clone(&stored.expect("it has just been stored"));
+    let created = ha_create_table(thd, &path, &table.db, create_info, hton, &mut def);
+    match created {
+        Ok(()) => DictionaryClient::update(thd, Arc::new(def)),
+        Err(reported) => {
+            if !is_atomic {
+                DictionaryClient::drop(thd, Kind::AbstractTable, id);
+                let _ = DictionaryClient::commit_modified_objects(thd);
+            }
+            return Err(reported);
+        }
+    }
+    Ok(())
+}
+
+/// A temporary table lies in no dictionary, and is open until it is dropped.
+fn create_temporary_table(
+    thd: &mut Thd,
+    table: &TableName,
+    create_info: &HaCreateInfo,
+    hton: &Arc<dyn Handlerton>,
+    mut def: Table,
+) -> Result<(), Reported> {
+    let number = thd.slot::<TemporaryTables>().number;
+    thd.slot::<TemporaryTables>().number += 1;
+    let path = build_tmptable_filename(thd.shared.thread_id, number);
+    ha_create_table(thd, &path, &table.db, create_info, hton, &mut def)?;
+    let whole = Arc::new(def.clone());
+    let how = dd::dd_table_share::OpenAs {
+        category: TableCategory::Temporary,
+        tmp_table: if hton.create_handler(false).table_flags(thd) & HA_NO_TRANSACTIONS != 0 {
+            TmpTableType::NonTransactional
+        } else {
+            TmpTableType::Transactional
+        },
+        ..open_as(&table.db, &table.table_name, &path)
+    };
+    let share = Arc::new(dd::dd_table_share::open_table_def(thd, &whole, &how, hton.clone())?);
+    let open = handler::Table::open(thd, share.clone(), HA_OPEN_TMP_TABLE)?;
+    let made = TemporaryTable {
+        share,
+        tmp_table_def: def,
+        table: Some(open),
+    };
+    thd.slot::<TemporaryTables>().tables.insert(0, made);
+    Ok(())
+}

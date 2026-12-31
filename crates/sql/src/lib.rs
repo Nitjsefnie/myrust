@@ -9,6 +9,7 @@
 pub mod handler;
 pub mod lock;
 mod set_var;
+pub mod sql_alter;
 pub mod sql_base;
 pub mod sql_cmd_ddl;
 pub mod sql_db;
@@ -18,6 +19,7 @@ mod sql_parse;
 mod sql_select;
 pub mod sql_table;
 pub mod table;
+pub mod value_generator;
 
 /// The statements of all sessions are answered by it.
 pub struct Sql;
