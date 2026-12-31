@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 error_log = { path = "crates/error_log" }
 errors = { path = "crates/errors" }
+dd = { path = "crates/dd" }
 handler = { path = "crates/handler" }
 libc = "0.2"
 mysys = { path = "crates/mysys" }
