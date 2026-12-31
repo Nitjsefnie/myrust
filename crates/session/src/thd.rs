@@ -1,15 +1,19 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/sql_class.h, sql/sql_class.cc.
 
+use crate::command::EnumServerCommand;
+use crate::query_options::OPTION_SQL_NOTES;
 use crate::security_ctx::SecurityContext;
 use crate::sql_error::*;
+use crate::stages::Stage;
 use crate::status_vars::SessionStatus;
 use crate::system_variables::SystemVariables;
 use errors::Arg;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `THD::killed_state`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,24 +25,68 @@ pub enum KilledState {
     KillTimeout = 3,
 }
 
+type Callback = Arc<dyn Fn() + Send + Sync>;
+
+/// `LOCK_thd_data` and what it protects.
+#[derive(Clone, Default)]
+pub struct ThdData {
+    pub db: Option<Arc<[u8]>>,
+    pub query: Option<Arc<[u8]>>,
+    pub user: Vec<u8>,
+    pub host: Vec<u8>,
+    pub ip: Vec<u8>,
+    pub peer_port: u16,
+    pub priv_user: Vec<u8>,
+    pub priv_host: Vec<u8>,
+    /// The global privileges, which decide who may kill the session.
+    pub master_access: u64,
+    /// Has the dynamic privilege SYSTEM_USER, CONNECTION_ADMIN.
+    pub system_user: bool,
+    pub connection_admin: bool,
+    /// `active_vio`: closes the connection to the client in both directions, so that a read or write on it ends.
+    pub active_vio: Option<Callback>,
+    /// `current_cond`: wakes the session where it waits; see `ThdShared::enter_cond`.
+    pub current_cond: Option<Callback>,
+    /// `kill_immunizer`: while it is `Some`, a kill is remembered here and does nothing yet.
+    pub kill_immunizer: Option<Option<KilledState>>,
+}
+
 /// What other threads see of a session.
-#[derive(Debug, Default)]
 pub struct ThdShared {
     pub thread_id: u32,
     pub status: SessionStatus,
     killed: AtomicU8,
+    command: AtomicU8,
+    stage: AtomicU16,
+    /// `NET::reading_or_writing`: 1 and 2.
+    pub rw_status: AtomicU8,
+    /// `m_server_idle`: it waits for a command.
+    pub server_idle: AtomicBool,
+    /// `start_time`, in microseconds since 1970.
+    start_time: AtomicU64,
+    /// No connection of a client (`system_thread`).
+    pub system_thread: bool,
+    pub data: Mutex<ThdData>,
 }
 
 impl ThdShared {
     pub fn new(thread_id: u32) -> ThdShared {
         ThdShared {
             thread_id,
-            ..Default::default()
+            status: SessionStatus::new(),
+            killed: AtomicU8::new(0),
+            command: AtomicU8::new(EnumServerCommand::Connect as u8),
+            stage: AtomicU16::new(Stage::NONE.0),
+            rw_status: AtomicU8::new(0),
+            server_idle: AtomicBool::new(false),
+            start_time: AtomicU64::new(0),
+            system_thread: false,
+            data: Mutex::default(),
         }
     }
 
     pub fn killed(&self) -> KilledState {
-        match self.killed.load(Ordering::Relaxed) {
+        match self.killed.load(Relaxed) {
             0 => KilledState::NotKilled,
             1 => KilledState::KillConnection,
             2 => KilledState::KillQuery,
@@ -47,7 +95,77 @@ impl ThdShared {
     }
 
     pub fn set_killed(&self, state: KilledState) {
-        self.killed.store(state as u8, Ordering::Relaxed);
+        self.killed.store(state as u8, Relaxed);
+    }
+
+    pub fn command(&self) -> EnumServerCommand {
+        EnumServerCommand::from_byte(self.command.load(Relaxed))
+    }
+
+    pub fn set_command(&self, command: EnumServerCommand) {
+        self.command.store(command as u8, Relaxed);
+    }
+
+    /// `proc_info`
+    pub fn stage(&self) -> Stage {
+        Stage(self.stage.load(Relaxed))
+    }
+
+    pub fn start_time(&self) -> u64 {
+        self.start_time.load(Relaxed)
+    }
+
+    pub fn data(&self) -> MutexGuard<'_, ThdData> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `THD::awake`: kills the session or its statement, and wakes it where it waits.
+    pub fn awake(&self, state: KilledState) {
+        let mut data = self.data();
+        if let Some(saved) = &mut data.kill_immunizer {
+            *saved = Some(state);
+            return;
+        }
+        if !(self.server_idle.load(Relaxed) && state == KilledState::KillQuery) {
+            self.set_killed(state);
+        }
+        if state == KilledState::KillConnection
+            && let Some(shutdown) = data.active_vio.take()
+        {
+            shutdown();
+        }
+        let wake = data.current_cond.clone();
+        drop(data);
+        if state == KilledState::KillTimeout {
+            self.status.max_execution_time_exceeded.add(1);
+        }
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// `THD::disconnect`, when the server stops.
+    pub fn disconnect(&self) {
+        let mut data = self.data();
+        match &mut data.kill_immunizer {
+            Some(saved) => *saved = Some(KilledState::KillConnection),
+            None => {
+                self.set_killed(KilledState::KillConnection);
+                if let Some(shutdown) = data.active_vio.take() {
+                    shutdown();
+                }
+            }
+        }
+    }
+
+    /// `ENTER_COND`: until `exit_cond`, a kill calls `wake`, which has to take the lock the session waits with and to
+    /// notify its condition variable. Ask `killed` under that lock before each wait.
+    pub fn enter_cond(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.data().current_cond = Some(Arc::new(wake));
+    }
+
+    pub fn exit_cond(&self) {
+        self.data().current_cond = None;
     }
 }
 
@@ -81,6 +199,15 @@ pub struct Thd {
     /// When the statement began, and the time `SET timestamp` asks for, in microseconds since 1970; 0 is not set.
     pub start_time: u64,
     pub user_time: u64,
+    /// When the statement began by the clock of the machine, whatever `SET timestamp` says.
+    pub start_utime: u64,
+    /// The current database and the text of the statement; other sessions see them too, so `set_db` and `set_query` do.
+    db: Option<Arc<[u8]>>,
+    query: Option<Arc<[u8]>>,
+    /// `is_fatal_error`: the statement cannot go on, and no handler of a stored program catches the error.
+    pub is_fatal_error: bool,
+    /// `ROW_COUNT()`
+    pub row_count_func: i64,
     pub first_successful_insert_id_in_prev_stmt: u64,
     /// `SET insert_id`: the first value the next AUTO_INCREMENT gives; 0 is not set.
     pub forced_insert_id: u64,
@@ -107,6 +234,32 @@ pub const SERVER_QUERY_WAS_SLOW: u32 = 2048;
 pub const SERVER_PS_OUT_PARAMS: u32 = 4096;
 pub const SERVER_STATUS_IN_TRANS_READONLY: u32 = 8192;
 pub const SERVER_SESSION_STATE_CHANGED: u32 = 1 << 14;
+/// What a new statement forgets.
+pub const SERVER_STATUS_CLEAR_SET: u32 = SERVER_QUERY_NO_GOOD_INDEX_USED
+    | SERVER_QUERY_NO_INDEX_USED
+    | SERVER_MORE_RESULTS_EXISTS
+    | SERVER_STATUS_METADATA_CHANGED
+    | SERVER_QUERY_WAS_SLOW
+    | SERVER_STATUS_DB_DROPPED
+    | SERVER_STATUS_CURSOR_EXISTS
+    | SERVER_STATUS_LAST_ROW_SENT
+    | SERVER_SESSION_STATE_CHANGED;
+
+/// The longest message, as `MYSQL_ERRMSG_SIZE` allows with its terminating zero.
+pub const MYSQL_ERRMSG_SIZE: usize = 512;
+
+fn message(code: u32, language: &str, args: &[Arg]) -> Vec<u8> {
+    let mut text = errors::format(errors::text_in(code, language), args);
+    text.truncate(MYSQL_ERRMSG_SIZE - 1);
+    text
+}
+
+/// `my_micro_time`: microseconds since 1970.
+pub fn my_micro_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
+}
 
 impl Thd {
     pub fn new(thread_id: u32) -> Thd {
@@ -126,6 +279,11 @@ impl Thd {
             query_id: 0,
             start_time: 0,
             user_time: 0,
+            start_utime: 0,
+            db: None,
+            query: None,
+            is_fatal_error: false,
+            row_count_func: 0,
             first_successful_insert_id_in_prev_stmt: 0,
             forced_insert_id: 0,
             rand_seeds: [0; 2],
@@ -163,7 +321,7 @@ impl Thd {
 
     /// `my_error`: the statement fails with this error.
     pub fn my_error(&mut self, code: u32, args: &[Arg]) -> Reported {
-        let text = errors::format(errors::text_in(code, self.message_language), args);
+        let text = message(code, self.message_language, args);
         self.my_message(code, text)
     }
 
@@ -175,23 +333,105 @@ impl Thd {
 
     /// `push_warning_printf` with the message of the error itself.
     pub fn push_warning(&mut self, severity: Severity, code: u32, args: &[Arg]) {
-        let text = errors::format(errors::text_in(code, self.message_language), args);
+        let text = message(code, self.message_language, args);
         self.raise(SqlCondition::new(code, severity, text));
     }
 
     /// `THD::raise_condition`
     pub fn raise(&mut self, mut condition: SqlCondition) {
+        if condition.severity == Severity::Note && self.variables.option_bits & OPTION_SQL_NOTES == 0 {
+            return;
+        }
         for handler in self.handlers.iter_mut().rev() {
             if handler.handle_condition(&mut condition) {
                 return;
             }
         }
         let max = self.variables.max_error_count;
-        let da = self.da();
+        let da = self.da.last_mut().expect("a session has a diagnostics area");
         if condition.severity == Severity::Error && !da.is_error() {
-            da.status = DiagnosticsStatus::Error(Box::new(condition.clone()));
+            self.row_count_func = -1;
+            if !matches!(da.status, DiagnosticsStatus::Disabled) {
+                da.status = DiagnosticsStatus::Error(Box::new(condition.clone()));
+            }
         }
         da.push(condition, max);
+    }
+
+    /// `my_ok`: the statement ends with an OK packet.
+    pub fn my_ok(&mut self, affected_rows: u64, last_insert_id: u64, message: &[u8]) {
+        self.row_count_func = affected_rows as i64;
+        self.da().set_ok_status(OkStatus {
+            affected_rows,
+            last_insert_id,
+            message: message[..message.len().min(MYSQL_ERRMSG_SIZE - 1)].to_vec(),
+        });
+    }
+
+    /// `my_eof`: the statement ends after a result set.
+    pub fn my_eof(&mut self) {
+        self.row_count_func = -1;
+        let in_sp = self.in_stored_program;
+        let da = self.da();
+        da.set_eof_status();
+        if in_sp {
+            da.last_statement_cond_count = 0;
+        }
+    }
+
+    /// The current database, in `system_charset_info`.
+    pub fn db(&self) -> Option<&Arc<[u8]>> {
+        self.db.as_ref()
+    }
+
+    pub fn set_db(&mut self, db: Option<Arc<[u8]>>) {
+        self.shared.data().db = db.clone();
+        self.db = db;
+    }
+
+    /// The text of the statement, in `character_set_client`.
+    pub fn query(&self) -> Option<&Arc<[u8]>> {
+        self.query.as_ref()
+    }
+
+    pub fn set_query(&mut self, query: Option<Arc<[u8]>>) {
+        self.shared.data().query = query.clone();
+        self.query = query;
+    }
+
+    /// `THD_STAGE_INFO`; returns the stage before, for those that go back to it.
+    pub fn enter_stage(&mut self, stage: Stage) -> Stage {
+        Stage(self.shared.stage.swap(stage.0, Relaxed))
+    }
+
+    /// `set_proc_info(nullptr)`
+    pub fn leave_stage(&mut self) {
+        self.shared.stage.store(Stage::NONE.0, Relaxed);
+    }
+
+    /// `THD::set_time`: a statement begins.
+    pub fn set_time(&mut self) {
+        self.start_utime = my_micro_time();
+        self.start_time = if self.user_time != 0 {
+            self.user_time
+        } else {
+            self.start_utime
+        };
+        self.shared.start_time.store(self.start_time, Relaxed);
+    }
+
+    /// Lets the process list and KILL know who the session is, after `security_ctx` changed.
+    pub fn publish_security_ctx(&mut self) {
+        let ctx = &self.security_ctx;
+        let mut data = self.shared.data();
+        data.user.clone_from(&ctx.user);
+        data.host.clone_from(&ctx.host);
+        data.ip.clone_from(&ctx.ip);
+        data.priv_user.clone_from(&ctx.priv_user);
+        data.priv_host.clone_from(&ctx.priv_host);
+        data.master_access = ctx.master_access;
+        data.system_user = ctx.has_global_grant("SYSTEM_USER");
+        data.connection_admin = ctx.has_global_grant("CONNECTION_ADMIN");
     }
 
     /// `Err` once the session or its statement is killed: asked for in every loop that can be long.

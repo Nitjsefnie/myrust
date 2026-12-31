@@ -17,6 +17,8 @@ mysys = { path = "crates/mysys" }
 parking_lot = "0.12"
 session = { path = "crates/session" }
 smallvec = "2.0"
+protocol = { path = "crates/protocol" }
+ruzstd = "0.8"
 strings = { path = "crates/strings" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 

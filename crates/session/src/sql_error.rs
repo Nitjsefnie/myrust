@@ -83,9 +83,46 @@ pub struct DiagnosticsArea {
     /// Conditions raised, kept ones and those beyond `max_error_count`, by severity (`Severity as usize`).
     pub counts: [u64; 3],
     pub current_row_for_condition: u64,
+    /// `m_last_statement_cond_count`: the number of warnings that the OK or EOF packet tells.
+    pub last_statement_cond_count: u32,
+    /// The answer went out.
+    pub is_sent: bool,
 }
 
 impl DiagnosticsArea {
+    /// `is_set`: the statement has ended, one way or the other.
+    pub fn is_set(&self) -> bool {
+        !matches!(self.status, DiagnosticsStatus::Empty)
+    }
+
+    pub fn is_ok(&self) -> bool {
+        matches!(self.status, DiagnosticsStatus::Ok(_))
+    }
+
+    /// An error stays, and so does the mark that no answer is wanted.
+    fn may_end_well(&self) -> bool {
+        !matches!(self.status, DiagnosticsStatus::Error(_) | DiagnosticsStatus::Disabled)
+    }
+
+    pub fn set_ok_status(&mut self, status: OkStatus) {
+        if self.may_end_well() {
+            self.last_statement_cond_count = self.warn_count() as u32;
+            self.status = DiagnosticsStatus::Ok(status);
+        }
+    }
+
+    pub fn set_eof_status(&mut self) {
+        if self.may_end_well() {
+            self.last_statement_cond_count = self.warn_count() as u32;
+            self.status = DiagnosticsStatus::Eof;
+        }
+    }
+
+    /// `disable_status`: the command has no answer, or sends it itself.
+    pub fn disable_status(&mut self) {
+        self.status = DiagnosticsStatus::Disabled;
+    }
+
     pub fn is_error(&self) -> bool {
         matches!(self.status, DiagnosticsStatus::Error(_))
     }
@@ -101,6 +138,8 @@ impl DiagnosticsArea {
     /// `reset_diagnostics_area`: forgets how the statement ended; the conditions stay.
     pub fn reset_status(&mut self) {
         self.status = DiagnosticsStatus::Empty;
+        self.last_statement_cond_count = 0;
+        self.is_sent = false;
     }
 
     /// `reset_condition_info`

@@ -4,6 +4,7 @@
 //! A session: `Thd`, its diagnostics area, its variables. It knows no table and no statement.
 
 pub mod charset;
+pub mod command;
 mod locale_tables;
 pub mod query_options;
 pub mod security_ctx;
@@ -12,6 +13,7 @@ mod sql_error;
 pub mod sql_locale;
 mod sql_mode;
 pub mod sql_time;
+pub mod stages;
 pub mod status_vars;
 mod status_vars_def;
 pub mod sys_str;
@@ -21,7 +23,9 @@ mod sys_vars_def;
 pub mod sys_vars_hooks;
 pub mod system_variables;
 mod thd;
+pub mod thd_manager;
 
+pub use command::EnumServerCommand;
 pub use errors;
 pub use security_ctx::SecurityContext;
 pub use sql_error::{DiagnosticsArea, DiagnosticsStatus, OkStatus, Reported, Severity, SqlCondition};
