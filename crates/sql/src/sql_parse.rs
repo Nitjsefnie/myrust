@@ -4,7 +4,7 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
-use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_select, sql_table};
+use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_insert, sql_select, sql_table};
 use errors::ER_NOT_SUPPORTED_YET;
 use item::UserLocks;
 use item::item_func_var::UserVars;
@@ -112,8 +112,9 @@ fn mysql_execute_command(
             command.thd.my_ok(0, 0, b"");
             Ok(())
         }
-        Statement::Select(select) => sql_select::execute(command, *select, Sqlcom::Select),
-        Statement::Do(select) => sql_select::execute(command, *select, Sqlcom::Do),
+        Statement::Select(tree) => sql_select::execute(command, Sqlcom::Select, |r| sql_select::make_cmd(r, *tree)),
+        Statement::Do(tree) => sql_select::execute(command, Sqlcom::Do, |r| sql_select::make_cmd(r, *tree)),
+        Statement::Insert(tree) => sql_select::execute(command, Sqlcom::Insert, |r| sql_insert::make_cmd(r, *tree)),
         Statement::Set(set) => set_var::execute(command, *set),
         Statement::Show(show) => match *show {
             PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
@@ -131,6 +132,7 @@ fn mysql_execute_command(
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
     };
+    thd.cleanup_after_query();
     MdlContext::release_statement_locks(thd);
     // Without a transaction each statement is one of its own.
     if thd.server_status & (SERVER_STATUS_IN_TRANS | SERVER_STATUS_AUTOCOMMIT) == SERVER_STATUS_AUTOCOMMIT {
@@ -148,6 +150,7 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Empty => Sqlcom::EmptyQuery,
         Statement::Select(_) => Sqlcom::Select,
         Statement::Do(_) => Sqlcom::Do,
+        Statement::Insert(insert) => sql_insert::sql_command(insert),
         Statement::Set(_) => Sqlcom::SetOption,
         Statement::Show(show) => match **show {
             PtShow::Warnings { .. } | PtShow::CountWarnings => Sqlcom::ShowWarns,

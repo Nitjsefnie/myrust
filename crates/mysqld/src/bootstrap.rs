@@ -70,8 +70,10 @@ fn process_iterator(thd: &mut Thd, protocol: &mut Protocol, server: &Server, it:
                 let _ = thd.my_message(ER_UNKNOWN_ERROR, text.into_bytes());
             }
         }
-        // shortcut: `--initialize` goes on after a statement that is not ported; until all of its scripts' are.
-        let not_ported = thd.da().error().filter(|e| e.mysql_errno == ER_NOT_SUPPORTED_YET);
+        // shortcut: `--initialize` goes on after a statement that is not ported, and after one whose table such a statement should have made;
+        // until all of its scripts' are.
+        let not_ported = thd.da().error();
+        let not_ported = not_ported.filter(|e| matches!(e.mysql_errno, ER_NOT_SUPPORTED_YET | ER_NO_SUCH_TABLE));
         if opt_initialize()
             && let Some(text) = not_ported.map(|e| e.message_text.clone())
         {

@@ -1,27 +1,29 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/sql_base.cc (open_tables, open_and_lock_tables, close_thread_tables), sql/lock.cc.
+// Ported from MySQL 9.7.4, sql/sql_base.cc (open_tables, lock_tables, close_thread_tables, unique_table), sql/lock.cc.
 
-//! The tables of a statement: all opened and locked before it runs, and given back after it.
+//! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
 use crate::sql_base::{OpenedTable, close_table, open_table};
 use crate::table::TableName;
-use errors::{ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT};
-use handler::{ExternalLock, ThrLockResult, ThrLockType, thr_multi_lock};
-use item::OpenTables;
-use query::Resolver;
+use errors::{ER_LOCK_ABORTED, ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_UPDATE_TABLE_USED};
+use handler::{ExternalLock, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
+use item::{OpenTables, TableId};
+use query::{Lex, Resolver};
 use session::{Reported, Thd};
 
-/// `open_tables_for_query`, `lock_tables`: those that the statement names, in its order. What is open is in `resolver.tables` also after an error.
-pub fn open_and_lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+/// The base tables that the statement names, in its order.
+fn base_tables(lex: &Lex) -> Vec<TableId> {
+    let is_wanted = |&t: &TableId| lex[t].is_base_table() && lex[t].common_table_expr.is_none();
+    lex.query_tables.iter().copied().filter(is_wanted).collect()
+}
+
+/// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
+pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     let count = resolver.lex.table_refs.len();
     resolver.tables.tables.resize_with(count, || None);
-    let wanted = resolver.lex.query_tables.clone();
-    let wanted: Vec<_> = wanted
-        .into_iter()
-        .filter(|&t| resolver.lex[t].is_base_table() && resolver.lex[t].common_table_expr.is_none())
-        .collect();
-    for &t in &wanted {
-        let table = &resolver.lex[t];
+    for t in base_tables(resolver.lex) {
+        let table = &mut resolver.lex[t];
+        (table.updatable, table.insertable) = (true, true);
         let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
         let name = TableName {
             db: text(&table.db),
@@ -33,26 +35,52 @@ pub fn open_and_lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
             OpenedTable::View(_) => return Err(resolver.not_supported("views")),
         }
     }
+    Ok(())
+}
+
+/// What `open_tables` makes of the lock that the statement asks for.
+fn lock_type_of(thd: &Thd, lock_type: ThrLockType) -> ThrLockType {
+    match (lock_type, thd.variables.low_priority_updates) {
+        (ThrLockType::WriteDefault | ThrLockType::WriteConcurrentDefault, true) => ThrLockType::WriteLowPriority,
+        (ThrLockType::WriteDefault, false) => ThrLockType::Write,
+        (ThrLockType::WriteConcurrentDefault, false) => ThrLockType::WriteConcurrentInsert,
+        // `read_lock_type_for_table`: the binary log has rows.
+        (ThrLockType::ReadDefault, _) => ThrLockType::Read,
+        (lock_type, _) => lock_type,
+    }
+}
+
+/// `lock_tables`, `mysql_lock_tables`
+pub fn lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+    let wanted = base_tables(resolver.lex);
     for &t in &wanted {
-        let how = if resolver.lex[t].updating {
+        let lock_type = lock_type_of(resolver.thd, resolver.lex[t].lock_type);
+        let how = if lock_type >= ThrLockType::WriteAllowWrite {
             ExternalLock::Write
         } else {
             ExternalLock::Read
         };
         let table = &mut resolver.tables[t];
+        table.lock_type = lock_type;
         if let Err(error) = table.ha_external_lock(resolver.thd, how) {
             return Err(table.print_error(resolver.thd, error));
         }
     }
     // The locks of all tables are taken together.
     let mut data = Vec::new();
-    for (table, reference) in resolver.tables.tables.iter_mut().zip(&resolver.lex.table_refs) {
-        if let Some(table) = table {
-            data.extend(table.file.store_lock(resolver.thd, reference.lock_type));
+    for table in resolver.tables.tables.iter_mut().flatten() {
+        if table.state.lock_type != ExternalLock::Unlock {
+            let lock_type = table.lock_type;
+            data.extend(table.file.store_lock(resolver.thd, lock_type));
         }
     }
     let timeout = resolver.thd.variables.lock_wait_timeout;
-    match thr_multi_lock(resolver.thd, &mut data, timeout) {
+    let result = thr_multi_lock(resolver.thd, &mut data, timeout);
+    if result != ThrLockResult::Success {
+        // Nothing is held now, whatever was asked for.
+        data.iter_mut().for_each(|d| d.lock_type = ThrLockType::Unlock);
+    }
+    match result {
         ThrLockResult::Success => Ok(()),
         ThrLockResult::Aborted => {
             resolver.thd.check_killed()?;
@@ -78,4 +106,31 @@ pub fn close_thread_tables(thd: &mut Thd, tables: &mut OpenTables) {
             false => close_table(thd, table),
         }
     }
+}
+
+/// `unique_table`: another mention of the table among `others`, with `check_alias` only one by the same alias.
+pub fn unique_table(r: &Resolver, table: TableId, others: &[TableId], check_alias: bool) -> Option<TableId> {
+    let is_temporary = |t: TableId| {
+        let open = r.tables.tables[t.0 as usize].as_ref();
+        open.is_some_and(|t| t.share.tmp_table != TmpTableType::NoTmpTable)
+    };
+    if is_temporary(table) {
+        return None;
+    }
+    let t = &r.lex[table];
+    let same = |&&other: &&TableId| {
+        let o = &r.lex[other];
+        other != table
+            && !is_temporary(other)
+            && (&o.db, &o.table_name) == (&t.db, &t.table_name)
+            && (!check_alias || o.alias == t.alias)
+            && o.query_block.is_some_and(|b| !r.lex[b].exclude_from_table_unique_test)
+    };
+    others.iter().find(same).copied()
+}
+
+/// `update_non_unique_table_error`, but for views.
+pub fn update_non_unique_table_error(r: &mut Resolver, update: TableId) -> Reported {
+    let alias = r.lex[r.lex.top_table(update)].alias.clone();
+    r.thd.my_error(ER_UPDATE_TABLE_USED, &[(&alias[..]).into()])
 }

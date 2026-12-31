@@ -616,6 +616,10 @@ pub struct Lex {
     /// The aggregate being resolved.
     pub in_sum_func: Option<ItemId>,
     pub insert_table: Option<TableId>,
+    /// `insert_table_leaf`: the base table that INSERT writes, itself or below a view.
+    pub insert_table_leaf: Option<TableId>,
+    /// `in_update_value_clause`: the values of ON DUPLICATE KEY UPDATE are being resolved.
+    pub in_update_value_clause: bool,
     /// `use_only_table_context`: names are only looked for in the tables given.
     pub use_only_table_context: bool,
     /// `THD::where`: the clause being resolved, for messages.
@@ -769,6 +773,23 @@ impl Lex {
             self[expression].uncacheable |= cause;
             next = self.outer_query_block(b);
         }
+    }
+
+    /// `Table_ref::top_table`: the view of the statement that the table belongs to, or itself.
+    pub fn top_table(&self, table: TableId) -> TableId {
+        let mut top = table;
+        while let Some(view) = self[top].belong_to_view.filter(|&view| view != top) {
+            top = view;
+        }
+        top
+    }
+
+    /// `resolve_in_table_list_only`
+    pub fn resolve_in_table_list_only(&mut self, context: ContextId, tables: Option<TableId>) {
+        let c = &mut self[context];
+        c.table_list = tables;
+        c.first_name_resolution_table = tables;
+        c.resolve_in_select_list = false;
     }
 
     /// `LEX::deny_window_function`

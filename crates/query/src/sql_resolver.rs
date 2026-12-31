@@ -194,8 +194,14 @@ impl Resolver<'_> {
                 self.lex.current_query_block = Some(block);
             }
         }
+        let tables = self.lex[block].table_list.clone();
+        self.setup_tables_of(block, &tables)
+    }
+
+    /// `Query_block::setup_tables` of these tables, which for INSERT is the one that it writes alone.
+    pub fn setup_tables_of(&mut self, block: QueryBlockId, tables: &[TableId]) -> Result<(), Reported> {
         let mut leaves = Vec::new();
-        self.make_leaf_tables(&self.lex[block].table_list, &mut leaves);
+        self.make_leaf_tables(tables, &mut leaves);
         for (tableno, &t) in leaves.iter().enumerate() {
             if tableno as u32 >= MAX_TABLES {
                 return Err(self.thd.my_error(ER_TOO_MANY_TABLES, &[MAX_TABLES.into()]));
@@ -295,6 +301,65 @@ impl Resolver<'_> {
         }
         self.lex[block].is_item_list_lookup = saved_lookup;
         self.lex.allow_sum_func = saved_allow_sum_func;
+        self.lex.mark_used_columns = saved_mark;
+        Ok(())
+    }
+
+    /// `setup_fields` of values that go to the columns `typed`, whose types parameters take.
+    pub fn setup_values(&mut self, typed: &[ItemId], values: &mut [ItemId]) -> Result<(), Reported> {
+        let block = self.lex.current();
+        let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::Read);
+        let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
+        self.lex.where_ = DEFAULT_WHERE;
+        let mut typed = typed.iter();
+        for item in values {
+            self.fix_fields(item)?;
+            self.check_cols(*item, 1)?;
+            let typed = typed.next();
+            if self.items[*item].base.data_type == FieldType::Invalid {
+                match typed {
+                    Some(&column) => {
+                        let to = TypeProperties::from(&self.items[column].base);
+                        self.items_context().propagate_type(*item, to)?;
+                    }
+                    None => self.items_context().propagate_default_type(*item, FieldType::Varchar)?,
+                }
+            }
+            let used = self.items[*item].base.used_tables;
+            self.lex[block].select_list_tables |= used;
+        }
+        self.lex[block].is_item_list_lookup = saved_lookup;
+        self.lex.mark_used_columns = saved_mark;
+        Ok(())
+    }
+
+    /// `setup_fields` with `column_update`: columns that INSERT (`is_insert`) or UPDATE writes.
+    pub fn setup_columns(&mut self, columns: &mut [ItemId], is_insert: bool) -> Result<(), Reported> {
+        let block = self.lex.current();
+        let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::None);
+        let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
+        self.lex.where_ = DEFAULT_WHERE;
+        for item in columns {
+            self.fix_fields(item)?;
+            self.check_cols(*item, 1)?;
+            let Some((table, _)) = field_for_view_update(self.items, *item) else {
+                let name = self.items[*item].base.item_name.as_bytes().to_vec();
+                return Err(self.thd.my_error(ER_NONUPDATEABLE_COLUMN, &[(&name).into()]));
+            };
+            let t = &self.lex[table];
+            let (possible, code, statement) = match is_insert {
+                true => (t.insertable, ER_NON_INSERTABLE_TABLE, "INSERT"),
+                false => (t.updatable, ER_NON_UPDATABLE_TABLE, "UPDATE"),
+            };
+            if !possible {
+                let alias = self.lex[self.lex.top_table(table)].alias.clone();
+                return Err(self.thd.my_error(code, &[(&alias[..]).into(), statement.into()]));
+            }
+            self.mark_fields_of(*item, MarkColumns::Write);
+            let used = self.items[*item].base.used_tables;
+            self.lex[block].select_list_tables |= used;
+        }
+        self.lex[block].is_item_list_lookup = saved_lookup;
         self.lex.mark_used_columns = saved_mark;
         Ok(())
     }
@@ -727,7 +792,7 @@ impl Resolver<'_> {
     // Transformations.
 
     /// `Query_block::apply_local_transforms`: those of the inner queries first.
-    fn apply_local_transforms(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub fn apply_local_transforms(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         for expression in self.lex[block].inner_query_expressions.clone() {
             for inner in self.lex[expression].query_blocks.clone() {
                 self.lex.current_query_block = Some(inner);

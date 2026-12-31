@@ -105,6 +105,14 @@ pub fn item_ident(items: &Items, id: ItemId) -> Option<&ItemIdent> {
     }
 }
 
+/// `field_for_view_update`: the column that is written where the item is assigned to; `None` if it is an expression.
+pub fn field_for_view_update(items: &Items, item: ItemId) -> Option<(TableId, u16)> {
+    match &items[items.real_item(item)].kind {
+        ItemKind::Field(f) => f.table.map(|table| (table, f.field_index)),
+        _ => None,
+    }
+}
+
 impl Resolver<'_> {
     pub(crate) fn table(&self, id: TableId) -> &Table {
         &self.tables[id]

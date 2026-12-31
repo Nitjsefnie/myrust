@@ -673,6 +673,7 @@ impl FuncImpl for ItemFuncLastInsertId {
         };
         let value = cx.val_int(arg)?;
         cx.thd.first_successful_insert_id_in_prev_stmt = value.unwrap_or(0) as u64;
+        cx.thd.arg_of_last_insert_id_function = true;
         Ok(value)
     }
 }

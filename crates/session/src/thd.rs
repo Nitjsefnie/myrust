@@ -254,6 +254,10 @@ pub struct Thd {
     pub current_found_rows: u64,
     pub previous_found_rows: u64,
     pub first_successful_insert_id_in_prev_stmt: u64,
+    /// The first AUTO_INCREMENT that this statement has made; `cleanup_after_query` makes it the one of the statement before.
+    pub first_successful_insert_id_in_cur_stmt: u64,
+    /// The statement has called `LAST_INSERT_ID(value)`.
+    pub arg_of_last_insert_id_function: bool,
     /// `SET insert_id`: the first value the next AUTO_INCREMENT gives; 0 is not set.
     pub forced_insert_id: u64,
     /// `SET rand_seed1`, `rand_seed2`
@@ -362,6 +366,8 @@ impl Thd {
             current_found_rows: 0,
             previous_found_rows: 0,
             first_successful_insert_id_in_prev_stmt: 0,
+            first_successful_insert_id_in_cur_stmt: 0,
+            arg_of_last_insert_id_function: false,
             forced_insert_id: 0,
             rand_seeds: [0; 2],
             one_shot_tx: (None, None),
@@ -580,6 +586,24 @@ impl Thd {
         let da = self.da();
         da.reset_status();
         da.current_statement_cond_count = 0;
+    }
+
+    /// `record_first_successful_insert_id_in_cur_stmt`
+    pub fn record_first_successful_insert_id_in_cur_stmt(&mut self, id: u64) {
+        if self.first_successful_insert_id_in_cur_stmt == 0 {
+            self.first_successful_insert_id_in_cur_stmt = id;
+        }
+    }
+
+    /// `cleanup_after_query`: what `LAST_INSERT_ID()` of the next statement gives.
+    pub fn cleanup_after_query(&mut self) {
+        let id = std::mem::take(&mut self.first_successful_insert_id_in_cur_stmt);
+        if id > 0 {
+            self.first_successful_insert_id_in_prev_stmt = id;
+        }
+        self.arg_of_last_insert_id_function = false;
+        // Of `Transaction_ctx`, for the statement.
+        self.cannot_safely_rollback_stmt = false;
     }
 
     /// Lets the process list and KILL know who the session is, after `security_ctx` changed.

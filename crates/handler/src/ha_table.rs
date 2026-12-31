@@ -366,6 +366,15 @@ impl Table {
         self.file.reset()
     }
 
+    /// `restore_auto_increment`: a row was not written; the next one takes its number.
+    pub fn restore_auto_increment(&mut self, prev_insert_id: u64) {
+        self.state.next_insert_id = if prev_insert_id > 0 {
+            prev_insert_id
+        } else {
+            self.state.insert_id_for_cur_row
+        };
+    }
+
     /// `ha_release_auto_increment`: the numbers that the statement has not used are given back.
     pub fn ha_release_auto_increment(&mut self) {
         self.file.release_auto_increment();

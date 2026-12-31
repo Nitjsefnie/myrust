@@ -180,7 +180,7 @@ impl Resolver<'_> {
         Ok(Some(item))
     }
 
-    fn itemize_all(
+    pub fn itemize_all(
         &mut self,
         pc: &mut ParseContext,
         list: impl IntoIterator<Item = Expr>,

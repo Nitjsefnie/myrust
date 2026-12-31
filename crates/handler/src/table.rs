@@ -271,6 +271,8 @@ pub struct Table {
     /// The columns that an INSERT has given values (`fields_set_during_insert`), if it asks.
     pub fields_set_during_insert: Option<Bitmap>,
     pub generators: Option<Box<dyn ValueGenerators>>,
+    /// The row that INSERT ... ON DUPLICATE KEY UPDATE could not write: what `VALUES(col)` reads.
+    pub insert_values: Option<Box<Record>>,
     /// Its rows are not written to the binary log.
     pub no_replicate: bool,
     /// Of a temporary table: how many of its first columns belong to the query only, the hash number and the counter among them.
@@ -323,6 +325,7 @@ impl Table {
             autoinc_field_has_explicit_non_null_value: Cell::new(false),
             fields_set_during_insert: None,
             generators: None,
+            insert_values: None,
             no_replicate: false,
             hidden_field_count: 0,
             hash_field: None,
@@ -394,6 +397,7 @@ impl Table {
         self.read_set.clear_all();
         self.write_set.clear_all();
         self.fields_set_during_insert = None;
+        self.insert_values = None;
         self.record.iter_mut().for_each(Record::reset_states);
     }
 

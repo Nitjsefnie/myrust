@@ -38,7 +38,7 @@ pub use filesort::*;
 pub use parse_sql::*;
 pub use parse_tree_nodes::*;
 pub use query_result::*;
-pub use sql_base::{MarkColumns, same_name, same_table_name};
+pub use sql_base::{ColumnPos, MarkColumns, field_for_view_update, same_name, same_table_name};
 pub use sql_lex::*;
 pub use sql_opt_exec_shared::*;
 pub use sql_optimizer::*;

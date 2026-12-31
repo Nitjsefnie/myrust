@@ -52,8 +52,9 @@ pub trait ExprServices {
         unreachable!("a variable of a stored program is only read in one")
     }
     /// The row that `VALUES(col)` reads (`TABLE::insert_values`).
-    fn insert_values<'a>(&'a self, _tables: &'a OpenTables, _table: TableId) -> &'a Record {
-        unreachable!("VALUES() is only read in ON DUPLICATE KEY UPDATE")
+    fn insert_values<'a>(&'a self, tables: &'a OpenTables, table: TableId) -> &'a Record {
+        let row = tables[table].insert_values.as_deref();
+        row.expect("VALUES() is only read in ON DUPLICATE KEY UPDATE")
     }
     /// The table a trigger belongs to, and its row after the change (`NEW`) or before it (`OLD`).
     fn trigger_row<'a>(&'a self, _tables: &'a OpenTables, _new_row: bool) -> (&'a Table, &'a Record) {

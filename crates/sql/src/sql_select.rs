@@ -1,67 +1,124 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/sql_select.cc (Sql_cmd_dml, Sql_cmd_select).
 
-//! SELECT and DO.
+//! What all statements on rows go through, and SELECT and DO.
 
+use crate::error_handler::IgnoreErrorHandler;
 use crate::sql_parse::Command;
-use crate::thread_tables::{close_thread_tables, open_and_lock_tables};
+use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use item::{Items, OpenTables};
 use parser::PtSelectStmt;
+use protocol::Protocol;
 use query::{Executor, Lex, QueryResult, QueryResultDo, QueryResultSend, Resolver};
 use session::{Reported, Sqlcom};
 
-/// `Sql_cmd_dml::execute`
-pub fn execute(mut command: Command, select: PtSelectStmt, sql_command: Sqlcom) -> Result<(), Reported> {
-    let mut tables = OpenTables::default();
-    let result = execute_inner(&mut command, &mut tables, select, sql_command);
-    close_thread_tables(command.thd, &mut tables);
-    result
+/// `Sql_cmd_dml`: a statement on rows, taken apart. Its items, tables and query blocks are in the `Resolver`.
+pub trait SqlCmdDml {
+    /// `is_data_change_stmt`
+    fn is_data_change_stmt(&self) -> bool {
+        true
+    }
+    /// `prepare_inner`: resolves it, with its tables open.
+    fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported>;
+    /// `execute_inner`: runs it, with its tables locked.
+    fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported>;
 }
 
-fn execute_inner(
-    command: &mut Command,
-    tables: &mut OpenTables,
-    select: PtSelectStmt,
+/// `make_cmd` of a parse tree and `Sql_cmd_dml::execute`.
+pub fn execute(
+    command: Command,
     sql_command: Sqlcom,
+    make_cmd: impl FnOnce(&mut Resolver) -> Result<Box<dyn SqlCmdDml>, Reported>,
 ) -> Result<(), Reported> {
-    let mut items = Items::default();
+    let (mut items, mut tables) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
-        text: std::mem::take(&mut command.text),
-        param_positions: std::mem::take(&mut command.param_list),
+        text: command.text,
+        param_positions: command.param_list,
         yacc_lock_type: handler::ThrLockType::ReadDefault,
         sql_command,
         ..Default::default()
     };
-    let Command { thd, protocol, .. } = command;
     let mut resolver = Resolver {
-        thd,
+        thd: command.thd,
         items: &mut items,
-        tables,
+        tables: &mut tables,
         lex: &mut lex,
     };
     resolver.new_top_level_query()?;
-    resolver.contextualize_select(select)?;
-    if resolver.lex.result.is_some() {
-        return Err(resolver.not_supported("SELECT ... INTO"));
+    let mut cmd = make_cmd(&mut resolver)?;
+    let changes = cmd.is_data_change_stmt();
+    let is_ignore = changes && resolver.lex.ignore;
+    let thd = &mut *resolver.thd;
+    thd.is_ignore = is_ignore;
+    thd.is_insert = changes && matches!(resolver.lex.sql_command, Sqlcom::Insert | Sqlcom::InsertSelect);
+    if is_ignore {
+        thd.push_internal_handler(Box::new(IgnoreErrorHandler));
     }
-    open_and_lock_tables(&mut resolver)?;
-    let unit = resolver.lex.unit.expect("a query was made");
-    // `Sql_cmd_select::prepare_inner`
-    let parameters = resolver.lex.global_parameters(unit);
-    if !resolver.lex[parameters].has_limit() {
-        resolver.lex[parameters].m_use_select_limit = true;
+    thd.strict_error_handler = changes && !is_ignore && thd.is_strict_mode();
+    let result = execute_prepared(&mut *cmd, &mut resolver, command.protocol);
+    let thd = &mut *resolver.thd;
+    thd.strict_error_handler = false;
+    if is_ignore {
+        thd.pop_internal_handler();
     }
-    resolver.prepare_expression(unit, 0, 0)?;
-    resolver.optimize_expression(unit)?;
-    let mut send;
-    let mut nowhere = QueryResultDo;
-    let result: &mut dyn QueryResult = if sql_command == Sqlcom::Do {
-        &mut nowhere
-    } else {
-        send = QueryResultSend::new(protocol);
-        &mut send
-    };
-    let executed = Executor::new(&lex).execute(thd, &items, tables, result);
-    thd.previous_found_rows = thd.current_found_rows;
-    executed
+    (thd.is_ignore, thd.is_insert) = (false, false);
+    thd.check_for_truncated_fields = session::CheckFields::Ignore;
+    if result.is_ok() {
+        thd.previous_found_rows = thd.current_found_rows;
+    }
+    close_thread_tables(thd, resolver.tables);
+    result
+}
+
+fn execute_prepared(cmd: &mut dyn SqlCmdDml, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
+    open_tables(r)?;
+    // `mysql_execute_command`: for the commands that do not set it themselves.
+    let block = r.lex.current();
+    let context = r.lex[block].context.expect("every block has one");
+    let first = r.lex[block].table_list.first().copied();
+    r.lex.resolve_in_table_list_only(context, first);
+    cmd.prepare_inner(r)?;
+    lock_tables(r)?;
+    cmd.execute_inner(r, protocol)
+}
+
+/// `Sql_cmd_select`
+struct SqlCmdSelect;
+
+/// `PT_select_stmt::make_cmd`
+pub fn make_cmd(r: &mut Resolver, select: PtSelectStmt) -> Result<Box<dyn SqlCmdDml>, Reported> {
+    r.contextualize_select(select)?;
+    if r.lex.result.is_some() {
+        return Err(r.not_supported("SELECT ... INTO"));
+    }
+    Ok(Box::new(SqlCmdSelect))
+}
+
+impl SqlCmdDml for SqlCmdSelect {
+    fn is_data_change_stmt(&self) -> bool {
+        false
+    }
+
+    fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let unit = r.lex.unit.expect("a query was made");
+        let parameters = r.lex.global_parameters(unit);
+        if !r.lex[parameters].has_limit() {
+            r.lex[parameters].m_use_select_limit = true;
+        }
+        r.prepare_expression(unit, 0, 0)
+    }
+
+    fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
+        let unit = r.lex.unit.expect("a query was made");
+        r.optimize_expression(unit)?;
+        let mut send;
+        let mut nowhere = QueryResultDo;
+        let result: &mut dyn QueryResult = if r.lex.sql_command == Sqlcom::Do {
+            &mut nowhere
+        } else {
+            send = QueryResultSend::new(protocol);
+            &mut send
+        };
+        Executor::new(r.lex).execute(r.thd, r.items, r.tables, result)
+    }
 }

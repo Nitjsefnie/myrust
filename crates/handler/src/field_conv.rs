@@ -108,7 +108,7 @@ pub fn set_field_to_null_with_conversions(thd: &mut Thd, field: &Field, row: &mu
         return bad_null(thd, field, errors::ER_BAD_NULL_ERROR);
     }
     if thd.check_for_truncated_fields == CheckFields::Warn {
-        field.set_warning(thd, Severity::Warning, errors::ER_BAD_NULL_ERROR, 1);
+        field.set_warning_once(thd, row, Severity::Warning, errors::ER_BAD_NULL_ERROR);
     }
     if field.field_type() == FieldType::Blob {
         return field.store_str(thd, row, b"", field.charset);
