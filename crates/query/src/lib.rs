@@ -14,6 +14,7 @@ mod item_buff;
 pub mod iterators;
 mod names;
 mod opt_costmodel;
+mod opt_sum;
 mod optimizer_switch;
 mod pack_rows;
 mod parse_sql;

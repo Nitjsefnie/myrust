@@ -10,6 +10,7 @@ mod order;
 
 pub use conditions::CondResult;
 
+use crate::opt_sum::AggregateEvaluated;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_union::Executor;
 use crate::{AccessPath, Order, Resolver, Step, TempTableParam};
@@ -278,6 +279,18 @@ impl Optimizer<'_, '_> {
             self.j.best_rowcount = 1;
             self.make_tmp_tables_info()?;
             return self.create_root_access_path();
+        }
+        if self.j.implicit_grouping && options & OPTION_NO_CONST_TABLES == 0 {
+            match self.optimize_aggregated_query()? {
+                AggregateEvaluated::Regular => {}
+                AggregateEvaluated::Complete => {
+                    self.j.zero_result_cause = Some("Select tables optimized away");
+                    self.j.best_rowcount = 1;
+                    let path = AccessPath::fake_single_row();
+                    return Ok(self.r.attach_having_and_limit(self.expression, &self.j, path));
+                }
+                AggregateEvaluated::Empty => return Ok(self.zero_rows("No matching min/max row")),
+            }
         }
         self.j.sort_by_table = self.get_sort_by_table();
         self.make_join_plan()?;

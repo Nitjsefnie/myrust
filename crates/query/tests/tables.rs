@@ -336,12 +336,15 @@ fn common_session(thd: &mut Thd) {
 #[test]
 fn scan() {
     check_file("scan", include_str!("scan.tsv"), &compared("EAW"), 0);
+    // Costs and reads differ where MySQL reads a range of an index.
+    check_file("scan", include_str!("scan.tsv"), "C", 29);
 }
 
 #[test]
 fn join() {
     // Not the warnings: values of another type are converted at other moments in some plans, 30 of 900 queries.
     check_file("join", include_str!("join.tsv"), &compared("EA"), 0);
+    check_file("join", include_str!("join.tsv"), "C", 103);
 }
 
 #[test]
