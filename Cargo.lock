@@ -52,6 +52,10 @@ dependencies = [
 name = "dd"
 version = "0.0.0"
 dependencies = [
+ "error_log",
+ "errors",
+ "parking_lot",
+ "session",
  "strings",
 ]
 

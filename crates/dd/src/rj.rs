@@ -55,6 +55,12 @@ impl Writer {
         self.comma = false;
     }
 
+    /// A value that is JSON already.
+    pub fn raw(&mut self, json: &[u8]) {
+        self.separate();
+        self.out.extend_from_slice(json);
+    }
+
     pub fn bool(&mut self, v: bool) {
         self.separate();
         self.out.extend_from_slice(if v { b"true" } else { b"false" });

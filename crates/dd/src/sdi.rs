@@ -251,7 +251,7 @@ pub fn deserialize<T: SdiObject>(dd_object_type: &str, sdi: &[u8], ctx: &dyn Sdi
 macro_rules! dd_enum {
     ($(#[$m:meta])* $name:ident { $first:ident = $n:literal $(, $rest:ident)* } default $default:ident) => {
         $(#[$m])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub enum $name { $first = $n $(, $rest)* }
 
         impl Default for $name {
