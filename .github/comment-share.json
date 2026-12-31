@@ -47,6 +47,10 @@
     556,
     755
   ],
+  "crates/mysqld/src/sys.rs": [
+    668,
+    1548
+  ],
   "crates/mysys/src/int2str.rs": [
     448,
     1432
@@ -66,6 +70,18 @@
   "crates/parser/src/parse_location.rs": [
     404,
     1154
+  ],
+  "crates/protocol/src/dispatcher.rs": [
+    2094,
+    3921
+  ],
+  "crates/protocol/src/lib.rs": [
+    1602,
+    1901
+  ],
+  "crates/protocol/src/vio.rs": [
+    525,
+    1223
   ],
   "crates/session/src/security_ctx.rs": [
     521,
