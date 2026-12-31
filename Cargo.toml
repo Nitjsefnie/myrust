@@ -21,6 +21,13 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# These would have a port look unlike its C++.
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+upper_case_acronyms = "allow"
+
 # No debug information in test builds: they are ten times as large with it.
 [profile.dev]
 debug = 0
