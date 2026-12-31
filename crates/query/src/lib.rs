@@ -21,6 +21,7 @@ mod parse_sql;
 mod parse_tree_items;
 mod parse_tree_nodes;
 mod query_result;
+mod query_term;
 mod sql_base;
 mod sql_executor;
 mod sql_lex;
@@ -30,6 +31,7 @@ mod sql_planner;
 mod sql_resolver;
 mod sql_tmp_table;
 mod sql_union;
+mod tmp_engine;
 
 pub use access_path::*;
 pub use filesort::*;

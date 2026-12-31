@@ -243,6 +243,8 @@ pub struct TableRef {
     /// `join_list`: the nest it is in, or the top one of its query block.
     pub join_list: JoinList,
     pub internal_tmp_table: bool,
+    /// It holds the rows of this set operation.
+    pub set_operation: Option<QueryTermId>,
     pub optimized_away: bool,
     pub was_scalar_subquery: bool,
     /// `m_lock_descriptor`, `mdl_request.type`

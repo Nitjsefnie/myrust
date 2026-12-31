@@ -99,6 +99,7 @@ fn rows(bytes: &[u8]) -> Vec<String> {
 #[derive(Default)]
 struct Database {
     tables: Vec<(String, Box<Table>)>,
+    shares: Vec<Arc<TableShare>>,
     /// Its own for each test: the engine knows a table by its path, whoever has made it.
     path: &'static str,
 }
@@ -122,6 +123,7 @@ impl Database {
         engine
             .create_table(thd, &path, &share, &HaCreateInfo::default(), &mut ())
             .unwrap();
+        self.shares.push(share.clone());
         let table = Table::open(thd, share, 0).unwrap();
         self.tables.push((name.to_owned(), Box::new(table)));
     }
@@ -177,13 +179,23 @@ impl Database {
         let result = resolver.new_top_level_query().and_then(|_| {
             resolver.contextualize_select(*select)?;
             for id in resolver.lex.query_tables.clone() {
+                if resolver.lex[id].derived.is_some() {
+                    continue;
+                }
                 let place = id.0 as usize;
                 if resolver.tables.tables.len() <= place {
                     resolver.tables.tables.resize_with(place + 1, || None);
                 }
                 let name = String::from_utf8_lossy(&resolver.lex[id].table_name).into_owned();
-                let at = self.tables.iter().position(|(n, _)| *n == name).unwrap();
-                let (_, mut table) = self.tables.remove(at);
+                // A table that is named twice is opened twice.
+                let at = self.tables.iter().position(|(n, _)| *n == name);
+                let mut table = match at {
+                    Some(at) => self.tables.remove(at).1,
+                    None => {
+                        let share = self.shares.iter().rfind(|s| s.table_name == name).unwrap().clone();
+                        Box::new(Table::open(resolver.thd, share, 0)?)
+                    }
+                };
                 table.reset();
                 opened.push((name, id));
                 resolver.tables.tables[place] = Some(table);
@@ -203,7 +215,9 @@ impl Database {
         for (name, id) in opened {
             let mut table = tables.tables[id.0 as usize].take().unwrap();
             let _ = table.ha_index_or_rnd_end();
-            self.tables.push((name, table));
+            if !self.tables.iter().any(|(n, _)| *n == name) {
+                self.tables.push((name, table));
+            }
         }
         let reads = thd.shared.status.clone_reads();
         let reads: Vec<_> = (0..7).map(|i| (reads[i] - status[i]).to_string()).collect();
@@ -303,7 +317,7 @@ fn check_file(path: &'static str, cases: &str, compared: &str, known: usize) {
                     }
                     continue;
                 }
-                let index_used = index_used || path == "subquery";
+                let index_used = index_used || ["subquery", "union"].contains(&path);
                 if found == expected || index_used && is_same_but_for_order(&found, &expected, sql) {
                     continue;
                 }
@@ -362,6 +376,12 @@ fn join_group() {
 fn subquery() {
     // MySQL turns `< ANY (SELECT x ...)` into `< (SELECT MAX(x) ...)`, which compares an ENUM or a text with a number otherwise.
     check_file("subquery", include_str!("subquery.tsv"), &compared("EA"), 4);
+}
+
+#[test]
+fn union() {
+    // The same ENUM on both sides stays one in MySQL, and is a text here.
+    check_file("union", include_str!("union.tsv"), &compared("EA"), 2);
 }
 
 /// `COMPARED=C`, … asks for other lines.

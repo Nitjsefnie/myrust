@@ -40,7 +40,7 @@ impl<'a> Executor<'a> {
         }
         roots[place].take().unwrap_or_else(|| {
             let path = self.lex[expression].root_access_path.as_ref();
-            let block = self.lex[expression].query_blocks[0];
+            let block = self.lex.global_parameters(expression);
             path.expect("the query was optimized")
                 .create_iterator(self.lex, tables, block)
         })
@@ -59,7 +59,7 @@ impl<'a> Executor<'a> {
         result: &mut dyn QueryResult,
     ) -> Result<(), Reported> {
         let expression = self.lex.unit.expect("the statement has a query");
-        let block = self.lex[expression].query_blocks[0];
+        let block = self.lex.global_parameters(expression);
         let fields = &self.lex[block].fields;
         result.start_execution(thd)?;
         result.send_result_set_metadata(thd, items, fields, SEND_NUM_ROWS | SEND_EOF)?;
@@ -165,7 +165,7 @@ impl Executor<'_> {
             let (saved, rows) = match known {
                 Some(known) => known,
                 None => {
-                    let block = self.lex[query].query_blocks[0];
+                    let block = self.lex.global_parameters(query);
                     let path = self.lex[query]
                         .root_access_path
                         .as_ref()
@@ -212,7 +212,7 @@ impl ExprServices for Executor<'_> {
             unreachable!("the caller has a subquery");
         };
         subselect.row.borrow_mut().clear();
-        let block = self.lex[query].query_blocks[0];
+        let block = self.lex.global_parameters(query);
         let mut found = false;
         match subselect.kind {
             SubselectKind::SingleRow => {

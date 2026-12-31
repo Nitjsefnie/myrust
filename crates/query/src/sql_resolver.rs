@@ -42,7 +42,10 @@ impl Resolver<'_> {
         let context = self.lex[first].context.unwrap();
         self.lex[context].resolve_in_select_list = true;
         if !self.lex.is_simple(expression) {
-            return Err(self.not_supported("UNION, INTERSECT and EXCEPT"));
+            let term = self.lex[expression]
+                .query_term
+                .expect("the query expression is complete");
+            return self.prepare_query_term(term, added_options, removed_options);
         }
         let session = self.thd.variables.option_bits;
         self.lex[first].make_active_options(session, added_options, removed_options);
@@ -53,7 +56,7 @@ impl Resolver<'_> {
     // Query blocks.
 
     /// `Query_block::prepare`
-    fn prepare_block(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub(crate) fn prepare_block(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         if self.lex[block].is_table_value_constructor {
             return Err(self.not_supported("a table value constructor (VALUES ROW)"));
         }
@@ -70,8 +73,8 @@ impl Resolver<'_> {
         self.lex.mark_used_columns = MarkColumns::Read;
         self.lex[block].is_item_list_lookup = false;
         self.setup_tables(block)?;
-        if self.lex[block].derived_table_count + self.lex[block].table_func_count > 0 {
-            return Err(self.not_supported("derived tables, views and table functions"));
+        if self.lex[block].table_func_count > 0 {
+            return Err(self.not_supported("table functions"));
         }
         self.lex[block].is_item_list_lookup = true;
         if self.lex[block].leaf_tables.len() >= 2 {
@@ -185,6 +188,12 @@ impl Resolver<'_> {
 
     /// `Query_block::setup_tables`
     fn setup_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        for table in self.lex[block].table_list.clone() {
+            if self.lex[table].derived.is_some() {
+                self.resolve_derived(table)?;
+                self.lex.current_query_block = Some(block);
+            }
+        }
         let mut leaves = Vec::new();
         self.make_leaf_tables(&self.lex[block].table_list, &mut leaves);
         for (tableno, &t) in leaves.iter().enumerate() {

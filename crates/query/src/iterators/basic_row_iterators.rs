@@ -103,7 +103,7 @@ pub(super) fn handle_error(cx: &mut EvalContext, table: TableId, read: HaResult<
 }
 
 /// Reports an error of a call that is no read.
-pub(super) fn check(cx: &mut EvalContext, table: TableId, result: HaResult<()>) -> Result<(), Reported> {
+pub(crate) fn check(cx: &mut EvalContext, table: TableId, result: HaResult<()>) -> Result<(), Reported> {
     result.map_err(|error| cx.tables[table].print_error(cx.thd, error))
 }
 

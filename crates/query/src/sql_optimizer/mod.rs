@@ -126,13 +126,11 @@ impl Resolver<'_> {
     }
 
     fn optimize_expression_inner(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
-        if !self.lex.is_simple(expression) {
-            return Err(self.not_supported("UNION, INTERSECT and EXCEPT"));
-        }
-        let block = self.lex[expression].query_blocks[0];
-        self.lex.current_query_block = Some(block);
-        self.set_limit(expression, block)?;
-        self.optimize_block(expression, block)?;
+        let term = self.lex[expression]
+            .query_term
+            .expect("the query expression is complete");
+        self.optimize_query_term(expression, term)?;
+        let block = self.lex[term].query_block;
         // `create_access_paths`: a simple query has the plan of its block.
         let join = self.lex[block].join.as_mut().expect("it was optimized");
         self.lex[expression].root_access_path = join.root_access_path.take();
@@ -141,6 +139,17 @@ impl Resolver<'_> {
             self.accumulate_statement_cost();
         }
         Ok(())
+    }
+
+    /// `Query_expression::optimize_set_operand`: the operands before the block that reads their rows.
+    fn optimize_query_term(&mut self, expression: QueryExpressionId, term: crate::QueryTermId) -> Result<(), Reported> {
+        for child in self.lex[term].children.clone() {
+            self.optimize_query_term(expression, child)?;
+        }
+        let block = self.lex[term].query_block;
+        self.lex.current_query_block = Some(block);
+        self.set_limit(expression, block)?;
+        self.optimize_block(expression, block)
     }
 
     /// `accumulate_statement_cost`: what `Last_query_cost` shows.

@@ -59,7 +59,7 @@ fn fieldtype2str(t: FieldType) -> &'static str {
 
 impl Items {
     /// `real_data_type`: the type of the column an item is, with the difference between ENUM and a string.
-    fn real_data_type(&self, id: ItemId) -> FieldType {
+    pub fn real_data_type(&self, id: ItemId) -> FieldType {
         let id = self.real_item(id);
         let item = &self[id];
         if let Some(field) = self.field_of(id) {

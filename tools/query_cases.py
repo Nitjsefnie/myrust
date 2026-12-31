@@ -202,8 +202,32 @@ class Case:
         more = f" AND {self.condition(['t1'], 1)}" if rng.random() < 0.3 else ""
         return f"SELECT {items} FROM t1 WHERE {predicate}{more}"
 
+    def union(self) -> str:
+        """A set operation, a derived table, or one in the other."""
+        rng = self.rng
+        width = rng.randint(1, 3)
+
+        def select(table: str) -> str:
+            where = f" WHERE {self.condition([table], 1)}" if rng.random() < 0.5 else ""
+            return f"SELECT {', '.join(self.operand([table]) + f' AS x{i}' for i in range(width))} FROM {table}{where}"
+
+        text = select(rng.choice(["t1", "t2", "t3"]))
+        for _ in range(rng.choice([0, 1, 1, 2])):
+            operation = rng.choice(["UNION", "UNION", "UNION ALL", "UNION ALL", "INTERSECT", "EXCEPT"])
+            text += f" {operation} {select(rng.choice(['t1', 't2', 't3']))}"
+        order = f" ORDER BY {', '.join(f'x{i}' for i in range(width))}" if rng.random() < 0.6 else ""
+        if rng.random() < 0.5:
+            return f"{text}{order}{self.limit()}"
+        where = f" WHERE d.x0 {rng.choice(['IS NOT NULL', '> 1', '= 2'])}" if rng.random() < 0.4 else ""
+        if rng.random() < 0.3:
+            return f"SELECT COUNT(*), MIN(d.x0) FROM ({text}) AS d{where}"
+        join = " JOIN t1 ON d.x0 = t1.c0" if rng.random() < 0.3 else ""
+        return f"SELECT d.* FROM ({text}) AS d{join}{where}{order.replace('x', 'd.x')}"
+
     def query(self) -> str:
         """A query of the group."""
+        if self.group == "union":
+            return self.union()
         if self.group == "subquery":
             return self.subquery()
         if self.group == "scan":

@@ -5,6 +5,7 @@
 
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
+use crate::query_term::MaterializeIterator;
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::{Filesort, Lex};
 use item::{ItemId, OpenTables, QueryBlockId, TableId};
@@ -270,7 +271,13 @@ impl AccessPath {
                 fields: lex[block].fields.clone(),
                 has_row: false,
             }),
-            AccessPathKind::TableScan { table } => Box::new(TableScanIterator { table: *table }),
+            AccessPathKind::TableScan { table } => {
+                let columns = lex[*table].set_operation.map(|_| lex[block].fields.clone());
+                match MaterializeIterator::new(lex, tables, *table, &columns.unwrap_or_default()) {
+                    Some(materialize) => Box::new(materialize),
+                    None => Box::new(TableScanIterator { table: *table }),
+                }
+            }
             AccessPathKind::IndexScan {
                 table,
                 idx,
