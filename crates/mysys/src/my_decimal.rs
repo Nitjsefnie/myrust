@@ -10,7 +10,8 @@ use std::cmp::Ordering;
 
 use crate::decimal::*;
 use crate::dtoa::{DECIMAL_MAX_SCALE, DECIMAL_NOT_SPECIFIED};
-use crate::my_time::{MysqlTime, TIME_to_ulonglong_date, TIME_to_ulonglong_datetime, TIME_to_ulonglong_time};
+use crate::my_temporal::{DateVal, TimeVal};
+use crate::my_time::{MysqlTime, TIME_to_ulonglong_datetime};
 
 pub const DECIMAL_LONGLONG_DIGITS: usize = 22;
 /// The words of a number.
@@ -364,15 +365,8 @@ fn lldiv_t2my_decimal(lld: LlDiv, neg: bool, dec: &mut MyDecimal) {
 }
 
 /// YYYYMMDD
-pub fn date_to_decimal(date: &MysqlTime, dec: &mut MyDecimal) {
-    lldiv_t2my_decimal(
-        LlDiv {
-            quot: TIME_to_ulonglong_date(date) as i64,
-            rem: 0,
-        },
-        false,
-        dec,
-    );
+pub fn date_to_decimal(date: DateVal, dec: &mut MyDecimal) {
+    longlong2decimal(date.to_int() as i64, dec);
 }
 
 /// YYYYMMDDhhmmss.ffffff
@@ -389,14 +383,13 @@ pub fn datetime_to_decimal(dt: &MysqlTime, dec: &mut MyDecimal) {
 }
 
 /// hhmmss.ffffff
-pub fn time_to_decimal(time: &MysqlTime, dec: &mut MyDecimal) {
-    let quot = TIME_to_ulonglong_time(time) as i64;
+pub fn time_to_decimal(time: TimeVal, dec: &mut MyDecimal) {
     lldiv_t2my_decimal(
         LlDiv {
-            quot,
-            rem: time.second_part as i64 * 1000,
+            quot: time.to_int_truncated().abs(),
+            rem: time.microsecond() as i64 * 1000,
         },
-        time.neg,
+        time.is_negative(),
         dec,
     );
 }

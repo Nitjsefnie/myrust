@@ -5,7 +5,7 @@ use mysys::dtoa::*;
 use mysys::int2str::{ll2str, llstr};
 use mysys::my_decimal::*;
 use mysys::my_time::*;
-use mysys::{MyDecimal, MysqlTime};
+use mysys::{DateVal, MyDecimal, MysqlTime, TimeVal};
 
 fn d(s: &str) -> MyDecimal {
     MyDecimal::from_ascii(s.as_bytes())
@@ -126,4 +126,49 @@ fn times() {
         TIME_from_longlong_datetime_packed(TIME_to_longlong_datetime_packed(&t)),
         t
     );
+}
+
+/// Edges of reading and of arithmetic; `tools/oracle_time.py` compares many more.
+#[test]
+fn reading_and_adding_times() {
+    let read = |s: &str| {
+        let (mut t, mut status) = (MysqlTime::default(), MysqlTimeStatus::default());
+        let failed = str_to_datetime(s.as_bytes(), &mut t, TIME_NO_INVALID_DATES, &mut status);
+        let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
+        let len = my_TIME_to_str(&t, &mut buf, 6);
+        (
+            failed,
+            String::from_utf8_lossy(&buf[..len]).into_owned(),
+            status.warnings,
+        )
+    };
+    for (text, failed, value, warnings) in [
+        ("69-1-2", false, "2069-01-02", 0),
+        ("20010203040506.1234567", false, "2001-02-03 04:05:06.123456", 0),
+        ("2001-02-03 04:05:06+01:30", false, "2001-02-03 04:05:06.000000+1:30", 0),
+        ("2001-02-29", true, "", MYSQL_TIME_WARN_OUT_OF_RANGE),
+        ("0000-00-00", false, "0000-00-00", 0),
+        ("", true, "", MYSQL_TIME_WARN_TRUNCATED),
+    ] {
+        assert_eq!(read(text), (failed, value.to_string(), warnings), "{text}");
+    }
+    let time = |s: &str| {
+        let mut t = MysqlTime::default();
+        assert!(!str_to_time(s.as_bytes(), &mut t, &mut MysqlTimeStatus::default(), 0));
+        TimeVal::from(&t)
+    };
+    let max = time("838:59:59");
+    assert_eq!((max, time("900:00:00")), (TimeVal::extreme_value(false), max));
+    assert_eq!(max.add(time("0:0:0.000001"), false), None);
+    assert_eq!(time("-0:0:59.95").adjust_fraction(1, true), time("-0:1:0"));
+    assert_eq!(time("-0:0:0.4").adjust_fraction(0, true), TimeVal::ZERO);
+    let month = Interval {
+        month: 1,
+        ..Interval::default()
+    };
+    assert_eq!(
+        DateVal::new(2024, 1, 31).add(&month, false),
+        Some(DateVal::new(2024, 2, 29))
+    );
+    assert_eq!(DateVal::new(9999, 12, 1).add(&month, false), None);
 }

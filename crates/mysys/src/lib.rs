@@ -3,7 +3,7 @@
 
 //! Decimals, dates and times, numbers as text.
 
-#![allow(non_snake_case)] // functions keep the names they have in MySQL
+#![allow(non_snake_case, non_upper_case_globals)] // functions and tables keep the names they have in MySQL
 
 pub mod decimal;
 pub mod dtoa;
@@ -11,7 +11,12 @@ pub mod int2str;
 pub mod integer_digits;
 pub mod my_decimal;
 pub mod my_strtoll10;
+pub mod my_systime;
+pub mod my_temporal;
 pub mod my_time;
+pub mod sql_time;
+pub mod tztime;
 
 pub use my_decimal::MyDecimal;
+pub use my_temporal::{DateVal, DatetimeVal, TimeVal};
 pub use my_time::{MysqlTime, TimestampType};

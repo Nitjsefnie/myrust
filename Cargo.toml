@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 errors = { path = "crates/errors" }
 handler = { path = "crates/handler" }
+libc = "0.2"
 mysys = { path = "crates/mysys" }
 session = { path = "crates/session" }
 smallvec = "2.0"
