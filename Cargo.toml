@@ -18,7 +18,7 @@ parking_lot = "0.12"
 session = { path = "crates/session" }
 smallvec = "2.0"
 protocol = { path = "crates/protocol" }
-ruzstd = "0.8"
+ruzstd = "0.9.1"
 sha2 = "0.10"
 strings = { path = "crates/strings" }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

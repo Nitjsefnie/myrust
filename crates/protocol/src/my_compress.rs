@@ -61,3 +61,21 @@ impl CompressContext {
         (out.len() - before == complen).then_some(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packet_comes_back_and_a_wrong_length_does_not() {
+        let packet = b"a packet that is long enough to be compressed ".repeat(9);
+        for algorithm in [CompressionAlgorithm::Zlib, CompressionAlgorithm::Zstd] {
+            let context = CompressContext { algorithm, level: 3 };
+            let packed = context.compress(&packet).unwrap();
+            let mut out = b"before".to_vec();
+            context.uncompress(&packed, packet.len(), &mut out).unwrap();
+            assert_eq!(out, [b"before", &packet[..]].concat());
+            assert!(context.uncompress(&packed, packet.len() - 1, &mut out).is_none());
+        }
+    }
+}
