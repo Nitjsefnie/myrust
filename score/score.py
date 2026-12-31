@@ -191,7 +191,9 @@ def read(directory):
     for path in sorted(directory.glob("**/*.tsv")):
         for line in path.read_text().splitlines():
             test, combination, status, ms, comment = line.split("\t", 4)
-            if rows.get((test, combination), ("",))[0] != "pass":
+            before = rows.get((test, combination))
+            # Of several runs a pass counts, and any result before none.
+            if not before or before[0] != "pass" and comment != NO_RESULT:
                 rows[test, combination] = status, int(ms), comment
     if not rows:
         sys.exit(f"{directory}: no results")

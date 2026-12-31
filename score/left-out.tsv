@@ -3,20 +3,16 @@ audit_null.multiqueries		skip	Test needs debug binaries.
 auth_sec.acl_tables_locking_big_debug_1		skip	Test needs debug binaries.
 auth_sec.acl_tables_locking_big_debug_2		skip	Test needs debug binaries.
 auth_sec.acl_tables_row_locking		skip	Test requires 'have_debug_sync'
-auth_sec.atomic_alter_user_no_warning		fail	the runner gave no result
 auth_sec.ciphers_tlsv12		skip	Requires no TLSv1.3
 auth_sec.fips		skip	The OpenSSL library in use is not built with FIPS module support.
 auth_sec.fips_persisted_option		skip	The OpenSSL library in use is not built with FIPS module support.
 auth_sec.fips_tlsv13		skip	The OpenSSL library in use is not built with FIPS module support.
 auth_sec.key_gen_acc_to_sec_level		skip	Test needs debug binaries.
 auth_sec.mysql_protocol_types_windows		skip	Need windows
-auth_sec.named_pipe_ssl		fail	the runner gave no result
+auth_sec.named_pipe_ssl		skip	Need windows
 auth_sec.openssl_cert_generation_debug		skip	Test needs debug binaries.
-auth_sec.openssl_cert_validity		fail	the runner gave no result
-auth_sec.plugin_auth_caching_sha2_password		fail	the runner gave no result
 auth_sec.plugin_auth_caching_sha2_password_default_shared_memory		skip	Need windows
 auth_sec.plugin_auth_caching_sha2_password_shared_memory		skip	Need windows
-auth_sec.require_secure_transport		fail	the runner gave no result
 auth_sec.require_secure_transport_windows		skip	Need windows
 auth_sec.secure_file_priv_warnings_win		skip	Need windows
 auth_sec.server_send_client_plugin		skip	Test needs debug binaries.
@@ -71,7 +67,6 @@ binlog.binlog_foreign_key_parent_table_deleted	mix	skip	Doesn't support --binlog
 binlog.binlog_foreign_key_parent_table_deleted	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_functional_index	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_functional_index	stmt	skip	Doesn't support --binlog-format = 'statement'
-binlog.binlog_grant_alter_user		fail	the runner gave no result
 binlog.binlog_group_commit_flush_crash		skip	Test needs debug binaries.
 binlog.binlog_group_commit_sync_delay	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_group_commit_sync_delay	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -154,7 +149,9 @@ binlog.binlog_purge_binary_logs_backup_lock	stmt	skip	Doesn't support --binlog-f
 binlog.binlog_purge_binary_logs_stall		skip	Test needs debug binaries.
 binlog.binlog_purge_binary_logs_to	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_purge_binary_logs_to	stmt	skip	Doesn't support --binlog-format = 'statement'
-binlog.binlog_purge_not_blocked_by_alter_table		fail	the runner gave no result
+binlog.binlog_purge_not_blocked_by_alter_table	mix	skip	Doesn't support --binlog-format = 'mixed'
+binlog.binlog_purge_not_blocked_by_alter_table	row	skip	Test requires 'have_debug_sync'
+binlog.binlog_purge_not_blocked_by_alter_table	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_purge_with_backuplock	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_purge_with_backuplock	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_query_filter_rules	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -171,7 +168,6 @@ binlog.binlog_reset_master_to_option	mix	skip	Doesn't support --binlog-format = 
 binlog.binlog_reset_master_to_option	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_restart_server_with_exhausted_index_value	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_restart_server_with_exhausted_index_value	stmt	skip	Doesn't support --binlog-format = 'statement'
-binlog.binlog_rewrite		fail	the runner gave no result
 binlog.binlog_rewrite_db_noleak	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_rewrite_db_noleak	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_rewrite_order	row	skip	Doesn't support --binlog-format = 'row'
@@ -188,7 +184,8 @@ binlog.binlog_row_delete_all_rows	mix	skip	Doesn't support --binlog-format = 'mi
 binlog.binlog_row_delete_all_rows	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_row_delete_all_rows_myisam	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_row_delete_all_rows_myisam	stmt	skip	Doesn't support --binlog-format = 'statement'
-binlog.binlog_row_drop_tbl		fail	the runner gave no result
+binlog.binlog_row_drop_tbl	mix	skip	Doesn't support --binlog-format = 'mixed'
+binlog.binlog_row_drop_tbl	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_row_mix_drop_tmp_tbl	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_row_mix_drop_tmp_tbl_myisam	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_row_mix_tmp_table	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -202,7 +199,6 @@ binlog.binlog_rows_query_log_bug		skip	Test needs debug binaries.
 binlog.binlog_same_basename_relaylog	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_same_basename_relaylog	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_server_start_options		skip	Test needs debug binaries.
-binlog.binlog_set_require_primary_key_only_on_ddl		fail	the runner gave no result
 binlog.binlog_set_trans_dependency_deadlock	mix	skip	Test requires 'have_debug_sync'
 binlog.binlog_set_trans_dependency_deadlock	row	skip	Test requires 'have_debug_sync'
 binlog.binlog_set_trans_dependency_deadlock	stmt	skip	Test requires 'have_debug_sync'
@@ -488,14 +484,13 @@ clone.ddl_sys_encrypt_page_copy		skip	Test requires 'have_debug_sync'
 clone.ddl_truncate		skip	Test requires 'have_debug_sync'
 clone.ddl_truncate_same		skip	Test requires 'have_debug_sync'
 clone.ddl_undo		fail	the runner gave no result
-clone.ddl_undo_encrypt		fail	the runner gave no result
+clone.ddl_undo_encrypt		skip	Test requires 'have_debug_sync'
 clone.error_archival		skip	Test requires 'have_debug_sync'
 clone.error_ddl		skip	Test requires 'have_debug_sync'
 clone.error_ddl_lock		skip	Test requires 'have_debug_sync'
 clone.error_ddl_notification		skip	Test requires 'have_debug_sync'
 clone.local_boundary		skip	Test requires 'have_debug_sync'
 clone.local_compress		skip	Test requires 'have_debug_sync'
-clone.local_dml_compressed_row		fail	the runner gave no result
 clone.local_encrypt		skip	Test requires 'have_debug_sync'
 clone.local_features		skip	Test requires 'have_debug_sync'
 clone.local_file_extend		skip	Test requires 'have_debug_sync'
@@ -522,12 +517,11 @@ clone.remote_ddl_mix		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_rename		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_rename_restart		skip	Test needs debug binaries.
 clone.remote_ddl_skip_validation		skip	Test requires 'have_debug_sync'
-clone.remote_ddl_sys_encrypt_file_copy		fail	the runner gave no result
+clone.remote_ddl_sys_encrypt_file_copy		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_truncate		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_truncate_restart		skip	Test needs debug binaries.
 clone.remote_ddl_undo		skip	Test requires 'have_debug_sync'
 clone.remote_dml_recovery		skip	Test needs debug binaries.
-clone.remote_dml_ssl		fail	the runner gave no result
 clone.remote_encrypt		skip	Test requires 'have_debug_sync'
 clone.remote_error_ddl_lock		skip	Test requires 'have_debug_sync'
 clone.remote_error_invalid_data_file_index		skip	Test needs debug binaries.
@@ -540,9 +534,6 @@ clone.remote_stage		skip	Test requires 'have_debug_sync'
 clone.remote_stage_restart		skip	Test needs debug binaries.
 clone.remote_stage_sys		skip	Test requires 'have_debug_sync'
 clone.telemetry_traces_server		skip	Test requires 'have_debug_sync'
-collations.mongolian_cyrl		fail	the runner gave no result
-collations.norwegian_nynorsk		fail	the runner gave no result
-collations.russian		fail	the runner gave no result
 component_connection_control.connection_control_long_hostname		skip	Test needs debug binaries.
 component_keyring_file.alter_rename_table		skip	Test needs debug binaries.
 component_keyring_file.alter_table		skip	Test needs debug binaries.
@@ -550,11 +541,8 @@ component_keyring_file.clone_local_encrypt		skip	Test requires 'have_debug_sync'
 component_keyring_file.clone_remote_encrypt		skip	Test requires 'have_debug_sync'
 component_keyring_file.create_table		skip	Test needs debug binaries.
 component_keyring_file.database		skip	Test needs debug binaries.
-component_keyring_file.engine		fail	the runner gave no result
 component_keyring_file.import_compress_encrypt		skip	Test needs debug binaries.
-component_keyring_file.keyring_udf_invalid_args		fail	the runner gave no result
 component_keyring_file.load_windows		skip	Need windows
-component_keyring_file.log_encrypt_5		fail	the runner gave no result
 component_keyring_file.mysql_ts_alter_encrypt_1		skip	Test needs debug binaries.
 component_keyring_file.mysql_ts_alter_encrypt_2		skip	Test needs debug binaries.
 component_keyring_file.mysqldump		skip	Test needs debug binaries.
@@ -581,10 +569,8 @@ component_keyring_file.tablespace_encrypt_9		skip	Test needs debug binaries.
 component_keyring_file.tablespace_with_tables		skip	Test needs debug binaries.
 component_keyring_file.undo_encrypt_crash		skip	Test needs debug binaries.
 component_telemetry.sysvar_otel_exporter_otlp_logs_network_namespace		skip	Test requires that mysqld has cap_sys_admin
-component_telemetry.sysvar_otel_exporter_otlp_metrics_headers		fail	the runner gave no result
 component_telemetry.sysvar_otel_exporter_otlp_metrics_network_namespace		skip	Test requires that mysqld has cap_sys_admin
 component_telemetry.sysvar_otel_exporter_otlp_traces_network_namespace		skip	Test requires that mysqld has cap_sys_admin
-component_telemetry.sysvar_otel_log_level		fail	the runner gave no result
 connection_control.connection_control_long_hostname		skip	Test needs debug binaries.
 connection_control.performance_schema		skip	Test needs debug binaries.
 encryption.alter_rename_table		skip	Test needs debug binaries.
@@ -619,22 +605,18 @@ federated.federated_debug		skip	Test needs debug binaries.
 federated.federated_get_table_share		skip	Test needs debug binaries.
 federated.federated_plugin		skip	federated plugin not available
 federated.telemetry_traces_server		skip	Test needs debug binaries.
-funcs_1.is_basics_mixed		fail	the runner gave no result
 funcs_1.is_columns_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_columns_is_ci		skip	Test requires 'case_insensitive_file_system'
-funcs_1.is_engines_blackhole		fail	the runner gave no result
 funcs_1.is_events_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_key_column_usage_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_routines_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_schemata_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_schemata_extensions_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_statistics_ci		skip	Test requires 'case_insensitive_file_system'
-funcs_1.is_statistics_mysql		fail	the runner gave no result
 funcs_1.is_table_constraints_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_tables_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_triggers_ci		skip	Test requires 'case_insensitive_file_system'
 funcs_1.is_views_ci		skip	Test requires 'case_insensitive_file_system'
-funcs_1.memory_trig_03		fail	the runner gave no result
 funcs_1.processlist_priv_ps		skip	Need ps-protocol
 funcs_1.processlist_val_ps		skip	Need ps-protocol
 gcol.gcol_rollback		skip	Test needs debug binaries.
@@ -654,10 +636,8 @@ gcol_ndb.gcol_supported_sql_funcs_ndb		skip	ndbcluster disabled
 gcol_ndb.gcol_trigger_sp_ndb		skip	ndbcluster disabled
 gcol_ndb.gcol_view_ndb		skip	ndbcluster disabled
 gcol_ndb.gcol_virtual		skip	ndbcluster disabled
-gis.geometry_property_function_issimple		fail	the runner gave no result
 gis.knn_neighbors		skip	Test needs debug binaries.
 gis.knn_procedure_partition		skip	Test needs debug binaries.
-gis.st_difference		fail	the runner gave no result
 group_replication.comp_gr_elect_prefers_most_updated		skip	Test needs debug binaries.
 group_replication.comp_gr_elect_prefers_most_updated_disabled		skip	Test needs debug binaries.
 group_replication.comp_gr_elect_prefers_most_updated_multi_primary		skip	Test needs debug binaries.
@@ -869,14 +849,14 @@ group_replication.gr_parallel_start_stop		skip	Test requires 'have_debug_sync'
 group_replication.gr_parallel_start_uninstall		skip	Test requires 'have_debug_sync'
 group_replication.gr_parallel_stop_dml		skip	Test requires 'have_debug_sync'
 group_replication.gr_partial_trx_in_applier_relay_log		skip	Test needs debug binaries.
-group_replication.gr_perfschema_group_member_stats		fail	the runner gave no result
+group_replication.gr_perfschema_group_member_stats		fail	fails on MySQL itself in this setup
 group_replication.gr_perfschema_group_member_stats_additional_columns		skip	Test needs debug binaries.
 group_replication.gr_perfschema_group_member_stats_bad_alloc		skip	Test needs debug binaries.
 group_replication.gr_pipeline_applier_error		skip	Test needs debug binaries.
 group_replication.gr_pipeline_certification_error		skip	Test needs debug binaries.
 group_replication.gr_preemptive_garbage_collection_rows_threshold_mpm		skip	Test needs debug binaries.
 group_replication.gr_preemptive_garbage_collection_rows_threshold_spm		skip	Test needs debug binaries.
-group_replication.gr_primary_auto_failover_vs_consistent_reads_after		fail	the runner gave no result
+group_replication.gr_primary_auto_failover_vs_consistent_reads_after		fail	fails on MySQL itself in this setup
 group_replication.gr_primary_failover_consistency_cmd_not_hold		skip	Test needs debug binaries.
 group_replication.gr_primary_failover_consistency_elected_state_error		skip	Test needs debug binaries.
 group_replication.gr_primary_failover_consistency_hold_from_master		skip	Test requires 'have_debug_sync'
@@ -963,7 +943,7 @@ group_replication.gr_primary_mode_group_operations_44		skip	Test needs debug bin
 group_replication.gr_primary_mode_group_operations_44_1		skip	Test needs debug binaries.
 group_replication.gr_primary_mode_group_operations_44_1_offline_mode		skip	Test needs debug binaries.
 group_replication.gr_primary_mode_group_operations_45		skip	Test needs debug binaries.
-group_replication.gr_primary_mode_group_operations_cascade_fk		fail	the runner gave no result
+group_replication.gr_primary_mode_group_operations_cascade_fk		fail	fails on MySQL itself in this setup
 group_replication.gr_primary_mode_group_operations_channel_stop_on_error		skip	Test needs debug binaries.
 group_replication.gr_primary_mode_group_operations_concurrent_member_shutdown		skip	Test requires 'have_debug_sync'
 group_replication.gr_primary_mode_group_operations_invalid_action		skip	Test requires 'have_debug_sync'
@@ -993,7 +973,7 @@ group_replication.gr_recovery_metadata_certification_info_payload_error_on_sende
 group_replication.gr_recovery_metadata_cleaned_when_joiner_receives_metadata		skip	Test requires 'have_debug_sync'
 group_replication.gr_recovery_metadata_compatibility_information_message		skip	Test needs debug binaries.
 group_replication.gr_recovery_metadata_crash_before_message_send		skip	Test needs debug binaries.
-group_replication.gr_recovery_metadata_gcs_send_failure		fail	the runner gave no result
+group_replication.gr_recovery_metadata_gcs_send_failure		fail	fails on MySQL itself in this setup
 group_replication.gr_recovery_metadata_joiner_recovery_timeout		skip	Test needs debug binaries.
 group_replication.gr_recovery_metadata_joiner_stop_gr_before_message_receive		skip	Test requires 'have_debug_sync'
 group_replication.gr_recovery_metadata_member_leaves_cleanup_check		skip	Test requires 'have_debug_sync'
@@ -1016,7 +996,7 @@ group_replication.gr_repeatable_read_isolation		skip	Test requires 'have_debug_s
 group_replication.gr_replica_max_allowed_packet_dependency		skip	Test needs debug binaries.
 group_replication.gr_replicate_server_to_group_conflict		skip	Test needs debug binaries.
 group_replication.gr_reset_master		skip	Test requires Group Replication with GTID assignment block size = 1
-group_replication.gr_reset_master_before_provisioning		fail	the runner gave no result
+group_replication.gr_reset_master_before_provisioning		fail	fails on MySQL itself in this setup
 group_replication.gr_resource_manager_applier_lag		skip	Test needs debug binaries.
 group_replication.gr_resource_manager_applier_lag_rejoin		skip	Test needs debug binaries.
 group_replication.gr_resource_manager_memory_used_limit_rejoin		skip	Test needs debug binaries.
@@ -1039,10 +1019,10 @@ group_replication.gr_set_option_during_start		skip	Test requires 'have_debug_syn
 group_replication.gr_set_option_during_stop		skip	Test needs debug binaries.
 group_replication.gr_show_gr_activity		skip	Test requires 'have_debug_sync'
 group_replication.gr_show_slave_hosts		skip	Test requires 'have_debug_sync'
-group_replication.gr_show_slave_status_for_channel_recovery		fail	the runner gave no result
+group_replication.gr_show_slave_status_for_channel_recovery		fail	fails on MySQL itself in this setup
 group_replication.gr_show_slave_status_for_channel_recovery_no_vcle		skip	Test requires 'have_debug_sync'
 group_replication.gr_show_status_on_start		skip	Test requires 'have_debug_sync'
-group_replication.gr_single_primary_async_before_gr_primary		fail	the runner gave no result
+group_replication.gr_single_primary_async_before_gr_primary		fail	fails on MySQL itself in this setup
 group_replication.gr_single_primary_foreign_keys		skip	Test requires 'have_debug_sync'
 group_replication.gr_singlewriter_option		skip	Test needs debug binaries.
 group_replication.gr_skip_gtid_view_change_event		skip	Test needs debug binaries.
@@ -1094,8 +1074,8 @@ group_replication.gr_switch_primary_transaction_monitor_thread_fail		skip	Test r
 group_replication.gr_test_gtid_logging_primary_failover		skip	Test needs debug binaries.
 group_replication.gr_transaction_data_psi_memory		skip	Test requires 'have_debug_sync'
 group_replication.gr_unique_key_conflict		skip	Test requires 'have_debug_sync'
-group_replication.gr_unique_key_table_requirements		fail	the runner gave no result
-group_replication.gr_user		fail	the runner gave no result
+group_replication.gr_unique_key_table_requirements		fail	fails on MySQL itself in this setup
+group_replication.gr_user		fail	fails on MySQL itself in this setup
 group_replication.gr_view_change_order		skip	Test requires 'have_debug_sync'
 group_replication.gr_view_change_uuid		skip	Test needs debug binaries.
 group_replication.gr_view_change_uuid_default_group_name		skip	Test needs debug binaries.
@@ -1209,7 +1189,6 @@ innodb.dirty_invalid_page		skip	Test needs debug binaries.
 innodb.disable_ahi_other_blocks		skip	Test needs debug binaries.
 innodb.disable_flush_restart_mysqld		skip	Test needs debug binaries.
 innodb.disable_log_encryption		skip	Test needs debug binaries.
-innodb.discard_tablespace		fail	the runner gave no result
 innodb.discard_tablespace_debug		skip	Test requires 'have_debug_sync'
 innodb.dml_operations_temp_table_debug		skip	Test needs debug binaries.
 innodb.doublewrite		skip	Test needs debug binaries.
@@ -1274,7 +1253,6 @@ innodb.innodb-lock-inherit-read_commited		skip	Test needs debug binaries.
 innodb.innodb-new-fk		skip	Test needs debug binaries.
 innodb.innodb-read-view		skip	Test requires 'have_debug_sync'
 innodb.innodb-replace-debug		skip	Test needs debug binaries.
-innodb.innodb-semi-consistent		fail	the runner gave no result
 innodb.innodb-table-online		skip	Test requires 'have_debug_sync'
 innodb.innodb_autoextend_dml_1		skip	Test needs debug binaries.
 innodb.innodb_autoextend_dml_2		skip	Test needs debug binaries.
@@ -1298,7 +1276,6 @@ innodb.innodb_bug33405696		skip	Test needs debug binaries.
 innodb.innodb_bug33766482		skip	Test needs debug binaries.
 innodb.innodb_bug34750489		skip	Test needs debug binaries.
 innodb.innodb_bug53756		skip	Test needs debug binaries.
-innodb.innodb_bug56143		fail	the runner gave no result
 innodb.innodb_bug56947		skip	Test needs debug binaries.
 innodb.innodb_bug60196		skip	Test requires 'lower_case_table_names = 2'
 innodb.innodb_bug84958		skip	Test needs debug binaries.
@@ -1329,7 +1306,6 @@ innodb.innodb_rename_index_err		skip	Test needs debug binaries.
 innodb.innodb_replace		skip	Test requires 'have_debug_sync'
 innodb.innodb_row_log_read		skip	Test needs debug binaries.
 innodb.innodb_set_open_files_limit_concurrent		skip	Test requires 'have_debug_sync'
-innodb.innodb_stats_fetch		fail	the runner gave no result
 innodb.innodb_stats_race_condition		skip	Test needs debug binaries.
 innodb.innodb_thread_concurrency_debug		skip	Test needs debug binaries.
 innodb.innodb_upd_stats_if_needed_not_inited		skip	Test needs debug binaries.
@@ -1349,7 +1325,6 @@ innodb.instant_ddl_recovery_debug		skip	Test needs debug binaries.
 innodb.instant_ddl_recovery_old		fail	fails on MySQL itself in this setup
 innodb.instant_ddl_rollback_debug		skip	Test needs debug binaries.
 innodb.instant_ddl_update_debug		skip	Test needs debug binaries.
-innodb.instant_ddl_upgrade		fail	the runner gave no result
 innodb.instant_ddl_upgrade_debug		skip	Test needs debug binaries.
 innodb.instant_ddl_upgrade_metadata_debug		skip	Test needs debug binaries.
 innodb.instant_ddl_upgrade_part_debug		skip	Test needs debug binaries.
@@ -1357,7 +1332,6 @@ innodb.instant_ddl_upgrade_part_metadata_debug		skip	Test needs debug binaries.
 innodb.instant_max_column_crash		skip	Test needs debug binaries.
 innodb.iodku_debug		skip	Test needs debug binaries.
 innodb.json-read-uncommitted		skip	Test needs debug binaries.
-innodb.json_small_partial_update_02		fail	the runner gave no result
 innodb.json_small_partial_update_04		skip	Test needs debug binaries.
 innodb.json_small_partial_update_05		skip	Test needs debug binaries.
 innodb.json_small_partial_update_06		skip	Test needs debug binaries.
@@ -1370,7 +1344,6 @@ innodb.lob_double_purge		skip	Test needs debug binaries.
 innodb.lob_ibd_size_replace		skip	Test needs debug binaries.
 innodb.lob_insert_noindex		skip	Test needs debug binaries.
 innodb.lob_long_partial_update		skip	Test needs debug binaries.
-innodb.lob_mvcc		fail	fails on MySQL itself in this setup
 innodb.lob_no_space		skip	Test needs debug binaries.
 innodb.lob_partial_update		skip	Test needs debug binaries.
 innodb.lob_partial_update_concurrent		skip	Test needs debug binaries.
@@ -1395,12 +1368,10 @@ innodb.lock_s_to_implicit_x_escalation		skip	Test requires 'have_debug_sync'
 innodb.lock_sys_resize		skip	Test needs debug binaries.
 innodb.lock_trx_release_read_locks_in_x_mode		skip	Test requires 'have_debug_sync'
 innodb.log_alter_table		skip	Test needs debug binaries.
-innodb.log_buffer_size		fail	the runner gave no result
 innodb.log_corruption		skip	Test needs debug binaries.
 innodb.log_corruption_1		skip	Test needs debug binaries.
 innodb.log_crash		skip	Test needs debug binaries.
 innodb.log_ddl_must_flush		skip	Test needs debug binaries.
-innodb.log_encrypt_3		fail	the runner gave no result
 innodb.log_file_consumer		skip	Test needs debug binaries.
 innodb.log_file_from_future		skip	Test needs debug binaries.
 innodb.log_file_invalid_checkpoint		skip	Test requires 'have_debug_sync'
@@ -1414,7 +1385,6 @@ innodb.log_file_producer		skip	Test needs debug binaries.
 innodb.log_file_resize_1		skip	Test needs debug binaries.
 innodb.log_file_resize_2		skip	Test needs debug binaries.
 innodb.log_file_size_1		skip	Test needs debug binaries.
-innodb.log_file_size_checkpoint		fail	the runner gave no result
 innodb.log_file_truncate_1		skip	Test needs debug binaries.
 innodb.log_file_truncate_2		skip	Test needs debug binaries.
 innodb.log_first_rec_group		skip	Test needs debug binaries.
@@ -1450,7 +1420,6 @@ innodb.parallel_read		skip	Test needs debug binaries.
 innodb.parallel_read_1		skip	Test needs debug binaries.
 innodb.parallel_read_kill		skip	Test needs debug binaries.
 innodb.partition_debug		skip	Test needs debug binaries.
-innodb.portability_basic		fail	the runner gave no result
 innodb.portability_tablespace_linux		fail	fails on MySQL itself in this setup
 innodb.portability_tablespace_windows		skip	Need windows
 innodb.records_in_range		skip	Test needs debug binaries.
@@ -1496,7 +1465,6 @@ innodb.tablespace_remove		skip	Test needs debug binaries.
 innodb.tablespace_rename		skip	Test needs debug binaries.
 innodb.tablespace_temp_table_debug		skip	Test needs debug binaries.
 innodb.tablespace_truncate_stress_debug		skip	Test needs debug binaries.
-innodb.temp_table		fail	the runner gave no result
 innodb.temptable_write_row		skip	Test needs debug binaries.
 innodb.too_many_concurrent_trxs		skip	Test needs debug binaries.
 innodb.transportable_tbsp-debug		skip	Test needs debug binaries.
@@ -1508,7 +1476,7 @@ innodb.undo-order		skip	Test needs debug binaries.
 innodb.undo_log_temp_table_debug		skip	Test needs debug binaries.
 innodb.undo_with_virtual_no_idx		skip	Test needs debug binaries.
 innodb.update-cascade		skip	Test requires 'have_debug_sync'
-innodb.update-cascade-innodb-fk		fail	the runner gave no result
+innodb.update-cascade-innodb-fk		skip	Test requires 'have_debug_sync'
 innodb.use_latest_stats		skip	Test needs debug binaries.
 innodb.virtual_debug		skip	Test needs debug binaries.
 innodb.virtual_debug_purge		skip	Test needs debug binaries.
@@ -1573,27 +1541,17 @@ innodb_gis.types		skip	Test needs debug binaries.
 innodb_gis.update_root		skip	Test needs debug binaries.
 innodb_stress.innodb_bigstress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_bigstress_blob		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_blob_nocompress		fail	the runner gave no result
-innodb_stress.innodb_bigstress_crash		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_crash_blob		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_crash_blob_nocompress		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_bigstress_crash_nocompress		fail	fails on MySQL itself in this setup
+innodb_stress.innodb_bigstress_blob_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_bigstress_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_blob		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_blob_nocompress		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_hugestress_crash		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_crash_blob		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_crash_blob_nocompress		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_hugestress_crash_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_stress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_stress_blob		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_stress_blob_nocompress		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_crash		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_crash_blob		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_crash_blob_nocompress		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_stress_crash_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_stress_nocompress		fail	fails on MySQL itself in this setup
 innodb_undo.purge_on_replica		skip	Test needs debug binaries.
 innodb_undo.truncate		skip	Test needs debug binaries.
@@ -1620,22 +1578,10 @@ innodb_undo.undo_ddl_recover		skip	Test needs debug binaries.
 innodb_undo.undo_tablespace_debug		skip	Test needs debug binaries.
 innodb_undo.undo_tablespace_win		skip	Need windows
 innodb_zip.atomic_truncate_table_scale_1		skip	Test needs debug binaries.
-innodb_zip.bug52745		fail	the runner gave no result
 innodb_zip.transportable_tbsp_debug_zip		skip	Test needs debug binaries.
-interactive_utilities.mysql_config_editor		skip	Please install the perl Expect module
-interactive_utilities.mysql_secure_installation		skip	Please install the perl Expect module
-interactive_utilities.mysql_secure_installation_ssl		skip	Please install the perl Expect module
 jdv.jdv_ddl_ci		skip	Test requires 'case_insensitive_file_system'
 jdv.jdv_ddl_debug		skip	Test needs debug binaries.
 jdv.jdv_hospital_example_ci		skip	Test requires 'case_insensitive_file_system'
-jdv.jdv_racing_example		fail	the runner gave no result
-jp.jp_alter_ujis		fail	the runner gave no result
-jp.jp_instr_utf8		fail	the runner gave no result
-jp.jp_left_utf8		fail	the runner gave no result
-jp.jp_locate_sjis		fail	the runner gave no result
-jp.jp_reverse_ucs2		fail	the runner gave no result
-jp.jp_substring_utf8		fail	the runner gave no result
-json.array_index		fail	the runner gave no result
 json.array_index_debug		skip	Test needs debug binaries.
 json_ndb.json_client_ndb		skip	ndbcluster disabled
 json_ndb.json_ddl_ndb		skip	ndbcluster disabled
@@ -1646,7 +1592,7 @@ large_tests.alter_table		fail	timeout after 1800 seconds
 lock_order.cycle		fail	fails on MySQL itself in this setup
 main.all_persisted_variables		skip	Test needs debug binaries.
 main.alter_debug		skip	Test needs debug binaries.
-main.alter_sync		fail	the runner gave no result
+main.alter_sync		skip	Test requires 'have_debug_sync'
 main.alter_sync_myisam		skip	Test requires 'have_debug_sync'
 main.alter_table-big		skip	Test needs debug binaries.
 main.alter_table-big_myisam		skip	Test needs debug binaries.
@@ -1660,21 +1606,15 @@ main.atomic_drop_schema		skip	Test needs debug binaries.
 main.basedir		fail	fails on MySQL itself in this setup
 main.blackhole_plugin		skip	blackhole plugin not available;
 main.bug12368203		skip	Doesn't support --binlog-format = 'STATEMENT'
-main.bug33509		fail	the runner gave no result
-main.bug35507223		fail	the runner gave no result
-main.bug39022		fail	the runner gave no result
+main.bug39022		skip	Test cannot run with binlog_format ROW
 main.check_constraints_debug		skip	Test needs debug binaries.
 main.component_debug		skip	Test needs debug binaries.
 main.create-big		skip	Test requires 'have_debug_sync'
 main.create-big_myisam		skip	Test requires 'have_debug_sync'
 main.create_ps_protocol		skip	Need ps-protocol
 main.create_select_atomic		skip	Test needs debug binaries.
-main.create_select_foreign_key		fail	the runner gave no result
-main.ctype_cp932_binlog_row		fail	the runner gave no result
 main.ctype_like_range		skip	Test needs debug binaries.
-main.ctype_utf16_myisam		fail	the runner gave no result
 main.dd_bootstrap_debug		skip	Test needs debug binaries.
-main.dd_column_and_index_name_collation		fail	the runner gave no result
 main.dd_debug		skip	Test needs debug binaries.
 main.dd_debug_lowercase1		skip	Test needs debug binaries.
 main.dd_is_compatibility_ci		skip	Test requires 'case_insensitive_file_system'
@@ -1698,30 +1638,25 @@ main.debug_sync_myisam		skip	Test requires 'have_debug_sync'
 main.default_as_expr_debug		skip	Test needs debug binaries.
 main.delayed_disconnect		skip	Test needs debug binaries.
 main.derived_ci		skip	Test requires 'case_insensitive_file_system'
-main.disconnect_on_expired_password_default		fail	the runner gave no result
 main.drop_debug		skip	Test needs debug binaries.
 main.engine_attribute_debug		skip	Test needs debug binaries.
 main.eq_range_idx_stat		skip	Test needs debug binaries.
-main.error_logging_verbosity		fail	the runner gave no result
 main.error_simulation		skip	Test needs debug binaries.
 main.event_upgrade		skip	Test needs debug binaries.
 main.events_bugs_debug		skip	Test needs debug binaries.
 main.events_sql_mode		skip	Test needs debug binaries.
 main.execution_constants		fail	fails on MySQL itself in this setup
 main.explain_dml		skip	Test needs debug binaries.
-main.explain_for_connection_crash		fail	the runner gave no result
+main.explain_for_connection_crash		skip	Test requires 'have_debug_sync'
 main.explain_for_connection_small_json		skip	Test needs debug binaries.
 main.explain_for_connection_small_json_innodb		skip	Test needs debug binaries.
 main.explain_for_connection_small_trad		skip	Test needs debug binaries.
 main.explain_other		skip	Test needs debug binaries.
-main.filesort		fail	the runner gave no result
 main.filesort_debug		skip	Test needs debug binaries.
-main.filesort_json		fail	the runner gave no result
 main.fix_priv_tables		skip	Test need MYSQL_FIX_PRIVILEGE_TABLES
 main.flush_read_lock		skip	Test requires 'have_debug_sync'
 main.flush_read_lock_kill		skip	Test needs debug binaries.
 main.flush_read_lock_on_function_update_temp_table_row		skip	Test requires 'have_debug_sync'
-main.foreign_key_binlog		fail	the runner gave no result
 main.foreign_key_debug		skip	Test needs debug binaries.
 main.foreign_key_debug_myisam		skip	Test needs debug binaries.
 main.foreign_key_locks_cascade		skip	Test needs debug binaries.
@@ -1730,17 +1665,12 @@ main.foreign_key_locks_self		skip	Test needs debug binaries.
 main.foreign_key_locks_success		skip	Test needs debug binaries.
 main.foreign_key_rpl_upgrade		skip	Test needs debug binaries.
 main.func_str_debug		skip	Test requires 'have_debug_sync'
-main.func_str_no_ps		fail	the runner gave no result
 main.functional_index_debug		skip	Test needs debug binaries.
 main.get_diagnostics_debug		skip	Test needs debug binaries.
 main.get_table_share		skip	Test needs debug binaries.
 main.gis-debug		skip	Test needs debug binaries.
 main.grant_debug		skip	Test needs debug binaries.
-main.grant_dynamic_bugs		fail	the runner gave no result
-main.grant_dynamic_suid		fail	the runner gave no result
-main.grant_lowercase_fs		fail	the runner gave no result
-main.grant_revoke_not_existing_privilege_routine		fail	the runner gave no result
-main.greedy_search		fail	the runner gave no result
+main.grant_lowercase_fs		skip	Test requires 'case_insensitive_file_system'
 main.group_by_fd_ps_prot		skip	Need ps-protocol
 main.group_min_max_ext-debug		skip	Test needs debug binaries.
 main.group_min_max_ps_protocol		skip	Need ps-protocol
@@ -1758,32 +1688,24 @@ main.hypergraph_compiled_out		skip	Test requires binaries built with WITH_HYPERG
 main.hypergraph_cost_model		skip	Test needs debug binaries.
 main.hypergraph_io_cost_debug		skip	Test needs debug binaries.
 main.import_debug		skip	Test needs debug binaries.
-main.index_merge_bugs		fail	the runner gave no result
-main.index_merge_intersect_dml		fail	the runner gave no result
 main.index_skip_scan_end_range		skip	Test needs debug binaries.
 main.information_schema_ci		skip	Test requires 'case_insensitive_file_system'
 main.information_schema_ci_myisam		skip	Test requires 'case_insensitive_file_system'
 main.information_schema_keywords		skip	Test needs debug binaries.
-main.information_schema_parameters_ci		fail	the runner gave no result
+main.information_schema_parameters_ci		skip	Test requires 'case_insensitive_file_system'
 main.information_schema_routines_ci		skip	Test requires 'case_insensitive_file_system'
 main.information_schema_statistics		skip	Test needs debug binaries.
 main.information_schema_stats_expiry_debug		skip	Test needs debug binaries.
-main.init_file_one_line_multiple_statements		fail	the runner gave no result
 main.innodb_mysql_sync		skip	Test needs debug binaries.
 main.innodb_recovery_with_upper_case_names		skip	Test requires 'case_insensitive_file_system'
-main.insert		fail	the runner gave no result
 main.insert_debug		skip	Test needs debug binaries.
 main.internal_tmp_disk_storage_engine		skip	Test needs debug binaries.
 main.ipv6_debug		skip	Test needs debug binaries.
 main.join_debug		skip	Test needs debug binaries.
-main.key_primary		fail	the runner gave no result
-main.keyring_migration_password		skip	Please install the perl Expect module
 main.kill		skip	Test requires 'have_debug_sync'
 main.kill_debug		skip	Test needs debug binaries.
 main.kill_explain_analyze		skip	Test requires 'have_debug_sync'
 main.kill_myisam		skip	Test requires 'have_debug_sync'
-main.library_privileges		fail	the runner gave no result
-main.lock		fail	the runner gave no result
 main.lock_backup_debug		skip	Test needs debug binaries.
 main.lock_sync		skip	Test requires 'have_debug_sync'
 main.log_backtrace_debug		skip	Test needs debug binaries.
@@ -1796,14 +1718,12 @@ main.log_components_split		skip	Test needs debug binaries.
 main.log_components_syslog		skip	Test needs debug binaries.
 main.log_connection_hanging		skip	Test needs debug binaries.
 main.log_diagnostic		skip	Test needs debug binaries.
-main.log_options_cmdline		fail	the runner gave no result
 main.log_tables_debug		skip	Test needs debug binaries.
 main.log_timestamp_ts		skip	Test needs debug binaries.
 main.lowercase_fs_on		skip	Test requires 'case_insensitive_file_system'
 main.lowercase_mixed_tmpdir_innodb		skip	Test requires 'lower_case_table_names = 2'
 main.lowercase_table2		skip	Test requires 'lower_case_table_names = 2'
 main.lowercase_table4		skip	Test requires 'case_insensitive_file_system'
-main.lowercase_table5		fail	the runner gave no result
 main.max_statement_time		skip	Test needs debug binaries.
 main.mdl_sync		skip	Test requires 'have_debug_sync'
 main.mdl_tablespace		skip	Test needs debug binaries.
@@ -1811,13 +1731,11 @@ main.mem_cnt_common_debug		skip	Test needs debug binaries.
 main.mem_cnt_sql_keys		skip	Test needs debug binaries.
 main.mem_cnt_temptable_keys		skip	Test needs debug binaries.
 main.mem_status_limit_conn_init_debug		skip	Test needs debug binaries.
-main.memory_skip_lock_nowait		fail	the runner gave no result
 main.merge-big		skip	Test needs debug binaries.
 main.myisam_crash_before_flush_keys		skip	Test needs debug binaries.
 main.myisam_debug		skip	Test needs debug binaries.
 main.mysql_80_inplace_upgrade		skip	Test needs debug binaries.
 main.mysql_client_test_valgrind		skip	Test needs debug binaries.
-main.mysql_commands		fail	the runner gave no result
 main.mysql_inplace_upgrade		skip	Test needs debug binaries.
 main.mysql_inplace_upgrade84		skip	Test needs debug binaries.
 main.mysql_locale_posix		skip	Need POSIX locale de_DE.iso88591
@@ -1825,36 +1743,24 @@ main.mysql_tzinfo_to_sql_sys		skip	Unable to locate zoneinfo/Japan
 main.mysql_win32_system		skip	Need windows
 main.mysqlbinlog_debug		skip	mysqlbinlog needs to be debug compiled
 main.mysqlbinlog_raw_mode_win		skip	Need windows
-main.mysqlbinlog_start_stop_streaming_input		fail	the runner gave no result
-main.mysqld--help-notwin		fail	the runner gave no result
 main.mysqld--help-win		skip	Need windows
 main.mysqldump-library-debug		skip	Test needs debug binaries.
 main.mysqldump-tablespace-escape		skip	mysql needs to be debug compiled
 main.mysqldump_asan_bugs		skip	Test requires Address Sanitizer
 main.mysqldump_debug_bugs		skip	mysql needs to be debug compiled
 main.mysqlshow_ci		skip	Test requires 'case_insensitive_file_system'
-main.mysqltest_json		fail	the runner gave no result
 main.named_pipe		skip	Need windows
 main.no_binlog_gtid_next_partially_failed_stmts		skip	Test needs debug binaries.
 main.no_binlog_gtid_next_partially_failed_stmts_anonymous		skip	Test needs debug binaries.
 main.no_binlog_gtid_next_partially_failed_stmts_error		skip	Test needs debug binaries.
-main.no_engine_substitution		fail	the runner gave no result
 main.non_table_atomic_ddl		skip	Test needs debug binaries.
-main.null_key_none_innodb		fail	the runner gave no result
-main.opt_costmodel_restart_myisam		fail	the runner gave no result
-main.opt_hint_timeout		fail	the runner gave no result
-main.opt_hints_join_order		fail	the runner gave no result
 main.optimizer_debug_sync		skip	Test requires 'have_debug_sync'
 main.order_by_limit		skip	Test requires 'have_debug_sync'
 main.outfile_fsync_debug		skip	Test needs debug binaries.
 main.parser		fail	fails on MySQL itself in this setup
-main.parser_57		fail	the runner gave no result
-main.parser_stack		fail	the runner gave no result
 main.partition_debug		skip	Test needs debug binaries.
 main.partition_debug_sync		skip	Test needs debug binaries.
 main.partition_debug_sync_stmt		skip	Test needs debug binaries.
-main.partition_exchange_check_constraints		fail	the runner gave no result
-main.partition_exchange_myisam		fail	the runner gave no result
 main.partition_locking_ps_protocol		skip	Need ps-protocol
 main.partition_prefixkey_upgrade		fail	fails on MySQL itself in this setup
 main.partition_sync		skip	Test needs debug binaries.
@@ -1862,20 +1768,15 @@ main.per_thread_connection_handler		skip	Test needs debug binaries.
 main.perror-win		skip	Need windows
 main.persisted_variables_bugs_debug		skip	Test needs debug binaries.
 main.plugin		skip	Test needs debug binaries.
-main.plugin_auth_qa		fail	the runner gave no result
 main.plugin_is_dying		skip	Test needs debug binaries.
-main.populate_collations_read_only		fail	the runner gave no result
 main.print_stacktrace		skip	Test needs debug binaries.
 main.ps_1general_ci		skip	Test requires 'case_insensitive_file_system'
-main.ps_3innodb		fail	the runner gave no result
 main.query_expression_debug		skip	Test needs debug binaries.
 main.range_debug		skip	Test needs debug binaries.
 main.read_only_ddl		fail	fails on MySQL itself in this setup
-main.regular_expressions_utf-8_icu_67		fail	the runner gave no result
 main.rename_debug		skip	Test needs debug binaries.
 main.rename_debug_myisam		skip	Test needs debug binaries.
 main.rename_sync		skip	Test requires 'have_debug_sync'
-main.replace		fail	the runner gave no result
 main.reset_connection		skip	Test needs debug binaries.
 main.reset_persisted_variables		skip	Test requires 'have_debug_sync'
 main.resource_group		skip	Skipping test. (Test requires thread priority to be supported.)
@@ -1884,7 +1785,6 @@ main.resource_group_debug		skip	Test needs debug binaries.
 main.resource_group_thr_prio_unsupported_debug		skip	Test needs debug binaries.
 main.resource_group_unsupported		skip	Needs OSX or MacOS
 main.restart_server_win		skip	Need windows
-main.roles-sp		fail	the runner gave no result
 main.roles_bugs_debug		skip	Test needs debug binaries.
 main.savepoint_debug		skip	Test needs debug binaries.
 main.schema		skip	Test requires 'have_debug_sync'
@@ -1902,23 +1802,16 @@ main.show_check_ci		skip	Test requires 'case_insensitive_file_system'
 main.show_check_ci_myisam		skip	Test requires 'case_insensitive_file_system'
 main.show_parse_tree		skip	Test needs debug binaries.
 main.signal_code		skip	Test needs debug binaries.
-main.signal_sqlmode		fail	the runner gave no result
 main.skip_records_in_range		skip	Test needs debug binaries.
 main.sp-code		skip	Test needs debug binaries.
 main.sp_debug		skip	Test needs debug binaries.
-main.sp_stress_case		fail	the runner gave no result
 main.sp_sync		skip	Test requires 'have_debug_sync'
-main.ssl_cache		fail	the runner gave no result
+main.ssl_cache		skip	Test requires openssl version to be 1\.1.*
 main.ssl_cache_openssl1_0		skip	Test requires openssl version to be 1\.0.*
 main.ssl_cache_tls13		skip	Test requires openssl version to be 1\.1.*
 main.ssl_charset_code		skip	mysql needs to be debug compiled
-main.ssl_crl		fail	the runner gave no result
-main.status		fail	the runner gave no result
 main.status_debug		skip	Test requires 'have_debug_sync'
 main.subplan_tokens		skip	Test needs debug binaries.
-main.subquery_sj_all_bka_nobnl		fail	the runner gave no result
-main.subquery_sj_firstmatch_bka		fail	the runner gave no result
-main.subselect		fail	the runner gave no result
 main.subselect_debug		skip	Test needs debug binaries.
 main.system_tables_myisam_lctn_2		skip	Test requires 'case_insensitive_file_system'
 main.tablespace		skip	Test needs debug binaries.
@@ -1928,29 +1821,23 @@ main.temptable_basic		skip	Test needs debug binaries.
 main.temptable_error_injection		skip	Test needs debug binaries.
 main.temptable_fallback		skip	Test needs debug binaries.
 main.temptable_tests_injection		skip	Test needs debug binaries.
-main.time_zone		fail	the runner gave no result
+main.time_zone		skip	Test requires 'have_met_timezone'
 main.time_zone3		skip	Test requires 'have_moscow_leap_timezone'
 main.time_zone_debug		skip	Test needs debug binaries.
 main.transactional_acl_tables		skip	Test requires 'have_debug_sync'
 main.trigger-compat-debug		skip	Test needs debug binaries.
 main.trigger_debug		skip	Test needs debug binaries.
 main.trigger_mdl		skip	Test needs debug binaries.
-main.trigger_multiple		fail	the runner gave no result
 main.truncate_coverage		skip	Test requires 'have_debug_sync'
 main.truncate_debug		skip	Test needs debug binaries.
-main.type_binary		fail	the runner gave no result
-main.type_date		fail	the runner gave no result
-main.type_newdecimal		fail	the runner gave no result
 main.upgrade_with_float_auto_increment		fail	fails on MySQL itself in this setup
 main.user_account_password_lock_dbug		skip	Test needs debug binaries.
-main.user_password_history		fail	the runner gave no result
 main.validate_password_component		skip	Test needs debug binaries.
 main.validate_password_component_random_password		skip	Test needs debug binaries.
 main.variables-win		skip	Need windows
 main.variables_debug		skip	Test needs debug binaries.
 main.view_debug		skip	Test needs debug binaries.
 main.wait_for_disk_space		skip	Test needs debug binaries.
-main.window_min_max		fail	the runner gave no result
 main.windows		skip	Need windows
 main.windows_myisam		skip	Need windows
 main.windows_skip_grant_validation		skip	Test needs debug binaries.
@@ -1989,7 +1876,6 @@ main.xa_rollback_failure_before_rollback_tc_mmap		skip	Test needs debug binaries
 main.xml_report_invalid_chars		skip	Characters replaced in --xml-report: ' " < > &
 max_parts.innodb-import-partition-1		fail	fails on MySQL itself in this setup
 max_parts.innodb_partition_open_files_limit		skip	Need open_files_limit to be lower than 1025
-max_parts.partition_max_parts_list_innodb		fail	fails on MySQL itself in this setup
 multi_factor_authentication.webauth_authentication_option_tracker		fail	the runner gave no result
 multi_factor_authentication.webauthn_authentication		skip	Test needs debug binaries.
 multi_factor_authentication.webauthn_authentication_option_tracker_usage		fail	the runner gave no result
@@ -2542,7 +2428,7 @@ ndb_rpl.rpl_truncate_7ndb_2		skip	ndbcluster disabled
 ndb_rpl.rpl_vector		skip	ndbcluster disabled
 network_namespace.network_namespace		skip	Test requires that mysqld has cap_sys_admin
 network_namespace.network_namespace_errors		skip	Test requires that mysqld has cap_sys_admin
-network_namespace.network_namespace_ipv6		fail	the runner gave no result
+network_namespace.network_namespace_ipv6		skip	Test requires that mysqld has cap_sys_admin
 network_namespace.rpl_network_namespace		skip	Test requires that mysqld has cap_sys_admin
 network_namespace.rpl_network_namespace_debug		skip	Test needs debug binaries.
 network_namespace.x_network_namespace		skip	Test requires that mysqld has cap_sys_admin
@@ -2557,35 +2443,18 @@ opt_trace.query_expression_debug		skip	Test needs debug binaries.
 opt_trace.range_ps_prot		skip	Need ps-protocol
 opt_trace.security_ps_prot		skip	Need ps-protocol
 opt_trace.subquery_ps_prot		skip	Need ps-protocol
-parts.partition_alter1_1_innodb		fail	the runner gave no result
-parts.partition_alter2_1_1_innodb		fail	fails on MySQL itself in this setup
 parts.partition_debug_sync_innodb		skip	Test requires 'have_debug_sync'
-parts.partition_exch_qa_11		fail	the runner gave no result
-parts.partition_exch_qa_5_innodb		fail	the runner gave no result
 parts.partition_exchange_innodb		skip	Test requires 'have_debug_sync'
-parts.partition_icp		fail	the runner gave no result
 parts.partition_mgm_lc2_innodb		skip	Test requires 'lower_case_table_names = 2'
-parts.partition_special_innodb		fail	the runner gave no result
 parts.partition_value_innodb		skip	# CAST() in partitioning function is currently not supported.
-parts.rpl-partition-dml-1-1-innodb		fail	the runner gave no result
 parts/special_tests.partition_windows		skip	Need windows
 perfschema.alter_table_progress		skip	Test needs debug binaries.
 perfschema.binlog_zstd_comp_decompress		skip	Test needs debug binaries.
-perfschema.concurrent_pfs_table_query		fail	the runner gave no result
 perfschema.connection_type_notwin		skip	Test needs debug binaries.
 perfschema.connection_type_win		skip	Test needs debug binaries.
-perfschema.csv_table_io		fail	the runner gave no result
 perfschema.data_lock_waits_join		skip	Test requires 'have_debug_sync'
 perfschema.dd_version_check		skip	Test needs debug binaries.
-perfschema.ddl_esms_by_program		fail	the runner gave no result
-perfschema.ddl_ets_by_host_by_event_name		fail	the runner gave no result
-perfschema.ddl_ets_by_thread_by_event_name		fail	the runner gave no result
 perfschema.digest_insert_race		skip	Test requires 'have_debug_sync'
-perfschema.dml_accounts		fail	the runner gave no result
-perfschema.dml_esms_by_account_by_event_name		fail	the runner gave no result
-perfschema.dml_esms_by_host_by_event_name		fail	the runner gave no result
-perfschema.dml_fs_by_event_name		fail	the runner gave no result
-perfschema.dml_global_variables		fail	the runner gave no result
 perfschema.error_log_debug		skip	Test needs debug binaries.
 perfschema.hostcache_ipv4_account_locked		skip	Test needs debug binaries.
 perfschema.hostcache_ipv4_addrinfo_again_allow		skip	Test needs debug binaries.
@@ -2638,10 +2507,10 @@ perfschema.idx_compare_ees_global_by_error		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esgs_by_account_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esgs_by_host_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esgs_by_thread_by_event_name		skip	Test requires 'have_debug_sync'
-perfschema.idx_compare_esgs_by_user_by_event_name		fail	the runner gave no result
+perfschema.idx_compare_esgs_by_user_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esgs_global_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esms_by_account_by_event_name		skip	Test requires 'have_debug_sync'
-perfschema.idx_compare_esms_by_digest		fail	the runner gave no result
+perfschema.idx_compare_esms_by_digest		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esms_by_host_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esms_by_program		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_esms_by_thread_by_event_name		skip	Test requires 'have_debug_sync'
@@ -2659,7 +2528,7 @@ perfschema.idx_compare_events_statements_history		skip	Test requires 'have_debug
 perfschema.idx_compare_events_transactions_current		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_events_transactions_history		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_events_waits_current		skip	Test requires 'have_debug_sync'
-perfschema.idx_compare_events_waits_history		fail	the runner gave no result
+perfschema.idx_compare_events_waits_history		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_ews_by_account_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_ews_by_host_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_ews_by_instance		skip	Test requires 'have_debug_sync'
@@ -2674,7 +2543,7 @@ perfschema.idx_compare_global_variables		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_host_cache		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_hosts		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_mems_by_account_by_event_name		skip	Test requires 'have_debug_sync'
-perfschema.idx_compare_mems_by_host_by_event_name		fail	the runner gave no result
+perfschema.idx_compare_mems_by_host_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_mems_by_thread_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_mems_by_user_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_mems_global_by_event_name		skip	Test requires 'have_debug_sync'
@@ -2695,7 +2564,7 @@ perfschema.idx_compare_socket_instances		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_socket_summary_by_event_name		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_socket_summary_by_instance		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_status_by_account		skip	Test requires 'have_debug_sync'
-perfschema.idx_compare_status_by_host		fail	the runner gave no result
+perfschema.idx_compare_status_by_host		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_status_by_thread		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_status_by_user		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_table_handles		skip	Test requires 'have_debug_sync'
@@ -2706,37 +2575,25 @@ perfschema.idx_compare_tlws_by_table		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_users		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_uvar_by_thread		skip	Test requires 'have_debug_sync'
 perfschema.idx_compare_variables_by_thread		skip	Test requires 'have_debug_sync'
-perfschema.idx_events_stages_history_long		fail	the runner gave no result
 perfschema.idx_host_cache		skip	Test requires 'have_debug_sync'
-perfschema.idx_performance_timers		fail	the runner gave no result
-perfschema.idx_status_by_host		fail	the runner gave no result
 perfschema.idx_temporary_account_locks		skip	Test requires 'have_debug_sync'
 perfschema.init_pfs_from_dd		skip	Test needs debug binaries.
-perfschema.innodb_data_locks2		fail	the runner gave no result
+perfschema.innodb_data_locks2		skip	Test requires 'have_debug_sync'
 perfschema.innodb_data_locks_resize		skip	Test requires 'have_debug_sync'
-perfschema.max_program_zero		fail	the runner gave no result
 perfschema.mdl_func		skip	Test needs debug binaries.
 perfschema.mdl_update_lock		skip	Test needs debug binaries.
-perfschema.memory_aggregate_no_a_no_u		fail	the runner gave no result
-perfschema.memory_aggregate_no_u		fail	the runner gave no result
 perfschema.memory_key_descriptions		skip	Test needs debug binaries.
 perfschema.object_collation_lctn_2		skip	Test requires 'lower_case_table_names = 2'
 perfschema.pfs_fk		skip	Test requires 'have_debug_sync'
 perfschema.processlist		skip	Test needs debug binaries.
-perfschema.rpl_statements		fail	the runner gave no result
 perfschema.service_pfs_notification		skip	Test needs debug binaries.
 perfschema.show_plugin		skip	Test requires 'have_debug_sync'
-perfschema.socket_instances_func_win		fail	the runner gave no result
+perfschema.socket_instances_func_win		skip	Need windows
 perfschema.sorting_data_locks		skip	Test requires 'have_debug_sync'
-perfschema.statement_digest		fail	the runner gave no result
-perfschema.system_events_plugin		fail	the runner gave no result
-perfschema.table_io_aggregate_global_2u_2t		fail	the runner gave no result
-perfschema.table_plugin_lifecycle		fail	the runner gave no result
 perfschema.telemetry_traces_prepared_stmt		fail	the runner gave no result
-perfschema.telemetry_traces_server		fail	the runner gave no result
 perfschema.threads_history		fail	fails on MySQL itself in this setup
 perfschema.threads_mysql_freebsd		skip	Needs FreeBSD
-perfschema.threads_mysql_windows		fail	the runner gave no result
+perfschema.threads_mysql_windows		skip	Need windows
 perfschema.transaction_gtid		skip	Test requires 'have_debug_sync'
 query_rewrite_plugins.refresh_thread		skip	Test requires 'have_debug_sync'
 router.app_specific_metadata_v_2		skip	No router executable available.
@@ -2923,6 +2780,7 @@ rpl.rpl_binlog_failed_drop_table_myisam		skip	Test needs debug binaries.
 rpl.rpl_binlog_grant	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_binlog_sender_fseek	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_binlog_sender_fseek	row	skip	Doesn't support --binlog-format = 'row'
+rpl.rpl_binlog_sender_fseek	stmt	fail	fails on MySQL itself in this setup
 rpl.rpl_binlog_sender_packet_shrink	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_binlog_sender_packet_shrink	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_binlog_transaction_dependency_history_size	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -2983,6 +2841,7 @@ rpl.rpl_connection_error_message	mix	skip	Doesn't support --binlog-format = 'mix
 rpl.rpl_connection_error_message	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_corruption		skip	Test needs debug binaries.
 rpl.rpl_crash_on_pfs_worker_table_against_replica_stop	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl.rpl_crash_on_pfs_worker_table_against_replica_stop	row	skip	Test requires 'have_debug_sync'
 rpl.rpl_crash_on_pfs_worker_table_against_replica_stop	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_crash_safe_master		skip	Test needs debug binaries.
 rpl.rpl_crash_safe_master_myisam		skip	Test needs debug binaries.
@@ -3089,7 +2948,6 @@ rpl.rpl_inconsistent_logical_timestamp_replica_parallel_workers		skip	Test needs
 rpl.rpl_index_on_table_and_extra_pk_on_replica	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_index_on_table_and_extra_pk_on_replica	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_init_replica_errors		skip	Test needs debug binaries.
-rpl.rpl_innodb_auto_increment	stmt	fail	fails on MySQL itself in this setup
 rpl.rpl_innodb_bug28430	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_innodb_bug30888	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_innodb_bug30888	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -3108,7 +2966,7 @@ rpl.rpl_kill_query	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_kill_query	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_killed_ddl		skip	Test needs debug binaries.
 rpl.rpl_late_abort		skip	Test needs debug binaries.
-rpl.rpl_lengthy_hostname	row	fail	fails on MySQL itself in this setup
+rpl.rpl_lengthy_hostname	stmt	fail	fails on MySQL itself in this setup
 rpl.rpl_loaddata_map	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_loaddata_map	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_loaddata_special_character	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3141,6 +2999,7 @@ rpl.rpl_mixed_create_drop_temporary_in_transaction	stmt	skip	Doesn't support --b
 rpl.rpl_msr_temp_table_prevents_switch_global_binlog_format	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_msr_temp_table_prevents_switch_global_binlog_format	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_mta_rows_query_event_double_free	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl.rpl_mta_rows_query_event_double_free	row	skip	Test requires 'have_debug_sync'
 rpl.rpl_mta_rows_query_event_double_free	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_mts_delete_file_event	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_mts_delete_file_event	row	skip	Doesn't support --binlog-format = 'row'
@@ -3270,7 +3129,6 @@ rpl.rpl_perfschema_log_status_blockage		skip	Test needs debug binaries.
 rpl.rpl_perfschema_no_master_uuid	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_perfschema_no_master_uuid	row	skip	Test requires 'have_debug_sync'
 rpl.rpl_perfschema_no_master_uuid	stmt	skip	Doesn't support --binlog-format = 'statement'
-rpl.rpl_perfschema_order_by		fail	the runner gave no result
 rpl.rpl_perfschema_threads_processlist_status	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_perfschema_threads_processlist_status	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_pfs_empty_filter	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3303,6 +3161,7 @@ rpl.rpl_relay_log_rotation_on_worker_failure		skip	Test needs debug binaries.
 rpl.rpl_relay_log_space_limit	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_relay_log_space_limit	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_relay_log_space_limit_net_write_timeout	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl.rpl_relay_log_space_limit_net_write_timeout	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_relay_log_space_limit_with_backup_lock	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_relay_log_space_limit_with_backup_lock	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_relay_log_space_synchronization		skip	Test needs debug binaries.
@@ -3329,6 +3188,7 @@ rpl.rpl_replication_observers_example_plugin_server_startup_win	mix	skip	Doesn't
 rpl.rpl_replication_observers_example_plugin_server_startup_win	row	skip	Need windows
 rpl.rpl_replication_observers_example_plugin_server_startup_win	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_report_port	row	skip	Doesn't support --binlog-format = 'row'
+rpl.rpl_report_port	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_require_table_primary_key_check_behavior	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_require_table_primary_key_check_behavior	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_reset_slave_all	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3361,6 +3221,7 @@ rpl.rpl_row_basic_allow_batching	stmt	skip	Doesn't support --binlog-format = 'st
 rpl.rpl_row_blob_innodb	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_row_blob_innodb	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_blob_myisam	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl.rpl_row_blob_myisam	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_colSize	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_row_colSize	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_col_conversion	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3379,6 +3240,7 @@ rpl.rpl_row_find_row_myisam	stmt	skip	Doesn't support --binlog-format = 'stateme
 rpl.rpl_row_fk_innodb_innodb	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_row_fk_innodb_innodb	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_fk_innodb_sql	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl.rpl_row_fk_innodb_sql	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_fk_sql_innodb	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_row_fk_sql_innodb	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_flsh_tbls	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3447,6 +3309,7 @@ rpl.rpl_row_max_relay_size	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_row_max_relay_size	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_merge_engine	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_row_merge_engine	stmt	skip	Doesn't support --binlog-format = 'statement'
+rpl.rpl_row_mix_gtid_disconnect_drop_temporary_table	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_mixed_create_drop_temporary_in_event	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_row_mts_rec_crash_safe		skip	Test needs debug binaries.
 rpl.rpl_row_multi_update_of_same_row	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3534,6 +3397,7 @@ rpl.rpl_simulate_short_heartbeat_period_and_signal_delay		skip	Test needs debug 
 rpl.rpl_skip_ddl_errors_cli	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_skip_ddl_errors_cli	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_skip_incident_error	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl.rpl_skip_incident_error	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_skip_incident_error_cross		skip	Test needs debug binaries.
 rpl.rpl_skip_slave_err_warnings	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_skip_slave_err_warnings	row	skip	Doesn't support --binlog-format = 'row'
@@ -3555,7 +3419,7 @@ rpl.rpl_sql_delay_old		skip	Test needs debug binaries.
 rpl.rpl_sql_require_primary_key	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_sql_require_primary_key	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_sql_thread_error		skip	Test needs debug binaries.
-rpl.rpl_ssl1		fail	the runner gave no result
+rpl.rpl_ssl1	stmt	fail	Found warnings/errors in error log file!
 rpl.rpl_start_replica_until	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_start_replica_until	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_start_slave_after_restart_initialized_slave	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3798,7 +3662,8 @@ rpl_gtid.rpl_gtid_replica_skip_errors_myisam		skip	Test needs debug binaries.
 rpl_gtid.rpl_gtid_row_event_max_size	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_gtid.rpl_gtid_row_event_max_size	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_gtid.rpl_gtid_row_mix_drop_table	stmt	skip	Doesn't support --binlog-format = 'statement'
-rpl_gtid.rpl_gtid_sanitizer_trx_boundaries		fail	the runner gave no result
+rpl_gtid.rpl_gtid_sanitizer_trx_boundaries	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_gtid.rpl_gtid_sanitizer_trx_boundaries	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_gtid.rpl_gtid_server_sighup	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_gtid.rpl_gtid_server_sighup	row	skip	Doesn't support --binlog-format = 'row'
 rpl_gtid.rpl_gtid_skip_incident_caused_by_insufficient_stmt_cache_myisam	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3819,7 +3684,7 @@ rpl_gtid.rpl_gtid_table_repository_split_trx		skip	Test needs debug binaries.
 rpl_gtid.rpl_gtid_tag_auto_positioning	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_gtid.rpl_gtid_tag_auto_positioning	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_gtid.rpl_gtid_tagged_event_from_future		skip	Test needs debug binaries.
-rpl_gtid.rpl_gtid_transaction_split_across_relay_logs		fail	the runner gave no result
+rpl_gtid.rpl_gtid_transaction_split_across_relay_logs		skip	Test needs debug binaries.
 rpl_gtid.rpl_gtid_truncate_memory_table_after_start_server	mix	skip	mysql needs to be debug compiled
 rpl_gtid.rpl_gtid_truncate_memory_table_after_start_server	row	skip	mysql needs to be debug compiled
 rpl_gtid.rpl_gtid_truncate_memory_table_after_start_server	stmt	skip	mysql needs to be debug compiled
@@ -3972,7 +3837,8 @@ rpl_gtid.rpl_start_replica_until_pos_with_gtid_only	mix	skip	Doesn't support --b
 rpl_gtid.rpl_start_replica_until_pos_with_gtid_only	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_gtid.rpl_statement_create_drop_temporary_in_transaction	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_gtid.rpl_statement_create_drop_temporary_in_transaction	row	skip	Doesn't support --binlog-format = 'row'
-rpl_gtid.rpl_stm_drop_temporary_table_in_function		fail	the runner gave no result
+rpl_gtid.rpl_stm_drop_temporary_table_in_function	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_gtid.rpl_stm_drop_temporary_table_in_function	row	skip	Doesn't support --binlog-format = 'row'
 rpl_gtid.rpl_stop_on_rotate	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_gtid.rpl_stop_on_rotate	row	skip	Test requires 'have_debug_sync'
 rpl_gtid.rpl_stop_on_rotate	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -4038,7 +3904,8 @@ rpl_nogtid.rpl_begin_commit_rollback	mix	skip	Doesn't support --binlog-format = 
 rpl_nogtid.rpl_begin_commit_rollback	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_binlog_corruption		skip	Test needs debug binaries.
 rpl_nogtid.rpl_binlog_format_errors		skip	Test needs debug binaries.
-rpl_nogtid.rpl_binlog_index		fail	the runner gave no result
+rpl_nogtid.rpl_binlog_index	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_nogtid.rpl_binlog_index	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_binlog_invalid_event	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_binlog_invalid_event	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_binlog_json	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -4088,7 +3955,8 @@ rpl_nogtid.rpl_ignore_db_filter	mix	skip	Doesn't support --binlog-format = 'mixe
 rpl_nogtid.rpl_ignore_db_filter	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_ignore_table_filter_insensitive	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_ignore_table_filter_insensitive	row	skip	Doesn't support --binlog-format = 'row'
-rpl_nogtid.rpl_ignore_table_filter_sensitive		fail	the runner gave no result
+rpl_nogtid.rpl_ignore_table_filter_sensitive	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_nogtid.rpl_ignore_table_filter_sensitive	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_insert_priv_check	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_insert_priv_check	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_insert_priv_check_partial_revoke	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -4147,14 +4015,15 @@ rpl_nogtid.rpl_parallel_load_data	mix	skip	Doesn't support --binlog-format = 'mi
 rpl_nogtid.rpl_parallel_load_data	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_parallel_start_stop	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_parallel_start_stop	stmt	skip	Doesn't support --binlog-format = 'statement'
-rpl_nogtid.rpl_parallel_switch_sequential		fail	the runner gave no result
+rpl_nogtid.rpl_parallel_switch_sequential	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_parallel_worker_error	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_parallel_worker_error	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_partition_create_select	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_partition_create_select	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_perfschema_applier_status_by_worker	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_perfschema_applier_status_by_worker	stmt	skip	Doesn't support --binlog-format = 'statement'
-rpl_nogtid.rpl_perfschema_applier_status_by_worker_slave_skip_counter_mts		fail	the runner gave no result
+rpl_nogtid.rpl_perfschema_applier_status_by_worker_slave_skip_counter_mts	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_nogtid.rpl_perfschema_applier_status_by_worker_slave_skip_counter_mts	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_perfschema_applier_xa_status_check	mix	fail	fails on MySQL itself in this setup
 rpl_nogtid.rpl_perfschema_applier_xa_status_check	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_perfschema_applier_xa_status_check	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -4175,7 +4044,8 @@ rpl_nogtid.rpl_row_drop_create_temp_table	mix	skip	Doesn't support --binlog-form
 rpl_nogtid.rpl_row_drop_create_temp_table	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_row_event_max_size	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_row_event_max_size	stmt	skip	Doesn't support --binlog-format = 'statement'
-rpl_nogtid.rpl_row_hash_scan		fail	the runner gave no result
+rpl_nogtid.rpl_row_hash_scan	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_nogtid.rpl_row_hash_scan	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl_nogtid.rpl_row_ignorable_event		skip	Test needs debug binaries.
 rpl_nogtid.rpl_row_img_eng_full	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_row_img_eng_full	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -4239,14 +4109,17 @@ rpl_nogtid.rpl_stm_000001	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_stm_000001	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_stm_binlog_max_cache_size	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_stm_binlog_max_cache_size	row	skip	Doesn't support --binlog-format = 'row'
-rpl_nogtid.rpl_stm_drop_create_temp_table		fail	the runner gave no result
-rpl_nogtid.rpl_stm_drop_temp		fail	the runner gave no result
+rpl_nogtid.rpl_stm_drop_create_temp_table	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_nogtid.rpl_stm_drop_create_temp_table	row	skip	Doesn't support --binlog-format = 'row'
+rpl_nogtid.rpl_stm_drop_temp	mix	skip	Test requires binlog_format = STATEMENT
+rpl_nogtid.rpl_stm_drop_temp	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_stm_implicit_commit_binlog	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_stm_implicit_commit_binlog	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_stm_innodb	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_stm_innodb	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_stm_lcase_tblnames	row	skip	Doesn't support --binlog-format = 'row'
-rpl_nogtid.rpl_stm_loaddata_concurrent		fail	the runner gave no result
+rpl_nogtid.rpl_stm_loaddata_concurrent	mix	skip	Doesn't support --binlog-format = 'mixed'
+rpl_nogtid.rpl_stm_loaddata_concurrent	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_stm_loaddata_concurrent_innodb	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl_nogtid.rpl_stm_loaddata_concurrent_innodb	row	skip	Doesn't support --binlog-format = 'row'
 rpl_nogtid.rpl_stm_mixing_engines	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -4277,33 +4150,19 @@ service_udf_registration.udf_registration		skip	Test requires 'have_debug_sync'
 special.innodb_dedicated_server		fail	fails on MySQL itself in this setup
 special.innodb_dedicated_server_gcov		skip	Test requires 'debug_dedicated'
 special.innodb_dedicated_server_no_o_direct_no_fsync		skip	Test requires 'not to be run on linux'
-sys_vars.automatic_sp_privileges_basic		fail	the runner gave no result
-sys_vars.binlog_encryption		fail	the runner gave no result
-sys_vars.binlog_transaction_compression_basic		fail	the runner gave no result
-sys_vars.caching_sha2_password_public_key_path_basic		fail	the runner gave no result
-sys_vars.create_admin_listener_thread_basic		fail	the runner gave no result
 sys_vars.debug_a_global_flagset_basic		skip	Test needs debug binaries.
 sys_vars.debug_basic		skip	Test needs debug binaries.
 sys_vars.debug_sensitive_session_string_basic		skip	Test needs debug binaries.
 sys_vars.debug_set_operations_secondary_overflow_at_basic		skip	Test needs debug binaries.
 sys_vars.debug_sync_basic		skip	Test requires 'have_debug_sync'
-sys_vars.delayed_queue_size_basic		fail	the runner gave no result
-sys_vars.foreign_key_checks_basic		fail	the runner gave no result
-sys_vars.ft_query_expansion_limit_basic		fail	the runner gave no result
-sys_vars.gtid_owned_basic		fail	the runner gave no result
-sys_vars.have_query_cache_basic		fail	the runner gave no result
-sys_vars.hostname_basic		fail	the runner gave no result
 sys_vars.innodb_background_drop_list_empty_basic		skip	Test needs debug binaries.
 sys_vars.innodb_buf_flush_list_now_basic		skip	Test needs debug binaries.
 sys_vars.innodb_buffer_pool_debug_basic		skip	Test needs debug binaries.
-sys_vars.innodb_buffer_pool_dump_pct_basic		fail	the runner gave no result
 sys_vars.innodb_buffer_pool_evict_basic		skip	Test needs debug binaries.
 sys_vars.innodb_change_buffering_debug_basic		skip	Test needs debug binaries.
 sys_vars.innodb_checkpoint_disabled_basic		skip	Test needs debug binaries.
 sys_vars.innodb_compress_debug_basic		skip	Test needs debug binaries.
-sys_vars.innodb_compression_pad_pct_max_basic		fail	the runner gave no result
 sys_vars.innodb_ddl_log_crash_reset_debug_basic		skip	Test needs debug binaries.
-sys_vars.innodb_ddl_threads_basic		fail	the runner gave no result
 sys_vars.innodb_dict_stats_disabled_debug_basic		skip	Test needs debug binaries.
 sys_vars.innodb_disable_background_merge_basic		skip	Test needs debug binaries.
 sys_vars.innodb_fil_make_page_dirty_debug_basic		skip	Test needs debug binaries.
@@ -4311,7 +4170,6 @@ sys_vars.innodb_flush_method_windows		skip	Need windows
 sys_vars.innodb_force_recovery_crash_basic		skip	Test needs debug binaries.
 sys_vars.innodb_interpreter_basic		skip	Test needs debug binaries.
 sys_vars.innodb_interpreter_output_basic		skip	Test needs debug binaries.
-sys_vars.innodb_io_capacity_max_basic		fail	the runner gave no result
 sys_vars.innodb_limit_optimistic_insert_debug_basic		skip	Test needs debug binaries.
 sys_vars.innodb_log_checkpoint_fuzzy_now_basic		skip	Test needs debug binaries.
 sys_vars.innodb_log_checkpoint_now_basic		skip	Test needs debug binaries.
@@ -4323,57 +4181,39 @@ sys_vars.innodb_page_hash_locks_basic		skip	Test needs debug binaries.
 sys_vars.innodb_print_ddl_logs_basic		skip	Test needs debug binaries.
 sys_vars.innodb_purge_run_now_basic		skip	Test needs debug binaries.
 sys_vars.innodb_purge_stop_now_basic		skip	Test needs debug binaries.
-sys_vars.innodb_random_read_ahead_basic		fail	the runner gave no result
 sys_vars.innodb_saved_page_number_debug_basic		skip	Test needs debug binaries.
 sys_vars.innodb_semaphore_wait_timeout_debug_basic		skip	Test needs debug binaries.
-sys_vars.innodb_strict_mode_basic		fail	the runner gave no result
 sys_vars.innodb_sync_debug_basic		skip	Test needs debug binaries.
-sys_vars.innodb_thread_concurrency_basic		fail	the runner gave no result
 sys_vars.innodb_trx_purge_view_update_only_debug_basic		skip	Test needs debug binaries.
 sys_vars.innodb_trx_rseg_n_slots_debug_basic		skip	Test needs debug binaries.
-sys_vars.interactive_timeout_func		fail	the runner gave no result
-sys_vars.key_cache_block_size_basic		fail	the runner gave no result
 sys_vars.lo_debug_loop_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_debug_missing_arc_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_debug_missing_key_basic		skip	Test requires 'have_lock_order'
-sys_vars.lo_debug_missing_unlock_basic		fail	the runner gave no result
+sys_vars.lo_debug_missing_unlock_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_dependencies_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_extra_dependencies_basic		skip	Test requires 'have_lock_order'
-sys_vars.lo_output_directory_basic		fail	the runner gave no result
+sys_vars.lo_output_directory_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_print_txt_basic		skip	Test requires 'have_lock_order'
-sys_vars.lo_trace_loop_basic		fail	the runner gave no result
+sys_vars.lo_trace_loop_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_trace_missing_arc_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_trace_missing_key_basic		skip	Test requires 'have_lock_order'
 sys_vars.lo_trace_missing_unlock_basic		skip	Test requires 'have_lock_order'
 sys_vars.lock_order_basic		skip	Test requires 'have_lock_order'
 sys_vars.log_diagnostic_basic		skip	"The test needs log_diagnostic_enable."
-sys_vars.log_diagnostic_enable_basic		fail	the runner gave no result
-sys_vars.log_error_func2		fail	the runner gave no result
-sys_vars.max_sp_recursion_depth_func		fail	the runner gave no result
+sys_vars.log_diagnostic_enable_basic		skip	"The test needs log_diagnostic_enable."
 sys_vars.named_pipe_basic		skip	Need windows
 sys_vars.named_pipe_full_access_group_basic		skip	Need windows
-sys_vars.pfs_accounts_size_basic		fail	the runner gave no result
-sys_vars.pfs_max_file_handles_basic		fail	the runner gave no result
-sys_vars.pfs_max_metric_classes_basic		fail	the runner gave no result
 sys_vars.require_secure_transport_windows_basic		skip	Need windows
-sys_vars.select_into_buffer_size		fail	the runner gave no result
-sys_vars.server_memory_basic		fail	the runner gave no result
 sys_vars.shared_memory_base_name_basic		skip	Need windows
 sys_vars.shared_memory_basic		skip	Need windows
-sys_vars.slow_query_log_file_func		fail	the runner gave no result
 sys_vars.ssl_fips_mode_basic		skip	The OpenSSL library in use is not built with FIPS module support.
 sys_vars.sysvars_with_aliases_32bit_debug		skip	Test needs debug binaries.
 sys_vars.sysvars_with_aliases_32bit_nodebug		skip	Requires 32 bit ulong
 sys_vars.sysvars_with_aliases_64bit_debug		skip	Test needs debug binaries.
-sys_vars.table_open_cache_basic		fail	the runner gave no result
 sys_vars.tmpdir_basic_debug		skip	Test needs debug binaries.
-sysschema.fn_list_drop		fail	the runner gave no result
 sysschema.v_schema_auto_increment_columns_ci		skip	Test requires 'case_insensitive_file_system'
-sysschema.v_schema_redundant_indexes		fail	the runner gave no result
 sysschema.v_schema_redundant_indexes_ci		skip	Test requires 'case_insensitive_file_system'
-sysschema.v_schema_tables_with_full_table_scans		fail	the runner gave no result
 sysschema.v_wait_classes_global_by_avg_latency		fail	fails on MySQL itself in this setup
-test_service_sql_api.test_x_sessions_deinit		fail	the runner gave no result
 test_services.test_execute_prepared_statement		skip	Test needs debug binaries.
 test_services.test_execute_regular_statement		skip	Test needs debug binaries.
 test_services.test_mysql_command_services_component		skip	Test needs debug binaries.
@@ -4395,38 +4235,27 @@ thread_pool.thread_pool_transaction_delay_debug		skip	Test needs debug binaries.
 thread_pool_noload.thread_pool_i_s_restart		skip	Test needs debug binaries.
 thread_pool_rpl.telemetry_traces_server	mix	skip	Doesn't support --binlog-format = 'mixed'
 thread_pool_rpl.telemetry_traces_server	row	skip	Doesn't support --binlog-format = 'row'
-x.admin_create_collection_reuse_existing		fail	the runner gave no result
 x.admin_list_objects_case_insensitive_names		skip	Test requires 'case_insensitive_file_system'
 x.admin_list_objects_case_insensitive_names_forced		skip	Test requires 'case_insensitive_file_system'
-x.admin_ping		fail	the runner gave no result
 x.binary_log		skip	Test requires 'have_debug_sync'
 x.blob_partial_update		skip	Test needs debug binaries.
 x.client_accepting		skip	Test needs debug binaries.
-x.compression_level_deflate_client		fail	the runner gave no result
 x.compression_level_obsolete_zstd_adjustment		skip	Need zstd lib older than 1.4.0
 x.compression_level_obsolete_zstd_client		skip	Need zstd lib older than 1.4.0
 x.compression_level_obsolete_zstd_server		skip	Need zstd lib older than 1.4.0
-x.connection_auth_mechanism_memory_no_pass		fail	the runner gave no result
 x.connection_auth_same_user_name_win		skip	Need windows
 x.connection_fips		skip	The OpenSSL library in use is not built with FIPS module support.
 x.connection_local_scope		skip	No lo0 interface or fe80::1 (local-scope address) is missing
 x.connection_multi_bind_address_ipv6_win		skip	Need windows
-x.connection_multi_bind_address_win		fail	the runner gave no result
+x.connection_multi_bind_address_win		skip	Need windows
 x.connection_not_alive		skip	Test needs debug binaries.
 x.connection_skip_networking_win		skip	Need windows
 x.connection_user_authentication_win		skip	Need windows
 x.crud_debug		skip	Test requires 'have_debug_sync'
-x.crud_rpl		fail	the runner gave no result
-x.expect_noerror		fail	the runner gave no result
 x.initialization		skip	Test needs debug binaries.
-x.insert_doc_id_dup		fail	the runner gave no result
-x.insert_doc_noid		fail	the runner gave no result
 x.knn_neighbors		skip	Test needs debug binaries.
 x.notices_gr_join_leave		skip	Test requires 'have_debug_sync'
-x.performance_schema_sockets		fail	the runner gave no result
-x.prep_stmt_pipeline		fail	the runner gave no result
 x.session_close		skip	Test needs debug binaries.
-x.session_connect_attributes		fail	the runner gave no result
 x.session_connect_timeout		skip	Test needs debug binaries.
 x.shutdown_before_initialization		skip	Test needs debug binaries.
 x.status_variable_mutexes		skip	Test requires 'have_debug_sync'
