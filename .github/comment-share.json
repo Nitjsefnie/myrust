@@ -27,6 +27,10 @@
     231,
     729
   ],
+  "crates/innodb/src/ut0mem.rs": [
+    1203,
+    3532
+  ],
   "crates/item/src/context.rs": [
     775,
     1942
