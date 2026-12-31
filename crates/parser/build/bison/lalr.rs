@@ -205,7 +205,7 @@ fn resolve(g: &Grammar, actions: &mut StateActions) {
             let (shift, reduce) = match (token_level.cmp(&level), assoc) {
                 (std::cmp::Ordering::Less, _) | (_, Assoc::Left) if token_level <= level => (false, true),
                 (std::cmp::Ordering::Greater, _) | (_, Assoc::Right) => (true, false),
-                (_, Assoc::NonAssoc) => (false, false),
+                (_, Assoc::Neither) => (false, false),
                 _ => (true, true),
             };
             if !shift {

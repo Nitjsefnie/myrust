@@ -6,7 +6,8 @@ use std::collections::HashMap;
 pub enum Assoc {
     Left,
     Right,
-    NonAssoc,
+    /// `%nonassoc`
+    Neither,
     /// `%precedence`: a level without associativity
     Precedence,
 }
@@ -374,7 +375,7 @@ impl Grammar {
                         let assoc = match d.as_str() {
                             "left" => Assoc::Left,
                             "right" => Assoc::Right,
-                            "nonassoc" => Assoc::NonAssoc,
+                            "nonassoc" => Assoc::Neither,
                             _ => Assoc::Precedence,
                         };
                         let level = r.prec_level;

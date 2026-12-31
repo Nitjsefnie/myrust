@@ -9,7 +9,9 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build");
     let out = std::env::var("OUT_DIR").unwrap();
-    for file in ["tests/calc.yy"] {
+    // The grammars, by path.
+    const GRAMMARS: &[&str] = &["tests/calc.yy"];
+    for file in GRAMMARS {
         println!("cargo::rerun-if-changed={file}");
         let text = std::fs::read_to_string(file).unwrap();
         let name = Path::new(file).file_stem().unwrap().to_str().unwrap();

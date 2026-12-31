@@ -274,11 +274,11 @@ pub fn emit(g: &Grammar) -> String {
         translate[s.number.unwrap() as usize] = i as i32;
     }
     array(&mut out, "TRANSLATE", "u16", &translate);
-    write!(
+    writeln!(
         out,
         "pub static TABLES: Tables = Tables {{ last: {last}, pact: &PACT, defact: &DEFACT, pgoto: &PGOTO, \
          defgoto: &DEFGOTO, table: &TABLE, check: &CHECK, lhs: &LHS, len: &LEN, sees: &SEES, \
-         translate: &TRANSLATE }};\n"
+         translate: &TRANSLATE }};"
     )
     .unwrap();
     out
