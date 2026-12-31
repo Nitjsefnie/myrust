@@ -10,6 +10,8 @@ repository = "https://github.com/Nitjsefnie/myrust"
 publish = false
 
 [workspace.dependencies]
+blackhole = { path = "crates/blackhole" }
+csv = { path = "crates/csv" }
 dd = { path = "crates/dd" }
 aes = "0.9"
 error_log = { path = "crates/error_log" }

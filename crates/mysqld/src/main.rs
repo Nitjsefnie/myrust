@@ -15,6 +15,8 @@ impl ServerHooks for Hooks {
     fn init_server_components(&self, initialize: bool) -> Result<(), Logged> {
         ha_initialize_handlerton(Arc::new(heap::HeapHton));
         ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
+        ha_initialize_handlerton(Arc::new(csv::TinaHton));
+        ha_initialize_handlerton(Arc::new(blackhole::BlackholeHton));
         // The server works in its data directory.
         dd::bootstrapper::init(Path::new("."), initialize)
     }

@@ -665,6 +665,19 @@ pub fn ha_install_engine(engine: Arc<dyn Handlerton>) {
     installed.push(engine);
 }
 
+/// `ha_finalize_handlerton`
+pub fn ha_remove_engine(name: &str) {
+    INSTALLED
+        .write()
+        .unwrap()
+        .retain(|e| !e.name().eq_ignore_ascii_case(name));
+}
+
+/// All engines, in the order in which they came.
+pub fn installed_engines() -> Vec<Arc<dyn Handlerton>> {
+    INSTALLED.read().unwrap().clone()
+}
+
 /// `ha_resolve_by_name`: an engine by its name, or an old name of it, in any case.
 pub fn ha_resolve_by_name(name: &str) -> Option<Arc<dyn Handlerton>> {
     // `sys_table_aliases`

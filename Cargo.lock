@@ -270,6 +270,8 @@ dependencies = [
 name = "mysqld"
 version = "0.0.0"
 dependencies = [
+ "blackhole",
+ "csv",
  "dd",
  "error_log",
  "errors",

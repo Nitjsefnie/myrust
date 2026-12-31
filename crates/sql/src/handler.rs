@@ -6,7 +6,6 @@
 use dd::dd_table_share::{OpenAs, open_table_def};
 use errors::{ER_ENGINE_CANT_DROP_TABLE, ER_UNKNOWN_STORAGE_ENGINE, HaError};
 use handler::*;
-use parking_lot::RwLock;
 use session::{GLOBAL, InternalErrorHandler, Reported, Severity, SqlCondition, Thd};
 use std::sync::Arc;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
@@ -19,23 +18,10 @@ const SE_NAMES: [(&str, &str); 4] = [
     ("MRG_MYISAM", "MERGE"),
 ];
 
-/// `se_plugin_array`
-static ENGINES: RwLock<Vec<Arc<dyn Handlerton>>> = RwLock::new(Vec::new());
-
-/// `ha_initialize_handlerton`: from now on there is this engine.
-pub fn ha_initialize_handlerton(hton: Arc<dyn Handlerton>) {
-    ENGINES.write().push(hton);
-}
-
-/// `ha_finalize_handlerton`
-pub fn ha_finalize_handlerton(name: &str) {
-    ENGINES.write().retain(|hton| !same_name(hton.name(), name));
-}
-
-/// All engines, in the order in which they came.
-pub fn engines() -> Vec<Arc<dyn Handlerton>> {
-    ENGINES.read().clone()
-}
+pub use handler::{
+    ha_install_engine as ha_initialize_handlerton, ha_remove_engine as ha_finalize_handlerton,
+    installed_engines as engines,
+};
 
 /// `strnncmp_nopads` of `hton_charset()`
 fn same_name(a: &str, b: &str) -> bool {
@@ -44,7 +30,7 @@ fn same_name(a: &str, b: &str) -> bool {
 
 /// `ha_resolve_by_name_raw`
 pub fn ha_resolve_by_name_raw(name: &str) -> Option<Arc<dyn Handlerton>> {
-    ENGINES.read().iter().find(|hton| same_name(hton.name(), name)).cloned()
+    engines().into_iter().find(|hton| same_name(hton.name(), name))
 }
 
 /// `ha_default_handlerton`
