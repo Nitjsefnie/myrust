@@ -20,7 +20,7 @@ use mysys::sql_time::*;
 use mysys::tztime::{self, MY_TZ_OFFSET0, TimeZone};
 use mysys::{DateVal, DatetimeVal, MyDecimal, MysqlTime, TimeVal, TimestampType};
 use std::sync::Arc;
-use strings::{CharsetInfo, SqlString, my_charset_bin};
+use strings::{CharsetInfo, SqlString, my_charset_bin, my_charset_utf8mb3_general_ci};
 
 type Converted<T> = Result<Option<T>, Reported>;
 
@@ -182,19 +182,11 @@ fn err_conv(text: &[u8], cs: &CharsetInfo) -> Vec<u8> {
             });
             let _ = char::decode_utf16(units).all(|c| push(&mut out, c.unwrap_or(wrong)));
         }
-        name if name.starts_with("utf8") => {
-            for chunk in text.utf8_chunks() {
-                // A character cut off at the end is dropped.
-                let cut_off = std::str::from_utf8(chunk.invalid()).is_err_and(|e| e.error_len().is_none());
-                let invalid = if cut_off { 0 } else { chunk.invalid().len() };
-                let _ = (chunk.valid().chars())
-                    .chain(std::iter::repeat_n(wrong, invalid))
-                    .all(|c| push(&mut out, c));
-            }
+        _ => {
+            out.resize((text.len() * 3).min(ERR_BUFFER), 0);
+            let (length, _) = strings::my_convert(&mut out, my_charset_utf8mb3_general_ci, text, cs);
+            out.truncate(length);
         }
-        // shortcut: letters beyond ASCII of the other character sets become question marks, until crate `strings` converts them
-        // (copy_and_convert).
-        _ => out.extend(text.iter().take(ERR_BUFFER).map(|&b| if b < 128 { b } else { b'?' })),
     }
     out
 }
@@ -216,12 +208,18 @@ fn to_ascii(cs: &CharsetInfo, text: &[u8], max: usize) -> Vec<u8> {
 }
 
 /// `str_to_time` of a text in any character set, rounded to microseconds.
-pub fn str_to_time(s: &SqlString, l_time: &mut MysqlTime, flags: MyTimeFlags, status: &mut MysqlTimeStatus) -> bool {
+pub fn str_to_time(
+    s: &[u8],
+    cs: &CharsetInfo,
+    l_time: &mut MysqlTime,
+    flags: MyTimeFlags,
+    status: &mut MysqlTimeStatus,
+) -> bool {
     let cnv;
-    let text = if s.charset().is_ascii_based() {
-        s.as_bytes()
+    let text = if cs.is_ascii_based() {
+        s
     } else {
-        cnv = to_ascii(s.charset(), s.as_bytes(), 25);
+        cnv = to_ascii(cs, s, 25);
         &cnv
     };
     my_time::str_to_time(text, l_time, status, 0)
@@ -235,16 +233,17 @@ pub fn str_to_time(s: &SqlString, l_time: &mut MysqlTime, flags: MyTimeFlags, st
 
 /// `str_to_datetime` of a text in any character set, rounded to microseconds.
 pub fn str_to_datetime(
-    s: &SqlString,
+    s: &[u8],
+    cs: &CharsetInfo,
     l_time: &mut MysqlTime,
     flags: MyTimeFlags,
     status: &mut MysqlTimeStatus,
 ) -> bool {
     let cnv;
-    let text = if s.charset().is_ascii_based() {
-        s.as_bytes()
+    let text = if cs.is_ascii_based() {
+        s
     } else {
-        cnv = to_ascii(s.charset(), s.as_bytes(), 31);
+        cnv = to_ascii(cs, s, 31);
         &cnv
     };
     my_time::str_to_datetime(text, l_time, flags, status)
@@ -302,15 +301,6 @@ impl Thd {
         };
         my_timeval_trunc(&mut tv, decimals);
         tv
-    }
-
-    /// `thd->is_error()`, asked after a warning that strict mode may have made an error.
-    pub fn check_error(&mut self) -> Result<(), Reported> {
-        if self.da().is_error() {
-            Err(Reported(()))
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -446,7 +436,7 @@ pub fn str_to_datetime_with_warn(thd: &mut Thd, s: &SqlString, flags: MyTimeFlag
     let flags = flags | string_flags(thd) | frac_flags(thd);
     let mut status = MysqlTimeStatus::default();
     let mut dt = MysqlTime::ZERO_DATETIME;
-    let failed = str_to_datetime(s, &mut dt, flags, &mut status);
+    let failed = str_to_datetime(s.as_bytes(), s.charset(), &mut dt, flags, &mut status);
     propagate_datetime_overflow(thd, &mut status.warnings);
     if failed || status.warnings != 0 {
         warn_truncated(thd, s, dt.time_type)?;
@@ -578,7 +568,7 @@ pub fn int_to_time_with_warn(thd: &mut Thd, val: i64) -> Converted<TimeVal> {
 pub fn str_to_time_with_warn(thd: &mut Thd, s: &SqlString) -> Converted<TimeVal> {
     let mut status = MysqlTimeStatus::default();
     let mut t = MysqlTime::default();
-    let failed = str_to_time(s, &mut t, frac_flags(thd), &mut status);
+    let failed = str_to_time(s.as_bytes(), s.charset(), &mut t, frac_flags(thd), &mut status);
     propagate_datetime_overflow(thd, &mut status.warnings);
     if failed || status.warnings != 0 {
         warn_truncated(thd, s, TimestampType::Time)?;
@@ -593,7 +583,7 @@ pub fn str_to_date_with_warn(thd: &mut Thd, s: &SqlString, flags: MyTimeFlags) -
     let flags = flags | string_flags(thd);
     let mut status = MysqlTimeStatus::default();
     let mut t = MysqlTime::default();
-    let failed = str_to_datetime(s, &mut t, flags, &mut status);
+    let failed = str_to_datetime(s.as_bytes(), s.charset(), &mut t, flags, &mut status);
     propagate_datetime_overflow(thd, &mut status.warnings);
     if failed || status.warnings != 0 {
         warn_truncated(thd, s, TimestampType::Date)?;

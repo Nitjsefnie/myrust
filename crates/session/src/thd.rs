@@ -5,6 +5,7 @@ use crate::command::EnumServerCommand;
 use crate::query_options::OPTION_SQL_NOTES;
 use crate::security_ctx::SecurityContext;
 use crate::sql_error::*;
+use crate::sql_mode::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES};
 use crate::stages::Stage;
 use crate::status_vars::SessionStatus;
 use crate::system_variables::SystemVariables;
@@ -23,6 +24,16 @@ pub enum KilledState {
     KillConnection = 1,
     KillQuery = 2,
     KillTimeout = 3,
+}
+
+/// `enum_check_fields`: what a value that a field cannot hold as it is does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckFields {
+    #[default]
+    Ignore,
+    Warn,
+    /// As `Warn`, but NULL for a NOT NULL column is an error.
+    ErrorForNull,
 }
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
@@ -217,6 +228,17 @@ pub struct Thd {
     pub one_shot_tx: (Option<u64>, Option<bool>),
     /// The variables that the statement has set, for the session tracker of the OK packet, which empties the list.
     pub changed_sysvars: Vec<&'static str>,
+    pub check_for_truncated_fields: CheckFields,
+    /// Counts what `Warnings:` of `Records: 3  Duplicates: 0  Warnings: 1` tells.
+    pub num_truncated_fields: u64,
+    /// `lex->is_ignore()`: INSERT IGNORE and its kind.
+    pub is_ignore: bool,
+    /// The statement is INSERT or REPLACE, of values or of a query (`lex->sql_command`).
+    pub is_insert: bool,
+    /// `get_transaction()->cannot_safely_rollback(STMT)`: the statement has changed a table without transactions.
+    pub cannot_safely_rollback_stmt: bool,
+    /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
+    pub strict_error_handler: bool,
     /// `m_connection_attributes`: names and values, each with its length before it.
     pub connection_attributes: Vec<u8>,
 }
@@ -302,6 +324,12 @@ impl Thd {
             rand_seeds: [0; 2],
             one_shot_tx: (None, None),
             changed_sysvars: Vec::new(),
+            check_for_truncated_fields: CheckFields::Ignore,
+            num_truncated_fields: 0,
+            is_ignore: false,
+            is_insert: false,
+            cannot_safely_rollback_stmt: false,
+            strict_error_handler: false,
             connection_attributes: Vec::new(),
         }
     }
@@ -361,6 +389,12 @@ impl Thd {
                 return;
             }
         }
+        if self.strict_error_handler
+            && condition.severity == Severity::Warning
+            && self.is_strict_error(condition.mysql_errno)
+        {
+            condition.severity = Severity::Error;
+        }
         let max = self.variables.max_error_count;
         let da = self.da.last_mut().expect("a session has a diagnostics area");
         if condition.severity == Severity::Error && !da.is_error() {
@@ -370,6 +404,57 @@ impl Thd {
             }
         }
         da.push(condition, max);
+    }
+
+    pub fn is_strict_mode(&self) -> bool {
+        self.variables.sql_mode & (MODE_STRICT_TRANS_TABLES | MODE_STRICT_ALL_TABLES) != 0
+    }
+
+    /// A strict mode is on and its errors can be undone: `STRICT_TRANS_TABLES` spares what has changed a table without transactions.
+    pub fn strict_mode_applies(&self) -> bool {
+        self.variables.sql_mode & MODE_STRICT_ALL_TABLES != 0
+            || (self.variables.sql_mode & MODE_STRICT_TRANS_TABLES != 0 && !self.cannot_safely_rollback_stmt)
+    }
+
+    /// `Strict_error_handler::handle_condition`
+    fn is_strict_error(&self, code: u32) -> bool {
+        use errors::*;
+        self.strict_mode_applies()
+            && matches!(
+                code,
+                ER_TRUNCATED_WRONG_VALUE
+                    | ER_WRONG_VALUE_FOR_TYPE
+                    | ER_WARN_DATA_OUT_OF_RANGE
+                    | ER_WARN_DATA_OUT_OF_RANGE_FUNCTIONAL_INDEX
+                    | ER_DIVISION_BY_ZERO
+                    | ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+                    | WARN_DATA_TRUNCATED
+                    | ER_WARN_DATA_TRUNCATED_FUNCTIONAL_INDEX
+                    | ER_DATA_TOO_LONG
+                    | ER_BAD_NULL_ERROR
+                    | ER_NO_DEFAULT_FOR_FIELD
+                    | ER_TOO_LONG_KEY
+                    | ER_NO_DEFAULT_FOR_VIEW_FIELD
+                    | ER_WARN_NULL_TO_NOTNULL
+                    | ER_CUT_VALUE_GROUP_CONCAT
+                    | ER_DATETIME_FUNCTION_OVERFLOW
+                    | ER_TEMPORAL_FUNCTION_OVERFLOW
+                    | ER_WARN_TOO_FEW_RECORDS
+                    | ER_WARN_TOO_MANY_RECORDS
+                    | ER_INVALID_ARGUMENT_FOR_LOGARITHM
+                    | ER_NUMERIC_JSON_VALUE_OUT_OF_RANGE
+                    | ER_INVALID_JSON_VALUE_FOR_CAST
+                    | ER_WARN_ALLOWED_PACKET_OVERFLOWED
+            )
+    }
+
+    /// `thd->is_error()`, asked after a warning that strict mode may have made an error.
+    pub fn check_error(&mut self) -> Result<(), Reported> {
+        if self.da().is_error() {
+            Err(Reported(()))
+        } else {
+            Ok(())
+        }
     }
 
     /// `my_ok`: the statement ends with an OK packet.

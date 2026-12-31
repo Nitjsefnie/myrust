@@ -103,12 +103,6 @@ fn casts_are_those_of_mysql() {
             .collect();
         let our_warnings = our_warnings.join(" | ");
         count += 1;
-        // The letter beyond ASCII is a question mark until crate `strings` converts character sets.
-        let warnings = if kind == "latin1" {
-            &warnings.replace('é', "?")
-        } else {
-            warnings
-        };
         if ours != result || our_warnings != warnings {
             wrong.push(format!("{line}\n    ours {ours} {our_warnings}"));
         }
