@@ -7,8 +7,10 @@
 //! given the record it works on, so that a table opened by a hundred sessions has its fields once.
 
 mod bitmap;
+mod buf;
 mod create_field;
 mod field;
+mod field_conv;
 mod field_merge;
 mod field_num;
 mod field_str;
@@ -24,8 +26,10 @@ mod table_share;
 mod thr_lock;
 
 pub use bitmap::Bitmap;
+pub use buf::Buf;
 pub use create_field::*;
 pub use field::*;
+pub use field_conv::*;
 pub use field_merge::*;
 pub use field_str::{WellFormedCopy, well_formed_copy_nchars};
 pub use field_val::change_double_for_sort;

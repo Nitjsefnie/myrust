@@ -2,9 +2,9 @@
 
 //! Buffers for values on their way: what MySQL has `String tmp_value` members and buffers on the stack for.
 
-use crate::SqlString;
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
+use strings::SqlString;
 
 /// An empty string whose memory was another value's before, and will be the next one's: evaluating a row allocates nothing.
 pub struct Buf(SqlString);
