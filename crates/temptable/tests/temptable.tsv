@@ -1,0 +1,34 @@
+G	2	74713	varchar(300) character set utf8mb4
+G	7	75561	double	varbinary(9)	smallint
+D	100	99113	char(30) character set utf8mb4 not null	bigint	varchar(20) character set latin1 not null
+G	1031	824138	varchar(300) character set utf8mb4	blob not null	varchar(20) character set latin1 not null	smallint
+G	1032	256024	char(30) character set utf8mb4 not null
+D	2180	750394	varbinary(9) not null	char(30) character set utf8mb4	double not null	smallint not null
+G	5000	915781	varchar(20) character set latin1 not null	varbinary(9) not null
+G	2	74552
+D	7	74712	bigint
+G	100	77656	char(30) character set utf8mb4 not null	bigint not null
+G	1031	107528	bigint not null	double
+D	1032	364012	char(30) character set utf8mb4	bigint not null	varchar(20) character set latin1	varbinary(9)
+G	2180	556819	smallint	varchar(20) character set latin1	varbinary(9) not null	bigint
+G	5000	461408
+D	2652	1724602	varchar(20) character set latin1 not null	blob not null	smallint not null
+G	52	89038	blob not null
+G	1410	229200	varbinary(9)
+D	2101	1236649	smallint not null	varbinary(9) not null	blob	bigint not null
+G	231	98341	varbinary(9)
+G	1463	326840	smallint	bigint not null	char(30) character set utf8mb4
+D	2459	481702	smallint not null	varchar(20) character set latin1 not null	bigint
+G	942	104632
+G	2259	1396136	blob not null
+D	70	89897	varchar(20) character set latin1 not null	char(30) character set utf8mb4
+G	1412	1082775	varchar(20) character set latin1	char(30) character set utf8mb4	blob not null
+G	690	241601	varchar(300) character set utf8mb4	double not null
+D	469	123284	bigint not null	varbinary(9)
+G	1279	124944
+G	858	321353	smallint	varbinary(9)	varchar(300) character set utf8mb4 not null
+D	2888	1274258	char(30) character set utf8mb4	double	varchar(20) character set latin1 not null	varchar(300) character set utf8mb4
+G	1317	614597	char(30) character set utf8mb4	bigint not null	varchar(300) character set utf8mb4	double not null
+G	291	211579	varchar(20) character set latin1	smallint	blob
+D	1273	124944
+G	2298	1471245	blob not null	varbinary(9)

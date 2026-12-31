@@ -269,6 +269,13 @@ impl<K: Default> Tree<K> {
         *self = Tree::default();
     }
 
+    /// Takes all keys out, in no order; for a node that was deleted before comes a default.
+    pub fn drain(&mut self) -> impl Iterator<Item = K> + '_ {
+        self.free.clear();
+        (self.root, self.elements_in_tree) = (NIL, 0);
+        self.nodes.drain(1..).map(|node| node.key)
+    }
+
     /// `reset_tree`: as `clear`, but the memory stays.
     pub fn reset(&mut self) {
         self.nodes.truncate(1);

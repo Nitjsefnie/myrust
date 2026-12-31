@@ -347,6 +347,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "temptable"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "handler",
+ "heap",
+ "parking_lot",
+ "session",
+ "strings",
+]
+
+[[package]]
 name = "twox-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
