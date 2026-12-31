@@ -3,6 +3,18 @@
     299,
     936
   ],
+  "crates/dd/src/lib.rs": [
+    150,
+    317
+  ],
+  "crates/dd/src/object_id.rs": [
+    147,
+    364
+  ],
+  "crates/dd/src/types/mod.rs": [
+    257,
+    443
+  ],
   "crates/error_log/src/sys.rs": [
     561,
     1013
@@ -19,10 +31,6 @@
     527,
     923
   ],
-  "crates/handler/src/table.rs": [
-    932,
-    2960
-  ],
   "crates/innodb/src/lib.rs": [
     946,
     1372
@@ -30,6 +38,10 @@
   "crates/innodb/src/row0row.rs": [
     231,
     729
+  ],
+  "crates/innodb/src/trx0trx.rs": [
+    312,
+    500
   ],
   "crates/innodb/src/ut0mem.rs": [
     1203,
@@ -91,6 +103,10 @@
     404,
     1154
   ],
+  "crates/parser/src/parse_tree_admin.rs": [
+    511,
+    1683
+  ],
   "crates/parser/src/parse_tree_items.rs": [
     7127,
     19457
@@ -102,10 +118,6 @@
   "crates/parser/src/sql_mode.rs": [
     193,
     411
-  ],
-  "crates/parser/src/statement.rs": [
-    525,
-    838
   ],
   "crates/protocol/src/dispatcher.rs": [
     2094,
