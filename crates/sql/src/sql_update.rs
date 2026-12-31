@@ -235,6 +235,7 @@ impl SqlCmdDml for SqlCmdUpdate {
         }
         let updated: Vec<TableId> = leaves.iter().copied().filter(|&t| r.lex[t].updated).collect();
         unsafe_key_update(r, &updated)?;
+        prepare_partial_update(r, &self.columns, &self.values);
         r.lex[block].exclude_from_table_unique_test = true;
         let all = r.lex.query_tables.clone();
         for &t in &updated {
@@ -302,6 +303,28 @@ impl SqlCmdDml for SqlCmdUpdate {
 struct Counts {
     found: u64,
     updated: u64,
+}
+
+/// `prepare_partial_update`: a JSON column whose new value is made out of the old one is changed where it lies, if its engine can do that and all
+/// of its assignments are of that kind.
+fn prepare_partial_update(r: &mut Resolver, columns: &[ItemId], values: &[ItemId]) {
+    let place = |items: &Items, column: ItemId| match &items[items.real_item(column)].kind {
+        ItemKind::Field(f) => f.table.map(|t| (t, f.field_index)),
+        _ => None,
+    };
+    let assignments: Vec<_> = columns.iter().map(|&c| place(r.items, c)).zip(values).collect();
+    for &(at, &value) in &assignments {
+        let Some((table, field)) = at else {
+            continue;
+        };
+        if r.tables[table].file.table_flags(r.thd) & HA_BLOB_PARTIAL_UPDATE == 0 {
+            continue;
+        }
+        let mut own = assignments.iter().filter(|a| a.0 == at);
+        if own.all(|a| r.items.supports_partial_update(*a.1, table, field)) {
+            r.items.mark_for_partial_update(value);
+        }
+    }
 }
 
 /// `is_key_used`: whether one of the columns is in the key, or in the primary key that the engine keeps with each.
