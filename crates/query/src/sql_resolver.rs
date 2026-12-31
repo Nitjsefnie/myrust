@@ -732,6 +732,11 @@ impl Resolver<'_> {
         self.record_join_nest_info(block, &nest);
         self.lex[block].where_cond = cond;
         self.lex[block].table_nest = nest;
+        if (self.lex[block].is_distinct() || self.lex[block].is_grouped())
+            && self.thd.variables.sql_mode & session::MODE_ONLY_FULL_GROUP_BY != 0
+        {
+            self.check_only_full_group_by(block)?;
+        }
         Ok(())
     }
 

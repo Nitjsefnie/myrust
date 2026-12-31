@@ -677,7 +677,7 @@ impl Resolver<'_> {
     }
 
     /// `Item::used_tables_for_level` over an expression: the tables of `block` in it.
-    fn used_tables_for_level(&self, item: ItemId, block: QueryBlockId) -> TableMap {
+    pub(crate) fn used_tables_for_level(&self, item: ItemId, block: QueryBlockId) -> TableMap {
         let mut map = 0;
         self.walk_all(item, &mut |items, id| {
             if let ItemKind::Field(f) = &items[id].kind

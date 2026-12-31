@@ -314,7 +314,7 @@ pub const SERVER_STATUS_CLEAR_SET: u32 = SERVER_QUERY_NO_GOOD_INDEX_USED
 /// The longest message, as `MYSQL_ERRMSG_SIZE` allows with its terminating zero.
 pub const MYSQL_ERRMSG_SIZE: usize = 512;
 
-fn message(code: u32, language: &str, args: &[Arg]) -> Vec<u8> {
+pub fn message(code: u32, language: &str, args: &[Arg]) -> Vec<u8> {
     let mut text = errors::format(errors::text_in(code, language), args);
     text.truncate(MYSQL_ERRMSG_SIZE - 1);
     text

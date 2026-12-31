@@ -7,6 +7,7 @@
 //! each named by its index. [`Resolver`] borrows them together with the session while names and types are settled.
 
 mod access_path;
+mod aggregate_check;
 pub mod iterators;
 mod names;
 mod parse_sql;
@@ -93,6 +94,41 @@ impl Lex {
         })
     }
 
+    /// What an item stands on: its parts, and for a subquery all expressions of the query.
+    pub(crate) fn parts(&self, items: &Items, item: ItemId) -> Vec<ItemId> {
+        let mut parts = items.children(item).to_vec();
+        if let ItemKind::Subselect(s) = &items[item].kind {
+            self.expressions_of_query(items, s.query, &mut parts);
+        }
+        parts
+    }
+
+    fn expressions_of_query(&self, items: &Items, expression: QueryExpressionId, out: &mut Vec<ItemId>) {
+        let global = self.global_parameters(expression);
+        let blocks = &self[expression].query_blocks;
+        for &block in blocks.iter().chain((!blocks.contains(&global)).then_some(&global)) {
+            self.expressions_of_block(items, block, out);
+            for &t in &self[block].leaf_tables {
+                if self[t].uses_materialization()
+                    && let Some(derived) = self[t].derived
+                {
+                    self.expressions_of_query(items, derived, out);
+                }
+            }
+        }
+    }
+
+    /// The expressions of its clauses, in the order in which MySQL goes through them.
+    fn expressions_of_block(&self, items: &Items, block: QueryBlockId, out: &mut Vec<ItemId>) {
+        let b = &self[block];
+        out.extend(b.fields.iter().filter(|&&i| !items[i].base.hidden));
+        self.join_conditions(&b.table_nest, out);
+        out.extend(b.where_cond);
+        out.extend(b.group_list.iter().map(|o| items.slot(o.item)));
+        out.extend(b.having_cond);
+        out.extend(b.order_list.iter().map(|o| items.slot(o.item)));
+    }
+
     /// `Query_expression::walk`
     pub fn walk_expression(
         &self,
@@ -111,14 +147,8 @@ impl Lex {
     /// `Query_block::walk`
     pub fn walk_block(&self, items: &Items, block: QueryBlockId, f: &mut dyn FnMut(&Items, ItemId) -> bool) -> bool {
         let b = &self[block];
-        let visible = b.fields.iter().filter(|&&i| !items[i].base.hidden);
-        let orders = |list: &[Order]| list.iter().map(|o| items.slot(o.item)).collect::<Vec<_>>();
-        let mut roots = visible.copied().collect::<Vec<_>>();
-        self.join_conditions(&b.table_nest, &mut roots);
-        roots.extend(b.where_cond);
-        roots.extend(orders(&b.group_list));
-        roots.extend(b.having_cond);
-        roots.extend(orders(&b.order_list));
+        let mut roots = Vec::new();
+        self.expressions_of_block(items, block, &mut roots);
         if roots.into_iter().any(|root| self.walk_all(items, root, f)) {
             return true;
         }
