@@ -3,7 +3,7 @@
 //! The packets of the server, held against those that MySQL 9.7.4 sends for the same commands.
 
 use mysqld::auth::{Account, AclLookup};
-use mysqld::{Server, connection::kill_mysql, mysqld_main};
+use mysqld::{Server, ServerHooks, connection::kill_mysql, mysqld_main};
 use protocol::{Dispatcher, Protocol, PsParam, SEND_EOF, SEND_NUM_ROWS, SendField};
 use session::Thd;
 use sha2::{Digest, Sha256};
@@ -39,6 +39,9 @@ impl Dispatcher for SelectOne {
         false
     }
 }
+
+struct NoEngines;
+impl ServerHooks for NoEngines {}
 
 /// `root` without a password, `pw` with "Password1".
 struct Two;
@@ -138,6 +141,7 @@ fn packets_are_those_of_mysql() {
         let brought = Server {
             dispatcher: Box::new(SelectOne),
             accounts: Box::new(Two),
+            hooks: Box::new(NoEngines),
         };
         mysqld_main(&args, brought)
     });

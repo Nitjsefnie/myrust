@@ -8,6 +8,7 @@
 use crate::Server;
 use crate::connection::default_zlib;
 use crate::crypt_genhash::{CRYPT_SALT_LENGTH, my_crypt_genhash, sha256};
+use crate::rnd::random_bytes;
 use errors::*;
 use protocol::mysql_com::*;
 use protocol::{CompressContext, CompressionAlgorithm, Protocol, VioType};
@@ -17,7 +18,6 @@ use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
 use session::{GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::RwLock;
 
 /// What the handshake needs of an `ACL_USER`.
@@ -66,8 +66,7 @@ fn hash_key(user: &[u8], host: &[u8]) -> Vec<u8> {
 
 /// `generate_user_salt`: 20 bytes, none of them zero or `$`.
 fn generate_user_salt() -> std::io::Result<[u8; SCRAMBLE_LENGTH]> {
-    let mut salt = [0; SCRAMBLE_LENGTH];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
+    let salt = random_bytes::<SCRAMBLE_LENGTH>()?;
     Ok(salt.map(|b| match b & 0x7F {
         b @ (0 | b'$') => b + 1,
         b => b,

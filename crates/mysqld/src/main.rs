@@ -2,8 +2,12 @@
 // Ported from MySQL 9.7.4, sql/main.cc.
 
 use mysqld::auth::{Account, AclLookup};
-use mysqld::{Server, mysqld_main};
+use mysqld::{Server, ServerHooks, mysqld_main};
 use std::os::unix::ffi::OsStringExt;
+
+/// Until InnoDB and the dictionary are there.
+struct NoEngines;
+impl ServerHooks for NoEngines {}
 
 /// Until `sql` is there: every statement is not supported yet.
 struct NoStatements;
@@ -29,6 +33,7 @@ fn main() {
     let server = Server {
         dispatcher: Box::new(NoStatements),
         accounts: Box::new(RootOnly),
+        hooks: Box::new(NoEngines),
     };
     std::process::exit(mysqld_main(&args, server));
 }

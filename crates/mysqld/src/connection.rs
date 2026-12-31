@@ -20,13 +20,17 @@ use session::{EnumServerCommand, GLOBAL, KilledState, SecurityContext, Thd, ThdS
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
+/// `mysqld_process_must_end_at_startup`: the statement SHUTDOWN stood in the file of `--init-file`.
+pub(crate) static MUST_END: AtomicBool = AtomicBool::new(false);
 static ABORT: OnceLock<Arc<UnixStream>> = OnceLock::new();
 
 /// `kill_mysql`: the server stops, as after SIGTERM. For the statement SHUTDOWN.
 pub fn kill_mysql() {
+    MUST_END.store(true, Relaxed);
     if let Some(abort) = ABORT.get() {
         let _ = (&mut &**abort).write_all(b"x");
     }
@@ -71,6 +75,7 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
     for thd in THD_MANAGER.all_thds() {
         thd.disconnect();
     }
+    server.hooks.end_background_sessions();
     THD_MANAGER.wait_till_no_thd();
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_END);
 }

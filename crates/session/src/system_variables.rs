@@ -197,7 +197,8 @@ impl SysVar {
         }
     }
 
-    pub(crate) fn store_in(&self, vars: &mut SystemVariables, value: &Value) {
+    /// The same for the value of one session.
+    pub fn store_in(&self, vars: &mut SystemVariables, value: &Value) {
         let Access::Session { put, .. } = self.access else {
             return;
         };

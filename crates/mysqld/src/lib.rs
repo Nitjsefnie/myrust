@@ -5,34 +5,44 @@
 //! `protocol::Dispatcher`; the accounts too, as an [`auth::AclLookup`].
 
 pub mod auth;
+mod auto_options;
+mod bootstrap;
 pub mod connection;
 pub mod crypt_genhash;
 mod fix_paths;
+pub mod hooks;
 pub mod my_default;
 pub mod my_getopt;
 mod my_path;
 pub mod options;
+mod rnd;
 pub mod socket_connection;
+mod sql_bootstrap;
+pub mod sql_initialize;
 pub mod sql_parse;
 mod sys;
 
-use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, LogLevel, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
 use fix_paths::*;
+pub use hooks::ServerHooks;
 use my_getopt::Word;
 use options::*;
 use session::mysqld_options::OPT;
 use session::persisted_variable as persisted;
+use session::sql_plugin::PLUGINS;
 use session::sys_vars::SysVar;
 use session::sys_vars_hooks::{CORE_FILE, text_of};
 use session::system_variables::{find_definition, global_system_variables_mut};
 use session::{GLOBAL, Thd, Value};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What the crates above bring.
 pub struct Server {
     pub dispatcher: Box<dyn protocol::Dispatcher>,
     pub accounts: Box<dyn auth::AclLookup>,
+    pub hooks: Box<dyn ServerHooks>,
 }
 
 /// The server ends with this code, and everything about the reason has been told.
@@ -67,10 +77,15 @@ pub fn mysqld_main(args: &[Vec<u8>], server: Server) -> i32 {
     my_default::send_messages_to_error_log();
     // Empty is an option without a value, and stands for a file named after the host; without the option there is none.
     GLOBAL.log_error.set(None);
-    let Exit(code) = match start_and_serve(&mut words, &defaults, &home, server) {
+    let server = Arc::new(server);
+    let started = start_and_serve(&mut words, &defaults, &home, &server);
+    let Exit(code) = match started {
         Ok(()) => Exit::SUCCESS,
         Err(exit) => {
             // unireg_abort
+            if opt_initialize() && exit != Exit::SUCCESS && !OPT.validate_config.get() {
+                sql_initialize::log_data_directory_unusable(&datadir());
+            }
             error_log::flush_error_log_messages();
             if OPT.help.get() {
                 usage(&defaults);
@@ -80,10 +95,46 @@ pub fn mysqld_main(args: &[Vec<u8>], server: Server) -> i32 {
             exit
         }
     };
+    clean_up(&server, started.is_ok() || exit_is_told(Exit(code)));
     delete_pid_file();
     log_final_messages();
     error_log::flush_error_log_messages();
     code
+}
+
+/// `clean_up` tells its steps, unless `--initialize` went well.
+fn exit_is_told(exit: Exit) -> bool {
+    !is_help_or_validate_option() && (exit != Exit::SUCCESS || !opt_initialize())
+}
+
+/// The plugins, the engines among them, have been started.
+static PLUGINS_INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// `clean_up`, `plugin_shutdown`
+fn clean_up(server: &Server, print_message: bool) {
+    if print_message {
+        log_err!(INFORMATION_LEVEL, ER_BINLOG_END);
+    }
+    if PLUGINS_INITIALIZED.swap(false, Relaxed) {
+        let tell = !opt_initialize();
+        server.hooks.clean_up();
+        if tell {
+            log_err!(INFORMATION_LEVEL, ER_PLUGINS_SHUTDOWN_START);
+        }
+        for plugin in PLUGINS.iter().rev().filter(|p| p.is_active()) {
+            if tell {
+                log_err!(INFORMATION_LEVEL, ER_PLUGIN_SHUTTING_DOWN_PLUGIN, plugin.name);
+            }
+            server.hooks.plugin_deinitialize(plugin.name);
+        }
+        if tell {
+            log_err!(INFORMATION_LEVEL, ER_PLUGINS_SHUTDOWN_END);
+        }
+    }
+    if print_message {
+        log_err!(INFORMATION_LEVEL, ER_COMPONENTS_INFRASTRUCTURE_SHUTDOWN_START);
+        log_err!(INFORMATION_LEVEL, ER_COMPONENTS_INFRASTRUCTURE_SHUTDOWN_END, 0);
+    }
 }
 
 fn log_final_messages() {
@@ -146,7 +197,7 @@ fn start_and_serve(
     words: &mut Vec<Word>,
     defaults: &my_default::Defaults,
     home: &str,
-    server: Server,
+    server: &Arc<Server>,
 ) -> Result<(), Exit> {
     load_persisted(words, defaults.no_defaults, home)?;
     let early = handle_early_options(words);
@@ -186,10 +237,8 @@ fn start_and_serve(
     }
     // What the start cannot do yet must not look as if it had been done.
     let missing = [
-        (opt_initialize(), "--initialize"),
         (OPT.daemonize.get(), "--daemonize"),
         (OPT.chroot.get().is_some(), "--chroot"),
-        (GLOBAL.init_file.get().is_some(), "--init-file"),
     ];
     if let Some((_, option)) = missing.iter().find(|m| m.0) {
         log_err!(ERROR_LEVEL, ER_NOT_SUPPORTED_YET, *option);
@@ -215,22 +264,39 @@ fn start_and_serve(
     set_ports();
     setup_error_log(hostname)?;
     setup_error_log_components()?;
+    let abort = |Logged| Exit::ABORT;
+    auto_options::init_server_auto_options(&data).map_err(|Logged| {
+        log_err!(ERROR_LEVEL, ER_CANT_CREATE_UUID);
+        Exit::ABORT
+    })?;
+    for plugin in PLUGINS.iter().filter(|p| !p.is_active()) {
+        log_err!(INFORMATION_LEVEL, ER_PLUGIN_DISABLED, plugin.name);
+    }
+    PLUGINS_INITIALIZED.store(true, Relaxed);
+    server.hooks.init_server_components(opt_initialize()).map_err(abort)?;
     if !is_specified("server_id") {
         log_err!(INFORMATION_LEVEL, ER_WARN_NO_SERVERID_SPECIFIED);
     }
-    let listener = socket_connection::MysqldSocketListener::setup().map_err(|e| {
-        // The listener's messages have no numbers here yet.
-        for line in e.lines() {
-            error_log::log_text(LogLevel::Error, 0, "Server", line.into());
-        }
-        Exit::ABORT
-    })?;
+    if opt_initialize() {
+        check_remaining(words).map_err(abort)?;
+        server.hooks.init_grant_tables(true).map_err(abort)?;
+        set_persisted();
+        bootstrap::process_bootstrap(server).map_err(abort)?;
+        return Err(Exit::SUCCESS);
+    }
+    let listener = socket_connection::MysqldSocketListener::setup().map_err(abort)?;
     if GLOBAL.report_port.get() == 0 {
         GLOBAL.report_port.set(GLOBAL.port.get());
     }
     let pid_file = create_pid_file();
-    check_remaining(words).and(pid_file).map_err(|Logged| Exit::ABORT)?;
+    check_remaining(words).and(pid_file).map_err(abort)?;
+    let no_acl = OPT.skip_grant_tables.get();
+    server.hooks.init_grant_tables(no_acl).map_err(abort)?;
     set_persisted();
+    bootstrap::process_bootstrap(server).map_err(abort)?;
+    if connection::MUST_END.load(Relaxed) {
+        return Err(Exit::SUCCESS);
+    }
     let (version, comment) = (text_of(GLOBAL.version.get()), text_of(GLOBAL.version_comment.get()));
     let (socket, port) = (text_of(GLOBAL.socket.get()), GLOBAL.port.get());
     log_err!(
@@ -242,7 +308,7 @@ fn start_and_serve(
         port,
         &comment
     );
-    connection::connection_event_loop(listener, &Arc::new(server));
+    connection::connection_event_loop(listener, server);
     Ok(())
 }
 
@@ -353,7 +419,10 @@ fn init_common_variables(words: &mut Vec<Word>, hostname: &str) -> Result<(), Ex
             set_text(file, &format!("{}{hostname}{name}", datadir()));
         }
     }
-    if !is_help_or_validate_option() && !opt_initialize() {
+    if !OPT.validate_config.get() && opt_initialize() {
+        sql_initialize::initialize_create_data_directory(&datadir()).map_err(|Logged| Exit::ABORT)?;
+    }
+    if !is_help_or_validate_option() {
         let insensitive = test_if_case_insensitive(&datadir()) == 1;
         GLOBAL.lower_case_file_system.set(insensitive);
         if insensitive && GLOBAL.lower_case_table_names.get() == 0 {

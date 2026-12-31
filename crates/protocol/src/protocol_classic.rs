@@ -6,6 +6,8 @@
 
 use crate::mysql_com::*;
 use crate::net_serv::{Net, NetErrorState};
+use error_log::{ERROR_LEVEL, log_err};
+use errors::EE_NET_SEND_ERROR_IN_BOOTSTRAP;
 use handler::FieldType;
 use mysys::decimal::decimal2string;
 use mysys::dtoa::{DECIMAL_NOT_SPECIFIED, FLOATING_POINT_BUFFER, GcvtArg, my_fcvt, my_gcvt};
@@ -527,6 +529,9 @@ impl Protocol {
     }
 
     fn send_error(&mut self, thd: &mut Thd, errno: u32, text: &[u8], sqlstate: &[u8; 5]) -> Result<(), Reported> {
+        if self.net.vio().is_none() && thd.is_bootstrap_system_thread() {
+            log_err!(ERROR_LEVEL, EE_NET_SEND_ERROR_IN_BOOTSTRAP, errno, text);
+        }
         let mut packet = vec![255];
         packet.extend_from_slice(&(errno as u16).to_le_bytes());
         if self.has_client_capability(CLIENT_PROTOCOL_41) {

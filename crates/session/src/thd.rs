@@ -36,6 +36,27 @@ pub enum CheckFields {
     ErrorForNull,
 }
 
+/// `enum_thread_type`: whose the session is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThreadType {
+    #[default]
+    NonSystem,
+    SlaveIo,
+    SlaveSql,
+    NdbclusterBinlog,
+    EventScheduler,
+    EventWorker,
+    InfoRepository,
+    SlaveWorker,
+    CompressGtidTable,
+    Background,
+    DdInitialize,
+    DdRestart,
+    ServerInitialize,
+    InitFile,
+    ServerUpgrade,
+}
+
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
 /// `LOCK_thd_data` and what it protects.
@@ -93,6 +114,15 @@ impl ThdShared {
             start_time: AtomicU64::new(0),
             system_thread: false,
             data: Mutex::default(),
+        }
+    }
+
+    /// The session of a thread of the server.
+    pub fn new_system(thread_id: u32) -> ThdShared {
+        ThdShared {
+            system_thread: true,
+            command: AtomicU8::new(EnumServerCommand::Sleep as u8),
+            ..ThdShared::new(thread_id)
         }
     }
 
@@ -200,6 +230,7 @@ pub struct Thd {
     /// `lc_messages`, as the short name of `errors::LANGUAGES`.
     pub message_language: &'static str,
     pub security_ctx: SecurityContext,
+    pub system_thread: ThreadType,
     /// The `SERVER_STATUS_…` bits of the next OK or EOF packet.
     pub server_status: u32,
     /// In a stored function or a trigger when it is not 0.
@@ -309,6 +340,7 @@ impl Thd {
             handlers: Vec::new(),
             slots: HashMap::new(),
             security_ctx: SecurityContext::default(),
+            system_thread: ThreadType::NonSystem,
             server_status: SERVER_STATUS_AUTOCOMMIT,
             in_sub_stmt: 0,
             in_stored_program: false,
@@ -333,6 +365,15 @@ impl Thd {
             strict_error_handler: false,
             connection_attributes: Vec::new(),
         }
+    }
+
+    pub fn is_dd_system_thread(&self) -> bool {
+        matches!(self.system_thread, ThreadType::DdInitialize | ThreadType::DdRestart)
+    }
+
+    /// The statement comes from the server itself or from `--init-file`: nobody reads its answer.
+    pub fn is_bootstrap_system_thread(&self) -> bool {
+        self.is_dd_system_thread() || matches!(self.system_thread, ThreadType::ServerInitialize | ThreadType::InitFile)
     }
 
     /// `in_active_multi_stmt_transaction`

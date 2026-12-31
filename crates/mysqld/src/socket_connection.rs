@@ -1,33 +1,94 @@
 // Copyright (c) 2013, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/conn_handler/socket_connection.cc, vio/viosocket.cc.
+// Ported from MySQL 9.7.4, sql/conn_handler/socket_connection.cc, sql/mysqld.cc (network_init, check_bind_address_has_valid_value),
+// sql/net_ns.cc, vio/viosocket.cc.
 
 //! The sockets that the server listens on, and `Vio` on a socket.
 
-use crate::sys::poll_readable;
+use crate::sys;
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, WARNING_LEVEL, log_err, my_strerror};
 use errors::*;
 use protocol::{Vio, VioType};
 use session::GLOBAL;
+use session::mysqld_options::OPT;
+use session::status_vars::GLOBAL_STATUS;
+use session::sys_vars_hooks::text_of;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-fn message(code: u32, args: &[Arg]) -> String {
-    String::from_utf8_lossy(&format(text(code), args)).into_owned()
+const MAX_ACCEPT_RETRY: u32 = 10;
+
+fn errno(e: &io::Error) -> i32 {
+    e.raw_os_error().unwrap_or(0)
 }
 
-enum Listener {
+/// `Bind_address_info`
+struct BindAddress {
+    address: String,
+    /// Empty: the one the server was started in.
+    network_namespace: String,
+}
+
+fn check_address_is_wildcard(address: &str) -> bool {
+    // The C++ compares as many characters as the address has.
+    ["*", "::", "0.0.0.0"].iter().any(|w| w.starts_with(address))
+}
+
+/// `parse_address_string`: `ADDRESS` or `ADDRESS/NAMESPACE`.
+fn parse_address_string(text: &str) -> Option<BindAddress> {
+    let (address, namespace) = text.split_once('/').unwrap_or((text, "-"));
+    if address.is_empty() || namespace.is_empty() {
+        return None;
+    }
+    let namespace = if text.contains('/') { namespace } else { "" };
+    if !namespace.is_empty() && check_address_is_wildcard(address) {
+        log_err!(ERROR_LEVEL, ER_NETWORK_NAMESPACE_NOT_ALLOWED_FOR_WILDCARD_ADDRESS);
+        return None;
+    }
+    Some(BindAddress {
+        address: address.into(),
+        network_namespace: namespace.into(),
+    })
+}
+
+/// `check_bind_address_has_valid_value`: a list, in which no address stands for all of them.
+fn bind_addresses(list: &str) -> Option<Vec<BindAddress>> {
+    let parts: Vec<&str> = list.split(',').collect();
+    if let [first, .., _] = parts[..]
+        && !first.is_empty()
+        && parts[..parts.len() - 1].iter().any(|p| check_address_is_wildcard(p))
+    {
+        log_err!(ERROR_LEVEL, ER_WILDCARD_NOT_ALLOWED_FOR_MULTIADDRESS_BIND);
+        return None;
+    }
+    if parts.len() > 1 && check_address_is_wildcard(parts[parts.len() - 1]) {
+        return None;
+    }
+    parts.into_iter().map(parse_address_string).collect()
+}
+
+enum Socket {
     Tcp(TcpListener),
     Unix(UnixListener),
 }
 
+impl AsRawFd for Socket {
+    fn as_raw_fd(&self) -> i32 {
+        match self {
+            Socket::Tcp(s) => s.as_raw_fd(),
+            Socket::Unix(s) => s.as_raw_fd(),
+        }
+    }
+}
+
 /// `Mysqld_socket_listener`
 pub struct MysqldSocketListener {
-    sockets: Vec<Listener>,
+    sockets: Vec<Socket>,
     unix_sockname: Option<String>,
     /// Whoever writes to the other end stops the server.
     abort: UnixStream,
@@ -35,75 +96,209 @@ pub struct MysqldSocketListener {
 }
 
 /// `Unix_socket::create_lockfile`: the file holds the number of the process that listens.
-fn create_lockfile(sockname: &str) -> Result<(), String> {
+fn create_lockfile(sockname: &str) -> Result<(), Logged> {
     let path = format!("{sockname}.lock");
+    let fail = |code: u32| {
+        log_err!(ERROR_LEVEL, code, &path);
+        Logged
+    };
     let own = std::process::id();
     for _ in 0..3 {
         match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
             Ok(mut file) => {
-                let written = writeln!(file, "{own}").and_then(|()| file.sync_all());
-                return written.map_err(|_| message(ER_CONN_UNIX_LOCK_FILE_CANT_WRITE, &[(&path).into()]));
+                let written = writeln!(file, "{own}").map_err(|e| (ER_CONN_UNIX_LOCK_FILE_CANT_WRITE, e));
+                let synced = written.and_then(|()| file.sync_all().map_err(|e| (ER_CONN_UNIX_LOCK_FILE_CANT_SYNC, e)));
+                return synced.map_err(|(code, e)| {
+                    log_err!(ERROR_LEVEL, code, &path, errno(&e));
+                    let _ = fs::remove_file(&path);
+                    Logged
+                });
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(message(ER_CONN_UNIX_LOCK_FILE_CANT_CREATE, &[(&path).into()])),
+            Err(_) => return Err(fail(ER_CONN_UNIX_LOCK_FILE_CANT_CREATE)),
         }
-        let holder =
-            fs::read_to_string(&path).map_err(|_| message(ER_CONN_UNIX_LOCK_FILE_CANT_READ, &[(&path).into()]))?;
-        let Ok(pid) = holder.trim().parse::<u32>() else {
-            return Err(message(ER_CONN_UNIX_LOCK_FILE_EMPTY, &[(&path).into()]));
+        let mut file = fs::File::open(&path).map_err(|_| fail(ER_CONN_UNIX_LOCK_FILE_CANT_OPEN))?;
+        let mut holder = [0; 7];
+        let len = file
+            .read(&mut holder)
+            .map_err(|_| fail(ER_CONN_UNIX_LOCK_FILE_CANT_READ))?;
+        if len == 0 {
+            return Err(fail(ER_CONN_UNIX_LOCK_FILE_EMPTY));
+        }
+        let digits = holder.iter().take_while(|c| c.is_ascii_digit()).count();
+        let pid = std::str::from_utf8(&holder[..digits]).ok().and_then(|t| t.parse().ok());
+        let Some(pid) = pid.filter(|&p| p > 0) else {
+            return Err(fail(ER_CONN_UNIX_LOCK_FILE_PIDLESS));
         };
-        if pid != own && fs::exists(format!("/proc/{pid}")).unwrap_or(true) {
-            return Err(message(ER_CONN_UNIX_PID_CLAIMED_SOCKET_FILE, &[pid.into()]));
+        if pid != own && pid != std::os::unix::process::parent_id() && sys::process_exists(pid) {
+            log_err!(ERROR_LEVEL, ER_CONN_UNIX_PID_CLAIMED_SOCKET_FILE, pid);
+            return Err(Logged);
         }
         // Its process is gone.
-        fs::remove_file(&path).map_err(|_| message(ER_CONN_UNIX_LOCK_FILE_CANT_DELETE, &[(&path).into()]))?;
+        fs::remove_file(&path).map_err(|e| {
+            log_err!(ERROR_LEVEL, ER_CONN_UNIX_LOCK_FILE_CANT_DELETE, &path, errno(&e));
+            Logged
+        })?;
     }
-    Err(message(ER_CONN_UNIX_LOCK_FILE_GIVING_UP, &[(&path).into()]))
+    Err(fail(ER_CONN_UNIX_LOCK_FILE_GIVING_UP))
 }
 
-fn listen_tcp(address: &str, port: u16) -> io::Result<TcpListener> {
-    if address == "*" {
-        // Both families on one socket, or IPv4 where there is no IPv6.
-        return TcpListener::bind(("::", port)).or_else(|_| TcpListener::bind(("0.0.0.0", port)));
+/// `Unix_socket::get_listener_socket`
+fn listen_unix(name: &str, backlog: i32) -> Result<UnixListener, Logged> {
+    const LONGEST: usize = 107;
+    if name.len() > LONGEST {
+        log_err!(ERROR_LEVEL, ER_CONN_UNIX_PATH_TOO_LONG, LONGEST, name);
+        return Err(Logged);
     }
-    TcpListener::bind((address, port))
+    create_lockfile(name).inspect_err(|_| log_err!(ERROR_LEVEL, ER_CONN_UNIX_LOCK_FILE_FAIL))?;
+    let _ = fs::remove_file(name);
+    let bound =
+        UnixListener::bind(name).and_then(|s| fs::set_permissions(name, Permissions::from_mode(0o777)).map(|()| s));
+    let socket = bound.map_err(|e| {
+        log_err!(ERROR_LEVEL, ER_CONN_UNIX_NO_BIND_NO_START, &my_strerror(&e));
+        log_err!(ERROR_LEVEL, ER_CONN_UNIX_IS_THERE_ANOTHER_USING_SOCKET, name);
+        let _ = fs::remove_file(format!("{name}.lock"));
+        Logged
+    })?;
+    if let Err(e) = sys::listen(&socket, backlog) {
+        log_err!(WARNING_LEVEL, ER_CONN_UNIX_LISTEN_FAILED, errno(&e));
+    }
+    Ok(socket)
+}
+
+/// Does something in another network namespace.
+fn in_namespace<T>(namespace: &str, what: impl FnOnce() -> T) -> Result<T, Logged> {
+    if namespace.is_empty() {
+        return Ok(what());
+    }
+    let fail = |e: io::Error| {
+        let error = my_strerror(&e);
+        log_err!(ERROR_LEVEL, ER_SETNS_FAILED, &error);
+        Logged
+    };
+    let own = fs::File::open("/proc/self/ns/net").map_err(fail)?;
+    let path = format!("/var/run/netns/{namespace}");
+    let other = fs::File::open(&path).map_err(|_| {
+        log_err!(ERROR_LEVEL, ER_UNKNOWN_NETWORK_NAMESPACE, namespace);
+        Logged
+    })?;
+    sys::set_network_namespace(&other).map_err(fail)?;
+    let done = what();
+    sys::set_network_namespace(&own).map_err(fail)?;
+    Ok(done)
+}
+
+/// `TCP_socket::get_listener_socket`
+fn listen_tcp(at: &BindAddress, port: u32, backlog: i32) -> Result<TcpListener, Logged> {
+    log_err!(INFORMATION_LEVEL, ER_CONN_TCP_ADDRESS, &at.address, port);
+    let resolve = |address: &str| {
+        (address, port as u16)
+            .to_socket_addrs()
+            .map(Iterator::collect::<Vec<_>>)
+    };
+    let mut address = at.address.as_str();
+    if address == "*" {
+        // The standard library does not make a socket without binding it; port 0 is any free one.
+        address = match TcpListener::bind(("::", 0)) {
+            Ok(_) => {
+                log_err!(INFORMATION_LEVEL, ER_CONN_TCP_IPV6_AVAILABLE);
+                "::"
+            }
+            Err(_) => {
+                log_err!(INFORMATION_LEVEL, ER_CONN_TCP_IPV6_UNAVAILABLE);
+                "0.0.0.0"
+            }
+        };
+    }
+    let found = in_namespace(&at.network_namespace, || resolve(address))?.map_err(|e| {
+        log_err!(ERROR_LEVEL, ER_CONN_TCP_ERROR_WITH_STRERROR, &my_strerror(&e));
+        log_err!(ERROR_LEVEL, ER_CONN_TCP_CANT_RESOLVE_HOSTNAME);
+        Logged
+    })?;
+    for ip in &found {
+        log_err!(
+            INFORMATION_LEVEL,
+            ER_CONN_TCP_RESOLVE_INFO,
+            address,
+            &ip.ip().to_string()
+        );
+    }
+    let first = found.iter().find(|a| a.is_ipv4()).or(found.first()).ok_or(Logged)?;
+    log_err!(INFORMATION_LEVEL, ER_CONN_TCP_CREATED, &first.ip().to_string());
+    let socket = bind_with_retries(at, *first)?;
+    sys::listen(&socket, backlog).map_err(|e| {
+        log_err!(ERROR_LEVEL, ER_CONN_TCP_START_FAIL, &my_strerror(&e));
+        log_err!(ERROR_LEVEL, ER_CONN_TCP_LISTEN_FAIL, errno(&e));
+        Logged
+    })?;
+    Ok(socket)
+}
+
+/// Waits up to `port_open_timeout` for another server to leave the port, longer each time.
+fn bind_with_retries(at: &BindAddress, address: SocketAddr) -> Result<TcpListener, Logged> {
+    let (mut waited, mut retry) = (0, 1);
+    loop {
+        let e = match in_namespace(&at.network_namespace, || TcpListener::bind(address))? {
+            Ok(socket) => return Ok(socket),
+            Err(e) => e,
+        };
+        if e.kind() != io::ErrorKind::AddrInUse || waited >= OPT.port_open_timeout.get() {
+            log_err!(ERROR_LEVEL, ER_CONN_TCP_BIND_FAIL, &my_strerror(&e));
+            log_err!(
+                ERROR_LEVEL,
+                ER_CONN_TCP_IS_THERE_ANOTHER_USING_PORT,
+                u32::from(address.port())
+            );
+            return Err(Logged);
+        }
+        log_err!(INFORMATION_LEVEL, ER_CONN_TCP_BIND_RETRY, GLOBAL.port.get());
+        let wait = retry * retry / 3 + 1;
+        std::thread::sleep(Duration::from_secs(wait.into()));
+        waited += wait;
+        retry += 1;
+    }
 }
 
 impl MysqldSocketListener {
-    /// `setup_listener`: opens the sockets that the variables name.
-    pub fn setup() -> Result<MysqldSocketListener, String> {
+    /// `network_init`, `setup_listener`: opens the sockets that the variables name.
+    pub fn setup() -> Result<MysqldSocketListener, Logged> {
         let mut sockets = Vec::new();
-        let port = GLOBAL.port.get() as u16;
-        if !GLOBAL.skip_networking.get() {
-            let addresses = GLOBAL.bind_address.get();
-            let addresses = String::from_utf8_lossy(addresses.as_deref().unwrap_or(b"*")).into_owned();
-            for address in addresses.split(',').map(str::trim) {
-                let socket = listen_tcp(address, port).map_err(|e| {
-                    let fail = message(ER_CONN_TCP_BIND_FAIL, &[(&e.to_string()).into()]);
-                    let again = message(ER_CONN_TCP_IS_THERE_ANOTHER_USING_PORT, &[u32::from(port).into()]);
-                    format!("{fail}\n{again}")
-                })?;
-                sockets.push(Listener::Tcp(socket));
+        let backlog = GLOBAL.back_log.get() as i32;
+        let networking = !GLOBAL.skip_networking.get();
+        let list = GLOBAL.bind_address.get().map_or("*".into(), |a| text_of(Some(a)));
+        let Some(addresses) = bind_addresses(&list) else {
+            log_err!(ERROR_LEVEL, ER_INVALID_VALUE_OF_BIND_ADDRESSES, &list);
+            return Err(Logged);
+        };
+        let mut open = |at: BindAddress, port: u32| {
+            let socket = listen_tcp(&at, port, backlog)?;
+            sockets.push(Socket::Tcp(socket));
+            Ok(())
+        };
+        if networking {
+            let port = GLOBAL.port.get();
+            if port != 0 {
+                for at in addresses {
+                    open(at, port)?;
+                }
             }
         }
         let mut unix_sockname = None;
         if let Some(name) = GLOBAL.socket.get().filter(|s| !s.is_empty()) {
-            let name = String::from_utf8_lossy(&name).into_owned();
-            create_lockfile(&name).map_err(|e| format!("{e}\n{}", text(ER_CONN_UNIX_LOCK_FILE_FAIL)))?;
-            let _ = fs::remove_file(&name);
-            let socket = UnixListener::bind(&name)
-                .and_then(|s| fs::set_permissions(&name, Permissions::from_mode(0o777)).map(|()| s))
-                .map_err(|e| message(ER_CONN_UNIX_NO_BIND_NO_START, &[(&e.to_string()).into()]))?;
-            sockets.push(Listener::Unix(socket));
+            let name = text_of(Some(name));
+            sockets.push(Socket::Unix(listen_unix(&name, backlog)?));
             unix_sockname = Some(name);
         }
         for socket in &sockets {
             let _ = match socket {
-                Listener::Tcp(s) => s.set_nonblocking(true),
-                Listener::Unix(s) => s.set_nonblocking(true),
+                Socket::Tcp(s) => s.set_nonblocking(true),
+                Socket::Unix(s) => s.set_nonblocking(true),
             };
         }
-        let (abort, handle) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let (abort, handle) = UnixStream::pair().map_err(|e| {
+            log_err!(ERROR_LEVEL, ER_CONN_SOCKET_SELECT_FAILED, errno(&e));
+            Logged
+        })?;
         Ok(MysqldSocketListener {
             sockets,
             unix_sockname,
@@ -116,24 +311,52 @@ impl MysqldSocketListener {
     pub fn accept(&self) -> Option<SocketVio> {
         loop {
             let mut fds = vec![self.abort.as_raw_fd()];
-            fds.extend(self.sockets.iter().map(|s| match s {
-                Listener::Tcp(s) => s.as_raw_fd(),
-                Listener::Unix(s) => s.as_raw_fd(),
-            }));
-            for i in poll_readable(&fds) {
-                let i = i.checked_sub(1)?;
-                let stream = match &self.sockets[i] {
-                    Listener::Tcp(s) => s.accept().map(|(s, _)| Stream::Tcp(s)),
-                    Listener::Unix(s) => s.accept().map(|(s, _)| Stream::Unix(s)),
-                };
-                // Another client may have been faster to leave than we to accept: MySQL counts it and goes on, too.
-                match stream.and_then(SocketVio::new) {
+            fds.extend(self.sockets.iter().map(AsRawFd::as_raw_fd));
+            let ready = match sys::poll_readable(&fds) {
+                Ok(ready) => ready,
+                Err(e) => {
+                    if GLOBAL_STATUS.connection_errors_select.get() == 0 {
+                        log_err!(ERROR_LEVEL, ER_CONN_SOCKET_SELECT_FAILED, errno(&e));
+                    }
+                    GLOBAL_STATUS.connection_errors_select.add(1);
+                    continue;
+                }
+            };
+            for i in ready {
+                let from = &self.sockets[i.checked_sub(1)?];
+                match accept_connection(from).and_then(SocketVio::new) {
                     Ok(vio) => return Some(vio),
-                    Err(_) => continue,
+                    // Another client may have been faster to leave than we to accept.
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(e) => {
+                        if GLOBAL_STATUS.connection_errors_accept.get() & 255 == 0 {
+                            log_err!(ERROR_LEVEL, ER_CONN_SOCKET_ACCEPT_FAILED, &my_strerror(&e));
+                        }
+                        GLOBAL_STATUS.connection_errors_accept.add(1);
+                        if matches!(e.raw_os_error(), Some(libc::ENFILE | libc::EMFILE)) {
+                            // Until somebody has closed a file.
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+fn accept_connection(socket: &Socket) -> io::Result<Stream> {
+    let mut last = io::Error::from(io::ErrorKind::WouldBlock);
+    for _ in 0..MAX_ACCEPT_RETRY {
+        let accepted = match socket {
+            Socket::Tcp(s) => s.accept().map(|(s, _)| Stream::Tcp(s)),
+            Socket::Unix(s) => s.accept().map(|(s, _)| Stream::Unix(s)),
+        };
+        match accepted {
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => last = e,
+            done => return done,
+        }
+    }
+    Err(last)
 }
 
 impl Drop for MysqldSocketListener {

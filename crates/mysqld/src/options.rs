@@ -94,6 +94,12 @@ pub fn handle_early_options(words: &mut Vec<Word>) -> Result<(), ExitCode> {
     Ok(())
 }
 
+/// `my_error` where there is no session: what the client would be told goes to the log.
+pub fn log_my_error(code: u32, args: &[Arg]) {
+    let message = format(text(code), args);
+    log_err!(ERROR_LEVEL, ER_SERVER_NO_SESSION_TO_SEND_TO, code, &message);
+}
+
 pub fn set_text(cell: &session::sys_vars::CellStr, text: &str) {
     cell.set(Some(text.as_bytes().into()));
 }

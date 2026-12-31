@@ -7,7 +7,9 @@
 
 #![allow(unsafe_code)]
 
-use std::os::fd::RawFd;
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 
 fn signal_set(signals: &[i32]) -> libc::sigset_t {
     // SAFETY: a sigset_t is plain data, and sigemptyset makes it valid.
@@ -118,7 +120,7 @@ pub fn set_umask() {
 }
 
 /// Waits until one of the sockets has something to accept or read; returns their places.
-pub fn poll_readable(fds: &[RawFd]) -> Vec<usize> {
+pub fn poll_readable(fds: &[RawFd]) -> io::Result<Vec<usize>> {
     let mut polled: Vec<libc::pollfd> = fds
         .iter()
         .map(|&fd| libc::pollfd {
@@ -128,7 +130,39 @@ pub fn poll_readable(fds: &[RawFd]) -> Vec<usize> {
         })
         .collect();
     // SAFETY: the pointer and the length are those of the vector.
-    unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, -1) };
+    if unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, -1) } < 0 {
+        let e = io::Error::last_os_error();
+        return if e.kind() == io::ErrorKind::Interrupted {
+            Ok(Vec::new())
+        } else {
+            Err(e)
+        };
+    }
     let ready = polled.iter().enumerate().filter(|(_, p)| p.revents != 0);
-    ready.map(|(i, _)| i).collect()
+    Ok(ready.map(|(i, _)| i).collect())
+}
+
+/// Sets how many clients may wait to be accepted: the standard library listens with a number of its own, and Linux takes
+/// the last one.
+pub fn listen(socket: &impl AsRawFd, backlog: i32) -> io::Result<()> {
+    // SAFETY: takes numbers only; the socket is open as long as it is borrowed.
+    match unsafe { libc::listen(socket.as_raw_fd(), backlog) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// `kill(pid, 0)`: there is such a process, and it is one of the same user.
+pub fn process_exists(pid: u32) -> bool {
+    // SAFETY: takes numbers only, and signal 0 is none.
+    libc::pid_t::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) } == 0)
+}
+
+/// `setns`: this thread's sockets are made in that network namespace from now on.
+pub fn set_network_namespace(namespace: &File) -> io::Result<()> {
+    // SAFETY: takes numbers only; the file is open as long as it is borrowed.
+    match unsafe { libc::setns(namespace.as_raw_fd(), libc::CLONE_NEWNET) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }

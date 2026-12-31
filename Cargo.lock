@@ -193,6 +193,7 @@ dependencies = [
 name = "protocol"
 version = "0.0.0"
 dependencies = [
+ "error_log",
  "errors",
  "handler",
  "miniz_oxide",

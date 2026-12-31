@@ -30,6 +30,7 @@ pub mod sys_vars_hooks;
 pub mod system_variables;
 mod thd;
 pub mod thd_manager;
+pub mod uuid;
 
 pub use command::EnumServerCommand;
 pub use errors;
