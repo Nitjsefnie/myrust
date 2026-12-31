@@ -412,7 +412,12 @@ macro_rules! by_class {
             ItemKind::Func($f) => $func,
             ItemKind::Literal(Literal { value: $v, .. }) => $value,
             ItemKind::HexBin(s) => {
-                let v = CachedValue::Int(hex_to_int($cx, s));
+                // Dates and times are read from its bytes as text, numbers from those of the number.
+                let v = if matches!($what, "val_date" | "val_datetime" | "val_time") {
+                    CachedValue::String(s.clone())
+                } else {
+                    CachedValue::Int(hex_to_int($cx, s))
+                };
                 let $v = &v;
                 $value
             }
@@ -432,7 +437,7 @@ macro_rules! by_class {
                 $recurse
             }
             ItemKind::Cache(c) => {
-                $cx.fill_cache(c)?;
+                $cx.fill_cache($base, c)?;
                 let held = c.value.borrow();
                 let $kept = held.as_ref().expect("the cache was filled");
                 $cached
@@ -555,9 +560,9 @@ impl EvalContext<'_> {
     }
 
     /// `cache_value`
-    pub fn fill_cache(&mut self, c: &ItemCache) -> Result<(), Reported> {
+    pub fn fill_cache(&mut self, me: &ItemBase, c: &ItemCache) -> Result<(), Reported> {
         if c.value.borrow().is_none() {
-            let v = self.val_native(c.example)?;
+            let v = self.val_as(c.example, me.data_type, me.result_type())?;
             *c.value.borrow_mut() = Some(v);
         }
         Ok(())
@@ -621,7 +626,9 @@ impl EvalContext<'_> {
             ItemKind::Null => Ok(true),
             ItemKind::Literal(l) => Ok(matches!(l.value, CachedValue::Null)),
             ItemKind::HexBin(_) => Ok(false),
-            ItemKind::Ref(r) if matches!(r.kind, RefKind::Direct) => self.is_null(items.ref_item(r)),
+            ItemKind::Ref(r) if matches!(r.kind, RefKind::Direct | RefKind::Aggregate) => {
+                self.is_null(items.ref_item(r))
+            }
             ItemKind::Row(_) => Ok(false),
             _ => Ok(matches!(self.val_native(id)?, CachedValue::Null)),
         }
@@ -629,14 +636,18 @@ impl EvalContext<'_> {
 
     /// `Item::evaluate`: the value in the type of the item.
     pub fn val_native(&mut self, id: ItemId) -> Result<CachedValue, Reported> {
-        let items = self.items;
-        let item = &items[id];
-        let v = match item.base.data_type {
+        let item = &self.items[id];
+        self.val_as(id, item.base.data_type, item.result_type())
+    }
+
+    /// The value in a type of the caller's choice.
+    fn val_as(&mut self, id: ItemId, data_type: FieldType, result_type: ItemResult) -> Result<CachedValue, Reported> {
+        let v = match data_type {
             FieldType::Date | FieldType::Newdate => self.val_date(id, 0)?.map(CachedValue::Date),
             FieldType::Time => self.val_time(id)?.map(CachedValue::Time),
             FieldType::Datetime | FieldType::Timestamp => self.val_datetime(id, 0)?.map(CachedValue::Datetime),
             FieldType::Bit => self.val_native_string(id)?,
-            _ => match item.result_type() {
+            _ => match result_type {
                 ItemResult::Int => self.val_int(id)?.map(CachedValue::Int),
                 ItemResult::Real => self.val_real(id)?.map(CachedValue::Real),
                 ItemResult::Decimal => self.val_decimal(id)?.map(CachedValue::Decimal),

@@ -3,19 +3,407 @@
 
 //! The functions that are called by name. A function that has syntax of its own is made by the resolver from its parse tree node.
 
-use crate::{FuncImpl, Item, ItemId, ResolveContext};
-use session::Reported;
+use crate::item_cmpfunc::*;
+use crate::*;
+use handler::FieldType;
+use mysys::my_time::{MysqlTimeStatus, TimestampType};
+use session::sql_time::*;
+use session::{Reported, Thd};
 
-/// One line of `func_array`: how many arguments it takes, and how it is made.
+/// How many arguments a function takes beside its least and greatest number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Args {
+    Any,
+    Odd,
+    Even,
+    /// Any, but only a view of the server itself may call it (`SQL_FN_INTERNAL`).
+    Internal,
+}
+
+/// `MAX_ARGLIST_SIZE`
+const MANY: usize = u32::MAX as usize;
+
+/// One line of `func_array`: how many arguments it takes, and how it is made. `None`: it is not ported yet.
 pub struct Builder {
     pub name: &'static str,
     pub min_args: usize,
     pub max_args: usize,
-    pub make: fn() -> Box<dyn FuncImpl>,
+    pub args: Args,
+    pub make: Option<fn() -> Box<dyn FuncImpl>>,
+}
+
+const fn line(
+    name: &'static str,
+    min_args: usize,
+    max_args: usize,
+    args: Args,
+    make: Option<fn() -> Box<dyn FuncImpl>>,
+) -> Builder {
+    Builder {
+        name,
+        min_args,
+        max_args,
+        args,
+        make,
+    }
 }
 
 /// Sorted by name; names in lower case.
-static FUNC_ARRAY: &[Builder] = &[];
+#[rustfmt::skip]
+static FUNC_ARRAY: &[Builder] = &[
+    line("abs", 1, 1, Args::Any, None),
+    line("acos", 1, 1, Args::Any, None),
+    line("addtime", 2, 2, Args::Any, None),
+    line("aes_decrypt", 2, 6, Args::Any, None),
+    line("aes_encrypt", 2, 6, Args::Any, None),
+    line("any_value", 1, 1, Args::Any, Some(|| Box::new(ItemFuncCoalesce("any_value")))),
+    line("asin", 1, 1, Args::Any, None),
+    line("atan", 1, 2, Args::Any, None),
+    line("atan2", 1, 2, Args::Any, None),
+    line("benchmark", 2, 2, Args::Any, None),
+    line("bin", 1, 1, Args::Any, None),
+    line("bin_to_uuid", 1, 2, Args::Any, None),
+    line("bit_count", 1, 1, Args::Any, None),
+    line("bit_length", 1, 1, Args::Any, None),
+    line("can_access_column", 3, 3, Args::Internal, None),
+    line("can_access_database", 1, 1, Args::Internal, None),
+    line("can_access_event", 1, 1, Args::Internal, None),
+    line("can_access_resource_group", 1, 1, Args::Internal, None),
+    line("can_access_routine", 5, 5, Args::Internal, None),
+    line("can_access_table", 2, 2, Args::Internal, None),
+    line("can_access_trigger", 2, 2, Args::Internal, None),
+    line("can_access_user", 2, 2, Args::Internal, None),
+    line("can_access_view", 4, 4, Args::Internal, None),
+    line("ceil", 1, 1, Args::Any, None),
+    line("ceiling", 1, 1, Args::Any, None),
+    line("char_length", 1, 1, Args::Any, None),
+    line("character_length", 1, 1, Args::Any, None),
+    line("coercibility", 1, 1, Args::Any, None),
+    line("compress", 1, 1, Args::Any, None),
+    line("concat", 1, MANY, Args::Any, None),
+    line("concat_ws", 2, MANY, Args::Any, None),
+    line("connection_id", 0, 0, Args::Any, None),
+    line("conv", 3, 3, Args::Any, None),
+    line("convert_cpu_id_mask", 1, 1, Args::Internal, None),
+    line("convert_interval_to_user_interval", 2, 2, Args::Internal, None),
+    line("convert_tz", 3, 3, Args::Any, None),
+    line("cos", 1, 1, Args::Any, None),
+    line("cot", 1, 1, Args::Any, None),
+    line("crc32", 1, 1, Args::Any, None),
+    line("current_role", 0, 0, Args::Any, None),
+    line("current_role_in", 1, 1, Args::Any, None),
+    line("current_user_in", 1, 1, Args::Any, None),
+    line("date_format", 2, 2, Args::Any, None),
+    line("datediff", 2, 2, Args::Any, None),
+    line("dayname", 1, 1, Args::Any, None),
+    line("dayofmonth", 1, 1, Args::Any, None),
+    line("dayofweek", 1, 1, Args::Any, None),
+    line("dayofyear", 1, 1, Args::Any, None),
+    line("degrees", 1, 1, Args::Any, None),
+    line("elt", 2, MANY, Args::Any, None),
+    line("etag", 1, MANY, Args::Any, None),
+    line("exp", 1, 1, Args::Any, None),
+    line("export_set", 3, 5, Args::Any, None),
+    line("extractvalue", 2, 2, Args::Any, None),
+    line("field", 2, MANY, Args::Any, None),
+    line("find_in_set", 2, 2, Args::Any, None),
+    line("floor", 1, 1, Args::Any, None),
+    line("format_bytes", 1, 1, Args::Any, None),
+    line("format_pico_time", 1, 1, Args::Any, None),
+    line("found_rows", 0, 0, Args::Any, None),
+    line("from_base64", 1, 1, Args::Any, None),
+    line("from_days", 1, 1, Args::Any, None),
+    line("from_unixtime", 1, 2, Args::Any, None),
+    line("from_vector", 1, 1, Args::Any, None),
+    line("get_dd_column_privileges", 3, 3, Args::Internal, None),
+    line("get_dd_create_options", 3, 3, Args::Internal, None),
+    line("get_dd_index_private_data", 2, 2, Args::Internal, None),
+    line("get_dd_index_sub_part_length", 5, 5, Args::Internal, None),
+    line("get_dd_property_key_value", 2, 2, Args::Internal, None),
+    line("get_dd_schema_options", 1, 1, Args::Internal, None),
+    line("get_dd_tablespace_private_data", 2, 2, Args::Internal, None),
+    line("get_jdv_property_key_value", 4, 4, Args::Internal, None),
+    line("get_lock", 2, 2, Args::Any, None),
+    line("greatest", 2, MANY, Args::Any, None),
+    line("gtid_subset", 2, 2, Args::Any, None),
+    line("gtid_subtract", 2, 2, Args::Any, None),
+    line("hex", 1, 1, Args::Any, None),
+    line("icu_version", 0, 0, Args::Any, None),
+    line("ifnull", 2, 2, Args::Any, Some(|| Box::new(ItemFuncCoalesce("ifnull")))),
+    line("inet6_aton", 1, 1, Args::Any, None),
+    line("inet6_ntoa", 1, 1, Args::Any, None),
+    line("inet_aton", 1, 1, Args::Any, None),
+    line("inet_ntoa", 1, 1, Args::Any, None),
+    line("instr", 2, 2, Args::Any, None),
+    line("internal_auto_increment", 9, 10, Args::Internal, None),
+    line("internal_avg_row_length", 8, 9, Args::Internal, None),
+    line("internal_check_time", 8, 9, Args::Internal, None),
+    line("internal_checksum", 8, 9, Args::Internal, None),
+    line("internal_data_free", 8, 9, Args::Internal, None),
+    line("internal_data_length", 8, 9, Args::Internal, None),
+    line("internal_dd_char_length", 4, 4, Args::Internal, None),
+    line("internal_get_comment_or_error", 5, 5, Args::Internal, None),
+    line("internal_get_dd_column_extra", 8, 8, Args::Internal, None),
+    line("internal_get_enabled_role_json", 0, 0, Args::Internal, None),
+    line("internal_get_hostname", 0, 1, Args::Internal, None),
+    line("internal_get_mandatory_roles_json", 0, 0, Args::Internal, None),
+    line("internal_get_partition_nodegroup", 1, 1, Args::Internal, None),
+    line("internal_get_username", 0, 1, Args::Internal, None),
+    line("internal_get_view_warning_or_error", 4, 4, Args::Internal, None),
+    line("internal_index_column_cardinality", 11, 11, Args::Internal, None),
+    line("internal_index_length", 8, 9, Args::Internal, None),
+    line("internal_is_enabled_role", 2, 2, Args::Internal, None),
+    line("internal_is_mandatory_role", 2, 2, Args::Internal, None),
+    line("internal_keys_disabled", 1, 1, Args::Internal, None),
+    line("internal_max_data_length", 8, 9, Args::Internal, None),
+    line("internal_table_rows", 8, 9, Args::Internal, None),
+    line("internal_tablespace_autoextend_size", 4, 4, Args::Internal, None),
+    line("internal_tablespace_data_free", 4, 4, Args::Internal, None),
+    line("internal_tablespace_extent_size", 4, 4, Args::Internal, None),
+    line("internal_tablespace_extra", 4, 4, Args::Internal, None),
+    line("internal_tablespace_free_extents", 4, 4, Args::Internal, None),
+    line("internal_tablespace_id", 4, 4, Args::Internal, None),
+    line("internal_tablespace_initial_size", 4, 4, Args::Internal, None),
+    line("internal_tablespace_logfile_group_name", 4, 4, Args::Internal, None),
+    line("internal_tablespace_logfile_group_number", 4, 4, Args::Internal, None),
+    line("internal_tablespace_maximum_size", 4, 4, Args::Internal, None),
+    line("internal_tablespace_row_format", 4, 4, Args::Internal, None),
+    line("internal_tablespace_status", 4, 4, Args::Internal, None),
+    line("internal_tablespace_total_extents", 4, 4, Args::Internal, None),
+    line("internal_tablespace_type", 4, 4, Args::Internal, None),
+    line("internal_tablespace_version", 4, 4, Args::Internal, None),
+    line("internal_update_time", 8, 9, Args::Internal, None),
+    line("internal_use_terminology_previous", 0, 0, Args::Internal, None),
+    line("is_free_lock", 1, 1, Args::Any, None),
+    line("is_ipv4", 1, 1, Args::Any, None),
+    line("is_ipv4_compat", 1, 1, Args::Any, None),
+    line("is_ipv4_mapped", 1, 1, Args::Any, None),
+    line("is_ipv6", 1, 1, Args::Any, None),
+    line("is_used_lock", 1, 1, Args::Any, None),
+    line("is_uuid", 1, 1, Args::Any, None),
+    line("is_visible_dd_object", 1, 3, Args::Internal, None),
+    line("isnull", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIsnull::new(false)))),
+    line("json_array", 0, MANY, Args::Any, None),
+    line("json_array_append", 3, MANY, Args::Odd, None),
+    line("json_array_insert", 3, MANY, Args::Odd, None),
+    line("json_contains", 2, 3, Args::Any, None),
+    line("json_contains_path", 3, MANY, Args::Any, None),
+    line("json_depth", 1, 1, Args::Any, None),
+    line("json_extract", 2, MANY, Args::Any, None),
+    line("json_insert", 3, MANY, Args::Odd, None),
+    line("json_keys", 1, 2, Args::Any, None),
+    line("json_length", 1, 2, Args::Any, None),
+    line("json_merge", 2, MANY, Args::Any, None),
+    line("json_merge_patch", 2, MANY, Args::Any, None),
+    line("json_merge_preserve", 2, MANY, Args::Any, None),
+    line("json_object", 0, MANY, Args::Even, None),
+    line("json_overlaps", 2, 2, Args::Any, None),
+    line("json_pretty", 1, 1, Args::Any, None),
+    line("json_quote", 1, 1, Args::Any, None),
+    line("json_remove", 2, MANY, Args::Any, None),
+    line("json_replace", 3, MANY, Args::Odd, None),
+    line("json_schema_valid", 2, 2, Args::Any, None),
+    line("json_schema_validation_report", 2, 2, Args::Any, None),
+    line("json_search", 3, MANY, Args::Any, None),
+    line("json_set", 3, MANY, Args::Odd, None),
+    line("json_storage_free", 1, 1, Args::Any, None),
+    line("json_storage_size", 1, 1, Args::Any, None),
+    line("json_type", 1, 1, Args::Any, None),
+    line("json_unquote", 1, 1, Args::Any, None),
+    line("json_valid", 1, 1, Args::Any, None),
+    line("last_day", 1, 1, Args::Any, None),
+    line("last_insert_id", 0, 1, Args::Any, None),
+    line("lcase", 1, 1, Args::Any, None),
+    line("least", 2, MANY, Args::Any, None),
+    line("length", 1, 1, Args::Any, None),
+    line("ln", 1, 1, Args::Any, None),
+    line("load_file", 1, 1, Args::Any, None),
+    line("locate", 2, 3, Args::Any, None),
+    line("log", 1, 2, Args::Any, None),
+    line("log10", 1, 1, Args::Any, None),
+    line("log2", 1, 1, Args::Any, None),
+    line("lower", 1, 1, Args::Any, None),
+    line("lpad", 3, 3, Args::Any, None),
+    line("ltrim", 1, 1, Args::Any, None),
+    line("make_set", 2, MANY, Args::Any, None),
+    line("makedate", 2, 2, Args::Any, None),
+    line("maketime", 3, 3, Args::Any, None),
+    line("master_pos_wait", 2, 4, Args::Any, None),
+    line("mbrcontains", 2, 2, Args::Any, None),
+    line("mbrcoveredby", 2, 2, Args::Any, None),
+    line("mbrcovers", 2, 2, Args::Any, None),
+    line("mbrdisjoint", 2, 2, Args::Any, None),
+    line("mbrequals", 2, 2, Args::Any, None),
+    line("mbrintersects", 2, 2, Args::Any, None),
+    line("mbroverlaps", 2, 2, Args::Any, None),
+    line("mbrtouches", 2, 2, Args::Any, None),
+    line("mbrwithin", 2, 2, Args::Any, None),
+    line("monthname", 1, 1, Args::Any, None),
+    line("name_const", 2, 2, Args::Any, None),
+    line("nullif", 2, 2, Args::Any, Some(|| Box::<ItemFuncNullif>::default())),
+    line("oct", 1, 1, Args::Any, None),
+    line("octet_length", 1, 1, Args::Any, None),
+    line("ord", 1, 1, Args::Any, None),
+    line("period_add", 2, 2, Args::Any, None),
+    line("period_diff", 2, 2, Args::Any, None),
+    line("pi", 0, 0, Args::Any, None),
+    line("pow", 2, 2, Args::Any, None),
+    line("power", 2, 2, Args::Any, None),
+    line("ps_current_thread_id", 0, 0, Args::Any, None),
+    line("ps_thread_id", 1, 1, Args::Any, None),
+    line("quote", 1, 1, Args::Any, None),
+    line("radians", 1, 1, Args::Any, None),
+    line("rand", 0, 1, Args::Any, None),
+    line("random_bytes", 1, 1, Args::Any, None),
+    line("regexp_instr", 2, 6, Args::Any, None),
+    line("regexp_like", 2, 3, Args::Any, None),
+    line("regexp_replace", 3, 6, Args::Any, None),
+    line("regexp_substr", 2, 5, Args::Any, None),
+    line("release_all_locks", 0, 0, Args::Any, None),
+    line("release_lock", 1, 1, Args::Any, None),
+    line("remove_dd_property_key", 2, 2, Args::Internal, None),
+    line("reverse", 1, 1, Args::Any, None),
+    line("roles_graphml", 0, 0, Args::Any, None),
+    line("round", 1, 2, Args::Any, None),
+    line("rpad", 3, 3, Args::Any, None),
+    line("rtrim", 1, 1, Args::Any, None),
+    line("sec_to_time", 1, 1, Args::Any, None),
+    line("sha2", 2, 2, Args::Any, None),
+    line("sign", 1, 1, Args::Any, None),
+    line("sin", 1, 1, Args::Any, None),
+    line("sleep", 1, 1, Args::Any, None),
+    line("soundex", 1, 1, Args::Any, None),
+    line("source_pos_wait", 2, 4, Args::Any, None),
+    line("space", 1, 1, Args::Any, None),
+    line("sqrt", 1, 1, Args::Any, None),
+    line("st_area", 1, 1, Args::Any, None),
+    line("st_asbinary", 1, 2, Args::Any, None),
+    line("st_asgeojson", 1, 3, Args::Any, None),
+    line("st_astext", 1, 2, Args::Any, None),
+    line("st_aswkb", 1, 2, Args::Any, None),
+    line("st_aswkt", 1, 2, Args::Any, None),
+    line("st_buffer", 2, 5, Args::Any, None),
+    line("st_buffer_strategy", 1, 2, Args::Any, None),
+    line("st_centroid", 1, 1, Args::Any, None),
+    line("st_contains", 2, 2, Args::Any, None),
+    line("st_convexhull", 1, 1, Args::Any, None),
+    line("st_crosses", 2, 2, Args::Any, None),
+    line("st_difference", 2, 2, Args::Any, None),
+    line("st_dimension", 1, 1, Args::Any, None),
+    line("st_disjoint", 2, 2, Args::Any, None),
+    line("st_distance", 2, 3, Args::Any, None),
+    line("st_distance_sphere", 2, 3, Args::Any, None),
+    line("st_endpoint", 1, 1, Args::Any, None),
+    line("st_envelope", 1, 1, Args::Any, None),
+    line("st_equals", 2, 2, Args::Any, None),
+    line("st_exteriorring", 1, 1, Args::Any, None),
+    line("st_frechetdistance", 2, 3, Args::Any, None),
+    line("st_geohash", 2, 3, Args::Any, None),
+    line("st_geomcollfromtext", 1, 3, Args::Any, None),
+    line("st_geomcollfromtxt", 1, 3, Args::Any, None),
+    line("st_geomcollfromwkb", 1, 3, Args::Any, None),
+    line("st_geometrycollectionfromtext", 1, 3, Args::Any, None),
+    line("st_geometrycollectionfromwkb", 1, 3, Args::Any, None),
+    line("st_geometryfromtext", 1, 3, Args::Any, None),
+    line("st_geometryfromwkb", 1, 3, Args::Any, None),
+    line("st_geometryn", 2, 2, Args::Any, None),
+    line("st_geometrytype", 1, 1, Args::Any, None),
+    line("st_geomfromgeojson", 1, 3, Args::Any, None),
+    line("st_geomfromtext", 1, 3, Args::Any, None),
+    line("st_geomfromwkb", 1, 3, Args::Any, None),
+    line("st_hausdorffdistance", 2, 3, Args::Any, None),
+    line("st_interiorringn", 2, 2, Args::Any, None),
+    line("st_intersection", 2, 2, Args::Any, None),
+    line("st_intersects", 2, 2, Args::Any, None),
+    line("st_isclosed", 1, 1, Args::Any, None),
+    line("st_isempty", 1, 1, Args::Any, None),
+    line("st_issimple", 1, 1, Args::Any, None),
+    line("st_isvalid", 1, 1, Args::Any, None),
+    line("st_latfromgeohash", 1, 1, Args::Any, None),
+    line("st_latitude", 1, 2, Args::Any, None),
+    line("st_length", 1, 2, Args::Any, None),
+    line("st_linefromtext", 1, 3, Args::Any, None),
+    line("st_linefromwkb", 1, 3, Args::Any, None),
+    line("st_lineinterpolatepoint", 2, 2, Args::Any, None),
+    line("st_lineinterpolatepoints", 2, 2, Args::Any, None),
+    line("st_linestringfromtext", 1, 3, Args::Any, None),
+    line("st_linestringfromwkb", 1, 3, Args::Any, None),
+    line("st_longfromgeohash", 1, 1, Args::Any, None),
+    line("st_longitude", 1, 2, Args::Any, None),
+    line("st_makeenvelope", 2, 2, Args::Any, None),
+    line("st_mlinefromtext", 1, 3, Args::Any, None),
+    line("st_mlinefromwkb", 1, 3, Args::Any, None),
+    line("st_mpointfromtext", 1, 3, Args::Any, None),
+    line("st_mpointfromwkb", 1, 3, Args::Any, None),
+    line("st_mpolyfromtext", 1, 3, Args::Any, None),
+    line("st_mpolyfromwkb", 1, 3, Args::Any, None),
+    line("st_multilinestringfromtext", 1, 3, Args::Any, None),
+    line("st_multilinestringfromwkb", 1, 3, Args::Any, None),
+    line("st_multipointfromtext", 1, 3, Args::Any, None),
+    line("st_multipointfromwkb", 1, 3, Args::Any, None),
+    line("st_multipolygonfromtext", 1, 3, Args::Any, None),
+    line("st_multipolygonfromwkb", 1, 3, Args::Any, None),
+    line("st_numgeometries", 1, 1, Args::Any, None),
+    line("st_numinteriorring", 1, 1, Args::Any, None),
+    line("st_numinteriorrings", 1, 1, Args::Any, None),
+    line("st_numpoints", 1, 1, Args::Any, None),
+    line("st_overlaps", 2, 2, Args::Any, None),
+    line("st_pointatdistance", 2, 2, Args::Any, None),
+    line("st_pointfromgeohash", 2, 2, Args::Any, None),
+    line("st_pointfromtext", 1, 3, Args::Any, None),
+    line("st_pointfromwkb", 1, 3, Args::Any, None),
+    line("st_pointn", 2, 2, Args::Any, None),
+    line("st_polyfromtext", 1, 3, Args::Any, None),
+    line("st_polyfromwkb", 1, 3, Args::Any, None),
+    line("st_polygonfromtext", 1, 3, Args::Any, None),
+    line("st_polygonfromwkb", 1, 3, Args::Any, None),
+    line("st_simplify", 2, 2, Args::Any, None),
+    line("st_srid", 1, 2, Args::Any, None),
+    line("st_startpoint", 1, 1, Args::Any, None),
+    line("st_swapxy", 1, 1, Args::Any, None),
+    line("st_symdifference", 2, 2, Args::Any, None),
+    line("st_touches", 2, 2, Args::Any, None),
+    line("st_transform", 2, 2, Args::Any, None),
+    line("st_union", 2, 2, Args::Any, None),
+    line("st_validate", 1, 1, Args::Any, None),
+    line("st_within", 2, 2, Args::Any, None),
+    line("st_x", 1, 2, Args::Any, None),
+    line("st_y", 1, 2, Args::Any, None),
+    line("statement_digest", 1, 1, Args::Any, None),
+    line("statement_digest_text", 1, 1, Args::Any, None),
+    line("str_to_date", 2, 2, Args::Any, None),
+    line("strcmp", 2, 2, Args::Any, Some(|| Box::<ItemFuncStrcmp>::default())),
+    line("string_to_vector", 1, 1, Args::Any, None),
+    line("substring_index", 3, 3, Args::Any, None),
+    line("subtime", 2, 2, Args::Any, None),
+    line("tan", 1, 1, Args::Any, None),
+    line("time_format", 2, 2, Args::Any, None),
+    line("time_to_sec", 1, 1, Args::Any, None),
+    line("timediff", 2, 2, Args::Any, None),
+    line("to_base64", 1, 1, Args::Any, None),
+    line("to_days", 1, 1, Args::Any, None),
+    line("to_seconds", 1, 1, Args::Any, None),
+    line("to_vector", 1, 1, Args::Any, None),
+    line("ucase", 1, 1, Args::Any, None),
+    line("uncompress", 1, 1, Args::Any, None),
+    line("uncompressed_length", 1, 1, Args::Any, None),
+    line("unhex", 1, 1, Args::Any, None),
+    line("unix_timestamp", 0, 1, Args::Any, None),
+    line("updatexml", 3, 3, Args::Any, None),
+    line("upper", 1, 1, Args::Any, None),
+    line("uuid", 0, 0, Args::Any, None),
+    line("uuid_short", 0, 0, Args::Any, None),
+    line("uuid_to_bin", 1, 2, Args::Any, None),
+    line("validate_password_strength", 1, 1, Args::Any, None),
+    line("vector_dim", 1, 1, Args::Any, None),
+    line("vector_to_string", 1, 1, Args::Any, None),
+    line("version", 0, 0, Args::Any, None),
+    line("version_with_update", 0, 0, Args::Any, None),
+    line("wait_for_executed_gtid_set", 1, 2, Args::Any, None),
+    line("weekday", 1, 1, Args::Any, None),
+    line("weekofyear", 1, 1, Args::Any, None),
+    line("yearweek", 1, 2, Args::Any, None),
+];
 
 /// `find_native_function_builder`
 pub fn find_native_function_builder(name: &[u8]) -> Option<&'static Builder> {
@@ -23,17 +411,98 @@ pub fn find_native_function_builder(name: &[u8]) -> Option<&'static Builder> {
     FUNC_ARRAY.binary_search_by(known).ok().map(|i| &FUNC_ARRAY[i])
 }
 
-/// `Create_native_func::create_native`
+/// `Create_func::create_func`: a call of the function, not resolved. `system_view`: the statement is one of the server's own views
+/// (`parsing_system_view`).
 pub fn create_native(
     cx: &mut ResolveContext,
     builder: &Builder,
     name: &[u8],
     args: &[ItemId],
+    system_view: bool,
 ) -> Result<ItemId, Reported> {
-    if !(builder.min_args..=builder.max_args).contains(&args.len()) {
+    if builder.args == Args::Internal && !system_view {
+        return Err(cx.thd.my_error(errors::ER_NO_ACCESS_TO_NATIVE_FCT, &[name.into()]));
+    }
+    let count_fits = match builder.args {
+        Args::Odd => args.len() % 2 == 1,
+        Args::Even => args.len().is_multiple_of(2),
+        _ => true,
+    };
+    if !(builder.min_args..=builder.max_args).contains(&args.len()) || !count_fits {
         return Err(cx
             .thd
             .my_error(errors::ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, &[name.into()]));
     }
-    Ok(cx.items.add(Item::func((builder.make)(), args.iter().copied())))
+    if builder.name == "name_const" {
+        return cx.name_const(args[0], args[1]);
+    }
+    let Some(make) = builder.make else {
+        return Err(cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[name.into()]));
+    };
+    Ok(cx.items.add(Item::func(make(), args.iter().copied())))
+}
+
+/// `create_temporal_literal`: `DATE'2020-01-01'` and the like; `data_type` is DATE, TIME or DATETIME. A text that is none is an error.
+pub fn create_temporal_literal(thd: &mut Thd, text: &SqlString, data_type: FieldType) -> Result<Item, Reported> {
+    let mut dt = MysqlTime::ZERO_DATETIME;
+    let mut status = MysqlTimeStatus::default();
+    let failed = if data_type == FieldType::Time {
+        str_to_time(text.as_bytes(), text.charset(), &mut dt, 0, &mut status)
+    } else {
+        let failed = str_to_datetime(
+            text.as_bytes(),
+            text.charset(),
+            &mut dt,
+            datetime_conversion_flags(thd),
+            &mut status,
+        );
+        propagate_datetime_overflow(thd, &mut status.warnings);
+        failed
+    };
+    let (fits, name) = match data_type {
+        FieldType::Date => (dt.time_type == TimestampType::Date, "DATE"),
+        FieldType::Time => (dt.time_type == TimestampType::Time, "TIME"),
+        _ => (
+            matches!(dt.time_type, TimestampType::Datetime | TimestampType::DatetimeTz),
+            "DATETIME",
+        ),
+    };
+    if failed || !fits || status.warnings != 0 {
+        let shown = ErrConvString::from_bytes(text.as_bytes(), text.charset());
+        return Err(thd.my_error(errors::ER_WRONG_VALUE, &[name.into(), shown.as_bytes().into()]));
+    }
+    check_deprecated_datetime_format(thd, text.charset(), &mut status);
+    let fsp = status.fractional_digits.min(6) as u8;
+    let mut base = ItemBase::default();
+    let value = match data_type {
+        FieldType::Date => {
+            base.set_data_type_date();
+            CachedValue::Date(DateVal::from(&dt))
+        }
+        FieldType::Time => {
+            base.set_data_type_time(fsp);
+            CachedValue::Time(TimeVal::from(&dt))
+        }
+        _ => {
+            convert_time_zone_displacement(thd, &mut dt)?;
+            base.set_data_type_datetime(fsp);
+            CachedValue::Datetime(dt)
+        }
+    };
+    let mut item = Item::literal(base, value);
+    if let ItemKind::Literal(l) = &mut item.kind {
+        l.typed = true;
+    }
+    Ok(item)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_sorted() {
+        assert!(FUNC_ARRAY.windows(2).all(|w| w[0].name < w[1].name));
+        assert!(find_native_function_builder(b"StrCmp").is_some());
+    }
 }

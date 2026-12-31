@@ -152,6 +152,8 @@ pub struct ItemRef {
 pub enum RefKind {
     /// To an expression of the select list or of GROUP BY.
     Direct,
+    /// `Item_aggregate_ref`: to an item of the select list that `split_sum_func` has moved there.
+    Aggregate,
     /// `Item_view_ref`: to a column of a merged view or derived table. NULL when `first_inner_table` is; `inner_map` is that table's bit.
     View {
         first_inner_table: Option<TableId>,
@@ -159,8 +161,6 @@ pub enum RefKind {
     },
     /// `Item_outer_ref`
     Outer,
-    /// `Item_aggregate_ref`
-    Aggregate,
     /// `Item_ref_null_helper`: tells its subquery (`Item_in_subselect`) that it saw a NULL.
     NullHelper(ItemId),
 }

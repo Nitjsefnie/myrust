@@ -509,7 +509,7 @@ impl Resolver<'_> {
                 *item = view_item;
             }
             Found::BaseField(table, i) => {
-                if is_hidden_by_system(&self.table(table).share.fields[i as usize]) {
+                if self.table(table).share.fields[i as usize].is_hidden_by_system() {
                     let name = ident.field_name.clone();
                     return Err(self.bad_field(&name));
                 }

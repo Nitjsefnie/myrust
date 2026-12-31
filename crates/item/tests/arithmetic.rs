@@ -7,33 +7,7 @@ use item::*;
 use session::Thd;
 
 mod common;
-use common::NoNames;
-
-/// The literal as the grammar makes it.
-fn literal(text: &str) -> Item {
-    let quoted = |s: &str| s.trim_matches('\'').as_bytes().to_vec();
-    if text == "NULL" {
-        Item::null()
-    } else if text == "TRUE" {
-        Item::bool(true)
-    } else if let Some(digits) = text.strip_prefix("0x") {
-        Item::hex(digits.as_bytes())
-    } else if let Some(digits) = text.strip_prefix('b') {
-        Item::bin(&quoted(digits))
-    } else if text.starts_with('\'') {
-        Item::string(
-            quoted(text),
-            strings::my_charset_utf8mb4_0900_ai_ci,
-            Derivation::Coercible,
-        )
-    } else if text.contains('e') {
-        Item::float_literal(text.as_bytes()).unwrap()
-    } else if text.contains('.') || text.len() > 20 {
-        Item::decimal_literal(text.as_bytes())
-    } else {
-        Item::int_literal(text.as_bytes(), text.parse::<i64>().is_err())
-    }
-}
+use common::{NoNames, literal};
 
 /// Value, error, warnings, type, length, decimals, and whether it is unsigned: a line of the file without the operands.
 fn evaluate(thd: &mut Thd, a: &str, op: &str, b: &str) -> [String; 7] {

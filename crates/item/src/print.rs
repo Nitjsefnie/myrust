@@ -215,7 +215,7 @@ impl<'a> Printer<'a> {
             self.out.push(b')');
         } else if r.ident.alias_of_expr
             && !matches!(target.kind, ItemKind::Cache(_))
-            && !matches!(r.kind, RefKind::View { .. })
+            && !matches!(r.kind, RefKind::View { .. } | RefKind::Aggregate)
             && r.ident.table_name.is_none()
             && base.item_name.name.is_some()
         {

@@ -89,6 +89,26 @@ pub trait FuncImpl: Send {
     }
     /// `apply_is_true`: it stands where unknown and false are the same.
     fn apply_is_true(&mut self) {}
+    /// `is_non_const_over_literals`: not to be taken for a constant although its arguments are literals, as `NOW()` or a user variable.
+    fn is_non_const_over_literals(&self) -> bool {
+        false
+    }
+    /// `is_bool_func`: it is a condition, and need not be compared with 0 where one is asked for.
+    fn is_bool_func(&self) -> bool {
+        false
+    }
+    /// Turns itself into its negation, if it has one of its own (`negated`).
+    fn negate(&mut self) -> bool {
+        false
+    }
+    /// Which arguments are asked for truth only: `apply_is_true` is called for them before they are resolved.
+    fn condition_args(&self) -> std::ops::Range<usize> {
+        0..0
+    }
+    /// What takes its place once it is resolved (`fix_fields` with another item in `ref`).
+    fn replacement(&self, _cx: &mut ResolveContext, _args: &mut [ItemId]) -> Result<Option<Item>, Reported> {
+        Ok(None)
+    }
     /// `default_data_type`: what a parameter in its place becomes.
     fn default_data_type(&self) -> FieldType {
         if self.base() == Base::Numhybrid {
@@ -326,10 +346,6 @@ pub trait FuncImpl: Send {
                 self.str_op(cx, me, args, &mut buf)?.map(|()| CachedValue::String(buf))
             }
         })
-    }
-
-    fn is_non_const_over_literals(&self) -> bool {
-        false
     }
 
     /// `print`

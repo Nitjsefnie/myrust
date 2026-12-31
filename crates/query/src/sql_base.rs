@@ -69,11 +69,6 @@ pub fn is_infoschema_db(name: &[u8]) -> bool {
     same_name(name, b"information_schema")
 }
 
-/// `Field::is_hidden_by_system`: `DB_ROW_ID` and the columns behind functional indexes.
-pub fn is_hidden_by_system(_field: &handler::Field) -> bool {
-    false
-}
-
 /// `Item_ident::full_name`
 pub fn full_name(ident: &ItemIdent) -> Vec<u8> {
     let mut name = Vec::new();
@@ -740,7 +735,7 @@ impl Resolver<'_> {
     fn is_non_participant_column(&self, column: ColumnPos, using: bool) -> bool {
         self.column_field(column).is_some_and(|(table, i)| {
             let field = &self.table(table).share.fields[i as usize];
-            is_hidden_by_system(field) || (!using && field.flags & FIELD_IS_INVISIBLE != 0)
+            field.is_hidden_by_system() || (!using && field.flags & FIELD_IS_INVISIBLE != 0)
         })
     }
 
@@ -1026,7 +1021,7 @@ impl Resolver<'_> {
                 if let Some((t, i)) = field {
                     let f = &self.table(t).share.fields[i as usize];
                     let named = using.iter().flatten().any(|u| same_name(u, f.field_name.as_bytes()));
-                    if (is_hidden_by_system(f) || f.flags & FIELD_IS_INVISIBLE != 0) && !named {
+                    if f.is_hidden() && !named {
                         continue;
                     }
                 }

@@ -38,11 +38,14 @@
 //!
 //! `items.walk`, `transform`, `compile`, `children`, `real_item`, `eq`, `are_equal`, `is_function_of_type`: see `walk.rs`. They stop at a subquery.
 
+mod aggregate;
+mod arg_comparator;
 mod base;
 mod context;
 mod eval;
 mod func;
 mod item;
+pub mod item_cmpfunc;
 pub mod item_create;
 pub mod item_func;
 mod literal;
@@ -53,6 +56,8 @@ mod resolve;
 mod types;
 mod walk;
 
+pub use aggregate::*;
+pub use arg_comparator::*;
 pub use base::*;
 pub use context::{EvalContext, ExprServices, NameResolver, NoServices, OpenTables, ResolveContext};
 pub use eval::{int_as_double, round_to_i64};

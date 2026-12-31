@@ -165,9 +165,9 @@ impl ItemParam {
                 let mut status = MysqlTimeStatus::default();
                 let mut dt = MysqlTime::ZERO_DATETIME;
                 let failed = if me.data_type == FieldType::Time {
-                    str_to_time(&s, &mut dt, 0, &mut status)
+                    str_to_time(s.as_bytes(), s.charset(), &mut dt, 0, &mut status)
                 } else {
-                    str_to_datetime(&s, &mut dt, 0, &mut status)
+                    str_to_datetime(s.as_bytes(), s.charset(), &mut dt, 0, &mut status)
                 };
                 if !failed && status.warnings == 0 {
                     if dt.time_type == TimestampType::DatetimeTz {

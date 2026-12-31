@@ -9,7 +9,7 @@ use mysys::my_decimal::*;
 use strings::CharsetInfo;
 
 impl Item {
-    fn literal(base: ItemBase, value: CachedValue) -> Item {
+    pub(crate) fn literal(base: ItemBase, value: CachedValue) -> Item {
         Item {
             base: ItemBase { fixed: true, ..base },
             kind: ItemKind::Literal(Literal {
@@ -94,7 +94,7 @@ impl Item {
         Item::literal(base, CachedValue::Real(value))
     }
 
-    /// `Item_string`
+    /// `Item_string`; named after its value.
     pub fn string(value: Vec<u8>, cs: &'static CharsetInfo, derivation: Derivation) -> Item {
         let mut base = ItemBase {
             collation: DTCollation::new(cs, derivation),
@@ -102,6 +102,10 @@ impl Item {
         };
         base.set_data_type_string_32(cs.numchars(&value) as u32);
         base.decimals = DECIMAL_NOT_SPECIFIED;
+        let start = value.iter().position(|&c| cs.isgraph(c)).unwrap_or(value.len());
+        let mut name = SqlString::default();
+        name.copy_converted(&value[start..], cs, strings::my_charset_utf8mb3_general_ci);
+        base.item_name.set(name.as_bytes());
         Item::literal(base, CachedValue::String(SqlString::from_vec(value, cs)))
     }
 

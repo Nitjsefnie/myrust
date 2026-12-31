@@ -99,7 +99,7 @@ impl ResolveContext<'_> {
         match &self.items[*id].kind {
             ItemKind::Field(_) => self.names.resolve_field(self.thd, self.items, self.tables, id),
             ItemKind::Subselect(_) => self.names.resolve_subquery(self.thd, self.items, self.tables, id),
-            ItemKind::Func(_) => self.fix_func(*id),
+            ItemKind::Func(_) => self.fix_func(id),
             ItemKind::Param(_) => {
                 self.fix_param(*id);
                 Ok(())
@@ -324,8 +324,11 @@ impl ResolveContext<'_> {
     }
 
     /// `Item_func::fix_fields`
-    fn fix_func(&mut self, id: ItemId) -> Result<(), Reported> {
-        self.with_func(id, |cx, me, func| {
+    fn fix_func(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        let replacement = self.with_func(*id, |cx, me, func| {
+            for i in func.imp.condition_args() {
+                cx.items.apply_is_true(func.args[i]);
+            }
             me.used_tables = func.imp.initial_pseudo_tables();
             me.not_null_tables = 0;
             let mut cols = func.imp.allowed_arg_cols();
@@ -340,9 +343,22 @@ impl ResolveContext<'_> {
             }
             func.imp.resolve_type(cx, me, &mut func.args)?;
             cx.thd.check_error()?;
+            if let Some(tables) = func.imp.not_null_tables(cx.items, &func.args) {
+                me.not_null_tables = tables;
+            }
+            me.used_tables = func.imp.used_tables(cx.items, me, &func.args, me.used_tables);
             me.fixed = true;
-            Ok(())
-        })
+            let mut new = func.imp.replacement(cx, &mut func.args)?;
+            if let Some(new) = &mut new {
+                new.base.item_name = me.item_name.clone();
+            }
+            Ok(new)
+        })?;
+        if let Some(new) = replacement {
+            *id = self.items.add(new);
+            self.fix_fields(id)?;
+        }
+        Ok(())
     }
 
     /// `Item::propagate_type`: gives a type to a parameter, or to the function whose parameters lack one. Others have theirs.
@@ -513,7 +529,7 @@ impl ResolveContext<'_> {
         Ok(coll)
     }
 
-    fn convert_const_strings(&mut self, coll: &DTCollation, args: &mut [ItemId]) -> Result<(), Reported> {
+    pub(crate) fn convert_const_strings(&mut self, coll: &DTCollation, args: &mut [ItemId]) -> Result<(), Reported> {
         for arg in args {
             let from = self.items[*arg].base.collation;
             if !needs_conversion(1, from.collation, Some(coll.collation)).0 {
@@ -561,10 +577,7 @@ impl ResolveContext<'_> {
 
     /// `report_conversion_error`
     pub fn report_conversion_error(&mut self, value: &SqlString, to: &'static CharsetInfo) -> Reported {
-        let from = value.charset();
-        let printable = strings::convert_to_printable(32, value.as_bytes(), from, 6);
-        let args = [(&printable).into(), from.csname.into(), to.csname.into()];
-        self.thd.my_error(errors::ER_CANNOT_CONVERT_STRING, &args)
+        report_conversion_error(self.thd, value, to)
     }
 
     /// `aggregate_float_properties`
@@ -657,10 +670,6 @@ impl Items {
         })
     }
 
-    pub fn new_eq(&mut self, _a: ItemId, _b: ItemId) -> ItemId {
-        todo!("sql/item_cmpfunc.cc: Item_func_eq")
-    }
-
     /// A reference to an item (`Item_ref` made with its target): it has the type and the name of that.
     pub fn new_ref(&mut self, slot: SlotId, kind: RefKind, ident: ItemIdent) -> ItemId {
         let target = self.slot(slot);
@@ -743,6 +752,18 @@ impl Items {
                 value: Default::default(),
             }),
         })
+    }
+
+    /// `Item_cache::get_cache(item, type)`: keeps the value as a number of this type, or a string.
+    pub fn new_cache_as(&mut self, example: ItemId, result_type: ItemResult) -> ItemId {
+        let id = self.new_cache(example);
+        self[id].base.data_type = match result_type {
+            ItemResult::Int => FieldType::Longlong,
+            ItemResult::Real => FieldType::Double,
+            ItemResult::Decimal => FieldType::Newdecimal,
+            _ => FieldType::Varchar,
+        };
+        id
     }
 
     /// `Item_cache::clear`: the value is asked for again.
