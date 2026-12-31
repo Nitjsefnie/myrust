@@ -3,6 +3,10 @@
     299,
     936
   ],
+  "crates/dd/src/cache/mod.rs": [
+    257,
+    415
+  ],
   "crates/dd/src/lib.rs": [
     150,
     317
