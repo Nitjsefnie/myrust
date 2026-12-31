@@ -158,6 +158,7 @@ dependencies = [
 name = "mysqld"
 version = "0.0.0"
 dependencies = [
+ "dd",
  "error_log",
  "errors",
  "handler",
@@ -298,10 +299,14 @@ checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 name = "sql"
 version = "0.0.0"
 dependencies = [
+ "dd",
+ "error_log",
  "errors",
  "handler",
  "item",
+ "libc",
  "mysys",
+ "parking_lot",
  "parser",
  "protocol",
  "query",

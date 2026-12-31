@@ -94,12 +94,14 @@ fn statements_come_in_the_order_of_mysql() {
 
 #[test]
 fn a_statement_that_fails_ends_it() {
-    let (data, _) = paths("refused");
+    let (data, file) = paths("refused");
+    std::fs::write(&file, "DROP DATABASE nowhere;\n").unwrap();
     let run = || {
         let mut mysqld = Command::new(env!("CARGO_BIN_EXE_mysqld"));
         let out = mysqld
             .args(["--no-defaults", "--initialize-insecure"])
             .arg(format!("--datadir={}", data.display()))
+            .arg(format!("--init-file={}", file.display()))
             .output()
             .unwrap();
         let log = String::from_utf8(out.stderr).unwrap();
@@ -117,12 +119,10 @@ fn a_statement_that_fails_ends_it() {
     };
     let (code, errors) = run();
     assert_eq!(code, Some(1));
-    // Which statement is the first that is not ported changes.
-    let first = "[ERROR] [MY-000061] [Server] 1235  This version of MySQL doesn't yet support '";
-    assert!(errors[0].starts_with(first), "{errors:?}");
     assert_eq!(
-        errors[1..],
+        errors,
         [
+            "[ERROR] [MY-000061] [Server] 1008  Can't drop database 'nowhere'; database doesn't exist.",
             "[ERROR] [MY-013455] [Server] The newly created data directory DIR/ by --initialize is unusable. You can remove it.",
             "[ERROR] [MY-010119] [Server] Aborting",
             "[System] [MY-015018] [Server] MySQL Server Initialization - end.",

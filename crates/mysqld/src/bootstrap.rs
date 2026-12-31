@@ -70,6 +70,15 @@ fn process_iterator(thd: &mut Thd, protocol: &mut Protocol, server: &Server, it:
                 let _ = thd.my_message(ER_UNKNOWN_ERROR, text.into_bytes());
             }
         }
+        // shortcut: `--initialize` goes on after a statement that is not ported; until all of its scripts' are.
+        let not_ported = thd.da().error().filter(|e| e.mysql_errno == ER_NOT_SUPPORTED_YET);
+        if opt_initialize()
+            && let Some(text) = not_ported.map(|e| e.message_text.clone())
+        {
+            log_err!(WARNING_LEVEL, ER_LOG_PRINTF_MSG, &text);
+            thd.da().reset_status();
+            thd.my_ok(0, 0, b"");
+        }
         good = !thd.da().is_error();
         protocol.send_statement_status(thd);
     }

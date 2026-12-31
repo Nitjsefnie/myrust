@@ -27,6 +27,7 @@ mod charset_info;
 #[allow(non_upper_case_globals)] // the names of MySQL
 mod charset_list;
 mod ctype;
+mod ctype_filename;
 mod ctype_latin1;
 mod ctype_mb;
 mod ctype_simple;

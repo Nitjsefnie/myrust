@@ -9,6 +9,7 @@ use mysys::int2str::longlong10_to_str;
 use mysys::my_strtoll10::{Strtoll10, my_strtoll10};
 
 use crate::charset_info::*;
+use crate::ctype_filename::*;
 use crate::ctype_latin1::*;
 use crate::ctype_mb::*;
 use crate::ctype_simple::*;
@@ -168,6 +169,7 @@ impl CharsetInfo {
             CharsetHandler::Utf8mb3 => Utf8mb3.mb_wc(s),
             CharsetHandler::Latin1 | CharsetHandler::Bit8 | CharsetHandler::Ascii => my_mb_wc_8bit(self, s),
             CharsetHandler::Binary => my_mb_wc_bin(s),
+            CharsetHandler::Filename => my_mb_wc_filename(s),
             _ => self.not_ported(),
         }
     }
@@ -181,6 +183,7 @@ impl CharsetInfo {
             CharsetHandler::Utf8mb3 => my_wc_mb_utf8(Utf8mb3, wc, s),
             CharsetHandler::Latin1 | CharsetHandler::Bit8 | CharsetHandler::Ascii => my_wc_mb_8bit(self, wc, s),
             CharsetHandler::Binary => my_wc_mb_bin(wc, s),
+            CharsetHandler::Filename => my_wc_mb_filename(wc, s),
             _ => self.not_ported(),
         }
     }

@@ -3,7 +3,9 @@
 
 //! The data dictionary: its objects, their serialized form, and what keeps them.
 
+pub mod bootstrapper;
 pub mod cache;
+pub mod dd_schema;
 pub mod dd_table;
 pub mod dd_table_share;
 pub mod object_id;
@@ -11,6 +13,7 @@ pub mod properties;
 pub mod rj;
 pub mod sdi;
 pub mod types;
+pub mod utils;
 
 pub use cache::{AbstractTable, DictionaryClient, Kind};
 pub use object_id::{INVALID_OBJECT_ID, ObjectId, TablespaceId};

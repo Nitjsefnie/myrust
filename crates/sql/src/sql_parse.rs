@@ -3,7 +3,7 @@
 
 //! Runs the statements of a COM_QUERY one after the other.
 
-use crate::{Sql, set_var, sql_error, sql_select};
+use crate::{Sql, set_var, sql_cmd_ddl, sql_db, sql_error, sql_select};
 use errors::ER_NOT_SUPPORTED_YET;
 use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
@@ -41,6 +41,10 @@ impl Dispatcher for Sql {
             thd.shared.status.questions.add(1);
             thd.set_time();
         }
+    }
+
+    fn init_db(&self, thd: &mut Thd, db: &[u8]) -> Result<(), Reported> {
+        sql_db::mysql_change_db(thd, db, false)
     }
 }
 
@@ -106,6 +110,7 @@ fn mysql_execute_command(
                 Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.as_str().into()]))
             }
         },
+        ddl if sql_cmd_ddl::sql_command(&ddl).is_some() => sql_cmd_ddl::execute(command.thd, &command.text, ddl),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
@@ -128,6 +133,6 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
             PtShow::Errors { .. } | PtShow::CountErrors => Sqlcom::ShowErrors,
             _ => return None,
         },
-        _ => return None,
+        ddl => return sql_cmd_ddl::sql_command(ddl),
     })
 }

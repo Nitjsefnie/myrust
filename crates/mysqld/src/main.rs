@@ -1,13 +1,20 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/main.cc.
 
+use error_log::Logged;
 use mysqld::auth::{Account, AclLookup};
 use mysqld::{Server, ServerHooks, mysqld_main};
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 
-/// Until InnoDB and the dictionary are there.
-struct NoEngines;
-impl ServerHooks for NoEngines {}
+/// The dictionary; the engines come here, before it, as they are ported (`sql::handler::ha_initialize_handlerton`).
+struct Hooks;
+impl ServerHooks for Hooks {
+    fn init_server_components(&self, initialize: bool) -> Result<(), Logged> {
+        // The server works in its data directory.
+        dd::bootstrapper::init(Path::new("."), initialize)
+    }
+}
 
 /// Until the tables in `mysql` are there: the one account of `--initialize-insecure`.
 struct RootOnly;
@@ -29,7 +36,7 @@ fn main() {
     let server = Server {
         dispatcher: Box::new(sql::Sql),
         accounts: Box::new(RootOnly),
-        hooks: Box::new(NoEngines),
+        hooks: Box::new(Hooks),
     };
     std::process::exit(mysqld_main(&args, server));
 }

@@ -7,10 +7,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+dd.workspace = true
+error_log.workspace = true
 errors.workspace = true
 handler.workspace = true
 item.workspace = true
+libc.workspace = true
 mysys.workspace = true
+parking_lot.workspace = true
 parser.workspace = true
 protocol.workspace = true
 query.workspace = true
