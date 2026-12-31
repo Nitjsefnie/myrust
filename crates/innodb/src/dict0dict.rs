@@ -1,0 +1,290 @@
+// Copyright (c) 1996, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/dict/dict0dict.cc, storage/innobase/include/dict0dict.ic.
+//! Building tables and indexes in memory from what the data dictionary says of them.
+
+use std::sync::Arc;
+
+use crate::data0data::*;
+use crate::data0type::*;
+use crate::dict0mem::*;
+use crate::mach0data::*;
+use crate::rem0rec::*;
+use crate::univ::*;
+
+/// An index as the dictionary has it: the columns of its key only.
+#[derive(Clone, Debug)]
+pub struct IndexSpec {
+    pub id: index_id_t,
+    pub name: String,
+    pub typ: u32,
+    pub space: space_id_t,
+    pub page: page_no_t,
+    /// Column number (`true`: of a virtual column), prefix length or 0, ascending
+    pub key: Vec<(usize, bool, u32, bool)>,
+}
+
+fn dict_index_add_col(index: &mut dict_index_t, col: &dict_col_t, prefix_len: u32, is_ascending: bool) {
+    let is_mbr = index.is_spatial() && matches!(col.typ.mtype, DATA_POINT | DATA_VAR_POINT) && index.fields.is_empty();
+    let mut fixed_len = if is_mbr {
+        DATA_MBR_LEN as u32
+    } else {
+        col.typ.get_fixed_size(index.table.is_comp()) as u32
+    };
+    if prefix_len != 0 && fixed_len > prefix_len {
+        fixed_len = prefix_len;
+    }
+    // Long fixed-length fields that need external storage are treated as of variable length.
+    if fixed_len as usize > DICT_MAX_FIXED_COL_LEN {
+        fixed_len = 0;
+    }
+    if col.is_nullable() && !col.is_instant_dropped() {
+        index.n_nullable += 1;
+    }
+    let phy_pos = index.fields.len() as u16;
+    index.fields.push(dict_field_t {
+        col: col.clone(),
+        prefix_len,
+        fixed_len,
+        is_ascending,
+        phy_pos,
+    });
+}
+
+fn key_col<'a>(table: &'a dict_table_def, k: &(usize, bool, u32, bool)) -> &'a dict_col_t {
+    if k.1 { &table.v_cols[k.0] } else { &table.cols[k.0] }
+}
+
+fn dict_mem_index_create(table: &Arc<dict_table_def>, spec: &IndexSpec) -> dict_index_t {
+    dict_index_t {
+        id: spec.id,
+        name: spec.name.clone(),
+        table: table.clone(),
+        space: spec.space,
+        page: spec.page,
+        merge_threshold: DICT_INDEX_MERGE_THRESHOLD_DEFAULT,
+        typ: spec.typ,
+        trx_id_offset: 0,
+        n_user_defined_cols: spec.key.len(),
+        n_uniq: 0,
+        n_fields: 0,
+        fields: Vec::new(),
+        n_nullable: 0,
+        n_instant_nullable: 0,
+        instant_cols: false,
+        row_versions: false,
+        fields_array: Vec::new(),
+        nullables: Vec::new(),
+    }
+}
+
+fn dict_index_build_internal_clust(table: &Arc<dict_table_def>, spec: &IndexSpec) -> dict_index_t {
+    let mut index = dict_mem_index_create(table, spec);
+    let mut indexed = vec![false; table.cols.len()];
+    for k in &spec.key {
+        dict_index_add_col(&mut index, &table.cols[k.0], k.2, k.3);
+        indexed[k.0] |= k.2 == 0;
+    }
+    let unique = index.is_unique();
+    index.n_uniq = index.fields.len() + !unique as usize;
+    let first_sys = if unique { DATA_TRX_ID } else { DATA_ROW_ID };
+    for sys in first_sys..table.n_sys_cols() as u32 {
+        dict_index_add_col(&mut index, &table.cols[table.sys_col_no(sys)], 0, true);
+    }
+    let before = &index.fields[..index.n_uniq];
+    let sizes = before.iter().map(|f| {
+        if f.prefix_len > 0 {
+            0
+        } else {
+            f.col.typ.get_fixed_size(table.is_comp())
+        }
+    });
+    let sum: usize = sizes.clone().sum();
+    if sizes.clone().all(|s| s != 0) && sum < 1 << 12 {
+        index.trx_id_offset = sum;
+    }
+    for (i, col) in table.cols.iter().enumerate() {
+        if i < table.n_user_cols() && !indexed[i] || i >= table.n_cols {
+            dict_index_add_col(&mut index, col, 0, true);
+        }
+    }
+    index.n_fields = index.fields.len();
+    if table.has_row_versions() {
+        index.n_fields -= table.n_instant_drop_cols();
+        index.row_versions = true;
+        index.fields_array = vec![0; index.fields.len()];
+        for i in 0..index.fields.len() {
+            let f = &index.fields[i];
+            let raw = f
+                .col
+                .phy_pos
+                .expect("a table with row versions has the physical position of every column");
+            // The dictionary keeps two positions for a column of whose prefix the primary key consists.
+            let pos = if f.prefix_len != 0 { raw >> 16 } else { raw & 0x7FFF } as u16;
+            index.fields[i].phy_pos = pos;
+            index.fields_array[pos as usize] = i as u16;
+        }
+    }
+    index.create_nullables(table.current_row_version);
+    index.n_instant_nullable = index.n_nullable;
+    if table.has_instant_cols() {
+        index.instant_cols = true;
+        index.n_instant_nullable = index.calculate_n_instant_nullable(index.get_instant_fields());
+    }
+    index
+}
+
+impl dict_index_t {
+    fn create_nullables(&mut self, current_row_version: row_version_t) {
+        let mut n = vec![0u16; current_row_version as usize + 1];
+        for f in self.fields.iter().filter(|f| f.col.is_nullable()) {
+            let from = if f.col.is_instant_added() {
+                f.col.version_added
+            } else {
+                0
+            } as usize;
+            let to = if f.col.is_instant_dropped() {
+                f.col.version_dropped as usize
+            } else {
+                n.len()
+            };
+            n[from..to].iter_mut().for_each(|v| *v += 1);
+        }
+        self.nullables = n;
+    }
+}
+
+fn dict_index_build_internal_non_clust(
+    table: &Arc<dict_table_def>,
+    clust: &dict_index_t,
+    spec: &IndexSpec,
+) -> dict_index_t {
+    let mut index = dict_mem_index_create(table, spec);
+    let mut indexed = vec![false; table.cols.len()];
+    for k in &spec.key {
+        dict_index_add_col(&mut index, key_col(table, k), k.2, k.3);
+        if !k.1 && k.2 == 0 {
+            indexed[k.0] = true;
+        }
+    }
+    for f in &clust.fields[..clust.n_uniq] {
+        if !indexed[f.col.ind as usize] || index.is_spatial() {
+            dict_index_add_col(&mut index, &f.col, f.prefix_len, f.is_ascending);
+        }
+    }
+    index.n_fields = index.fields.len();
+    index.n_uniq = if index.is_unique() {
+        spec.key.len()
+    } else {
+        index.n_fields
+    };
+    index.n_instant_nullable = index.n_nullable;
+    index
+}
+
+/// `dict_table_add_system_columns`
+pub fn dict_table_add_system_columns(table: &mut dict_table_def) {
+    let sys = [
+        ("DB_ROW_ID", DATA_ROW_ID, 6),
+        ("DB_TRX_ID", DATA_TRX_ID, 6),
+        ("DB_ROLL_PTR", DATA_ROLL_PTR, 7),
+    ];
+    for (name, prtype, len) in sys.into_iter().take(table.n_sys_cols()) {
+        let mut c = dict_col_t::new(name, dtype_t::new(DATA_SYS, prtype | DATA_NOT_NULL, len));
+        c.is_visible = false;
+        table.cols.push(c);
+    }
+    table.n_cols = table.cols.len();
+}
+
+/// Makes a table of its definition (columns complete, with system and dropped ones) and its indexes, the clustered one
+/// first. Full-text indexes are kept out: they have no tree of their own.
+pub fn dict_table_build(mut def: dict_table_def, specs: &[IndexSpec]) -> dict_table_t {
+    for (i, c) in def.cols.iter_mut().enumerate() {
+        c.ind = i as u16;
+    }
+    for (i, c) in def.v_cols.iter_mut().enumerate() {
+        c.ind = i as u16;
+    }
+    // Ordering fields are those of the keys as declared, and what the clustered key adds to secondary ones.
+    let clust_key = specs[0].key.clone();
+    for (n, spec) in specs.iter().enumerate() {
+        let add = if n > 0 && spec.typ & DICT_UNIQUE == 0 {
+            &clust_key[..]
+        } else {
+            &[]
+        };
+        for k in spec.key.iter().chain(add) {
+            let col = if k.1 { &mut def.v_cols[k.0] } else { &mut def.cols[k.0] };
+            if !col.ord_part {
+                col.max_prefix = k.2;
+                col.ord_part = true;
+            } else if k.2 == 0 {
+                col.max_prefix = 0;
+            } else if col.max_prefix != 0 {
+                col.max_prefix = col.max_prefix.max(k.2);
+            }
+        }
+    }
+    if specs[0].typ & DICT_UNIQUE == 0 {
+        let row_id = def.sys_col_no(DATA_ROW_ID);
+        def.cols[row_id].ord_part = true;
+    }
+    let def = Arc::new(def);
+    let clust = dict_index_build_internal_clust(&def, &specs[0]);
+    let others: Vec<_> = specs[1..]
+        .iter()
+        .map(|s| Arc::new(dict_index_build_internal_non_clust(&def, &clust, s)))
+        .collect();
+    let mut indexes = vec![Arc::new(clust)];
+    indexes.extend(others);
+    dict_table_t { def, indexes }
+}
+
+/// `dict_index_copy_types`
+pub fn dict_index_copy_types(tuple: &mut dtuple_t, index: &dict_index_t, n_fields: usize) {
+    for i in 0..n_fields {
+        let mut t = if index.is_ibuf() {
+            dtype_t::new(DATA_BINARY, 0, 0)
+        } else {
+            index.get_col(i).typ
+        };
+        t.prtype &= !DATA_VIRTUAL;
+        if index.is_spatial() && DATA_GEOMETRY_MTYPE(t.mtype) {
+            t.prtype |= DATA_GIS_MBR;
+        }
+        tuple.fields[i].typ = t;
+    }
+}
+
+/// Makes in `tuple` the node pointer to page `page_no`, whose first record is `rec`.
+pub fn dict_index_build_node_ptr(
+    index: &dict_index_t,
+    p: &[u8],
+    rec: usize,
+    page_no: page_no_t,
+    level: usize,
+) -> dtuple_t {
+    let n_unique = if index.is_ibuf() {
+        rec_get_n_fields_old_raw(p, rec) - (level > 0) as usize
+    } else {
+        index.n_unique_in_tree_nonleaf()
+    };
+    let mut tuple = dtuple_t::new(n_unique + 1);
+    dict_index_copy_types(&mut tuple, index, n_unique);
+    rec_copy_prefix_to_dtuple(&mut tuple, p, rec, index, n_unique);
+    let mut buf = [0; 4];
+    mach_write_to_4(&mut buf, 0, page_no);
+    tuple.fields[n_unique].typ = dtype_t::new(DATA_SYS_CHILD, DATA_NOT_NULL, 4);
+    tuple.set_field(n_unique, Some(&buf));
+    tuple.n_fields_cmp = n_unique;
+    tuple.info_bits |= REC_STATUS_NODE_PTR;
+    tuple
+}
+
+/// `dict_index_build_data_tuple`
+pub fn dict_index_build_data_tuple(index: &dict_index_t, p: &[u8], rec: usize, n_fields: usize) -> dtuple_t {
+    let mut tuple = dtuple_t::new(n_fields);
+    dict_index_copy_types(&mut tuple, index, n_fields);
+    rec_copy_prefix_to_dtuple(&mut tuple, p, rec, index, n_fields);
+    tuple
+}

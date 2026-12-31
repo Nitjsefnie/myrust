@@ -1,0 +1,434 @@
+// Copyright (c) 1996, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/include/dict0mem.h, storage/innobase/include/dict0mem.ic,
+// storage/innobase/dict/dict0mem.cc.
+//! Tables, columns and indexes in memory. What a table is made of never changes once it is built, so any thread reads
+//! it without a lock; a DDL statement builds a new [`dict_table_t`]. Fields of an index hold copies of their columns.
+
+use std::sync::Arc;
+
+use crate::data0type::*;
+use crate::univ::*;
+
+pub const DICT_CLUSTERED: u32 = 1;
+pub const DICT_UNIQUE: u32 = 2;
+pub const DICT_IBUF: u32 = 8;
+pub const DICT_CORRUPT: u32 = 16;
+pub const DICT_FTS: u32 = 32;
+pub const DICT_SPATIAL: u32 = 64;
+pub const DICT_VIRTUAL: u32 = 128;
+pub const DICT_SDI: u32 = 256;
+pub const DICT_MULTI_VALUE: u32 = 512;
+
+pub const DICT_TF_POS_COMPACT: u32 = 0;
+pub const DICT_TF_POS_ZIP_SSIZE: u32 = 1;
+pub const DICT_TF_POS_ATOMIC_BLOBS: u32 = 5;
+pub const DICT_TF_POS_DATA_DIR: u32 = 6;
+pub const DICT_TF_POS_SHARED_SPACE: u32 = 7;
+pub const DICT_TF_BITS: u32 = 8;
+pub const DICT_TF_COMPACT: u32 = 1;
+
+pub const DICT_TF2_TEMPORARY: u32 = 1;
+pub const DICT_TF2_FTS_HAS_DOC_ID: u32 = 2;
+pub const DICT_TF2_FTS: u32 = 4;
+pub const DICT_TF2_FTS_ADD_DOC_ID: u32 = 8;
+pub const DICT_TF2_USE_FILE_PER_TABLE: u32 = 16;
+pub const DICT_TF2_DISCARDED: u32 = 32;
+pub const DICT_TF2_INTRINSIC: u32 = 128;
+pub const DICT_TF2_ENCRYPTION_FILE_PER_TABLE: u32 = 256;
+pub const DICT_TF2_AUX: u32 = 512;
+pub const DICT_TF2_RESURRECT_PREPARED: u32 = 1024;
+
+pub const MAX_ROW_VERSION: row_version_t = 255;
+pub const INVALID_ROW_VERSION: row_version_t = u16::MAX;
+pub const REC_ANTELOPE_MAX_INDEX_COL_LEN: usize = 768;
+pub const REC_VERSION_56_MAX_INDEX_COL_LEN: usize = 3072;
+pub const DICT_ANTELOPE_MAX_INDEX_COL_LEN: usize = REC_ANTELOPE_MAX_INDEX_COL_LEN;
+pub const DICT_MAX_FIXED_COL_LEN: usize = DICT_ANTELOPE_MAX_INDEX_COL_LEN;
+pub const DICT_INDEX_MERGE_THRESHOLD_DEFAULT: u32 = 50;
+/// A node pointer of an R-tree has the bounding box as its only key field.
+pub const DICT_INDEX_SPATIAL_NODEPTR_SIZE: usize = 1;
+/// Name of the clustered index of a table without a key of its own.
+pub const innobase_index_reserve_name: &str = "GEN_CLUST_INDEX";
+
+pub fn is_valid_row_version(v: row_version_t) -> bool {
+    v <= MAX_ROW_VERSION
+}
+
+#[derive(Clone, Debug)]
+pub struct dict_col_t {
+    pub name: Arc<str>,
+    pub typ: dtype_t,
+    /// Position in the table's columns; virtual columns are counted on their own.
+    pub ind: u16,
+    /// Value in records older than the column: `None` if there is none, `Some(None)` for NULL.
+    pub instant_default: Option<Option<Arc<[u8]>>>,
+    pub is_visible: bool,
+    /// Position in a record of the clustered index, as the dictionary stores it for tables with row versions: with bit
+    /// 0x8000 set, the upper half is the position of the column's prefix in the primary key.
+    pub phy_pos: Option<u32>,
+    pub version_added: row_version_t,
+    pub version_dropped: row_version_t,
+    /// The column is part of the ordering fields of an index.
+    pub ord_part: bool,
+    /// Longest prefix of the column in an index; 0 if an index has the whole column.
+    pub max_prefix: u32,
+}
+
+impl dict_col_t {
+    pub fn new(name: &str, typ: dtype_t) -> Self {
+        dict_col_t {
+            name: name.into(),
+            typ,
+            ind: 0,
+            instant_default: None,
+            is_visible: true,
+            phy_pos: None,
+            version_added: INVALID_ROW_VERSION,
+            version_dropped: INVALID_ROW_VERSION,
+            ord_part: false,
+            max_prefix: 0,
+        }
+    }
+
+    #[inline]
+    pub fn is_instant_added(&self) -> bool {
+        self.version_added != INVALID_ROW_VERSION && self.version_added > 0
+    }
+
+    #[inline]
+    pub fn is_instant_dropped(&self) -> bool {
+        self.version_dropped != INVALID_ROW_VERSION && self.version_dropped > 0
+    }
+
+    #[inline]
+    pub fn is_added_after(&self, version: row_version_t) -> bool {
+        self.is_instant_added() && self.version_added > version
+    }
+
+    #[inline]
+    pub fn is_dropped_in_or_before(&self, version: row_version_t) -> bool {
+        self.is_instant_dropped() && self.version_dropped <= version
+    }
+
+    pub fn is_visible_in_version(&self, version: row_version_t) -> bool {
+        !self.is_added_after(version) && !self.is_dropped_in_or_before(version)
+    }
+
+    #[inline]
+    pub fn is_nullable(&self) -> bool {
+        self.typ.is_nullable()
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.typ.is_virtual()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct dict_field_t {
+    pub col: dict_col_t,
+    /// 0 for the whole column
+    pub prefix_len: u32,
+    /// 0 if the length varies
+    pub fixed_len: u32,
+    pub is_ascending: bool,
+    /// Position among all fields that records of this index have or had.
+    pub phy_pos: u16,
+}
+
+/// A table without its indexes, which hold it.
+#[derive(Clone, Debug, Default)]
+pub struct dict_table_def {
+    pub id: table_id_t,
+    /// `database/table`
+    pub name: String,
+    pub space: space_id_t,
+    pub flags: u32,
+    pub flags2: u32,
+    /// User columns, the system columns, then the columns dropped instantly.
+    pub cols: Vec<dict_col_t>,
+    /// Columns of the table as it is, with the system columns, without dropped and virtual ones.
+    pub n_cols: usize,
+    /// `n_cols` as it was before the first instant ADD COLUMN of the first kind (before 8.0.29).
+    pub n_instant_cols: usize,
+    pub v_cols: Vec<dict_col_t>,
+    pub current_row_version: row_version_t,
+    pub initial_col_count: usize,
+    pub current_col_count: usize,
+    pub total_col_count: usize,
+    pub m_upgraded_instant: bool,
+}
+
+impl dict_table_def {
+    #[inline]
+    pub fn is_comp(&self) -> bool {
+        self.flags & DICT_TF_COMPACT != 0
+    }
+
+    pub fn has_atomic_blobs(&self) -> bool {
+        self.flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 != 0
+    }
+
+    pub fn zip_ssize(&self) -> u32 {
+        self.flags >> DICT_TF_POS_ZIP_SSIZE & 15
+    }
+
+    /// `DICT_MAX_FIELD_LEN_BY_FORMAT`
+    pub fn max_field_len(&self) -> usize {
+        if self.has_atomic_blobs() {
+            REC_VERSION_56_MAX_INDEX_COL_LEN
+        } else {
+            REC_ANTELOPE_MAX_INDEX_COL_LEN - 1
+        }
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.flags2 & DICT_TF2_TEMPORARY != 0
+    }
+
+    pub fn is_intrinsic(&self) -> bool {
+        self.flags2 & DICT_TF2_INTRINSIC != 0
+    }
+
+    pub fn n_sys_cols(&self) -> usize {
+        if self.is_intrinsic() {
+            DATA_ITT_N_SYS_COLS
+        } else {
+            DATA_N_SYS_COLS
+        }
+    }
+
+    pub fn n_user_cols(&self) -> usize {
+        self.n_cols - self.n_sys_cols()
+    }
+
+    /// `get_sys_col_no`
+    pub fn sys_col_no(&self, sys: u32) -> usize {
+        self.n_user_cols() + sys as usize
+    }
+
+    pub fn has_row_versions(&self) -> bool {
+        self.current_row_version > 0
+    }
+
+    pub fn has_instant_cols(&self) -> bool {
+        self.m_upgraded_instant || self.n_instant_cols < self.n_cols
+    }
+
+    pub fn n_instant_add_cols(&self) -> usize {
+        self.total_col_count - self.initial_col_count
+    }
+
+    pub fn n_instant_drop_cols(&self) -> usize {
+        self.total_col_count - self.current_col_count
+    }
+
+    pub fn n_instant_added_col_v1(&self) -> usize {
+        self.n_cols + self.n_instant_drop_cols() - self.n_instant_add_cols() - self.n_instant_cols
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct dict_index_t {
+    pub id: index_id_t,
+    pub name: String,
+    pub table: Arc<dict_table_def>,
+    pub space: space_id_t,
+    /// Root page
+    pub page: page_no_t,
+    pub merge_threshold: u32,
+    pub typ: u32,
+    /// Offset of `DB_TRX_ID` in every record, 0 if it varies.
+    pub trx_id_offset: usize,
+    pub n_user_defined_cols: usize,
+    /// First fields that tell any two records apart.
+    pub n_uniq: usize,
+    /// Fields of a record of the table as it is.
+    pub n_fields: usize,
+    /// All fields: those of `n_fields` in logical order, then the dropped ones.
+    pub fields: Vec<dict_field_t>,
+    pub n_nullable: usize,
+    pub n_instant_nullable: usize,
+    pub instant_cols: bool,
+    pub row_versions: bool,
+    /// Logical position for a physical one, in tables with row versions.
+    pub fields_array: Vec<u16>,
+    /// Number of nullable fields in every row version.
+    pub nullables: Vec<u16>,
+}
+
+impl dict_index_t {
+    #[inline]
+    pub fn is_clustered(&self) -> bool {
+        self.typ & DICT_CLUSTERED != 0
+    }
+
+    pub fn is_unique(&self) -> bool {
+        self.typ & DICT_UNIQUE != 0
+    }
+
+    pub fn is_spatial(&self) -> bool {
+        self.typ & DICT_SPATIAL != 0
+    }
+
+    pub fn is_ibuf(&self) -> bool {
+        self.typ & DICT_IBUF != 0
+    }
+
+    /// `n_def`
+    pub fn n_total_fields(&self) -> usize {
+        self.fields.len()
+    }
+
+    #[inline]
+    pub fn get_field(&self, pos: usize) -> &dict_field_t {
+        &self.fields[pos]
+    }
+
+    pub fn get_col(&self, pos: usize) -> &dict_col_t {
+        &self.fields[pos].col
+    }
+
+    #[inline]
+    pub fn has_instant_cols_or_row_versions(&self) -> bool {
+        self.is_clustered() && (self.row_versions || self.instant_cols)
+    }
+
+    /// `dict_index_get_n_unique_in_tree`
+    #[inline]
+    pub fn n_unique_in_tree(&self) -> usize {
+        if self.is_clustered() {
+            self.n_uniq
+        } else {
+            self.n_fields
+        }
+    }
+
+    /// `dict_index_get_n_unique_in_tree_nonleaf`
+    #[inline]
+    pub fn n_unique_in_tree_nonleaf(&self) -> usize {
+        if self.is_spatial() {
+            DICT_INDEX_SPATIAL_NODEPTR_SIZE
+        } else {
+            self.n_unique_in_tree()
+        }
+    }
+
+    #[inline]
+    pub fn get_physical_field(&self, pos: usize) -> &dict_field_t {
+        &self.fields[self.get_logical_pos(pos)]
+    }
+
+    #[inline]
+    pub fn get_logical_pos(&self, phy_pos: usize) -> usize {
+        if self.row_versions {
+            self.fields_array[phy_pos] as usize
+        } else {
+            phy_pos
+        }
+    }
+
+    /// Where the offsets of a record have the field: `get_field_off_pos`
+    #[inline]
+    pub fn get_field_off_pos(&self, pos: usize) -> usize {
+        if self.row_versions {
+            self.fields[pos].phy_pos as usize
+        } else {
+            pos
+        }
+    }
+
+    /// Which field of a REDUNDANT record of that version it is.
+    pub fn get_field_phy_pos(&self, pos: usize, version: row_version_t) -> usize {
+        let phy_pos = self.fields[pos].phy_pos as usize;
+        if version == INVALID_ROW_VERSION {
+            return phy_pos;
+        }
+        phy_pos
+            - (0..phy_pos)
+                .filter(|&i| self.get_physical_field(i).col.is_dropped_in_or_before(version))
+                .count()
+    }
+
+    pub fn get_nullable_in_version(&self, version: row_version_t) -> usize {
+        self.nullables.get(version as usize).copied().unwrap_or(0) as usize
+    }
+
+    pub fn get_nullable_before_instant_add_drop(&self) -> usize {
+        if self.instant_cols {
+            self.n_instant_nullable
+        } else if self.row_versions {
+            self.get_nullable_in_version(0)
+        } else {
+            self.n_nullable
+        }
+    }
+
+    pub fn get_n_nullable_before(&self, nth: usize) -> usize {
+        self.fields[..nth].iter().filter(|f| f.col.is_nullable()).count()
+    }
+
+    pub fn get_instant_fields(&self) -> usize {
+        let t = &self.table;
+        self.n_fields + t.n_instant_drop_cols() - t.n_instant_add_cols() - t.n_instant_added_col_v1()
+    }
+
+    pub fn calculate_n_instant_nullable(&self, n_fields: usize) -> usize {
+        if !self.row_versions {
+            return self.get_n_nullable_before(n_fields);
+        }
+        let f = |f: &&dict_field_t| !f.col.is_instant_added() && (f.phy_pos as usize) < n_fields && f.col.is_nullable();
+        self.fields.iter().filter(f).count()
+    }
+
+    pub fn is_tuple_instant_format(&self, n_fields_in_tuple: usize) -> bool {
+        if !self.has_instant_cols_or_row_versions() {
+            return false;
+        }
+        if self.row_versions || n_fields_in_tuple >= self.n_fields {
+            return true;
+        }
+        let has_row_id = self.name.eq_ignore_ascii_case(innobase_index_reserve_name);
+        let sys_fields = self.table.n_sys_cols() - !has_row_id as usize;
+        n_fields_in_tuple - sys_fields != self.table.n_instant_cols - self.table.n_sys_cols()
+    }
+
+    /// Value of the field at a physical position in records written before its column was added.
+    pub fn get_nth_default(&self, phy_pos: usize) -> Option<&[u8]> {
+        match &self.get_physical_field(phy_pos).col.instant_default {
+            Some(d) => d.as_deref(),
+            None => Some(&[]),
+        }
+    }
+
+    /// `get_col_pos`: position of the field that holds column number `n`, or a prefix of it with `inc_prefix`.
+    pub fn get_col_pos(&self, n: usize, inc_prefix: bool, is_virtual: bool) -> Option<usize> {
+        self.fields[..self.n_fields].iter().position(|f| {
+            f.col.ind as usize == n && f.col.is_virtual() == is_virtual && (inc_prefix || f.prefix_len == 0)
+        })
+    }
+
+    pub fn get_sys_col_pos(&self, typ: u32) -> Option<usize> {
+        self.get_col_pos(self.table.sys_col_no(typ), false, false)
+    }
+}
+
+/// A table with its indexes, the clustered one first.
+#[derive(Clone, Debug)]
+pub struct dict_table_t {
+    pub def: Arc<dict_table_def>,
+    pub indexes: Vec<Arc<dict_index_t>>,
+}
+
+impl std::ops::Deref for dict_table_t {
+    type Target = dict_table_def;
+    fn deref(&self) -> &dict_table_def {
+        &self.def
+    }
+}
+
+impl dict_table_t {
+    pub fn first_index(&self) -> &Arc<dict_index_t> {
+        &self.indexes[0]
+    }
+}

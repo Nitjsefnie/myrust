@@ -16,6 +16,7 @@ mysys = { path = "crates/mysys" }
 session = { path = "crates/session" }
 smallvec = "1.15"
 strings = { path = "crates/strings" }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
