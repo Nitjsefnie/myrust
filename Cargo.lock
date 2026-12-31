@@ -173,6 +173,10 @@ dependencies = [
 [[package]]
 name = "parser"
 version = "0.0.0"
+dependencies = [
+ "errors",
+ "strings",
+]
 
 [[package]]
 name = "protocol"
