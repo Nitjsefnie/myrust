@@ -7,6 +7,7 @@ use crate::item_cmpfunc::*;
 use crate::item_func::*;
 use crate::item_func_var::*;
 use crate::item_inetfunc::*;
+use crate::item_regexp_func::*;
 use crate::item_strfunc::*;
 use crate::item_timefunc::*;
 use crate::*;
@@ -260,10 +261,10 @@ static FUNC_ARRAY: &[Builder] = &[
     line("radians", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnits::radians()))),
     line("rand", 0, 1, Args::Any, Some(|| Box::<ItemFuncRand>::default())),
     line("random_bytes", 1, 1, Args::Any, Some(|| Box::new(ItemFuncRandomBytes))),
-    line("regexp_instr", 2, 6, Args::Any, None),
-    line("regexp_like", 2, 3, Args::Any, None),
-    line("regexp_replace", 3, 6, Args::Any, None),
-    line("regexp_substr", 2, 5, Args::Any, None),
+    line("regexp_instr", 2, 6, Args::Any, Some(|| Box::new(ItemFuncRegexp::new(RegexpKind::Instr)))),
+    line("regexp_like", 2, 3, Args::Any, Some(|| Box::new(ItemFuncRegexp::new(RegexpKind::Like)))),
+    line("regexp_replace", 3, 6, Args::Any, Some(|| Box::new(ItemFuncRegexp::new(RegexpKind::Replace)))),
+    line("regexp_substr", 2, 5, Args::Any, Some(|| Box::new(ItemFuncRegexp::new(RegexpKind::Substr)))),
     line("release_all_locks", 0, 0, Args::Any, Some(|| Box::new(ItemFuncUserLock("release_all_locks")))),
     line("release_lock", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUserLock("release_lock")))),
     line("remove_dd_property_key", 2, 2, Args::Internal, None),

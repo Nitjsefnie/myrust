@@ -1,0 +1,2073 @@
+'abcABC' REGEXP 'a'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'a')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'a')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'a', '<$0>')	<a>bc<A>BC			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP '^a.*c$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '^a.*c$')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '^a.*c$')	abcABC			VAR_STRING	24	31	+--------+
+REGEXP_REPLACE('abcABC', '^a.*c$', '<$0>')	<abcABC>			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '[a-c]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[a-c]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[a-c]+')	abcABC			VAR_STRING	24	31	+--------+
+REGEXP_REPLACE('abcABC', '[a-c]+', '<$0>')	<abcABC>			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '[^a-c]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[^a-c]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[^a-c]')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '[^a-c]', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP 'b|c'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'b|c')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'b|c')	b			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'b|c', '<$0>')	a<b><c>A<B><C>			LONG_BLOB	67108864	31	+----------------+
+'abcABC' REGEXP '(a)(b)'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(a)(b)')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(a)(b)')	ab			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(a)(b)', '<$0>')	<ab>c<AB>C			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'a{2}')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'a{2}', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'a{2,3}?')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'a{2,3}?', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'a*')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'a*', '<$0>')	<a><>b<>c<A><>B<>C<>			LONG_BLOB	67108864	31	+----------------------+
+'abcABC' REGEXP '(?i)ABC'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?i)ABC')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?i)ABC')	abc			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?i)ABC', '<$0>')	<abc><ABC>			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP '\\d+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\d+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\d+')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\d+', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\D')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\D')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\D', '<$0>')	<a><b><c><A><B><C>			LONG_BLOB	67108864	31	+--------------------+
+'abcABC' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\w+')	abcABC			VAR_STRING	24	31	+--------+
+REGEXP_REPLACE('abcABC', '\\w+', '<$0>')	<abcABC>			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\s')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\s', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\bbar')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\bbar', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'x?')				VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'x?', '<$0>')	<>a<>b<>c<>A<>B<>C<>			LONG_BLOB	67108864	31	+----------------------+
+'abcABC' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '^')				VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '^', '<$0>')	<>abcABC			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '$')	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '$')				VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '$', '<$0>')	abcABC<>			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '.')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '.', '<$0>')	<a><b><c><A><B><C>			LONG_BLOB	67108864	31	+--------------------+
+'abcABC' REGEXP '[[:alpha:]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[[:alpha:]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[[:alpha:]]+')	abcABC			VAR_STRING	24	31	+--------+
+REGEXP_REPLACE('abcABC', '[[:alpha:]]+', '<$0>')	<abcABC>			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '[[:digit:]]{2,}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[[:digit:]]{2,}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[[:digit:]]{2,}')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '[[:digit:]]{2,}', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[[:space:]]')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '[[:space:]]', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(\\d{4})-(\\d{2})', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(.)\\1'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(.)\\1')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(.)\\1')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(.)\\1', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(?=b)'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?=b)')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?=b)')				VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?=b)', '<$0>')	a<>bcA<>BC			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP '(?<=a)b'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?<=a)b')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?<=a)b')	b			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?<=a)b', '<$0>')	a<b>cA<B>C			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP '(?<!a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?<!a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?<!a)b')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?<!a)b', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(?:ab)+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?:ab)+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?:ab)+')	ab			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?:ab)+', '<$0>')	<ab>c<AB>C			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP 'a++b'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'a++b')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'a++b')	ab			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'a++b', '<$0>')	<ab>c<AB>C			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP '(a|ab)(c|bcd)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(a|ab)(c|bcd)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(a|ab)(c|bcd)*')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(a|ab)(c|bcd)*', '<$0>')	<a>bc<A>BC			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\(a\\)')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\(a\\)', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[(]a[)]')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '[(]a[)]', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '\\p{Lu}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\p{Lu}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\p{Lu}')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\p{Lu}', '<$0>')	<a><b><c><A><B><C>			LONG_BLOB	67108864	31	+--------------------+
+'abcABC' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\x{e4}')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\x{e4}', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\u00e4')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\u00e4', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '[\\d-]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[\\d-]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[\\d-]+')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '[\\d-]+', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '[a-z&&[^b]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '[a-z&&[^b]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '[a-z&&[^b]]+')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '[a-z&&[^b]]+', '<$0>')	<a>b<cA>B<C>			LONG_BLOB	67108864	31	+--------------+
+'abcABC' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '\\Qa.b\\E')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '\\Qa.b\\E', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?<n>a)\\k<n>')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?<n>a)\\k<n>', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?s).+')	abcABC			VAR_STRING	24	31	+--------+
+REGEXP_REPLACE('abcABC', '(?s).+', '<$0>')	<abcABC>			LONG_BLOB	67108864	31	+----------+
+'abcABC' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(?m)^bar$')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(?m)^bar$', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP 'A'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'A')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'A')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'A', '<$0>')	<a>bc<A>BC			LONG_BLOB	67108864	31	+------------+
+'abcABC' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', 'ä')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', 'ä', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'abcABC' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(a*)*')	a			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(a*)*', '<$0>')	<a><>b<>c<A><>B<>C<>			LONG_BLOB	67108864	31	+----------------------+
+'abcABC' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcABC', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcABC', '(a+)+$')	NULL			VAR_STRING	24	31	+------+
+REGEXP_REPLACE('abcABC', '(a+)+$', '<$0>')	abcABC			LONG_BLOB	67108864	31	+--------+
+'a1b22 c333' REGEXP 'a'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'a')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'a')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'a', '<$0>')	<a>1b22 c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '^a.*c$')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '^a.*c$', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '[a-c]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[a-c]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[a-c]+')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[a-c]+', '<$0>')	<a>1<b>22 <c>333			LONG_BLOB	67108864	31	+------------------+
+'a1b22 c333' REGEXP '[^a-c]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[^a-c]')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[^a-c]')	1			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[^a-c]', '<$0>')	a<1>b<2><2>< >c<3><3><3>			LONG_BLOB	67108864	31	+--------------------------+
+'a1b22 c333' REGEXP 'b|c'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'b|c')	3			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'b|c')	b			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'b|c', '<$0>')	a1<b>22 <c>333			LONG_BLOB	67108864	31	+----------------+
+'a1b22 c333' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(a)(b)')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(a)(b)', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'a{2}')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'a{2}', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'a{2,3}?')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'a{2,3}?', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'a*')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'a*', '<$0>')	<a><>1<>b<>2<>2<> <>c<>3<>3<>3<>			LONG_BLOB	67108864	31	+----------------------------------+
+'a1b22 c333' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?i)ABC')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?i)ABC', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '\\d+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\d+')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\d+')	1			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\d+', '<$0>')	a<1>b<22> c<333>			LONG_BLOB	67108864	31	+------------------+
+'a1b22 c333' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\D')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\D')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\D', '<$0>')	<a>1<b>22< ><c>333			LONG_BLOB	67108864	31	+--------------------+
+'a1b22 c333' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\w+')	a1b22			VAR_STRING	40	31	+-------+
+REGEXP_REPLACE('a1b22 c333', '\\w+', '<$0>')	<a1b22> <c333>			LONG_BLOB	67108864	31	+----------------+
+'a1b22 c333' REGEXP '\\s'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\s')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\s')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\s', '<$0>')	a1b22< >c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\bbar')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\bbar', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'x?')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'x?', '<$0>')	<>a<>1<>b<>2<>2<> <>c<>3<>3<>3<>			LONG_BLOB	67108864	31	+----------------------------------+
+'a1b22 c333' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '^')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '^', '<$0>')	<>a1b22 c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '$')	11			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '$')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '$', '<$0>')	a1b22 c333<>			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '.')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '.', '<$0>')	<a><1><b><2><2>< ><c><3><3><3>			LONG_BLOB	67108864	31	+--------------------------------+
+'a1b22 c333' REGEXP '[[:alpha:]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[[:alpha:]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[[:alpha:]]+')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[[:alpha:]]+', '<$0>')	<a>1<b>22 <c>333			LONG_BLOB	67108864	31	+------------------+
+'a1b22 c333' REGEXP '[[:digit:]]{2,}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[[:digit:]]{2,}')	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[[:digit:]]{2,}')	22			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[[:digit:]]{2,}', '<$0>')	a1b<22> c<333>			LONG_BLOB	67108864	31	+----------------+
+'a1b22 c333' REGEXP '[[:space:]]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[[:space:]]')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[[:space:]]')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[[:space:]]', '<$0>')	a1b22< >c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(\\d{4})-(\\d{2})', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '(.)\\1'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(.)\\1')	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(.)\\1')	22			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(.)\\1', '<$0>')	a1b<22> c<33>3			LONG_BLOB	67108864	31	+----------------+
+'a1b22 c333' REGEXP '(?=b)'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?=b)')	3			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?=b)')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?=b)', '<$0>')	a1<>b22 c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?<=a)b')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?<=a)b', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '(?<!a)b'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?<!a)b')	3			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?<!a)b')	b			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?<!a)b', '<$0>')	a1<b>22 c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?:ab)+')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?:ab)+', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'a++b')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'a++b', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '(a|ab)(c|bcd)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(a|ab)(c|bcd)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(a|ab)(c|bcd)*')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(a|ab)(c|bcd)*', '<$0>')	<a>1b22 c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\(a\\)')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\(a\\)', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[(]a[)]')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[(]a[)]', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '\\p{Lu}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\p{Lu}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\p{Lu}')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\p{Lu}', '<$0>')	<a>1<b>22 <c>333			LONG_BLOB	67108864	31	+------------------+
+'a1b22 c333' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\x{e4}')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\x{e4}', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\u00e4')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\u00e4', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '[\\d-]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[\\d-]+')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[\\d-]+')	1			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[\\d-]+', '<$0>')	a<1>b<22> c<333>			LONG_BLOB	67108864	31	+------------------+
+'a1b22 c333' REGEXP '[a-z&&[^b]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '[a-z&&[^b]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '[a-z&&[^b]]+')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '[a-z&&[^b]]+', '<$0>')	<a>1b22 <c>333			LONG_BLOB	67108864	31	+----------------+
+'a1b22 c333' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '\\Qa.b\\E')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '\\Qa.b\\E', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?<n>a)\\k<n>')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?<n>a)\\k<n>', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?s).+')	a1b22 c333			VAR_STRING	40	31	+------------+
+REGEXP_REPLACE('a1b22 c333', '(?s).+', '<$0>')	<a1b22 c333>			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(?m)^bar$')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(?m)^bar$', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP 'A'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'A')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'A')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'A', '<$0>')	<a>1b22 c333			LONG_BLOB	67108864	31	+--------------+
+'a1b22 c333' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', 'ä')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', 'ä', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'a1b22 c333' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(a*)*')	a			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(a*)*', '<$0>')	<a><>1<>b<>2<>2<> <>c<>3<>3<>3<>			LONG_BLOB	67108864	31	+----------------------------------+
+'a1b22 c333' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('a1b22 c333', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('a1b22 c333', '(a+)+$')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('a1b22 c333', '(a+)+$', '<$0>')	a1b22 c333			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP 'a'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'a')	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'a')	a			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'a', '<$0>')	foo\nb<a>r			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '^a.*c$')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '^a.*c$', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '[a-c]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[a-c]+')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[a-c]+')	ba			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[a-c]+', '<$0>')	foo\n<ba>r			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '[^a-c]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[^a-c]')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[^a-c]')	f			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[^a-c]', '<$0>')	<f><o><o><\><n>ba<r>			LONG_BLOB	67108864	31	+----------------------+
+'foo\\nbar' REGEXP 'b|c'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'b|c')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'b|c')	b			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'b|c', '<$0>')	foo\n<b>ar			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(a)(b)')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(a)(b)', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'a{2}')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'a{2}', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'a{2,3}?')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'a{2,3}?', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'a*')				VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'a*', '<$0>')	<>f<>o<>o<>\<>n<>b<a><>r<>			LONG_BLOB	67108864	31	+----------------------------+
+'foo\\nbar' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?i)ABC')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?i)ABC', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '\\d+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\d+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\d+')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\d+', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\D')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\D')	f			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\D', '<$0>')	<f><o><o><\><n><b><a><r>			LONG_BLOB	67108864	31	+--------------------------+
+'foo\\nbar' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\w+')	foo			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\w+', '<$0>')	<foo>\<nbar>			LONG_BLOB	67108864	31	+--------------+
+'foo\\nbar' REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\s')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\s', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\bbar')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\bbar', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'x?')				VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'x?', '<$0>')	<>f<>o<>o<>\<>n<>b<>a<>r<>			LONG_BLOB	67108864	31	+----------------------------+
+'foo\\nbar' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '^')				VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '^', '<$0>')	<>foo\nbar			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '$')	9			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '$')				VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '$', '<$0>')	foo\nbar<>			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '.')	f			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '.', '<$0>')	<f><o><o><\><n><b><a><r>			LONG_BLOB	67108864	31	+--------------------------+
+'foo\\nbar' REGEXP '[[:alpha:]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[[:alpha:]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[[:alpha:]]+')	foo			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[[:alpha:]]+', '<$0>')	<foo>\<nbar>			LONG_BLOB	67108864	31	+--------------+
+'foo\\nbar' REGEXP '[[:digit:]]{2,}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[[:digit:]]{2,}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[[:digit:]]{2,}')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[[:digit:]]{2,}', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[[:space:]]')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[[:space:]]', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(\\d{4})-(\\d{2})', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(.)\\1'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(.)\\1')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(.)\\1')	oo			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(.)\\1', '<$0>')	f<oo>\nbar			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '(?=b)'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?=b)')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?=b)')				VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?=b)', '<$0>')	foo\n<>bar			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?<=a)b')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?<=a)b', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(?<!a)b'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?<!a)b')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?<!a)b')	b			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?<!a)b', '<$0>')	foo\n<b>ar			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?:ab)+')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?:ab)+', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'a++b')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'a++b', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(a|ab)(c|bcd)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(a|ab)(c|bcd)*')	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(a|ab)(c|bcd)*')	a			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(a|ab)(c|bcd)*', '<$0>')	foo\nb<a>r			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\(a\\)')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\(a\\)', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[(]a[)]')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[(]a[)]', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '\\p{Lu}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\p{Lu}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\p{Lu}')	f			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\p{Lu}', '<$0>')	<f><o><o>\<n><b><a><r>			LONG_BLOB	67108864	31	+------------------------+
+'foo\\nbar' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\x{e4}')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\x{e4}', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\u00e4')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\u00e4', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '[\\d-]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[\\d-]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[\\d-]+')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[\\d-]+', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '[a-z&&[^b]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '[a-z&&[^b]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '[a-z&&[^b]]+')	foo			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '[a-z&&[^b]]+', '<$0>')	<foo>\<n>b<ar>			LONG_BLOB	67108864	31	+----------------+
+'foo\\nbar' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '\\Qa.b\\E')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '\\Qa.b\\E', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?<n>a)\\k<n>')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?<n>a)\\k<n>', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?s).+')	foo\nbar			VAR_STRING	32	31	+----------+
+REGEXP_REPLACE('foo\\nbar', '(?s).+', '<$0>')	<foo\nbar>			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(?m)^bar$')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(?m)^bar$', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP 'A'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'A')	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'A')	a			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'A', '<$0>')	foo\nb<a>r			LONG_BLOB	67108864	31	+------------+
+'foo\\nbar' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', 'ä')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', 'ä', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'foo\\nbar' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(a*)*')				VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(a*)*', '<$0>')	<>f<>o<>o<>\<>n<>b<a><>r<>			LONG_BLOB	67108864	31	+----------------------------+
+'foo\\nbar' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('foo\\nbar', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('foo\\nbar', '(a+)+$')	NULL			VAR_STRING	32	31	+------+
+REGEXP_REPLACE('foo\\nbar', '(a+)+$', '<$0>')	foo\nbar			LONG_BLOB	67108864	31	+----------+
+'äÖ€ x' REGEXP 'a'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'a')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'a')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'a', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '^a.*c$')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '^a.*c$', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '[a-c]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[a-c]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[a-c]+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[a-c]+', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '[^a-c]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[^a-c]')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[^a-c]')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[^a-c]', '<$0>')	<ä><Ö><€>< ><x>			LONG_BLOB	67108864	31	+---------------------+
+'äÖ€ x' REGEXP 'b|c'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'b|c')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'b|c')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'b|c', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(a)(b)')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(a)(b)', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'a{2}')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'a{2}', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'a{2,3}?')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'a{2,3}?', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'a*')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'a*', '<$0>')	<>ä<>Ö<>€<> <>x<>			LONG_BLOB	67108864	31	+-----------------------+
+'äÖ€ x' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?i)ABC')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?i)ABC', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '\\d+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\d+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\d+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\d+', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\D')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\D')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\D', '<$0>')	<ä><Ö><€>< ><x>			LONG_BLOB	67108864	31	+---------------------+
+'äÖ€ x' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\w+')	äÖ			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\w+', '<$0>')	<äÖ>€ <x>			LONG_BLOB	67108864	31	+---------------+
+'äÖ€ x' REGEXP '\\s'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\s')	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\s')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\s', '<$0>')	äÖ€< >x			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\bbar')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\bbar', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'x?')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'x?', '<$0>')	<>ä<>Ö<>€<> <x><>			LONG_BLOB	67108864	31	+-----------------------+
+'äÖ€ x' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '^')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '^', '<$0>')	<>äÖ€ x			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '$')	6			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '$')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '$', '<$0>')	äÖ€ x<>			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '.')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '.', '<$0>')	<ä><Ö><€>< ><x>			LONG_BLOB	67108864	31	+---------------------+
+'äÖ€ x' REGEXP '[[:alpha:]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[[:alpha:]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[[:alpha:]]+')	äÖ			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[[:alpha:]]+', '<$0>')	<äÖ>€ <x>			LONG_BLOB	67108864	31	+---------------+
+'äÖ€ x' REGEXP '[[:digit:]]{2,}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[[:digit:]]{2,}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[[:digit:]]{2,}')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[[:digit:]]{2,}', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '[[:space:]]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[[:space:]]')	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[[:space:]]')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[[:space:]]', '<$0>')	äÖ€< >x			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(\\d{4})-(\\d{2})', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(.)\\1'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(.)\\1')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(.)\\1')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(.)\\1', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(?=b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?=b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?=b)')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?=b)', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?<=a)b')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?<=a)b', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(?<!a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?<!a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?<!a)b')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?<!a)b', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?:ab)+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?:ab)+', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'a++b')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'a++b', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(a|ab)(c|bcd)*'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(a|ab)(c|bcd)*')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(a|ab)(c|bcd)*')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(a|ab)(c|bcd)*', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\(a\\)')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\(a\\)', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[(]a[)]')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[(]a[)]', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '\\p{Lu}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\p{Lu}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\p{Lu}')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\p{Lu}', '<$0>')	<ä><Ö>€ <x>			LONG_BLOB	67108864	31	+-----------------+
+'äÖ€ x' REGEXP '\\x{e4}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\x{e4}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\x{e4}')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\x{e4}', '<$0>')	<ä>Ö€ x			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '\\u00e4'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\u00e4')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\u00e4')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\u00e4', '<$0>')	<ä>Ö€ x			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '[\\d-]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[\\d-]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[\\d-]+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[\\d-]+', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '[a-z&&[^b]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '[a-z&&[^b]]+')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '[a-z&&[^b]]+')	x			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '[a-z&&[^b]]+', '<$0>')	äÖ€ <x>			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '\\Qa.b\\E')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '\\Qa.b\\E', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?<n>a)\\k<n>')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?<n>a)\\k<n>', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?s).+')	äÖ€ x			VAR_STRING	20	31	+-----------+
+REGEXP_REPLACE('äÖ€ x', '(?s).+', '<$0>')	<äÖ€ x>			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(?m)^bar$')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(?m)^bar$', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'A'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'A')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'A')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'A', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'äÖ€ x' REGEXP 'ä'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', 'ä')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', 'ä')	ä			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', 'ä', '<$0>')	<ä>Ö€ x			LONG_BLOB	67108864	31	+-------------+
+'äÖ€ x' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(a*)*')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(a*)*', '<$0>')	<>ä<>Ö<>€<> <>x<>			LONG_BLOB	67108864	31	+-----------------------+
+'äÖ€ x' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('äÖ€ x', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('äÖ€ x', '(a+)+$')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE('äÖ€ x', '(a+)+$', '<$0>')	äÖ€ x			LONG_BLOB	67108864	31	+-----------+
+'' REGEXP 'a'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'a')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'a')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'a', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '^a.*c$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '^a.*c$', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[a-c]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[a-c]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[a-c]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[a-c]+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[^a-c]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[^a-c]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[^a-c]')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[^a-c]', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'b|c'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'b|c')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'b|c')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'b|c', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(a)(b)')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(a)(b)', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'a{2}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'a{2}', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'a{2,3}?')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'a{2,3}?', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'a*')				VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'a*', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?i)ABC')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?i)ABC', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\d+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\d+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\d+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\d+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\D'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\D')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\D')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\D', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\w+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\w+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\w+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\w+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\s')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\s', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\bbar')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\bbar', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'x?')				VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'x?', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '^')				VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '^', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '$')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '$')				VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '$', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '.'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '.')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '.')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '.', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[[:alpha:]]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[[:alpha:]]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[[:alpha:]]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[[:alpha:]]+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[[:digit:]]{2,}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[[:digit:]]{2,}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[[:digit:]]{2,}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[[:digit:]]{2,}', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[[:space:]]')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[[:space:]]', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(\\d{4})-(\\d{2})', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(.)\\1'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(.)\\1')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(.)\\1')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(.)\\1', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?=b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?=b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?=b)')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?=b)', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?<=a)b')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?<=a)b', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?<!a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?<!a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?<!a)b')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?<!a)b', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?:ab)+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?:ab)+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'a++b')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'a++b', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(a|ab)(c|bcd)*'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(a|ab)(c|bcd)*')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(a|ab)(c|bcd)*')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(a|ab)(c|bcd)*', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\(a\\)')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\(a\\)', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[(]a[)]')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[(]a[)]', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\p{Lu}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\p{Lu}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\p{Lu}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\p{Lu}', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\x{e4}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\x{e4}', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\u00e4')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\u00e4', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[\\d-]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[\\d-]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[\\d-]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[\\d-]+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '[a-z&&[^b]]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '[a-z&&[^b]]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '[a-z&&[^b]]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '[a-z&&[^b]]+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '\\Qa.b\\E')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '\\Qa.b\\E', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?<n>a)\\k<n>')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?<n>a)\\k<n>', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?s).+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?s).+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?s).+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?s).+', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(?m)^bar$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(?m)^bar$', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'A'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'A')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'A')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'A', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', 'ä')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', 'ä', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(a*)*')				VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(a*)*', '<$0>')				LONG_BLOB	67108864	31	+------+
+'' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('', '(a+)+$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE('', '(a+)+$', '<$0>')				LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'a'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'a')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'a')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'a', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '^a.*c$'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '^a.*c$')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '^a.*c$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '^a.*c$', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[a-c]+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[a-c]+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[a-c]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[a-c]+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[^a-c]'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[^a-c]')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[^a-c]')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[^a-c]', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'b|c'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'b|c')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'b|c')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'b|c', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(a)(b)'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(a)(b)')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(a)(b)')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(a)(b)', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'a{2}'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'a{2}')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'a{2}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'a{2}', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'a{2,3}?'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'a{2,3}?')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'a{2,3}?')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'a{2,3}?', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'a*'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'a*')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'a*')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'a*', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?i)ABC'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?i)ABC')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?i)ABC')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?i)ABC', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\d+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\d+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\d+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\d+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\D'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\D')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\D')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\D', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\w+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\w+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\w+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\w+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\s'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\s')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\s')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\s', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\bbar'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\bbar')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\bbar')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\bbar', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'x?'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'x?')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'x?')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'x?', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '^'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '^')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '^')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '^', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '$'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '$')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '$', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '.'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '.')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '.')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '.', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[[:alpha:]]+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[[:alpha:]]+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[[:alpha:]]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[[:alpha:]]+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[[:digit:]]{2,}'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[[:digit:]]{2,}')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[[:digit:]]{2,}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[[:digit:]]{2,}', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[[:space:]]'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[[:space:]]')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[[:space:]]')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[[:space:]]', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(\\d{4})-(\\d{2})'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(\\d{4})-(\\d{2})')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(\\d{4})-(\\d{2})', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(.)\\1'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(.)\\1')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(.)\\1')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(.)\\1', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?=b)'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?=b)')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?=b)')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?=b)', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?<=a)b'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?<=a)b')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?<=a)b')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?<=a)b', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?<!a)b'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?<!a)b')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?<!a)b')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?<!a)b', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?:ab)+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?:ab)+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?:ab)+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?:ab)+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'a++b'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'a++b')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'a++b')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'a++b', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(a|ab)(c|bcd)*'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(a|ab)(c|bcd)*')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(a|ab)(c|bcd)*')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(a|ab)(c|bcd)*', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\(a\\)'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\(a\\)')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\(a\\)')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\(a\\)', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[(]a[)]'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[(]a[)]')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[(]a[)]')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[(]a[)]', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\p{Lu}'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\p{Lu}')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\p{Lu}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\p{Lu}', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\x{e4}'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\x{e4}')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\x{e4}')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\x{e4}', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\u00e4'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\u00e4')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\u00e4')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\u00e4', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[\\d-]+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[\\d-]+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[\\d-]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[\\d-]+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '[a-z&&[^b]]+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '[a-z&&[^b]]+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '[a-z&&[^b]]+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '[a-z&&[^b]]+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '\\Qa.b\\E'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '\\Qa.b\\E')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '\\Qa.b\\E')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '\\Qa.b\\E', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?<n>a)\\k<n>'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?<n>a)\\k<n>')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?<n>a)\\k<n>')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?<n>a)\\k<n>', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?s).+'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?s).+')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?s).+')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?s).+', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(?m)^bar$'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(?m)^bar$')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(?m)^bar$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(?m)^bar$', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'A'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'A')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'A')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'A', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP 'ä'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, 'ä')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, 'ä')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, 'ä', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(a*)*'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(a*)*')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(a*)*')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(a*)*', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+NULL REGEXP '(a+)+$'	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_INSTR(NULL, '(a+)+$')	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR(NULL, '(a+)+$')	NULL			VAR_STRING	0	31	+------+
+REGEXP_REPLACE(NULL, '(a+)+$', '<$0>')	NULL			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP 'a'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'a')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'a')	a			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'a', '<$0>')	<a><a><a><a>			LONG_BLOB	67108864	31	+--------------+
+'aaaa' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '^a.*c$')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '^a.*c$', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '[a-c]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[a-c]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[a-c]+')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[a-c]+', '<$0>')	<aaaa>			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '[^a-c]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[^a-c]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[^a-c]')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[^a-c]', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP 'b|c'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'b|c')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'b|c')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'b|c', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(a)(b)')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(a)(b)', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP 'a{2}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'a{2}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'a{2}')	aa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'a{2}', '<$0>')	<aa><aa>			LONG_BLOB	67108864	31	+----------+
+'aaaa' REGEXP 'a{2,3}?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'a{2,3}?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'a{2,3}?')	aa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'a{2,3}?', '<$0>')	<aa><aa>			LONG_BLOB	67108864	31	+----------+
+'aaaa' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'a*')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'a*', '<$0>')	<aaaa><>			LONG_BLOB	67108864	31	+----------+
+'aaaa' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?i)ABC')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?i)ABC', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '\\d+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\d+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\d+')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\d+', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\D')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\D')	a			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\D', '<$0>')	<a><a><a><a>			LONG_BLOB	67108864	31	+--------------+
+'aaaa' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\w+')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\w+', '<$0>')	<aaaa>			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\s')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\s', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\bbar')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\bbar', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'x?')				VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'x?', '<$0>')	<>a<>a<>a<>a<>			LONG_BLOB	67108864	31	+----------------+
+'aaaa' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '^')				VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '^', '<$0>')	<>aaaa			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '$')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '$')				VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '$', '<$0>')	aaaa<>			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '.')	a			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '.', '<$0>')	<a><a><a><a>			LONG_BLOB	67108864	31	+--------------+
+'aaaa' REGEXP '[[:alpha:]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[[:alpha:]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[[:alpha:]]+')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[[:alpha:]]+', '<$0>')	<aaaa>			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '[[:digit:]]{2,}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[[:digit:]]{2,}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[[:digit:]]{2,}')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[[:digit:]]{2,}', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[[:space:]]')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[[:space:]]', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(\\d{4})-(\\d{2})', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(.)\\1'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(.)\\1')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(.)\\1')	aa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(.)\\1', '<$0>')	<aa><aa>			LONG_BLOB	67108864	31	+----------+
+'aaaa' REGEXP '(?=b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?=b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?=b)')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?=b)', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?<=a)b')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?<=a)b', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(?<!a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?<!a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?<!a)b')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?<!a)b', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?:ab)+')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?:ab)+', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'a++b')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'a++b', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(a|ab)(c|bcd)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(a|ab)(c|bcd)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(a|ab)(c|bcd)*')	a			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(a|ab)(c|bcd)*', '<$0>')	<a><a><a><a>			LONG_BLOB	67108864	31	+--------------+
+'aaaa' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\(a\\)')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\(a\\)', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[(]a[)]')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[(]a[)]', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '\\p{Lu}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\p{Lu}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\p{Lu}')	a			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\p{Lu}', '<$0>')	<a><a><a><a>			LONG_BLOB	67108864	31	+--------------+
+'aaaa' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\x{e4}')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\x{e4}', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\u00e4')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\u00e4', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '[\\d-]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[\\d-]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[\\d-]+')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[\\d-]+', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '[a-z&&[^b]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '[a-z&&[^b]]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '[a-z&&[^b]]+')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '[a-z&&[^b]]+', '<$0>')	<aaaa>			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '\\Qa.b\\E')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '\\Qa.b\\E', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(?<n>a)\\k<n>'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?<n>a)\\k<n>')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?<n>a)\\k<n>')	aa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?<n>a)\\k<n>', '<$0>')	<aa><aa>			LONG_BLOB	67108864	31	+----------+
+'aaaa' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?s).+')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?s).+', '<$0>')	<aaaa>			LONG_BLOB	67108864	31	+--------+
+'aaaa' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(?m)^bar$')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(?m)^bar$', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP 'A'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'A')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'A')	a			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'A', '<$0>')	<a><a><a><a>			LONG_BLOB	67108864	31	+--------------+
+'aaaa' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', 'ä')	NULL			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', 'ä', '<$0>')	aaaa			LONG_BLOB	67108864	31	+------+
+'aaaa' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(a*)*')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(a*)*', '<$0>')	<aaaa><>			LONG_BLOB	67108864	31	+----------+
+'aaaa' REGEXP '(a+)+$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('aaaa', '(a+)+$')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('aaaa', '(a+)+$')	aaaa			VAR_STRING	16	31	+------+
+REGEXP_REPLACE('aaaa', '(a+)+$', '<$0>')	<aaaa>			LONG_BLOB	67108864	31	+--------+
+'2020-01-31' REGEXP 'a'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'a')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'a')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'a', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '^a.*c$')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '^a.*c$', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '[a-c]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[a-c]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[a-c]+')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[a-c]+', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '[^a-c]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[^a-c]')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[^a-c]')	2			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[^a-c]', '<$0>')	<2><0><2><0><-><0><1><-><3><1>			LONG_BLOB	67108864	31	+--------------------------------+
+'2020-01-31' REGEXP 'b|c'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'b|c')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'b|c')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'b|c', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(a)(b)')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(a)(b)', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'a{2}')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'a{2}', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'a{2,3}?')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'a{2,3}?', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'a*')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'a*', '<$0>')	<>2<>0<>2<>0<>-<>0<>1<>-<>3<>1<>			LONG_BLOB	67108864	31	+----------------------------------+
+'2020-01-31' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?i)ABC')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?i)ABC', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\d+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\d+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\d+')	2020			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\d+', '<$0>')	<2020>-<01>-<31>			LONG_BLOB	67108864	31	+------------------+
+'2020-01-31' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\D')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\D')	-			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\D', '<$0>')	2020<->01<->31			LONG_BLOB	67108864	31	+----------------+
+'2020-01-31' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\w+')	2020			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\w+', '<$0>')	<2020>-<01>-<31>			LONG_BLOB	67108864	31	+------------------+
+'2020-01-31' REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\s')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\s', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\bbar')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\bbar', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'x?')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'x?', '<$0>')	<>2<>0<>2<>0<>-<>0<>1<>-<>3<>1<>			LONG_BLOB	67108864	31	+----------------------------------+
+'2020-01-31' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '^')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '^', '<$0>')	<>2020-01-31			LONG_BLOB	67108864	31	+--------------+
+'2020-01-31' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '$')	11			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '$')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '$', '<$0>')	2020-01-31<>			LONG_BLOB	67108864	31	+--------------+
+'2020-01-31' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '.')	2			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '.', '<$0>')	<2><0><2><0><-><0><1><-><3><1>			LONG_BLOB	67108864	31	+--------------------------------+
+'2020-01-31' REGEXP '[[:alpha:]]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[[:alpha:]]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[[:alpha:]]+')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[[:alpha:]]+', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '[[:digit:]]{2,}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[[:digit:]]{2,}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[[:digit:]]{2,}')	2020			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[[:digit:]]{2,}', '<$0>')	<2020>-<01>-<31>			LONG_BLOB	67108864	31	+------------------+
+'2020-01-31' REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[[:space:]]')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[[:space:]]', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(\\d{4})-(\\d{2})'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(\\d{4})-(\\d{2})')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(\\d{4})-(\\d{2})')	2020-01			VAR_STRING	40	31	+---------+
+REGEXP_REPLACE('2020-01-31', '(\\d{4})-(\\d{2})', '<$0>')	<2020-01>-31			LONG_BLOB	67108864	31	+--------------+
+'2020-01-31' REGEXP '(.)\\1'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(.)\\1')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(.)\\1')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(.)\\1', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(?=b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?=b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?=b)')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?=b)', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?<=a)b')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?<=a)b', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(?<!a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?<!a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?<!a)b')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?<!a)b', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?:ab)+')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?:ab)+', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'a++b')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'a++b', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(a|ab)(c|bcd)*'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(a|ab)(c|bcd)*')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(a|ab)(c|bcd)*')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(a|ab)(c|bcd)*', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\(a\\)')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\(a\\)', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[(]a[)]')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[(]a[)]', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\p{Lu}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\p{Lu}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\p{Lu}')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\p{Lu}', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\x{e4}')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\x{e4}', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\u00e4')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\u00e4', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '[\\d-]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[\\d-]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[\\d-]+')	2020-01-31			VAR_STRING	40	31	+------------+
+REGEXP_REPLACE('2020-01-31', '[\\d-]+', '<$0>')	<2020-01-31>			LONG_BLOB	67108864	31	+--------------+
+'2020-01-31' REGEXP '[a-z&&[^b]]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '[a-z&&[^b]]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '[a-z&&[^b]]+')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '[a-z&&[^b]]+', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '\\Qa.b\\E')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '\\Qa.b\\E', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?<n>a)\\k<n>')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?<n>a)\\k<n>', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?s).+')	2020-01-31			VAR_STRING	40	31	+------------+
+REGEXP_REPLACE('2020-01-31', '(?s).+', '<$0>')	<2020-01-31>			LONG_BLOB	67108864	31	+--------------+
+'2020-01-31' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(?m)^bar$')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(?m)^bar$', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'A'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'A')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'A')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'A', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', 'ä')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', 'ä', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+'2020-01-31' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(a*)*')				VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(a*)*', '<$0>')	<>2<>0<>2<>0<>-<>0<>1<>-<>3<>1<>			LONG_BLOB	67108864	31	+----------------------------------+
+'2020-01-31' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('2020-01-31', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('2020-01-31', '(a+)+$')	NULL			VAR_STRING	40	31	+------+
+REGEXP_REPLACE('2020-01-31', '(a+)+$', '<$0>')	2020-01-31			LONG_BLOB	67108864	31	+------------+
+12.5 REGEXP 'a'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'a')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'a')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'a', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '^a.*c$')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '^a.*c$', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '[a-c]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[a-c]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[a-c]+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[a-c]+', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '[^a-c]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[^a-c]')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[^a-c]')	1			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[^a-c]', '<$0>')	<1><2><.><5>			LONG_BLOB	67108864	31	+--------------+
+12.5 REGEXP 'b|c'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'b|c')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'b|c')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'b|c', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(a)(b)')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(a)(b)', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'a{2}')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'a{2}', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'a{2,3}?')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'a{2,3}?', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'a*')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'a*', '<$0>')	<>1<>2<>.<>5<>			LONG_BLOB	67108864	31	+----------------+
+12.5 REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?i)ABC')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?i)ABC', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\d+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\d+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\d+')	12			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\d+', '<$0>')	<12>.<5>			LONG_BLOB	67108864	31	+----------+
+12.5 REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\D')	3			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\D')	.			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\D', '<$0>')	12<.>5			LONG_BLOB	67108864	31	+--------+
+12.5 REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\w+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\w+')	12			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\w+', '<$0>')	<12>.<5>			LONG_BLOB	67108864	31	+----------+
+12.5 REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\s')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\s', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\bbar')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\bbar', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'x?')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'x?', '<$0>')	<>1<>2<>.<>5<>			LONG_BLOB	67108864	31	+----------------+
+12.5 REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '^')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '^', '<$0>')	<>12.5			LONG_BLOB	67108864	31	+--------+
+12.5 REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '$')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '$')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '$', '<$0>')	12.5<>			LONG_BLOB	67108864	31	+--------+
+12.5 REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '.')	1			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '.', '<$0>')	<1><2><.><5>			LONG_BLOB	67108864	31	+--------------+
+12.5 REGEXP '[[:alpha:]]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[[:alpha:]]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[[:alpha:]]+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[[:alpha:]]+', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '[[:digit:]]{2,}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[[:digit:]]{2,}')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[[:digit:]]{2,}')	12			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[[:digit:]]{2,}', '<$0>')	<12>.5			LONG_BLOB	67108864	31	+--------+
+12.5 REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[[:space:]]')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[[:space:]]', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(\\d{4})-(\\d{2})', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(.)\\1'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(.)\\1')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(.)\\1')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(.)\\1', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(?=b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?=b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?=b)')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?=b)', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?<=a)b')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?<=a)b', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(?<!a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?<!a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?<!a)b')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?<!a)b', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?:ab)+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?:ab)+', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'a++b')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'a++b', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(a|ab)(c|bcd)*'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(a|ab)(c|bcd)*')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(a|ab)(c|bcd)*')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(a|ab)(c|bcd)*', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\(a\\)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\(a\\)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\(a\\)')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\(a\\)', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '[(]a[)]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[(]a[)]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[(]a[)]')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[(]a[)]', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\p{Lu}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\p{Lu}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\p{Lu}')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\p{Lu}', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\x{e4}')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\x{e4}', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\u00e4')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\u00e4', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '[\\d-]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[\\d-]+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[\\d-]+')	12			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[\\d-]+', '<$0>')	<12>.<5>			LONG_BLOB	67108864	31	+----------+
+12.5 REGEXP '[a-z&&[^b]]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '[a-z&&[^b]]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '[a-z&&[^b]]+')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '[a-z&&[^b]]+', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '\\Qa.b\\E')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '\\Qa.b\\E', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?<n>a)\\k<n>')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?<n>a)\\k<n>', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?s).+')	12.5			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?s).+', '<$0>')	<12.5>			LONG_BLOB	67108864	31	+--------+
+12.5 REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(?m)^bar$')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(?m)^bar$', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'A'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'A')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'A')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'A', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, 'ä')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, 'ä', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+12.5 REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(a*)*')				VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(a*)*', '<$0>')	<>1<>2<>.<>5<>			LONG_BLOB	67108864	31	+----------------+
+12.5 REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR(12.5, '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR(12.5, '(a+)+$')	NULL			VAR_STRING	20	31	+------+
+REGEXP_REPLACE(12.5, '(a+)+$', '<$0>')	12.5			LONG_BLOB	67108864	31	+------+
+'(a)[b]{c}' REGEXP 'a'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'a')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'a')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'a', '<$0>')	(<a>)[b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '^a.*c$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '^a.*c$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '^a.*c$')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '^a.*c$', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '[a-c]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[a-c]+')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[a-c]+')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[a-c]+', '<$0>')	(<a>)[<b>]{<c>}			LONG_BLOB	67108864	31	+-----------------+
+'(a)[b]{c}' REGEXP '[^a-c]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[^a-c]')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[^a-c]')	(			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[^a-c]', '<$0>')	<(>a<)><[>b<]><{>c<}>			LONG_BLOB	67108864	31	+-----------------------+
+'(a)[b]{c}' REGEXP 'b|c'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'b|c')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'b|c')	b			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'b|c', '<$0>')	(a)[<b>]{<c>}			LONG_BLOB	67108864	31	+---------------+
+'(a)[b]{c}' REGEXP '(a)(b)'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(a)(b)')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(a)(b)')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(a)(b)', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP 'a{2}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'a{2}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'a{2}')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'a{2}', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP 'a{2,3}?'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'a{2,3}?')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'a{2,3}?')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'a{2,3}?', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP 'a*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'a*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'a*')				VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'a*', '<$0>')	<>(<a><>)<>[<>b<>]<>{<>c<>}<>			LONG_BLOB	67108864	31	+-------------------------------+
+'(a)[b]{c}' REGEXP '(?i)ABC'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?i)ABC')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?i)ABC')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?i)ABC', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '\\d+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\d+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\d+')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\d+', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '\\D'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\D')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\D')	(			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\D', '<$0>')	<(><a><)><[><b><]><{><c><}>			LONG_BLOB	67108864	31	+-----------------------------+
+'(a)[b]{c}' REGEXP '\\w+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\w+')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\w+')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\w+', '<$0>')	(<a>)[<b>]{<c>}			LONG_BLOB	67108864	31	+-----------------+
+'(a)[b]{c}' REGEXP '\\s'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\s')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\s')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\s', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '\\bbar'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\bbar')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\bbar')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\bbar', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP 'x?'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'x?')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'x?')				VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'x?', '<$0>')	<>(<>a<>)<>[<>b<>]<>{<>c<>}<>			LONG_BLOB	67108864	31	+-------------------------------+
+'(a)[b]{c}' REGEXP '^'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '^')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '^')				VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '^', '<$0>')	<>(a)[b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '$'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '$')	10			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '$')				VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '$', '<$0>')	(a)[b]{c}<>			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '.'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '.')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '.')	(			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '.', '<$0>')	<(><a><)><[><b><]><{><c><}>			LONG_BLOB	67108864	31	+-----------------------------+
+'(a)[b]{c}' REGEXP '[[:alpha:]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[[:alpha:]]+')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[[:alpha:]]+')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[[:alpha:]]+', '<$0>')	(<a>)[<b>]{<c>}			LONG_BLOB	67108864	31	+-----------------+
+'(a)[b]{c}' REGEXP '[[:digit:]]{2,}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[[:digit:]]{2,}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[[:digit:]]{2,}')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[[:digit:]]{2,}', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '[[:space:]]'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[[:space:]]')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[[:space:]]')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[[:space:]]', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(\\d{4})-(\\d{2})'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(\\d{4})-(\\d{2})')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(\\d{4})-(\\d{2})')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(\\d{4})-(\\d{2})', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(.)\\1'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(.)\\1')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(.)\\1')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(.)\\1', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(?=b)'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?=b)')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?=b)')				VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?=b)', '<$0>')	(a)[<>b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '(?<=a)b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?<=a)b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?<=a)b')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?<=a)b', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(?<!a)b'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?<!a)b')	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?<!a)b')	b			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?<!a)b', '<$0>')	(a)[<b>]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '(?:ab)+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?:ab)+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?:ab)+')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?:ab)+', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP 'a++b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'a++b')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'a++b')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'a++b', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(a|ab)(c|bcd)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(a|ab)(c|bcd)*')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(a|ab)(c|bcd)*')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(a|ab)(c|bcd)*', '<$0>')	(<a>)[b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '\\(a\\)'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\(a\\)')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\(a\\)')	(a)			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\(a\\)', '<$0>')	<(a)>[b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '[(]a[)]'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[(]a[)]')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[(]a[)]')	(a)			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[(]a[)]', '<$0>')	<(a)>[b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '\\p{Lu}'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\p{Lu}')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\p{Lu}')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\p{Lu}', '<$0>')	(<a>)[<b>]{<c>}			LONG_BLOB	67108864	31	+-----------------+
+'(a)[b]{c}' REGEXP '\\x{e4}'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\x{e4}')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\x{e4}')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\x{e4}', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '\\u00e4'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\u00e4')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\u00e4')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\u00e4', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '[\\d-]+'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[\\d-]+')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[\\d-]+')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[\\d-]+', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '[a-z&&[^b]]+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '[a-z&&[^b]]+')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '[a-z&&[^b]]+')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '[a-z&&[^b]]+', '<$0>')	(<a>)[b]{<c>}			LONG_BLOB	67108864	31	+---------------+
+'(a)[b]{c}' REGEXP '\\Qa.b\\E'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '\\Qa.b\\E')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '\\Qa.b\\E')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '\\Qa.b\\E', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(?<n>a)\\k<n>'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?<n>a)\\k<n>')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?<n>a)\\k<n>')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?<n>a)\\k<n>', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(?s).+'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?s).+')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?s).+')	(a)[b]{c}			VAR_STRING	36	31	+-----------+
+REGEXP_REPLACE('(a)[b]{c}', '(?s).+', '<$0>')	<(a)[b]{c}>			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP '(?m)^bar$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(?m)^bar$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(?m)^bar$')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(?m)^bar$', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP 'A'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'A')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'A')	a			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'A', '<$0>')	(<a>)[b]{c}			LONG_BLOB	67108864	31	+-------------+
+'(a)[b]{c}' REGEXP 'ä'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', 'ä')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', 'ä')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', 'ä', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'(a)[b]{c}' REGEXP '(a*)*'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(a*)*')	1			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(a*)*')				VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(a*)*', '<$0>')	<>(<a><>)<>[<>b<>]<>{<>c<>}<>			LONG_BLOB	67108864	31	+-------------------------------+
+'(a)[b]{c}' REGEXP '(a+)+$'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('(a)[b]{c}', '(a+)+$')	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('(a)[b]{c}', '(a+)+$')	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('(a)[b]{c}', '(a+)+$', '<$0>')	(a)[b]{c}			LONG_BLOB	67108864	31	+-----------+
+'abc' REGEXP '('		3691 Mismatched parenthesis in regular expression.	
+REGEXP_SUBSTR('abc', '(')		3691 Mismatched parenthesis in regular expression.	
+'abc' REGEXP ')'		3691 Mismatched parenthesis in regular expression.	
+REGEXP_SUBSTR('abc', ')')		3691 Mismatched parenthesis in regular expression.	
+'abc' REGEXP '['		3696 The regular expression contains an unclosed bracket expression.	
+REGEXP_SUBSTR('abc', '[')		3696 The regular expression contains an unclosed bracket expression.	
+'abc' REGEXP 'a{'		3692 Incorrect description of a {min,max} interval.	
+REGEXP_SUBSTR('abc', 'a{')		3692 Incorrect description of a {min,max} interval.	
+'abc' REGEXP 'a{3,2}'		3693 The maximum is less than the minumum in a {min,max} interval.	
+REGEXP_SUBSTR('abc', 'a{3,2}')		3693 The maximum is less than the minumum in a {min,max} interval.	
+'abc' REGEXP '*a'		3688 Syntax error in regular expression on line 1, character 1.	
+REGEXP_SUBSTR('abc', '*a')		3688 Syntax error in regular expression on line 1, character 1.	
+'abc' REGEXP '\\'		3689 Unrecognized escape sequence in regular expression.	
+REGEXP_SUBSTR('abc', '\\')		3689 Unrecognized escape sequence in regular expression.	
+'abc' REGEXP '[b-a]'		3697 The regular expression contains an [x-y] character range where x comes after y.	
+REGEXP_SUBSTR('abc', '[b-a]')		3697 The regular expression contains an [x-y] character range where x comes after y.	
+'abc' REGEXP '(?<=a*)b'		3695 The look-behind assertion exceeds the limit in regular expression.	
+REGEXP_SUBSTR('abc', '(?<=a*)b')		3695 The look-behind assertion exceeds the limit in regular expression.	
+'abc' REGEXP '\\2'		3694 Invalid back-reference in regular expression.	
+REGEXP_SUBSTR('abc', '\\2')		3694 Invalid back-reference in regular expression.	
+'abc' REGEXP '(?z)'		3688 Syntax error in regular expression on line 1, character 3.	
+REGEXP_SUBSTR('abc', '(?z)')		3688 Syntax error in regular expression on line 1, character 3.	
+'abc' REGEXP 'a{x}'		3692 Incorrect description of a {min,max} interval.	
+REGEXP_SUBSTR('abc', 'a{x}')		3692 Incorrect description of a {min,max} interval.	
+'abc' REGEXP '[[:nothing:]]'		3685 Illegal argument to a regular expression.	
+REGEXP_SUBSTR('abc', '[[:nothing:]]')		3685 Illegal argument to a regular expression.	
+'abc' REGEXP ''		3685 Illegal argument to a regular expression.	
+REGEXP_SUBSTR('abc', '')		3685 Illegal argument to a regular expression.	
+'abc' REGEXP '\\p{Nothing}'		3685 Illegal argument to a regular expression.	
+REGEXP_SUBSTR('abc', '\\p{Nothing}')		3685 Illegal argument to a regular expression.	
+'abc' REGEXP 'x{99999999999}'		4007 Decimal number in regular expression is too large.	
+REGEXP_SUBSTR('abc', 'x{99999999999}')		4007 Decimal number in regular expression is too large.	
+'abc' REGEXP '}'		3688 Syntax error in regular expression on line 1, character 1.	
+REGEXP_SUBSTR('abc', '}')		3688 Syntax error in regular expression on line 1, character 1.	
+'abc' REGEXP ']'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abc', ']')	NULL			VAR_STRING	12	31	+------+
+'abc' REGEXP '(?<1>a)'		3688 Syntax error in regular expression on line 1, character 4.	
+REGEXP_SUBSTR('abc', '(?<1>a)')		3688 Syntax error in regular expression on line 1, character 4.	
+'abc' REGEXP 'a**'		3688 Syntax error in regular expression on line 1, character 3.	
+REGEXP_SUBSTR('abc', 'a**')		3688 Syntax error in regular expression on line 1, character 3.	
+'abc' REGEXP NULL	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_SUBSTR('abc', NULL)	NULL			VAR_STRING	12	31	+------+
+'abc' REGEXP 5	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abc', 5)	NULL			VAR_STRING	12	31	+------+
+'abc' REGEXP _binary'a'		3995 Character set 'utf8mb4_0900_ai_ci' cannot be used in conjunction with 'binary' in call to regexp_like.	
+REGEXP_SUBSTR('abc', _binary'a')		3995 Character set 'utf8mb4_0900_ai_ci' cannot be used in conjunction with 'binary' in call to regexp_substr.	
+REGEXP_INSTR('abcabcabc', 'b.', 1, 0)	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 1, 0, 1)	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 1, 0)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 1, 0)	aXXaXXaXX			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 1, 1)	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 1, 1, 1)	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 1, 1)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 1, 1)	aXcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 1, 2)	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 1, 2, 1)	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 1, 2)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 1, 2)	abXabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 1, 4)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 1, 4, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 1, 4)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 1, 4)	abcabXabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 1, -1)	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 1, -1, 1)	4			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 1, -1)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 1, -1)	aXcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 1, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 1, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 1, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 1, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', 3, 0)	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 3, 0, 1)	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 3, 0)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 3, 0)	abXaXXaXX			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 3, 1)	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 3, 1, 1)	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 3, 1)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 3, 1)	abXabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 3, 2)	8			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 3, 2, 1)	10			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 3, 2)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 3, 2)	abcaXcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 3, 4)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 3, 4, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 3, 4)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 3, 4)	abcabcaXc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 3, -1)	5			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 3, -1, 1)	7			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 3, -1)	bc			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 3, -1)	abXabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 3, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 3, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 3, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 3, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', 9, 0)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 9, 0, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 9, 0)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 9, 0)	abcabcabX			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 9, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 9, 1, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 9, 1)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 9, 1)	abcabcabX			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 9, 2)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 9, 2, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 9, 2)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 9, 2)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 9, 4)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 9, 4, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 9, 4)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 9, 4)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 9, -1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 9, -1, 1)	0			LONGLONG	21	0	NOT_NULL BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 9, -1)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 9, -1)	abcabcabX			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 9, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 9, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 9, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 9, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', 10, 0)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 10, 0, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 10, 0)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 10, 0)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 10, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 10, 1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 10, 1)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 10, 1)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 10, 2)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 10, 2, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 10, 2)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 10, 2)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 10, 4)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 10, 4, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 10, 4)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 10, 4)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 10, -1)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 10, -1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 10, -1)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 10, -1)	abcabcabc			LONG_BLOB	67108864	31	+-----------+
+REGEXP_INSTR('abcabcabc', 'b.', 10, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 10, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 10, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 10, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', 0, 0)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 0, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 0, 0)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 0, 0)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 0, 1)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 0, 1)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 2)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 2, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 0, 2)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 0, 2)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 4)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 0, 4, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 0, 4)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 0, 4)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', 0, -1)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', 0, -1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', 0, -1)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 0, -1)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', 0, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', 0, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', 0, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', 0, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', -1, 0)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 0, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', -1, 0)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', -1, 0)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', -1, 1)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', -1, 1)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 2)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 2, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', -1, 2)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', -1, 2)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 4)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', -1, 4, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', -1, 4)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', -1, 4)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', -1, -1)		3686 Index out of bounds in regular expression search.	
+REGEXP_INSTR('abcabcabc', 'b.', -1, -1, 1)		3686 Index out of bounds in regular expression search.	
+REGEXP_SUBSTR('abcabcabc', '.c', -1, -1)		1583 Incorrect parameters in the call to native function 'regexp_substr'	
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', -1, -1)		1583 Incorrect parameters in the call to native function 'regexp_replace'	
+REGEXP_INSTR('abcabcabc', 'b.', -1, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', -1, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', -1, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', -1, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 0)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 0, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', NULL, 0)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', NULL, 0)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 1, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', NULL, 1)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', NULL, 1)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 2)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 2, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', NULL, 2)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', NULL, 2)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 4)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', NULL, 4, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', NULL, 4)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', NULL, 4)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', NULL, -1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', NULL, -1, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', NULL, -1)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', NULL, -1)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_INSTR('abcabcabc', 'b.', NULL, NULL)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_INSTR('abcabcabc', 'b.', NULL, NULL, 1)	NULL			LONGLONG	21	0	BINARY NUM
+REGEXP_SUBSTR('abcabcabc', '.c', NULL, NULL)	NULL			VAR_STRING	36	31	+------+
+REGEXP_REPLACE('abcabcabc', 'c|b', 'X', NULL, NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '$2, $1')	Smith, John			LONG_BLOB	67108864	31	+-------------+
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '$3')		3686 Index out of bounds in regular expression search.	
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '\\\\$1')	\John			LONG_BLOB	67108864	31	+-------+
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '$')		3887 A capture group has an invalid name.	
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '${{x}}')		3887 A capture group has an invalid name.	
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '$1$1')	JohnJohn			LONG_BLOB	67108864	31	+----------+
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '')				LONG_BLOB	67108864	31	+------+
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', NULL)	NULL			LONG_BLOB	67108864	31	+------+
+REGEXP_REPLACE('John Smith', '(\\w+) (\\w+)', '€')	€			LONG_BLOB	67108864	31	+------+
+REGEXP_LIKE('Abc\\nd', 'abc$', 'c')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'i')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'm')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'n')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'u')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'im')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'x')		1210 Incorrect arguments to regexp_like	
+REGEXP_LIKE('Abc\\nd', 'abc$', '')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', NULL)	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'abc$', 'cic')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'c')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'i')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'm')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'n')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'u')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'im')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'x')		1210 Incorrect arguments to regexp_like	
+REGEXP_LIKE('Abc\\nd', 'ABC', '')	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', NULL)	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'ABC', 'cic')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'c')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'i')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'm')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'n')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'u')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'im')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'x')		1210 Incorrect arguments to regexp_like	
+REGEXP_LIKE('Abc\\nd', 'c.d', '')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', NULL)	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_LIKE('Abc\\nd', 'c.d', 'cic')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'c')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'i')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'm')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'n')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'u')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'im')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'x')		1210 Incorrect arguments to regexp_like	
+REGEXP_LIKE('Abc\\nd', '^d', '')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', NULL)	NULL			LONGLONG	1	0	BINARY NUM
+REGEXP_LIKE('Abc\\nd', '^d', 'cic')	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_INSTR('abc', 'b', 1, 1, 2)		1210 Incorrect arguments to regexp_instr: return_option must be 1 or 0.	
+REGEXP_INSTR('abc', 'b', 1, 1, 0, 'i')	2			LONGLONG	21	0	NOT_NULL BINARY NUM
+'abc' COLLATE utf8mb4_bin REGEXP 'B'	0			LONGLONG	1	0	BINARY NUM
+_binary'abc' REGEXP _binary'B'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+'abc' NOT REGEXP 'b'	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_REPLACE(_latin1'abc', 'b', 'x')	axc			LONG_BLOB	67108864	31	+------+
+REGEXP_SUBSTR(_binary'abc', _binary'b')	b			VAR_STRING	3	31	BINARY
+'a' RLIKE 'A'	1			LONGLONG	1	0	NOT_NULL BINARY NUM
+REGEXP_LIKE('a', 'b', 'c', 'd')		1582 Incorrect parameter count in the call to native function 'REGEXP_LIKE'	
+'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' REGEXP '^(a|aa)+$'		3699 Timeout exceeded in regular expression match.	

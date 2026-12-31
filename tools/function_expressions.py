@@ -287,7 +287,35 @@ def addresses():
     return out + each(("INET_NTOA({0})",), ("0", "1", "4294967295", "4294967296", "-1", "NULL", "'16909060'", "167773449.6", "'x'"))
 
 
-GROUPS = {"aggregates": aggregates, "addresses": addresses, "times": times, "strings": strings, "lengths": lengths, "comparison": comparison,
+def regexps():
+    """`item_regexp_func.cc`"""
+    texts = ("'abcABC'", "'a1b22 c333'", "'foo\\\\nbar'", "'\u00e4\u00d6\u20ac x'", "''", "NULL", "'aaaa'", "'2020-01-31'", "12.5", "'(a)[b]{c}'")
+    patterns = ("a", "^a.*c$", "[a-c]+", "[^a-c]", "b|c", "(a)(b)", "a{2}", "a{2,3}?", "a*", "(?i)ABC", "\\\\d+", "\\\\D", "\\\\w+", "\\\\s", "\\\\bbar",
+                "x?", "^", "$", ".", "[[:alpha:]]+",
+                "[[:digit:]]{2,}", "[[:space:]]", "(\\\\d{4})-(\\\\d{2})", "(.)\\\\1", "(?=b)", "(?<=a)b", "(?<!a)b", "(?:ab)+", "a++b", "(a|ab)(c|bcd)*",
+                "\\\\(a\\\\)", "[(]a[)]",
+                "\\\\p{Lu}", "\\\\x{e4}", "\\\\u00e4", "[\\\\d-]+", "[a-z&&[^b]]+", "\\\\Qa.b\\\\E", "(?<n>a)\\\\k<n>", "(?s).+", "(?m)^bar$", "A", "\u00e4",
+                "(a*)*", "(a+)+$")
+    wrong = ("(", ")", "[", "a{", "a{3,2}", "*a", "\\\\", "[b-a]", "(?<=a*)b", "\\\\2", "(?z)", "a{x}", "[[:nothing:]]", "", "\\\\p{Nothing}",
+             "x{99999999999}", "}", "]", "(?<1>a)", "a**")
+    out = each(("{0} REGEXP {1}", "REGEXP_INSTR({0}, {1})", "REGEXP_SUBSTR({0}, {1})", "REGEXP_REPLACE({0}, {1}, '<$0>')"), texts, [f"'{p}'" for p in patterns])
+    out += each(("'abc' REGEXP {0}", "REGEXP_SUBSTR('abc', {0})"), [f"'{p}'" for p in wrong] + ["NULL", "5", "_binary'a'"])
+    out += each(("REGEXP_INSTR('abcabcabc', 'b.', {0}, {1})", "REGEXP_INSTR('abcabcabc', 'b.', {0}, {1}, 1)", "REGEXP_SUBSTR('abcabcabc', '.c', {0}, {1})",
+                 "REGEXP_REPLACE('abcabcabc', 'c|b', 'X', {0}, {1})"), ("1", "3", "9", "10", "0", "-1", "NULL"), ("0", "1", "2", "4", "-1", "NULL"))
+    out += each(
+        ("REGEXP_REPLACE('John Smith', '(\\\\w+) (\\\\w+)', {0})",), ("'$2, $1'", "'$3'", "'\\\\\\\\$1'", "'$'", "'${{x}}'", "'$1$1'", "''", "NULL",
+                                                                      "'\u20ac'"))
+    out += each(
+        ("REGEXP_LIKE('Abc\\\\nd', {0}, {1})",), ("'abc$'", "'ABC'", "'c.d'", "'^d'"), ("'c'", "'i'", "'m'", "'n'", "'u'", "'im'", "'x'", "''", "NULL",
+                                                                                        "'cic'"))
+    return out + ["REGEXP_INSTR('abc', 'b', 1, 1, 2)", "REGEXP_INSTR('abc', 'b', 1, 1, 0, 'i')", "'abc' COLLATE utf8mb4_bin REGEXP 'B'",
+                  "_binary'abc' REGEXP _binary'B'", "'abc' NOT REGEXP 'b'",
+                  "REGEXP_REPLACE(_latin1'abc', 'b', 'x')", "REGEXP_SUBSTR(_binary'abc', _binary'b')", "'a' RLIKE 'A'", "REGEXP_LIKE('a', 'b', 'c', 'd')",
+                  "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab' REGEXP '^(a|aa)+$'"]
+
+
+GROUPS = {"aggregates": aggregates, "regexps": regexps, "addresses": addresses, "times": times, "strings": strings, "lengths": lengths,
+          "comparison": comparison,
           "numeric": numeric}
 
 

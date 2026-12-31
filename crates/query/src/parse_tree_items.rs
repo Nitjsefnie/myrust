@@ -12,6 +12,7 @@ use item::item_cmpfunc::*;
 use item::item_create::*;
 use item::item_func::*;
 use item::item_func_var::*;
+use item::item_regexp_func::*;
 use item::item_strfunc::*;
 use item::item_timefunc::*;
 use item::*;
@@ -114,6 +115,7 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
             explicit: true,
         }),
         FuncClass::ItemTypecastYear => Box::new(ItemTypecastYear),
+        FuncClass::ItemFuncRegexpLike => Box::new(ItemFuncRegexp::new(RegexpKind::Like)),
         FuncClass::ItemFuncConcat => Box::new(ItemFuncConcat),
         FuncClass::ItemFuncInsert => Box::new(ItemFuncInsert),
         FuncClass::ItemFuncLeft => Box::new(ItemFuncLeftRight { right: false }),

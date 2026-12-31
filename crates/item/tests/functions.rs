@@ -37,6 +37,11 @@ fn functions_of_addresses_are_mysqls() {
 }
 
 #[test]
+fn regular_expressions_are_mysqls() {
+    common::check_file(include_str!("regexps.tsv"), None);
+}
+
+#[test]
 fn aggregates_are_mysqls() {
     let table = TestTable::new(include_str!("sum_table.tsv"));
     common::check_file(include_str!("aggregates.tsv"), Some(&table));
