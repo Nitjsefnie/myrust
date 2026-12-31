@@ -16,6 +16,7 @@ handler = { path = "crates/handler" }
 libc = "0.2"
 mysys = { path = "crates/mysys" }
 parking_lot = "0.12"
+parser = { path = "crates/parser" }
 session = { path = "crates/session" }
 smallvec = "2.0"
 item = { path = "crates/item" }

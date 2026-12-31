@@ -16,6 +16,7 @@ mod field_temporal;
 mod field_val;
 mod handler;
 mod key;
+mod lock_types;
 mod record;
 mod table;
 
@@ -27,5 +28,6 @@ pub use field_str::{WellFormedCopy, well_formed_copy_nchars};
 pub use field_val::change_double_for_sort;
 pub use handler::*;
 pub use key::*;
+pub use lock_types::*;
 pub use record::{BLOB_REF_LENGTH, FieldState, Record};
 pub use table::*;

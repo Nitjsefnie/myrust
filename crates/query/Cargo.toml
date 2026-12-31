@@ -10,6 +10,8 @@ publish.workspace = true
 errors.workspace = true
 handler.workspace = true
 item.workspace = true
+mysys.workspace = true
+parser.workspace = true
 session.workspace = true
 strings.workspace = true
 

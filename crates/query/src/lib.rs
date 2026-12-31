@@ -7,10 +7,13 @@
 //! each named by its index. [`Resolver`] borrows them together with the session while names and types are settled.
 
 mod names;
+mod parse_tree_items;
+mod parse_tree_nodes;
 mod sql_base;
 mod sql_lex;
 mod sql_resolver;
 
+pub use parse_tree_nodes::*;
 pub use sql_base::{MarkColumns, same_name, same_table_name};
 pub use sql_lex::*;
 

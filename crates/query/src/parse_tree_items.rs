@@ -1,0 +1,688 @@
+// Copyright (c) 2013, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/parse_tree_items.cc, and every `do_itemize()` of sql/item*.cc.
+
+//! `itemize()`: makes the items of an expression from its parse tree, and counts in the query block what the resolver has to make room for.
+
+use crate::Resolver;
+use crate::parse_tree_nodes::{IdentNameCheck, ParseContext, check_column_name, check_table_name};
+use crate::sql_lex::*;
+use errors::*;
+use handler::FieldType;
+use item::item_cmpfunc::*;
+use item::item_create::*;
+use item::item_func::*;
+use item::*;
+use parser::{
+    CompCreator, Expr, FuncClass, GrammarSelector, LexString, PartialTree, PtExpr, PtExprKind, PtSubquery,
+    PtiTextLiteral, Statement, TextLiteralClass,
+};
+use session::{Reported, Sqlcom};
+use strings::{CharsetInfo, SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
+
+impl Lex {
+    /// `set_stmt_unsafe`, `safe_to_cache_query` and `set_uncacheable` of the functions called by name.
+    fn note_function(&mut self, block: QueryBlockId, name: &str) {
+        const NOTHING: u8 = 0;
+        let (is_unsafe, cause) = match name {
+            "rand" | "random_bytes" | "uuid" => (true, UNCACHEABLE_RAND),
+            "aes_encrypt" | "aes_decrypt" | "get_lock" | "release_lock" | "release_all_locks" | "is_free_lock"
+            | "is_used_lock" | "sleep" | "load_file" => (true, UNCACHEABLE_SIDEEFFECT),
+            "last_insert_id" | "benchmark" => (false, UNCACHEABLE_SIDEEFFECT),
+            "row_count"
+            | "found_rows"
+            | "version"
+            | "version_with_update"
+            | "user"
+            | "uuid_short"
+            | "icu_version"
+            | "source_pos_wait"
+            | "wait_for_executed_gtid_set" => (true, NOTHING),
+            _ => (false, NOTHING),
+        };
+        if is_unsafe {
+            self.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_SYSTEM_FUNCTION;
+        }
+        if cause != NOTHING {
+            self.set_uncacheable(block, cause);
+        }
+    }
+}
+
+fn comparison(op: CompCreator) -> Functype {
+    match op {
+        CompCreator::Eq => Functype::Eq,
+        CompCreator::Equal => Functype::Equal,
+        CompCreator::Ge => Functype::Ge,
+        CompCreator::Gt => Functype::Gt,
+        CompCreator::Le => Functype::Le,
+        CompCreator::Lt => Functype::Lt,
+        CompCreator::Ne => Functype::Ne,
+    }
+}
+
+fn bool_test(test: parser::BoolTest) -> BoolTest {
+    match test {
+        parser::BoolTest::IsTrue => BoolTest::IsTrue,
+        parser::BoolTest::IsFalse => BoolTest::IsFalse,
+        parser::BoolTest::NotTrue => BoolTest::NotTrue,
+        parser::BoolTest::NotFalse => BoolTest::NotFalse,
+        parser::BoolTest::Negated => BoolTest::Negated,
+    }
+}
+
+/// The constructor of a class that takes expressions only. `None`: `item` does not have it yet.
+fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
+    Some(match class {
+        FuncClass::ItemFuncXor => Box::new(ItemFuncXor),
+        FuncClass::ItemFuncNot => Box::new(ItemFuncNot),
+        FuncClass::ItemFuncIsnull => Box::new(ItemFuncIsnull::new(false)),
+        FuncClass::ItemFuncIsnotnull => Box::new(ItemFuncIsnull::new(true)),
+        FuncClass::ItemFuncEq => Box::new(ItemFuncComparison::new(Functype::Eq)),
+        FuncClass::ItemFuncLike => Box::<ItemFuncLike>::default(),
+        FuncClass::ItemFuncPlus => Box::new(ItemFuncPlus),
+        FuncClass::ItemFuncMinus => Box::new(ItemFuncMinus),
+        FuncClass::ItemFuncMul => Box::new(ItemFuncMul),
+        FuncClass::ItemFuncInterval => Box::<ItemFuncInterval>::default(),
+        FuncClass::ItemFuncCoalesce => Box::new(ItemFuncCoalesce("coalesce")),
+        FuncClass::ItemFuncIf => Box::new(ItemFuncIf),
+        _ => return None,
+    })
+}
+
+impl Resolver<'_> {
+    /// `PTI_context`: the condition of WHERE, HAVING or QUALIFY.
+    pub fn itemize_clause(
+        &mut self,
+        pc: &mut ParseContext,
+        expr: Option<Expr>,
+        place: ParsingContext,
+    ) -> Result<Option<ItemId>, Reported> {
+        let Some(expr) = expr else { return Ok(None) };
+        self.lex[pc.select].parsing_place = place;
+        let item = self.itemize(pc, expr)?;
+        let item = self.items.make_condition(item);
+        self.lex[pc.select].parsing_place = ParsingContext::None;
+        self.items.apply_is_true(item);
+        Ok(Some(item))
+    }
+
+    fn itemize_all(
+        &mut self,
+        pc: &mut ParseContext,
+        list: impl IntoIterator<Item = Expr>,
+    ) -> Result<Vec<ItemId>, Reported> {
+        list.into_iter().map(|expr| self.itemize(pc, expr)).collect()
+    }
+
+    /// `Item::itemize`
+    pub fn itemize(&mut self, pc: &mut ParseContext, expr: Expr) -> Result<ItemId, Reported> {
+        use ParsingContext::*;
+        let PtExpr { pos, kind } = expr.into_inner();
+        if matches!(
+            self.lex[pc.select].parsing_place,
+            SelectList | Having | Qualify | OrderBy
+        ) {
+            self.lex[pc.select].select_n_having_items += 1;
+        }
+        let item = match kind {
+            // Names.
+            PtExprKind::SimpleIdentIdent { ident } => {
+                let b = &self.lex[pc.select];
+                let is_ref = b.parsing_place == Having && b.in_sum_expr == 0
+                    || b.parsing_place == Qualify && b.in_window_expr == 0;
+                return Ok(self.new_name(pc, [Option::None; 2], &ident, is_ref));
+            }
+            PtExprKind::SimpleIdentNospvarIdent { ident } => {
+                let is_ref = self.is_having_name(pc);
+                return Ok(self.new_name(pc, [Option::None; 2], &ident, is_ref));
+            }
+            PtExprKind::SimpleIdentQ { db, table, field } => {
+                if self.lex[pc.select].no_table_names_allowed {
+                    let args = [table.as_bytes().into(), self.lex.where_.into()];
+                    return Err(self.thd.my_error(ER_TABLENAME_NOT_ALLOWED_HERE, &args));
+                }
+                let is_ref = self.is_having_name(pc);
+                return Ok(self.new_name(pc, [db.as_ref(), Some(&table)], &field, is_ref));
+            }
+            PtExprKind::Asterisk {
+                opt_schema_name,
+                opt_table_name,
+            } => {
+                self.lex[pc.select].with_wild += 1;
+                Item {
+                    base: ItemBase::default(),
+                    kind: ItemKind::Asterisk {
+                        context: self.current_context().0,
+                        db: opt_schema_name.as_deref().map(Into::into),
+                        table: opt_table_name.as_deref().map(Into::into),
+                    },
+                }
+            }
+
+            // Literals.
+            PtExprKind::Null => Item::null(),
+            PtExprKind::Int { num } => Item::int_literal(&num, false),
+            PtExprKind::Uint { num } => Item::int_literal(&num, true),
+            PtExprKind::Decimal { num } => Item::decimal_literal(&num),
+            PtExprKind::Float { num } => match Item::float_literal(&num) {
+                Some(item) => item,
+                Option::None => {
+                    let args = ["double".into(), num.as_bytes().into()];
+                    return Err(self.thd.my_error(ER_ILLEGAL_VALUE_FOR_TYPE, &args));
+                }
+            },
+            PtExprKind::HexString { digits } => Item::hex(&digits),
+            PtExprKind::BinString { digits } => Item::bin(&digits),
+            PtExprKind::LiteralUnderscoreCharsetHexNum { charset, literal }
+            | PtExprKind::LiteralUnderscoreCharsetBinNum { charset, literal } => {
+                let mut value = SqlString::from_vec(literal.to_vec(), charset);
+                self.items_context()
+                    .eval()
+                    .check_well_formed_result(&mut value, true, true)?;
+                let mut item = Item::string(value.into_vec(), charset, Derivation::Coercible);
+                item.base.item_name = ItemName::default();
+                set_cs_specified(&mut item);
+                item
+            }
+            PtExprKind::TextLiteral(literal) => self.text_literal(*literal),
+            PtExprKind::String { str } => {
+                Item::string(str.to_vec(), self.collation_connection(), Derivation::Coercible)
+            }
+            PtExprKind::TemporalLiteral { literal, field_type } => {
+                let data_type = match field_type {
+                    mysys::TimestampType::Date => FieldType::Date,
+                    mysys::TimestampType::Time => FieldType::Time,
+                    _ => FieldType::Datetime,
+                };
+                let text = SqlString::from_bytes(&literal, self.client_charset());
+                create_temporal_literal(self.thd, &text, data_type)?
+            }
+            PtExprKind::OdbcDate { ident, expr } => {
+                let id = self.itemize(pc, expr)?;
+                return self.odbc_date(&ident, id);
+            }
+            PtExprKind::Param { index } => {
+                self.variables_allowed()?;
+                // A common table expression that is parsed again has the parameters of the first time.
+                let index = (index + self.lex.first_param) as usize;
+                if let Some(&param) = self.lex.param_list.get(index) {
+                    return Ok(param);
+                }
+                let position = self.lex.param_positions.get(index).copied().unwrap_or(pos.raw.start);
+                let param = self.items.add(Item::param(position));
+                self.lex.param_list.push(param);
+                return Ok(param);
+            }
+            PtExprKind::LimitOptionParamMarker { param_marker } => return self.itemize(pc, param_marker),
+            PtExprKind::IntSplocal { name } | PtExprKind::LimitOptionIdent { name } => {
+                return Err(self.thd.my_error(ER_SP_UNDECLARED_VAR, &[name.as_bytes().into()]));
+            }
+
+            // Conditions.
+            PtExprKind::TruthTransform { expr, truth_test } => {
+                let id = self.itemize(pc, expr)?;
+                return Ok(self.items.truth_test(id, bool_test(truth_test)));
+            }
+            PtExprKind::CompOp {
+                left,
+                boolfunc2creator,
+                right,
+            } => {
+                let left = self.itemize(pc, left)?;
+                let right = self.itemize(pc, right)?;
+                return self
+                    .items
+                    .new_comparison(self.thd, comparison(boolfunc2creator), left, right);
+            }
+            PtExprKind::CompOpAll {
+                left,
+                comp_op,
+                is_all,
+                subselect,
+            } => {
+                let left = self.itemize(pc, left)?;
+                let query = self.contextualize_subquery(pc, *subselect)?;
+                self.test_limit(query)?;
+                let is_in = matches!((comp_op, is_all), (CompCreator::Eq, false) | (CompCreator::Ne, true));
+                let id = self.new_subselect(
+                    query,
+                    match is_in {
+                        true => SubselectKind::In { left, negated: false },
+                        false => SubselectKind::AllAny {
+                            left,
+                            op: comparison(comp_op),
+                            all: is_all,
+                        },
+                    },
+                );
+                return Ok(if is_in && is_all {
+                    self.items.truth_test(id, BoolTest::Negated)
+                } else {
+                    id
+                });
+            }
+            PtExprKind::InSubselect { left, subquery } => {
+                let left = self.itemize(pc, left)?;
+                let query = self.contextualize_subquery(pc, *subquery)?;
+                self.test_limit(query)?;
+                return Ok(self.new_subselect(query, SubselectKind::In { left, negated: false }));
+            }
+            PtExprKind::HandleSql2003Note184Exception {
+                left,
+                is_negation,
+                right,
+            } => {
+                let left = self.itemize(pc, left)?;
+                let right = self.itemize(pc, right)?;
+                if let ItemKind::Subselect(s) = &self.items[right].kind
+                    && s.kind == SubselectKind::SingleRow
+                {
+                    // `a IN ((SELECT ...))` is `a IN (SELECT ...)`.
+                    let query = s.query;
+                    self.test_limit(query)?;
+                    let id = self.new_subselect(query, SubselectKind::In { left, negated: false });
+                    return Ok(match is_negation {
+                        true => self.items.truth_test(id, BoolTest::Negated),
+                        false => id,
+                    });
+                }
+                let op = if is_negation { Functype::Ne } else { Functype::Eq };
+                Item::func(Box::new(ItemFuncComparison::new(op)), [left, right])
+            }
+            PtExprKind::FuncIn { list, is_negation } => {
+                let list = self.itemize_args(pc, list, "in")?;
+                Item::func(Box::new(ItemFuncIn::new(is_negation)), list)
+            }
+            PtExprKind::FuncBetween { args, is_negation } => {
+                let args = self.itemize_args(pc, args, "between")?;
+                Item::func(Box::new(ItemFuncBetween::new(is_negation)), args)
+            }
+            PtExprKind::FuncCase {
+                when_list,
+                first_expr,
+                else_expr,
+            } => {
+                let list = self.itemize_args(pc, when_list, "case")?;
+                let first = first_expr.map(|e| self.itemize(pc, e)).transpose()?;
+                let otherwise = else_expr.map(|e| self.itemize(pc, e)).transpose()?;
+                let cases: Vec<_> = list
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[when, then]| (when, then))
+                    .collect();
+                ItemFuncCase::item(&cases, first, otherwise)
+            }
+
+            // Subqueries.
+            PtExprKind::SinglerowSubselect { subselect } => {
+                let query = self.contextualize_subquery(pc, *subselect)?;
+                self.lex[pc.select].n_scalar_subqueries += 1;
+                return Ok(self.new_subselect(query, SubselectKind::SingleRow));
+            }
+            PtExprKind::ExistsSubselect { subselect } => {
+                let query = self.contextualize_subquery(pc, *subselect)?;
+                return Ok(self.new_subselect(query, SubselectKind::Exists { negated: false }));
+            }
+
+            // Functions.
+            PtExprKind::Func { class, args } => return self.itemize_func(pc, class, args),
+            PtExprKind::FunctionCallGenericIdentSys {
+                ident,
+                opt_udf_expr_list,
+            } => {
+                self.sp_check_name(&ident)?;
+                let Some(builder) = find_native_function_builder(&ident) else {
+                    return Err(self.not_supported("stored and loadable functions"));
+                };
+                let args = self.itemize_args(pc, opt_udf_expr_list, builder.name)?;
+                self.lex.note_function(pc.select, builder.name);
+                return create_native(&mut self.items_context(), builder, &ident, &args, false);
+            }
+            PtExprKind::FunctionCallGeneric2d { db, func, .. } => {
+                self.check_and_convert_db_name(&db)?;
+                self.sp_check_name(&func)?;
+                return Err(self.not_supported("stored functions"));
+            }
+            PtExprKind::UdfExpr {
+                expr,
+                select_alias,
+                expr_loc,
+            } => {
+                let id = self.itemize(pc, expr)?;
+                let name = &mut self.items[id].base.item_name;
+                if let Some(alias) = select_alias {
+                    name.copy(self.thd, &alias, system_charset_info, false);
+                } else if !matches!(self.items[id].kind, ItemKind::Field(_) | ItemKind::Ref(_)) {
+                    self.name_after_text(id, expr_loc);
+                }
+                return Ok(id);
+            }
+            PtExprKind::ExprWithAlias { expr, expr_loc, alias } => {
+                let id = self.itemize(pc, expr)?;
+                if let Some(alias) = alias {
+                    if self.lex.sql_command == Sqlcom::CreateView && check_column_name(&alias) {
+                        return Err(self.thd.my_error(ER_WRONG_COLUMN_NAME, &[alias.as_bytes().into()]));
+                    }
+                    let name = &mut self.items[id].base.item_name;
+                    name.copy(self.thd, &alias, system_charset_info, false);
+                } else if self.items[id].base.item_name.name.is_none() {
+                    self.name_after_text(id, expr_loc);
+                }
+                return Ok(id);
+            }
+
+            // Aggregates: `item_sum.cc` first. What `Item_sum::do_itemize` counts is ready in `itemize_sum_args`.
+            PtExprKind::Sum { .. } | PtExprKind::FuncGroupConcat(_) => {
+                return Err(self.not_supported("aggregate functions"));
+            }
+            PtExprKind::WindowFunc { .. } => return Err(self.not_supported("window functions")),
+            // Each needs a class that `item` does not have yet.
+            other => {
+                let text = format!("{other:?}");
+                let name = text.split(['(', ' ', '{']).next().unwrap_or_default();
+                return Err(self.not_supported(name));
+            }
+        };
+        Ok(self.items.add(item))
+    }
+
+    /// `Item_func::do_itemize`: the arguments, which must have no names of their own.
+    fn itemize_args(
+        &mut self,
+        pc: &mut ParseContext,
+        args: impl IntoIterator<Item = Expr>,
+        func_name: &str,
+    ) -> Result<Vec<ItemId>, Reported> {
+        let mut out = Vec::new();
+        for arg in args {
+            let id = self.itemize(pc, arg)?;
+            if !self.items[id].base.item_name.is_autogenerated {
+                let args = [func_name.into()];
+                return Err(self.thd.my_error(ER_WRONG_PARAMETERS_TO_NATIVE_FCT, &args));
+            }
+            out.push(id);
+        }
+        Ok(out)
+    }
+
+    fn itemize_func(
+        &mut self,
+        pc: &mut ParseContext,
+        class: FuncClass,
+        args: parser::Args,
+    ) -> Result<ItemId, Reported> {
+        match class {
+            FuncClass::ItemCondAnd | FuncClass::ItemCondOr => {
+                let mut list = self.itemize_all(pc, args)?;
+                for id in &mut list {
+                    *id = self.items.make_condition(*id);
+                }
+                return Ok(self.items.new_cond(class == FuncClass::ItemCondAnd, list));
+            }
+            FuncClass::ItemRow => {
+                let row = self.itemize_all(pc, args)?;
+                let base = ItemBase::default();
+                return Ok(self.items.add(Item {
+                    base,
+                    kind: ItemKind::Row(row),
+                }));
+            }
+            FuncClass::ItemFuncTrue | FuncClass::ItemFuncFalse => {
+                return Ok(self.items.add(Item::bool(class == FuncClass::ItemFuncTrue)));
+            }
+            _ => {}
+        }
+        let Some(imp) = new_func(class) else {
+            return Err(self.not_supported(class.cpp_name()));
+        };
+        let mut args = self.itemize_args(pc, args, imp.func_name())?;
+        if class == FuncClass::ItemFuncXor {
+            for id in &mut args {
+                *id = self.items.make_condition(*id);
+            }
+        }
+        self.lex.note_function(pc.select, imp.func_name());
+        Ok(self.items.add(Item::func(imp, args)))
+    }
+
+    /// `Item_sum::do_itemize`: the arguments of an aggregate, or with a window of a window function.
+    #[allow(dead_code)] // the aggregates of `item` are the callers
+    fn itemize_sum_args(
+        &mut self,
+        pc: &mut ParseContext,
+        args: impl IntoIterator<Item = Expr>,
+        window: Option<Box<parser::PtWindow>>,
+    ) -> Result<(Vec<ItemId>, Option<u32>), Reported> {
+        let select = pc.select;
+        self.lex[select].n_sum_items += 1;
+        let Some(window) = window else {
+            self.lex[select].with_sum_func = true;
+            self.lex[select].in_sum_expr += 1;
+            let args = self.itemize_all(pc, args)?;
+            self.lex[select].in_sum_expr -= 1;
+            return Ok((args, None));
+        };
+        self.lex[select].in_window_expr += 1;
+        let window = self.contextualize_window(pc, *window)?;
+        if !self.lex.windows[window as usize].is_reference {
+            self.lex[select].windows.push(window);
+        }
+        let args = self.itemize_all(pc, args)?;
+        self.lex[select].in_window_expr -= 1;
+        Ok((args, Some(window)))
+    }
+
+    /// `Item_field(...)`, or in HAVING `Item_ref(...)`, by its name.
+    fn new_name(
+        &mut self,
+        pc: &ParseContext,
+        [db, table]: [Option<&LexString>; 2],
+        field: &LexString,
+        is_ref: bool,
+    ) -> ItemId {
+        let ident = ItemIdent {
+            db_name: db.map(|n| n.as_bytes().into()),
+            table_name: table.map(|n| n.as_bytes().into()),
+            field_name: field.as_bytes().into(),
+            context: self.current_context().0,
+            ..Default::default()
+        };
+        if is_ref {
+            let mut base = ItemBase::default();
+            base.item_name.set(field);
+            return self.items.add(Item {
+                base,
+                kind: ItemKind::Ref(ItemRef {
+                    target: None,
+                    kind: RefKind::Direct,
+                    ident,
+                    in_sum_func: None,
+                }),
+            });
+        }
+        let block = &mut self.lex[pc.select];
+        if !matches!(block.parsing_place, ParsingContext::Having | ParsingContext::Qualify) {
+            block.select_n_where_fields += 1;
+        }
+        self.items.add(Item::field(ident))
+    }
+
+    fn is_having_name(&self, pc: &ParseContext) -> bool {
+        let block = &self.lex[pc.select];
+        block.parsing_place == ParsingContext::Having && block.in_sum_expr == 0
+    }
+
+    fn current_context(&self) -> ContextId {
+        self.lex.current_context().expect("a query is being taken apart")
+    }
+
+    /// A column without an alias is called as it is written.
+    fn name_after_text(&mut self, id: ItemId, at: parser::SymbolLocation) {
+        let cs = self.client_charset();
+        let text = &self.lex.text[at.range()];
+        self.items[id].base.item_name.copy(self.thd, text, cs, true);
+    }
+
+    fn client_charset(&self) -> &'static CharsetInfo {
+        let cs = self.thd.variables.character_set_client;
+        cs.get().expect("a session has a character set")
+    }
+
+    fn collation_connection(&self) -> &'static CharsetInfo {
+        let cs = self.thd.variables.collation_connection;
+        cs.get().expect("a session has a collation")
+    }
+
+    fn variables_allowed(&mut self) -> Result<(), Reported> {
+        if self.lex.parsing_options.allows_variable {
+            return Ok(());
+        }
+        Err(self.thd.my_error(ER_VIEW_SELECT_VARIABLE, &[]))
+    }
+
+    /// `sp_check_name`
+    fn sp_check_name(&mut self, name: &LexString) -> Result<(), Reported> {
+        let error = match check_table_name(name) {
+            IdentNameCheck::Ok => return Ok(()),
+            IdentNameCheck::Wrong => ER_SP_WRONG_NAME,
+            IdentNameCheck::TooLong => ER_TOO_LONG_IDENT,
+        };
+        Err(self.thd.my_error(error, &[name.as_bytes().into()]))
+    }
+
+    /// `PTI_text_literal_text_string` and the other string literals.
+    fn text_literal(&mut self, node: PtiTextLiteral) -> Item {
+        let connection = self.collation_connection();
+        let (value, charset, is_ascii) = match node.class {
+            TextLiteralClass::TextString => {
+                let client = self.client_charset();
+                let is_ascii = node.is_7bit && client.is_ascii_based();
+                let value = if strings::my_charset_same(client, connection) || is_ascii && connection.is_ascii_based() {
+                    node.literal.to_vec()
+                } else {
+                    let mut value = SqlString::default();
+                    value.copy_converted(&node.literal, client, connection);
+                    value.into_vec()
+                };
+                (value, connection, is_ascii)
+            }
+            TextLiteralClass::NcharString => (node.literal.to_vec(), system_charset_info, node.is_7bit),
+            TextLiteralClass::UnderscoreCharset(cs) => (node.literal.to_vec(), cs, node.is_7bit),
+        };
+        // The name is that of the first of several strings.
+        let name = Item::string(value.clone(), charset, Derivation::Coercible)
+            .base
+            .item_name;
+        let mut value = value;
+        let mut repertoire = if is_ascii {
+            strings::MY_REPERTOIRE_ASCII
+        } else {
+            strings::MY_REPERTOIRE_UNICODE30
+        } as u8;
+        for next in &node.tail {
+            value.extend_from_slice(&next.literal);
+            if is_ascii {
+                repertoire |= strings::my_string_repertoire(connection, &next.literal) as u8;
+            }
+        }
+        let mut item = Item::string(value, charset, Derivation::Coercible);
+        item.base.item_name = name;
+        item.base.collation.repertoire = repertoire;
+        if matches!(node.class, TextLiteralClass::UnderscoreCharset(_)) {
+            set_cs_specified(&mut item);
+        }
+        item
+    }
+
+    /// `PTI_odbc_date`: `{d '2000-01-01'}`. What is no such text stays what it is.
+    fn odbc_date(&mut self, ident: &LexString, id: ItemId) -> Result<ItemId, Reported> {
+        const MAX_DATE_STRING_REP_LENGTH: usize = 30;
+        let data_type = match ident.as_bytes() {
+            b"d" => FieldType::Date,
+            b"t" => FieldType::Time,
+            b"ts" => FieldType::Datetime,
+            _ => return Ok(id),
+        };
+        let item = &self.items[id];
+        if let ItemKind::Literal(Literal {
+            value: CachedValue::String(text),
+            ..
+        }) = &item.kind
+            && item.base.collation.repertoire as u32 == strings::MY_REPERTOIRE_ASCII
+            && text.len() < MAX_DATE_STRING_REP_LENGTH * 4
+        {
+            let text = SqlString::from_bytes(text.as_bytes(), system_charset_info);
+            let literal = create_temporal_literal(self.thd, &text, data_type)?;
+            return Ok(self.items.add(literal));
+        }
+        Ok(id)
+    }
+
+    /// `Item_subselect::Item_subselect`, `bind`
+    fn new_subselect(&mut self, query: QueryExpressionId, kind: SubselectKind) -> ItemId {
+        let mut base = ItemBase {
+            nullable: !matches!(kind, SubselectKind::Exists { .. }),
+            ..Default::default()
+        };
+        if kind != SubselectKind::SingleRow {
+            base.set_data_type_bool();
+        }
+        let id = self.items.add(Item {
+            base,
+            kind: ItemKind::Subselect(ItemSubselect {
+                query,
+                kind,
+                is_top_level: false,
+                columns: 0,
+                row: Default::default(),
+                assigned: Default::default(),
+                was_null: Default::default(),
+            }),
+        });
+        self.lex[query].item = Some(id);
+        id
+    }
+
+    /// `Item_in_subselect::test_limit`
+    fn test_limit(&mut self, query: QueryExpressionId) -> Result<(), Reported> {
+        let mut blocks = Vec::new();
+        let term = self.lex[query].query_term.expect("the query expression is complete");
+        self.lex
+            .query_terms(term, &mut |t| blocks.push(self.lex[t].query_block));
+        if blocks.into_iter().any(|b| self.lex[b].has_limit()) {
+            return Err(self.not_supported("LIMIT & IN/ALL/ANY/SOME subquery"));
+        }
+        Ok(())
+    }
+
+    /// `reparse_common_table_expr`: the query of another reference, and the number of parameters before it.
+    pub(crate) fn reparse_common_table_expr(
+        &mut self,
+        text: &[u8],
+        first_param: Option<u32>,
+    ) -> Result<(PtSubquery, u32), Reported> {
+        let options = parser::ParserOptions {
+            sql_mode: self.thd.variables.sql_mode,
+            selector: GrammarSelector::CommonTableExpr,
+            prepare: first_param.is_some(),
+            ..Default::default()
+        };
+        match parser::parse(text, &options) {
+            Ok(parsed) => match parsed.statement {
+                Statement::Partial(PartialTree::CommonTableExpr(node)) => Ok((node, first_param.unwrap_or(0))),
+                _ => unreachable!("the selector asks for a subquery"),
+            },
+            Err(e) => {
+                let text = e.message.text_in(self.thd.message_language);
+                Err(self.thd.my_message(e.message.code, text))
+            }
+        }
+    }
+}
+
+fn set_cs_specified(item: &mut Item) {
+    if let ItemKind::Literal(literal) = &mut item.kind {
+        literal.cs_specified = true;
+    }
+}

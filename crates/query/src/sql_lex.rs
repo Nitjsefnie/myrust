@@ -6,7 +6,10 @@
 //! vector of its own and is named by its index, so that the resolver and the optimizer can change the graph in place.
 
 use crate::sql_base::MarkColumns;
+use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
+use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
+use session::Sqlcom;
 use std::ops::{Index, IndexMut};
 
 /// A `Name_resolution_context` of the statement.
@@ -177,7 +180,7 @@ pub enum ViewAlgorithm {
 }
 
 /// `Table_ref`: one mention of a table, view, derived table or join in a statement.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct TableRef {
     pub db: Box<[u8]>,
     pub table_name: Box<[u8]>,
@@ -238,6 +241,15 @@ pub struct TableRef {
     pub internal_tmp_table: bool,
     pub optimized_away: bool,
     pub was_scalar_subquery: bool,
+    /// `m_lock_descriptor`, `mdl_request.type`
+    pub lock_type: ThrLockType,
+    pub locked_row_action: ThrLockedRowAction,
+    pub mdl_type: MdlType,
+    pub index_hints: Vec<IndexHint>,
+    /// `PARTITION (...)`
+    pub partition_names: Option<Vec<Box<[u8]>>>,
+    /// `m_common_table_expr`: a WITH clause of the statement, and its element.
+    pub common_table_expr: Option<(u32, u32)>,
 }
 
 /// Which list of tables a `Table_ref` is in.
@@ -306,8 +318,64 @@ pub struct QueryExpression {
     /// `Item_subselect::place`: the clause it stands in; and `m_subquery_used_tables`.
     pub place: ParsingContext,
     pub subquery_used_tables: TableMap,
-    /// `m_with_clause`: the common table expressions it defines, by their place in the statement.
+    /// `m_with_clause`: the common table expressions it defines, by their place in `Lex::with_clauses`.
     pub with_clause: Option<u32>,
+}
+
+/// `PT_with_clause`: `WITH ...` once its query is being taken apart.
+#[derive(Debug, Default)]
+pub struct WithClause {
+    pub recursive: bool,
+    pub list: Vec<CommonTableExpr>,
+    /// `m_most_inner_in_parsing`: the reference whose definition is being taken apart.
+    pub most_inner_in_parsing: Option<TableId>,
+}
+
+/// `PT_common_table_expr`, `Common_table_expr`
+#[derive(Debug, Default)]
+pub struct CommonTableExpr {
+    pub name: Box<[u8]>,
+    /// Empty: none were given.
+    pub column_names: Vec<Box<[u8]>>,
+    /// `m_subq_text`: every reference but the first parses it again.
+    pub subq_text: Box<[u8]>,
+    /// The number of parameters of the statement before it.
+    pub first_param: u32,
+    /// `None` once the first reference has taken it.
+    pub subq_node: Option<Box<PtSubquery>>,
+    pub references: Vec<TableId>,
+    pub recursive: bool,
+}
+
+/// `Window`: a window as the statement defines or names it.
+#[derive(Debug, Default)]
+pub struct Window {
+    pub name: Option<Box<[u8]>>,
+    pub partition_by: Vec<Order>,
+    pub order_by: Vec<Order>,
+    pub frame: Option<WindowFrame>,
+    /// `m_inherit_from`: the name in `OVER (w ...)`.
+    pub inherit_from: Option<Box<[u8]>>,
+    /// `OVER w`
+    pub is_reference: bool,
+}
+
+/// `PT_frame`
+#[derive(Debug)]
+pub struct WindowFrame {
+    pub unit: parser::WindowFrameUnit,
+    pub from: WindowBorder,
+    pub to: WindowBorder,
+    pub originally_absent: bool,
+    pub exclusion: Option<parser::WindowFrameExclusion>,
+}
+
+/// `PT_border`
+#[derive(Debug)]
+pub struct WindowBorder {
+    pub border_type: parser::WindowBorderType,
+    pub value: Option<ItemId>,
+    pub int_type: Option<mysys::my_time::IntervalType>,
 }
 
 /// A node of the tree of set operations.
@@ -358,7 +426,7 @@ impl QueryTerm {
 }
 
 /// `Query_block`: one SELECT.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct QueryBlock {
     pub master: Option<QueryExpressionId>,
     /// `slave` and its `next`: the subqueries and derived tables in it.
@@ -450,6 +518,16 @@ pub struct QueryBlock {
     pub no_table_names_allowed: bool,
     pub was_implicitly_grouped: bool,
     pub skip_local_transforms: bool,
+    /// `linkage == GLOBAL_OPTIONS_TYPE`: it only orders and limits a set operation.
+    pub is_global_options: bool,
+    /// `m_current_table_nest`: the nest that tables of FROM are being added to; `None` is `table_nest`.
+    pub current_table_nest: Option<TableId>,
+    /// `recursive_reference`: the table in FROM that is the common table expression this block belongs to.
+    pub recursive_reference: Option<TableId>,
+    pub n_stored_func_calls: usize,
+    pub number_of_grouping_sets: u32,
+    /// The hints behind SELECT, not applied yet.
+    pub opt_hints: Option<Box<PtHintList>>,
 }
 
 impl QueryBlock {
@@ -536,7 +614,63 @@ pub struct Lex {
     pub ignore: bool,
     pub is_explain: bool,
     pub safe_to_cache_query: bool,
+    pub sql_command: Sqlcom,
+    /// `context_stack`: the contexts names of the statement text belong to, the current one last.
+    pub context_stack: Vec<Option<ContextId>>,
+    /// `select_number`: how many query blocks were numbered.
+    pub select_number: u32,
+    pub with_clauses: Vec<WithClause>,
+    pub windows: Vec<Window>,
+    /// `param_list`: the item of each `?`.
+    pub param_list: Vec<ItemId>,
+    /// Where each `?` stands in the raw text (`pos_in_query`).
+    pub param_positions: Vec<u32>,
+    /// `reparse_common_table_expr_at`: the number of the first `?` of the text being taken apart.
+    pub first_param: u32,
+    /// `result`: where `SELECT ... INTO` sends its rows.
+    pub result: Option<Box<PtIntoDestination>>,
+    /// `binlog_stmt_flags`: why it cannot be logged as a statement, `BINLOG_STMT_UNSAFE_…` as bits.
+    pub binlog_stmt_flags: u32,
+    /// `set_var_list`: the `@a := x` of the statement.
+    pub set_var_list: Vec<ItemId>,
+    pub parsing_options: ParsingOptions,
+    /// `keep_diagnostics == DA_KEEP_COUNTS`: it reads `@@warning_count`, so the last statement's conditions stay.
+    pub keep_diagnostics: bool,
+    /// The text `Pos::cpp` counts in.
+    pub text: Box<[u8]>,
+    /// What tables in FROM are locked with: `Yacc_state::m_lock_type`, `m_mdl_type`.
+    pub yacc_lock_type: ThrLockType,
+    pub yacc_mdl_type: MdlType,
+    pub execute_only_in_secondary_engine: bool,
 }
+
+/// `st_parsing_options`: what may stand in the statement; a view allows less.
+#[derive(Clone, Copy, Debug)]
+pub struct ParsingOptions {
+    pub allows_variable: bool,
+    pub allows_select_into: bool,
+    pub allows_subquery: bool,
+}
+
+impl Default for ParsingOptions {
+    fn default() -> ParsingOptions {
+        ParsingOptions {
+            allows_variable: true,
+            allows_select_into: true,
+            allows_subquery: true,
+        }
+    }
+}
+
+// `enum_binlog_stmt_unsafe`, by its place.
+pub const BINLOG_STMT_UNSAFE_LIMIT: u32 = 1 << 0;
+pub const BINLOG_STMT_UNSAFE_SYSTEM_TABLE: u32 = 1 << 1;
+pub const BINLOG_STMT_UNSAFE_AUTOINC_COLUMNS: u32 = 1 << 2;
+pub const BINLOG_STMT_UNSAFE_UDF: u32 = 1 << 3;
+pub const BINLOG_STMT_UNSAFE_SYSTEM_VARIABLE: u32 = 1 << 4;
+pub const BINLOG_STMT_UNSAFE_SYSTEM_FUNCTION: u32 = 1 << 5;
+pub const BINLOG_STMT_UNSAFE_SKIP_LOCKED: u32 = 1 << 20;
+pub const BINLOG_STMT_UNSAFE_NOWAIT: u32 = 1 << 21;
 
 pub const CONTEXT_ANALYSIS_ONLY_PREPARE: u8 = 1;
 pub const CONTEXT_ANALYSIS_ONLY_VIEW: u8 = 2;
@@ -596,6 +730,32 @@ impl Lex {
     /// `Query_expression::global_parameters`: the block with the ORDER BY and LIMIT of the whole.
     pub fn global_parameters(&self, expression: QueryExpressionId) -> QueryBlockId {
         self[self[expression].query_term.expect("the query expression is complete")].query_block
+    }
+
+    /// `LEX::push_context`, `pop_context`, `current_context`
+    pub fn push_context(&mut self, context: Option<ContextId>) {
+        self.context_stack.push(context);
+    }
+    pub fn pop_context(&mut self) {
+        self.context_stack.pop();
+    }
+    pub fn current_context(&self) -> Option<ContextId> {
+        self.context_stack.last().copied().flatten()
+    }
+
+    /// `LEX::set_uncacheable`: `block` and those around it are executed again each time, for this reason.
+    pub fn set_uncacheable(&mut self, block: QueryBlockId, cause: u8) {
+        self.safe_to_cache_query = false;
+        let mut next = Some(block);
+        while let Some(b) = next {
+            let expression = self[b].master.expect("it is part of a query");
+            if Some(expression) == self.unit {
+                break;
+            }
+            self[b].uncacheable |= cause;
+            self[expression].uncacheable |= cause;
+            next = self.outer_query_block(b);
+        }
     }
 
     /// `LEX::deny_window_function`
