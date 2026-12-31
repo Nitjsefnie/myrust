@@ -175,9 +175,10 @@ def ask(some):
 
 def unescaped(match):
     """The byte that an escape of the example program stands for."""
-    if len(match[1]) > 1:
-        return bytes([int(match[1][1:], 16)])
-    return {b"n": b"\n", b"r": b"\r", b"t": b"\t"}.get(match[1], match[1])
+    escape: bytes = match[1]
+    if len(escape) > 1:
+        return bytes([int(escape[1:], 16)])
+    return {b"n": b"\n", b"r": b"\r", b"t": b"\t"}.get(escape, escape)
 
 
 def ours(program, all_of_them, cache):
