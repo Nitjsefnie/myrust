@@ -63,7 +63,7 @@ def main():
     out = pathlib.Path(__file__).resolve().parent.parent / "crates/strings/src"
     program = build_program(src, build, "charset_list", MAIN)
     symbols = {}
-    for line in subprocess.run(["nm", "-C", program], stdout=subprocess.PIPE, text=True).stdout.splitlines():
+    for line in subprocess.run(["nm", "-C", program], stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines():
         address, _, name = line.partition(" ")
         if address and "handler" in name:
             symbols[int(address, 16)] = name[2:]

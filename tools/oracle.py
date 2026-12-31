@@ -173,7 +173,7 @@ def main():
     src, build, rust = (pathlib.Path(a).resolve() for a in sys.argv[1:4])
     count = sys.argv[4] if len(sys.argv) > 4 else "20000"
     program = build_program(src, build, "ops", MAIN)
-    want, got = (subprocess.run([p, count], stdout=subprocess.PIPE).stdout.splitlines() for p in (program, rust))
+    want, got = (subprocess.run([p, count], stdout=subprocess.PIPE, check=False).stdout.splitlines() for p in (program, rust))
     differ = [(w, g) for w, g in zip(want, got) if w != g]
     print(f"{len(want)} lines, {len(got)} of ours, {len(differ)} differ")
     for w, g in differ[:5]:
