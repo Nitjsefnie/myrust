@@ -109,7 +109,6 @@ binlog.binlog_multi_valued_index	mix	skip	Doesn't support --binlog-format = 'mix
 binlog.binlog_multi_valued_index	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_mysqlbinlog-cp932	row	skip	Doesn't support --binlog-format = 'row'
 binlog.binlog_mysqlbinlog_4g_start_position	mix	skip	Doesn't support --binlog-format = 'mixed'
-binlog.binlog_mysqlbinlog_4g_start_position	row	fail	fails on MySQL itself in this setup
 binlog.binlog_mysqlbinlog_4g_start_position	stmt	skip	Doesn't support --binlog-format = 'statement'
 binlog.binlog_mysqlbinlog_base64	mix	skip	Doesn't support --binlog-format = 'mixed'
 binlog.binlog_mysqlbinlog_base64	stmt	skip	Doesn't support --binlog-format = 'statement'
@@ -472,7 +471,7 @@ binlog_nogtid.compression_non_trans	mix	skip	Doesn't support --binlog-format = '
 binlog_nogtid.compression_non_trans	stmt	skip	Doesn't support --binlog-format = 'statement'
 classic_hashing.fips		skip	The OpenSSL library in use is not built with FIPS module support.
 clone.ddl_alter_copy		skip	Test requires 'have_debug_sync'
-clone.ddl_alter_inplace		skip	Test requires 'have_debug_sync'
+clone.ddl_alter_inplace		fail	the runner gave no result
 clone.ddl_basic		skip	Test requires 'have_debug_sync'
 clone.ddl_compress		skip	Test requires 'have_debug_sync'
 clone.ddl_compress_encrypt		skip	Test requires 'have_debug_sync'
@@ -483,7 +482,7 @@ clone.ddl_sys_encrypt_file_copy		skip	Test requires 'have_debug_sync'
 clone.ddl_sys_encrypt_page_copy		skip	Test requires 'have_debug_sync'
 clone.ddl_truncate		skip	Test requires 'have_debug_sync'
 clone.ddl_truncate_same		skip	Test requires 'have_debug_sync'
-clone.ddl_undo		fail	the runner gave no result
+clone.ddl_undo		skip	Test requires 'have_debug_sync'
 clone.ddl_undo_encrypt		skip	Test requires 'have_debug_sync'
 clone.error_archival		skip	Test requires 'have_debug_sync'
 clone.error_ddl		skip	Test requires 'have_debug_sync'
@@ -508,9 +507,9 @@ clone.remote_boundary		skip	Test requires 'have_debug_sync'
 clone.remote_compress		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_alter_copy		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_alter_inplace		skip	Test requires 'have_debug_sync'
-clone.remote_ddl_basic		skip	Test requires 'have_debug_sync'
+clone.remote_ddl_basic		fail	the runner gave no result
 clone.remote_ddl_basic_restart		skip	Test needs debug binaries.
-clone.remote_ddl_compress		skip	Test requires 'have_debug_sync'
+clone.remote_ddl_compress		fail	the runner gave no result
 clone.remote_ddl_compress_encrypt		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_encrypt		skip	Test requires 'have_debug_sync'
 clone.remote_ddl_mix		skip	Test requires 'have_debug_sync'
@@ -795,7 +794,6 @@ group_replication.gr_gtid_assignment_blocks_near_gno_exhaustion		skip	Test needs
 group_replication.gr_high_prio_trx		skip	Test needs debug binaries.
 group_replication.gr_huge_write_set		skip	Test requires 'have_debug_sync'
 group_replication.gr_immediate_commit_timestamp_view_change		skip	Test needs debug binaries.
-group_replication.gr_incorrect_group_name_join		fail	fails on MySQL itself in this setup
 group_replication.gr_inject_join_error		skip	Test needs debug binaries.
 group_replication.gr_inject_pipeline_error_local_gtid		skip	Test needs debug binaries.
 group_replication.gr_inject_pipeline_error_remote_gtid		skip	Test needs debug binaries.
@@ -849,14 +847,13 @@ group_replication.gr_parallel_start_stop		skip	Test requires 'have_debug_sync'
 group_replication.gr_parallel_start_uninstall		skip	Test requires 'have_debug_sync'
 group_replication.gr_parallel_stop_dml		skip	Test requires 'have_debug_sync'
 group_replication.gr_partial_trx_in_applier_relay_log		skip	Test needs debug binaries.
-group_replication.gr_perfschema_group_member_stats		fail	fails on MySQL itself in this setup
+group_replication.gr_perfschema_group_member_stats		skip	Test requires 'have_debug_sync'
 group_replication.gr_perfschema_group_member_stats_additional_columns		skip	Test needs debug binaries.
 group_replication.gr_perfschema_group_member_stats_bad_alloc		skip	Test needs debug binaries.
 group_replication.gr_pipeline_applier_error		skip	Test needs debug binaries.
 group_replication.gr_pipeline_certification_error		skip	Test needs debug binaries.
 group_replication.gr_preemptive_garbage_collection_rows_threshold_mpm		skip	Test needs debug binaries.
 group_replication.gr_preemptive_garbage_collection_rows_threshold_spm		skip	Test needs debug binaries.
-group_replication.gr_primary_auto_failover_vs_consistent_reads_after		fail	fails on MySQL itself in this setup
 group_replication.gr_primary_failover_consistency_cmd_not_hold		skip	Test needs debug binaries.
 group_replication.gr_primary_failover_consistency_elected_state_error		skip	Test needs debug binaries.
 group_replication.gr_primary_failover_consistency_hold_from_master		skip	Test requires 'have_debug_sync'
@@ -943,7 +940,6 @@ group_replication.gr_primary_mode_group_operations_44		skip	Test needs debug bin
 group_replication.gr_primary_mode_group_operations_44_1		skip	Test needs debug binaries.
 group_replication.gr_primary_mode_group_operations_44_1_offline_mode		skip	Test needs debug binaries.
 group_replication.gr_primary_mode_group_operations_45		skip	Test needs debug binaries.
-group_replication.gr_primary_mode_group_operations_cascade_fk		fail	fails on MySQL itself in this setup
 group_replication.gr_primary_mode_group_operations_channel_stop_on_error		skip	Test needs debug binaries.
 group_replication.gr_primary_mode_group_operations_concurrent_member_shutdown		skip	Test requires 'have_debug_sync'
 group_replication.gr_primary_mode_group_operations_invalid_action		skip	Test requires 'have_debug_sync'
@@ -973,7 +969,7 @@ group_replication.gr_recovery_metadata_certification_info_payload_error_on_sende
 group_replication.gr_recovery_metadata_cleaned_when_joiner_receives_metadata		skip	Test requires 'have_debug_sync'
 group_replication.gr_recovery_metadata_compatibility_information_message		skip	Test needs debug binaries.
 group_replication.gr_recovery_metadata_crash_before_message_send		skip	Test needs debug binaries.
-group_replication.gr_recovery_metadata_gcs_send_failure		fail	fails on MySQL itself in this setup
+group_replication.gr_recovery_metadata_gcs_send_failure		skip	Test requires 'have_debug_sync'
 group_replication.gr_recovery_metadata_joiner_recovery_timeout		skip	Test needs debug binaries.
 group_replication.gr_recovery_metadata_joiner_stop_gr_before_message_receive		skip	Test requires 'have_debug_sync'
 group_replication.gr_recovery_metadata_member_leaves_cleanup_check		skip	Test requires 'have_debug_sync'
@@ -996,7 +992,7 @@ group_replication.gr_repeatable_read_isolation		skip	Test requires 'have_debug_s
 group_replication.gr_replica_max_allowed_packet_dependency		skip	Test needs debug binaries.
 group_replication.gr_replicate_server_to_group_conflict		skip	Test needs debug binaries.
 group_replication.gr_reset_master		skip	Test requires Group Replication with GTID assignment block size = 1
-group_replication.gr_reset_master_before_provisioning		fail	fails on MySQL itself in this setup
+group_replication.gr_reset_master_before_provisioning		skip	Test requires Group Replication with GTID assignment block size = 1
 group_replication.gr_resource_manager_applier_lag		skip	Test needs debug binaries.
 group_replication.gr_resource_manager_applier_lag_rejoin		skip	Test needs debug binaries.
 group_replication.gr_resource_manager_memory_used_limit_rejoin		skip	Test needs debug binaries.
@@ -1019,10 +1015,9 @@ group_replication.gr_set_option_during_start		skip	Test requires 'have_debug_syn
 group_replication.gr_set_option_during_stop		skip	Test needs debug binaries.
 group_replication.gr_show_gr_activity		skip	Test requires 'have_debug_sync'
 group_replication.gr_show_slave_hosts		skip	Test requires 'have_debug_sync'
-group_replication.gr_show_slave_status_for_channel_recovery		fail	fails on MySQL itself in this setup
+group_replication.gr_show_slave_status_for_channel_recovery		skip	Test requires 'have_debug_sync'
 group_replication.gr_show_slave_status_for_channel_recovery_no_vcle		skip	Test requires 'have_debug_sync'
 group_replication.gr_show_status_on_start		skip	Test requires 'have_debug_sync'
-group_replication.gr_single_primary_async_before_gr_primary		fail	fails on MySQL itself in this setup
 group_replication.gr_single_primary_foreign_keys		skip	Test requires 'have_debug_sync'
 group_replication.gr_singlewriter_option		skip	Test needs debug binaries.
 group_replication.gr_skip_gtid_view_change_event		skip	Test needs debug binaries.
@@ -1074,8 +1069,6 @@ group_replication.gr_switch_primary_transaction_monitor_thread_fail		skip	Test r
 group_replication.gr_test_gtid_logging_primary_failover		skip	Test needs debug binaries.
 group_replication.gr_transaction_data_psi_memory		skip	Test requires 'have_debug_sync'
 group_replication.gr_unique_key_conflict		skip	Test requires 'have_debug_sync'
-group_replication.gr_unique_key_table_requirements		fail	fails on MySQL itself in this setup
-group_replication.gr_user		fail	fails on MySQL itself in this setup
 group_replication.gr_view_change_order		skip	Test requires 'have_debug_sync'
 group_replication.gr_view_change_uuid		skip	Test needs debug binaries.
 group_replication.gr_view_change_uuid_default_group_name		skip	Test needs debug binaries.
@@ -1546,8 +1539,6 @@ innodb_stress.innodb_bigstress_nocompress		fail	fails on MySQL itself in this se
 innodb_stress.innodb_hugestress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_blob		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_blob_nocompress		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_hugestress_crash_blob		fail	fails on MySQL itself in this setup
-innodb_stress.innodb_hugestress_crash_blob_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_hugestress_nocompress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_stress		fail	fails on MySQL itself in this setup
 innodb_stress.innodb_stress_blob		fail	fails on MySQL itself in this setup
@@ -2590,7 +2581,7 @@ perfschema.service_pfs_notification		skip	Test needs debug binaries.
 perfschema.show_plugin		skip	Test requires 'have_debug_sync'
 perfschema.socket_instances_func_win		skip	Need windows
 perfschema.sorting_data_locks		skip	Test requires 'have_debug_sync'
-perfschema.telemetry_traces_prepared_stmt		fail	the runner gave no result
+perfschema.telemetry_traces_prepared_stmt		skip	Need ps-protocol
 perfschema.threads_history		fail	fails on MySQL itself in this setup
 perfschema.threads_mysql_freebsd		skip	Needs FreeBSD
 perfschema.threads_mysql_windows		skip	Need windows
@@ -2780,7 +2771,6 @@ rpl.rpl_binlog_failed_drop_table_myisam		skip	Test needs debug binaries.
 rpl.rpl_binlog_grant	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_binlog_sender_fseek	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_binlog_sender_fseek	row	skip	Doesn't support --binlog-format = 'row'
-rpl.rpl_binlog_sender_fseek	stmt	fail	fails on MySQL itself in this setup
 rpl.rpl_binlog_sender_packet_shrink	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_binlog_sender_packet_shrink	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_binlog_transaction_dependency_history_size	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -2826,7 +2816,6 @@ rpl.rpl_chg_rpl_filter	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_cloned_slave_relay_log_info	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_cloned_slave_relay_log_info	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_compress_1g	mix	skip	Doesn't support --binlog-format = 'mixed'
-rpl.rpl_compress_1g	row	fail	fails on MySQL itself in this setup
 rpl.rpl_compress_1g	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_compress_bound		skip	Test needs debug binaries.
 rpl.rpl_compression_extra	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -2966,7 +2955,6 @@ rpl.rpl_kill_query	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_kill_query	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_killed_ddl		skip	Test needs debug binaries.
 rpl.rpl_late_abort		skip	Test needs debug binaries.
-rpl.rpl_lengthy_hostname	stmt	fail	fails on MySQL itself in this setup
 rpl.rpl_loaddata_map	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_loaddata_map	row	skip	Doesn't support --binlog-format = 'row'
 rpl.rpl_loaddata_special_character	mix	skip	Doesn't support --binlog-format = 'mixed'
@@ -3419,7 +3407,6 @@ rpl.rpl_sql_delay_old		skip	Test needs debug binaries.
 rpl.rpl_sql_require_primary_key	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_sql_require_primary_key	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_sql_thread_error		skip	Test needs debug binaries.
-rpl.rpl_ssl1	stmt	fail	Found warnings/errors in error log file!
 rpl.rpl_start_replica_until	mix	skip	Doesn't support --binlog-format = 'mixed'
 rpl.rpl_start_replica_until	stmt	skip	Doesn't support --binlog-format = 'statement'
 rpl.rpl_start_slave_after_restart_initialized_slave	mix	skip	Doesn't support --binlog-format = 'mixed'
