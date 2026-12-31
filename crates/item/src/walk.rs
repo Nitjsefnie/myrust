@@ -283,7 +283,7 @@ impl Items {
         let (used, not_null) = (target.used_tables, target.not_null_tables);
         match r.kind {
             RefKind::Direct if used == 0 && has_grouping_set_dep => (RAND_TABLE_BIT, not_null),
-            RefKind::Direct => (used, not_null),
+            RefKind::Direct | RefKind::Aggregate => (used, not_null),
             RefKind::View {
                 first_inner_table: Some(_),
                 inner_map,

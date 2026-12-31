@@ -657,6 +657,10 @@ impl Items {
         })
     }
 
+    pub fn new_eq(&mut self, _a: ItemId, _b: ItemId) -> ItemId {
+        todo!("sql/item_cmpfunc.cc: Item_func_eq")
+    }
+
     /// A reference to an item (`Item_ref` made with its target): it has the type and the name of that.
     pub fn new_ref(&mut self, slot: SlotId, kind: RefKind, ident: ItemIdent) -> ItemId {
         let target = self.slot(slot);

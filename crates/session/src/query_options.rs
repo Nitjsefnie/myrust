@@ -28,3 +28,15 @@ pub const OPTION_SELECT_FOR_SHOW: u64 = 1 << 37;
 pub const OPTION_DD_UPDATE_CONTEXT: u64 = 1 << 38;
 pub const OPTION_NO_SUBQUERY_DURING_OPTIMIZATION: u64 = 1 << 39;
 pub const OPTION_USE_SQL_FOREIGN_KEY_HANDLING: u64 = 1 << 40;
+// The options of a SELECT, in `Query_block::active_options`.
+pub const SELECT_DISTINCT: u64 = 1 << 0;
+pub const SELECT_STRAIGHT_JOIN: u64 = 1 << 1;
+pub const SELECT_SMALL_RESULT: u64 = 1 << 3;
+pub const SELECT_BIG_RESULT: u64 = 1 << 4;
+pub const SELECT_NO_JOIN_CACHE: u64 = 1 << 7;
+pub const OPTION_FOUND_ROWS: u64 = 1 << 5;
+pub const TMP_TABLE_ALL_COLUMNS: u64 = 1 << 12;
+pub const SELECT_ALL: u64 = 1 << 24;
+pub const SELECT_NO_SEMI_JOIN: u64 = 1 << 25;
+pub const SELECT_NO_UNLOCK: u64 = 1 << 28;
+pub const SELECT_HIGH_PRIORITY: u64 = 1 << 34;

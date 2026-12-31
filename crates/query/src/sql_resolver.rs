@@ -1,0 +1,975 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_resolver.cc, sql/sql_base.cc (setup_fields), sql/sql_union.cc (prepare), sql/item.cc
+// (split_sum_func2), sql/item_subselect.cc (fix_fields).
+
+//! Resolving a query: each clause in MySQL's order, since the order decides which error comes first.
+
+use crate::Resolver;
+use crate::sql_base::*;
+use crate::sql_lex::*;
+use errors::*;
+use handler::FieldType;
+use item::*;
+use session::Reported;
+
+pub const DEFAULT_WHERE: &str = "field list";
+
+impl Resolver<'_> {
+    // Query expressions.
+
+    /// `Query_expression::prepare`
+    pub fn prepare_expression(
+        &mut self,
+        expression: QueryExpressionId,
+        added_options: u64,
+        removed_options: u64,
+    ) -> Result<(), Reported> {
+        let saved = self.lex.current_query_block;
+        let result = self.prepare_expression_inner(expression, added_options, removed_options);
+        self.lex.current_query_block = saved;
+        result?;
+        self.lex[expression].prepared = true;
+        Ok(())
+    }
+
+    fn prepare_expression_inner(
+        &mut self,
+        expression: QueryExpressionId,
+        added_options: u64,
+        removed_options: u64,
+    ) -> Result<(), Reported> {
+        let first = self.lex[expression].query_blocks[0];
+        let context = self.lex[first].context.unwrap();
+        self.lex[context].resolve_in_select_list = true;
+        if !self.lex.is_simple(expression) {
+            return Err(self.not_supported("UNION, INTERSECT and EXCEPT"));
+        }
+        let session = self.thd.variables.option_bits;
+        self.lex[first].make_active_options(session, added_options, removed_options);
+        self.lex.current_query_block = Some(first);
+        self.prepare_block(first)
+    }
+
+    // Query blocks.
+
+    /// `Query_block::prepare`
+    fn prepare_block(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        if self.lex[block].is_table_value_constructor {
+            return Err(self.not_supported("a table value constructor (VALUES ROW)"));
+        }
+        if !self.lex[block].windows.is_empty() {
+            return Err(self.not_supported("window functions"));
+        }
+        if self.lex[block].olap != OlapType::Unspecified {
+            return Err(self.not_supported("GROUP BY ... WITH ROLLUP"));
+        }
+        let expression = self.lex[block].master.unwrap();
+        let nest = self.lex[block].table_nest.clone();
+        self.propagate_nullability(&nest, false);
+
+        self.lex.mark_used_columns = MarkColumns::Read;
+        self.lex[block].is_item_list_lookup = false;
+        self.setup_tables(block)?;
+        if self.lex[block].derived_table_count + self.lex[block].table_func_count > 0 {
+            return Err(self.not_supported("derived tables, views and table functions"));
+        }
+        self.lex[block].is_item_list_lookup = true;
+        if self.lex[block].leaf_tables.len() >= 2 {
+            let context = self.lex[block].context.unwrap();
+            self.setup_natural_join_row_types(&nest, context)?;
+        }
+        self.lex[block].sj_candidates = Some(Vec::new());
+
+        self.lex[block].resolve_place = ResolvePlace::SelectList;
+        if self.lex[block].with_wild > 0 {
+            self.setup_wild(block)?;
+        }
+        self.setup_base_ref_items(block);
+        self.setup_fields(block, true)?;
+        self.lex[block].resolve_place = ResolvePlace::None;
+
+        let level = 1 << self.lex[block].nest_level;
+        let saved_allow_sum_func = self.lex.allow_sum_func;
+        let saved_deny_window_func = self.lex.deny_window_func;
+        self.lex.allow_sum_func &= !level;
+        self.lex.mark_used_columns = MarkColumns::Read;
+        self.setup_conds(block)?;
+
+        let all_fields_count = self.lex[block].fields.len();
+        if !self.lex[block].group_list.is_empty() {
+            self.setup_group(block)?;
+        }
+        self.lex[block].hidden_group_field_count = self.lex[block].fields.len() - all_fields_count;
+
+        self.lex.allow_sum_func |= level;
+        self.lex.deny_window_func |= level;
+        if let Some(mut having) = self.lex[block].having_cond {
+            self.lex.where_ = "having clause";
+            self.lex[block].having_fix_field = true;
+            self.lex[block].resolve_place = ResolvePlace::Having;
+            self.fix_fields(&mut having)?;
+            self.check_cols(having, 1)?;
+            self.lex[block].having_fix_field = false;
+            self.lex[block].resolve_place = ResolvePlace::None;
+            if self.may_simplify(having) {
+                having = self.simplify_const_condition(having)?.0;
+            }
+            self.lex[block].having_cond = Some(having);
+        }
+        self.lex.deny_window_func = saved_deny_window_func;
+        if self.lex[block].qualify_cond.is_some() {
+            return Err(self.not_supported("QUALIFY"));
+        }
+
+        let all_fields_count = self.lex[block].fields.len();
+        if self.lex[block].is_ordered() {
+            self.setup_order(block)?;
+        }
+        self.lex[block].hidden_order_field_count = self.lex[block].fields.len() - all_fields_count;
+        self.resolve_limits(block)?;
+        self.lex.allow_sum_func = saved_allow_sum_func;
+
+        if self.lex[expression].item.is_some() && !self.lex.is_view_context_analysis() {
+            self.remove_redundant_subquery_clauses(block);
+        }
+        if self.lex[block].is_ordered() {
+            self.setup_order_final(block)?;
+        }
+        if self.lex[block].is_distinct() && self.lex[block].can_skip_distinct() {
+            self.lex[block].remove_base_options(session::query_options::SELECT_DISTINCT);
+        }
+        self.lex[block].original_tables_map = self.lex[block].all_tables_map();
+
+        if let Some(mut having) = self.lex[block].having_cond
+            && self.items[having].base.has(PROP_AGGREGATION | PROP_GROUPING_FUNC)
+        {
+            self.lex[block].resolve_place = ResolvePlace::Having;
+            self.split_sum_func2(block, &mut having, true)?;
+            self.lex[block].resolve_place = ResolvePlace::None;
+            self.lex[block].having_cond = Some(having);
+        }
+        for sum in self.lex[block].inner_sum_func_list.clone() {
+            // An aggregate of this block that stands in a subquery: it is computed here, and read there through a reference.
+            self.split_inner_sum_func(block, sum);
+        }
+        self.lex[block].sj_candidates = None;
+        if self.lex.outer_query_block(block).is_none() && !self.lex.is_view_context_analysis() {
+            self.apply_local_transforms(block)?;
+        }
+        Ok(())
+    }
+
+    /// `propagate_nullability`: tables on the inner side of outer joins can be NULL-complemented.
+    fn propagate_nullability(&mut self, nest: &[TableId], nullable: bool) {
+        for &t in nest {
+            let nullable = nullable || self.lex[t].outer_join;
+            if nullable {
+                self.lex[t].nullable = true;
+            }
+            if let Some(inner) = &self.lex[t].nested_join {
+                let inner = inner.tables.clone();
+                self.propagate_nullability(&inner, nullable);
+            }
+        }
+    }
+
+    /// `make_leaf_tables`
+    fn make_leaf_tables(&self, tables: &[TableId], out: &mut Vec<TableId>) {
+        for &t in tables {
+            match &self.lex[t].merge_underlying_list {
+                list if list.is_empty() => out.push(t),
+                list => self.make_leaf_tables(list, out),
+            }
+        }
+    }
+
+    /// `Query_block::setup_tables`
+    fn setup_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        let mut leaves = Vec::new();
+        self.make_leaf_tables(&self.lex[block].table_list, &mut leaves);
+        for (tableno, &t) in leaves.iter().enumerate() {
+            if tableno as u32 >= MAX_TABLES {
+                return Err(self.thd.my_error(ER_TOO_MANY_TABLES, &[MAX_TABLES.into()]));
+            }
+            self.lex[t].set_tableno(tableno as u32);
+            if self.has_table(t) {
+                let share = self.table(t).share.clone();
+                let keys = share.keys_in_use & share.visible_indexes;
+                let r = &mut self.lex[t];
+                r.keys_in_use_for_query = keys;
+                r.keys_in_use_for_group_by = keys;
+                r.keys_in_use_for_order_by = keys;
+                r.covering_keys = share.keys_for_keyread & keys;
+                r.merge_keys = 0;
+            }
+        }
+        self.lex[block].leaf_tables = leaves;
+        Ok(())
+    }
+
+    /// `Query_block::setup_wild`
+    fn setup_wild(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        let mut place = 0;
+        while place < self.lex[block].fields.len() {
+            let id = self.lex[block].fields[place];
+            let ItemKind::Asterisk { db, table, .. } = &self.items[id].kind else {
+                place += 1;
+                continue;
+            };
+            let (db, table) = (db.clone(), table.clone());
+            let subquery = self.lex[self.lex[block].master.unwrap()].item;
+            let in_exists = subquery.is_some_and(|s| {
+                matches!(&self.items[s].kind, ItemKind::Subselect(s) if matches!(s.kind, SubselectKind::Exists { .. }))
+            });
+            if in_exists && self.lex[block].having_cond.is_none() {
+                let mut one = Item::int(1, false, 21);
+                one.base.item_name.set(b"Not_used");
+                self.lex[block].fields[place] = self.items.add(one);
+                place += 1;
+            } else {
+                place += self.insert_fields(block, db.as_deref(), table.as_deref(), place)?;
+            }
+        }
+        self.lex[block].with_wild = 0;
+        Ok(())
+    }
+
+    /// `Query_block::setup_base_ref_items`: a place for each item of the select list, and for every one that may be added to it.
+    fn setup_base_ref_items(&mut self, block: QueryBlockId) {
+        let b = &self.lex[block];
+        let wanted = b.fields.len()
+            + 2 * (b.order_list.len() + b.group_list.len())
+            + b.n_sum_items
+            + b.n_child_sum_items
+            + b.select_n_having_items
+            + b.select_n_where_fields
+            + b.n_scalar_subqueries;
+        if b.base_ref_items.len() < wanted {
+            let nothing = self.items.add(Item::null());
+            let first = self.items.add_slots(wanted as u32, nothing);
+            self.lex[block].base_ref_items = (first.0..first.0 + wanted as u32).map(SlotId).collect();
+        }
+    }
+
+    /// `setup_fields` of the select list.
+    fn setup_fields(&mut self, block: QueryBlockId, split_sum_funcs: bool) -> Result<(), Reported> {
+        let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::Read);
+        let saved_allow_sum_func = self.lex.allow_sum_func;
+        self.lex.allow_sum_func |= 1 << self.lex[block].nest_level;
+        self.lex.where_ = DEFAULT_WHERE;
+        let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
+        self.lex[block].resolved_fields = 0;
+        let count = self.lex[block].fields.len();
+        for i in 0..count {
+            // Splitting an aggregate puts hidden items in front.
+            let place = self.lex[block].fields.len() - count + i;
+            let mut item = self.lex[block].fields[place];
+            self.fix_fields(&mut item)?;
+            self.lex[block].fields[place] = item;
+            self.check_cols(item, 1)?;
+            let slot = self.lex[block].base_ref_items[i];
+            self.items.set_slot(slot, item);
+            self.lex[block].resolved_fields = i + 1;
+            if self.items[item].base.data_type == FieldType::Invalid {
+                self.items_context().propagate_default_type(item, FieldType::Varchar)?;
+            }
+            let base = &self.items[item].base;
+            let is_aggregate = matches!(&self.items[item].kind, ItemKind::Sum(s) if s.window.is_none());
+            if split_sum_funcs
+                && !base.const_item()
+                && (base.has(PROP_AGGREGATION) && !is_aggregate || base.has(PROP_WINDOW_FUNCTION))
+            {
+                self.split_sum_func(block, item)?;
+            }
+            let used = self.items[item].base.used_tables;
+            self.lex[block].select_list_tables |= used;
+        }
+        self.lex[block].is_item_list_lookup = saved_lookup;
+        self.lex.allow_sum_func = saved_allow_sum_func;
+        self.lex.mark_used_columns = saved_mark;
+        Ok(())
+    }
+
+    /// `Query_block::setup_conds`
+    fn setup_conds(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
+        if let Some(mut cond) = self.lex[block].where_cond {
+            self.lex[block].resolve_place = ResolvePlace::Condition;
+            self.lex.where_ = "where clause";
+            self.fix_fields(&mut cond)?;
+            self.check_cols(cond, 1)?;
+            let mut cond = Some(cond);
+            if self.may_simplify(cond.unwrap()) {
+                let (simplified, value) = self.simplify_const_condition(cond.unwrap())?;
+                cond = (!value).then_some(simplified);
+            }
+            self.lex[block].where_cond = cond;
+            self.lex[block].resolve_place = ResolvePlace::None;
+        }
+        let nest = self.lex[block].table_nest.clone();
+        self.setup_join_cond(block, &nest)?;
+        self.lex[block].is_item_list_lookup = saved_lookup;
+        Ok(())
+    }
+
+    /// `Query_block::setup_join_cond`
+    fn setup_join_cond(&mut self, block: QueryBlockId, nest: &[TableId]) -> Result<(), Reported> {
+        for &t in nest {
+            if let Some(inner) = &self.lex[t].nested_join {
+                let inner = inner.tables.clone();
+                self.setup_join_cond(block, &inner)?;
+            }
+            let Some(mut cond) = self.lex[t].join_cond else {
+                continue;
+            };
+            self.lex[block].resolve_place = ResolvePlace::JoinNest;
+            self.lex[block].resolve_nest = Some(t);
+            self.lex.where_ = "on clause";
+            self.fix_fields(&mut cond)?;
+            self.check_cols(cond, 1)?;
+            self.lex[block].cond_count += 1;
+            if self.may_simplify(cond) {
+                cond = self.simplify_const_condition(cond)?.0;
+            }
+            self.lex[t].join_cond = Some(cond);
+            self.lex[block].resolve_place = ResolvePlace::None;
+            self.lex[block].resolve_nest = None;
+        }
+        Ok(())
+    }
+
+    /// Whether a condition is a constant that may be evaluated now: no parameter, no subquery, no stored function
+    /// (`is_non_const_over_literals`).
+    fn may_simplify(&self, cond: ItemId) -> bool {
+        self.items[cond].base.const_item()
+            && !self.lex.is_view_context_analysis()
+            && !self
+                .items
+                .walk(cond, Walk::Postfix, &mut |items, id| match &items[id].kind {
+                    ItemKind::Param(_) | ItemKind::Subselect(_) | ItemKind::Cache(_) | ItemKind::SpLocal { .. } => true,
+                    ItemKind::Func(f) => f.imp.is_non_const_over_literals(),
+                    _ => false,
+                })
+    }
+
+    /// `simplify_const_condition`: a constant condition becomes TRUE or FALSE. Gives its value, too.
+    fn simplify_const_condition(&mut self, cond: ItemId) -> Result<(ItemId, bool), Reported> {
+        let value = self.eval_const_cond(cond)?;
+        if !value && matches!(self.items[cond].kind, ItemKind::Literal(_)) {
+            return Ok((cond, value));
+        }
+        Ok((self.items.add(Item::bool(value)), value))
+    }
+
+    /// `eval_const_cond`, with the handler for the SQL mode: a conversion that fails is an error in strict mode, a warning otherwise.
+    fn eval_const_cond(&mut self, cond: ItemId) -> Result<bool, Reported> {
+        Ok(self.items_context().eval().val_bool(cond)?.unwrap_or(false))
+    }
+
+    /// `Query_block::setup_group`
+    fn setup_group(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        self.lex.where_ = "group statement";
+        for i in 0..self.lex[block].group_list.len() {
+            let mut order = self.lex[block].group_list[i].clone();
+            self.find_order_in_list(block, &mut order, true)?;
+            let item = self.items.slot(order.item);
+            self.lex[block].group_list[i] = order;
+            let base = &self.items[item].base;
+            if base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION) {
+                let name = item_full_name(self.items, item);
+                return Err(self.thd.my_error(ER_WRONG_GROUP_FIELD, &[(&name).into()]));
+            }
+            if base.has(PROP_GROUPING_FUNC) {
+                return Err(self.thd.my_error(ER_WRONG_GROUP_FIELD, &["GROUPING function".into()]));
+            }
+            if base.data_type == FieldType::Invalid {
+                self.items_context().propagate_default_type(item, FieldType::Varchar)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `setup_order`
+    fn setup_order(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        self.lex.where_ = "order clause";
+        let expression = self.lex[block].master.unwrap();
+        let for_set_operation = !self.lex.is_simple(expression) && self.lex.global_parameters(expression) == block;
+        let is_aggregated = self.lex[block].is_grouped();
+        for i in 0..self.lex[block].order_list.len() {
+            let number = i as i32 + 1;
+            self.lex[block].current_order_by_number = number;
+            let mut order = self.lex[block].order_list[i].clone();
+            self.find_order_in_list(block, &mut order, false)?;
+            let item = self.items.slot(order.item);
+            self.lex[block].order_list[i] = order;
+            let base = &self.items[item].base;
+            if base.has(PROP_AGGREGATION) && !is_aggregated && self.lex[block].m_agg_func_used {
+                return Err(self.thd.my_error(ER_AGGREGATE_ORDER_NON_AGG_QUERY, &[number.into()]));
+            }
+            if for_set_operation && base.has(PROP_WINDOW_FUNCTION) {
+                return Err(self.thd.my_error(ER_AGGREGATE_ORDER_FOR_UNION, &[number.into()]));
+            }
+            if base.data_type == FieldType::Invalid {
+                self.items_context().propagate_default_type(item, FieldType::Varchar)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `find_order_in_list`: settles an expression of ORDER BY or GROUP BY: a position in the select list, an alias or expression of it, or one of
+    /// its own, which is added to the select list as a hidden item.
+    fn find_order_in_list(
+        &mut self,
+        block: QueryBlockId,
+        order: &mut Order,
+        is_group_field: bool,
+    ) -> Result<(), Reported> {
+        let mut item = self.items.slot(order.item);
+        let visible = |r: &Self| r.lex[block].fields.iter().filter(|&&i| !r.items[i].base.hidden).count();
+        if let ItemKind::Literal(Literal {
+            value: CachedValue::Int(position),
+            ..
+        }) = self.items[item].kind
+        {
+            // Item::INT_ITEM: a position.
+            if position < 1 || position as usize > visible(self) {
+                let name = item_full_name(self.items, item);
+                return Err(self.bad_field(&name));
+            }
+            order.item = self.lex[block].base_ref_items[position as usize - 1];
+            order.in_field_list = true;
+            return Ok(());
+        }
+        if matches!(self.items[item].kind, ItemKind::Func(_)) {
+            let saved = self.lex[block].group_fix_field;
+            self.lex[block].group_fix_field |= is_group_field;
+            self.fix_fields(&mut item)?;
+            self.items.set_slot(order.item, item);
+            self.check_cols(item, 1)?;
+            self.lex[block].group_fix_field = saved;
+        }
+        let fields = self.lex[block].fields.clone();
+        if let Some((place, counter, resolution)) = self.find_item_in_list(item, &fields)? {
+            let is_name = is_group_field && matches!(self.items[item].kind, ItemKind::Field(_))
+                || matches!(self.items[item].kind, ItemKind::Ref(_));
+            let mut found = Found::Nothing;
+            if resolution == Resolution::ResolvedBehindAlias && !self.items[item].base.fixed {
+                self.fix_fields(&mut item)?;
+                self.items.set_slot(order.item, item);
+            }
+            if is_name {
+                let first = self.lex[block].table_list.first().copied();
+                found = self.find_field_in_tables(item, first, None, REPORT_NO_ERRORS)?;
+            }
+            let selected = fields[place];
+            let is_same = match found {
+                Found::Nothing => true,
+                Found::BaseField(table, i) => {
+                    matches!(&self.items[selected].kind, ItemKind::Field(f) if f.table == Some(table) && f.field_index == i)
+                }
+                Found::ViewField(view) => match (&self.items[selected].kind, &self.items[view].kind) {
+                    (ItemKind::Ref(a), ItemKind::Ref(b)) => a.target == b.target,
+                    _ => false,
+                },
+            };
+            if is_same {
+                order.item = self.lex[block].base_ref_items[counter];
+                order.in_field_list = true;
+                if resolution == Resolution::ResolvedAgainstAlias && found == Found::Nothing {
+                    order.used_alias = self.items[self.items.slot(order.item)].base.item_name.name.clone();
+                }
+                return Ok(());
+            }
+            // GROUP BY takes the column, not the alias of the same name.
+            let name = item_ident(self.items, item)
+                .map(|i| i.field_name.clone())
+                .unwrap_or_default();
+            self.warn_non_unique(&name);
+        }
+        for (counter, &other) in fields.iter().filter(|&&i| !self.items[i].base.hidden).enumerate() {
+            if let ItemKind::Ref(r) = &self.items[other].kind
+                && matches!(r.kind, RefKind::View { .. })
+                && self.items.eq(item, self.items.ref_item(r))
+            {
+                order.item = self.lex[block].base_ref_items[counter];
+                order.in_field_list = true;
+                return Ok(());
+            }
+        }
+
+        order.in_field_list = false;
+        let saved = std::mem::replace(&mut self.lex[block].group_fix_field, is_group_field);
+        let result = self.fix_fields(&mut item).and_then(|()| self.check_cols(item, 1));
+        self.lex[block].group_fix_field = saved;
+        self.items.set_slot(order.item, item);
+        result?;
+        if !self.items[item].base.const_for_execution() {
+            order.item = self.add_hidden_item(block, item);
+        }
+        Ok(())
+    }
+
+    /// `Query_block::setup_order_final`
+    fn setup_order_final(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        if self.lex[block].is_implicitly_grouped() && !self.lex.is_view_context_analysis() {
+            // One row needs no order.
+            self.empty_order_list(block);
+            return Ok(());
+        }
+        for i in 0..self.lex[block].order_list.len() {
+            let item = self.items.slot(self.lex[block].order_list[i].item);
+            if matches!(&self.items[item].kind, ItemKind::Sum(s) if s.window.is_none()) {
+                continue;
+            }
+            if self.items[item].base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION) {
+                self.split_sum_func(block, item)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `Query_block::empty_order_list`
+    fn empty_order_list(&mut self, block: QueryBlockId) {
+        self.lex[block].order_list.clear();
+        let hidden = std::mem::take(&mut self.lex[block].hidden_order_field_count);
+        self.lex[block].fields.drain(..hidden);
+    }
+
+    /// `Query_block::remove_redundant_subquery_clauses`: clauses that cannot change what the predicate around the subquery says.
+    fn remove_redundant_subquery_clauses(&mut self, block: QueryBlockId) {
+        let subquery = self.lex[self.lex[block].master.unwrap()].item.unwrap();
+        let ItemKind::Subselect(s) = &self.items[subquery].kind else {
+            return;
+        };
+        let b = &self.lex[block];
+        let is_scalar = s.kind == SubselectKind::SingleRow;
+        let mut remove_limit = false;
+        if is_scalar && b.has_limit() {
+            if !(b.m_limit_1 && b.is_implicitly_grouped()) {
+                return;
+            }
+            remove_limit = true;
+        }
+        if b.is_ordered() {
+            self.empty_order_list(block);
+        }
+        if remove_limit {
+            self.lex[block].select_limit = None;
+        }
+        if is_scalar {
+            return;
+        }
+        if self.lex[block].is_distinct() {
+            self.lex[block].remove_base_options(session::query_options::SELECT_DISTINCT);
+        }
+        let b = &self.lex[block];
+        let has_grouping = b.fields.iter().any(|&i| self.items[i].base.has(PROP_GROUPING_FUNC));
+        if b.is_grouped() && !b.m_agg_func_used && b.having_cond.is_none() && b.windows.is_empty() && !has_grouping {
+            self.lex[block].group_list.clear();
+            let hidden = std::mem::take(&mut self.lex[block].hidden_group_field_count);
+            self.lex[block].fields.drain(..hidden);
+        }
+    }
+
+    /// `Query_block::resolve_limits`
+    fn resolve_limits(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        let limits = [self.lex[block].offset_limit, self.lex[block].select_limit];
+        for mut item in limits.into_iter().flatten() {
+            self.fix_fields(&mut item)?;
+            if self.items[item].base.data_type == FieldType::Invalid {
+                self.items_context().propagate_pinned_type(item, FieldType::Longlong)?;
+                self.items[item].base.unsigned_flag = true;
+            }
+        }
+        if let [None, Some(limit)] = limits
+            && self.items[limit].base.const_item()
+        {
+            self.lex[block].m_limit_1 = self.items_context().eval().val_int(limit)? == Some(1);
+        }
+        Ok(())
+    }
+
+    // Aggregates inside expressions.
+
+    /// `split_sum_func`: an aggregate or window function inside an expression becomes a hidden item of the select list, and the
+    /// expression refers to it; so do the columns beside it, which have to be the ones of the group.
+    fn split_sum_func(&mut self, block: QueryBlockId, item: ItemId) -> Result<(), Reported> {
+        for (i, mut child) in self.items.children(item).into_iter().enumerate() {
+            let before = child;
+            self.split_sum_func2(block, &mut child, true)?;
+            if child != before {
+                self.items.set_child(item, i, child);
+            }
+        }
+        Ok(())
+    }
+
+    /// `Item::split_sum_func2`
+    fn split_sum_func2(
+        &mut self,
+        block: QueryBlockId,
+        item: &mut ItemId,
+        skip_registered: bool,
+    ) -> Result<(), Reported> {
+        let id = *item;
+        let base = &self.items[id].base;
+        let kind = &self.items[id].kind;
+        let is_window = matches!(kind, ItemKind::Sum(s) if s.window.is_some());
+        let (is_aggregate, from_inside) = match kind {
+            ItemKind::Sum(s) if s.window.is_none() => (true, s.aggr_query_block != s.base_query_block),
+            _ => (false, false),
+        };
+        if is_aggregate && skip_registered && from_inside {
+            // `inner_sum_func_list` has it.
+            return Ok(());
+        }
+        let functype = match kind {
+            ItemKind::Func(f) => Some(f.imp.functype()),
+            _ => None,
+        };
+        let is_grouping = functype == Some(Functype::Grouping);
+        if (base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION | PROP_GROUPING_FUNC)
+            && !is_aggregate
+            && !is_window
+            && !is_grouping)
+            || matches!(functype, Some(Functype::Isnotnulltest | Functype::TrigCond))
+            || matches!(kind, ItemKind::Row(_))
+        {
+            return match kind {
+                ItemKind::Ref(_) => Ok(()),
+                _ => self.split_sum_func(block, id),
+            };
+        }
+        let is_plain_ref = matches!(kind, ItemKind::Ref(r) if !matches!(r.kind, RefKind::View { .. }));
+        if base.const_for_execution() || is_plain_ref || matches!(kind, ItemKind::Subselect(_)) {
+            return Ok(());
+        }
+        *item = self.refer_to_split(block, id);
+        if is_window {
+            self.split_sum_func(block, id)?;
+        }
+        Ok(())
+    }
+
+    /// Makes sure that `id` is computed with the select list of `block`, and gives a reference to it (`Item_aggregate_ref`).
+    fn refer_to_split(&mut self, block: QueryBlockId, id: ItemId) -> ItemId {
+        let hidden = self.items[id].base.hidden;
+        let count = self.lex[block].fields.len();
+        let slots = &self.lex[block].base_ref_items[..count];
+        let slot = match slots.iter().find(|&&s| self.items.slot(s) == id) {
+            Some(&slot) => slot,
+            None => self.add_hidden_item(block, id),
+        };
+        let (base_block, depended_from) = match &self.items[id].kind {
+            ItemKind::Sum(s) if s.window.is_none() => (
+                s.base_query_block.unwrap(),
+                s.aggr_query_block.filter(|_| s.aggr_query_block != s.base_query_block),
+            ),
+            _ => (block, None),
+        };
+        let ident = ItemIdent {
+            context: self.lex[base_block].context.unwrap().0,
+            field_name: self.items[id].base.item_name.name.clone().unwrap_or_default(),
+            depended_from,
+            ..Default::default()
+        };
+        let reference = self.items.new_ref(slot, RefKind::Aggregate, ident);
+        self.items[reference].base.hidden = hidden;
+        reference
+    }
+
+    /// `split_sum_func2` for an aggregate that stands in a subquery but belongs to `block`: everything that held it holds the reference now.
+    fn split_inner_sum_func(&mut self, block: QueryBlockId, sum: ItemId) {
+        let mut holders = Vec::new();
+        for i in 0..self.items.len() {
+            let id = ItemId(i);
+            for (place, child) in self.items.children(id).into_iter().enumerate() {
+                if child == sum && !matches!(self.items[id].kind, ItemKind::Ref(_)) {
+                    holders.push((id, place));
+                }
+            }
+        }
+        let reference = self.refer_to_split(block, sum);
+        for (id, place) in holders {
+            self.items.set_child(id, place, reference);
+        }
+        let mut inner = match &self.items[sum].kind {
+            ItemKind::Sum(s) => s.base_query_block,
+            _ => None,
+        };
+        while let Some(b) = inner.filter(|&b| b != block) {
+            for f in 0..self.lex[b].fields.len() {
+                if self.lex[b].fields[f] == sum {
+                    self.lex[b].fields[f] = reference;
+                }
+            }
+            for s in self.lex[b].base_ref_items.clone() {
+                if self.items.slot(s) == sum {
+                    self.items.set_slot(s, reference);
+                }
+            }
+            if self.lex[b].having_cond == Some(sum) {
+                self.lex[b].having_cond = Some(reference);
+            }
+            inner = self.lex.outer_query_block(b);
+        }
+    }
+
+    // Transformations.
+
+    /// `Query_block::apply_local_transforms`: those of the inner queries first.
+    fn apply_local_transforms(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        for expression in self.lex[block].inner_query_expressions.clone() {
+            for inner in self.lex[expression].query_blocks.clone() {
+                self.lex.current_query_block = Some(inner);
+                self.apply_local_transforms(inner)?;
+            }
+        }
+        self.lex.current_query_block = Some(block);
+        let mut nest = std::mem::take(&mut self.lex[block].table_nest);
+        let mut cond = self.lex[block].where_cond;
+        self.simplify_joins(block, &mut nest, true, false, &mut cond)?;
+        self.record_join_nest_info(block, &nest);
+        self.lex[block].where_cond = cond;
+        self.lex[block].table_nest = nest;
+        Ok(())
+    }
+
+    /// `Query_block::simplify_joins`: an outer join whose NULL-complemented rows WHERE refuses is an inner one, and conditions of inner joins belong to
+    /// WHERE.
+    fn simplify_joins(
+        &mut self,
+        block: QueryBlockId,
+        list: &mut Vec<TableId>,
+        top: bool,
+        in_sj: bool,
+        cond: &mut Option<ItemId>,
+    ) -> Result<(), Reported> {
+        let straight_join = self.lex[block].active_options & session::query_options::SELECT_STRAIGHT_JOIN != 0;
+        let mut prev: Option<TableId> = None;
+        for &t in list.iter() {
+            let (used_tables, not_null_tables);
+            if let Some(nest) = &mut self.lex[t].nested_join {
+                let mut inner = std::mem::take(&mut nest.tables);
+                let in_sj = in_sj || self.lex[t].is_sj_or_aj_nest;
+                if self.lex[t].join_cond.is_some() {
+                    let mut join_cond = self.lex[t].join_cond;
+                    self.simplify_joins(block, &mut inner, false, in_sj, &mut join_cond)?;
+                    self.lex[t].join_cond = join_cond;
+                }
+                let nest = self.lex[t].nested_join.as_mut().unwrap();
+                nest.used_tables = 0;
+                nest.not_null_tables = 0;
+                self.simplify_joins(block, &mut inner, top, in_sj, cond)?;
+                let nest = self.lex[t].nested_join.as_mut().unwrap();
+                nest.tables = inner;
+                (used_tables, not_null_tables) = (nest.used_tables, nest.not_null_tables);
+            } else {
+                used_tables = self.lex[t].map;
+                not_null_tables = cond.map_or(0, |c| self.items[c].base.not_null_tables);
+            }
+            if let Some(embedding) = self.lex[t].embedding {
+                let nest = self.lex[embedding].nested_join.as_mut().unwrap();
+                nest.used_tables |= used_tables;
+                nest.not_null_tables |= not_null_tables;
+            }
+            if !self.lex[t].outer_join || used_tables & not_null_tables != 0 {
+                self.lex[t].outer_join = false;
+                if let Some(join_cond) = self.lex[t].join_cond.take() {
+                    *cond = Some(match *cond {
+                        None => join_cond,
+                        Some(c) => {
+                            let mut both = self.items.new_cond(true, vec![c, join_cond]);
+                            self.items.apply_is_true(both);
+                            self.fix_fields(&mut both)?;
+                            both
+                        }
+                    });
+                }
+            }
+            if !top {
+                continue;
+            }
+            // Which tables have to be read before this one.
+            if let Some(join_cond) = self.lex[t].join_cond {
+                let needed = self.items[join_cond].base.used_tables;
+                let embedding = self.lex[t].embedding;
+                let own = embedding.map_or(0, |e| self.lex[e].nested_join.as_ref().unwrap().used_tables);
+                self.lex[t].dep_tables = (self.lex[t].dep_tables | needed) & !own;
+                if let Some(e) = embedding {
+                    self.lex[e].join_cond_dep_tables |= needed;
+                }
+            }
+            if let Some(p) = prev {
+                if self.lex[p].straight || straight_join {
+                    self.lex[p].dep_tables |= used_tables;
+                }
+                if let Some(join_cond) = self.lex[p].join_cond {
+                    let join_cond_deps = self.lex[t].join_cond_dep_tables;
+                    self.lex[p].dep_tables |= join_cond_deps;
+                    let own = match &self.lex[p].nested_join {
+                        Some(nest) => nest.used_tables,
+                        None => self.lex[p].map,
+                    };
+                    let pseudo = INNER_TABLE_BIT | OUTER_REF_TABLE_BIT | RAND_TABLE_BIT;
+                    if self.items[join_cond].base.used_tables & !pseudo & !own & used_tables == 0 {
+                        self.lex[p].dep_tables |= used_tables;
+                    }
+                }
+            }
+            prev = Some(t);
+        }
+
+        // Parentheses that no longer mean anything.
+        let mut i = 0;
+        while i < list.len() {
+            let t = list[i];
+            let is_sj_nest = self.lex[t].is_sj_nest() && !in_sj;
+            if !is_sj_nest
+                && self.lex[t].join_cond.is_none()
+                && let Some(nest) = &self.lex[t].nested_join
+            {
+                let inner = nest.tables.clone();
+                let (embedding, join_list, deps) =
+                    (self.lex[t].embedding, self.lex[t].join_list, self.lex[t].dep_tables);
+                for &u in &inner {
+                    self.lex[u].embedding = embedding;
+                    self.lex[u].join_list = join_list;
+                    self.lex[u].dep_tables |= deps;
+                }
+                list.splice(i..=i, inner);
+                continue;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// `Query_block::record_join_nest_info`
+    fn record_join_nest_info(&mut self, block: QueryBlockId, nest: &[TableId]) {
+        for &t in nest {
+            let Some(inner) = &self.lex[t].nested_join else {
+                if self.lex[t].join_cond.is_some() {
+                    let map = self.lex[t].map;
+                    self.lex[block].outer_join |= map;
+                }
+                continue;
+            };
+            let (tables, used_tables) = (inner.tables.clone(), inner.used_tables);
+            self.record_join_nest_info(block, &tables);
+            if self.lex[t].is_sj_or_aj_nest {
+                self.lex[t].sj_inner_tables = used_tables;
+                self.lex[block].sj_nests.push(t);
+            }
+            if self.lex[t].join_cond.is_some() {
+                self.lex[block].outer_join |= used_tables;
+            }
+        }
+    }
+
+    // Subqueries as items.
+
+    /// `Item_subselect::fix_fields` and that of its subclasses.
+    pub(crate) fn fix_subselect(&mut self, item: &mut ItemId) -> Result<(), Reported> {
+        let id = *item;
+        let ItemKind::Subselect(s) = &self.items[id].kind else {
+            unreachable!("the caller looked");
+        };
+        let (expression, kind) = (s.query, s.kind);
+        if let SubselectKind::In { left, .. } | SubselectKind::AllAny { left, .. } = kind {
+            let mut fixed = left;
+            self.fix_fields(&mut fixed)?;
+            self.items.set_child(id, 0, fixed);
+        }
+        let saved_where = self.lex.where_;
+        if !self.lex[expression].prepared {
+            self.prepare_expression(expression, session::query_options::SELECT_NO_UNLOCK, 0)?;
+        }
+        self.lex.where_ = saved_where;
+        let columns = {
+            let global = self.lex.global_parameters(expression);
+            let fields = &self.lex[global].fields;
+            fields
+                .iter()
+                .copied()
+                .filter(|&i| !self.items[i].base.hidden)
+                .collect::<Vec<_>>()
+        };
+        let mut nullable = false;
+        let mut used = self.lex[expression].subquery_used_tables;
+        for &block in &self.lex[expression].query_blocks.clone() {
+            let mut inner = self.lex[block].has_tables();
+            self.lex.walk_block(self.items, block, &mut |items, i| {
+                inner |= items[i].base.used_tables & !OUTER_REF_TABLE_BIT != 0;
+                false
+            });
+            if inner {
+                used |= INNER_TABLE_BIT;
+            }
+            nullable |= self.lex[block].fields.iter().any(|&i| self.items[i].base.nullable);
+        }
+        if self.lex[expression].uncacheable & UNCACHEABLE_RAND != 0 {
+            used |= RAND_TABLE_BIT;
+        }
+        let possibly_empty = !self.lex[expression]
+            .query_blocks
+            .iter()
+            .any(|&b| self.guaranteed_one_row(b));
+        let shown = columns.first().map(|&c| self.items[c].base.clone());
+        let Item { base, kind: item_kind } = &mut self.items[id];
+        let ItemKind::Subselect(s) = item_kind else {
+            unreachable!("it still is one");
+        };
+        s.columns = columns.len() as u32;
+        match kind {
+            SubselectKind::SingleRow => {
+                if let (Some(column), 1) = (shown, columns.len()) {
+                    let name = base.item_name.clone();
+                    base.set_data_type_from_item(&column);
+                    base.item_name = name;
+                    base.nullable = column.nullable || possibly_empty;
+                } else {
+                    base.nullable = possibly_empty || nullable;
+                }
+            }
+            SubselectKind::Exists { .. } => {
+                base.set_data_type_bool();
+                base.nullable = false;
+            }
+            SubselectKind::In { .. } | SubselectKind::AllAny { .. } => {
+                base.set_data_type_bool();
+                base.nullable |= nullable;
+            }
+        }
+        base.used_tables |= used;
+        base.accum_properties |= PROP_SUBQUERY;
+        base.fixed = true;
+        if let SubselectKind::In { left, .. } | SubselectKind::AllAny { left, .. } = kind {
+            let left = self.items[left].base.clone();
+            let base = &mut self.items[id].base;
+            base.used_tables |= left.used_tables;
+            base.nullable |= left.nullable;
+            base.accum_properties |= left.accum_properties;
+            let cols = columns.len() as u32;
+            let left = self.items.children(id)[0];
+            return self.check_cols(left, cols);
+        }
+        Ok(())
+    }
+
+    /// `guaranteed_one_row`: a query without FROM, WHERE and the like, or an aggregation of the whole.
+    fn guaranteed_one_row(&self, block: QueryBlockId) -> bool {
+        let b = &self.lex[block];
+        b.having_cond.is_none()
+            && b.qualify_cond.is_none()
+            && b.offset_limit.is_none()
+            && (!b.has_limit() || b.m_limit_1)
+            && ((b.source_table_is_one_row() && b.where_cond.is_none() && !b.is_explicitly_grouped())
+                || b.is_implicitly_grouped())
+    }
+
+    /// `and_conds`
+    pub(crate) fn and_conds(&mut self, a: ItemId, b: ItemId) -> ItemId {
+        self.items.new_cond(true, vec![a, b])
+    }
+}

@@ -328,6 +328,10 @@ pub trait FuncImpl: Send {
         })
     }
 
+    fn is_non_const_over_literals(&self) -> bool {
+        false
+    }
+
     /// `print`
     fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
         match self.notation() {

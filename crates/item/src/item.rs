@@ -159,6 +159,8 @@ pub enum RefKind {
     },
     /// `Item_outer_ref`
     Outer,
+    /// `Item_aggregate_ref`
+    Aggregate,
     /// `Item_ref_null_helper`: tells its subquery (`Item_in_subselect`) that it saw a NULL.
     NullHelper(ItemId),
 }

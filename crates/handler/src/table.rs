@@ -78,6 +78,8 @@ pub struct TableShare {
     /// The AUTO_INCREMENT field, the key that serves it and its place in that key.
     pub found_next_number_field: Option<u16>,
     pub next_number_index: u32,
+    /// The field `_rowid` stands for, counted from 1.
+    pub rowid_field_offset: u16,
     pub next_number_keypart: u32,
     pub keys_in_use: u64,
     pub visible_indexes: u64,

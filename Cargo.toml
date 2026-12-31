@@ -17,6 +17,7 @@ mysys = { path = "crates/mysys" }
 parking_lot = "0.12"
 session = { path = "crates/session" }
 smallvec = "2.0"
+item = { path = "crates/item" }
 protocol = { path = "crates/protocol" }
 ruzstd = "0.9.1"
 sha2 = "0.10"

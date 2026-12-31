@@ -1,0 +1,606 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_lex.h, sql/table.h (Table_ref), sql/nested_join.h, sql/query_term.h, sql/item.h
+// (Name_resolution_context).
+
+//! The query blocks, query expressions and table references of a statement: MySQL's `LEX` with what hangs on it. Each kind lies in a
+//! vector of its own and is named by its index, so that the resolver and the optimizer can change the graph in place.
+
+use crate::sql_base::MarkColumns;
+use item::{ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
+use std::ops::{Index, IndexMut};
+
+/// A `Name_resolution_context` of the statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ContextId(pub u32);
+
+/// `Name_resolution_context`: where a column name is looked for.
+#[derive(Clone, Debug, Default)]
+pub struct NameResolutionContext {
+    pub outer_context: Option<ContextId>,
+    pub table_list: Option<TableId>,
+    pub first_name_resolution_table: Option<TableId>,
+    pub last_name_resolution_table: Option<TableId>,
+    pub query_block: Option<QueryBlockId>,
+    /// Errors in it are those of this view, whose columns must stay hidden.
+    pub view_error_handler_arg: Option<TableId>,
+    pub resolve_in_select_list: bool,
+}
+
+/// `enum_parsing_context`: the clause something stands in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParsingContext {
+    #[default]
+    None,
+    Message,
+    TopLevel,
+    Join,
+    SelectList,
+    UpdateValue,
+    InsertValues,
+    InsertUpdate,
+    Qep,
+    Materialization,
+    Duplicates,
+    DuplicatesTmpTable,
+    DuplicatesWeedout,
+    Union,
+    Intersect,
+    Except,
+    UnaryResult,
+    Derived,
+    Where,
+    On,
+    Window,
+    GroupBy,
+    Having,
+    Qualify,
+    OrderBy,
+    Limit,
+    OptimizedAway,
+}
+
+/// `Query_block::Resolve_place`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResolvePlace {
+    #[default]
+    None,
+    JoinNest,
+    Condition,
+    Having,
+    Qualify,
+    SelectList,
+}
+
+/// `olap_type`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OlapType {
+    #[default]
+    Unspecified,
+    Rollup,
+    Cube,
+    GroupingSets,
+}
+
+pub const UNCACHEABLE_DEPENDENT: u8 = 1;
+pub const UNCACHEABLE_RAND: u8 = 2;
+pub const UNCACHEABLE_SIDEEFFECT: u8 = 4;
+/// Forces a function to be called once per row, as in a query that shows warnings.
+pub const UNCACHEABLE_PREPARE: u8 = 16;
+pub const UNCACHEABLE_UNITED: u8 = 32;
+
+/// `enum_order`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrderDirection {
+    #[default]
+    NotRelevant,
+    Asc,
+    Desc,
+}
+
+/// `ORDER`: one expression of ORDER BY, GROUP BY, PARTITION BY.
+#[derive(Clone, Debug)]
+pub struct Order {
+    /// `item`: the place of the expression. At first one of its own, then that in `base_ref_items` if the select list has it.
+    pub item: SlotId,
+    /// `item_initial`
+    pub item_initial: ItemId,
+    pub direction: OrderDirection,
+    /// It is an expression of the select list, by position or by name.
+    pub in_field_list: bool,
+    /// The alias it was written as.
+    pub used_alias: Option<Box<[u8]>>,
+    /// `is_explicit`: the direction was written.
+    pub is_explicit: bool,
+    pub depend_map: TableMap,
+}
+
+impl Order {
+    pub fn new(items: &mut Items, item: ItemId, direction: OrderDirection) -> Order {
+        Order {
+            item: items.add_slot(item),
+            item_initial: item,
+            direction,
+            in_field_list: false,
+            used_alias: None,
+            is_explicit: false,
+            depend_map: 0,
+        }
+    }
+}
+
+/// `NESTED_JOIN`
+#[derive(Clone, Debug, Default)]
+pub struct NestedJoin {
+    pub tables: Vec<TableId>,
+    pub used_tables: TableMap,
+    pub not_null_tables: TableMap,
+    pub nj_map: u64,
+    pub sj_depends_on: TableMap,
+    pub sj_corr_tables: TableMap,
+    pub query_block: Option<QueryBlockId>,
+    pub sj_outer_exprs: Vec<ItemId>,
+    pub sj_inner_exprs: Vec<ItemId>,
+    pub nj_counter: u32,
+    pub natural_join_processed: bool,
+}
+
+/// A column of a join, by its place in `Lex::nj_columns`: several joins share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NjColumnId(pub u32);
+
+/// `Natural_join_column`: a column of a NATURAL or USING join, and the table it comes from.
+#[derive(Clone, Debug)]
+pub struct NaturalJoinColumn {
+    /// Its place in the `field_translation` of a view or merged derived table.
+    pub view_field: Option<u32>,
+    /// The item of a table's column, and the index of its field.
+    pub table_field: Option<(ItemId, u16)>,
+    pub name: Box<[u8]>,
+    pub table_ref: TableId,
+    pub is_common: bool,
+}
+
+/// `Field_translator`: a column of a merged view or derived table.
+#[derive(Clone, Debug)]
+pub struct FieldTranslator {
+    pub slot: SlotId,
+    pub name: Box<[u8]>,
+}
+
+/// `enum_view_algorithm` as it was decided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewAlgorithm {
+    #[default]
+    Undefined,
+    Temptable,
+    Merge,
+}
+
+/// `Table_ref`: one mention of a table, view, derived table or join in a statement.
+#[derive(Clone, Debug, Default)]
+pub struct TableRef {
+    pub db: Box<[u8]>,
+    pub table_name: Box<[u8]>,
+    pub alias: Box<[u8]>,
+    pub is_alias: bool,
+    /// The database was written.
+    pub is_fqtn: bool,
+    pub query_block: Option<QueryBlockId>,
+    pub next_name_resolution_table: Option<TableId>,
+    pub join_cond: Option<ItemId>,
+    pub is_sj_or_aj_nest: bool,
+    pub sj_inner_tables: TableMap,
+    pub natural_join: Option<TableId>,
+    pub is_natural_join: bool,
+    pub join_using_fields: Option<Vec<Box<[u8]>>>,
+    pub join_columns: Option<Vec<NjColumnId>>,
+    pub is_join_columns_complete: bool,
+    pub tableno: u32,
+    pub map: TableMap,
+    /// `derived`: the query a derived table, view or common table expression consists of.
+    pub derived: Option<QueryExpressionId>,
+    pub derived_column_names: Option<Vec<Box<[u8]>>>,
+    pub is_view: bool,
+    pub is_recursive_reference: bool,
+    pub is_table_function: bool,
+    pub field_translation: Option<Vec<FieldTranslator>>,
+    /// `merge_underlying_list`: the tables of a merged query, in the order of `next_local`.
+    pub merge_underlying_list: Vec<TableId>,
+    pub belong_to_view: Option<TableId>,
+    pub referencing_view: Option<TableId>,
+    pub derived_where_cond: Option<ItemId>,
+    pub effective_algorithm: ViewAlgorithm,
+    /// The inner table of an outer join.
+    pub outer_join: bool,
+    /// A RIGHT JOIN that was turned round.
+    pub join_order_swapped: bool,
+    pub straight: bool,
+    pub updating: bool,
+    pub updatable: bool,
+    pub insertable: bool,
+    pub updated: bool,
+    pub inserted: bool,
+    pub deleted: bool,
+    pub dep_tables: TableMap,
+    pub join_cond_dep_tables: TableMap,
+    /// `TABLE::m_nullable`: it can be NULL-complemented.
+    pub nullable: bool,
+    /// `TABLE::covering_keys`, `merge_keys`, `keys_in_use_for_query`, `…_group_by`, `…_order_by`: bit by key number.
+    pub covering_keys: u64,
+    pub merge_keys: u64,
+    pub keys_in_use_for_query: u64,
+    pub keys_in_use_for_group_by: u64,
+    pub keys_in_use_for_order_by: u64,
+    pub nested_join: Option<NestedJoin>,
+    pub embedding: Option<TableId>,
+    /// `join_list`: the nest it is in, or the top one of its query block.
+    pub join_list: JoinList,
+    pub internal_tmp_table: bool,
+    pub optimized_away: bool,
+    pub was_scalar_subquery: bool,
+}
+
+/// Which list of tables a `Table_ref` is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinList {
+    Block(QueryBlockId),
+    Nest(TableId),
+}
+
+impl Default for JoinList {
+    fn default() -> JoinList {
+        JoinList::Block(QueryBlockId(0))
+    }
+}
+
+impl TableRef {
+    pub fn is_view_or_derived(&self) -> bool {
+        self.derived.is_some()
+    }
+    pub fn is_derived(&self) -> bool {
+        self.derived.is_some() && !self.is_view
+    }
+    pub fn is_base_table(&self) -> bool {
+        !(self.is_view_or_derived() || self.is_table_function || self.is_recursive_reference)
+    }
+    pub fn is_merged(&self) -> bool {
+        self.effective_algorithm == ViewAlgorithm::Merge
+    }
+    pub fn uses_materialization(&self) -> bool {
+        self.effective_algorithm == ViewAlgorithm::Temptable
+    }
+    pub fn is_sj_nest(&self) -> bool {
+        self.is_sj_or_aj_nest && self.join_cond.is_none()
+    }
+    pub fn is_aj_nest(&self) -> bool {
+        self.is_sj_or_aj_nest && self.join_cond.is_some()
+    }
+    pub fn set_tableno(&mut self, tableno: u32) {
+        self.tableno = tableno;
+        self.map = 1 << tableno;
+    }
+}
+
+/// `Query_expression`: a query with its set operations, its ORDER BY and LIMIT.
+#[derive(Clone, Debug, Default)]
+pub struct QueryExpression {
+    /// `master`
+    pub outer_query_block: Option<QueryBlockId>,
+    /// `slave` and its `next`.
+    pub query_blocks: Vec<QueryBlockId>,
+    pub query_term: Option<QueryTermId>,
+    /// `item`: the subquery it is.
+    pub item: Option<ItemId>,
+    pub derived_table: Option<TableId>,
+    pub first_recursive: Option<QueryBlockId>,
+    pub m_lateral_deps: TableMap,
+    pub explain_marker: ParsingContext,
+    pub uncacheable: u8,
+    pub prepared: bool,
+    pub optimized: bool,
+    pub executed: bool,
+    pub select_limit_cnt: u64,
+    pub offset_limit_cnt: u64,
+    pub send_records: u64,
+    pub reject_multiple_rows: bool,
+    /// `Item_subselect::place`: the clause it stands in; and `m_subquery_used_tables`.
+    pub place: ParsingContext,
+    pub subquery_used_tables: TableMap,
+    /// `m_with_clause`: the common table expressions it defines, by their place in the statement.
+    pub with_clause: Option<u32>,
+}
+
+/// A node of the tree of set operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct QueryTermId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryTermType {
+    QueryBlock,
+    Unary,
+    Intersect,
+    Except,
+    Union,
+}
+
+/// `Query_term` and its subclasses.
+#[derive(Clone, Debug)]
+pub struct QueryTerm {
+    pub term_type: QueryTermType,
+    /// The query block itself, or the one that does the ORDER BY and LIMIT of a set operation.
+    pub query_block: QueryBlockId,
+    pub parent: Option<QueryTermId>,
+    pub children: Vec<QueryTermId>,
+    /// `m_last_distinct`, `m_first_distinct`: up to this child duplicates are removed, from this one on they are.
+    pub last_distinct: usize,
+    pub first_distinct: usize,
+    pub is_materialized: bool,
+    /// `m_types`: the types of its columns, one `TypeHolder` for each.
+    pub types: Vec<ItemId>,
+    pub result_table: Option<TableId>,
+}
+
+impl QueryTerm {
+    /// The leaf of a query without set operations.
+    pub fn block(query_block: QueryBlockId) -> QueryTerm {
+        QueryTerm {
+            term_type: QueryTermType::QueryBlock,
+            query_block,
+            parent: None,
+            children: Vec::new(),
+            last_distinct: 0,
+            first_distinct: 0,
+            is_materialized: false,
+            types: Vec::new(),
+            result_table: None,
+        }
+    }
+}
+
+/// `Query_block`: one SELECT.
+#[derive(Clone, Debug, Default)]
+pub struct QueryBlock {
+    pub master: Option<QueryExpressionId>,
+    /// `slave` and its `next`: the subqueries and derived tables in it.
+    pub inner_query_expressions: Vec<QueryExpressionId>,
+    pub select_number: u32,
+    pub nest_level: i32,
+    pub context: Option<ContextId>,
+    pub first_context: Vec<ContextId>,
+    pub db: Option<Box<[u8]>>,
+
+    /// The select list, then hidden items (ORDER BY, GROUP BY) in front of it: `Items::base(item).hidden`.
+    pub fields: Vec<ItemId>,
+    /// Places in `Items` in a row: the visible items of the select list, then the hidden ones in the order they were added.
+    pub base_ref_items: Vec<SlotId>,
+    /// How many of the select list are resolved: a reference to a later one is an error.
+    pub resolved_fields: usize,
+    pub with_wild: u32,
+    pub n_sum_items: usize,
+    pub n_child_sum_items: usize,
+    pub n_scalar_subqueries: usize,
+    pub select_n_where_fields: usize,
+    pub select_n_having_items: usize,
+    pub added_non_hidden_fields: usize,
+    pub row_value_list: Option<Vec<Vec<ItemId>>>,
+    pub is_table_value_constructor: bool,
+
+    /// `m_table_list` in the order of `next_local`.
+    pub table_list: Vec<TableId>,
+    /// `m_table_nest`
+    pub table_nest: Vec<TableId>,
+    pub sj_nests: Vec<TableId>,
+    pub leaf_tables: Vec<TableId>,
+    pub embedding: Option<TableId>,
+    pub end_lateral_table: Option<TableId>,
+    pub resolve_nest: Option<TableId>,
+
+    pub where_cond: Option<ItemId>,
+    pub having_cond: Option<ItemId>,
+    pub qualify_cond: Option<ItemId>,
+    pub group_list: Vec<Order>,
+    pub order_list: Vec<Order>,
+    pub select_limit: Option<ItemId>,
+    pub offset_limit: Option<ItemId>,
+    pub m_limit_1: bool,
+    pub m_use_select_limit: bool,
+    pub m_internal_limit: bool,
+    pub windows: Vec<u32>,
+    pub ftfunc_list: Vec<ItemId>,
+    pub olap: OlapType,
+
+    /// `m_base_options`, `m_active_options`: `SELECT_…`, `OPTION_…`.
+    pub base_options: u64,
+    pub active_options: u64,
+
+    /// `inner_sum_func_list`: aggregates of this block that stand in subqueries.
+    pub inner_sum_func_list: Vec<ItemId>,
+    pub sj_candidates: Option<Vec<ItemId>>,
+
+    pub m_agg_func_used: bool,
+    pub with_sum_func: bool,
+    pub having_fix_field: bool,
+    pub group_fix_field: bool,
+    pub window_order_fix_field: bool,
+    pub is_item_list_lookup: bool,
+    pub subquery_in_having: bool,
+    pub resolve_place: ResolvePlace,
+    pub parsing_place: ParsingContext,
+    pub in_sum_expr: u32,
+    pub in_window_expr: u32,
+    pub current_order_by_number: i32,
+
+    pub hidden_group_field_count: usize,
+    pub hidden_order_field_count: usize,
+    pub derived_table_count: u32,
+    pub table_func_count: u32,
+    pub materialized_derived_table_count: u32,
+    pub partitioned_table_count: u32,
+    pub cond_count: u32,
+    pub between_count: u32,
+    pub max_equal_elems: u32,
+    pub outer_join: TableMap,
+    pub select_list_tables: TableMap,
+    pub original_tables_map: TableMap,
+    pub uncacheable: u8,
+    pub m_right_joins: bool,
+    pub m_empty_query: bool,
+    pub allow_merge_derived: bool,
+    pub exclude_from_table_unique_test: bool,
+    pub no_table_names_allowed: bool,
+    pub was_implicitly_grouped: bool,
+    pub skip_local_transforms: bool,
+}
+
+impl QueryBlock {
+    pub fn is_explicitly_grouped(&self) -> bool {
+        !self.group_list.is_empty()
+    }
+    pub fn is_implicitly_grouped(&self) -> bool {
+        self.m_agg_func_used && self.group_list.is_empty()
+    }
+    pub fn is_grouped(&self) -> bool {
+        self.m_agg_func_used || !self.group_list.is_empty()
+    }
+    pub fn is_non_primitive_grouped(&self) -> bool {
+        self.olap != OlapType::Unspecified
+    }
+    pub fn is_distinct(&self) -> bool {
+        self.active_options & session::query_options::SELECT_DISTINCT != 0
+    }
+    pub fn is_ordered(&self) -> bool {
+        !self.order_list.is_empty()
+    }
+    pub fn has_limit(&self) -> bool {
+        self.select_limit.is_some()
+    }
+    pub fn has_tables(&self) -> bool {
+        !self.table_list.is_empty()
+    }
+    pub fn can_skip_distinct(&self) -> bool {
+        self.is_grouped() && self.hidden_group_field_count == 0 && self.olap == OlapType::Unspecified
+    }
+    pub fn all_tables_map(&self) -> TableMap {
+        (1 << self.leaf_tables.len()) - 1
+    }
+    pub fn add_base_options(&mut self, options: u64) {
+        self.base_options |= options;
+        self.active_options |= options;
+    }
+    pub fn remove_base_options(&mut self, options: u64) {
+        self.base_options &= !options;
+        self.active_options &= !options;
+    }
+    /// `make_active_options`
+    pub fn make_active_options(&mut self, session: u64, added: u64, removed: u64) {
+        self.active_options = (self.base_options | added | session) & !removed;
+    }
+    /// `source_table_is_one_row`
+    pub fn source_table_is_one_row(&self) -> bool {
+        self.table_list.is_empty()
+            && (!self.is_table_value_constructor || self.row_value_list.as_ref().is_some_and(|r| r.len() == 1))
+    }
+}
+
+/// `LEX`, as far as it describes queries. The items and the open tables lie beside it (`Statement`), so that an item can be resolved while
+/// the names are looked up here.
+#[derive(Debug, Default)]
+pub struct Lex {
+    pub query_blocks: Vec<QueryBlock>,
+    pub query_expressions: Vec<QueryExpression>,
+    pub query_terms: Vec<QueryTerm>,
+    pub table_refs: Vec<TableRef>,
+    pub contexts: Vec<NameResolutionContext>,
+    pub nj_columns: Vec<NaturalJoinColumn>,
+    /// `unit`
+    pub unit: Option<QueryExpressionId>,
+    /// `query_tables`: every table of the statement in the order of `next_global`.
+    pub query_tables: Vec<TableId>,
+    pub current_query_block: Option<QueryBlockId>,
+    /// One bit for each nesting level at which an aggregate may stand now.
+    pub allow_sum_func: u64,
+    pub deny_window_func: u64,
+    /// `Item_sum::save_deny_window_func` of the aggregates being resolved.
+    pub saved_deny_window_func: Vec<u64>,
+    /// The aggregate being resolved.
+    pub in_sum_func: Option<ItemId>,
+    pub insert_table: Option<TableId>,
+    /// `use_only_table_context`: names are only looked for in the tables given.
+    pub use_only_table_context: bool,
+    /// `THD::where`: the clause being resolved, for messages.
+    pub where_: &'static str,
+    /// `THD::mark_used_columns`
+    pub mark_used_columns: MarkColumns,
+    /// `context_analysis_only`: a view, stored program or derived table is only looked at.
+    pub context_analysis_only: u8,
+    pub ignore: bool,
+    pub is_explain: bool,
+    pub safe_to_cache_query: bool,
+}
+
+pub const CONTEXT_ANALYSIS_ONLY_PREPARE: u8 = 1;
+pub const CONTEXT_ANALYSIS_ONLY_VIEW: u8 = 2;
+pub const CONTEXT_ANALYSIS_ONLY_DERIVED: u8 = 4;
+
+macro_rules! indexed {
+    ($($id:ty => $field:ident: $value:ty),* $(,)?) => {$(
+        impl Index<$id> for Lex {
+            type Output = $value;
+            #[inline]
+            fn index(&self, id: $id) -> &$value {
+                &self.$field[id.0 as usize]
+            }
+        }
+        impl IndexMut<$id> for Lex {
+            #[inline]
+            fn index_mut(&mut self, id: $id) -> &mut $value {
+                &mut self.$field[id.0 as usize]
+            }
+        }
+    )*};
+}
+indexed! {
+    QueryBlockId => query_blocks: QueryBlock,
+    QueryExpressionId => query_expressions: QueryExpression,
+    QueryTermId => query_terms: QueryTerm,
+    TableId => table_refs: TableRef,
+    ContextId => contexts: NameResolutionContext,
+    NjColumnId => nj_columns: NaturalJoinColumn,
+}
+
+impl Lex {
+    pub fn add_context(&mut self, context: NameResolutionContext) -> ContextId {
+        self.contexts.push(context);
+        ContextId(self.contexts.len() as u32 - 1)
+    }
+
+    pub fn is_view_context_analysis(&self) -> bool {
+        self.context_analysis_only & CONTEXT_ANALYSIS_ONLY_VIEW != 0
+    }
+
+    pub fn current(&self) -> QueryBlockId {
+        self.current_query_block.expect("a query block is being resolved")
+    }
+
+    /// `Query_block::outer_query_block`
+    pub fn outer_query_block(&self, block: QueryBlockId) -> Option<QueryBlockId> {
+        self[self[block].master?].outer_query_block
+    }
+
+    /// `Query_expression::is_simple`: no set operation.
+    pub fn is_simple(&self, expression: QueryExpressionId) -> bool {
+        let term = self[expression].query_term.expect("the query expression is complete");
+        self[term].term_type == QueryTermType::QueryBlock
+    }
+
+    /// `Query_expression::global_parameters`: the block with the ORDER BY and LIMIT of the whole.
+    pub fn global_parameters(&self, expression: QueryExpressionId) -> QueryBlockId {
+        self[self[expression].query_term.expect("the query expression is complete")].query_block
+    }
+
+    /// `LEX::deny_window_function`
+    pub fn deny_window_function(&self, block: QueryBlockId) -> bool {
+        let level = self[self.current()].nest_level;
+        block != self.current() || (!self.allow_sum_func | self.deny_window_func) >> level & 1 != 0
+    }
+}

@@ -1,0 +1,126 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_lex.h, sql/sql_resolver.cc.
+
+//! From parse tree to rows: resolving, optimizing and executing queries.
+//!
+//! A statement has its items (`item::Items`), its tables (`item::OpenTables`) and a [`Lex`]: query blocks, query expressions and table references,
+//! each named by its index. [`Resolver`] borrows them together with the session while names and types are settled.
+
+mod names;
+mod sql_base;
+mod sql_lex;
+mod sql_resolver;
+
+pub use sql_base::{MarkColumns, same_name, same_table_name};
+pub use sql_lex::*;
+
+use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};
+use session::{Reported, Thd};
+
+/// A statement being resolved: MySQL's `thd`, `thd->lex` and the arena.
+pub struct Resolver<'a> {
+    pub thd: &'a mut Thd,
+    pub items: &'a mut Items,
+    pub tables: &'a mut OpenTables,
+    pub lex: &'a mut Lex,
+}
+
+impl Resolver<'_> {
+    /// The view of it that `item` works with.
+    pub fn items_context(&mut self) -> ResolveContext<'_> {
+        let view_context_analysis = self.lex.is_view_context_analysis();
+        ResolveContext {
+            thd: self.thd,
+            items: self.items,
+            tables: self.tables,
+            names: self.lex,
+            view_context_analysis,
+        }
+    }
+
+    /// `if (!item->fixed && item->fix_fields(thd, &item))`
+    pub fn fix_fields(&mut self, item: &mut ItemId) -> Result<(), Reported> {
+        self.items_context().fix_fields(item)
+    }
+
+    pub fn check_cols(&mut self, item: ItemId, cols: u32) -> Result<(), Reported> {
+        self.items_context().check_cols(item, cols)
+    }
+
+    pub fn not_supported(&mut self, what: &str) -> Reported {
+        self.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[what.into()])
+    }
+
+    /// `Item::walk` with `SUBQUERY_POSTFIX`.
+    pub fn walk_all(&self, item: ItemId, f: &mut dyn FnMut(&Items, ItemId) -> bool) -> bool {
+        self.lex.walk_all(self.items, item, f)
+    }
+
+    /// `Query_block::add_hidden_item`: puts an item before the select list, and gives its place in `base_ref_items`.
+    pub fn add_hidden_item(&mut self, block: QueryBlockId, item: ItemId) -> SlotId {
+        self.items[item].base.hidden = true;
+        self.lex[block].fields.insert(0, item);
+        let slot = self.lex[block].base_ref_items[self.lex[block].fields.len() - 1];
+        self.items.set_slot(slot, item);
+        slot
+    }
+}
+
+impl Lex {
+    /// `Item::walk` with `SUBQUERY_POSTFIX`: into subqueries, too. `f` ends the walk with `true`.
+    pub fn walk_all(&self, items: &Items, item: ItemId, f: &mut dyn FnMut(&Items, ItemId) -> bool) -> bool {
+        items.walk(item, Walk::Postfix, &mut |items, id| {
+            if let ItemKind::Subselect(s) = &items[id].kind
+                && self.walk_expression(items, s.query, f)
+            {
+                return true;
+            }
+            f(items, id)
+        })
+    }
+
+    /// `Query_expression::walk`
+    pub fn walk_expression(
+        &self,
+        items: &Items,
+        expression: QueryExpressionId,
+        f: &mut dyn FnMut(&Items, ItemId) -> bool,
+    ) -> bool {
+        let global = self.global_parameters(expression);
+        let blocks = &self[expression].query_blocks;
+        blocks
+            .iter()
+            .chain((!blocks.contains(&global)).then_some(&global))
+            .any(|&b| self.walk_block(items, b, f))
+    }
+
+    /// `Query_block::walk`
+    pub fn walk_block(&self, items: &Items, block: QueryBlockId, f: &mut dyn FnMut(&Items, ItemId) -> bool) -> bool {
+        let b = &self[block];
+        let visible = b.fields.iter().filter(|&&i| !items[i].base.hidden);
+        let orders = |list: &[Order]| list.iter().map(|o| items.slot(o.item)).collect::<Vec<_>>();
+        let mut roots = visible.copied().collect::<Vec<_>>();
+        self.join_conditions(&b.table_nest, &mut roots);
+        roots.extend(b.where_cond);
+        roots.extend(orders(&b.group_list));
+        roots.extend(b.having_cond);
+        roots.extend(orders(&b.order_list));
+        if roots.into_iter().any(|root| self.walk_all(items, root, f)) {
+            return true;
+        }
+        b.leaf_tables.iter().any(|&t| {
+            let t = &self[t];
+            t.uses_materialization() && t.derived.is_some_and(|d| self.walk_expression(items, d, f))
+        })
+    }
+
+    /// The conditions of the joins in a nest.
+    fn join_conditions(&self, nest: &[item::TableId], out: &mut Vec<ItemId>) {
+        for &t in nest {
+            out.extend(self[t].join_cond);
+            if let Some(inner) = &self[t].nested_join {
+                self.join_conditions(&inner.tables, out);
+            }
+        }
+    }
+}
