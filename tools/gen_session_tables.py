@@ -26,8 +26,8 @@ with open(f"{out}/charset_tables.rs", "w") as f:
 
 text = open(f"{source}/sql/sql_locale.cc", encoding="utf8").read()
 languages = re.findall(r'MY_LOCALE_ERRMSGS\("([^"]+)"\)', text)
-index = re.search(r"enum err_msgs_index\s*\{([^}]*)\}", text).group(1)
-index = [re.sub(r"\s*=.*", "", i.strip()) for i in index.split(",") if i.strip()]
+(names,) = re.findall(r"enum err_msgs_index\s*\{([^}]*)\}", text)
+index = [re.sub(r"\s*=.*", "", i.strip()) for i in names.split(",") if i.strip()]
 rows = re.findall(r'^MY_LOCALE my_locale_\w+\(\s*(\d+),\s*"([^"]+)".*?&global_errmsgs\[(\w+)\]\);', text, re.S | re.M)
 with open(f"{out}/locale_tables.rs", "w") as f:
     f.write(HEAD.format("sql/sql_locale.cc"))
