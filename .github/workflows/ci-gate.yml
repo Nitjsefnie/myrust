@@ -1,0 +1,110 @@
+name: ci gate
+
+# The checks of a pull request, each a leg that is a workflow of its own, and `aggregate`, the one check that says whether all of
+# them passed. Nothing requires it so far: `main` takes direct pushes, on which the legs' own `push` triggers run them one by one.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+
+concurrency:
+  group: ci-gate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    uses: $/.github/workflows/tests.yml
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+
+  rust:
+    uses: $/.github/workflows/rust-checks.yml
+
+  python:
+    uses: $/.github/workflows/python-checks.yml
+
+  types:
+    uses: $/.github/workflows/types.yml
+
+  audit:
+    uses: $/.github/workflows/audit.yml
+    permissions:
+      contents: read
+      issues: write
+
+  codeql:
+    uses: $/.github/workflows/codeql.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+
+  actionlint:
+    uses: $/.github/workflows/actionlint.yml
+
+  secrets:
+    uses: $/.github/workflows/secrets.yml
+
+  size:
+    uses: $/.github/workflows/size-baseline.yml
+
+  comments:
+    uses: $/.github/workflows/comment-share.yml
+
+  aggregate:
+    needs: [tests, rust, python, types, audit, codeql, actionlint, secrets, size, comments]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The freshness and scope steps read the commits.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Every leg passed
+        env:
+          MYRUST_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$MYRUST_NEEDS" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e 'all(.[]; .result == "success")' <<< "$MYRUST_NEEDS" > /dev/null
+
+      - name: No tracked file carries a merge-conflict marker
+        if: ${{ !cancelled() }}
+        run: |
+          # git grep exits 1 for no match and above 1 when it could not run, which must not pass for a clean tree
+          found=0
+          git grep -nI -E '^(<{7}( |$)|>{7}( |$)|={7}$)' || found=$?
+          if [ "$found" -ne 1 ]; then
+            echo "A merge-conflict marker is committed, or git grep failed (exit $found)."
+            exit 1
+          fi
+
+      # Not Nitjsefnie-Actions/freshness: it takes the files to compare from the branch's required checks, and there are none.
+      - name: The head carries main's commits that define the checks
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          MYRUST_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          missing="$(git log --full-history --format='%h %s' "$MYRUST_HEAD..origin/main" -- .github \
+            requirements-lint.txt requirements-test.txt setup.cfg .pylintrc pyrightconfig.json rust-toolchain.toml rustfmt.toml)"
+          if [ -n "$missing" ]; then
+            printf 'Rebase onto main: this head lacks commits that define its checks.\n%s\n' "$missing"
+            exit 1
+          fi
+
+      - name: No commit takes a workflow's name as its scope outside the ci type
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: Nitjsefnie-Actions/commit-scopes@bcacb3c1de1b6ee8186797e139545a4e0a39cac6 # v1.1.2
+        with:
+          case-insensitive: 'true'
