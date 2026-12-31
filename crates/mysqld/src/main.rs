@@ -4,13 +4,17 @@
 use error_log::Logged;
 use mysqld::auth::{Account, AclLookup};
 use mysqld::{Server, ServerHooks, mysqld_main};
+use sql::handler::ha_initialize_handlerton;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::Arc;
 
-/// The dictionary; the engines come here, before it, as they are ported (`sql::handler::ha_initialize_handlerton`).
+/// The engines, then the dictionary.
 struct Hooks;
 impl ServerHooks for Hooks {
     fn init_server_components(&self, initialize: bool) -> Result<(), Logged> {
+        ha_initialize_handlerton(Arc::new(heap::HeapHton));
+        ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
         // The server works in its data directory.
         dd::bootstrapper::init(Path::new("."), initialize)
     }

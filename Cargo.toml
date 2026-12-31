@@ -28,6 +28,7 @@ query = { path = "crates/query" }
 sql = { path = "crates/sql" }
 ruzstd = "0.9.1"
 sha2 = "0.10"
+temptable = { path = "crates/temptable" }
 strings = { path = "crates/strings" }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

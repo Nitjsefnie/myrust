@@ -88,24 +88,7 @@ pub struct MdlKey {
     pub name: String,
 }
 
-/// `enum_mdl_type`, from the weakest to the strongest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u8)]
-pub enum MdlType {
-    IntentionExclusive,
-    /// The description is read.
-    Shared,
-    /// The same, before all that wait: for `information_schema`.
-    SharedHighPrio,
-    SharedRead,
-    SharedWrite,
-    SharedWriteLowPrio,
-    SharedUpgradable,
-    SharedReadOnly,
-    SharedNoWrite,
-    SharedNoReadWrite,
-    Exclusive,
-}
+pub use handler::MdlType;
 
 /// `enum_mdl_duration`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -4,26 +4,39 @@
 //! SELECT and DO.
 
 use crate::sql_parse::Command;
+use crate::thread_tables::{close_thread_tables, open_and_lock_tables};
 use item::{Items, OpenTables};
 use parser::PtSelectStmt;
 use query::{Executor, Lex, QueryResult, QueryResultDo, QueryResultSend, Resolver};
 use session::{Reported, Sqlcom};
 
 /// `Sql_cmd_dml::execute`
-pub fn execute(command: Command, select: PtSelectStmt, sql_command: Sqlcom) -> Result<(), Reported> {
-    let Command { thd, protocol, .. } = command;
-    let (mut items, mut tables) = (Items::default(), OpenTables::default());
+pub fn execute(mut command: Command, select: PtSelectStmt, sql_command: Sqlcom) -> Result<(), Reported> {
+    let mut tables = OpenTables::default();
+    let result = execute_inner(&mut command, &mut tables, select, sql_command);
+    close_thread_tables(command.thd, &mut tables);
+    result
+}
+
+fn execute_inner(
+    command: &mut Command,
+    tables: &mut OpenTables,
+    select: PtSelectStmt,
+    sql_command: Sqlcom,
+) -> Result<(), Reported> {
+    let mut items = Items::default();
     let mut lex = Lex {
-        text: command.text,
-        param_positions: command.param_list,
+        text: std::mem::take(&mut command.text),
+        param_positions: std::mem::take(&mut command.param_list),
         yacc_lock_type: handler::ThrLockType::ReadDefault,
         sql_command,
         ..Default::default()
     };
+    let Command { thd, protocol, .. } = command;
     let mut resolver = Resolver {
         thd,
         items: &mut items,
-        tables: &mut tables,
+        tables,
         lex: &mut lex,
     };
     resolver.new_top_level_query()?;
@@ -31,6 +44,7 @@ pub fn execute(command: Command, select: PtSelectStmt, sql_command: Sqlcom) -> R
     if resolver.lex.result.is_some() {
         return Err(resolver.not_supported("SELECT ... INTO"));
     }
+    open_and_lock_tables(&mut resolver)?;
     let unit = resolver.lex.unit.expect("a query was made");
     // `Sql_cmd_select::prepare_inner`
     let parameters = resolver.lex.global_parameters(unit);
@@ -47,7 +61,7 @@ pub fn execute(command: Command, select: PtSelectStmt, sql_command: Sqlcom) -> R
         send = QueryResultSend::new(protocol);
         &mut send
     };
-    let executed = Executor::new(&lex).execute(thd, &items, &mut tables, result);
+    let executed = Executor::new(&lex).execute(thd, &items, tables, result);
     thd.previous_found_rows = thd.current_found_rows;
     executed
 }

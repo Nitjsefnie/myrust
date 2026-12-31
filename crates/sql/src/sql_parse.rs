@@ -12,7 +12,10 @@ use parser::{Parsed, ParserOptions, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Protocol, PsParam};
 use query::{parse_sql, parser_options};
-use session::{KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
+use session::{
+    KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS, Sqlcom, Thd,
+    next_query_id,
+};
 use std::sync::Arc;
 
 /// A statement on its way: MySQL finds all of it through `thd`.
@@ -26,11 +29,6 @@ pub struct Command<'a> {
 }
 
 impl Dispatcher for Sql {
-    fn cleanup(&self, thd: &mut Thd) {
-        thd.slot::<UserVars>().clear();
-        thd.slot::<UserLocks>().release_all();
-    }
-
     fn query(&self, thd: &mut Thd, protocol: &mut Protocol, query: &[u8], _: &[PsParam<'_>]) -> bool {
         let mut rest = query;
         loop {
@@ -58,6 +56,8 @@ impl Dispatcher for Sql {
     }
 
     fn cleanup(&self, thd: &mut Thd) {
+        thd.slot::<UserVars>().clear();
+        thd.slot::<UserLocks>().release_all();
         sql_table::close_temporary_tables(thd);
         // The locks are given back when the context goes.
         thd.take_slot::<MdlContext>();
@@ -131,6 +131,11 @@ fn mysql_execute_command(
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
     };
+    MdlContext::release_statement_locks(thd);
+    // Without a transaction each statement is one of its own.
+    if thd.server_status & (SERVER_STATUS_IN_TRANS | SERVER_STATUS_AUTOCOMMIT) == SERVER_STATUS_AUTOCOMMIT {
+        MdlContext::release_transactional_locks(thd);
+    }
     if thd.shared.killed() != KilledState::NotKilled {
         thd.check_killed()?;
     }

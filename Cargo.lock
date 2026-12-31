@@ -252,12 +252,14 @@ dependencies = [
  "error_log",
  "errors",
  "handler",
+ "heap",
  "libc",
  "protocol",
  "session",
  "sha2",
  "sql",
  "strings",
+ "temptable",
 ]
 
 [[package]]

@@ -20,6 +20,7 @@ mod sql_parse;
 mod sql_select;
 pub mod sql_table;
 pub mod table;
+mod thread_tables;
 pub mod value_generator;
 
 /// The statements of all sessions are answered by it.
