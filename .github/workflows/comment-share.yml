@@ -31,7 +31,12 @@ jobs:
           # A ported file has Oracle's copyright line, the file it comes from and a line above each function.
           target: '30'
           records: '.github/comment-share.json'
-          exclude: ''
+          # generated tables
+          exclude: |
+            crates/session/src/charset_tables.rs
+            crates/session/src/locale_tables.rs
+            crates/session/src/sys_vars_def.rs
+            crates/strings/src/charset_list.rs
           mode: 'auto'
           base-ref: ${{ github.event.pull_request.base.sha }}
           require-tight: 'false'
