@@ -8,16 +8,16 @@ use session::{CheckFields, Thd};
 use std::sync::Arc;
 use strings::my_charset_utf8mb4_0900_ai_ci;
 
-/// What InnoDB says about its keys, without its rows.
+/// What InnoDB says about its keys, without its rows, and with more table flags.
 #[derive(Debug, Default)]
-struct LikeInnodb(NoEngine);
+struct LikeInnodb(NoEngine, TableFlags);
 
 impl Handler for LikeInnodb {
     fn table_type(&self) -> &'static str {
         "InnoDB"
     }
     fn table_flags(&self, _: &Thd) -> TableFlags {
-        HA_NULL_IN_KEY | HA_PRIMARY_KEY_IN_READ_INDEX | HA_CAN_BIT_FIELD
+        HA_NULL_IN_KEY | HA_PRIMARY_KEY_IN_READ_INDEX | self.1
     }
     fn index_flags(&self, _: &TableShare, _: u32, _: u32, _: bool) -> IndexFlags {
         HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE | HA_KEYREAD_ONLY | HA_DO_INDEX_COND_PUSHDOWN
@@ -49,9 +49,9 @@ impl Handler for LikeInnodb {
     }
 }
 
-/// `NoEngine`, but for its handler and the keys that go on with the primary key.
+/// `NoEngine`, but for its handler, which has these table flags too, and the keys that go on with the primary key.
 #[derive(Debug)]
-struct Engine;
+struct Engine(TableFlags);
 
 impl Handlerton for Engine {
     fn name(&self) -> &'static str {
@@ -67,7 +67,7 @@ impl Handlerton for Engine {
         HTON_SUPPORTS_EXTENDED_KEYS
     }
     fn create_handler(&self, _: bool) -> Box<dyn Handler> {
-        Box::new(LikeInnodb::default())
+        Box::new(LikeInnodb(NoEngine::default(), self.0))
     }
     fn create_table(
         &self,
@@ -113,8 +113,11 @@ fn tables_are_laid_out_as_mysqls() {
             ["K", ref keys @ ..] => {
                 let keys: Vec<_> = keys.iter().filter(|k| !k.is_empty()).copied().collect();
                 // The records are those of MyISAM, without the keys and what they make NOT NULL.
-                let rows = table_of(thd, Arc::new(NoEngine::default()), 0, &types, &[]);
-                tables = Some((table_of(thd, Arc::new(Engine), 0, &types, &keys), rows));
+                let rows = table_of(thd, Arc::new(Engine(HA_CAN_BIT_FIELD)), RowType::Fixed, &types, &[]);
+                tables = Some((
+                    table_of(thd, Arc::new(Engine(0)), RowType::Default, &types, &keys),
+                    rows,
+                ));
                 continue;
             }
             ["M", ref flags @ ..] => {

@@ -133,10 +133,17 @@ pub fn field_of(thd: &mut Thd, sql_type: &str) -> Field {
 }
 
 /// `sort_keys` of sql_table.cc: the order that CREATE TABLE gives keys.
-fn key_rank(key: &KeyDefinition, columns: &[CreateField]) -> (bool, bool, bool) {
-    let nullable = key.elements.iter().any(|e| columns[e.column as usize].is_nullable);
-    let unique = matches!(key.index_type, IndexType::Primary | IndexType::Unique);
-    (!unique, key.index_type != IndexType::Primary, unique && nullable)
+fn key_rank(key: &KeyDefinition, columns: &[CreateField]) -> [bool; 4] {
+    if !matches!(key.index_type, IndexType::Primary | IndexType::Unique) {
+        return [true; 4];
+    }
+    let any = |is: fn(&KeyElement, &CreateField) -> bool| {
+        let mut elements = key.elements.iter();
+        elements.any(|e| is(e, &columns[e.column as usize]))
+    };
+    let nullable = any(|_, column| column.is_nullable);
+    let has_prefix = any(|e, column| e.length != column.key_length() as u32);
+    [false, nullable, key.index_type != IndexType::Primary, has_prefix]
 }
 
 /// The table `core.t` of CREATE TABLE: columns `c0`, `c1`, … of these types, and keys as `PRIMARY c0`, `UNIQUE k1 c0,c1(3) DESC` or
@@ -144,18 +151,21 @@ fn key_rank(key: &KeyDefinition, columns: &[CreateField]) -> (bool, bool, bool) 
 pub fn table_of(
     thd: &mut Thd,
     engine: Arc<dyn Handlerton>,
-    options: u64,
+    row_type: RowType,
     column_types: &[&str],
     keys: &[&str],
 ) -> TableShare {
+    let file = engine.create_handler(false);
+    let treat_bit_as_char = file.table_flags(thd) & HA_CAN_BIT_FIELD == 0;
     let mut columns: Vec<_> = (column_types.iter().enumerate())
         .map(|(i, text)| {
             let mut column = column_of(thd, text, my_charset_utf8mb4_0900_ai_ci).unwrap();
             column.field_name = format!("c{i}");
+            // As `prepare_create_field` does.
+            column.treat_bit_as_char = treat_bit_as_char && column.sql_type == FieldType::Bit;
             column
         })
         .collect();
-    let file = engine.create_handler(false);
     let mut definitions: Vec<_> = keys
         .iter()
         .map(|text| {
@@ -203,6 +213,9 @@ pub fn table_of(
         })
         .collect();
     definitions.sort_by_key(|key| key_rank(key, &columns));
+    let packed =
+        |c: &CreateField| c.sql_type.is_blob() || c.sql_type == FieldType::Varchar && row_type != RowType::Fixed;
+    let pack_record = row_type == RowType::Dynamic || columns.iter().any(packed);
     let columns = columns
         .iter()
         .map(|c| ColumnDefinition::from_create_field(thd, c).unwrap())
@@ -211,7 +224,8 @@ pub fn table_of(
         db: "core".to_owned(),
         table_name: "t".to_owned(),
         normalized_path: "./core/t".to_owned(),
-        db_create_options: options,
+        row_type,
+        db_create_options: if pack_record { HA_OPTION_PACK_RECORD } else { 0 },
         ..TableShare::new(engine)
     };
     share.from_definition(thd, columns, &definitions).unwrap()

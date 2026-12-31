@@ -107,6 +107,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heap"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "handler",
+ "parking_lot",
+ "session",
+ "strings",
+]
+
+[[package]]
 name = "innodb"
 version = "0.0.0"
 dependencies = [
