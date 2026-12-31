@@ -854,7 +854,8 @@ fn calc_used_field_length(table: &Table) -> u32 {
     length += u32::from(table.nullable);
     if has_blob {
         let rest = table.share.reclength.wrapping_sub(length);
-        length += table.file.stats().mean_rec_length.wrapping_sub(rest).max(4);
+        // As unsigned numbers do in MySQL: an engine without statistics makes it wrap.
+        length = length.wrapping_add(table.file.stats().mean_rec_length.wrapping_sub(rest).max(4));
     }
     length
 }
