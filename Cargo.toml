@@ -37,6 +37,7 @@ session = { path = "crates/session" }
 smallvec = "2.0"
 item = { path = "crates/item" }
 json = { path = "crates/json" }
+components = { path = "crates/components" }
 perfschema = { path = "crates/perfschema" }
 psi = { path = "crates/psi" }
 protocol = { path = "crates/protocol" }

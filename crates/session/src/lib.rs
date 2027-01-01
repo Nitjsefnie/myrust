@@ -17,6 +17,7 @@ pub mod persisted_variable;
 mod psi_statement;
 pub mod query_options;
 pub mod security_ctx;
+pub mod services;
 pub mod set_var;
 pub mod sql_command;
 mod sql_error;

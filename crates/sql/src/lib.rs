@@ -37,6 +37,7 @@ mod sp_head;
 mod sp_instr;
 mod sp_rcontext;
 mod sql_admin;
+mod sql_component;
 mod sql_create_select;
 mod sql_cursor;
 mod sql_data_change;
@@ -88,3 +89,14 @@ pub fn init() {
 pub struct Sql;
 
 pub use sql_parse::execute_query;
+
+/// Wakes the plugins and components that were installed when the server stopped, and those of `--plugin-load`.
+pub fn init_components(plugin_load: &[Vec<u8>]) {
+    let mut thd = dd::bootstrapper::new_bootstrap_session(false);
+    let lists: Vec<String> = plugin_load
+        .iter()
+        .map(|list| String::from_utf8_lossy(list).into_owned())
+        .collect();
+    sql_component::init(&mut thd, &lists);
+    error_log::set_thread_id(0);
+}

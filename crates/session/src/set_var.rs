@@ -152,14 +152,19 @@ impl SetVar {
         }
     }
 
+    pub fn check_update_type(&self, thd: &mut Thd) -> Result<(), Reported> {
+        match self.takes() {
+            true => Ok(()),
+            false => Err(thd.my_error(errors::ER_WRONG_TYPE_FOR_VAR, &[self.var.name.into()])),
+        }
+    }
+
     /// `set_var::check`; for DEFAULT, MySQL checks as part of the update.
     pub fn check(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         if self.value == SetValue::Default {
             return Ok(());
         }
-        if !self.takes() {
-            return Err(thd.my_error(errors::ER_WRONG_TYPE_FOR_VAR, &[self.var.name.into()]));
-        }
+        self.check_update_type(thd)?;
         if self.var_type == VarType::PersistOnly {
             Ok(())
         } else {

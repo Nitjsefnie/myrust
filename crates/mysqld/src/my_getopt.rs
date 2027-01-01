@@ -300,6 +300,18 @@ fn index_of(names: &[&'static str], text: &[u8]) -> Option<u64> {
     whole.or(part).map(|i| i as u64).or_else(number)
 }
 
+/// The value of an option that INSTALL COMPONENT … SET has
+pub fn set_option(var: &'static SysVar, text: &[u8]) -> Result<(), Logged> {
+    let progname = crate::options::program_name();
+    let mut parser = Parser {
+        progname: progname.as_bytes(),
+        options: &[],
+        get_one: &mut |_, _| Ok(()),
+    };
+    let set = parser.set(&MyOption::of_var(var), Argument::Text(text), false, None);
+    set.map_err(|_| Logged)
+}
+
 /// The value of an option by its type; `None` leaves the one it has.
 fn value_of(option: &MyOption, argument: Argument<'_>) -> Result<Option<Value>, ExitCode> {
     let text = argument.text().unwrap_or(b"1");

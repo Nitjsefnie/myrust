@@ -19,6 +19,7 @@ use dd::{DictionaryClient, dd_table};
 use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
 use errors::ER_LOG_PRINTF_MSG;
 use handler::{FieldType, Handlerton};
+use parking_lot::Mutex;
 use perfschema::{StFieldInfo, StSchemaTable, schema_tables};
 use session::{GLOBAL, Reported, Thd};
 use std::collections::HashMap;
@@ -42,12 +43,28 @@ static TABLES: LazyLock<HashMap<&'static str, Definition>> = LazyLock::new(|| {
 
 /// The description of a table of `information_schema` that is computed. Its name is in upper case.
 pub fn find(db: &str, table_name: &str) -> Option<Arc<dd::Table>> {
+    if let Some(table) = perfschema::loaded_table(db, table_name) {
+        return loaded_table(table);
+    }
     if db != INFORMATION_SCHEMA_NAME {
         return None;
     }
     let definition = TABLES.get(table_name)?;
     let define = || define(&definition.schema_table.get_ddl());
     definition.table.get_or_init(define).clone()
+}
+
+/// A table of a component or plugin, whose description is made when somebody asks for it first
+fn loaded_table(table: &'static perfschema::LoadableTable) -> Option<Arc<dd::Table>> {
+    static DEFINED: Mutex<Vec<(&str, Arc<dd::Table>)>> = Mutex::new(Vec::new());
+    let mut defined = DEFINED.lock();
+    if let Some((_, known)) = defined.iter().find(|(name, _)| *name == table.name) {
+        return Some(known.clone());
+    }
+    let statement = format!("CREATE TABLE {}.{} {}", table.schema, table.name, table.definition);
+    let new = define(&statement)?;
+    defined.push((table.name, new.clone()));
+    Some(new)
 }
 
 fn define(statement: &str) -> Option<Arc<dd::Table>> {
