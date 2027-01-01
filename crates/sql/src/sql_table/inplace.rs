@@ -5,6 +5,7 @@
 //! ALTER TABLE without a copy, if the engine can: what has changed, and what the engine says to that.
 
 use super::build_table_filename;
+use super::foreign_key::is_prefix_element;
 use crate::handler::open_as;
 use crate::sql_alter::*;
 use crate::table::same_ident;
@@ -62,7 +63,7 @@ fn has_index_def_changed(
 /// `is_candidate_key`: one that could be the primary key
 fn is_candidate_key(t: &Table, i: &Index) -> bool {
     let nullable = |e: &dd::IndexElement| t.columns[e.column_opx as usize].is_nullable;
-    let prefix = |e: &dd::IndexElement| (e.length as u64) < t.columns[e.column_opx as usize].char_length;
+    let prefix = |e: &dd::IndexElement| is_prefix_element(&t.columns[e.column_opx as usize], e.length);
     i.type_ == EnumIndexType::Primary
         || i.type_ == EnumIndexType::Unique
             && !i
