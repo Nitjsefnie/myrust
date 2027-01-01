@@ -80,6 +80,8 @@ pub struct ThrLockData {
     pub status: Option<LockedStatus>,
     /// The holder adds rows at the end only.
     pub concurrent_insert: bool,
+    /// `m_psi`: who measures the waits for it
+    pub psi: Option<Arc<psi::TableHandle>>,
     /// `status` is another than the engine knows; it sets this back.
     pub status_changed: bool,
 }
@@ -258,6 +260,7 @@ impl ThrLockData {
             lock_type: ThrLockType::Unlock,
             status: None,
             concurrent_insert: false,
+            psi: None,
             status_changed: false,
         }
     }
@@ -273,6 +276,25 @@ impl ThrLockData {
 
     /// `thr_lock`: takes the lock of type `self.lock_type`, or waits for it. Without success it is `Unlock` then.
     pub fn lock(&mut self, thd: &mut Thd, lock_wait_timeout: u64) -> ThrLockResult {
+        use ThrLockType::*;
+        // `lock_flags_to_lock_type`: its place in `psi::TABLE_LOCKS`
+        let kind = match self.lock_type {
+            ReadWithSharedLocks => 1,
+            ReadHighPriority => 2,
+            ReadNoInsert => 3,
+            WriteAllowWrite => 5,
+            WriteConcurrentInsert => 6,
+            WriteLowPriority => 7,
+            Write => 8,
+            _ => 0,
+        };
+        match self.psi.clone() {
+            Some(handle) => handle.lock_wait(kind, || self.lock_unmeasured(thd, lock_wait_timeout)),
+            None => self.lock_unmeasured(thd, lock_wait_timeout),
+        }
+    }
+
+    fn lock_unmeasured(&mut self, thd: &mut Thd, lock_wait_timeout: u64) -> ThrLockResult {
         let lock = self.lock.clone();
         let mut queues = lock.queues();
         if self.lock_type == ThrLockType::WriteConcurrentInsert
@@ -396,6 +418,9 @@ impl ThrLockData {
         q.wake_up_waiters(&self.lock);
         self.lock.changed.notify_all();
         self.lock_type = ThrLockType::Unlock;
+        if let Some(handle) = self.psi.take() {
+            handle.internal_lock.store(psi::NO_LOCK, Relaxed);
+        }
     }
 }
 

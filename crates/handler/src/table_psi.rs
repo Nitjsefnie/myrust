@@ -25,6 +25,12 @@ fn place(index: u32) -> usize {
 }
 
 impl TablePsi {
+    /// `get_table_share`, of a table that is being made
+    pub fn known(share: &TableShare, is_temporary: bool) {
+        let names = share.keys.iter().map(|key| Arc::from(&*key.name));
+        let _ = psi::get_table_share(is_temporary, &share.db, &share.table_name, names);
+    }
+
     /// `open_table`. What a query makes for itself is no table of anybody.
     pub fn open(share: &TableShare) -> TablePsi {
         let handle = match share.tmp_table {

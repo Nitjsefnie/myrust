@@ -157,11 +157,13 @@ fn io_by_index(_: &mut Thd) -> Rows {
     let mut rows = Vec::new();
     for (name, share, stat) in measured() {
         let none = TableIoStat::default();
-        for (i, index) in share.index_names.iter().enumerate() {
+        for (i, index) in share.index_names.lock().iter().enumerate() {
             let io = stat.indexes.get(i).unwrap_or(&none);
             rows.push([name.clone(), vec![text(index.as_bytes())], io_columns(io)].concat());
         }
-        rows.push([name, vec![Value::Null], io_columns(&stat.no_index)].concat());
+        if share.uses_no_index.load(Relaxed) {
+            rows.push([name, vec![Value::Null], io_columns(&stat.no_index)].concat());
+        }
     }
     Ok(rows)
 }

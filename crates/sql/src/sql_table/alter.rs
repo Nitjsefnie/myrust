@@ -1213,6 +1213,7 @@ fn copy_table(
         let args = [(&tmp_path).into(), (&path).into(), e.0.into(), (&why).into()];
         return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
     }
+    psi::drop_table_share(true, &target.db, &tmp_name);
     Ok(copied)
 }
 
