@@ -5,7 +5,7 @@
 //! IN, ALL, ANY and EXISTS that are no join: the comparison goes into the subquery, which then only has to have a row, or its rows go into a
 //! table in which the left operand is looked up; `< ALL` and the like compare with the smallest or largest row.
 
-use parser::parse_tree_hints::SUBQ_MATERIALIZATION;
+use parser::SUBQ_MATERIALIZATION;
 use crate::optimizer_switch::*;
 use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::*;

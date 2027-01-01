@@ -81,7 +81,7 @@ pub use parse_tree_admin::*;
 pub use parse_tree_column_attrs::*;
 pub use parse_tree_ddl::*;
 pub use parse_tree_dml::*;
-pub use parse_tree_hints::{HintParamTable, HintValue, OptHints, PtHint, PtHintList};
+pub use parse_tree_hints::{HintParamTable, HintValue, OptHints, PtHint, PtHintList, SUBQ_MATERIALIZATION};
 pub use parse_tree_items::*;
 pub use parse_tree_node_base::Node;
 pub use parse_tree_nodes::*;

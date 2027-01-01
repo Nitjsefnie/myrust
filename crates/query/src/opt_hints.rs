@@ -8,14 +8,16 @@ use crate::optimizer_switch::*;
 use crate::sql_base::same_name;
 use crate::sql_lex::Lex;
 use crate::sql_optimizer::Optimizer;
-use crate::{QT_NORMALIZED_FORMAT, Resolver, SELECT_STRAIGHT_JOIN};
+use crate::Resolver;
 use errors::*;
-use item::print::Printer;
-use item::{Items, QueryBlockId, TableId, TableMap};
-pub use parser::parse_tree_hints::OptHints;
-use parser::parse_tree_hints::{HintParamTable, HintValue, PtHint, PtHintList};
+use item::{Printer, QT_NORMALIZED_FORMAT, QueryBlockId, TableId, TableMap};
+pub use parser::OptHints;
+use parser::{HintParamTable, HintValue, PtHint, PtHintList, SUBQ_MATERIALIZATION};
+use session::query_options::SELECT_STRAIGHT_JOIN;
+use session::security_ctx::append_identifier_with_backtick;
 use session::set_var::{SetValue, SystemVariableRef, VarType, set_variable};
-use session::sys_vars::{Value, find_sys_var};
+use session::Value;
+use session::system_variables::find_sys_var;
 use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Sqlcom, Thd};
 
 /// `opt_hint_info[].hint_name`
@@ -325,7 +327,7 @@ impl GlobalHints {
 }
 
 fn quoted(out: &mut Vec<u8>, name: &[u8]) {
-    session::append_identifier_with_backtick(out, name);
+    append_identifier_with_backtick(out, name);
 }
 
 /// `append_table_name`
@@ -373,7 +375,7 @@ fn append_qb_args(out: &mut Vec<u8>, hint: OptHints, args: u32, tables: &[HintPa
             out.extend(names.join(",").bytes());
         }
         OptHints::Subquery => out.extend_from_slice(match args {
-            parser::parse_tree_hints::SUBQ_MATERIALIZATION => b" MATERIALIZATION",
+            SUBQ_MATERIALIZATION => b" MATERIALIZATION",
             _ => b" INTOEXISTS",
         }),
         _ => {
