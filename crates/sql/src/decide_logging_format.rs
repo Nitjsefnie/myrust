@@ -16,7 +16,7 @@ use session::{GLOBAL, Reported, Severity, Slot, Sqlcom, Thd};
 
 /// `binlog_format`
 const BINLOG_FORMAT_MIXED: u64 = 0;
-const BINLOG_FORMAT_STMT: u64 = 1;
+pub(crate) const BINLOG_FORMAT_STMT: u64 = 1;
 
 /// `binlog_unsafe_warning_flags`: told when the text is written.
 #[derive(Default)]

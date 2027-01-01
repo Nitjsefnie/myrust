@@ -12,13 +12,14 @@ use crate::xa::{check_in_xa, note_rollback};
 use binlog::{rpl_gtid_state, session_log};
 use binlog_event::gtid::OwnedGtid;
 use dd::DictionaryClient;
-use errors::{ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, ER_SP_DOES_NOT_EXIST, ER_WARNING_NOT_COMPLETE_ROLLBACK};
+use errors::*;
 use handler::*;
 use parser::{Statement, TableType};
 use session::query_options::{OPTION_BEGIN, OPTION_TABLE_LOCK};
 use session::sys_vars_hooks::register_update;
 use session::{
-    KilledState, Reported, SERVER_STATUS_IN_TRANS, SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Sqlcom, Thd,
+    CREATED_TEMP_TABLE, DROPPED_TEMP_TABLE, KilledState, Reported, SERVER_STATUS_IN_TRANS,
+    SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Sqlcom, Thd,
 };
 
 /// `MYSQL_START_TRANS_OPT_…`
@@ -34,9 +35,12 @@ pub fn init() {
     });
 }
 
-/// `m_unsafe_rollback_flags` of the transaction: a table without transactions was changed in it.
+/// `m_unsafe_rollback_flags` of the transaction: a table without transactions was changed in it, and with the bits above that temporary tables were made
+/// or dropped.
 #[derive(Default)]
-struct UnsafeRollback(bool);
+struct UnsafeRollback(u8);
+
+const MODIFIED_NON_TRANS_TABLE: u8 = 4;
 
 impl Slot for UnsafeRollback {}
 
@@ -58,7 +62,7 @@ pub(crate) fn commit_or_rollback_of_xa(thd: &mut Thd, commits: bool) -> Result<(
 
 fn leave_transaction(thd: &mut Thd) {
     thd.variables.option_bits &= !OPTION_BEGIN;
-    *thd.slot() = UnsafeRollback(false);
+    *thd.slot() = UnsafeRollback(0);
 }
 
 /// `ha_commit_trans`: the statement, or with `all` the transaction, stays. If it cannot, it is gone.
@@ -127,10 +131,39 @@ fn ha_rollback_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     if is_real_trans {
         rpl_gtid_state::update_on_end(thd, false);
     }
-    if is_real_trans && thd.slot::<UnsafeRollback>().0 && thd.shared.killed() != KilledState::KillConnection {
-        thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
+    if is_real_trans && thd.shared.killed() != KilledState::KillConnection {
+        push_unsafe_rollback_warnings(thd);
     }
     result
+}
+
+fn push_unsafe_rollback_warnings(thd: &mut Thd) {
+    let flags = thd.slot::<UnsafeRollback>().0;
+    for (flag, code) in [
+        (MODIFIED_NON_TRANS_TABLE, ER_WARNING_NOT_COMPLETE_ROLLBACK),
+        (
+            CREATED_TEMP_TABLE,
+            ER_WARNING_NOT_COMPLETE_ROLLBACK_WITH_CREATED_TEMP_TABLE,
+        ),
+        (
+            DROPPED_TEMP_TABLE,
+            ER_WARNING_NOT_COMPLETE_ROLLBACK_WITH_DROPPED_TEMP_TABLE,
+        ),
+    ] {
+        if flags & flag != 0 {
+            thd.push_warning(Severity::Warning, code, &[]);
+        }
+    }
+}
+
+/// `mysql_bin_log.commit` within a statement: what it has written so far beside the transaction is one of its own.
+pub(crate) fn commit_log(thd: &mut Thd) -> Result<(), Reported> {
+    let is_anonymous = thd.owned_gtid == OwnedGtid::Anonymous;
+    session_log::commit_statement_cache(thd)?;
+    if !is_anonymous {
+        rpl_gtid_state::update_on_end(thd, true);
+    }
+    Ok(())
 }
 
 /// `trans_begin`: what is open is committed.
@@ -218,8 +251,9 @@ pub fn trans_rollback_implicit(thd: &mut Thd) -> Result<(), Reported> {
 }
 
 fn merge_unsafe_rollback_flags(thd: &mut Thd) {
-    let stmt = thd.cannot_safely_rollback_stmt;
-    thd.slot::<UnsafeRollback>().0 |= stmt;
+    let changed = u8::from(thd.cannot_safely_rollback_stmt) * MODIFIED_NON_TRANS_TABLE;
+    let temporary = thd.temp_tables_stmt;
+    thd.slot::<UnsafeRollback>().0 |= changed | temporary;
 }
 
 /// `trans_commit_stmt`
@@ -275,9 +309,7 @@ fn need_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
 pub fn trans_rollback_to_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
     need_savepoint(thd, name)?;
     ha_rollback_to_savepoint(thd, name)?;
-    if thd.slot::<UnsafeRollback>().0 {
-        thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
-    }
+    push_unsafe_rollback_warnings(thd);
     if ha_rollback_to_savepoint_can_release_mdl(thd)
         && let Some(mdl) = thd.slot::<TransactionCtx>().mdl_savepoint(name)
     {

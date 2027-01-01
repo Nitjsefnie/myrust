@@ -307,6 +307,8 @@ pub struct TemporaryTable {
     pub tmp_table_def: dd::Table,
     /// `None` while a statement has it.
     pub table: Option<Table>,
+    /// `should_binlog_drop_if_temp`: the statement that made it stands in the log.
+    pub binlog_drop: bool,
 }
 
 /// `THD::temporary_tables`, the newest first.

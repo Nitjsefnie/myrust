@@ -250,7 +250,11 @@ fn start(thd: &mut Thd, trx: bool, begin: bool) -> Result<(), Reported> {
 
 fn put_query(thd: &mut Thd, trx: bool, event: &QueryEvent, flags: u16) -> Result<(), Reported> {
     let header = header_of(thd, event.type_code(), flags);
-    put(thd, trx, &header, |out| event.write_body(out))
+    put(thd, trx, &header, |out| event.write_body(out))?;
+    // The text stands for a change that no rollback takes back.
+    let stays = thd.cannot_safely_rollback_stmt || thd.temp_tables_stmt != 0;
+    thd.slot::<SessionLog>().trx.cannot_rollback |= trx && stays;
+    Ok(())
 }
 
 fn put(thd: &mut Thd, trx: bool, header: &Header, body: impl FnOnce(&mut Vec<u8>)) -> Result<(), Reported> {
@@ -743,6 +747,8 @@ fn count_use(which: usize) {
 /// `MYSQL_BIN_LOG::rollback`: the engines have rolled back. What tables without transactions keep is written all the same.
 pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     let ends = ending_trans(thd, all);
+    let (temp_tables, unsafe_stmt) = (thd.temp_tables_stmt, thd.cannot_safely_rollback_stmt);
+    let is_statement_format = thd.variables.binlog_format == 1;
     let to_savepoint = thd.sql_command == Sqlcom::RollbackToSavepoint;
     let log = thd.slot::<SessionLog>();
     if log.stmt.is_empty() && log.trx.is_empty() {
@@ -771,7 +777,9 @@ pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
             log.savepoints.clear();
         }
     } else if !to_savepoint {
-        if let Some(pos) = log.trx.prev_position {
+        // A temporary table that was made or dropped, or a table without transactions: the text of the statement stays.
+        let stays = temp_tables != 0 || unsafe_stmt && is_statement_format;
+        if let Some(pos) = log.trx.prev_position.filter(|_| !stays) {
             log.trx.restore(pos);
         }
         log.trx.prev_position = None;
@@ -787,12 +795,14 @@ fn log_maps_gone(thd: &mut Thd) {
     thd.slot::<SessionLog>().maps_written = false;
 }
 
-/// The statement has changed a table without transactions within a transaction: `set_cannot_rollback`
-pub fn set_cannot_rollback(thd: &mut Thd) {
-    let log = thd.slot::<SessionLog>();
-    if !log.trx.is_empty() {
-        log.trx.cannot_rollback = true;
+/// Writes what stands beside the transaction, in the middle of a statement.
+pub fn commit_statement_cache(thd: &mut Thd) -> Result<(), Reported> {
+    if thd.slot::<SessionLog>().stmt.is_empty() {
+        return Ok(());
     }
+    let last_committed = max_committed_timestamp();
+    finalize(thd, false, None)?;
+    write_out(thd, false, last_committed, |_| Ok(()))
 }
 
 /// The session ends: `binlog_close_connection`.

@@ -688,7 +688,9 @@ pub(super) fn create_temporary_table(
         share,
         tmp_table_def: def,
         table: Some(open),
+        binlog_drop: statement_log::logs_temporary(thd),
     };
+    thd.temp_tables_stmt |= session::CREATED_TEMP_TABLE;
     thd.slot::<TemporaryTables>().tables.insert(0, made);
     Ok(())
 }

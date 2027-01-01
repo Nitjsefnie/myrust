@@ -6,6 +6,7 @@
 use crate::lock::{lock_fk_tables, lock_schema_name, lock_table_names, mdl_lock_schema};
 use crate::mdl::MdlDuration;
 use crate::sql_table::{DropTables, build_table_filename, mysql_rm_table_no_locks};
+use crate::statement_log;
 use crate::table::{TableName, check_and_convert_db_name, lower_case, same_name};
 use auth::{acl_read, check_grant_db};
 use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, PERFORMANCE_SCHEMA_DB_NAME, is_dd_schema_name};
@@ -110,6 +111,7 @@ pub fn create_database(
             return Err(thd.my_error(ER_DB_CREATE_EXISTS, &[(&db).into()]));
         }
         thd.push_warning(Severity::Note, ER_DB_CREATE_EXISTS, &[(&db).into()]);
+        statement_log::changes_nothing(thd);
         thd.my_ok(1, 0, b"");
         return Ok(());
     }
@@ -214,6 +216,7 @@ pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result
                 return Err(thd.my_error(ER_DB_DROP_EXISTS, &[(&db).into()]));
             }
             thd.push_warning(Severity::Note, ER_DB_DROP_EXISTS, &[(&db).into()]);
+            statement_log::changes_nothing(thd);
         }
         Some(schema) => {
             if has_directory {

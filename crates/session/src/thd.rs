@@ -243,6 +243,10 @@ impl Hasher for TypeIdHasher {
     }
 }
 
+/// Bits of [`Thd::temp_tables_stmt`]
+pub const CREATED_TEMP_TABLE: u8 = 1;
+pub const DROPPED_TEMP_TABLE: u8 = 2;
+
 /// `THD`
 pub struct Thd {
     pub variables: SystemVariables,
@@ -311,6 +315,8 @@ pub struct Thd {
     pub prelocked: bool,
     /// `get_transaction()->cannot_safely_rollback(STMT)`: the statement has changed a table without transactions.
     pub cannot_safely_rollback_stmt: bool,
+    /// `mark_created_temp_table`, `mark_dropped_temp_table`: what the statement has done that no rollback undoes
+    pub temp_tables_stmt: u8,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
     pub strict_error_handler: bool,
     /// The statement has asked for the time zone, and for more of the time than seconds: the binary log tells them to the replica.
@@ -429,6 +435,7 @@ impl Thd {
             under_lock_tables: false,
             prelocked: false,
             cannot_safely_rollback_stmt: false,
+            temp_tables_stmt: 0,
             strict_error_handler: false,
             skip_readonly_check: false,
             time_zone_used: false,
@@ -699,6 +706,7 @@ impl Thd {
         self.arg_of_last_insert_id_function = false;
         // Of `Transaction_ctx`, for the statement.
         self.cannot_safely_rollback_stmt = false;
+        self.temp_tables_stmt = 0;
     }
 
     /// Lets the process list and KILL know who the session is, after `security_ctx` changed.
