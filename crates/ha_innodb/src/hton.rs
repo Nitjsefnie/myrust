@@ -8,6 +8,7 @@ use crate::dict0dd::*;
 use crate::ha_innodb::*;
 use crate::ha_innopart::{HaInnopart, open_table_or_partition, two_tables};
 use crate::handler0alter;
+use crate::intrinsic;
 use dd::cache::Object;
 use dd::{
     DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
@@ -38,6 +39,7 @@ use parking_lot::Mutex;
 use session::sys_vars_hooks::register_update;
 use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThdShared, ThreadType};
 use std::any::Any;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -66,6 +68,8 @@ pub struct innodb_session_t {
     /// Away only while a row is read, which needs the session beside it.
     pub(crate) trx: Option<Box<trx_t>>,
     pub n_mysql_tables_in_use: usize,
+    /// `m_open_tables`: the temporary tables of the server itself, by name
+    pub(crate) intrinsic_tables: HashMap<String, Arc<dict_table_t>>,
 }
 
 impl Slot for innodb_session_t {}
@@ -600,6 +604,9 @@ impl Handlerton for InnobaseHton {
         info: &HaCreateInfo,
         dd_table: &mut dyn Any,
     ) -> HaResult<()> {
+        if dd_table.is::<()>() {
+            return intrinsic::create(thd, name, share).map(|_| ()).map_err(convert_error);
+        }
         let t = dd_table_mut(dd_table)?;
         if !t.partitions.is_empty() {
             return Self::create_partitioned(thd, name, share, info, t);
@@ -608,6 +615,9 @@ impl Handlerton for InnobaseHton {
     }
 
     fn delete_table(&self, thd: &mut Thd, name: &str, dd_table: &dyn Any) -> HaResult<()> {
+        if dd_table.is::<()>() {
+            return intrinsic::drop_table(thd, name).map_err(convert_error);
+        }
         let t = dd_table.downcast_ref::<DdTable>().ok_or(HaError::INTERNAL_ERROR)?;
         if !t.partitions.is_empty() {
             return Self::for_each_partition(t, |suffix, t| self.delete_table(thd, &(name.to_owned() + suffix), t));

@@ -36,9 +36,13 @@ pub struct ins_node_t {
     index: usize,
 }
 
-/// `BTR_NO_LOCKING_FLAG` for a temporary table: nobody else sees it.
+/// `BTR_NO_LOCKING_FLAG` for a temporary table: nobody else sees it. One of the server itself has no transaction either.
 pub(crate) fn dml_flags(table: &dict_table_def) -> u32 {
-    if table.is_temporary() { BTR_NO_LOCKING_FLAG } else { 0 }
+    match (table.is_temporary(), table.is_intrinsic()) {
+        (_, true) => BTR_NO_LOCKING_FLAG | BTR_NO_UNDO_LOG_FLAG,
+        (true, false) => BTR_NO_LOCKING_FLAG,
+        _ => 0,
+    }
 }
 
 /// `row_ins_set_rec_lock`: held until the end of the statement at least, whatever the isolation level
@@ -62,7 +66,7 @@ fn dupl_error_with_rec(p: &[u8], rec: usize, entry: &dtuple_t, index: &dict_inde
     let mut matched = 0;
     cmp_dtuple_rec_with_match(entry, p, rec, index, offsets, &mut matched);
     matched >= index.n_uniq
-        && (index.is_clustered() || !entry.contains_null(index.n_uniq))
+        && !(index.nulls_are_distinct() && entry.contains_null(index.n_uniq))
         && !rec_get_deleted_flag(p, rec, offsets.comp())
 }
 
@@ -111,7 +115,7 @@ fn scan_sec_index_for_duplicate(
     entry: &mut dtuple_t,
     trx: &mut trx_t,
 ) -> DbResult<()> {
-    if entry.contains_null(index.n_uniq) {
+    if index.nulls_are_distinct() && entry.contains_null(index.n_uniq) {
         return Ok(());
     }
     let n_fields_cmp = std::mem::replace(&mut entry.n_fields_cmp, index.n_uniq);
@@ -341,16 +345,39 @@ impl ins_node_t {
         self.index = 0;
     }
 
+    /// `row_ins_alloc_row_id_step`
+    fn alloc_row_id(&mut self, table: &dict_table_t) -> DbResult<()> {
+        if !table.first_index().is_unique() {
+            let id = dict_sys_get_new_row_id()?;
+            let n = table.sys_col_no(DATA_ROW_ID);
+            self.row.set_field(n, Some(&id.to_be_bytes()[2..]));
+        }
+        Ok(())
+    }
+
+    /// `row_insert_for_mysql_using_cursor`: a row of an intrinsic table. The unique indexes come first, so that nothing is written yet
+    /// when a duplicate is found.
+    pub fn row_ins_intrinsic(&mut self, table: &dict_table_t, trx: &mut trx_t) -> DbResult<()> {
+        self.alloc_row_id(table)?;
+        self.row
+            .set_field(table.sys_col_no(DATA_TRX_ID), Some(&[0; DATA_TRX_ID_LEN]));
+        let (clust, others) = table.indexes.split_first().ok_or(dberr_t::DB_CORRUPTION)?;
+        let unique = others.iter().filter(|i| i.is_unique());
+        let not_unique = others.iter().filter(|i| !i.is_unique());
+        for index in unique.chain(not_unique) {
+            if !row_build_index_entry(&mut self.entry, &self.row, None, index) {
+                return Err(dberr_t::DB_CORRUPTION);
+            }
+            row_ins_sec_index_entry(index, &mut self.entry, trx)?;
+        }
+        row_build_index_entry(&mut self.entry, &self.row, None, clust);
+        row_ins_clust_index_entry(clust, &mut self.entry, trx)
+    }
+
     /// `row_ins`: the row goes into the indexes that it is not in yet.
     pub fn row_ins(&mut self, table: &dict_table_t, trx: &mut trx_t) -> DbResult<()> {
         if self.index == 0 {
-            // `row_ins_alloc_row_id_step`
-            let clust = table.first_index();
-            if !clust.is_unique() {
-                let id = dict_sys_get_new_row_id()?;
-                self.row
-                    .set_field(table.sys_col_no(DATA_ROW_ID), Some(&id.to_be_bytes()[2..]));
-            }
+            self.alloc_row_id(table)?;
             self.row
                 .set_field(table.sys_col_no(DATA_TRX_ID), Some(&trx.id.to_be_bytes()[2..]));
             self.row

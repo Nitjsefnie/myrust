@@ -25,6 +25,8 @@ pub const DICT_SPATIAL: u32 = 64;
 pub const DICT_VIRTUAL: u32 = 128;
 pub const DICT_SDI: u32 = 256;
 pub const DICT_MULTI_VALUE: u32 = 512;
+/// `dict_index_t::nulls_equal`, in an intrinsic table: two NULLs are duplicates.
+pub const DICT_NULLS_EQUAL: u32 = 1 << 30;
 
 pub const DICT_TF_POS_COMPACT: u32 = 0;
 pub const DICT_TF_POS_ZIP_SSIZE: u32 = 1;
@@ -382,6 +384,11 @@ impl dict_index_t {
 
     pub fn is_unique(&self) -> bool {
         self.typ & DICT_UNIQUE != 0
+    }
+
+    /// Whether a key with a NULL can have no duplicate
+    pub fn nulls_are_distinct(&self) -> bool {
+        self.typ & (DICT_CLUSTERED | DICT_NULLS_EQUAL) == 0
     }
 
     pub fn is_spatial(&self) -> bool {

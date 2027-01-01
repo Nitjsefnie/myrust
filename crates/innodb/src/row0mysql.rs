@@ -148,6 +148,11 @@ pub fn row_insert_for_mysql(
     trx: &mut trx_t,
 ) -> DbResult<()> {
     check_writable(table)?;
+    if table.is_intrinsic() {
+        node.row_ins_intrinsic(table, trx)?;
+        table.state.changed(1);
+        return Ok(());
+    }
     lock_for_change(table, prebuilt, trx)?;
     let savept = trx.undo_no;
     while let Err(e) = node.row_ins(table, trx) {
@@ -165,6 +170,11 @@ pub fn row_update_for_mysql(
     trx: &mut trx_t,
 ) -> DbResult<()> {
     check_writable(table)?;
+    if table.is_intrinsic() {
+        node.row_upd(table, prebuilt.row_cursor(), trx)?;
+        table.state.changed(-(node.is_delete as i64));
+        return Ok(());
+    }
     lock_for_change(table, prebuilt, trx)?;
     let savept = trx.undo_no;
     while let Err(e) = node.row_upd(table, prebuilt.row_cursor(), trx) {

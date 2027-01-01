@@ -298,7 +298,11 @@ impl row_prebuilt_t {
             // The first call has given the only one.
             return Err(dberr_t::DB_RECORD_NOT_FOUND);
         }
-        trx.start_if_not_started(false)?;
+        if table.is_intrinsic() {
+            self.sql_stat_start = false;
+        } else {
+            trx.start_if_not_started(false)?;
+        }
         if self.sql_stat_start {
             if self.select_lock_type == LOCK_NONE {
                 trx.assign_read_view();

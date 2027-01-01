@@ -16,7 +16,7 @@ use innodb::univ::*;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// `get_innobase_type_from_mysql_type`, and the length and precise type that go with it
-fn column_type(c: &Column) -> DbResult<dtype_t> {
+pub(crate) fn column_type(c: &Column) -> DbResult<dtype_t> {
     let coll = c.collation_id as u32;
     let chars = c.char_length as u32;
     let bin = coll == DATA_MYSQL_BINARY_CHARSET_COLL;

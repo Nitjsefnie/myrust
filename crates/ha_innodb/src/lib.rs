@@ -19,6 +19,7 @@ mod ha_innodb;
 mod ha_innopart;
 mod handler0alter;
 mod hton;
+mod intrinsic;
 pub mod srv0mon;
 
 pub use charsets::charsets_init;

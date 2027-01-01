@@ -4,6 +4,7 @@
 //! `ha_innobase`: one opening of a table.
 
 use crate::hton::*;
+use crate::intrinsic;
 use dd::Table as DdTable;
 use errors::HaError;
 use handler::*;
@@ -380,6 +381,14 @@ impl HaInnobase {
         self.table.as_ref().ok_or(HaError::NO_SUCH_TABLE)
     }
 
+    /// Another opening of an intrinsic table may have emptied it, which gave it new trees.
+    fn follow_intrinsic(&mut self, cx: &mut HaContext) -> HaResult<()> {
+        if self.table()?.is_intrinsic() {
+            self.table = intrinsic::find(cx.thd, &cx.share.normalized_path);
+        }
+        Ok(())
+    }
+
     /// All columns that InnoDB stores, for `build_template`
     pub(crate) fn describe_columns(share: &TableShare, table: &dict_table_t) -> HaResult<Vec<Column>> {
         let clust = table.first_index();
@@ -748,7 +757,14 @@ impl Handler for HaInnobase {
 
     fn open(&mut self, cx: &mut HaContext, _name: &str, _flags: u32) -> HaResult<()> {
         let dd = cx.share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
-        let table = open_dict_table(dd.ok_or(HaError::NO_SUCH_TABLE)?).map_err(convert_error)?;
+        let table = match dd {
+            Some(dd) => open_dict_table(dd).map_err(convert_error)?,
+            None => intrinsic::find(cx.thd, &cx.share.normalized_path).ok_or(HaError::NO_SUCH_TABLE)?,
+        };
+        if table.is_intrinsic() {
+            // Every row that is read may be changed next; no lock is taken for it.
+            self.prebuilt.select_lock_type = LOCK_X;
+        }
         self.open_dict(cx, table)
     }
 
@@ -846,7 +862,20 @@ impl Handler for HaInnobase {
         Ok(())
     }
 
+    /// `row_delete_all_rows`: the table gets new trees.
+    fn delete_all_rows(&mut self, cx: &mut HaContext) -> HaResult<()> {
+        if !self.table()?.is_intrinsic() {
+            return Err(HaError::WRONG_COMMAND);
+        }
+        let name = &cx.share.normalized_path;
+        intrinsic::drop_table(cx.thd, name).map_err(convert_error)?;
+        self.table = Some(intrinsic::create(cx.thd, name, cx.share).map_err(convert_error)?);
+        self.change_active_index(0);
+        Ok(())
+    }
+
     fn rnd_init(&mut self, cx: &mut HaContext, _scan: bool) -> HaResult<()> {
+        self.follow_intrinsic(cx)?;
         cx.state.active_index = u32::MAX;
         self.change_active_index(0);
         self.start_of_scan = true;
@@ -911,7 +940,8 @@ impl Handler for HaInnobase {
         }
     }
 
-    fn index_init(&mut self, _cx: &mut HaContext, idx: u32, _sorted: bool) -> HaResult<()> {
+    fn index_init(&mut self, cx: &mut HaContext, idx: u32, _sorted: bool) -> HaResult<()> {
+        self.follow_intrinsic(cx)?;
         let index = self.key_map.get(idx as usize).filter(|i| **i != usize::MAX);
         let index = *index.ok_or(HaError::WRONG_INDEX)?;
         self.change_active_index(index);
@@ -1122,6 +1152,10 @@ impl Handler for HaInnobase {
 
     fn info(&mut self, cx: &mut HaContext, flag: u32) -> HaResult<()> {
         let table = self.table()?.clone();
+        if table.is_intrinsic() {
+            self.stats.records = table.state.n_rows();
+            return Ok(());
+        }
         if flag & (HA_STATUS_VARIABLE | HA_STATUS_CONST) != 0 {
             srv_stats_persistent.store(GLOBAL.innodb_stats_persistent.get(), Relaxed);
             srv_stats_auto_recalc.store(GLOBAL.innodb_stats_auto_recalc.get(), Relaxed);

@@ -101,6 +101,11 @@ pub fn dict_drop_table(table: &dict_table_t) -> DbResult<()> {
         dict_sys().remove(DICT_SDI_TABLE_ID_BASE | table.space as u64);
         return fil_delete_tablespace(table.space);
     }
+    dict_free_trees(table)
+}
+
+/// The trees of a table in a tablespace that stays
+pub fn dict_free_trees(table: &dict_table_t) -> DbResult<()> {
     for i in &table.indexes {
         btr_free_if_exists(page_id_t::new(i.space, i.page), i.id, true)?;
     }
