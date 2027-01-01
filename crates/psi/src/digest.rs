@@ -25,6 +25,8 @@ pub struct Digest {
 #[derive(Clone, Debug, Default)]
 pub struct Sample {
     pub text: Vec<u8>,
+    /// `m_query_sample_truncated`
+    pub is_cut: bool,
     pub cs: u32,
     /// Microseconds since 1970
     pub seen: u64,
@@ -131,6 +133,7 @@ pub(crate) fn count_digest(
         let max = crate::MAX_SQL_TEXT.load(Relaxed);
         found.sample = Some(Sample {
             text: text[..text.len().min(max)].to_vec(),
+            is_cut: text.len() > max,
             cs,
             seen: now,
             time,

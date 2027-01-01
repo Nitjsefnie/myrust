@@ -131,6 +131,7 @@ fn start(thd: &mut Thd, xid: XaXid, option: XaOption) -> Result<(), Reported> {
             return Err(thd.my_error(ER_XAER_NOTA, &[]));
         }
         x.state = XaState::Active;
+        show_state(thd);
         return Ok(());
     }
     if option != XaOption::None {
@@ -150,7 +151,20 @@ fn start(thd: &mut Thd, xid: XaXid, option: XaOption) -> Result<(), Reported> {
         xid,
         rm_error: 0,
     };
+    show_state(thd);
     Ok(())
+}
+
+/// `MYSQL_SET_TRANSACTION_XID`, `MYSQL_SET_TRANSACTION_XA_STATE`
+fn show_state(thd: &mut Thd) {
+    let x = thd.slot::<XidState>();
+    let (state, xid) = (
+        x.state.name(),
+        (x.xid.format_id.into(), x.xid.gtrid.clone(), x.xid.bqual.clone()),
+    );
+    if let Some(locker) = &thd.transaction_psi {
+        locker.change(|event| (event.xid, event.xa_state) = (Some(xid), Some(state)));
+    }
 }
 
 /// The names of the transactions that sessions have: `Transaction_cache`
@@ -190,8 +204,10 @@ fn end(thd: &mut Thd, xid: &XaXid, option: XaOption) -> Result<(), Reported> {
     if x.xid != *xid {
         return Err(thd.my_error(ER_XAER_NOTA, &[]));
     }
+    show_state(thd);
     check_rolled_back(thd)?;
     thd.slot::<XidState>().state = XaState::Idle;
+    show_state(thd);
     Ok(())
 }
 
@@ -206,6 +222,9 @@ fn prepare(thd: &mut Thd, xid: &XaXid) -> Result<(), Reported> {
     }
     let prepared = ha_prepare_xa(thd, xid);
     if prepared.is_ok() {
+        if let Some(locker) = &thd.transaction_psi {
+            locker.change(|event| event.xa_state = Some("PREPARED"));
+        }
         ha_detach_xa(thd, xid);
         if !ha_recover_xa().contains(xid) {
             EMPTY.lock().push(xid.clone());

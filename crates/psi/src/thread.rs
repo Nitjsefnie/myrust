@@ -44,8 +44,18 @@ thread_local! {
     static CURRENT: RefCell<Option<Arc<PfsThread>>> = const { RefCell::new(None) };
 }
 
-/// `pfs_new_thread`: a thread that there is going to be, or a session. It stands in the list until [`PfsThread::delete`].
-pub fn new_thread(class: &str, processlist_id: Option<u64>) -> Arc<PfsThread> {
+/// `performance_schema_max_thread_instances`
+pub static MAX_THREADS: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// `global_thread_container.m_lost`
+pub static THREAD_LOST: AtomicU64 = AtomicU64::new(0);
+
+/// `pfs_new_thread`: a thread that there is going to be, or a session. It stands in the list until [`PfsThread::delete`]. `None`: there is no
+/// room for it, and nobody sees what it does.
+pub fn new_thread(class: &str, processlist_id: Option<u64>) -> Option<Arc<PfsThread>> {
+    if THREADS.lock().len() >= MAX_THREADS.load(Relaxed) {
+        THREAD_LOST.fetch_add(1, Relaxed);
+        return None;
+    }
     let class = classes().find_thread(class);
     let thread = Arc::new(PfsThread {
         thread_internal_id: NEXT_ID.fetch_add(1, Relaxed),
@@ -61,7 +71,7 @@ pub fn new_thread(class: &str, processlist_id: Option<u64>) -> Arc<PfsThread> {
         connect_attrs: Mutex::default(),
     });
     THREADS.lock().insert(thread.thread_internal_id, thread.clone());
-    thread
+    Some(thread)
 }
 
 /// `pfs_set_thread`: what this thread does from now on is done by `thread`.
@@ -110,16 +120,16 @@ pub fn run_session<R>(class: &str, processlist_id: u32, body: impl FnOnce() -> R
     run(new_thread(class, Some(processlist_id.into())), body)
 }
 
-fn run<R>(thread: Arc<PfsThread>, body: impl FnOnce() -> R) -> R {
-    struct End(Arc<PfsThread>);
+fn run<R>(thread: Option<Arc<PfsThread>>, body: impl FnOnce() -> R) -> R {
+    struct End(Option<Arc<PfsThread>>);
     impl Drop for End {
         fn drop(&mut self) {
             set_thread(None);
-            self.0.delete();
+            self.0.iter().for_each(|thread| thread.delete());
         }
     }
     let end = End(thread);
-    set_thread(Some(end.0.clone()));
+    set_thread(end.0.clone());
     body()
 }
 

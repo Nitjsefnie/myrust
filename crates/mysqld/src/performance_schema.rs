@@ -64,20 +64,37 @@ pub fn configure() {
         config.max_metric => performance_schema_max_metric_classes,
     }
     psi::configure(config);
-    let sizes = [
-        (
-            &psi::SETUP_ACTORS_SIZE,
-            GLOBAL.performance_schema_setup_actors_size.get(),
-        ),
-        (
-            &psi::SETUP_OBJECTS_SIZE,
-            GLOBAL.performance_schema_setup_objects_size.get(),
-        ),
-    ];
-    for (size, value) in sizes {
-        // -1: as many as there are
-        size.store(usize::try_from(value).unwrap_or(usize::MAX), Relaxed);
+    let is_on = GLOBAL.performance_schema.get();
+    macro_rules! limits {
+        ($($place:expr => $variable:ident),* $(,)?) => {
+            // -1: as many as there are
+            $($place.store(if is_on { usize::try_from(GLOBAL.$variable.get()).unwrap_or(usize::MAX) } else { 0 }, Relaxed);)*
+        };
     }
+    limits! {
+        psi::SETUP_ACTORS_SIZE => performance_schema_setup_actors_size,
+        psi::SETUP_OBJECTS_SIZE => performance_schema_setup_objects_size,
+        psi::ACCOUNTS.size => performance_schema_accounts_size,
+        psi::USERS.size => performance_schema_users_size,
+        psi::HOSTS.size => performance_schema_hosts_size,
+        psi::DIGESTS_SIZE => performance_schema_digests_size,
+        psi::MAX_THREADS => performance_schema_max_thread_instances,
+        psi::MAX_TABLE_SHARES => performance_schema_max_table_instances,
+        psi::MAX_TABLE_HANDLES => performance_schema_max_table_handles,
+        psi::MAX_PROGRAMS => performance_schema_max_program_instances,
+        psi::MAX_PREPARED_STMTS => performance_schema_max_prepared_statements_instances,
+        psi::STATEMENT_STACK => performance_schema_max_statement_stack,
+        psi::MAX_SQL_TEXT => performance_schema_max_sql_text_length,
+        psi::WAITS_HISTORY[0] => performance_schema_events_waits_history_size,
+        psi::WAITS_HISTORY[1] => performance_schema_events_waits_history_long_size,
+        psi::STAGES_HISTORY[0] => performance_schema_events_stages_history_size,
+        psi::STAGES_HISTORY[1] => performance_schema_events_stages_history_long_size,
+        psi::STATEMENTS_HISTORY[0] => performance_schema_events_statements_history_size,
+        psi::STATEMENTS_HISTORY[1] => performance_schema_events_statements_history_long_size,
+        psi::TRANSACTIONS_HISTORY[0] => performance_schema_events_transactions_history_size,
+        psi::TRANSACTIONS_HISTORY[1] => performance_schema_events_transactions_history_long_size,
+    }
+    psi::MAX_DIGEST_SAMPLE_AGE.store(GLOBAL.performance_schema_max_digest_sample_age.get() as u64, Relaxed);
     macro_rules! consumers {
         ($($consumer:ident => $variable:ident),* $(,)?) => {
             $(Consumer::$consumer.set(GLOBAL.$variable.get());)*
@@ -130,7 +147,25 @@ pub fn configure() {
     register_status("Performance_schema_metric_lost", |_| {
         Value::Uint(psi::classes().metrics_lost as u64)
     });
-    psi::set_thread(Some(psi::new_thread("thread/sql/main", None)));
+    macro_rules! full {
+        ($($name:literal => $count:expr),* $(,)?) => {
+            $(register_status($name, |_| Value::Uint($count.load(Relaxed)));)*
+        };
+    }
+    full! {
+        "Performance_schema_accounts_lost" => psi::ACCOUNTS.lost,
+        "Performance_schema_users_lost" => psi::USERS.lost,
+        "Performance_schema_hosts_lost" => psi::HOSTS.lost,
+        "Performance_schema_digest_lost" => psi::DIGEST_LOST,
+        "Performance_schema_thread_instances_lost" => psi::THREAD_LOST,
+        "Performance_schema_table_instances_lost" => psi::TABLE_SHARE_LOST,
+        "Performance_schema_table_handles_lost" => psi::TABLE_HANDLE_LOST,
+        "Performance_schema_program_lost" => psi::PROGRAM_LOST,
+        "Performance_schema_prepared_statements_lost" => psi::PREPARED_STMT_LOST,
+        "Performance_schema_nested_statement_lost" => psi::NESTED_STATEMENT_LOST,
+        "Performance_schema_locker_lost" => psi::LOCKER_LOST,
+    }
+    psi::set_thread(psi::new_thread("thread/sql/main", None));
 }
 
 #[cfg(test)]

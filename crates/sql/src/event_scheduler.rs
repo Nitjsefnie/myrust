@@ -62,6 +62,9 @@ fn spawn(
             thd.system_thread = type_;
             thd.security_ctx.user = b"event_scheduler".to_vec();
             thd.security_ctx.host = b"localhost".to_vec();
+            if let Some(thread) = psi::current_thread() {
+                thread.set_account(Some(b"event_scheduler"), Some(b"localhost"));
+            }
             thd.publish_security_ctx();
             thd.set_time();
             run(&mut thd);

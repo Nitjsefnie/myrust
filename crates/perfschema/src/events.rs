@@ -134,6 +134,19 @@ pub(crate) fn in_utf8mb4(bytes: &[u8], cs: u32) -> Vec<u8> {
     out.into_vec()
 }
 
+/// `format_sqltext`: a text that was cut ends with points.
+pub(crate) fn sql_text(bytes: &[u8], is_cut: bool, cs: u32) -> Vec<u8> {
+    let whole: &'static CharsetInfo = find_by_id(cs).unwrap_or(my_charset_utf8mb4_0900_ai_ci);
+    let mut text = in_utf8mb4(&bytes[..whole.well_formed_len(bytes, usize::MAX).0], cs);
+    let utf8 = my_charset_utf8mb4_0900_ai_ci;
+    let chars = utf8.numchars(&text);
+    if is_cut && chars > 3 {
+        text.truncate(utf8.charpos(&text, chars - 3));
+        text.extend(b"...");
+    }
+    text
+}
+
 /// DIGEST and DIGEST_TEXT
 pub(crate) fn digest(digest: Option<&Arc<Digest>>) -> [Value; 2] {
     let Some(digest) = digest else {
@@ -167,12 +180,17 @@ fn head(event: &Event) -> Row {
 /// SOURCE, TIMER_START, TIMER_END, TIMER_WAIT: what runs still has taken the time until now.
 fn times(event: &Event) -> [Value; 4] {
     let source = event.source;
+    // Modules have the names of MySQL's files, but for this one.
     let file = source.file().rsplit('/').next().unwrap_or_default();
+    let file = match file.trim_end_matches(".rs") {
+        "table_psi" | "ha_table" => "handler",
+        name => name,
+    };
     let end = event.timer_end.or_else(|| event.end_event_id.is_none().then(timer));
     let end = end.filter(|_| event.timer_start.is_some());
     let wait = event.timer_start.zip(end).map(|(start, end)| end.saturating_sub(start));
     [
-        text(format!("{file}:{}", source.line())),
+        text(format!("{file}.cc:{}", source.line())),
         or_null(event.timer_start, pico),
         or_null(end, pico),
         or_null(wait, pico),
@@ -241,8 +259,10 @@ fn statement(statement: &StatementEvent) -> Row {
     row.extend(times(&statement.event));
     let outcome = &statement.outcome;
     row.push(pico(statement.counters.lock_time));
-    let sql_text = statement.sql_text.as_deref().filter(|text| !text.is_empty());
-    row.push(or_null(sql_text, |sql| text(in_utf8mb4(sql, statement.sql_text_cs))));
+    let shown = statement.sql_text.as_deref().filter(|text| !text.is_empty());
+    row.push(or_null(shown, |sql| {
+        text(sql_text(sql, statement.is_text_cut, statement.sql_text_cs))
+    }));
     row.extend(digest(statement.digest.as_ref()));
     row.push(or_null(statement.current_schema.as_ref(), text));
     let object = statement.object.as_ref();

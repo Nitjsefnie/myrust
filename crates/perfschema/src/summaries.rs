@@ -6,7 +6,7 @@
 //! What a thread did moves on when it ends: to its account, when that goes to its user and its host, then to the server. A table shows what
 //! lies at its level with all that has not got there yet.
 
-use crate::events::{counters, digest, in_utf8mb4, pico};
+use crate::events::{counters, digest, in_utf8mb4, pico, sql_text};
 use crate::{Row, StateTable, Value, register, text};
 use psi::*;
 use session::{Reported, Thd};
@@ -406,7 +406,7 @@ fn by_digest(_: &mut Thd) -> Rows {
         match &d.sample {
             None => row.extend([Value::Null, Value::Micros(0), Value::Uint(0)]),
             Some(sample) => row.extend([
-                text(in_utf8mb4(&sample.text, sample.cs)),
+                text(sql_text(&sample.text, sample.is_cut, sample.cs)),
                 Value::Micros(sample.seen),
                 pico(sample.time),
             ]),
