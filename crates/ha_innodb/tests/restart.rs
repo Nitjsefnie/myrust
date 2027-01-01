@@ -34,7 +34,7 @@ fn start(initialize: bool) -> Arc<InnobaseHton> {
     };
     assert!(init(Path::new("."), initialize, &ddse).is_ok());
     let find = |id| dd::cache::dictionary().table_by_se_private_id("InnoDB", id);
-    hton.dict_recover(&cfg, find).unwrap();
+    hton.dict_recover(&cfg, find, &[]).unwrap();
     hton
 }
 

@@ -138,6 +138,17 @@ pub fn write_drop_log(thd: &mut Thd, table: &dict_table_t) {
     });
 }
 
+/// The same for a tablespace of many tables, or for undo logs
+pub fn write_drop_space_log(thd: &mut Thd, space: space_id_t, path: &str) {
+    let rec = DDL_Record {
+        typ: DELETE_SPACE_LOG,
+        space_id: Some(space),
+        old_file_path: Some(path.into()),
+        ..Default::default()
+    };
+    write_later(thd, rec);
+}
+
 /// The file of a table that the statement has dropped is still there: another one that wants its name gets it.
 pub fn make_way(thd: &mut Thd, path: &str) -> DbResult<()> {
     let is_it = |r: &&mut DDL_Record| r.typ == DELETE_SPACE_LOG && r.old_file_path.as_deref() == Some(path);

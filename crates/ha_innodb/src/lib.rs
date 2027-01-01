@@ -13,8 +13,10 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
 mod charsets;
+mod create_table_info;
 mod ddl;
 mod dict0dd;
+mod discard_import;
 mod ha_innodb;
 mod ha_innopart;
 mod handler0alter;
@@ -23,6 +25,8 @@ pub mod i_s;
 mod intrinsic;
 pub mod srv0mon;
 mod srv0srv;
+mod tablespace;
+mod undo;
 mod vcol;
 
 pub use charsets::charsets_init;

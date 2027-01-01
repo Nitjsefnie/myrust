@@ -171,6 +171,12 @@ impl Dictionary {
     }
 
     /// `get_table_by_se_private_id`, for the engine itself: the committed table with this number of the engine's.
+    pub fn tablespaces(&self) -> Vec<Arc<crate::Tablespace>> {
+        let all = self.entries(Kind::Tablespace, |_| true).into_iter();
+        let all = all.filter_map(|e| self.get(Kind::Tablespace, e.id).ok().flatten());
+        all.filter_map(|o| o.try_into().ok()).collect()
+    }
+
     pub fn table_by_se_private_id(&self, engine: &str, se_private_id: ObjectId) -> Option<Arc<Table>> {
         let fits = |e: &Entry| e.se_private_id == se_private_id && e.engine == engine;
         let found = self.entries(Kind::AbstractTable, fits).into_iter().next()?;

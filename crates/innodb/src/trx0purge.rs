@@ -19,6 +19,7 @@ use crate::fut0lst::*;
 use crate::mtr0mtr::*;
 use crate::read0read::*;
 use crate::row0purge::*;
+use crate::srv0undo::trx_purge_truncate_undo_spaces;
 use crate::sync0rw::*;
 use crate::sync0sync::*;
 use crate::trx0rec::*;
@@ -74,6 +75,8 @@ pub struct trx_purge_t {
     queue: Mutex<BTreeMap<(trx_id_t, space_id_t, page_no_t), Arc<trx_rseg_t>>>,
     state: Mutex<purge_state_t>,
     wake: os_event_t,
+    /// How many want it to stand still
+    stopped: AtomicU64,
 }
 
 static purge_sys_global: Global<trx_purge_t> = Global::new();
@@ -102,6 +105,7 @@ pub fn trx_purge_sys_initialize(rsegs: &[Arc<trx_rseg_t>]) {
             untruncated: true,
         }),
         wake: os_event_t::new(),
+        stopped: AtomicU64::new(0),
     };
     purge_sys_global.set(sys);
     for r in rsegs {
@@ -164,6 +168,23 @@ pub fn trx_purge_add_update_undo_to_history(
 }
 
 impl trx_purge_t {
+    /// `trx_purge_stop`: from now on nothing is purged, and no batch is under way.
+    pub fn stop(&self) {
+        self.stopped.fetch_add(1, AcqRel);
+        drop(self.state.lock());
+    }
+
+    /// `trx_purge_run`
+    pub fn run(&self) {
+        self.stopped.fetch_sub(1, AcqRel);
+        self.wake.set();
+    }
+
+    /// `srv_wake_purge_thread_if_not_active`
+    pub fn wake(&self) {
+        self.wake.set();
+    }
+
     fn push(&self, no: trx_id_t, rseg: &Arc<trx_rseg_t>) {
         self.queue
             .lock()
@@ -173,6 +194,9 @@ impl trx_purge_t {
     /// `trx_purge`: one batch. Returns how many undo pages it went through.
     pub fn purge(&self) -> DbResult<u64> {
         let mut s = self.state.lock();
+        if self.stopped.load(Acquire) > 0 {
+            return Ok(0);
+        }
         // `trx_purge_update_oldest_needed`
         let view = trx_sys().clone_oldest_view();
         s.lowest_needed_trx_no = view.low_limit_no;
@@ -194,6 +218,12 @@ impl trx_purge_t {
         if s.untruncated && (n_pages == 0 || s.n_batches.is_multiple_of(TRUNCATE_FREQUENCY)) {
             s.untruncated = false;
             s.truncate()?;
+        }
+        if n_pages == 0 {
+            // What is done is nobody's reason any more to keep a rollback segment.
+            s.rseg = s.rseg.take().filter(|_| s.next_stored);
+            drop(s);
+            trx_purge_truncate_undo_spaces()?;
         }
         Ok(n_pages)
     }
@@ -350,8 +380,8 @@ impl purge_state_t {
         }
         let limit = *limit;
         let sys = trx_sys();
-        sys.all_rsegs
-            .values()
+        sys.all_rsegs()
+            .iter()
             .chain(&sys.tmp_rsegs)
             .try_for_each(|r| truncate_rseg_history(r, &limit))
     }

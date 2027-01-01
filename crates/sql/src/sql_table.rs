@@ -6,6 +6,7 @@
 mod alter;
 mod checksum;
 mod create;
+mod discard_import;
 mod drop;
 mod filename;
 mod foreign_key;
@@ -23,6 +24,7 @@ pub(crate) use create::{definition_of, end_statement, new_parents, promote_first
 pub use drop::{DropTables, close_temporary_tables, mysql_rm_table, mysql_rm_table_no_locks};
 pub use filename::*;
 pub use prepare::prepare_sp_create_field;
+pub(crate) use prepare::validate_comment_length;
 pub use rename::mysql_rename_tables;
 pub use truncate::truncate_table;
 

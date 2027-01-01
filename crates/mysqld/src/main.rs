@@ -66,7 +66,8 @@ impl ServerHooks for Hooks {
         // The server works in its data directory.
         dd::bootstrapper::init(Path::new("."), initialize, &ddse)?;
         let find = |id| dd::cache::dictionary().table_by_se_private_id("InnoDB", id);
-        hton.dict_recover(&cfg, find).map_err(innodb_failed)?;
+        let tablespaces = dd::cache::dictionary().tablespaces();
+        hton.dict_recover(&cfg, find, &tablespaces).map_err(innodb_failed)?;
         sql::system_tables::init(initialize);
         perfschema::register(
             "tls_channel_status",

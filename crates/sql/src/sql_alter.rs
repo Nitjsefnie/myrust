@@ -50,9 +50,6 @@ pub const HA_CREATE_USED_INDEXDIR: u64 = 1 << 11;
 pub const HA_CREATE_USED_DEFAULT_COLLATE: u64 = 1 << 28;
 pub const HA_CREATE_USED_AUTOEXTEND_SIZE: u64 = 1 << 35;
 
-/// `HA_LEX_CREATE_TMP_TABLE` in `HaCreateInfo::options`
-pub const HA_LEX_CREATE_TMP_TABLE: u32 = 1;
-
 // `Alter_info::Alter_info_flag`
 pub const ALTER_ADD_COLUMN: u64 = 1;
 pub const ALTER_DROP_COLUMN: u64 = 1 << 1;
@@ -87,7 +84,6 @@ pub struct CreateInfo {
     /// `HA_SM_…`
     pub storage_media: u8,
     pub secondary_load: bool,
-    pub autoextend_size: u64,
     /// The bits before the values of a row.
     pub null_bits: u32,
     /// How many of the last columns come from a SELECT.
@@ -955,7 +951,7 @@ impl CreateInfo {
             }
             O::TsAutoextendSize(n) => {
                 *used |= HA_CREATE_USED_AUTOEXTEND_SIZE;
-                self.autoextend_size = n;
+                (info.autoextend_size, info.autoextend_size_change) = (n, true);
             }
             O::Union(_) | O::InsertMethod(_) => {
                 return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["UNION and INSERT_METHOD of a table".into()]));

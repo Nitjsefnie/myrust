@@ -10,6 +10,7 @@ use dd::{DictionaryClient, Kind, Table as DdTable};
 use innodb::dict0mem::*;
 use innodb::dict0stats::dict_stats_update_if_needed;
 use innodb::fsp0types::*;
+use innodb::srv0undo::undo_space_of;
 use innodb::univ::*;
 use perfschema::{Row, StateTable, Value, register, text};
 use session::auth_acls::PROCESS_ACL;
@@ -247,6 +248,9 @@ fn innodb_tablespaces(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
         if t.engine != ENGINE_NAME || id == 0 {
             continue;
         }
+        // A truncation gives an undo tablespace another number, of which the dictionary does not hear.
+        let undo = fsp_is_undo_tablespace(id).then(|| undo_space_of(id)).flatten();
+        let id = undo.as_ref().map_or(id, |u| u.id);
         let zip_ssize = FSP_FLAGS_GET_ZIP_SSIZE(flags);
         let is_shared = fsp_is_shared_tablespace(flags);
         let is_undo = fsp_is_undo_tablespace(id);
@@ -291,7 +295,10 @@ fn innodb_tablespaces(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
             text(version),
             n(p.get::<u32>("space_version").unwrap_or(0)),
             text(if is_encrypted { "Y" } else { "N" }),
-            text(dd_tablespace_get_state(p, id)),
+            text(
+                undo.as_ref()
+                    .map_or_else(|| dd_tablespace_get_state(p, id), |u| u.state_name().into()),
+            ),
         ]);
     }
     Ok(rows)

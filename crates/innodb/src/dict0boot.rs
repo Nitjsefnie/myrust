@@ -53,6 +53,12 @@ pub fn dict_sys_get_new_row_id() -> DbResult<u64> {
     Ok(id)
 }
 
+/// `dict_sys->row_id`: the next number is greater than this one.
+pub fn dict_sys_row_id_used(id: u64) {
+    let mut next = ROW_ID.enter();
+    *next = next.map(|n| n.max(id + 1));
+}
+
 fn get_new_id(field: usize) -> DbResult<u64> {
     let mut mtr = mtr_t::start();
     let hdr = dict_hdr_get(&mut mtr)?;

@@ -75,6 +75,14 @@ pub fn fsp_is_undo_tablespace(space: space_id_t) -> bool {
     space == TRX_SYS_SPACE || (DICT_MIN_UNDO_SPACE_ID..DICT_LOG_SPACE_ID).contains(&space)
 }
 
+/// `fsp_is_file_per_table`: a tablespace for one table
+pub fn fsp_is_file_per_table(space: space_id_t, flags: u32) -> bool {
+    !fsp_is_shared_tablespace(flags)
+        && space != DICT_SPACE_ID
+        && !fsp_is_system_temporary(space)
+        && !fsp_is_undo_tablespace(space)
+}
+
 fn page_size_to_ssize(page_size: usize) -> u32 {
     page_size
         .next_power_of_two()

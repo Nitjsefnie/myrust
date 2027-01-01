@@ -8,6 +8,7 @@ use super::create::{
     check_constraint_names, check_engine, create_temporary_table, end_statement, prepare_check_constraints,
     prepare_encryption, promote_first_timestamp_column, table_definition, temporary_path,
 };
+use super::discard_import::discard_or_import_tablespace;
 use super::drop::delete_temporary_table;
 use super::foreign_key::{
     AlteredColumns, AlteredTable, adjust_fk_children_after_parent_def_change, adjust_fk_children_after_parent_rename,
@@ -28,6 +29,7 @@ use crate::sql_base::{
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_parent_fk_ref, close_fk_tables, fill_foreign_keys};
 use crate::sql_partition_alter::*;
+use crate::sql_tablespace::{lock_tablespace_of, validate_tablespace_names};
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
@@ -274,6 +276,10 @@ fn alter_partitions(thd: &mut Thd, name: &TableName, action: PtAlterTableStandal
             let validates = !matches!(validation, parser::WithValidation::Without);
             exchange_partition(thd, name, &swap, &utf8(&partition_name), validates)
         }
+        A::DiscardTablespace => discard_or_import_tablespace(thd, name, true, None),
+        A::ImportTablespace => discard_or_import_tablespace(thd, name, false, None),
+        A::DiscardPartitionTablespace { names } => discard_or_import_tablespace(thd, name, true, Some(names)),
+        A::ImportPartitionTablespace { names } => discard_or_import_tablespace(thd, name, false, Some(names)),
         _ => return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["this ALTER TABLE".into()])),
     };
     end_statement(thd, done)
@@ -322,6 +328,19 @@ fn check_dependent(thd: &mut Thd, old: &Table, alter_info: &AlterInfo, column: &
             continue;
         };
         return Err(thd.my_error(code, &[column.into()]));
+    }
+    Ok(())
+}
+
+/// `handler::update_create_info`, and how the tablespace of the table grows
+fn keep_tablespace_options(thd: &mut Thd, create_info: &mut CreateInfo, old: &Table) -> Result<(), Reported> {
+    if let Some(space) = dd::dd_table::implicit_tablespace(thd, old)? {
+        if !create_info.info.autoextend_size_change {
+            create_info.info.autoextend_size = space.options.get("autoextend_size").unwrap_or(0);
+        }
+        if let Some(directory) = dd::dd_table::data_directory(old, &space) {
+            create_info.info.data_file_name = Some(directory.into_bytes());
+        }
     }
     Ok(())
 }
@@ -1098,9 +1117,24 @@ fn alter_open_table(
             Arc::new(set_base_columns(thd, share)?)
         }
     };
+    let moves = create_info.info.tablespace.is_some() || create_info.uses(HA_CREATE_USED_ENGINE);
+    let tablespace = create_info.info.tablespace.as_deref();
+    let tablespace = tablespace.or(share.tablespace.as_deref()).filter(|_| moves);
+    validate_tablespace_names(thd, tablespace, None, &hton)?;
+    for (name, option) in [
+        (&mut create_info.info.data_file_name, "DATA DIRECTORY"),
+        (&mut create_info.info.index_file_name, "INDEX DIRECTORY"),
+    ] {
+        if name.take().is_some() {
+            thd.push_warning(Severity::Warning, WARN_OPTION_IGNORED, &[option.into()]);
+        }
+    }
     init_create_options(&mut create_info, &share, &old);
     let open = temporary.as_mut().and_then(|own| own.table.as_mut());
     keep_auto_increment(thd, &mut create_info, &alter_info, &share, open)?;
+    keep_tablespace_options(thd, &mut create_info, &old)?;
+    lock_tablespace_of(thd, create_info.info.tablespace.as_deref())?;
+    lock_tablespace_of(thd, share.tablespace.as_deref())?;
     if create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET)
         && !create_info.uses(HA_CREATE_USED_DEFAULT_COLLATE)
         && create_info.info.default_table_charset == Some(strings::my_charset_utf8mb4_0900_ai_ci)
@@ -1135,6 +1169,7 @@ fn alter_open_table(
     };
     let partitioning = prep_alter_part_table(thd, &share, &hton, engine_is_set, partition_change)?;
     create_info.part_info = partitioning.info;
+    validate_tablespace_names(thd, None, create_info.part_info.as_deref(), &hton)?;
     alter_info.drops_lost_rows = of_partitions;
     if is_temporary && create_info.part_info.is_some() {
         return Err(thd.my_error(ER_PARTITION_NO_TEMPORARY, &[]));

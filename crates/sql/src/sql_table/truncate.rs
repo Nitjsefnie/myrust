@@ -9,7 +9,6 @@ use super::drop::drop_temporary_table;
 use super::like::without_engine_data;
 use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, open_as, table_storage_engine};
 use crate::lock::lock_table_names;
-use crate::sql_alter::HA_LEX_CREATE_TMP_TABLE;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::table::{TableName, table_name};
 use dd::{AbstractTable, DictionaryClient, Table};

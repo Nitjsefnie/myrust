@@ -1620,13 +1620,13 @@ sys_vars! {
         innodb_temp_tablespaces_dir: Str() = None, P.plugin("InnoDB").read_only().non_persist().cmd(ReqArg),
             "Directory where temp tablespace files live, this path can be absolute.";
         innodb_max_undo_log_size: Ulonglong(10 * 1024 * 1024, u64::MAX, 1) = 1024 * 1024 * 1024,
-            P.plugin("InnoDB").cmd(OptArg),
+            P.plugin("InnoDB").cmd(OptArg).update("innodb_undo_update"),
             "Maximum size of an UNDO tablespace in MB (If an UNDO tablespace grows beyond this size it will be \
             truncated in due course). ";
         innodb_purge_rseg_truncate_frequency: Ulong(1, 128, 1) = 128, P.plugin("InnoDB").cmd(OptArg),
             "Dictates rate at which UNDO records are purged. Value N means purge rollback segment(s) on every Nth \
             iteration of purge invocation";
-        innodb_undo_log_truncate: Bool() = true, P.plugin("InnoDB").cmd(OptArg),
+        innodb_undo_log_truncate: Bool() = true, P.plugin("InnoDB").cmd(OptArg).update("innodb_undo_update"),
             "Enable or Disable Truncate of UNDO tablespace.";
         innodb_rollback_segments: Ulong(1, 128, 1) = 128,
             P.plugin("InnoDB").cmd(OptArg).update("innodb_rollback_segments_update"),

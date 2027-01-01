@@ -168,6 +168,21 @@ impl InnobaseHton {
         Ok(())
     }
 
+    /// Lets `f` change partitions as the tables that they are.
+    pub(crate) fn change_leaf_tables(
+        t: &mut DdTable,
+        numbers: &[u32],
+        mut f: impl FnMut(&mut DdTable) -> HaResult<()>,
+    ) -> HaResult<()> {
+        for &number in numbers {
+            let leaf = leaf_partitions(t)[number as usize];
+            let mut table = partition_table(t, leaf);
+            f(&mut table)?;
+            store_partition(t, number as usize, &table);
+        }
+        Ok(())
+    }
+
     /// `truncate_partition_low`, `alter_parts`: see `Handlerton::change_partitions`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn change_leaves(

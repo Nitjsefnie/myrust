@@ -1386,3 +1386,50 @@
 1: SET innodb_strict_mode = ON	OK 0 0 0 ''
 1: TRUNCATE TABLE wide	OK 0 0 1 ''
 1: DROP TABLE sys1, bits, wide	OK 0 0 0 ''
+== tablespaces
+1: CREATE TABLESPACE its1 ADD DATAFILE 'its1.ibd'	OK 0 0 0 ''
+1: CREATE TABLESPACE its1 ADD DATAFILE 'its2.ibd'	1813 'Tablespace 'its1' exists.'
+1: SHOW WARNINGS	('Error','1813','Tablespace 'its1' exists.')
+1: CREATE TABLESPACE its2 ADD DATAFILE 'innodb_s/its2.ibd'	3121 'The DATAFILE location cannot be under the datadir.'
+1: SHOW WARNINGS	('Error','3121','The DATAFILE location cannot be under the datadir.')('Error','1528','Failed to create TABLESPACE its2')('Error','3121','Incorrect File Name 'innodb_s/its2.ibd'.')
+1: CREATE TABLESPACE its2 AUTOEXTEND_SIZE=4M	OK 0 0 0 ''
+1: CREATE TABLE ta (a INT PRIMARY KEY, b VARCHAR(20), KEY(b)) TABLESPACE its1	OK 0 0 0 ''
+1: CREATE TABLE tb (a INT) TABLESPACE innodb_system	OK 0 0 0 ''
+1: CREATE TABLE tc (a INT) TABLESPACE its1 ROW_FORMAT=REDUNDANT	OK 0 0 0 ''
+1: CREATE TABLE td (a INT) TABLESPACE its1 DATA DIRECTORY='/tmp'	1478 'InnoDB: DATA DIRECTORY cannot be used with a TABLESPACE assignment.'
+1: CREATE TABLE td (a INT) AUTOEXTEND_SIZE=4M	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE te (a INT) TABLESPACE its1	1478 'InnoDB: Tablespace `its1` cannot contain TEMPORARY tables.'
+1: INSERT INTO ta VALUES (1,'x'),(2,'y')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO tb VALUES (3)	OK 1 0 0 ''
+1: ALTER TABLESPACE its1 RENAME TO its3	OK 0 0 0 ''
+1: SHOW CREATE TABLE ta	('ta','CREATE TABLE `ta` (\n  `a` int NOT NULL,\n  `b` varchar(20) DEFAULT NULL,\n  PRIMARY KEY (`a`),\n  KEY `b` (`b`)\n) /*!50100 TABLESPACE `its3` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT * FROM ta	('1','x')('2','y')
+1: DROP TABLESPACE its3	3120 'Tablespace `its3` is not empty.'
+1: ALTER TABLE tb TABLESPACE its2	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ta TABLESPACE innodb_file_per_table	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE td	('td','CREATE TABLE `td` (\n  `a` int DEFAULT NULL\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT name, row_format, space_type, autoextend_size, state FROM information_schema.innodb_tablespaces WHERE name LIKE 'its%' OR name LIKE 'innodb_s/t%' ORDER BY name	('innodb_s/ta','Dynamic','Single','0','normal')('innodb_s/td','Dynamic','Single','4194304','normal')('its2','Any','General','4194304','normal')('its3','Any','General','0','normal')
+1: TRUNCATE TABLE tb	OK 0 0 0 ''
+1: INSERT INTO tb VALUES (4)	OK 1 0 0 ''
+1: SELECT * FROM tb	('4')
+1: DROP TABLE tb, tc	OK 0 0 0 ''
+1: DROP TABLESPACE its2	OK 0 0 0 ''
+1: DROP TABLESPACE its3	OK 0 0 0 ''
+1: CREATE UNDO TABLESPACE iu1 ADD DATAFILE 'iu1.ibu'	OK 0 0 0 ''
+1: DROP UNDO TABLESPACE iu1	1529 'Failed to drop UNDO TABLESPACE iu1'
+1: ALTER UNDO TABLESPACE innodb_undo_001 SET INACTIVE	OK 0 0 0 ''
+1: SELECT SLEEP(3)	('0')
+1: SELECT name, state FROM information_schema.innodb_tablespaces WHERE space_type='Undo' ORDER BY name	('innodb_undo_001','empty')('innodb_undo_002','active')('iu1','active')
+1: ALTER UNDO TABLESPACE innodb_undo_001 SET ACTIVE	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE iu1 SET INACTIVE	OK 0 0 0 ''
+1: SELECT SLEEP(3)	('0')
+1: DROP UNDO TABLESPACE iu1	OK 0 0 0 ''
+1: SELECT * FROM ta	('1','x')('2','y')
+1: FLUSH TABLES ta FOR EXPORT	OK 0 0 0 ''
+1: SELECT * FROM ta	('1','x')('2','y')
+1: INSERT INTO ta VALUES (5,'q')	1099 'Table 'ta' was locked with a READ lock and can't be updated'
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: ALTER TABLE ta DISCARD TABLESPACE	OK 0 0 0 ''
+1: SELECT * FROM ta	1814 'Tablespace is discarded for table, 'ta''
+1: ALTER TABLE ta IMPORT TABLESPACE	1812 'Tablespace is missing for table `innodb_s`.`ta`.'
+1: DROP TABLE ta, td	OK 0 0 0 ''

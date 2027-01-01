@@ -69,7 +69,7 @@ fn utf8(s: &[u8]) -> String {
 }
 
 /// `validate_comment_length`: a comment that is too long is cut, or an error in strict mode.
-fn validate_comment_length(
+pub(crate) fn validate_comment_length(
     thd: &mut Thd,
     comment: &mut Vec<u8>,
     max: usize,

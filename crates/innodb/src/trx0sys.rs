@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::db0err::*;
 use crate::fil0types::*;
@@ -19,6 +19,7 @@ use crate::mach0data::*;
 use crate::mtr0mtr::*;
 use crate::page0page::FSEG_HEADER_SIZE;
 use crate::read0read::*;
+use crate::srv0undo::*;
 use crate::sync0rw::*;
 use crate::sync0sync::*;
 use crate::sync0types::*;
@@ -162,14 +163,16 @@ pub struct trx_sys_t {
     min_active_id: AtomicU64,
     /// Undo logs in all histories
     pub rseg_history_len: AtomicU64,
-    /// Rollback segments that transactions are given, and all of them by tablespace and page
-    pub rsegs: Vec<Arc<trx_rseg_t>>,
-    pub all_rsegs: HashMap<(space_id_t, page_no_t), Arc<trx_rseg_t>>,
+    /// Rollback segments of the system tablespace, which transactions are given when there is no undo tablespace
+    pub sys_rsegs: Vec<Arc<trx_rseg_t>>,
     /// The same for temporary tables, whose undo logs are not redone
     pub tmp_rsegs: Vec<Arc<trx_rseg_t>>,
     next_rseg: AtomicUsize,
     next_tmp_rseg: AtomicUsize,
-    pub undo_spaces: Vec<space_id_t>,
+    /// By their numbers
+    pub undo_spaces: RwLock<Vec<Arc<undo_space_t>>>,
+    /// `undo::ddl_mutex`: one at a time makes, truncates or drops an undo tablespace.
+    pub undo_ddl_mutex: Mutex<()>,
 }
 
 static trx_sys_global: Global<trx_sys_t> = Global::new();
@@ -195,12 +198,9 @@ pub fn trx_undo_num_to_space_id(num: u8, is_temp: bool) -> DbResult<space_id_t> 
     if num == 0 {
         return Ok(TRX_SYS_SPACE);
     }
-    let sys = trx_sys();
-    sys.undo_spaces
-        .iter()
-        .copied()
-        .find(|&s| undo_id2num(s) == num)
-        .ok_or(dberr_t::DB_CORRUPTION)
+    let spaces = trx_sys().undo_spaces.read();
+    let space = spaces.iter().find(|s| s.num == num).map(|s| s.id);
+    space.ok_or(dberr_t::DB_CORRUPTION)
 }
 
 impl trx_sys_t {
@@ -213,12 +213,12 @@ impl trx_sys_t {
             active_rw_trxs: Default::default(),
             min_active_id: AtomicU64::new(0),
             rseg_history_len: AtomicU64::new(0),
-            rsegs: Vec::new(),
-            all_rsegs: HashMap::new(),
+            sys_rsegs: Vec::new(),
             tmp_rsegs: Vec::new(),
             next_rseg: AtomicUsize::new(0),
             next_tmp_rseg: AtomicUsize::new(0),
-            undo_spaces: Vec::new(),
+            undo_spaces: Default::default(),
+            undo_ddl_mutex: Mutex::new(()),
         }
     }
 
@@ -343,10 +343,24 @@ impl trx_sys_t {
     /// `get_next_redo_rseg`
     pub fn assign_rseg(&self) -> DbResult<Arc<trx_rseg_t>> {
         let n = self.next_rseg.fetch_add(1, Relaxed);
-        self.rsegs
-            .get(n % self.rsegs.len().max(1))
-            .cloned()
-            .ok_or(dberr_t::DB_READ_ONLY)
+        // One of each tablespace in turn. The lock is held until the segment is taken: then no one throws the tablespace away.
+        let spaces = self.undo_spaces.read();
+        let usable = |s: &&Arc<undo_space_t>| s.is_active() && !s.rsegs.is_empty();
+        for i in 0..spaces.len() {
+            if let Some(s) = spaces.get((n + i) % spaces.len()).filter(usable) {
+                let most = (srv_rollback_segments.load(Relaxed) as usize).clamp(1, s.rsegs.len());
+                return Ok(s.rsegs[n / spaces.len() % most].clone());
+            }
+        }
+        let rseg = self.sys_rsegs.get(n % self.sys_rsegs.len().max(1));
+        rseg.cloned().ok_or(dberr_t::DB_READ_ONLY)
+    }
+
+    /// Every rollback segment, but for those of temporary tables
+    pub fn all_rsegs(&self) -> Vec<Arc<trx_rseg_t>> {
+        let spaces = self.undo_spaces.read();
+        let of_spaces = spaces.iter().flat_map(|s| &s.rsegs);
+        of_spaces.chain(&self.sys_rsegs).cloned().collect()
     }
 
     /// `get_next_temp_rseg`

@@ -5,13 +5,15 @@
 //! From the columns, keys and options of CREATE TABLE to the dictionary's object. An expression comes as its text, which
 //! `item` prints: this crate does not know items.
 
+use crate::object_id::INVALID_OBJECT_ID;
 use crate::object_id::TablespaceId;
 use crate::properties::Properties;
 use crate::types::{Column, Table, *};
-use crate::{DictionaryClient, Schema};
+use crate::{DictionaryClient, Kind, Schema};
 use errors::*;
 use handler::*;
 use session::{CheckFields, Reported, Thd};
+use std::sync::Arc;
 use strings::{CharsetInfo, SqlString, my_charset_bin, my_charset_utf8mb3_general_ci as system_charset_info};
 
 pub const PRIMARY_KEY_NAME: &str = "PRIMARY";
@@ -499,6 +501,34 @@ fn fill_dd_check_constraints(specs: &[CheckConstraintSpec]) -> Vec<CheckConstrai
         check_clause_utf8: convert_and_print(&spec.check_expr),
     };
     specs.iter().map(make).collect()
+}
+
+/// `get_implicit_tablespace_options`: the tablespace that a table, or its first partition, has for itself.
+pub fn implicit_tablespace(thd: &mut Thd, table: &Table) -> Result<Option<Arc<Tablespace>>, Reported> {
+    let is_explicit = table.options.get_bool("explicit_tablespace").unwrap_or(false);
+    if is_explicit && table.options.get_str("tablespace") != Some("innodb_file_per_table") {
+        return Ok(None);
+    }
+    let id = match table.partitions.first() {
+        Some(part) => {
+            let leaf = part.subpartitions.first().unwrap_or(part);
+            leaf.indexes.first().map(|i| i.tablespace_id)
+        }
+        None => table.indexes.first().map(|i| i.tablespace_id),
+    };
+    let Some(id) = id.filter(|id| id.0 != INVALID_OBJECT_ID) else {
+        return Ok(None);
+    };
+    let object = DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id.0)?;
+    Ok(object.and_then(|o| o.try_into().ok()))
+}
+
+/// `dd_get_and_save_data_dir_path`: DATA DIRECTORY of a table, with a separator behind it
+pub fn data_directory(table: &Table, tablespace: &Tablespace) -> Option<String> {
+    let has_one = table.se_private_data.get_bool("data_directory").unwrap_or(false);
+    let path = &tablespace.files.first().filter(|_| has_one)?.filename;
+    let schema = path.rsplitn(3, '/').nth(2)?;
+    Some(format!("{schema}/"))
 }
 
 /// `fill_dd_tablespace_id_or_name`

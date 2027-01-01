@@ -12,6 +12,7 @@ use innodb::data0type::*;
 use innodb::db0err::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
+use innodb::fsp0types::DICT_SPACE_ID;
 use innodb::univ::*;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -130,6 +131,11 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
     };
     let space = dd_space_id(t).ok_or(bad)?;
+    let is_shared = innodb::dict0crea::fsp_is_shared(space) && t.tablespace_id.0 != dd::INVALID_OBJECT_ID;
+    let has_data_dir = t.se_private_data.get_bool("data_directory").unwrap_or(false);
+    let flags = flags
+        | u32::from(is_shared && space != DICT_SPACE_ID) << DICT_TF_POS_SHARED_SPACE
+        | u32::from(has_data_dir) << DICT_TF_POS_DATA_DIR;
     let mut def = dict_table_def {
         id: t.se_private_id,
         version: t.se_private_data.get("version").unwrap_or(0),
@@ -138,8 +144,11 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         flags,
         flags2: if space == innodb::fsp0types::SRV_TMP_SPACE_ID {
             DICT_TF2_TEMPORARY
+        } else if innodb::dict0crea::fsp_is_shared(space) {
+            0
         } else {
-            DICT_TF2_USE_FILE_PER_TABLE
+            let discarded = crate::discard_import::is_discarded(t);
+            DICT_TF2_USE_FILE_PER_TABLE | if discarded { DICT_TF2_DISCARDED } else { 0 }
         },
         stats_persistent: t.options.get::<i32>("stats_persistent").map(|v| v != 0),
         stats_auto_recalc: t
@@ -340,4 +349,22 @@ fn is_prefix(t: &Table, e: &IndexElement) -> bool {
     let c = &t.columns[e.column_opx as usize];
     let blob = matches!(c.type_, T::TinyBlob | T::Blob | T::MediumBlob | T::LongBlob);
     blob || matches!(c.type_, T::Varchar | T::String) && (e.length as u64) < c.char_length
+}
+
+/// `row_quiesce_write_dropped_col_metadata`
+pub(crate) fn dropped_column_metadata(c: &Column) -> Vec<u8> {
+    let mut out = vec![c.is_nullable.into(), c.is_unsigned.into()];
+    out.extend((c.char_length as u32).to_be_bytes());
+    out.extend((c.type_ as u32).to_be_bytes());
+    out.extend(c.numeric_scale.to_be_bytes());
+    out.extend(c.collation_id.to_be_bytes());
+    if matches!(c.type_, T::Enum | T::Set) {
+        out.extend((c.elements.len() as u32).to_be_bytes());
+        for e in &c.elements {
+            out.extend((e.name.len() as u32 + 1).to_be_bytes());
+            out.extend_from_slice(e.name.as_ref());
+            out.push(0);
+        }
+    }
+    out
 }

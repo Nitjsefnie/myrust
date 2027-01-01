@@ -105,7 +105,7 @@ fn main() {
     charsets_init();
     let cfg = config(Path::new(&args[0]));
     let hton = InnobaseHton::start(&cfg).unwrap();
-    hton.dict_recover(&cfg, |_| None).unwrap();
+    hton.dict_recover(&cfg, |_| None, &[]).unwrap();
     let mut seed = args.get(2).map(|s| s.parse::<u64>().unwrap());
     let thd = &mut Thd::new(1);
     let mut out = std::io::stdout().lock();

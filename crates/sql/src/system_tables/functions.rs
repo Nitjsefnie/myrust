@@ -10,7 +10,7 @@ use crate::sql_show::ha_row_type;
 use crate::table::TableName;
 use ::auth::{CheckDb, GrantInfo, RoutineType};
 use dd::dd_table_share::{dd_get_old_field_type, dd_get_old_row_format};
-use dd::{EnumColumnTypes, EnumRowFormat, Properties};
+use dd::{DictionaryClient, EnumColumnTypes, EnumRowFormat, Properties};
 use errors::*;
 use handler::*;
 use item::{Base, DTCollation, EvalContext, FuncImpl, ItemBase, ItemId, ResolveContext, Val};
@@ -295,6 +295,52 @@ fn is_enabled_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
 fn is_mandatory_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
     let id = names(cx, args)?;
     Ok(id.map(|[user, host]| mandatory_roles().contains(&AuthId::new(user, host)).into()))
+}
+
+/// `retrieve_tablespace_statistics`, of the tablespace with the name that stands first
+fn tablespace_statistic<T>(
+    cx: &mut EvalContext,
+    args: Args,
+    f: impl FnOnce(&HaTablespaceStatistics) -> Option<T>,
+) -> Val<T> {
+    let (Some(name), Some(engine)) = (text(cx, args[0])?, text(cx, args[2])?) else {
+        return Ok(None);
+    };
+    let Some(hton) = crate::handler::ha_resolve_by_name_raw(&engine) else {
+        return Ok(None);
+    };
+    let Some(space) = DictionaryClient::acquire_tablespace(cx.thd, &name)? else {
+        return Ok(None);
+    };
+    Ok(hton.tablespace_statistics(&name, &*space).as_ref().and_then(f))
+}
+
+macro_rules! tablespace_numbers {
+    ($($name:ident = $f:expr;)*) => { $(
+        fn $name(cx: &mut EvalContext, args: Args) -> Val<i64> {
+            let f: fn(&HaTablespaceStatistics) -> Option<u64> = $f;
+            Ok(tablespace_statistic(cx, args, f)?.map(|n| n as i64))
+        }
+    )* };
+}
+
+tablespace_numbers! {
+    tablespace_id = |s| Some(s.id);
+    tablespace_autoextend_size = |s| Some(s.autoextend_size);
+    tablespace_data_free = |s| Some(s.data_free);
+    tablespace_extent_size = |s| Some(s.extent_size);
+    tablespace_free_extents = |s| Some(s.free_extents);
+    tablespace_total_extents = |s| Some(s.total_extents);
+    tablespace_initial_size = |s| Some(s.initial_size);
+    tablespace_maximum_size = |s| s.maximum_size;
+}
+
+fn tablespace_type(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
+    tablespace_statistic(cx, args, |s| Some(s.type_.as_bytes().to_vec()))
+}
+
+fn tablespace_status(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
+    tablespace_statistic(cx, args, |s| Some(s.status.as_bytes().to_vec()))
 }
 
 fn can_access_view(cx: &mut EvalContext, args: Args) -> Val<i64> {
@@ -934,20 +980,20 @@ static FUNCTIONS: &[Function] = &[
     int("internal_keys_disabled", false, keys_disabled),
     int("internal_max_data_length", true, max_data_length),
     int("internal_table_rows", true, table_rows),
-    int("internal_tablespace_autoextend_size", true, null),
-    int("internal_tablespace_data_free", true, null),
-    int("internal_tablespace_extent_size", true, null),
+    int("internal_tablespace_autoextend_size", true, tablespace_autoextend_size),
+    int("internal_tablespace_data_free", true, tablespace_data_free),
+    int("internal_tablespace_extent_size", true, tablespace_extent_size),
     string("internal_tablespace_extra", true, 256, null_text),
-    int("internal_tablespace_free_extents", true, null),
-    int("internal_tablespace_id", true, null),
-    int("internal_tablespace_initial_size", true, null),
+    int("internal_tablespace_free_extents", true, tablespace_free_extents),
+    int("internal_tablespace_id", true, tablespace_id),
+    int("internal_tablespace_initial_size", true, tablespace_initial_size),
     string("internal_tablespace_logfile_group_name", true, 256, null_text),
     int("internal_tablespace_logfile_group_number", true, null),
-    int("internal_tablespace_maximum_size", true, null),
+    int("internal_tablespace_maximum_size", true, tablespace_maximum_size),
     string("internal_tablespace_row_format", true, 256, null_text),
-    string("internal_tablespace_status", true, 256, null_text),
-    int("internal_tablespace_total_extents", true, null),
-    string("internal_tablespace_type", true, 256, null_text),
+    string("internal_tablespace_status", true, 256, tablespace_status),
+    int("internal_tablespace_total_extents", true, tablespace_total_extents),
+    string("internal_tablespace_type", true, 256, tablespace_type),
     int("internal_tablespace_version", true, null),
     time("internal_update_time", update_time),
     int("internal_use_terminology_previous", false, use_terminology_previous),

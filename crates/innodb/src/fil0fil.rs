@@ -9,8 +9,8 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use parking_lot::{Mutex, RwLock};
@@ -125,8 +125,9 @@ pub use fil_type_t::*;
 pub struct fil_node_t {
     /// Path relative to the data directory, as the redo log and the dictionary have it: `./db/t.ibd`
     name: Mutex<String>,
-    /// Pages
+    /// Pages, and how many there were when the server began with the file
     size: AtomicU32,
+    init_size: page_no_t,
     handle: Mutex<Option<Arc<File>>>,
     /// Writes to the file, and how many of them the last fsync covered
     modification_counter: AtomicU64,
@@ -163,6 +164,11 @@ impl fil_space_t {
         self.name.lock().clone()
     }
 
+    /// `fil_rename_tablespace_by_id`: the name alone, for a tablespace of many tables
+    pub fn set_name(&self, name: &str) {
+        name.clone_into(&mut self.name.lock());
+    }
+
     #[inline]
     pub fn flags(&self) -> u32 {
         self.flags.load(Relaxed)
@@ -184,6 +190,10 @@ impl fil_space_t {
     /// Path of the first file
     pub fn path(&self) -> String {
         self.files.read()[0].name.lock().clone()
+    }
+
+    pub fn init_size(&self) -> page_no_t {
+        self.files.read()[0].init_size
     }
 
     pub fn is_temporary(&self) -> bool {
@@ -210,6 +220,8 @@ pub struct fil_system_t {
     unflushed: Mutex<HashSet<space_id_t>>,
     open: Mutex<VecDeque<Arc<fil_node_t>>>,
     max_n_open: AtomicUsize,
+    /// `innodb_directories`, and where undo tablespaces are made
+    dirs: OnceLock<(Vec<String>, String)>,
     /// Tablespace files found at startup; recovery opens them by number.
     scanned: Mutex<HashMap<space_id_t, String>>,
 }
@@ -228,6 +240,7 @@ pub fn fil_init(root: &Path, max_n_open: usize) {
         unflushed: Default::default(),
         open: Default::default(),
         max_n_open: AtomicUsize::new(max_n_open.max(10)),
+        dirs: OnceLock::new(),
         scanned: Default::default(),
     });
 }
@@ -248,6 +261,36 @@ impl fil_system_t {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// `fil_set_scan_dirs`: before the first scan
+    pub fn set_dirs(&self, directories: Vec<String>, undo: &str) {
+        let _ = self.dirs.set((directories, undo.to_owned()));
+    }
+
+    /// `MySQL_undo_path`
+    pub fn undo_dir(&self) -> &str {
+        self.dirs.get().map_or("./", |d| &d.1)
+    }
+
+    /// The directory of undo tablespaces, if it is for nothing else (`MySQL_undo_path_is_unique`)
+    pub fn undo_dir_if_unique(&self) -> Option<&str> {
+        let is_other = |dir: &&str| {
+            !crate::fil0path::fil_path_is_same_as(dir, self.undo_dir())
+                && !crate::fil0path::fil_path_is_ancestor(dir, self.undo_dir())
+        };
+        let others = self.dirs.get().into_iter().flat_map(|d| d.0.iter().map(String::as_str));
+        std::iter::once("./")
+            .chain(others)
+            .all(|dir| is_other(&dir))
+            .then(|| self.undo_dir())
+    }
+
+    /// The directories where tablespaces are looked for
+    pub fn scan_dirs(&self) -> Vec<&str> {
+        let more = self.dirs.get().into_iter();
+        let more = more.flat_map(|(dirs, undo)| dirs.iter().map(String::as_str).chain([undo.as_str()]));
+        std::iter::once("./").chain(more).collect()
     }
 
     /// `prepare_file_for_io`
@@ -282,21 +325,28 @@ impl fil_system_t {
         Ok(f)
     }
 
-    /// `Fil_system::scan`: the tablespace files below the data directory
+    /// `Fil_system::scan`: the tablespace files below the data directory and the others that the server knows
     pub fn scan(&self) -> io::Result<usize> {
         let mut found = HashMap::new();
-        let mut dirs = vec![self.root.clone()];
+        let mut seen = HashSet::new();
+        let mut dirs: Vec<PathBuf> = self.scan_dirs().into_iter().map(|d| self.path(d)).collect();
+        // The data directory comes last, so that its own names are relative.
+        dirs[0].clone_from(&self.root);
         while let Some(dir) = dirs.pop() {
+            if !seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) || !dir.is_dir() {
+                continue;
+            }
             for e in std::fs::read_dir(&dir)?.flatten() {
                 let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
                 if e.file_type()?.is_dir() {
-                    if !name.starts_with('#') {
+                    if !name.starts_with(['#', '.']) {
                         dirs.push(path);
                     }
                     continue;
                 }
-                let in_root = dir == self.root;
-                if !(name.ends_with(".ibd") || name.ends_with(".ibu") || in_root && name.starts_with("undo_")) {
+                let in_undo_dir = crate::fil0path::fil_path_is_same_as(&dir.to_string_lossy(), self.undo_dir());
+                let is_undo = in_undo_dir && name.starts_with("undo_") && !name.contains('.');
+                if !(name.ends_with(".ibd") || name.ends_with(".ibu") || is_undo) {
                     continue;
                 }
                 let mut head = vec![0; UNIV_PAGE_SIZE_MIN];
@@ -307,8 +357,11 @@ impl fil_system_t {
                 if id == 0 || id != fsp_header_get_space_id(&head) {
                     continue;
                 }
-                let rel = path.strip_prefix(&self.root).unwrap_or(&path);
-                found.insert(id, format!("./{}", rel.display()));
+                let name = match path.strip_prefix(&self.root) {
+                    Ok(rel) => format!("./{}", rel.display()),
+                    Err(_) => path.to_string_lossy().into_owned(),
+                };
+                found.insert(id, name);
             }
         }
         let n = found.len();
@@ -334,6 +387,16 @@ impl fil_system_t {
 #[inline]
 pub fn fil_space_get(id: space_id_t) -> Option<Arc<fil_space_t>> {
     fil_system().spaces.read().get(&id).cloned()
+}
+
+/// `fil_space_get_by_name`
+pub fn fil_space_get_by_name(name: &str) -> Option<Arc<fil_space_t>> {
+    fil_system()
+        .spaces
+        .read()
+        .values()
+        .find(|s| *s.name.lock() == name)
+        .cloned()
 }
 
 /// `fil_space_get`, where a missing tablespace is an error of the caller's table
@@ -385,6 +448,7 @@ pub fn fil_node_create(space: &fil_space_t, name: &str, size: page_no_t) {
     space.files.write().push(Arc::new(fil_node_t {
         name: Mutex::new(name.to_owned()),
         size: AtomicU32::new(size),
+        init_size: size,
         handle: Mutex::new(None),
         modification_counter: AtomicU64::new(0),
         flush_counter: Mutex::new(0),

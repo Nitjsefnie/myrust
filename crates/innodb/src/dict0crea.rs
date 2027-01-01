@@ -20,16 +20,18 @@ use crate::mtr0mtr::*;
 use crate::sync0rw::*;
 use crate::univ::*;
 
-/// `fsp_is_shared_tablespace`: the tablespaces of the server, which hold many tables. There are no others yet.
+/// `fsp_is_shared_tablespace`: the tablespaces which hold many tables
 pub fn fsp_is_shared(space: space_id_t) -> bool {
     matches!(space, TRX_SYS_SPACE | DICT_SPACE_ID)
+        || fil_space_get(space).is_some_and(|s| fsp_is_shared_tablespace(s.flags()))
 }
 
 /// `dict_tf_to_fsp_flags` for a tablespace of one table
 pub fn dict_tf_to_fsp_flags(table_flags: u32) -> u32 {
     let atomic = table_flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 != 0;
+    let has_data_dir = table_flags >> DICT_TF_POS_DATA_DIR & 1 != 0;
     let page_size = page_size_t::uncompressed(srv_page_size());
-    fsp_flags_init(page_size, atomic, false, false, false, false) | FSP_FLAGS_MASK_SDI
+    fsp_flags_init(page_size, atomic, has_data_dir, false, false, false) | FSP_FLAGS_MASK_SDI
 }
 
 /// `btr_sdi_create_index`
@@ -43,13 +45,32 @@ pub fn btr_sdi_create_index(space: space_id_t) -> DbResult<()> {
 }
 
 /// `dict_build_tablespace_for_table`: the file `path` for the table `name`
-pub fn dict_build_tablespace_for_table(space: space_id_t, name: &str, path: &str, table_flags: u32) -> DbResult<()> {
-    let size = FIL_IBD_FILE_INITIAL_SIZE;
-    let flags = dict_tf_to_fsp_flags(table_flags);
-    fil_create_tablespace(space, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
+pub fn dict_build_tablespace_for_table(
+    space: space_id_t,
+    name: &str,
+    path: &str,
+    table_flags: u32,
+    autoextend_size: u64,
+) -> DbResult<()> {
+    dict_build_tablespace(space, name, path, dict_tf_to_fsp_flags(table_flags), autoextend_size)
+}
+
+/// `dict_build_tablespace`: a tablespace with its file, which begins with as much as it grows by (`AUTOEXTEND_SIZE`, 0: not given)
+pub fn dict_build_tablespace(
+    space: space_id_t,
+    name: &str,
+    path: &str,
+    flags: u32,
+    autoextend_size: u64,
+) -> DbResult<()> {
+    let pages = autoextend_size / page_size_t::from_flags(flags).physical as u64;
+    let size = FIL_IBD_FILE_INITIAL_SIZE.max(pages as page_no_t);
+    let s = fil_create_tablespace(space, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
     let mut mtr = mtr_t::start();
     fsp_header_init(&mut mtr, space, size)?;
     drop(mtr);
+    s.autoextend_size_in_bytes
+        .store(autoextend_size, std::sync::atomic::Ordering::Relaxed);
     btr_sdi_create_index(space)
 }
 

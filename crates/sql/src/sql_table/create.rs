@@ -17,6 +17,7 @@ use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
 use crate::sql_create_select::CreateSelect;
 use crate::sql_partition::store_partitioning;
+use crate::sql_tablespace::{lock_tablespace_of, validate_tablespace_names};
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{Source, StatementItems};
@@ -90,6 +91,12 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
         fix_parser_data(thd, &mut info)?;
         create_info.part_info = Some(Box::new(info));
     }
+    validate_tablespace_names(
+        thd,
+        create_info.info.tablespace.as_deref(),
+        create_info.part_info.as_deref(),
+        create_info.hton(),
+    )?;
     if let Some(query) = elements.opt_query_expression {
         let create = CreateSelect {
             name: &name,
@@ -445,6 +452,9 @@ pub fn mysql_create_table(
             lock_fk_tables_and_parents(thd, std::slice::from_ref(table), parents, of_parents)?;
         }
     }
+    if !is_temporary {
+        lock_tablespace_of(thd, create_info.info.tablespace.as_deref())?;
+    }
     prepare_check_constraints(thd, table, alter_info, items, 0)?;
     if !thd.variables.explicit_defaults_for_timestamp && create_info.select_field_count == 0 {
         promote_first_timestamp_column(&mut alter_info.create_list);
@@ -536,7 +546,7 @@ pub(super) fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &m
     if create_info.is_temporary() {
         let code = match () {
             () if has_clause => ER_CANNOT_USE_ENCRYPTION_CLAUSE,
-            () if create_info.autoextend_size > 0 => ER_CANNOT_USE_AUTOEXTEND_SIZE_CLAUSE,
+            () if create_info.info.autoextend_size > 0 => ER_CANNOT_USE_AUTOEXTEND_SIZE_CLAUSE,
             () => return Ok(()),
         };
         return Err(thd.my_error(code, &["temporary".into()]));

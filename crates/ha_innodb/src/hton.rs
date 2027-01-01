@@ -3,19 +3,25 @@
 
 //! The engine as a whole: start and end, tables made and dropped, statements and transactions of sessions.
 
+use crate::create_table_info::*;
 use crate::ddl;
 use crate::dict0dd::*;
+use crate::discard_import::discard_or_import;
 use crate::ha_innodb::*;
 use crate::ha_innopart::{HaInnopart, open_table_or_partition, two_tables};
 use crate::handler0alter;
 use crate::intrinsic;
+use crate::tablespace::{
+    dd_write_tablespace, innobase_alter_tablespace, innobase_get_tablespace_statistics, is_undo,
+    is_valid_tablespace_name, new_space_id,
+};
 use dd::cache::Object;
 use dd::{
     DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
     TablespaceFile,
 };
 use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError};
+use errors::{ER_CANNOT_FIND_KEY_IN_KEYRING, ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -31,13 +37,14 @@ use innodb::fsp0types::*;
 use innodb::lock0lock::*;
 use innodb::row0mysql::row_rollback_on_timeout;
 use innodb::srv0start::*;
+use innodb::srv0undo::*;
 use innodb::trx0purge::purge_sys;
 use innodb::trx0trx::*;
 use innodb::trx0undo::Xid;
 use innodb::univ::*;
 use parking_lot::Mutex;
 use session::sql_command::Sqlcom;
-use session::sys_vars_hooks::register_update;
+use session::sys_vars_hooks::{register_update, text_of};
 use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThdShared, ThreadType};
 use std::any::Any;
 use std::collections::HashMap;
@@ -60,6 +67,28 @@ pub fn innodb_init_params() -> srv_config_t {
         Ok(())
     });
     cfg.rollback_segments = GLOBAL.innodb_rollback_segments.get() as usize;
+    let list = text_of(GLOBAL.innodb_directories.get());
+    let home = text_of(GLOBAL.innodb_data_home_dir.get());
+    let directories = list.split(';').chain([home.as_str()]);
+    let directories = directories.map(|d| d.trim_matches(['"', '\'']).trim());
+    cfg.directories = directories.filter(|d| !d.is_empty()).map(str::to_owned).collect();
+    let undo_dir = text_of(GLOBAL.innodb_undo_directory.get());
+    if !undo_dir.is_empty() {
+        cfg.undo_dir = undo_dir;
+    }
+    srv_undo_log_truncate.store(GLOBAL.innodb_undo_log_truncate.get(), Relaxed);
+    srv_max_undo_tablespace_size.store(GLOBAL.innodb_max_undo_log_size.get(), Relaxed);
+    register_update("innodb_undo_update", |_, _, _| {
+        srv_undo_log_truncate.store(GLOBAL.innodb_undo_log_truncate.get(), Relaxed);
+        srv_max_undo_tablespace_size.store(GLOBAL.innodb_max_undo_log_size.get(), Relaxed);
+        purge_sys().wake();
+        Ok(())
+    });
+    register_update("innodb_rollback_segments_update", |_, _, _| {
+        // A full disk leaves the number as it was.
+        let _ = undo_add_rsegs(GLOBAL.innodb_rollback_segments.get() as u32);
+        Ok(())
+    });
     cfg
 }
 
@@ -155,7 +184,7 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
         return Ok(d);
     }
     let d = Arc::new(dd_fill_dict_table(t)?);
-    if d.space != TRX_SYS_SPACE && !fsp_is_system_temporary(d.space) {
+    if d.flags2 & DICT_TF2_DISCARDED == 0 && d.space != TRX_SYS_SPACE && !fsp_is_system_temporary(d.space) {
         let path = fil_system().get_scanned_filename_by_space_id(d.space);
         let path = path.unwrap_or_else(|| format!("./{}.ibd", d.name));
         fil_ibd_open(d.space, &fil_path_to_space_name(&path), &path)?;
@@ -218,8 +247,10 @@ impl InnobaseHton {
         &self,
         cfg: &srv_config_t,
         find: impl Fn(table_id_t) -> Option<Arc<DdTable>> + Send + Sync + 'static,
+        tablespaces: &[Arc<Tablespace>],
     ) -> DbResult<()> {
         crate::vcol::init();
+        tablespaces.iter().for_each(|t| open_tablespace(t));
         dict_sys().set_loader(Some(Box::new(move |id| {
             find(id).map(|t| open_table_or_partition(&t, id)).transpose()
         })));
@@ -260,10 +291,7 @@ impl InnobaseHton {
         info: &HaCreateInfo,
         t: &mut DdTable,
     ) -> HaResult<()> {
-        let unsupported = info.row_type == RowType::Compressed
-            || info.key_block_size != 0
-            || !info.compress.is_empty()
-            || !t.partitions.is_empty()
+        let unsupported = !t.partitions.is_empty()
             || t.indexes.iter().any(|i| {
                 matches!(i.type_, EnumIndexType::Fulltext | EnumIndexType::Spatial)
                     || i.elements.iter().any(|e| is_array(t, e))
@@ -284,34 +312,58 @@ impl InnobaseHton {
         if is_dd_table(thd, info) {
             return Self::create_dd_table(thd, t).map_err(convert_error);
         }
+        let temporary = share.tmp_table != TmpTableType::NoTmpTable;
+        let space_name = fil_path_to_space_name(name);
+        let mut options = create_table_info_t::new(thd, info, &space_name, false);
+        options.prepare_create_table()?;
+        let (table_flags, own_file, shared) = (options.flags, options.use_file_per_table, options.use_shared_space);
+        let remote_path = options.remote_path.take();
+        if table_flags >> DICT_TF_POS_ZIP_SSIZE & 15 != 0
+            || [&b"zlib"[..], b"lz4"]
+                .iter()
+                .any(|name| info.compress.eq_ignore_ascii_case(name))
+        {
+            return Err(HaError::UNSUPPORTED);
+        }
+        if !encryption_is_none(&info.encrypt_type) {
+            let _ = thd.my_error(ER_CANNOT_FIND_KEY_IN_KEYRING, &[]);
+            return Err(HaError::UNSUPPORTED);
+        }
         get_extra_columns_and_keys(t);
-        t.row_format = match info.row_type {
-            RowType::Redundant => EnumRowFormat::Redundant,
-            RowType::Compact => EnumRowFormat::Compact,
+        let comp = table_flags & DICT_TF_COMPACT != 0;
+        t.row_format = match table_flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 {
+            0 if comp => EnumRowFormat::Compact,
+            0 => EnumRowFormat::Redundant,
             _ => EnumRowFormat::Dynamic,
         };
-        let comp = t.row_format != EnumRowFormat::Redundant;
-        let table_flags = match t.row_format {
-            EnumRowFormat::Redundant => 0,
-            EnumRowFormat::Compact => DICT_TF_COMPACT,
-            _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
-        };
-        let temporary = share.tmp_table != TmpTableType::NoTmpTable;
-        // The tablespace of the dictionary holds the server's other tables, too.
-        let shared = info.tablespace.as_deref() == Some(DICT_SPACE_NAME);
+        if t.options.exists("row_type") {
+            t.options.set("row_type", t.row_format as u32);
+        }
         let table_id = dict_hdr_get_new_table_id().map_err(convert_error)?;
-        let mut space = if shared { DICT_SPACE_ID } else { SRV_TMP_SPACE_ID };
-        if shared {
-            t.indexes.iter_mut().for_each(|i| i.tablespace_id = t.tablespace_id);
-        } else if !temporary {
-            let known = fil_space_ids().into_iter().chain(fil_system().scanned_ids());
-            let used = known.filter(|&id| id < DICT_MIN_UNDO_SPACE_ID).max().unwrap_or(0);
-            space = dict_hdr_get_new_space_id(used).map_err(convert_error)?;
-            let path = format!("{name}.ibd");
-            let space_name = fil_path_to_space_name(&path);
+        let mut space = SRV_TMP_SPACE_ID;
+        let path = match &remote_path {
+            Some(directory) => innodb::fil0path::fil_path_of_table(directory, &space_name),
+            None => format!("{name}.ibd"),
+        };
+        if temporary {
+            // It lies in the temporary tablespace, whatever it is told.
+        } else if own_file {
+            space = new_space_id().map_err(convert_error)?;
             ddl::make_way(thd, &path).map_err(convert_error)?;
             ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
-            dict_build_tablespace_for_table(space, &space_name, &path, table_flags).map_err(convert_error)?;
+            let size = info.autoextend_size;
+            dict_build_tablespace_for_table(space, &space_name, &path, table_flags, size).map_err(convert_error)?;
+            if remote_path.is_some() {
+                t.se_private_data.set_bool("data_directory", true);
+            }
+        } else {
+            let of = info.tablespace.as_deref().filter(|_| shared).unwrap_or(SYS_SPACE_NAME);
+            space = fil_space_get_by_name(of).ok_or(HaError::TABLESPACE_MISSING)?.id;
+            let id = match DictionaryClient::acquire_tablespace(thd, of) {
+                Ok(Some(ts)) => dd::TablespaceId(ts.id),
+                _ => return Err(HaError::TABLESPACE_MISSING),
+            };
+            t.indexes.iter_mut().for_each(|i| i.tablespace_id = id);
         }
         let made = Self::create_trees(t, table_id, space, comp).and_then(|()| dd_fill_dict_table(t));
         let table = match made {
@@ -335,8 +387,10 @@ impl InnobaseHton {
         if t.columns.iter().any(|c| c.is_auto_increment) {
             dd_set_autoinc(&mut t.se_private_data, info.auto_increment_value);
         }
-        if !temporary && !shared {
-            Self::create_implicit_tablespace(thd, name, space, table_flags, t).map_err(|_| HaError::GENERIC)?;
+        if own_file {
+            let size = info.autoextend_size;
+            Self::create_implicit_tablespace(thd, &space_name, &path, space, (table_flags, size), t)
+                .map_err(|_| HaError::GENERIC)?;
         }
         dict_sys().add(Arc::new(table));
         if !temporary && let Some(table) = dict_sys().get(table_id) {
@@ -420,19 +474,13 @@ impl InnobaseHton {
     fn create_implicit_tablespace(
         thd: &mut Thd,
         name: &str,
+        path: &str,
         space: space_id_t,
-        table_flags: u32,
+        (table_flags, autoextend_size): (u32, u64),
         t: &mut DdTable,
     ) -> Result<(), session::Reported> {
-        let path = format!("{name}.ibd");
-        let mut ts = tablespace(
-            space,
-            &fil_path_to_space_name(&path),
-            &path,
-            dict_tf_to_fsp_flags(table_flags),
-            "normal",
-        );
-        ts.options.set("autoextend_size", 0);
+        let mut ts = tablespace(space, name, path, dict_tf_to_fsp_flags(table_flags), "normal");
+        ts.options.set("autoextend_size", autoextend_size);
         ts.files[0].se_private_data.set("id", space);
         let id = DictionaryClient::store(thd, Arc::new(ts))?;
         t.indexes
@@ -468,6 +516,45 @@ pub(crate) fn has_fk_on_s_base_col(t: &DdTable, share: &TableShare) -> bool {
     !of_cascades.is_empty() && stored.any(|g| of_cascades.iter().any(|&c| g.base_columns.is_set(c)))
 }
 
+/// `Validate_files::validate`: what the dictionary says of a tablespace that the scan has found: its name, which the file does not have.
+fn open_tablespace(t: &Tablespace) {
+    let p = &t.se_private_data;
+    let (Some(id), Some(flags)) = (p.get::<space_id_t>("id"), p.get::<u32>("flags")) else {
+        return;
+    };
+    if t.engine != ENGINE_NAME || matches!(id, TRX_SYS_SPACE | DICT_SPACE_ID | SRV_TMP_SPACE_ID) {
+        return;
+    }
+    if is_undo(id) {
+        let state = match p.get_str("state") {
+            Some("active") | None => undo_state_t::UNDO_ACTIVE,
+            _ => undo_state_t::UNDO_INACTIVE_EXPLICIT,
+        };
+        undo_set_from_dictionary(id, &t.name, state);
+        return;
+    }
+    let size = t.options.get::<u64>("autoextend_size").unwrap_or(0);
+    if !fsp_is_shared_tablespace(flags) && size == 0 {
+        // The table opens it.
+        return;
+    }
+    let path = fil_system().get_scanned_filename_by_space_id(id);
+    let Some(path) = path.or_else(|| t.files.first().map(|f| f.filename.clone())) else {
+        return;
+    };
+    match fil_ibd_open(id, &t.name, &path) {
+        Ok(space) => {
+            space.set_name(&t.name);
+            space.autoextend_size_in_bytes.store(size, Relaxed);
+        }
+        Err(e) => log_err!(
+            ERROR_LEVEL,
+            ER_LOG_PRINTF_MSG,
+            &format!("InnoDB: Tablespace {}: {e}", t.name)
+        ),
+    }
+}
+
 /// `predefine_tablespace`, `dd_create_implicit_tablespace`: what the dictionary keeps of a tablespace
 fn tablespace(id: space_id_t, name: &str, file: &str, flags: u32, state: &str) -> Tablespace {
     let mut ts = Tablespace {
@@ -481,12 +568,7 @@ fn tablespace(id: space_id_t, name: &str, file: &str, flags: u32, state: &str) -
         ..Default::default()
     };
     ts.options.set("encryption", "N");
-    let p = &mut ts.se_private_data;
-    p.set("flags", flags);
-    p.set("id", id);
-    p.set("server_version", dd::sdi::MYSQL_VERSION_ID);
-    p.set("space_version", 1);
-    p.set("state", state);
+    dd_write_tablespace(&mut ts.se_private_data, id, flags, state);
     ts
 }
 
@@ -502,13 +584,7 @@ pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Table
     spaces.sort_unstable_by(|a, b| b.cmp(a));
     let undo = spaces.into_iter().map(|id| {
         let num = innodb::trx0sys::undo_id2num(id);
-        (
-            id,
-            format!("innodb_undo_{num:03}"),
-            format!("./undo_{num:03}"),
-            0,
-            "active",
-        )
+        (id, undo_default_name(num), undo_default_path(num), 0, "active")
     });
     // The bit of temporary tablespaces
     let temporary = (
@@ -542,7 +618,8 @@ pub(crate) fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
 /// The number of the tablespace that is the table's own, if it has one
 fn implicit_tablespace(t: &DdTable) -> Option<dd::ObjectId> {
     let id = t.indexes.first()?.tablespace_id.0;
-    (id != dd::INVALID_OBJECT_ID && t.tablespace_id.0 == dd::INVALID_OBJECT_ID).then_some(id)
+    let is_own = id != dd::INVALID_OBJECT_ID && t.tablespace_id.0 == dd::INVALID_OBJECT_ID;
+    (is_own && dd_space_id(t) != Some(TRX_SYS_SPACE)).then_some(id)
 }
 
 /// `dict_sys_t::s_dd_dict_space_id`: the number of the tablespace `mysql` in the dictionary
@@ -707,8 +784,14 @@ impl Handlerton for InnobaseHton {
             });
         }
         let table = open_dict_table(t).map_err(convert_error)?;
-        let path = format!("{to}.ibd");
-        let name = fil_path_to_space_name(&path);
+        let name = fil_path_to_space_name(to);
+        // DATA DIRECTORY stays as it is.
+        let old_path = fil_space_get(table.space).map(|s| s.path()).unwrap_or_default();
+        let directory = old_path.strip_suffix(&format!("/{}.ibd", table.name));
+        let path = match directory.filter(|d| *d != "." && table.flags >> DICT_TF_POS_DATA_DIR & 1 != 0) {
+            Some(directory) => innodb::fil0path::fil_path_of_table(directory, &name),
+            None => format!("{to}.ibd"),
+        };
         if !table.is_temporary() && !fsp_is_shared(table.space) {
             ddl::make_way(thd, &path).map_err(convert_error)?;
             ddl::write_rename_log(thd, &table, &path).map_err(convert_error)?;
@@ -862,6 +945,48 @@ impl Handlerton for InnobaseHton {
     ) -> HaResult<()> {
         let old = old.downcast_ref().ok_or(HaError::INTERNAL_ERROR)?;
         handler0alter::inplace_alter_table(thd, info, old, dd_table_mut(new)?)
+    }
+
+    fn discard_or_import_tablespace(
+        &self,
+        thd: &mut Thd,
+        _name: &str,
+        dd_table: &mut dyn Any,
+        discard: bool,
+        partitions: &[u32],
+    ) -> HaResult<()> {
+        let t = dd_table_mut(dd_table)?;
+        if t.partitions.is_empty() {
+            return discard_or_import(thd, t, discard);
+        }
+        Self::change_leaf_tables(t, partitions, |leaf| discard_or_import(thd, leaf, discard))
+    }
+
+    fn has_tablespaces(&self) -> bool {
+        true
+    }
+
+    fn is_valid_tablespace_name(&self, thd: &mut Thd, command: TsCommand, name: &str) -> bool {
+        is_valid_tablespace_name(thd, command, name)
+    }
+
+    fn tablespace_statistics(&self, name: &str, tablespace: &dyn Any) -> Option<HaTablespaceStatistics> {
+        innobase_get_tablespace_statistics(name, tablespace.downcast_ref()?)
+    }
+
+    fn tablespace_filename_ext(&self) -> &'static str {
+        ".ibd"
+    }
+
+    fn alter_tablespace(
+        &self,
+        thd: &mut Thd,
+        info: &AlterTablespace,
+        old: Option<&dyn Any>,
+        new: Option<&mut dyn Any>,
+    ) -> HaResult<()> {
+        let (old, new) = (old.and_then(|o| o.downcast_ref()), new.and_then(|n| n.downcast_mut()));
+        innobase_alter_tablespace(thd, info, old, new)
     }
 
     fn recover_dictionary(&self) -> HaResult<()> {

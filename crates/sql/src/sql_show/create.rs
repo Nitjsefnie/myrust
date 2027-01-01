@@ -606,8 +606,13 @@ fn append_table_options(
         });
         out.text(" */");
     }
-    if !is_temporary && share.autoextend_size > 0 {
-        out.text(&format!(" /*!80023 AUTOEXTEND_SIZE={} */", share.autoextend_size));
+    let implicit = match is_temporary {
+        true => None,
+        false => dd::dd_table::implicit_tablespace(thd, def)?,
+    };
+    let autoextend_size = implicit.as_ref().and_then(|t| t.options.get::<u64>("autoextend_size"));
+    if let Some(size) = autoextend_size.filter(|s| *s > 0) {
+        out.text(&format!(" /*!80023 AUTOEXTEND_SIZE={size} */"));
     }
     out.text(" ENGINE=");
     out.text(table.file.table_type());
@@ -704,9 +709,12 @@ fn append_table_options(
         let before = " /*!80021 SECONDARY_ENGINE_ATTRIBUTE=";
         append_quoted(out, before, &share.secondary_engine_attribute, " */");
     }
-    let directories = [("DATA", "data_file_name"), ("INDEX", "index_file_name")];
-    for (what, key) in directories {
-        if let Some(name) = def.options.get_str(key)
+    let own_directory = implicit.and_then(|t| dd::dd_table::data_directory(def, &t));
+    let data = own_directory
+        .as_deref()
+        .or_else(|| def.options.get_str("data_file_name"));
+    for (what, name) in [("DATA", data), ("INDEX", def.options.get_str("index_file_name"))] {
+        if let Some(name) = name
             && thd.variables.sql_mode & MODE_NO_DIR_IN_CREATE == 0
         {
             let length = name.rfind('/').map_or(0, |at| at + 1);

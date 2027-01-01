@@ -6,7 +6,7 @@
 use crate::hton::*;
 use crate::intrinsic;
 use dd::Table as DdTable;
-use errors::HaError;
+use errors::{ER_TABLESPACE_DISCARDED, HaError};
 use handler::*;
 use innodb::btr0cur::btr_estimate_n_rows_in_range;
 use innodb::data0data::*;
@@ -22,10 +22,13 @@ use innodb::page0page::page_get_free_space_of_empty;
 use innodb::rem0rec::*;
 use innodb::row0ins::*;
 use innodb::row0mysql::*;
+use innodb::row0quiesce::*;
 use innodb::row0row::{row_compute_v_cols, row_init};
 use innodb::row0sel::*;
 use innodb::row0upd::*;
+use innodb::trx0purge::purge_sys;
 use innodb::trx0trx::*;
+use session::sys_vars_hooks::text_of;
 use session::{GLOBAL, Sqlcom, Thd};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -52,6 +55,8 @@ pub struct HaInnobase {
     columns: Vec<Column>,
     /// The virtual ones that an index has
     v_columns: Vec<Column>,
+    /// FOR EXPORT: its file `.cfg` is there, and purge stands still.
+    exported: bool,
     /// Those that the statement reads
     template: Vec<Column>,
     /// Whether `template` is right for the index and the column sets of the statement
@@ -85,6 +90,7 @@ impl Default for HaInnobase {
             table: None,
             columns: Vec::new(),
             v_columns: Vec::new(),
+            exported: false,
             template: Vec::new(),
             built: false,
             clust_index_was_generated: false,
@@ -432,6 +438,24 @@ impl HaInnobase {
         all.map(column).collect()
     }
 
+    /// `FLUSH TABLES … FOR EXPORT`: `row_quiesce_set_state`, `row_quiesce_table_start`
+    fn start_export(&mut self) -> HaResult<()> {
+        let table = self.table()?.clone();
+        if table.is_temporary() || innodb::dict0crea::fsp_is_shared(table.space) || self.exported {
+            return Err(HaError::UNSUPPORTED);
+        }
+        let share = self.share.clone().ok_or(HaError::INTERNAL_ERROR)?;
+        let dropped = |name: &str| {
+            let t = share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
+            let column = t.and_then(|t| t.columns.iter().find(|c| *c.name == *name));
+            column.map(crate::dict0dd::dropped_column_metadata).unwrap_or_default()
+        };
+        purge_sys().stop();
+        self.exported = true;
+        let host = text_of(GLOBAL.hostname.get());
+        row_quiesce_table_start(&table, &host, &dropped).map_err(convert_error)
+    }
+
     /// `build_template`: which columns to read, and whether the index has them all
     fn build_template(&mut self, cx: &HaContext) -> HaResult<()> {
         let table = self.table()?.clone();
@@ -742,6 +766,7 @@ fn innobase_next_autoinc(current: u64, need: u64, step: u64, offset: u64, max_va
 }
 
 const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
+    | HA_CAN_EXPORT
     | HA_CAN_GEOMETRY
     | HA_CAN_INDEX_BLOBS
     | HA_CAN_SQL_HANDLER
@@ -809,10 +834,7 @@ impl Handler for HaInnobase {
     }
 
     fn get_real_row_type(&self, info: &HaCreateInfo) -> RowType {
-        match info.row_type {
-            RowType::Redundant | RowType::Compact | RowType::Compressed => info.row_type,
-            _ => RowType::Dynamic,
-        }
+        crate::create_table_info::get_real_row_type(info)
     }
 
     fn primary_key_is_clustered(&self) -> bool {
@@ -848,7 +870,17 @@ impl Handler for HaInnobase {
         self.built = false;
         self.prebuilt.clear_scan();
         if lock == ExternalLock::Unlock {
+            if std::mem::take(&mut self.exported) {
+                row_quiesce_table_complete(&*self.table()?.clone());
+                purge_sys().run();
+            }
             return statement_unlocks(cx.thd).map_err(convert_error);
+        }
+        if self.table()?.flags2 & DICT_TF2_DISCARDED != 0 {
+            let _ = cx
+                .thd
+                .my_error(ER_TABLESPACE_DISCARDED, &[(&cx.share.table_name).into()]);
+            return Err(HaError::NO_SUCH_TABLE);
         }
         let multi = cx.thd.in_multi_stmt_transaction_mode();
         cx.thd.slot::<innodb_session_t>().n_mysql_tables_in_use += 1;
@@ -1275,6 +1307,9 @@ impl Handler for HaInnobase {
             self.stats.records = table.state.n_rows();
             return Ok(());
         }
+        if table.flags2 & DICT_TF2_DISCARDED != 0 {
+            return Ok(());
+        }
         if flag & (HA_STATUS_VARIABLE | HA_STATUS_CONST) != 0 {
             srv_stats_persistent.store(GLOBAL.innodb_stats_persistent.get(), Relaxed);
             srv_stats_include_delete_marked.store(GLOBAL.innodb_stats_include_delete_marked.get(), Relaxed);
@@ -1360,6 +1395,7 @@ impl Handler for HaInnobase {
         match operation {
             HaExtra::WriteCanReplace | HaExtra::InsertWithUpdate => self.allow_duplicates = true,
             HaExtra::WriteCannotReplace => self.allow_duplicates = false,
+            HaExtra::Export => return self.start_export(),
             HaExtra::Keyread | HaExtra::NoKeyread | HaExtra::ResetState => self.built = false,
             _ => (),
         }

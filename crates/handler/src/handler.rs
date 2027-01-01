@@ -71,6 +71,9 @@ pub struct HaStatistics {
     pub rec_per_key: Vec<Vec<f32>>,
 }
 
+/// In `HaCreateInfo::options`
+pub const HA_LEX_CREATE_TMP_TABLE: u32 = 1;
+
 /// `HA_CREATE_INFO`: what `CREATE TABLE` says beside the columns and keys.
 #[derive(Clone, Debug, Default)]
 pub struct HaCreateInfo {
@@ -94,6 +97,9 @@ pub struct HaCreateInfo {
     pub connect_string: Vec<u8>,
     pub password: Vec<u8>,
     pub tablespace: Option<String>,
+    /// `m_implicit_tablespace_autoextend_size`, and whether the statement says it
+    pub autoextend_size: u64,
+    pub autoextend_size_change: bool,
     pub data_file_name: Option<Vec<u8>>,
     pub index_file_name: Option<Vec<u8>>,
     pub secondary_engine: Option<Vec<u8>>,
@@ -521,6 +527,55 @@ flags!(u32:
     T_SAFE_REPAIR = 21, T_SILENT = 22, T_SORT_INDEX = 23, T_STATISTICS = 25, T_VERY_SILENT = 29,
 );
 
+/// `HA_ADMIN_NOT_IMPLEMENTED`, `HA_ADMIN_FAILED`, as the answers of a statement about tablespaces
+pub const HA_ADMIN_NOT_IMPLEMENTED: HaError = HaError(-1);
+pub const HA_ADMIN_FAILED: HaError = HaError(-2);
+
+/// `ts_command_type` with `ts_alter_tablespace_type`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TsCommand {
+    /// A statement about a table
+    NotDefined,
+    CreateTablespace,
+    AlterTablespaceOptions,
+    AlterTablespaceRename,
+    AlterTablespaceAddFile,
+    AlterTablespaceDropFile,
+    DropTablespace,
+    CreateUndoTablespace,
+    AlterUndoTablespaceSetActive,
+    AlterUndoTablespaceSetInactive,
+    DropUndoTablespace,
+    LogfileGroup,
+}
+
+/// `st_alter_tablespace`, as far as an engine reads it
+#[derive(Clone, Debug)]
+pub struct AlterTablespace {
+    pub command: TsCommand,
+    pub tablespace_name: String,
+    pub data_file_name: Option<String>,
+    pub file_block_size: u64,
+    pub autoextend_size: Option<u64>,
+    pub encryption: Option<String>,
+}
+
+/// `ha_tablespace_statistics`
+#[derive(Clone, Debug, Default)]
+pub struct HaTablespaceStatistics {
+    pub id: u64,
+    pub type_: &'static str,
+    pub free_extents: u64,
+    pub total_extents: u64,
+    pub extent_size: u64,
+    pub initial_size: u64,
+    /// `None`: as large as the disk
+    pub maximum_size: Option<u64>,
+    pub autoextend_size: u64,
+    pub data_free: u64,
+    pub status: &'static str,
+}
+
 /// `HA_ADMIN_…`: how CHECK TABLE and its kind ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i8)]
@@ -723,6 +778,43 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
         _sdi: Option<&[u8]>,
     ) -> HaResult<()> {
         Ok(())
+    }
+    /// `alter_tablespace` is there.
+    fn has_tablespaces(&self) -> bool {
+        false
+    }
+    /// `is_valid_tablespace_name`; it tells what is wrong.
+    fn is_valid_tablespace_name(&self, _thd: &mut Thd, _command: TsCommand, _name: &str) -> bool {
+        true
+    }
+    /// `get_tablespace_filename_ext`
+    fn tablespace_filename_ext(&self) -> &'static str {
+        ""
+    }
+    /// `alter_tablespace`: `old` and `new` are tablespaces of the dictionary, and the engine writes its private data into `new`.
+    fn alter_tablespace(
+        &self,
+        _thd: &mut Thd,
+        _info: &AlterTablespace,
+        _old: Option<&dyn std::any::Any>,
+        _new: Option<&mut dyn std::any::Any>,
+    ) -> HaResult<()> {
+        Err(HA_ADMIN_NOT_IMPLEMENTED)
+    }
+    /// `get_tablespace_statistics`; `None`: the engine has no such tablespace.
+    fn tablespace_statistics(&self, _name: &str, _tablespace: &dyn std::any::Any) -> Option<HaTablespaceStatistics> {
+        None
+    }
+    /// `handler::discard_or_import_tablespace`: of the whole table `dd_table`, or of its partitions with these numbers.
+    fn discard_or_import_tablespace(
+        &self,
+        _thd: &mut Thd,
+        _name: &str,
+        _dd_table: &mut dyn std::any::Any,
+        _discard: bool,
+        _partitions: &[u32],
+    ) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
     fn drop_database(&self, _path: &str) {}
     /// `handler::check_if_supported_inplace_alter`. `old` and `new` are the dictionary's objects.

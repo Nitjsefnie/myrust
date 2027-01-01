@@ -13,7 +13,7 @@ use crate::sql_parse::Command;
 use crate::table::{TableName, table_name};
 use crate::thread_tables::{close_thread_tables, forget_used_tables, lock_tables, open_tables};
 use errors::*;
-use handler::{ExternalLock, MdlType, Table, TableCategory, ThrLockType};
+use handler::{ExternalLock, HA_CAN_EXPORT, HaExtra, MdlType, Table, TableCategory, ThrLockType};
 use item::{Items, OpenTables};
 use parser::{LockOption, Statement, TableIdent, TableLock};
 use query::{Lex, NewTable, Resolver, same_table_name};
@@ -192,6 +192,10 @@ pub fn flush_and_lock(thd: &mut Thd, tables: &[TableIdent]) -> Result<(), Report
         let name = table_name(thd, ident)?;
         tdc_remove_table(&name.db, &name.table_name);
     }
+    lock_for_reading(thd, tables)
+}
+
+fn lock_for_reading(thd: &mut Thd, tables: &[TableIdent]) -> Result<(), Reported> {
     let lock_one = |ident: &TableIdent| TableLock {
         table_ident: ident.clone(),
         opt_table_alias: None,
@@ -200,6 +204,32 @@ pub fn flush_and_lock(thd: &mut Thd, tables: &[TableIdent]) -> Result<(), Report
     lock(thd, tables.iter().map(lock_one).collect(), true, true)?;
     thd.variables.option_bits |= OPTION_TABLE_LOCK;
     Ok(())
+}
+
+/// `flush_tables_for_export`
+pub fn flush_tables_for_export(thd: &mut Thd, tables: &[TableIdent]) -> Result<(), Reported> {
+    lock_for_reading(thd, tables)?;
+    let mut locked = std::mem::take(&mut thd.slot::<LockedTables>().tables);
+    let mut done = Ok(());
+    let can_export = |thd: &Thd, t: &Table| t.file.table_flags(thd) & HA_CAN_EXPORT != 0;
+    for table in locked.iter_mut().filter_map(|t| t.table.as_mut().ok()) {
+        if !can_export(thd, table) {
+            done = Err(thd.my_error(ER_ILLEGAL_HA, &[(&table.share.table_name).into()]));
+            break;
+        }
+    }
+    for table in locked.iter_mut().filter_map(|t| t.table.as_mut().ok()) {
+        if done.is_ok()
+            && let Err(e) = table.file.extra(HaExtra::Export)
+        {
+            done = Err(table.print_error(thd, e));
+        }
+    }
+    thd.slot::<LockedTables>().tables = locked;
+    if done.is_err() {
+        unlock_locked_tables(thd);
+    }
+    done
 }
 
 /// `lock_tables_open_and_lock_tables`: adds tables to the list. `is_base_table`: neither a view nor a temporary table is meant.
