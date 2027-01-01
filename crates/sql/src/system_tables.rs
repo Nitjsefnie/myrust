@@ -20,6 +20,7 @@ use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
 use errors::ER_LOG_PRINTF_MSG;
 use handler::{FieldType, Handlerton};
 use perfschema::{StFieldInfo, StSchemaTable, schema_tables};
+use session::charset::UTF8MB3_GENERAL_CI;
 use session::{GLOBAL, Reported, Thd};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -208,6 +209,8 @@ const NON_DD_BASED: [&str; 7] = [
 /// `create_system_views`. A view that asks for something that is not ported is told of in the log.
 fn create_system_views(non_dd_based: bool) {
     let mut thd = new_bootstrap_session(true);
+    thd.variables.character_set_client = UTF8MB3_GENERAL_CI;
+    thd.variables.collation_connection = UTF8MB3_GENERAL_CI;
     let name_of = |statement: &str| {
         let name = statement.split("VIEW information_schema.").nth(1);
         let name = name.and_then(|s| s.split(' ').next());

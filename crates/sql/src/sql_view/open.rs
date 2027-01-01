@@ -45,7 +45,7 @@ pub fn open_view(r: &mut Resolver, table: TableId, view: &View) -> Result<(), Re
         definer_host: view.definer_host.as_bytes().into(),
         is_system_view: is_system_view_name(&String::from_utf8_lossy(&db), &view.name),
     };
-    in_db(r, &db, |r| {
+    as_made(r, &db, view, |r| {
         let (text, select) = parse_view(r.thd, view)?;
         r.contextualize_view(table, reference, select, text.into())
     })?;
@@ -73,18 +73,25 @@ pub fn open_view(r: &mut Resolver, table: TableId, view: &View) -> Result<(), Re
     Ok(())
 }
 
-/// Runs `f` with the database of the view as the current one.
-fn in_db<R>(r: &mut Resolver, db: &[u8], f: impl FnOnce(&mut Resolver) -> R) -> R {
+/// Runs `f` with the database of the view as the current one, and the character sets of the client that made it: its texts have them.
+fn as_made<R>(r: &mut Resolver, db: &[u8], view: &View, f: impl FnOnce(&mut Resolver) -> R) -> R {
+    let collation = |id: u64| u16::try_from(id).ok().map(CollationId).filter(|id| id.get().is_some());
     let current = r.thd.db().cloned();
     r.thd.set_db(Some(Arc::from(db)));
+    let vars = &mut r.thd.variables;
+    let saved = (vars.character_set_client, vars.collation_connection);
+    vars.character_set_client = collation(view.client_collation_id).unwrap_or(saved.0);
+    vars.collation_connection = collation(view.connection_collation_id).unwrap_or(saved.1);
     let result = f(r);
+    let vars = &mut r.thd.variables;
+    (vars.character_set_client, vars.collation_connection) = saved;
     r.thd.set_db(current);
     result
 }
 
 /// The query of the view with its names resolved, as a statement of its own.
 pub fn resolve_view(r: &mut Resolver, view: &View) -> Result<(), Reported> {
-    let block = in_db(r, view.schema_ref.as_bytes(), |r| {
+    let block = as_made(r, view.schema_ref.as_bytes(), view, |r| {
         let (text, select) = parse_view(r.thd, view)?;
         r.lex.text = text.into();
         r.lex.parsing_system_view = is_system_view_name(&view.schema_ref, &view.name);
@@ -101,16 +108,8 @@ pub fn resolve_view(r: &mut Resolver, view: &View) -> Result<(), Reported> {
     r.prepare_expression(unit, 0, 0)
 }
 
-/// The definition as a tree, with the text in which its positions count. It is read as the client that made the view wrote.
+/// The definition as a tree, with the text in which its positions count.
 fn parse_view(thd: &mut Thd, view: &View) -> Result<(Box<[u8]>, PtSelectStmt), Reported> {
-    let collation = |id: u64| u16::try_from(id).ok().map(CollationId).filter(|id| id.get().is_some());
-    let saved = (thd.variables.character_set_client, thd.variables.collation_connection);
-    if let Some(client) = collation(view.client_collation_id) {
-        thd.variables.character_set_client = client;
-    }
-    if let Some(connection) = collation(view.connection_collation_id) {
-        thd.variables.collation_connection = connection;
-    }
     let parsed = with_parse_mode(thd, |thd| {
         let options = parser_options(thd)?;
         // The conditions of the statement stay.
@@ -119,7 +118,6 @@ fn parse_view(thd: &mut Thd, view: &View) -> Result<(Box<[u8]>, PtSelectStmt), R
         thd.da().conditions.splice(0..0, conditions);
         parsed
     });
-    (thd.variables.character_set_client, thd.variables.collation_connection) = saved;
     let (parsed, _) = parsed?;
     let text = parsed.cpp.text(&view.definition).into();
     match parsed.statement {
