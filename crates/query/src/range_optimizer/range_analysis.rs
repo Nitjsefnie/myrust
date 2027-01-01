@@ -5,6 +5,7 @@
 //! Not here: spatial operators, members of JSON arrays.
 
 use super::tree::*;
+use crate::opt_hints::OptHints;
 use crate::Resolver;
 use crate::sql_optimizer::Optimizer;
 use errors::{ER_CAPACITY_EXCEEDED, ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER};
@@ -633,7 +634,10 @@ impl Resolver<'_> {
         let share = &self.tables[table].share;
         let usable = |i: &u32| {
             let key = &share.keys[*i as usize];
-            keys_to_use >> i & 1 != 0 && key.flags & (handler::HA_FULLTEXT | handler::HA_SPATIAL) == 0
+            let forbidden = || self.lex.hint_key_state(self.thd, table, *i, OptHints::NoRange, 0);
+            keys_to_use >> i & 1 != 0
+                && key.flags & (handler::HA_FULLTEXT | handler::HA_SPATIAL) == 0
+                && !forbidden()
         };
         let keys: Vec<u32> = (0..share.keys.len() as u32).filter(usable).collect();
         if keys.is_empty() {

@@ -505,7 +505,7 @@ impl Optimizer<'_, '_> {
             self.r.items_context().cast_incompatible_args(cond)?;
         }
         self.optimize_distinct_group_order()?;
-        let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 {
+        let mut no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 {
             0
         } else {
             usize::MAX
@@ -536,6 +536,15 @@ impl Optimizer<'_, '_> {
             }
             let (expression, block) = (self.expression, self.block);
             return Ok(self.r.attach_having_and_limit(expression, block, &self.j, path));
+        }
+        // FORCE INDEX FOR ORDER BY or GROUP BY: the rows have to come as the index has them.
+        if !self.j.plan_is_const() {
+            let first = &self.r.lex[self.j.tabs[self.j.best_ref[self.j.const_tables]].table()];
+            if first.force_index_order && !self.j.order.is_empty()
+                || first.force_index_group && !self.j.group_list.is_empty()
+            {
+                no_jbuf_after = 0;
+            }
         }
         let mut simple_sort = true;
         for i in self.j.const_tables..self.j.tables {

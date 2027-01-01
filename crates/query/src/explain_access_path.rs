@@ -680,11 +680,11 @@ impl<'a> ExplainPaths<'a> {
                 let share = self.tables[scan.table].share.clone();
                 let parts = &share.keys[scan.index as usize].key_part;
                 let (ranges, list) = self.ranges(scan.table, parts, &scan.ranges);
-                let access = match scan.uses_mrr {
+                let access = match scan.reads_by_position() {
                     true => "range scan (Multi-Range Read)",
                     false => "range scan",
                 };
-                if scan.uses_mrr {
+                if scan.reads_by_position() {
                     obj.add(*b"multi_range_read", JsonDom::Boolean(true));
                 }
                 self.index_info(
@@ -723,6 +723,27 @@ impl<'a> ExplainPaths<'a> {
                     None,
                     *reverse,
                 )
+            }
+            AccessPathKind::Mrr { table, lookup, .. } => {
+                let key = lookup.key.expect("it looks keys up");
+                let what = self.index_info(
+                    obj,
+                    (*table, key, lookup.key_parts as usize, lookup.index_condition),
+                    ("multi_range_read", "Multi-range", "lookup"),
+                    Some((lookup, false)),
+                    None,
+                    false,
+                );
+                obj.add(*b"multi_range_read", JsonDom::Boolean(true));
+                what
+            }
+            AccessPathKind::BkaJoin(b) => {
+                let kind_text = join_type_text(b.kind);
+                access(obj, "join");
+                obj.add(*b"join_type", string(kind_text));
+                obj.add(*b"join_algorithm", string("batch_key_access"));
+                children.extend([Child::described(&b.outer, "Batch input rows"), Child::new(&b.inner)]);
+                format!("Batched key access {kind_text}")
             }
             AccessPathKind::Alternative {
                 child,

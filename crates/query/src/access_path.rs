@@ -11,7 +11,7 @@ use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_tmp_table::TempTableParam;
 use crate::table_function::{TableFunctionIterator, TableFunctionJson};
 use item::{ItemId, OpenTables, QueryBlockId, QueryExpressionId, TableId};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -137,6 +137,14 @@ pub enum AccessPathKind {
         inner: Box<AccessPath>,
         kind: JoinKind,
     },
+    /// `BKA_JOIN`: batched key access.
+    BkaJoin(Box<BkaJoinPath>),
+    /// `MRR`: the inner table of a batched join.
+    Mrr {
+        table: TableId,
+        lookup: Box<IndexLookup>,
+        batch: Rc<RefCell<BkaBatch>>,
+    },
     /// The rows of `inner` are put into the hash table.
     HashJoin {
         outer: Box<AccessPath>,
@@ -145,6 +153,17 @@ pub enum AccessPathKind {
         equalities: Vec<HashJoinCondition>,
         extra_conditions: Vec<ItemId>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct BkaJoinPath {
+    pub outer: AccessPath,
+    pub inner: AccessPath,
+    pub kind: JoinKind,
+    pub mrr_length_per_rec: usize,
+    pub rec_per_key: f64,
+    /// What the two iterators share.
+    pub batch: Rc<RefCell<BkaBatch>>,
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +313,19 @@ impl AccessPath {
             pruned_tables: Vec::new(),
         };
         AccessPath::without_cost(kind, 0.0)
+    }
+
+    /// `NewZeroRowsAccessPath` in place of `child`.
+    pub fn pruned(child: AccessPath, cause: &'static str) -> AccessPath {
+        let mut pruned_tables = Vec::new();
+        child.used_tables(&mut pruned_tables);
+        AccessPath::without_cost(AccessPathKind::ZeroRows { cause, pruned_tables }, 0.0)
+    }
+
+    /// `NewMRRAccessPath`
+    pub fn mrr(table: TableId, lookup: IndexLookup) -> AccessPath {
+        let (lookup, batch) = (Box::new(lookup), Default::default());
+        AccessPath::new(AccessPathKind::Mrr { table, lookup, batch }, -1.0)
     }
 
     /// `NewZeroRowsAggregatedAccessPath`
@@ -560,7 +592,6 @@ impl AccessPath {
                 if *join_type == JoinType::EqRef {
                     return Box::new(EqRefIterator {
                         inner,
-                        key_err: true,
                         first: true,
                         null_flags: Vec::new(),
                     });
@@ -606,6 +637,23 @@ impl AccessPath {
             AccessPathKind::NestedLoopJoin { outer, inner, kind } => {
                 Box::new(NestedLoopIterator::new(make(outer), make(inner), *kind))
             }
+            AccessPathKind::BkaJoin(b) => {
+                let mut buffered = Vec::new();
+                b.outer.buffered_tables(&mut buffered);
+                let mut batch = b.batch.borrow_mut();
+                batch.outer_tables = b.outer.collect_tables(lex, tables).except_buffered(&buffered);
+                batch.kind = Some(b.kind);
+                drop(batch);
+                Box::new(BkaIterator::new(
+                    make(&b.outer),
+                    make(&b.inner),
+                    b,
+                    self.single_row_lookups(),
+                ))
+            }
+            AccessPathKind::Mrr { table, lookup, batch } => {
+                Box::new(MultiRangeRowIterator::new(*table, (**lookup).clone(), batch.clone()))
+            }
             AccessPathKind::HashJoin {
                 outer,
                 inner,
@@ -623,11 +671,13 @@ impl AccessPath {
                 *kind,
                 equalities.clone(),
                 extra_conditions.clone(),
+                self.single_row_lookups(),
             )),
             AccessPathKind::Sort { child, filesort } => Box::new(SortingIterator::new(
                 make(child),
                 filesort.clone(),
                 child.num_output_rows,
+                self.single_row_lookups(),
             )),
             AccessPathKind::Weedout {
                 child,
@@ -654,6 +704,7 @@ impl AccessPath {
                     a.child.collect_tables(lex, tables),
                     join.slices.clone(),
                     a.rollup.clone(),
+                    self.single_row_lookups(),
                 ))
             }
             AccessPathKind::Window(w) => {
@@ -763,6 +814,7 @@ impl AccessPath {
             AccessPathKind::TableScan { table }
             | AccessPathKind::IndexScan { table, .. }
             | AccessPathKind::IndexLookup { table, .. }
+            | AccessPathKind::Mrr { table, .. }
             | AccessPathKind::UnqualifiedCount { table }
             | AccessPathKind::ConstTable { table } => out.push(*table),
             AccessPathKind::RemoveDuplicatesOnIndex { child, inner, .. } => {
@@ -772,6 +824,10 @@ impl AccessPath {
             AccessPathKind::NestedLoopJoin { outer, inner, .. } | AccessPathKind::HashJoin { outer, inner, .. } => {
                 outer.used_tables(out);
                 inner.used_tables(out);
+            }
+            AccessPathKind::BkaJoin(b) => {
+                b.outer.used_tables(out);
+                b.inner.used_tables(out);
             }
             AccessPathKind::IndexRangeScan(scan) => out.push(scan.table),
             AccessPathKind::ZeroRows { pruned_tables, .. } => out.extend(pruned_tables),
@@ -798,9 +854,93 @@ impl AccessPath {
         }
     }
 
+    /// `WalkAccessPaths` down to what is materialized: `see` tells whether to go on below a path.
+    fn walk<'a>(&'a self, see: &mut impl FnMut(&'a AccessPath) -> bool) {
+        if !see(self) {
+            return;
+        }
+        match &self.kind {
+            AccessPathKind::Filter { child, .. }
+            | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Weedout { child, .. }
+            | AccessPathKind::Sort { child, .. } => child.walk(see),
+            AccessPathKind::Alternative { child, table_scan, .. } => {
+                child.walk(see);
+                table_scan.walk(see);
+            }
+            AccessPathKind::RemoveDuplicatesOnIndex { child, inner, .. } => {
+                child.walk(see);
+                inner.iter().for_each(|i| i.walk(see));
+            }
+            AccessPathKind::NestedLoopJoin { outer, inner, .. } | AccessPathKind::HashJoin { outer, inner, .. } => {
+                outer.walk(see);
+                inner.walk(see);
+            }
+            AccessPathKind::BkaJoin(b) => {
+                b.outer.walk(see);
+                b.inner.walk(see);
+            }
+            AccessPathKind::Aggregate(a) => a.child.walk(see),
+            _ => {}
+        }
+    }
+
+    /// `CollectSingleRowIndexLookups`
+    fn single_row_lookups(&self) -> SingleRowLookups {
+        let mut found = Vec::new();
+        self.walk(&mut |path| {
+            if let AccessPathKind::IndexLookup {
+                table,
+                lookup,
+                join_type: JoinType::EqRef,
+                ..
+            } = &path.kind
+                && !lookup.disable_cache
+            {
+                found.push((*table, lookup.key_err.clone()));
+            }
+            true
+        });
+        SingleRowLookups(found)
+    }
+
+    /// `GetPrunedTables`: the tables that are not read, since there is no row.
+    pub(crate) fn pruned_tables(&self, out: &mut Vec<TableId>) {
+        self.walk(&mut |path| {
+            if let AccessPathKind::ZeroRows { pruned_tables, .. } = &path.kind {
+                out.extend(pruned_tables);
+            }
+            true
+        });
+    }
+
+    /// What the table read by many ranges below this path (`FindSingleAccessPathOfType`) shares with the join.
+    pub(crate) fn mrr_batch(&self) -> Option<Rc<RefCell<BkaBatch>>> {
+        let mut found = None;
+        self.walk(&mut |path| {
+            if let AccessPathKind::Mrr { batch, .. } = &path.kind {
+                found = Some(batch.clone());
+            }
+            !matches!(path.kind, AccessPathKind::BkaJoin(_))
+        });
+        found
+    }
+
+    /// `ContainsAnyMRRPaths`
+    pub(crate) fn contains_mrr(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |path| {
+            found |= matches!(path.kind, AccessPathKind::Mrr { .. });
+            true
+        });
+        found
+    }
+
     /// The tables whose rows come out of a join buffer, with their positions.
     fn buffered_tables(&self, out: &mut Vec<TableId>) {
         match &self.kind {
+            AccessPathKind::BkaJoin(b) => b.outer.used_tables(out),
             AccessPathKind::HashJoin { outer, inner, .. } => {
                 inner.used_tables(out);
                 outer.buffered_tables(out);

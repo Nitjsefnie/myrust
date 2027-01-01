@@ -27,7 +27,7 @@ impl Resolver<'_> {
         let all = |path: &AccessPath| self.estimate_row_accesses(path, num_evaluations, NO_LIMIT);
         let on = |path: &AccessPath, limit| self.estimate_row_accesses(path, num_evaluations, limit);
         match &path.kind {
-            K::TableScan { table } | K::IndexLookup { table, .. } | K::ConstTable { table } => {
+            K::TableScan { table } | K::IndexLookup { table, .. } | K::Mrr { table, .. } | K::ConstTable { table } => {
                 self.rows_of_table(*table, path.num_output_rows, num_evaluations, limit)
             }
             K::IndexRangeScan(scan) => self.rows_of_table(scan.table, path.num_output_rows, num_evaluations, limit),
@@ -77,6 +77,7 @@ impl Resolver<'_> {
                 let times = num_evaluations * limit.min(child.num_output_rows);
                 on(child, limit) + self.estimate_row_accesses(inner, times, NO_LIMIT)
             }
+            K::BkaJoin(b) => all(&b.outer) + all(&b.inner),
             K::HashJoin {
                 outer,
                 inner,

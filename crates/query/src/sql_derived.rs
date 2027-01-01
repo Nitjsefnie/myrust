@@ -5,6 +5,7 @@
 //! Queries in FROM: derived tables, views and common table expressions. One without groups, limits and the like becomes part of the query
 //! around it (`merge_derived`); the rows of any other fill a table before they are read.
 
+use crate::opt_hints::OptHints;
 use crate::optimizer_switch::*;
 use crate::sql_base::MarkColumns;
 use crate::sql_lex::*;
@@ -354,7 +355,7 @@ impl Resolver<'_> {
         if self.lex[table].algorithm() == ViewAlgorithm::Undefined {
             let may = self.lex[table].is_view || self.lex[block].allow_merge_derived;
             let wanted = may && self.merge_heuristic(expression);
-            if !wanted || !self.thd.optimizer_switch(OPTIMIZER_SWITCH_DERIVED_MERGE) {
+            if !wanted || !(self.lex).hint_table_state(self.thd, table, OptHints::DerivedMerge, OPTIMIZER_SWITCH_DERIVED_MERGE) {
                 return Ok(false);
             }
         }
@@ -762,7 +763,8 @@ impl Resolver<'_> {
         });
         let global = self.lex.global_parameters(expression);
         let has_limit = |&b: &QueryBlockId| self.lex[b].select_limit.is_some() || self.lex[b].offset_limit.is_some();
-        self.thd.optimizer_switch(OPTIMIZER_SWITCH_DERIVED_CONDITION_PUSHDOWN)
+        let (hint, switch) = (OptHints::DerivedConditionPushdown, OPTIMIZER_SWITCH_DERIVED_CONDITION_PUSHDOWN);
+        self.lex.hint_table_state(self.thd, table, hint, switch)
             && !e.query_blocks.iter().chain([&global]).any(has_limit)
             && !self.lex.is_inner_table_of_outer_join(table)
             && !shared

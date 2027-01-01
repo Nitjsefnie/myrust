@@ -8,8 +8,9 @@ use super::{Optimizer, OrderedIndexUsage};
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
 use crate::opt_costmodel::TableCosts;
 use crate::optimizer_switch::*;
+use crate::range_optimizer::{RangeRequest, RangeResult};
 use crate::sql_opt_exec_shared::*;
-use crate::{Order, OrderDirection};
+use crate::{AccessPath, AccessPathKind, Order, OrderDirection};
 use handler::*;
 use item::*;
 use session::Reported;
@@ -34,6 +35,7 @@ struct Cheaper {
     key: u32,
     direction: i32,
     select_limit: u64,
+    used_key_parts: u32,
 }
 
 impl Optimizer<'_, '_> {
@@ -492,6 +494,10 @@ impl Optimizer<'_, '_> {
             _ => {}
         }
         let covering = self.r.lex[table].covering_keys;
+        let own_direction = list[0].direction;
+        let is_forced_for_all = self.r.lex[table].force_index;
+        // A range that is made here; the one of before stays if the order has to be made by sorting all the same.
+        let mut new_range = None;
         let mut set_up_ref = false;
         let mut changed_key = None;
         let (mut direction, mut used_parts) = (0, 0);
@@ -502,13 +508,14 @@ impl Optimizer<'_, '_> {
                 if covering >> key & 1 != 0 {
                     usable &= covering;
                 }
-                // shortcut: MySQL makes the range anew for a key that begins alike and has the order, do so when a plan asks for it.
-                let subkey = match is_range {
-                    true => None,
-                    false => self.test_if_subkey(&list, tab, key, ref_key_parts, usable),
-                };
-                if let Some(new) = subkey {
+                if let Some(new) = self.test_if_subkey(&list, tab, key, ref_key_parts, usable) {
                     set_up_ref = join_type == JoinType::Ref;
+                    if !set_up_ref && !no_changes {
+                        new_range = self.range_of_key(tab, new, own_direction, (false, is_forced_for_all))?;
+                        if new_range.is_none() {
+                            return Ok((false, ref_key));
+                        }
+                    }
                     (ref_key, changed_key) = (Some(new), Some(new));
                 }
             }
@@ -524,7 +531,13 @@ impl Optimizer<'_, '_> {
         if ref_key.is_none() || direction <= 0 {
             let hint = ref_key.filter(|_| !(direction == 0 && join_type == JoinType::IndexScan));
             let mut cheaper = None;
-            if self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX) || ref_key.is_none() {
+            let t = &self.r.lex[table];
+            let is_forced = t.force_index
+                || match which == Which::Group && self.j.grouped {
+                    true => t.force_index_group,
+                    false => t.force_index_order,
+                };
+            if self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX) || is_forced || ref_key.is_none() {
                 cheaper = self.test_if_cheaper_ordering(tab, which, &list, usable, hint, select_limit);
             }
             match cheaper {
@@ -536,39 +549,75 @@ impl Optimizer<'_, '_> {
                     let clustered = c.key == self.r.tables[table].share.primary_key
                         && self.r.tables[table].file.primary_key_is_clustered();
                     new_limit = c.select_limit;
-                    if new_limit >= self.stats_records(tab) && join_type == JoinType::All && more_tables && !clustered {
+                    let reads_all = new_limit >= self.stats_records(tab) && join_type == JoinType::All;
+                    if !is_forced && reads_all && more_tables && !clustered {
                         return Ok((false, Some(c.key)));
                     }
+                    let t = &mut self.j.tabs[tab];
+                    if (t.quick.keys & !t.quick_order_tested) >> c.key & 1 != 0 && ref_key != Some(c.key) {
+                        t.quick_order_tested |= 1 << c.key;
+                        new_range = self.range_of_key(tab, c.key, own_direction, (true, is_forced_for_all))?;
+                    }
                     (best_key, changed_key, direction, set_up_ref) = (Some(c.key), Some(c.key), c.direction, false);
-                    let _ = used_parts;
-                    used_parts = u32::MAX;
+                    used_parts = c.used_key_parts;
                 }
             }
         }
         if best_key.is_none() && is_range && direction < 0 && skip_quick {
             return Ok((false, ref_key));
         }
-        if !no_changes {
-            if best_key.is_some() {
-                self.j.tabs[tab].range_scan = None;
-            } else if let Some(path) = &mut self.j.tabs[tab].range_scan
-                && let crate::AccessPathKind::IndexRangeScan(scan) = &mut path.kind
-            {
-                let own = self.r.tables[table].share.keys[scan.index as usize].user_defined_key_parts;
-                scan.using_extended_key_parts = used_parts > own.into();
-                (scan.reverse, scan.sorted) = (direction < 0, true);
+        if direction < 0
+            && new_range.is_none()
+            && let Some(range) = self.j.tabs[tab].index_range()
+        {
+            let is_known = self.j.tabs[tab].quick.keys >> range.index & 1 != 0;
+            if range.reverse || !is_known {
+                return Ok((range.reverse, best_key.or(ref_key)));
             }
+        }
+        if !no_changes {
             if let Some(key) = changed_key.filter(|_| set_up_ref) {
                 let first = self.j.tabs[tab].keyuse.unwrap();
                 let first = self.uses_of(first).find(|&i| self.j.keyuses[i].key == key).unwrap();
                 self.create_ref_for_key(tab, first, self.j.tabs[tab].prefix_tables)?;
                 self.j.tabs[tab].pos_mut().filter_effect = COND_FILTER_STALE;
-            } else if let Some(key) = best_key {
+                // `can_switch_from_ref_to_range`
+                new_range = self.range_of_key(tab, key, own_direction, (false, true))?;
+                let longer = new_range.as_ref().is_some_and(|path| match &path.kind {
+                    AccessPathKind::IndexRangeScan(range) => self.range_uses_more_than_ref(tab, range),
+                    _ => false,
+                });
+                match longer {
+                    true => best_key = Some(key),
+                    false => new_range = None,
+                }
+            }
+            if let Some(key) = best_key {
                 let t = &mut self.j.tabs[tab];
-                t.lookup.key = None;
-                t.lookup.key_parts = 0;
-                (t.index, t.join_type) = (key, JoinType::IndexScan);
+                (t.lookup.key, t.lookup.key_parts) = (None, 0);
+                if covering >> key & 1 == 0 {
+                    self.r.tables[table].set_keyread(false);
+                }
+                if new_range.is_none() {
+                    t.range_scan = None;
+                    (t.index, t.join_type) = (key, JoinType::IndexScan);
+                }
                 t.pos_mut().filter_effect = COND_FILTER_STALE;
+            }
+            if new_range.is_some() {
+                let t = &mut self.j.tabs[tab];
+                (t.range_scan, t.join_type, t.use_quick) = (new_range, JoinType::Range, QuickType::Range);
+                t.pos_mut().filter_effect = COND_FILTER_STALE;
+            }
+            if self.j.tabs[tab].range_scan.is_some() {
+                if direction < 0 {
+                    self.reverse_range(tab, used_parts);
+                    self.j.tabs[tab].pos_mut().filter_effect = COND_FILTER_STALE;
+                } else if let Some(path) = &mut self.j.tabs[tab].range_scan
+                    && let AccessPathKind::IndexRangeScan(scan) = &mut path.kind
+                {
+                    scan.sorted = true;
+                }
             }
             let records = self.stats_records(tab);
             let t = &mut self.j.tabs[tab];
@@ -585,6 +634,34 @@ impl Optimizer<'_, '_> {
             }
         }
         Ok((true, best_key.or(ref_key)))
+    }
+
+    /// A range of this key alone, for the order it has; `force_quick_range`, `ignore_table_scan`: see there.
+    fn range_of_key(
+        &mut self,
+        tab: usize,
+        key: u32,
+        direction: OrderDirection,
+        (force_quick_range, ignore_table_scan): (bool, bool),
+    ) -> Result<Option<Box<AccessPath>>, Reported> {
+        let cond = self.j.tabs[tab].condition;
+        let request = RangeRequest {
+            tab,
+            keys_to_use: 1 << key,
+            prev_tables: 0,
+            read_tables: 0,
+            limit: match self.j.calc_found_rows {
+                true => HA_POS_ERROR,
+                false => self.r.lex[self.expression].select_limit_cnt,
+            },
+            force_quick_range,
+            direction,
+            ignore_table_scan,
+        };
+        Ok(match self.test_quick_select(request, cond)? {
+            RangeResult::Path(path) => Some(path),
+            _ => None,
+        })
     }
 
     /// The same for a table that is read alone: the key and its direction.
@@ -617,6 +694,7 @@ impl Optimizer<'_, '_> {
         let rows = table_records as f64;
         let group = which == Which::Group && self.j.grouped;
         let has_limit = select_limit != HA_POS_ERROR;
+        let forced = self.r.lex[table].force_index_order;
         let mut limit = select_limit;
         let read_time = t.pos().read_cost;
         let mut fanout = 1.0;
@@ -647,7 +725,7 @@ impl Optimizer<'_, '_> {
             }
             let is_covering =
                 covering >> key & 1 != 0 || key == open.share.primary_key && open.file.primary_key_is_clustered();
-            if !(is_covering || limit != HA_POS_ERROR || ref_key.is_none() && group) {
+            if !(is_covering || limit != HA_POS_ERROR || ref_key.is_none() && (group || forced)) {
                 continue;
             }
             let info = &open.share.keys[key as usize];
@@ -681,7 +759,7 @@ impl Optimizer<'_, '_> {
             let per_key = open.records_per_key(key, user_parts as usize - 1).max(1.0);
             let scan_time = limit as f64 / per_key * open.page_read_cost(per_key).min(open.table_scan_cost());
             let scans = matches!(t.join_type, JoinType::All | JoinType::IndexScan);
-            if !(scans && (is_covering || group) || scan_time < read_time) {
+            if !(scans && (is_covering || group || forced) || scan_time < read_time) {
                 continue;
             }
             let refkey_limit = match ref_key {
@@ -705,6 +783,7 @@ impl Optimizer<'_, '_> {
                     key,
                     direction: order.direction,
                     select_limit: if has_limit { limit } else { table_records },
+                    used_key_parts: order.used_key_parts,
                 };
                 best = Some((found, is_covering, user_parts, table_records));
             }

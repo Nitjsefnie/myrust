@@ -60,6 +60,11 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     };
     resolver.new_top_level_query()?;
     let mut cmd = make_cmd(&mut resolver)?;
+    let mut hints = resolver.lex.opt_hints_global.take();
+    if let Some(hints) = &mut hints {
+        hints.update_vars(resolver.thd);
+    }
+    resolver.lex.opt_hints_global = hints;
     let changes = cmd.is_data_change_stmt();
     let is_ignore = changes && resolver.lex.ignore;
     let thd = &mut *resolver.thd;
@@ -82,6 +87,9 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     }
     let result = statement_ends(thd, result);
     close_thread_tables(thd, resolver.tables);
+    if let Some(hints) = &mut resolver.lex.opt_hints_global {
+        hints.restore_vars(thd);
+    }
     result
 }
 

@@ -671,7 +671,9 @@ impl Resolver<'_> {
         self.lex[select].qualify_cond = self.itemize_clause(pc, node.opt_qualify_clause, ParsingContext::Qualify)?;
         self.lex[select].parsing_place = ParsingContext::None;
         self.end_of_block(pc);
-        self.lex[select].opt_hints = node.opt_hints;
+        if let Some(hints) = &node.opt_hints {
+            self.contextualize_hints(select, hints);
+        }
         Ok(())
     }
 

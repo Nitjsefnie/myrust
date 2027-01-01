@@ -8,6 +8,7 @@ mod semijoin;
 
 pub(crate) use semijoin::tmptable_costs;
 
+use crate::opt_hints::OptHints;
 use crate::filtering_effect::{COND_FILTER_ALLPASS, Filtering};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
 use crate::optimizer_switch::*;
@@ -720,7 +721,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         let table = self.o.j.tabs[tab].table();
         let disable_jbuf = disable_jbuf
             || idx == self.o.j.const_tables
-            || !self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
+            || !self.o.r.lex.hint_table_state(self.o.r.thd, table, OptHints::Bnl, OPTIMIZER_SWITCH_BNL)
             || self.o.has_lateral();
         let mut found_condition = false;
         let no_index = self.o.r.tables[table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0;
@@ -753,7 +754,8 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             range.index == u.key && used >= t.quick.key_parts[u.key as usize]
         });
         let on_index = scan_on_index && covering && best.is_some() && t.range_scan.is_none();
-        let ref_is_better = rows_fetched < found as f64 && read_cost <= scan_time || same_key || on_index;
+        let is_forced = self.o.r.lex[table].force_index && best.is_some() && t.range_scan.is_none();
+        let ref_is_better = rows_fetched < found as f64 && read_cost <= scan_time || same_key || on_index || is_forced;
         if !ref_is_better {
             let (scan_cost, rows) = self.calculate_scan_cost(tab, idx, prefix_rowcount, found_condition, disable_jbuf);
             let total = scan_cost + row_evaluate_cost(prefix_rowcount * rows);

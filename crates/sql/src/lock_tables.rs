@@ -123,6 +123,7 @@ pub fn give_back(thd: &mut Thd, mut table: Box<Table>) -> Option<Box<Table>> {
     if !thd.under_lock_tables {
         return Some(table);
     }
+    table.close_clones(thd);
     let user = address_of(&table);
     let tables = &mut thd.slot::<LockedTables>().tables;
     let Some(locked) = tables

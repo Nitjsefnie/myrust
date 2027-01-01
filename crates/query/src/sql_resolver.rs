@@ -397,10 +397,12 @@ impl Resolver<'_> {
             if let Some(percentage) = self.lex[t].sampling_percentage {
                 self.validate_tablesample(percentage)?;
             }
-            if self.has_table(t) {
+            let is_hinted = self.lex[t].opt_hints_table.is_none() && self.adjust_table_hints(block, t);
+            if self.has_table(t) && !is_hinted {
                 self.process_index_hints(t)?;
             }
         }
+        self.check_unresolved_hints(block);
         self.lex[block].leaf_tables = leaves;
         Ok(())
     }
@@ -455,7 +457,6 @@ impl Resolver<'_> {
                 .thd
                 .my_error(ER_WRONG_USAGE, &["USE INDEX".into(), "FORCE INDEX".into()]));
         }
-        // shortcut: FORCE chooses the keys as USE does; that a scan of the table costs more then (`force_index`) is not known to the planner.
         let of = |i: usize| {
             let named = used[i] | forced[i];
             let allowed = if named != 0 || uses_none[i] { named } else { !0 };
@@ -467,6 +468,8 @@ impl Resolver<'_> {
             r.keys_in_use_for_group_by,
             r.keys_in_use_for_order_by,
         ) = (of(0), of(1), of(2));
+        (r.force_index_group, r.force_index_order) = (forced[1] != 0, forced[2] != 0);
+        r.force_index = is_named(&forced);
         r.covering_keys = share.keys_for_keyread & r.keys_in_use_for_query;
         r.merge_keys = 0;
         Ok(())

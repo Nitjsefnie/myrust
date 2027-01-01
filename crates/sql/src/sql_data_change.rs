@@ -264,6 +264,7 @@ pub fn check_sql_safe_update(r: &mut Resolver) -> Result<(), Reported> {
             AccessPathKind::NestedLoopJoin { outer, inner, .. } | AccessPathKind::HashJoin { outer, inner, .. } => {
                 is_full_scan(lex, outer) || is_full_scan(lex, inner)
             }
+            AccessPathKind::BkaJoin(b) => is_full_scan(lex, &b.outer) || is_full_scan(lex, &b.inner),
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
             | AccessPathKind::Sort { child, .. } => is_full_scan(lex, child),

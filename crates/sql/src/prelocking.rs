@@ -533,6 +533,7 @@ pub fn give_back(thd: &mut Thd, mut table: Box<Table>) -> Option<Box<Table>> {
     if thd.in_sub_stmt == 0 || !thd.prelocked {
         return Some(table);
     }
+    table.close_clones(thd);
     let address = address_of(&table);
     let mut tables = thd.slot::<Prelocked>().tables.iter_mut();
     let Some(own) = tables.find(|t| t.table.is_none() && t.address == address) else {

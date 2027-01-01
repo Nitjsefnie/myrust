@@ -280,6 +280,15 @@ pub trait Handler: Send {
     }
     /// `lock_descriptor().action`: what a read that locks does where a row is locked. Told before `store_lock`.
     fn set_locked_row_action(&mut self, _action: ThrLockedRowAction) {}
+    /// The lock on rows that `store_lock` and `start_stmt` chose: `clone` gives it to the other handler.
+    fn select_lock(&self) -> u32 {
+        0
+    }
+    fn set_select_lock(&mut self, _lock: u32) {}
+    /// `DsMrr_impl`: the ranges of an index can be read in the order of the rows.
+    fn has_ds_mrr(&self) -> bool {
+        false
+    }
     /// `reset`: the statement is over.
     fn reset(&mut self) -> HaResult<()> {
         Ok(())

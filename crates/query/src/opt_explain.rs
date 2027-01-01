@@ -831,7 +831,7 @@ impl Explain<'_, '_> {
         if t.not_exists {
             self.push_extra(ExtraTag::NotExists);
         }
-        if scan.is_some_and(|s| s.uses_mrr) {
+        if scan.is_some_and(|s| s.reads_by_position()) {
             self.push_extra(ExtraTag::UsingMrr);
         }
     }

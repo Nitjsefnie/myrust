@@ -60,12 +60,12 @@ impl Optimizer<'_, '_> {
             } else {
                 used_tables |= t.map;
             }
-            let is_materialized = t.uses_materialization();
+            let (is_materialized, is_forced) = (t.uses_materialization(), t.force_index);
             let open = &mut self.r.tables[table];
             tables_filled &= !is_materialized;
             let flags = open.state.cached_table_flags;
-            if flags & HA_STATS_RECORDS_IS_EXACT == 0 || !tables_filled {
-                delay |= flags & HA_COUNT_ROWS_INSTANT == 0;
+            if flags & HA_STATS_RECORDS_IS_EXACT == 0 || !tables_filled || is_forced {
+                delay |= flags & HA_COUNT_ROWS_INSTANT == 0 || is_forced;
                 exact = false;
                 continue;
             }

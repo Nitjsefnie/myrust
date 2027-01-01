@@ -114,6 +114,8 @@ impl Optimizer<'_, '_> {
             | OPTIMIZER_SWITCH_DUPSWEEDOUT;
         let strategies = self.r.thd.variables.optimizer_switch & strategies;
         for nest in self.r.lex[self.block].sj_nests.clone() {
+            let last = *join_of(&mut self.r.lex[nest]).tables.last().expect("it has tables");
+            let strategies = self.r.lex.sj_enabled_strategies(last, strategies);
             let join = join_of(&mut self.r.lex[nest]);
             (join.sj_enabled_strategies, join.sjm) = (strategies, Default::default());
             if strategies & OPTIMIZER_SWITCH_MATERIALIZATION == 0 || join.sj_corr_tables != 0 {

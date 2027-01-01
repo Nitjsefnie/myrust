@@ -5,6 +5,7 @@
 //! IN, ALL, ANY and EXISTS that are no join: the comparison goes into the subquery, which then only has to have a row, or its rows go into a
 //! table in which the left operand is looked up; `< ALL` and the like compare with the smallest or largest row.
 
+use parser::parse_tree_hints::SUBQ_MATERIALIZATION;
 use crate::optimizer_switch::*;
 use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::*;
@@ -475,6 +476,11 @@ impl Resolver<'_> {
     fn subquery_strategy(&self, block: QueryBlockId) -> SubqueryStrategy {
         if !self.lex[block].windows.is_empty() {
             return SubqueryStrategy::Materialization;
+        }
+        match self.lex.subquery_hint(block) {
+            Some(SUBQ_MATERIALIZATION) => return SubqueryStrategy::Materialization,
+            Some(_) => return SubqueryStrategy::Exists,
+            None => {}
         }
         let switched = |flag| self.thd.variables.optimizer_switch & flag != 0;
         match switched(OPTIMIZER_SWITCH_MATERIALIZATION) {

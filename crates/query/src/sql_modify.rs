@@ -221,7 +221,7 @@ impl Optimizer<'_, '_> {
                 limit,
                 force_quick_range: safe_update,
                 direction: OrderDirection::NotRelevant,
-                ignore_table_scan: false,
+                ignore_table_scan: self.r.lex[table].force_index,
             };
             match self.test_quick_select(request, Some(c))? {
                 RangeResult::Impossible => return Ok(nothing("Impossible WHERE")),

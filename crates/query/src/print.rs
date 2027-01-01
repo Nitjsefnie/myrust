@@ -500,7 +500,7 @@ impl Lex {
             p.text(&format!("/* select#{} */ ", b.select_number));
         }
         p.text("select ");
-        // shortcut: hints are not applied yet (`opt_hints`), so none are printed.
+        self.print_hints(p, block);
         print_select_options(p, b.active_options);
         self.print_item_list(p, block);
         if !b.table_nest.is_empty() {

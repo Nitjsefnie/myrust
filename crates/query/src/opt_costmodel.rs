@@ -4,9 +4,12 @@
 //! What operations cost: the default constants of `mysql.server_cost` and `mysql.engine_cost`.
 //! shortcut: values that an administrator has put into these tables are not read, until the dictionary has them.
 
-use handler::Table;
+use crate::optimizer_switch::*;
+use handler::{KeyPart, Table, TmpTableType};
+use session::Thd;
 
 pub const ROW_EVALUATE_COST: f64 = 0.1;
+pub const KEY_COMPARE_COST: f64 = 0.05;
 pub const MEMORY_BLOCK_READ_COST: f64 = 0.25;
 pub const IO_BLOCK_READ_COST: f64 = 1.0;
 
@@ -34,6 +37,81 @@ pub trait TableCosts {
 /// `handler::table_scan_cost` of the engines that temporary tables are made in.
 pub(crate) fn temp_table_scan_cost(rows: f64) -> f64 {
     (rows.trunc() / 20.0 + 10.0) * MEMORY_BLOCK_READ_COST
+}
+
+/// `DISK_SEEK_BASE_COST`, `DISK_SEEK_PROP_COST`, `BLOCKS_IN_AV_SEEK`
+const DISK_SEEK_BASE_COST: f64 = 0.9;
+const DISK_SEEK_PROP_COST: f64 = 0.1 / 128.0;
+/// `IO_SIZE`
+const IO_SIZE: f64 = 4096.0;
+
+/// `get_sweep_read_cost`: reading so many rows of a table in the order in which it has them.
+fn sweep_read_cost(table: &Table, rows: f64) -> f64 {
+    let blocks = (table.file.stats().data_file_length as f64 / IO_SIZE).ceil().max(1.0);
+    let busy = (blocks * (1.0 - (1.0 - 1.0 / blocks).powf(rows))).max(1.0);
+    let busy_mem = busy * table.table_in_memory_estimate();
+    let busy_disk = busy - busy_mem;
+    let distance = if busy_disk > 1.0 { blocks / busy_disk } else { blocks };
+    let seek = (DISK_SEEK_BASE_COST + DISK_SEEK_PROP_COST * distance) * IO_BLOCK_READ_COST;
+    let sweep = busy_mem * MEMORY_BLOCK_READ_COST + busy_disk * seek;
+    sweep.min(table.page_read_cost(busy))
+}
+
+/// `get_sort_and_sweep_cost`
+fn sort_and_sweep_cost(table: &Table, rows: u64) -> f64 {
+    if rows == 0 {
+        return 0.0;
+    }
+    let rows = rows as f64;
+    sweep_read_cost(table, rows) + rows * rows.log2() * (KEY_COMPARE_COST / 10.0)
+}
+
+/// `DsMrr_impl::choose_mrr_impl` with what `Lex::mrr_hints` says, where the caller needs neither the order of the index nor its columns alone: what reading `rows` rows of a
+/// key by sorted positions costs, and the size of the buffer, if that is to be done. `range_info_size`: what the buffer has beside a position.
+pub(crate) fn choose_ds_mrr(
+    thd: &Thd,
+    (is_on, forced_by_hint): (bool, bool),
+    table: &Table,
+    key: u32,
+    rows: u64,
+    range_info_size: usize,
+    default_cost: f64,
+    buffer_size: usize,
+) -> Option<(f64, usize)> {
+    let share = &table.share;
+    // `key_uses_partial_cols`
+    let is_partial = |p: &KeyPart| share.fields[p.field_index as usize].part_of_key >> key & 1 == 0;
+    if !table.file.has_ds_mrr()
+        || !(is_on || forced_by_hint)
+        || key == share.primary_key && table.file.primary_key_is_clustered()
+        || share.keys[key as usize].user_parts().iter().any(is_partial)
+        || share.tmp_table != TmpTableType::NoTmpTable
+    {
+        return None;
+    }
+    let by_cost = thd.optimizer_switch(OPTIMIZER_SWITCH_MRR_COST_BASED) && !forced_by_hint;
+    let min_size = || table.file.get_memory_buffer_size().unwrap_or(100 << 20);
+    if by_cost && (rows <= 50 || table.file.stats().data_file_length < min_size()) {
+        return None;
+    }
+    // `get_disk_sweep_mrr_cost`
+    let elem_size = table.file.ref_length() as usize + range_info_size;
+    let capacity = (buffer_size / elem_size) as u64;
+    if capacity == 0 {
+        return None;
+    }
+    let (full_steps, last_step) = (rows / capacity, rows % capacity);
+    let mut used_size = buffer_size;
+    if full_steps == 0 {
+        let wanted = ((1.2 * last_step as f64) as u64).max(100) as usize;
+        used_size = buffer_size.min(wanted * elem_size);
+    }
+    let mut cost = full_steps as f64 * sort_and_sweep_cost(table, capacity) + sort_and_sweep_cost(table, last_step);
+    cost += table.index_scan_cost(key, rows as f64) + row_evaluate_cost(rows as f64);
+    if !by_cost {
+        cost = cost.min(default_cost);
+    }
+    (cost <= default_cost).then_some((cost, used_size))
 }
 
 fn block_cost(pages: f64, in_mem: f64) -> f64 {

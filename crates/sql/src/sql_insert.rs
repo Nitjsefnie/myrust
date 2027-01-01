@@ -152,6 +152,9 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         values_table = Some((r.add_table_to_list(block, new)?, names.collect()));
     }
     let (mut update_field_list, mut update_value_list) = (Vec::new(), Vec::new());
+    if let Some(hints) = &tree.opt_hints {
+        r.contextualize_hints(block, hints);
+    }
     if let Some(update) = tree.opt_on_duplicate {
         duplicates = Duplicates::Update;
         r.lex.on_duplicate_update = true;

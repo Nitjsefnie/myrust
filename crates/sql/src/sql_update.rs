@@ -103,6 +103,9 @@ pub fn make_cmd(r: &mut Resolver, tree: PtUpdate) -> Result<Box<dyn SqlCmdDml>, 
     let where_cond = r.itemize_clause(&mut pc, tree.opt_where_clause, ParsingContext::Where)?;
     r.lex[block].where_cond = where_cond;
     r.contextualize_order_and_limit(&mut pc, tree.opt_order_clause.map(|o| *o), None)?;
+    if let Some(hints) = &tree.opt_hints {
+        r.contextualize_hints(block, hints);
+    }
     if let Some(limit) = tree.opt_limit_clause {
         r.lex[block].select_limit = Some(r.itemize(&mut pc, limit)?);
     }

@@ -774,6 +774,17 @@ impl Handler for HaInnopart {
         None
     }
 
+    fn select_lock(&self) -> u32 {
+        let locked = self.locked.first().and_then(|&part| self.parts.get(part as usize));
+        locked.map_or(0, HaInnobase::select_lock)
+    }
+    fn set_select_lock(&mut self, lock: u32) {
+        self.parts.iter_mut().for_each(|h| h.set_select_lock(lock));
+    }
+    fn has_ds_mrr(&self) -> bool {
+        true
+    }
+
     fn init_table_handle_for_handler(&mut self, cx: &mut HaContext) {
         let mut cx = inner(cx);
         self.parts

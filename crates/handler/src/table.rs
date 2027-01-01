@@ -317,6 +317,8 @@ pub struct Table {
     pub group: Option<Vec<u16>>,
     /// It is filled by INTERSECT or EXCEPT.
     pub set_op: Option<SetOperation>,
+    /// More openings of the table that the statement made for itself (`handler::clone`); `None` while one is used.
+    pub clones: Vec<Option<Box<Table>>>,
     /// `in_use`, of a table that others can open too. The last member: the engine has closed the table when this is dropped.
     pub in_use: Option<ShareUse>,
 }
@@ -369,6 +371,7 @@ impl Table {
             hash_field: None,
             group: None,
             set_op: None,
+            clones: Vec::new(),
             in_use: None,
             share,
         }

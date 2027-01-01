@@ -3,7 +3,7 @@
 
 //! Sorting: `filesort` with the items to sort by and the iterator that gives the rows.
 
-use super::RowIterator;
+use super::{RowIterator, SingleRowLookups};
 use filesort::{SortSource, SortTables, SortValue, SortedRows};
 use handler::{FieldType, ItemResult, Table};
 use item::{EvalContext, ItemId, ItemKind, Items, OpenTables, SqlString, TableId};
@@ -158,16 +158,23 @@ pub struct SortingIterator {
     source: Box<dyn RowIterator>,
     filesort: Filesort,
     rows_estimate: f64,
+    single_row_lookups: SingleRowLookups,
     sort: Option<filesort::Filesort>,
     rows: SortedRows,
 }
 
 impl SortingIterator {
-    pub fn new(source: Box<dyn RowIterator>, filesort: Filesort, rows_estimate: f64) -> SortingIterator {
+    pub fn new(
+        source: Box<dyn RowIterator>,
+        filesort: Filesort,
+        rows_estimate: f64,
+        single_row_lookups: SingleRowLookups,
+    ) -> SortingIterator {
         SortingIterator {
             source,
             filesort,
             rows_estimate,
+            single_row_lookups,
             sort: None,
             rows: SortedRows::default(),
         }
@@ -184,6 +191,7 @@ impl RowIterator for SortingIterator {
                 cx.tables[t].prepare_for_position();
             }
         }
+        self.single_row_lookups.invalidate();
         self.source.init(cx)?;
         let estimate = match self.rows_estimate {
             n if n < 0.0 || n >= u64::MAX as f64 => handler::HA_POS_ERROR,

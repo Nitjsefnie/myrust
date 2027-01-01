@@ -450,6 +450,20 @@ pub struct TablePartitions {
     pub err_value: Option<i64>,
 }
 
+impl TablePartitions {
+    /// For another opening of the table that reads the same partitions.
+    pub fn for_clone(&self) -> TablePartitions {
+        TablePartitions {
+            info: self.info.clone(),
+            function: None,
+            read_partitions: self.read_partitions.clone(),
+            lock_partitions: self.lock_partitions.clone(),
+            is_pruning_completed: self.is_pruning_completed,
+            err_value: self.err_value,
+        }
+    }
+}
+
 /// `PARTITION_ITERATOR`: the partitions of an interval.
 #[derive(Clone, Debug)]
 pub struct PartitionIterator {

@@ -5,7 +5,7 @@
 //! shortcut: the build side stays in memory however large it is; MySQL writes it to files beyond `join_buffer_size`, which also gives
 //! rows in another order. Port hash_join_chunk.cc for that.
 
-use super::{JoinKind, RowIterator};
+use super::{JoinKind, RowIterator, SingleRowLookups};
 use crate::pack_rows::TableCollection;
 use item::item_cmpfunc::ItemFuncComparison;
 use item::{EvalContext, ItemId, ItemKind};
@@ -30,6 +30,7 @@ pub struct HashJoinIterator {
     conditions: Vec<HashJoinCondition>,
     /// What has to hold beside the equalities (`m_extra_condition`).
     extra_conditions: Vec<ItemId>,
+    single_row_lookups: SingleRowLookups,
     /// `HashJoinRowBuffer`: the rows, and for each the one before it with the same key.
     rows: Vec<(Vec<u8>, usize)>,
     last_of_key: HashMap<Vec<u8>, usize>,
@@ -50,6 +51,7 @@ impl HashJoinIterator {
         kind: JoinKind,
         conditions: Vec<HashJoinCondition>,
         extra_conditions: Vec<ItemId>,
+        single_row_lookups: SingleRowLookups,
     ) -> HashJoinIterator {
         HashJoinIterator {
             build,
@@ -58,6 +60,7 @@ impl HashJoinIterator {
             kind,
             conditions,
             extra_conditions,
+            single_row_lookups,
             rows: Vec::new(),
             last_of_key: HashMap::new(),
             next: NONE,
@@ -130,6 +133,7 @@ impl RowIterator for HashJoinIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
         self.has_probe_row = false;
         self.next = NONE;
+        self.single_row_lookups.invalidate();
         self.build_hash_table(cx)?;
         self.probe.init(cx)
     }

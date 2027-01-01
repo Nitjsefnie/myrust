@@ -11,7 +11,8 @@ use crate::table_function::TableFunctionJson;
 use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, SubqueryEngine, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
-use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
+use crate::opt_hints::GlobalHints;
+use parser::{IndexHint, PtIntoDestination, PtSubquery};
 use session::Sqlcom;
 use session::security_ctx::SecurityContext;
 use std::collections::HashMap;
@@ -262,6 +263,13 @@ pub struct TableRef {
     pub keys_in_use_for_query: u64,
     pub keys_in_use_for_group_by: u64,
     pub keys_in_use_for_order_by: u64,
+    /// `TABLE::force_index` (of any clause), `force_index_group`, `force_index_order`: FORCE INDEX names a key.
+    pub force_index: bool,
+    /// The hints of the block that the table was written in, and its own among them.
+    pub opt_hints_qb: Option<usize>,
+    pub opt_hints_table: Option<usize>,
+    pub force_index_group: bool,
+    pub force_index_order: bool,
     pub nested_join: Option<NestedJoin>,
     pub embedding: Option<TableId>,
     /// `join_list`: the nest it is in, or the top one of its query block.
@@ -619,8 +627,8 @@ pub struct QueryBlock {
     pub recursive_reference: Option<TableId>,
     pub n_stored_func_calls: usize,
     pub number_of_grouping_sets: u32,
-    /// The hints behind SELECT, not applied yet.
-    pub opt_hints: Option<Box<PtHintList>>,
+    /// Its hints among `GlobalHints::blocks`.
+    pub opt_hints_qb: Option<usize>,
     /// Once it is optimized.
     pub join: Option<Box<Join>>,
 }
@@ -679,6 +687,7 @@ impl QueryBlock {
 /// the names are looked up here.
 #[derive(Debug, Default)]
 pub struct Lex {
+    pub opt_hints_global: Option<Box<GlobalHints>>,
     pub query_blocks: Vec<QueryBlock>,
     pub query_expressions: Vec<QueryExpression>,
     pub query_terms: Vec<QueryTerm>,
