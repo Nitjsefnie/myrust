@@ -609,8 +609,6 @@ impl SessionLog {
         };
         let image = FieldImage::of(thd.variables.binlog_row_image);
         let most = GLOBAL.binlog_row_event_max_size.get() as usize;
-        let mut row = std::mem::take(&mut self.row);
-        row.clear();
         let pack = |columns: [&[u8]; 2], row: &mut Vec<u8>| {
             for (record, columns) in [(before, columns[0]), (after, columns[1])] {
                 if let Some(record) = record {
@@ -619,14 +617,23 @@ impl SessionLog {
             }
         };
         let same = |p: &PendingRows| p.head.table_id == table.share.table_map_id && p.head.type_code == type_code;
-        // Whole rows of one table have the same columns each time.
-        let pending = self.cache(trx).pending.as_ref().filter(|p| same(p));
-        let (fits, columns) = match pending.filter(|_| image == FieldImage::Full) {
-            Some(p) => {
-                pack([&p.head.columns_before, &p.head.columns_after], &mut row);
-                (p.event.len() - LOG_EVENT_HEADER_LEN + row.len() <= most, None)
+        let mut row = std::mem::take(&mut self.row);
+        row.clear();
+        let pending = self.cache(trx).pending.as_mut().filter(|p| same(p));
+        let (fits, columns) = match pending {
+            // Whole rows of one table have the same columns each time: they are written where they belong.
+            Some(p) if image == FieldImage::Full => {
+                let before = p.event.len();
+                pack([&p.head.columns_before, &p.head.columns_after], &mut p.event);
+                if p.event.len() - LOG_EVENT_HEADER_LEN <= most {
+                    self.row = row;
+                    return Ok(());
+                }
+                row.extend_from_slice(&p.event[before..]);
+                p.event.truncate(before);
+                (false, None)
             }
-            None => {
+            pending => {
                 let columns = image.columns(table, before.is_some(), after.is_some());
                 pack([&columns.0, &columns.1], &mut row);
                 let fits = pending.is_some_and(|p| {

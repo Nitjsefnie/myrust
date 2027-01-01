@@ -293,7 +293,8 @@ pub struct Thd {
     /// The last one is the current one: a handler of a stored program works in one of its own.
     da: Vec<DiagnosticsArea>,
     handlers: Vec<Box<dyn InternalErrorHandler>>,
-    slots: HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<TypeIdHasher>>,
+    /// The parts of higher crates; `None` while one is taken out
+    slots: HashMap<TypeId, Option<Box<dyn Any>>, BuildHasherDefault<TypeIdHasher>>,
     /// `lc_messages`, as the short name of `errors::LANGUAGES`.
     pub message_language: &'static str,
     pub security_ctx: SecurityContext,
@@ -883,7 +884,8 @@ impl Thd {
     pub fn slot<T: Slot>(&mut self) -> &mut T {
         self.slots
             .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(T::default()))
+            .or_default()
+            .get_or_insert_with(|| Box::new(T::default()))
             .downcast_mut()
             .expect("a slot is stored under its type")
     }
@@ -899,12 +901,12 @@ impl Thd {
 
     /// The same for what is done with each row: the part stays where it is in memory.
     pub fn take_slot_box<T: Slot>(&mut self) -> Box<T> {
-        let taken = self.slots.remove(&TypeId::of::<T>());
+        let taken = self.slots.get_mut(&TypeId::of::<T>()).and_then(Option::take);
         taken.and_then(|b| b.downcast().ok()).unwrap_or_default()
     }
 
     pub fn put_slot_box<T: Slot>(&mut self, value: Box<T>) {
-        self.slots.insert(TypeId::of::<T>(), value);
+        *self.slots.entry(TypeId::of::<T>()).or_default() = Some(value);
     }
 }
 

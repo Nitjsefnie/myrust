@@ -22,6 +22,7 @@ pub fn filters() -> [Vec<u8>; 2] {
 }
 
 /// `db_ok`. Without a current database a statement is logged.
+#[inline]
 pub fn db_ok(db: Option<&[u8]>) -> bool {
     let (wanted, ignored) = (&*DO_DB, &*IGNORE_DB);
     let Some(db) = db else { return true };

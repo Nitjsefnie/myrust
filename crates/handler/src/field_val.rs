@@ -803,19 +803,37 @@ impl Field {
     }
 
     /// `pack`: appends the value without what it does not need, `max_length` bytes of it at most.
+    #[inline]
     pub fn pack(&self, row: &Record, to: &mut Vec<u8>, max_length: usize) {
-        match self.kind {
-            // The common kinds need no place made before.
-            FieldKind::Varstring { length_bytes } if max_length == usize::MAX => {
-                let value = self.string_data(row);
-                to.extend_from_slice(&(value.len() as u16).to_le_bytes()[..length_bytes.into()]);
-                return to.extend_from_slice(value);
-            }
-            _ if max_length == usize::MAX && (self.is_num() || self.is_temporal()) => {
-                return to.extend_from_slice(&self.ptr(row)[..self.pack_length() as usize]);
-            }
-            _ => {}
+        if max_length < usize::MAX {
+            return self.pack_up_to(row, to, max_length);
         }
+        // The common kinds need no place made before, and those of a few bytes no call to copy them.
+        fn put<const N: usize>(to: &mut Vec<u8>, from: &[u8]) {
+            to.extend_from_slice(from.first_chunk::<N>().expect("a record has its fields"));
+        }
+        match self.kind {
+            FieldKind::Varstring { length_bytes } => {
+                let value = self.string_data(row);
+                match length_bytes {
+                    1 => to.push(value.len() as u8),
+                    _ => to.extend_from_slice(&(value.len() as u16).to_le_bytes()),
+                }
+                to.extend_from_slice(value);
+            }
+            FieldKind::Tiny | FieldKind::Year => put::<1>(to, self.ptr(row)),
+            FieldKind::Short => put::<2>(to, self.ptr(row)),
+            FieldKind::Medium | FieldKind::Date => put::<3>(to, self.ptr(row)),
+            FieldKind::Long | FieldKind::Float { .. } => put::<4>(to, self.ptr(row)),
+            FieldKind::Longlong | FieldKind::Double { .. } => put::<8>(to, self.ptr(row)),
+            FieldKind::NewDecimal { .. } | FieldKind::Time | FieldKind::Datetime | FieldKind::Timestamp => {
+                to.extend_from_slice(&self.ptr(row)[..self.pack_length() as usize]);
+            }
+            _ => self.pack_up_to(row, to, max_length),
+        }
+    }
+
+    fn pack_up_to(&self, row: &Record, to: &mut Vec<u8>, max_length: usize) {
         let at = to.len();
         let most = if self.is_blob() {
             self.blob_packlength() + self.blob_data(row).len()
