@@ -320,7 +320,7 @@ pub fn store_default(thd: &mut Thd, to: &Field, row: &mut Record, default_values
 
 /// `Item_hex_string::save_in_field_inner` for a number.
 fn store_hex_number(thd: &mut Thd, to: &Field, row: &mut Record, bytes: &[u8]) -> Status {
-    let unsigned = to.is_unsigned();
+    let unsigned = to.flags & UNSIGNED_FLAG != 0;
     if bytes.is_empty() {
         let _ = to.reset(row);
         return Status::WarnOutOfRange;
