@@ -50,10 +50,12 @@ type_complexity = "allow"
 upper_case_acronyms = "allow"
 
 # No debug information in test builds: they are ten times as large with it.
+# At opt-level 1 rustc links each crate's own codegen units together unless `lto` is off: a fifth of the compile.
 [profile.dev]
 debug = 0
 opt-level = 1
 incremental = false
+lto = "off"
 
 # The parser generator runs in the build script of `parser`, on a grammar of 5,867 states.
 [profile.dev.build-override]
