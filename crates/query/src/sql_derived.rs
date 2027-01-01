@@ -45,6 +45,56 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// The view that INSERT names: its query is resolved and, if that can be, merged. Else the view is not insertable.
+    pub fn resolve_view_for_insert(&mut self, block: QueryBlockId, table: TableId) -> Result<(), Reported> {
+        self.resolve_derived(block, table)?;
+        self.lex.current_query_block = Some(block);
+        let is_merged = self.is_mergeable(table) && self.merge_derived(block, table)?;
+        self.lex[table].insertable &= is_merged;
+        Ok(())
+    }
+
+    /// `is_multiple_tables`
+    pub fn is_multiple_tables(&self, table: TableId) -> bool {
+        let below = &self.lex[table].merge_underlying_list;
+        match below[..] {
+            [] => false,
+            [one] => self.is_multiple_tables(one),
+            _ => true,
+        }
+    }
+
+    /// `check_single_table`: the table below a merged view that has all of these columns; `None` if there are several.
+    pub fn single_table_below(&self, table: TableId, map: u64, found: &mut Option<TableId>) -> bool {
+        for &below in &self.lex[table].merge_underlying_list {
+            let t = &self.lex[below];
+            if t.is_view_or_derived() && t.is_merged() {
+                if !self.single_table_below(below, map, found) {
+                    return false;
+                }
+            } else if t.map & map != 0 && found.replace(below).is_some() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `check_key_in_view`: the columns of the view have a unique key of the table, or all of its columns. Without that LIMIT may pick other
+    /// rows than the ones meant (`updatable_views_with_limit`).
+    pub fn has_key_in_view(&self, view: TableId, table: TableId) -> bool {
+        let view = self.lex.top_table(view);
+        let columns: Vec<(TableId, u16)> = (self.lex[view].field_translation.iter().flatten())
+            .filter_map(|f| crate::field_for_view_update(self.items, self.items.slot(f.slot)))
+            .collect();
+        let has = |field: u16| columns.contains(&(table, field));
+        let share = &self.tables[table].share;
+        let is_usable = |key: &handler::Key| {
+            key.flags & (handler::HA_NOSAME | handler::HA_NULL_PART_KEY) == handler::HA_NOSAME
+                && key.user_parts().iter().all(|p| has(p.field_index))
+        };
+        share.keys.iter().any(is_usable) || (0..share.fields.len() as u16).all(has)
+    }
+
     /// `Table_ref::resolve_derived`
     fn resolve_derived(&mut self, block: QueryBlockId, table: TableId) -> Result<(), Reported> {
         let expression = self.lex[table].derived.expect("the caller looked");
@@ -301,10 +351,6 @@ impl Resolver<'_> {
     fn merge_derived(&mut self, block: QueryBlockId, table: TableId) -> Result<bool, Reported> {
         let expression = self.lex[table].derived.expect("the caller looked");
         let inner = self.lex[expression].query_blocks[0];
-        // shortcut: a view that a statement writes is not merged and so not updatable, until UPDATE, DELETE and INSERT look for the table below it.
-        if self.lex[table].lock_type >= handler::ThrLockType::WriteAllowWrite {
-            return Ok(false);
-        }
         if self.lex[table].algorithm() == ViewAlgorithm::Undefined {
             let may = self.lex[table].is_view || self.lex[block].allow_merge_derived;
             let wanted = may && self.merge_heuristic(expression);

@@ -421,3 +421,37 @@ pub fn rows_at(
     let _ = cx.tables[table].ha_rnd_end();
     Ok(())
 }
+
+/// `check_option` of the view that a statement writes through, with the view that the error names
+#[derive(Clone)]
+pub struct CheckOption {
+    cond: ItemId,
+    view: (Box<[u8]>, Box<[u8]>),
+    ignore: bool,
+}
+
+impl CheckOption {
+    /// Of a view for which `prepare_check_option` was called
+    pub fn of(r: &Resolver, view: TableId) -> Option<CheckOption> {
+        let cond = r.lex[view].check_option?;
+        let top = &r.lex[r.lex.top_table(view)];
+        Some(CheckOption {
+            cond,
+            view: (top.db.clone(), top.table_name.clone()),
+            ignore: r.lex.ignore,
+        })
+    }
+}
+
+/// `view_check_option`: `false`: the view would not show the row, which IGNORE leaves out.
+pub fn view_check_option(cx: &mut EvalContext, option: Option<&CheckOption>) -> Result<bool, Reported> {
+    let Some(option) = option else { return Ok(true) };
+    if cx.val_int(option.cond)?.unwrap_or(0) != 0 {
+        return Ok(true);
+    }
+    let (db, name) = &option.view;
+    let error = cx
+        .thd
+        .my_error(errors::ER_VIEW_CHECK_FAILED, &[(&db[..]).into(), (&name[..]).into()]);
+    if option.ignore { Ok(false) } else { Err(error) }
+}

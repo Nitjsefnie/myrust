@@ -4,8 +4,8 @@
 //! UPDATE of one table and of several.
 
 use crate::sql_data_change::{
-    CopyInfo, check_constraints, check_sql_safe_update, compare_records, for_each_row, is_fixed_length, print_error,
-    records_are_comparable, rows_at, take_plan_apart,
+    CheckOption, CopyInfo, check_constraints, check_sql_safe_update, compare_records, for_each_row, is_fixed_length,
+    print_error, records_are_comparable, rows_at, take_plan_apart, view_check_option,
 };
 use crate::sql_delete::note_modified;
 use crate::sql_insert::{column_numbers, end_scans, fill_record, validate_gc_assignment};
@@ -24,7 +24,7 @@ use query::{
     Resolver, field_for_view_update,
 };
 use session::query_options::{OPTION_BUFFER_RESULT, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
-use session::{CheckFields, Reported, Sqlcom, Thd};
+use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -50,6 +50,7 @@ struct TableUpdate {
     share: Arc<TableShare>,
     fixed_length: bool,
     info: CopyInfo,
+    check_option: Option<CheckOption>,
 }
 
 /// `Sql_cmd_update`
@@ -128,6 +129,7 @@ impl SqlCmdUpdate {
                 fixed_length: is_fixed_length(&share),
                 share,
                 info: CopyInfo::update(column_numbers(r.items, &columns), values),
+                check_option: CheckOption::of(r, r.lex.top_table(t)),
             });
         }
     }
@@ -196,6 +198,8 @@ impl SqlCmdDml for SqlCmdUpdate {
                 return Err(r.thd.my_error(ER_NON_UPDATABLE_TABLE, &args));
             }
         }
+        // A view may be several tables.
+        self.multitable |= r.lex[block].leaf_tables.len() >= 2;
         if r.lex[block].leaf_tables.len() >= 2 {
             let context = r.lex[block].context.expect("every block has one");
             r.setup_natural_join_row_types(&nest, context)?;
@@ -234,7 +238,33 @@ impl SqlCmdDml for SqlCmdUpdate {
             validate_gc_assignment(r, t, &self.columns, &self.values)?;
         }
         let updated: Vec<TableId> = leaves.iter().copied().filter(|&t| r.lex[t].updated).collect();
+        // A view of several tables lets one of them be changed.
+        let map = updated.iter().fold(0, |map, &t| map | r.lex[t].map);
+        for view in r.lex[block].table_list.clone() {
+            if r.lex[view].is_merged() && !r.single_table_below(view, map, &mut None) {
+                let (db, name) = (r.lex[view].db.clone(), r.lex[view].table_name.clone());
+                let args = [(&db[..]).into(), (&name[..]).into()];
+                return Err(r.thd.my_error(ER_VIEW_MULTIUPDATE, &args));
+            }
+        }
         unsafe_key_update(r, &updated)?;
+        for &t in &updated {
+            let view = r.lex.top_table(t);
+            if view == t {
+                continue;
+            }
+            if r.lex[view].is_view {
+                r.prepare_check_option(view, false)?;
+            }
+            if r.lex[block].has_limit() && !r.has_key_in_view(view, t) {
+                let alias = r.lex[view].alias.clone();
+                if r.thd.variables.updatable_views_with_limit == 0 {
+                    let args = [(&alias[..]).into(), "UPDATE".into()];
+                    return Err(r.thd.my_error(ER_NON_UPDATABLE_TABLE, &args));
+                }
+                r.thd.push_warning(Severity::Note, ER_WARN_VIEW_WITHOUT_KEY, &[]);
+            }
+        }
         prepare_partial_update(r, &self.columns, &self.values);
         r.lex[block].exclude_from_table_unique_test = true;
         let all = r.lex.query_tables.clone();
@@ -384,6 +414,9 @@ impl TableUpdate {
 
     /// `false`: a constraint keeps the row from being written, and IGNORE goes on.
     fn write_changed_row(&self, cx: &mut EvalContext, counts: &mut Counts) -> Result<bool, Reported> {
+        if !view_check_option(cx, self.check_option.as_ref())? {
+            return Ok(false);
+        }
         let table = &mut cx.tables[self.table];
         if !check_constraints(cx.thd, table, true)? {
             return Ok(false);

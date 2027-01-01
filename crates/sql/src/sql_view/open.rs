@@ -49,6 +49,24 @@ pub fn open_view(r: &mut Resolver, table: TableId, view: &View) -> Result<(), Re
         let (text, select) = parse_view(r.thd, view)?;
         r.contextualize_view(table, reference, select, text.into())
     })?;
+    // The tables of a view that is merged are locked as it is.
+    let query = r.lex[table].derived.expect("just made");
+    if r.lex.is_mergeable(query)
+        && r.lex[table]
+            .view
+            .as_ref()
+            .is_some_and(|v| v.algorithm != ViewAlgorithm::Temptable)
+    {
+        let (lock_type, action, mdl_type) = {
+            let t = &r.lex[table];
+            (t.lock_type, t.locked_row_action, t.mdl_type)
+        };
+        let first = r.lex[query].query_blocks[0];
+        for below in r.lex[first].table_list.clone() {
+            let t = &mut r.lex[below];
+            (t.lock_type, t.locked_row_action, t.mdl_type) = (lock_type, action, mdl_type);
+        }
+    }
     if !names.is_empty() {
         r.lex[table].derived_column_names = Some(names);
     }

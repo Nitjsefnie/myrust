@@ -10,6 +10,7 @@ use crate::sql_lex::*;
 use errors::*;
 use handler::FieldType;
 use item::*;
+use parser::IndexHintType;
 use session::Reported;
 
 pub const DEFAULT_WHERE: &str = "field list";
@@ -297,17 +298,61 @@ impl Resolver<'_> {
             }
             self.lex[t].set_tableno(tableno as u32);
             if self.has_table(t) {
-                let share = self.table(t).share.clone();
-                let keys = share.keys_in_use & share.visible_indexes;
-                let r = &mut self.lex[t];
-                r.keys_in_use_for_query = keys;
-                r.keys_in_use_for_group_by = keys;
-                r.keys_in_use_for_order_by = keys;
-                r.covering_keys = share.keys_for_keyread & keys;
-                r.merge_keys = 0;
+                self.process_index_hints(t)?;
             }
         }
         self.lex[block].leaf_tables = leaves;
+        Ok(())
+    }
+
+    /// `Table_ref::process_index_hints`: the keys that may be used to read the table, to sort and to group.
+    fn process_index_hints(&mut self, t: TableId) -> Result<(), Reported> {
+        let share = self.table(t).share.clone();
+        let keys = share.keys_in_use & share.visible_indexes;
+        // By the clauses join, group and order: what USE, FORCE and IGNORE name.
+        let (mut used, mut forced, mut ignored) = ([0u64; 3], [0u64; 3], [0u64; 3]);
+        let mut uses_none = [false; 3];
+        for hint in self.lex[t].index_hints.clone() {
+            let clauses = (0..3).filter(|i| hint.clause >> i & 1 != 0);
+            let Some(name) = &hint.key_name else {
+                for i in clauses {
+                    (used[i], uses_none[i]) = (0, true);
+                }
+                continue;
+            };
+            let found = share.keys.iter().position(|k| same_name(k.name.as_bytes(), name));
+            let Some(key) = found.filter(|&key| share.visible_indexes >> key & 1 != 0) else {
+                let alias = self.lex[t].alias.clone();
+                let args = [(&name[..]).into(), (&alias[..]).into()];
+                return Err(self.thd.my_error(ER_KEY_DOES_NOT_EXITS, &args));
+            };
+            let keys = match hint.hint_type {
+                IndexHintType::Force => &mut forced,
+                IndexHintType::Ignore => &mut ignored,
+                _ => &mut used,
+            };
+            clauses.for_each(|i| keys[i] |= 1 << key);
+        }
+        let is_named = |keys: &[u64; 3]| keys.iter().any(|&k| k != 0);
+        if is_named(&forced) && (is_named(&used) || uses_none.contains(&true)) {
+            return Err(self
+                .thd
+                .my_error(ER_WRONG_USAGE, &["USE INDEX".into(), "FORCE INDEX".into()]));
+        }
+        // shortcut: FORCE chooses the keys as USE does; that a scan of the table costs more then (`force_index`) is not known to the planner.
+        let of = |i: usize| {
+            let named = used[i] | forced[i];
+            let allowed = if named != 0 || uses_none[i] { named } else { !0 };
+            keys & allowed & !ignored[i]
+        };
+        let r = &mut self.lex[t];
+        (
+            r.keys_in_use_for_query,
+            r.keys_in_use_for_group_by,
+            r.keys_in_use_for_order_by,
+        ) = (of(0), of(1), of(2));
+        r.covering_keys = share.keys_for_keyread & r.keys_in_use_for_query;
+        r.merge_keys = 0;
         Ok(())
     }
 

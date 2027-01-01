@@ -4,8 +4,8 @@
 //! INSERT and REPLACE.
 
 use crate::sql_data_change::{
-    CopyInfo, Duplicates, OperationType, check_constraints, compare_records, is_fixed_length, print_error,
-    records_are_comparable, store_default, update_generated_write_fields,
+    CheckOption, CopyInfo, Duplicates, OperationType, check_constraints, compare_records, is_fixed_length, print_error,
+    records_are_comparable, store_default, update_generated_write_fields, view_check_option,
 };
 use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
@@ -66,6 +66,7 @@ struct SqlCmdInsert {
     value_count: usize,
     /// The query reads the table that is written: its rows are kept here first, with what the update values take of its tables.
     buffer: Option<Buffer>,
+    check_option: Option<CheckOption>,
 }
 
 /// The temporary table of `OPTION_BUFFER_RESULT`.
@@ -168,6 +169,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         column_count: 0,
         value_count: 0,
         buffer: None,
+        check_option: None,
     }))
 }
 
@@ -244,6 +246,49 @@ pub fn validate_gc_assignment(
 }
 
 impl SqlCmdInsert {
+    /// `insert_view_fields`: all columns of the view
+    fn insert_view_fields(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        for column in r.lex[self.table].field_translation.clone().unwrap_or_default() {
+            let item = r.items.slot(column.slot);
+            if field_for_view_update(r.items, item).is_none() {
+                return Err(r.thd.my_error(ER_NONUPDATEABLE_COLUMN, &[(&column.name[..]).into()]));
+            }
+            self.insert_field_list.push(r.items.real_item(item));
+        }
+        Ok(())
+    }
+
+    /// The part of `check_insert_fields` that finds the table of the view which the rows go into.
+    fn find_insert_table(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let view = self.table;
+        let map = (self.insert_field_list.iter()).fold(0, |map, &c| map | r.items[c].base.used_tables);
+        let mut leaf = None;
+        if !r.single_table_below(view, map, &mut leaf) {
+            let (db, name) = (r.lex[view].db.clone(), r.lex[view].table_name.clone());
+            return Err(r
+                .thd
+                .my_error(ER_VIEW_MULTIUPDATE, &[(&db[..]).into(), (&name[..]).into()]));
+        }
+        let leaf = leaf.expect("a column has a table");
+        r.lex.insert_table_leaf = Some(leaf);
+        self.table = leaf;
+        // `check_view_insertability`: every column of the view is one of a table, and none of this table stands twice in it.
+        let mut used = Vec::new();
+        let is_insertable = (r.lex[view].field_translation.iter().flatten()).all(|column| {
+            let field = field_for_view_update(r.items, r.items.slot(column.slot));
+            let is_new = field.is_some_and(|f| f.0 != leaf || !used.contains(&f));
+            used.extend(field);
+            is_new
+        });
+        if !is_insertable {
+            let alias = r.lex[view].alias.clone();
+            return Err(r
+                .thd
+                .my_error(ER_NON_INSERTABLE_TABLE, &[(&alias[..]).into(), "INSERT".into()]));
+        }
+        Ok(())
+    }
+
     /// `check_insert_fields`: the columns that the statement names, or all.
     fn check_insert_fields(&mut self, r: &mut Resolver) -> Result<(), Reported> {
         let table = self.table;
@@ -262,8 +307,13 @@ impl SqlCmdInsert {
             r.lex.resolve_in_table_list_only(context, Some(table));
             r.setup_columns(&mut self.insert_field_list, true)?;
             state.restore(r);
+            if r.lex[table].is_view {
+                self.find_insert_table(r)?;
+            }
+            let table = self.table;
             let fields = &self.insert_field_list;
-            if (r.tables[table].write_set.count() as usize) < fields.len() {
+            let is_checked = !r.lex[r.lex.insert_table.unwrap_or(table)].is_view;
+            if is_checked && (r.tables[table].write_set.count() as usize) < fields.len() {
                 for (i, &one) in fields.iter().enumerate() {
                     if fields[i + 1..].iter().any(|&other| r.items.eq(one, other)) {
                         let name = r.items[one].base.item_name.as_bytes().to_vec();
@@ -272,6 +322,7 @@ impl SqlCmdInsert {
                 }
             }
         }
+        let table = self.table;
         if r.tables[table].share.vfields > 0 {
             r.tables[table].mark_generated_columns(false);
         }
@@ -481,16 +532,40 @@ impl SqlCmdDml for SqlCmdInsert {
         r.lex.in_update_value_clause = false;
         r.lex[table].next_name_resolution_table = None;
         r.lex.resolve_in_table_list_only(context, Some(table));
-        if r.lex[table].is_view {
-            return Err(r.not_supported("INSERT into a view"));
-        }
         r.setup_tables_of(block, &[table])?;
+        let into_view = r.lex[table].is_view;
+        if into_view {
+            r.resolve_view_for_insert(block, table)?;
+        }
+        let named = |r: &Resolver| (r.lex[table].db.clone(), r.lex[table].table_name.clone());
+        if !r.lex[table].insertable {
+            let alias = r.lex[table].alias.clone();
+            let args = [(&alias[..]).into(), "INSERT".into()];
+            return Err(r.thd.my_error(ER_NON_INSERTABLE_TABLE, &args));
+        }
+        let is_multiple = r.is_multiple_tables(table);
+        if into_view && self.column_count == 0 {
+            if is_multiple {
+                let (db, name) = named(r);
+                return Err(r
+                    .thd
+                    .my_error(ER_VIEW_NO_INSERT_FIELD_LIST, &[(&db[..]).into(), (&name[..]).into()]));
+            }
+            self.insert_view_fields(r)?;
+        }
+        if is_multiple && self.duplicates == Duplicates::Replace {
+            let (db, name) = named(r);
+            return Err(r
+                .thd
+                .my_error(ER_VIEW_DELETE_MERGE_VIEW, &[(&db[..]).into(), (&name[..]).into()]));
+        }
+        self.check_insert_fields(r)?;
+        let (view, table) = (table, self.table);
         if self.duplicates == Duplicates::Update {
             // `set_insert_values`
             let table = &mut r.tables[table];
             table.insert_values = Some(Box::new(table.share.new_record()));
         }
-        self.check_insert_fields(r)?;
         r.lex[table].inserted = true;
         r.lex[table].deleted = self.duplicates == Duplicates::Replace;
         r.lex[table].updated = self.duplicates == Duplicates::Update;
@@ -498,12 +573,16 @@ impl SqlCmdDml for SqlCmdInsert {
         if !has_query {
             self.prepare_values(r)?;
         }
-        if self.column_count == 0 && (has_query || self.value_count > 0) {
+        if (into_view || self.column_count == 0) && (has_query || self.value_count > 0) {
             r.tables[table].write_set.set_all();
         }
         self.get_default_columns(r);
         self.prepare_values_table(r)?;
         r.setup_columns(&mut self.update_field_list, false)?;
+        if into_view {
+            r.prepare_check_option(view, false)?;
+            self.check_option = CheckOption::of(r, view);
+        }
         if has_query {
             self.prepare_query(r)?;
             state.restore(r);
@@ -540,6 +619,7 @@ impl SqlCmdDml for SqlCmdInsert {
             column_numbers(r.items, &self.update_field_list),
             self.update_value_list.clone(),
         );
+        target.check_option.clone_from(&self.check_option);
         match self.insert_many_values.take() {
             Some(rows) => insert_values(r, target, &rows, counts_found),
             None => self.insert_select(r, target, counts_found),
@@ -781,6 +861,7 @@ pub struct InsertTarget {
     pub autoinc_value_of_last_inserted_row: Option<u64>,
     /// `Query_result_create`: the columns that the query does not name keep their defaults.
     creates: bool,
+    check_option: Option<CheckOption>,
 }
 
 impl InsertTarget {
@@ -796,6 +877,7 @@ impl InsertTarget {
             update: CopyInfo::update(Vec::new(), Vec::new()),
             autoinc_value_of_last_inserted_row: None,
             creates: false,
+            check_option: None,
         }
     }
 
@@ -858,7 +940,9 @@ impl InsertTarget {
     }
 
     pub fn check_and_write(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
-        if check_constraints(cx.thd, &mut cx.tables[self.id], false)? {
+        if view_check_option(cx, self.check_option.as_ref())?
+            && check_constraints(cx.thd, &mut cx.tables[self.id], false)?
+        {
             self.write_record(cx)?;
         }
         Ok(())
@@ -1117,9 +1201,12 @@ impl InsertTarget {
         if !changed {
             return process_triggers(cx.thd, table, updates, after, true);
         }
-        if !check_constraints(cx.thd, table, false)? {
+        if !view_check_option(cx, self.check_option.as_ref())?
+            || !check_constraints(cx.thd, &mut cx.tables[self.id], false)?
+        {
             return Ok(());
         }
+        let table = &mut cx.tables[self.id];
         match table.ha_update_row(cx.thd) {
             Ok(()) => self.info.stats.updated += 1,
             Err(HaError::RECORD_IS_THE_SAME) => {}

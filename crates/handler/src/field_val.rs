@@ -567,9 +567,10 @@ impl Field {
                 let (cs, length) = (self.charset, self.field_length as usize);
                 let strip = cs.pad_attribute == Pad::NoPad && sql_mode & MODE_PAD_CHAR_TO_FULL_LENGTH == 0;
                 let value = |ptr: &'_ [u8]| -> usize {
-                    let s = &ptr[..length];
+                    // The value of a key may be the start of the column alone.
+                    let s = &ptr[..length.min(ptr.len())];
                     let s = if cs.mbmaxlen != 1 {
-                        prefix(cs, s, length / cs.mbmaxlen as usize)
+                        prefix(cs, s, s.len() / cs.mbmaxlen as usize)
                     } else {
                         s
                     };

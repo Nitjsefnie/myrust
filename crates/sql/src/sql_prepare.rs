@@ -116,6 +116,14 @@ fn is_preparable(statement: &Statement) -> bool {
     }
 }
 
+/// `alloc_query`: without blanks around it, and without semicolons at the end
+fn alloc_query(text: &[u8]) -> Arc<[u8]> {
+    let space = |c: &u8| c.is_ascii_whitespace() || *c == 0x0B;
+    let start = text.iter().position(|c| !space(c)).unwrap_or(text.len());
+    let end = text.iter().rposition(|c| !space(c) && *c != b';').map_or(0, |i| i + 1);
+    text[start..end.max(start)].into()
+}
+
 /// `Prepared_statement::prepare`: gives the number of the statement. `protocol`: the client is told of it.
 fn prepare(
     thd: &mut Thd,
@@ -124,6 +132,7 @@ fn prepare(
     text: Arc<[u8]>,
     is_command: bool,
 ) -> Result<u32, Reported> {
+    let text = alloc_query(&text);
     let max = GLOBAL.max_prepared_stmt_count.get();
     if u64::from(prepared_stmt_count()) >= max {
         return Err(thd.my_error(ER_MAX_PREPARED_STMT_COUNT_REACHED, &[max.into()]));

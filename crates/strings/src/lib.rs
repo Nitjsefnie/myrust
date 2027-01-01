@@ -32,6 +32,7 @@ mod ctype_latin1;
 mod ctype_mb;
 mod ctype_simple;
 mod ctype_uca;
+mod ctype_ucs2;
 mod ctype_utf8;
 mod my_decimal;
 mod printable;

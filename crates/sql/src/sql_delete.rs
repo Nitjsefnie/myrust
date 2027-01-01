@@ -144,8 +144,8 @@ impl SqlCmdDml for SqlCmdDelete {
         let block = r.lex.current();
         r.setup_tables(block)?;
         r.lex.mark_used_columns = MarkColumns::Read;
-        let tables = r.lex[block].table_list.clone();
-        for &t in &tables {
+        let mut deleted = Vec::new();
+        for t in r.lex[block].table_list.clone() {
             if !r.lex[t].updating {
                 continue;
             }
@@ -154,11 +154,24 @@ impl SqlCmdDml for SqlCmdDelete {
                 let args = [(&alias[..]).into(), "DELETE".into()];
                 return Err(r.thd.my_error(ER_NON_UPDATABLE_TABLE, &args));
             }
-            if r.tables[t].file.table_flags(r.thd) & HA_DELETE_NOT_SUPPORTED != 0 {
-                let name = r.lex[t].table_name.clone();
+            // Of a view the table below it
+            let mut leaf = t;
+            while r.lex[leaf].is_view_or_derived() {
+                if r.is_multiple_tables(leaf) {
+                    let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+                    return Err(r
+                        .thd
+                        .my_error(ER_VIEW_DELETE_MERGE_VIEW, &[(&db[..]).into(), (&name[..]).into()]));
+                }
+                leaf = r.lex[leaf].merge_underlying_list[0];
+            }
+            if r.tables[leaf].file.table_flags(r.thd) & HA_DELETE_NOT_SUPPORTED != 0 {
+                let name = r.lex[leaf].table_name.clone();
                 return Err(r.thd.my_error(ER_ILLEGAL_HA, &[(&name[..]).into()]));
             }
-            r.lex[t].deleted = true;
+            r.lex[leaf].deleted = true;
+            r.lex[leaf].updating = true;
+            deleted.push(leaf);
         }
         let nest = r.lex[block].table_nest.clone();
         let session = r.thd.variables.option_bits;
@@ -183,8 +196,8 @@ impl SqlCmdDml for SqlCmdDelete {
         }
         r.lex[block].exclude_from_table_unique_test = true;
         let all = r.lex.query_tables.clone();
-        for t in tables {
-            if r.lex[t].deleted && unique_table(r, t, &all, false).is_some() {
+        for t in deleted {
+            if unique_table(r, t, &all, false).is_some() {
                 return Err(update_non_unique_table_error(r, t));
             }
         }
@@ -212,7 +225,11 @@ impl SqlCmdDml for SqlCmdDelete {
             return delete_from_tables(r);
         }
         let block = r.lex.current();
-        let table = r.lex[block].table_list[0];
+        let leaves = &r.lex[block].leaf_tables;
+        let table = *leaves
+            .iter()
+            .find(|&&t| r.lex[t].deleted)
+            .expect("the statement names it");
         if r.lex.ignore {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
         }
