@@ -286,7 +286,7 @@ impl Resolver<'_> {
             ),
             orig_table_name: Some(t.table_name.clone()),
             orig_db_name: Some(t.db.clone()),
-            alias_name_used: t.alias != t.table_name,
+            alias_name_used: self.lex.need_correct_ident() && t.alias != t.table_name,
             ..Default::default()
         };
         let name = ident.field_name.clone();
@@ -320,7 +320,7 @@ impl Resolver<'_> {
             f.ident.orig_db_name = origin(&t.db, &field.db_name);
             f.ident.orig_table_name = origin(&t.table_name, &field.table_name);
             f.ident.orig_field_name = Some(field.field_name.as_bytes().into());
-            f.ident.alias_name_used = t.is_alias;
+            f.ident.alias_name_used = self.lex.need_correct_ident() && t.is_alias;
         }
         // A column of a view that can be merged has the name that it has there, unless the statement gives it another.
         let is_merged = t.is_view

@@ -249,7 +249,7 @@ impl AggregateIterator {
     fn clear_sums(&self, cx: &EvalContext) {
         for &sum in &self.sum_funcs {
             if let ItemKind::Sum(sum) = &cx.items[sum].kind {
-                sum.clear();
+                sum.imp.clear();
             }
         }
     }

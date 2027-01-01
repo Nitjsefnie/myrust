@@ -137,14 +137,6 @@ impl SumImpl for ItemWindowFunction {
         // `Item_lead_lag` leaves no argument out; others have only what was written.
         p.args(&sum.args);
         p.text(")");
-        if self.kind == (WindowFunctionKind::NthValue { from_last: true }) {
-            p.text(" FROM LAST");
-        }
-        p.text(match self.null_treatment {
-            NullTreatment::None => "",
-            NullTreatment::Respect => " RESPECT NULLS",
-            NullTreatment::Ignore => " IGNORE NULLS",
-        });
         p.text(" OVER ");
         if let (Some(services), Some(window)) = (p.services, sum.window) {
             services.print_window(p, window);

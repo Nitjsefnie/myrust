@@ -208,7 +208,7 @@ impl WindowIterator {
         for &id in &self.functions {
             let (sum, own) = Self::function(cx.items, id);
             if own.is_none() {
-                sum.clear();
+                sum.imp.clear();
             }
         }
     }

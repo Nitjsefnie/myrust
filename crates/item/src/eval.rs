@@ -470,7 +470,7 @@ macro_rules! by_class {
                 let held = $s.held.borrow();
                 let $imp: &dyn SumImpl = match &*held {
                     Some(held) => &**held,
-                    None => $s.current(),
+                    None => &*$s.imp,
                 };
                 $sum
             }
@@ -848,7 +848,7 @@ impl EvalContext<'_> {
                 let held = s.held.borrow();
                 match &*held {
                     Some(held) => held.value(self, base)?,
-                    None => s.current().value(self, base)?,
+                    None => s.imp.value(self, base)?,
                 }
             }
             ItemKind::Literal(l) => l.value.clone(),

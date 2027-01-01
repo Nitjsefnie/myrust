@@ -120,7 +120,6 @@ pub struct Order {
     /// `is_explicit`: the direction was written.
     pub is_explicit: bool,
     pub depend_map: TableMap,
-    /// `rollup_item`: what stands for it in the rows of a rollup.
     pub rollup_item: Option<ItemId>,
 }
 
@@ -406,22 +405,21 @@ pub struct Window {
     pub is_reference: bool,
     /// It is the last one that is computed.
     pub is_last: bool,
-    /// `m_functions`: what is computed over it.
     pub functions: Vec<ItemId>,
-    /// `m_ancestor`: the window that `inherit_from` names.
+    /// The window that `inherit_from` names.
     pub ancestor: Option<u32>,
-    /// `m_partition_items`, `m_order_by_items`: references to the expressions that stand for a partition, and for the order in it.
+    /// References to the expressions.
     pub partition_items: Vec<ItemId>,
     pub order_by_items: Vec<ItemId>,
-    /// `m_sorting_order`; empty: its rows come sorted already, or in any order.
+    /// Empty: its rows need no sort.
     pub sorting_order: Vec<Order>,
-    /// `m_comparators`: of the first and of the last row of a RANGE frame, one for each expression of the order.
+    /// Of both ends of a RANGE frame.
     pub comparators: [Vec<WindowComparator>; 2],
-    /// `m_needs_frame_buffering`
     pub needs_buffering: bool,
+    pub definition_position: Option<u32>,
 }
 
-/// Compares the row that is read with the end of a frame, which is computed from the value that the current row has in `cache`.
+/// Compares a row with the end of a frame; `cache` has the value of the current row.
 #[derive(Clone, Copy, Debug)]
 pub struct WindowComparator {
     pub cache: ItemId,
@@ -549,7 +547,7 @@ pub struct QueryBlock {
     pub windows: Vec<u32>,
     pub ftfunc_list: Vec<ItemId>,
     pub olap: OlapType,
-    /// `rollup_group_items`, `rollup_sums`: what has to know the level of the row.
+    /// `rollup_group_items`, `rollup_sums`
     pub rollup_items: Vec<ItemId>,
 
     /// `m_base_options`, `m_active_options`: `SELECT_…`, `OPTION_…`.
@@ -737,14 +735,13 @@ pub struct Lex {
     pub needs_row_ids: bool,
     /// `sroutines`: the stored programs that the statement calls itself, each once.
     pub sroutines: Vec<Sroutine>,
-    /// What a statement that changes rows is made of, for EXPLAIN to print.
     pub data_change: Option<Box<DataChange>>,
     /// `duplicates`
     pub on_duplicate_update: bool,
     pub replaces: bool,
 }
 
-/// `Sql_cmd_update`, `Sql_cmd_insert_base`: the columns that get values, and the values.
+/// What EXPLAIN prints of a change of rows.
 #[derive(Clone, Debug, Default)]
 pub struct DataChange {
     pub insert_field_list: Vec<ItemId>,
@@ -845,6 +842,15 @@ indexed! {
 }
 
 impl Lex {
+    /// The text of the statement is kept or shown.
+    pub fn need_correct_ident(&self) -> bool {
+        self.is_view_context_analysis()
+            || matches!(
+                self.sql_command,
+                Sqlcom::CreateView | Sqlcom::ShowCreate | Sqlcom::ShowTables
+            )
+    }
+
     /// `sp_add_used_routine`
     pub fn add_sroutine(&mut self, routine_type: RoutineType, db: &[u8], name: &[u8]) {
         let routine = Sroutine {

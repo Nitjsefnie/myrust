@@ -48,7 +48,6 @@ pub use func::*;
 pub use handler::Buf;
 pub use item::*;
 pub use item_json_func::json_text;
-pub use item_rollup::RollupLevels;
 pub use item_sum::*;
 pub use print::*;
 pub use resolve::*;

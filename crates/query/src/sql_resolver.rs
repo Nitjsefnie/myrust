@@ -59,7 +59,13 @@ impl Resolver<'_> {
         }
         let rollup = self.lex[block].olap == OlapType::Rollup;
         if !rollup && self.lex[block].olap != OlapType::Unspecified {
-            return Err(self.not_supported("GROUP BY CUBE"));
+            // `ER_SECONDARY_ENGINE`: no engine here computes these.
+            let table = self.lex[block].table_list.first().map(|&t| &self.lex[t]);
+            let name = table.map_or(Vec::new(), |t| [&t.db[..], b".", &t.table_name].concat());
+            let name = String::from_utf8_lossy(&name);
+            let why =
+                format!("You have not defined the secondary engine for at least one of the query tables [{name}].");
+            return Err(self.thd.my_error(ER_SECONDARY_ENGINE, &[why.as_str().into()]));
         }
         let expression = self.lex[block].master.unwrap();
         let nest = self.lex[block].table_nest.clone();
@@ -712,7 +718,8 @@ impl Resolver<'_> {
         }
         let fields = self.lex[block].fields.clone();
         if let Some((place, counter, resolution)) = self.find_item_in_list(item, &fields)? {
-            let is_name = is_group_field && matches!(self.items[item].kind, ItemKind::Field(_))
+            let is_name = (is_group_field || self.lex[block].window_order_fix_field)
+                && matches!(self.items[item].kind, ItemKind::Field(_))
                 || matches!(self.items[item].kind, ItemKind::Ref(_));
             let mut found = Found::Nothing;
             if resolution == Resolution::ResolvedBehindAlias && !self.items[item].base.fixed {
@@ -742,11 +749,13 @@ impl Resolver<'_> {
                 }
                 return Ok(());
             }
-            // GROUP BY takes the column, not the alias of the same name.
-            let name = item_ident(self.items, item)
-                .map(|i| i.field_name.clone())
-                .unwrap_or_default();
-            self.warn_non_unique(&name);
+            if !self.lex[block].window_order_fix_field {
+                // GROUP BY takes the column, not the alias of the same name.
+                let name = item_ident(self.items, item)
+                    .map(|i| i.field_name.clone())
+                    .unwrap_or_default();
+                self.warn_non_unique(&name);
+            }
         }
         for (counter, &other) in fields.iter().filter(|&&i| !self.items[i].base.hidden).enumerate() {
             if let ItemKind::Ref(r) = &self.items[other].kind

@@ -883,21 +883,16 @@ impl Handler for HaInnobase {
     }
 
     fn rnd_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
-        if !std::mem::take(&mut self.start_of_scan) {
-            return self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY);
+        cx.status().ha_read_rnd_next_count.add(1);
+        if std::mem::take(&mut self.start_of_scan) {
+            return self.index_first(cx, buf);
         }
-        self.prebuilt.search_tuple.reset(0);
-        self.prebuilt.stop_tuple.reset(0);
-        let f = Fetch {
-            mode: PAGE_CUR_G,
-            match_mode: ROW_SEL_ANY,
-            direction: ROW_SEL_FIRST,
-        };
-        self.fetch(cx, buf, f)
-            .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
+        self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY)
     }
 
     fn rnd_pos(&mut self, cx: &mut HaContext, buf: &mut Record, pos: &[u8]) -> HaResult<()> {
+        cx.status().ha_read_rnd_count.add(1);
+        cx.status().ha_read_key_count.add(1);
         let table = self.table()?.clone();
         let clust = table.first_index();
         if self.prebuilt.index != 0 {
@@ -949,6 +944,7 @@ impl Handler for HaInnobase {
     }
 
     fn index_read(&mut self, cx: &mut HaContext, buf: &mut Record, key: KeyRange) -> HaResult<()> {
+        cx.status().ha_read_key_count.add(1);
         let table = self.table()?.clone();
         let index = &table.indexes[self.prebuilt.index];
         let mode = convert_search_mode(key.flag).ok_or(HaError::WRONG_COMMAND)?;
@@ -977,23 +973,39 @@ impl Handler for HaInnobase {
     }
 
     fn index_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        cx.status().ha_read_next_count.add(1);
         self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY)
     }
 
     fn index_next_same(&mut self, cx: &mut HaContext, buf: &mut Record, _key: &[u8]) -> HaResult<()> {
+        cx.status().ha_read_next_count.add(1);
         self.general_fetch(cx, buf, ROW_SEL_NEXT, self.last_match_mode)
     }
 
     fn index_prev(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        cx.status().ha_read_prev_count.add(1);
         self.general_fetch(cx, buf, ROW_SEL_PREV, ROW_SEL_ANY)
     }
 
     fn index_first(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
-        self.start_of_scan = true;
-        self.rnd_next(cx, buf)
+        // As in MySQL it reads by a key without a value.
+        cx.status().ha_read_first_count.add(1);
+        cx.status().ha_read_key_count.add(1);
+        self.prebuilt.search_tuple.reset(0);
+        self.prebuilt.stop_tuple.reset(0);
+        self.start_of_scan = false;
+        let f = Fetch {
+            mode: PAGE_CUR_G,
+            match_mode: ROW_SEL_ANY,
+            direction: ROW_SEL_FIRST,
+        };
+        self.fetch(cx, buf, f)
+            .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
     }
 
     fn index_last(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        cx.status().ha_read_last_count.add(1);
+        cx.status().ha_read_key_count.add(1);
         self.prebuilt.search_tuple.reset(0);
         self.prebuilt.stop_tuple.reset(0);
         let f = Fetch {
@@ -1031,6 +1043,7 @@ impl Handler for HaInnobase {
     }
 
     fn write_row(&mut self, cx: &mut HaContext, row: &mut Record) -> HaResult<()> {
+        cx.status().ha_write_count.add(1);
         let auto = cx.next_number_field;
         if auto.is_some() {
             cx.update_auto_increment(self, row)?;
@@ -1056,6 +1069,7 @@ impl Handler for HaInnobase {
     }
 
     fn update_row(&mut self, cx: &mut HaContext, old: &Record, new: &mut Record) -> HaResult<()> {
+        cx.status().ha_update_count.add(1);
         let table = self.table()?.clone();
         let comp = table.is_comp();
         // `calc_row_difference`
@@ -1090,6 +1104,7 @@ impl Handler for HaInnobase {
     }
 
     fn delete_row(&mut self, cx: &mut HaContext, _row: &Record) -> HaResult<()> {
+        cx.status().ha_delete_count.add(1);
         self.upd.reset();
         self.upd.is_delete = true;
         self.change(cx, |h, table, trx| {

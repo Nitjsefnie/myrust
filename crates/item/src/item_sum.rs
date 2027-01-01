@@ -138,7 +138,6 @@ impl Item {
                 allow_group_via_temp_table: !distinct && imp.in_field().is_some(),
                 held: RefCell::default(),
                 imp,
-                rollup: None,
             }),
         }
     }

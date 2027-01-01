@@ -44,13 +44,6 @@ impl Window {
 }
 
 impl Lex {
-    /// `def_pos`: the place of the window among those of the query, from 1.
-    pub fn definition_position(&self, block: QueryBlockId, window: u32) -> Option<u32> {
-        let mut all = self[block].windows.clone();
-        all.sort_unstable();
-        all.iter().position(|&w| w == window).map(|i| i as u32 + 1)
-    }
-
     /// Whether MySQL goes through each frame anew: `!(static_aggregates || row_optimizable || range_optimizable)`.
     /// Here the functions whose rows it cannot take back decide that, though the iterator does it for others, too.
     pub fn recomputes_frames(&self, items: &Items, window: u32) -> bool {
@@ -243,7 +236,10 @@ impl Resolver<'_> {
             ) {
                 return Err(self.window_error(ER_WINDOW_ILLEGAL_ORDER_BY, w));
             }
-            self.find_order_in_list(block, &mut order, false)?;
+            self.lex[block].window_order_fix_field = true;
+            let found = self.find_order_in_list(block, &mut order, false);
+            self.lex[block].window_order_fix_field = false;
+            found?;
             if let Some(alias) = &order.used_alias {
                 let args = [(&alias[..]).into(), clause.into()];
                 return Err(self.thd.my_error(ER_BAD_FIELD_ERROR, &args));
@@ -504,6 +500,9 @@ impl Resolver<'_> {
     /// `eliminate_unused_objects`: windows without functions go, and of windows that are sorted alike only the first is sorted.
     pub(super) fn eliminate_unused_windows(&mut self, block: QueryBlockId) {
         let all = self.lex[block].windows.clone();
+        for (i, &w) in all.iter().enumerate() {
+            self.lex.windows[w as usize].definition_position = Some(i as u32 + 1);
+        }
         let used = |r: &Self, w: u32| {
             let own = &r.lex.windows[w as usize];
             let has_subquery = |o: &Order| r.items[r.items.slot(o.item)].base.has(PROP_SUBQUERY);

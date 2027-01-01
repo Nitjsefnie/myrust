@@ -7,7 +7,7 @@
 use crate::sql_lex::*;
 use crate::*;
 use errors::ER_FIELD_IN_GROUPING_NOT_GROUP_BY;
-use item::item_rollup::ItemRollupGroupItem;
+use item::item_rollup::{ItemRollupGroupItem, RollupSum};
 use item::*;
 use session::Reported;
 
@@ -35,7 +35,7 @@ impl Lex {
 
 impl Resolver<'_> {
     fn is_own_sum(&self, block: QueryBlockId, item: ItemId) -> bool {
-        let of_block = |s: &ItemSum| s.window.is_none() && s.aggr_query_block == Some(block) && s.rollup.is_none();
+        let of_block = |s: &ItemSum| s.window.is_none() && s.aggr_query_block == Some(block) && !s.is_rollup();
         matches!(&self.items[item].kind, ItemKind::Sum(s) if of_block(s)) && !self.items[item].base.const_item()
     }
 
@@ -49,8 +49,9 @@ impl Resolver<'_> {
         for _ in 0..self.lex[block].group_list.len() {
             levels.push(imp.make_unique(&mut self.items_context(), &mut args)?);
         }
+        levels.push(imp);
         if let ItemKind::Sum(sum) = &mut self.items[item].kind {
-            sum.add_rollup_levels(levels);
+            sum.imp = Box::new(RollupSum::new(levels));
         }
         self.lex[block].rollup_items.push(item);
         Ok(())

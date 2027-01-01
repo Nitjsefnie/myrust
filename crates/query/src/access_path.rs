@@ -543,6 +543,7 @@ impl AccessPath {
                         inner,
                         key_err: true,
                         first: true,
+                        null_flags: Vec::new(),
                     });
                 }
                 Box::new(inner)

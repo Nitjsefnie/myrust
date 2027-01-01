@@ -69,6 +69,8 @@ pub struct IndexRangeScan {
     pub ranges: Vec<QuickRange>,
     pub num_used_key_parts: u32,
     pub reverse: bool,
+    /// `m_using_extended_key_parts`: backwards, by the columns of the primary key behind those of the index as well.
+    pub using_extended_key_parts: bool,
     /// The rows come in the order of the key.
     pub sorted: bool,
     /// `pushed_idx_cond`
@@ -356,6 +358,7 @@ impl Optimizer<'_, '_> {
             ranges: scan.ranges,
             num_used_key_parts: scan.used_key_parts,
             reverse: false,
+            using_extended_key_parts: false,
             sorted: false,
             index_condition: None,
             uses_mrr: false,

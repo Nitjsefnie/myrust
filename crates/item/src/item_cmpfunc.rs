@@ -1767,6 +1767,8 @@ fn check_row_types(cx: &mut ResolveContext, a: ItemId, b: ItemId) -> Result<(), 
 #[derive(Clone)]
 pub struct ItemFuncIsnull {
     negated: bool,
+    /// `abort_on_null`: false and unknown are the same where it stands.
+    abort_on_null: bool,
     /// The answer, when it is known before the execution.
     cached_value: Option<bool>,
 }
@@ -1775,6 +1777,7 @@ impl ItemFuncIsnull {
     pub fn new(negated: bool) -> ItemFuncIsnull {
         ItemFuncIsnull {
             negated,
+            abort_on_null: false,
             cached_value: None,
         }
     }
@@ -1797,7 +1800,10 @@ impl FuncImpl for ItemFuncIsnull {
     }
     fn null_on_null(&self) -> bool {
         // A row where the table is all NULL satisfies IS NULL, and does not satisfy IS NOT NULL.
-        self.negated
+        self.negated && self.abort_on_null
+    }
+    fn apply_is_true(&mut self) {
+        self.abort_on_null = true;
     }
     fn used_tables(&self, items: &Items, _me: &ItemBase, args: &[ItemId], gathered: TableMap) -> TableMap {
         if !self.negated && !items[args[0]].base.nullable {

@@ -25,7 +25,7 @@ pub(crate) enum Which {
 /// `test_if_order_by_key`: the direction in which the index gives the order (0: it does not) and how many of its parts take part.
 pub(crate) struct KeyOrder {
     pub direction: i32,
-    used_key_parts: u32,
+    pub used_key_parts: u32,
     pub skip_quick: bool,
 }
 
@@ -478,6 +478,12 @@ impl Optimizer<'_, '_> {
                 ref_key = self.j.tabs[tab].lookup.key;
                 ref_key_parts = self.j.tabs[tab].lookup.key_parts;
             }
+            JoinType::Range if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
+                let Some(range) = self.j.tabs[tab].index_range() else {
+                    return Ok((false, None));
+                };
+                (ref_key, ref_key_parts) = (Some(range.index), range.num_used_key_parts);
+            }
             JoinType::IndexScan => {
                 let index = self.j.tabs[tab].index;
                 ref_key = Some(index);
@@ -489,12 +495,19 @@ impl Optimizer<'_, '_> {
         let mut set_up_ref = false;
         let mut changed_key = None;
         let (mut direction, mut used_parts) = (0, 0);
+        let is_range = join_type == JoinType::Range;
+        let mut skip_quick = false;
         if let Some(key) = ref_key {
             if usable >> key & 1 == 0 {
                 if covering >> key & 1 != 0 {
                     usable &= covering;
                 }
-                if let Some(new) = self.test_if_subkey(&list, tab, key, ref_key_parts, usable) {
+                // shortcut: MySQL makes the range anew for a key that begins alike and has the order, do so when a plan asks for it.
+                let subkey = match is_range {
+                    true => None,
+                    false => self.test_if_subkey(&list, tab, key, ref_key_parts, usable),
+                };
+                if let Some(new) = subkey {
                     set_up_ref = join_type == JoinType::Ref;
                     (ref_key, changed_key) = (Some(new), Some(new));
                 }
@@ -503,6 +516,7 @@ impl Optimizer<'_, '_> {
             if usable >> key & 1 != 0 {
                 let order = self.test_if_order_by_key(&list, tab, key);
                 (direction, used_parts) = (order.direction, order.used_key_parts);
+                skip_quick = order.skip_quick;
             }
         }
         let mut best_key = None;
@@ -531,7 +545,19 @@ impl Optimizer<'_, '_> {
                 }
             }
         }
+        if best_key.is_none() && is_range && direction < 0 && skip_quick {
+            return Ok((false, ref_key));
+        }
         if !no_changes {
+            if best_key.is_some() {
+                self.j.tabs[tab].range_scan = None;
+            } else if let Some(path) = &mut self.j.tabs[tab].range_scan
+                && let crate::AccessPathKind::IndexRangeScan(scan) = &mut path.kind
+            {
+                let own = self.r.tables[table].share.keys[scan.index as usize].user_defined_key_parts;
+                scan.using_extended_key_parts = used_parts > own.into();
+                (scan.reverse, scan.sorted) = (direction < 0, true);
+            }
             if let Some(key) = changed_key.filter(|_| set_up_ref) {
                 let first = self.j.tabs[tab].keyuse.unwrap();
                 let first = self.uses_of(first).find(|&i| self.j.keyuses[i].key == key).unwrap();

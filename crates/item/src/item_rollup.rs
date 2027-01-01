@@ -163,30 +163,95 @@ impl FuncImpl for ItemFuncGrouping {
 }
 
 /// `Item_rollup_sum_switcher`: the aggregate of each level. `levels[n]` is that of the rows that are alike in the first `n` expressions;
-/// that of the whole group is the aggregate itself.
-pub struct RollupLevels {
-    pub levels: Vec<Box<dyn SumImpl>>,
-    pub level: Cell<usize>,
+/// the last is that of the whole group.
+pub struct RollupSum {
+    levels: Vec<Box<dyn SumImpl>>,
+    level: Cell<usize>,
 }
 
-impl ItemSum {
-    /// `create_rollup_switcher`
-    pub fn add_rollup_levels(&mut self, levels: Vec<Box<dyn SumImpl>>) {
+impl RollupSum {
+    /// `create_rollup_switcher`, with a level for each expression of GROUP BY and the aggregate itself behind them.
+    pub fn new(levels: Vec<Box<dyn SumImpl>>) -> RollupSum {
         let level = NO_ROLLUP_LEVEL.into();
-        self.rollup = Some(Box::new(RollupLevels { levels, level }));
+        RollupSum { levels, level }
     }
 
     /// `current_arg`
-    pub fn current(&self) -> &dyn SumImpl {
-        let of_level = self.rollup.as_ref().and_then(|r| r.levels.get(r.level.get()));
-        of_level.map_or(&*self.imp, |imp| &**imp)
+    fn current(&self) -> &dyn SumImpl {
+        &*self.levels[self.level.get().min(self.levels.len() - 1)]
     }
+}
 
-    pub fn clear(&self) {
-        self.imp.clear();
-        for imp in self.rollup.iter().flat_map(|r| &r.levels) {
-            imp.clear();
-        }
+impl SumImpl for RollupSum {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(RollupSum {
+            levels: self.levels.iter().map(|l| l.boxed_clone()).collect(),
+            level: self.level.clone(),
+        })
+    }
+    fn func_name(&self) -> &'static str {
+        self.current().func_name()
+    }
+    fn functype(&self) -> Sumfunctype {
+        self.current().functype()
+    }
+    fn resolve_type(&mut self, _: &mut ResolveContext, _: &mut ItemBase, _: &mut [ItemId]) -> Result<(), Reported> {
+        unreachable!("the aggregates are resolved")
+    }
+    fn clear(&self) {
+        self.levels.iter().for_each(|l| l.clear());
+    }
+    fn add(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Result<(), Reported> {
+        self.levels.iter().try_for_each(|l| l.add(cx, me, sum))
+    }
+    fn value(&self, cx: &mut EvalContext, me: &ItemBase) -> Result<CachedValue, Reported> {
+        self.current().value(cx, me)
+    }
+    fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Val<i64> {
+        self.current().val_int(cx, me, sum)
+    }
+    fn val_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<f64> {
+        self.current().val_real(cx, me)
+    }
+    fn val_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<MyDecimal> {
+        self.current().val_decimal(cx, me)
+    }
+    fn val_str(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Val<()> {
+        self.current().val_str(cx, me, out)
+    }
+    fn val_date(&self, cx: &mut EvalContext, me: &ItemBase, flags: u32) -> Val<DateVal> {
+        self.current().val_date(cx, me, flags)
+    }
+    fn val_datetime(&self, cx: &mut EvalContext, me: &ItemBase, flags: u32) -> Val<DatetimeVal> {
+        self.current().val_datetime(cx, me, flags)
+    }
+    fn val_time(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<TimeVal> {
+        self.current().val_time(cx, me)
+    }
+    fn print(&self, p: &mut Printer, sum: &ItemSum) {
+        let hidden = p.has(QT_HIDE_ROLLUP_FUNCTIONS);
+        p.text(if hidden { "" } else { "rollup_sum_switcher(" });
+        self.current().print(p, sum);
+        p.text(if hidden { "" } else { ")" });
+    }
+    fn eq_specific(&self, other: &dyn SumImpl) -> bool {
+        let any: &dyn std::any::Any = other;
+        let other = any.downcast_ref::<RollupSum>();
+        other.is_some_and(|o| self.current().eq_specific(o.current()))
+    }
+    fn keep_field_type(&self) -> bool {
+        self.current().keep_field_type()
+    }
+}
+
+fn rollup_of(sum: &ItemSum) -> Option<&RollupSum> {
+    let any: &dyn std::any::Any = sum.imp.as_ref();
+    any.downcast_ref::<RollupSum>()
+}
+
+impl ItemSum {
+    pub fn is_rollup(&self) -> bool {
+        rollup_of(self).is_some()
     }
 }
 
@@ -197,8 +262,8 @@ impl EvalContext<'_> {
         let ItemKind::Sum(sum) = kind else {
             unreachable!("only aggregates take rows");
         };
-        let levels = sum.rollup.iter().flat_map(|r| &r.levels);
-        for (level, imp) in levels.chain([&sum.imp]).enumerate() {
+        let levels = &rollup_of(sum).expect("it has levels").levels;
+        for (level, imp) in levels.iter().enumerate() {
             if level >= reset {
                 imp.clear();
             }
@@ -226,7 +291,7 @@ impl Items {
     pub fn set_rollup_level(&self, id: ItemId, level: usize) {
         match &self[id].kind {
             ItemKind::Sum(s) => {
-                if let Some(rollup) = &s.rollup {
+                if let Some(rollup) = rollup_of(s) {
                     rollup.level.set(level);
                 }
             }

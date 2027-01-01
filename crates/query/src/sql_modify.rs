@@ -353,6 +353,8 @@ impl Optimizer<'_, '_> {
                 1 => (Some(key), false, false),
                 -1 if !order.skip_quick => {
                     if let AccessPathKind::IndexRangeScan(scan) = &mut range.kind {
+                        let own = self.r.tables[table].share.keys[key as usize].user_defined_key_parts;
+                        scan.using_extended_key_parts = order.used_key_parts > own.into();
                         scan.reverse = true;
                     }
                     (Some(key), false, false)

@@ -299,8 +299,12 @@ impl Resolver<'_> {
         }
         if self.lex.is_explain {
             let ident = item_ident(self.items, resolved).unwrap().clone();
-            let db = ident.db_name.unwrap_or_default();
             let table = ident.table_name.unwrap_or_default();
+            // The database is that of the table found, whether it was written or not.
+            let tables = self.lex[last].table_list.iter().map(|&t| &self.lex[t]);
+            let mut named = tables.filter(|t| t.is_base_table() && t.alias == table);
+            let db = ident.db_name.filter(|db| !db.is_empty());
+            let db = db.or_else(|| named.next().map(|t| t.db.clone())).unwrap_or_default();
             let dot = |name: &[u8]| if name.is_empty() { "" } else { "." };
             let expression = self.lex[last].master.unwrap();
             let is_set_operation_block =

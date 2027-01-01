@@ -1,12 +1,11 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/table.h.
 
-use crate::TableMap;
-use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId};
+use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, TableMap};
 use handler::{Record, Table};
 use session::{Reported, Thd};
 
-/// The tables of a statement, by `TableId`: opened ones and the temporary ones of its execution.
+/// The tables of a statement, by `TableId`.
 #[derive(Default)]
 pub struct OpenTables {
     pub tables: Vec<Option<Box<Table>>>,
@@ -43,7 +42,7 @@ impl<'a> EvalContext<'a> {
 
 /// What an expression asks of the crates above this one.
 pub trait ExprServices {
-    /// Runs a subquery until its first row (or all of it, when it is materialized) and leaves the values in its `ItemSubselect`.
+    /// Runs a subquery and leaves the values in its `ItemSubselect`.
     /// `Ok(false)`: it had no row.
     fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported>;
     /// The row that `VALUES(col)` reads (`TABLE::insert_values`).
@@ -51,11 +50,11 @@ pub trait ExprServices {
         let row = tables[table].insert_values.as_deref();
         row.expect("VALUES() is only read in ON DUPLICATE KEY UPDATE")
     }
-    /// Writes the value of a column of a table that was found to be constant, in quotes, instead of its name.
+    /// Writes the value of a column of a constant table instead of its name.
     fn print_const_field(&self, _p: &mut Printer, _field: &ItemField) -> bool {
         false
     }
-    /// The number in `performance_schema.threads` of the session with this one in the process list; `None`: it has none.
+    /// The number in `performance_schema.threads` of a session.
     fn pfs_thread_id(&self, _processlist_id: i64) -> Option<i64> {
         None
     }
@@ -125,18 +124,18 @@ pub trait NameResolver {
         tables: &mut OpenTables,
         item: &mut ItemId,
     ) -> Result<(), Reported>;
-    /// `Item_func_grouping::fix_fields`, after the arguments: whether GROUPING() may stand here, and the tables of the query around it.
+    /// For GROUPING(): gives the tables of the query.
     fn check_grouping(&self, thd: &mut Thd, args: usize) -> Result<TableMap, Reported>;
     /// Whether an item is resolved as part of a condition whose operands all have to hold, for the first time (`resolve_place`,
     /// `condition_context`, `first_execution`).
     fn in_and_condition(&self) -> bool {
         false
     }
-    /// It is the whole of WHERE (`where_cond() == this`).
+    /// It is the whole of WHERE.
     fn is_where_cond(&self, _item: ItemId) -> bool {
         false
     }
-    /// `is_outer_field`: the column's table stands in an outer join.
+    /// The column's table stands in an outer join.
     fn is_outer_field(&self, _items: &Items, _field: ItemId) -> bool {
         false
     }

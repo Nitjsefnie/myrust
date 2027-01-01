@@ -612,7 +612,7 @@ impl Explain<'_, '_> {
             });
             windows.push(ExplainWindow {
                 name: own.printable_name(),
-                definition_position: self.lex().definition_position(block, w),
+                definition_position: own.definition_position,
                 is_last: own.is_last,
                 uses_tmp_table: !(own.is_last && join.window_short_circuit),
                 filesort_key: keys.collect(),
@@ -869,7 +869,16 @@ impl Explain<'_, '_> {
                     not_exists: join.not_exists_optimize.contains(&table) && tab.first_inner.is_some(),
                 });
                 let t = &self.lex()[table];
-                let covering = key.is_some_and(|k| t.covering_keys >> k & 1 != 0) && !t.uses_materialization();
+                let covering = match key {
+                    Some(k) if t.uses_materialization() && tab.sj_mat_exec.is_none() => {
+                        let open = &self.r.tables[table];
+                        let parts = open.share.keys[k as usize].user_parts();
+                        let used = (0..open.share.fields.len() as u16).filter(|&i| open.read_set.is_set(i.into()));
+                        used.into_iter().all(|i| parts.iter().any(|p| p.field_index == i))
+                    }
+                    Some(k) => t.covering_keys >> k & 1 != 0,
+                    None => false,
+                };
                 if covering {
                     self.push_extra(ExtraTag::UsingIndex);
                 }

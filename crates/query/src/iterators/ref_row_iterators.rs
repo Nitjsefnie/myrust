@@ -154,6 +154,8 @@ pub struct EqRefIterator {
     /// `ref->key_err`: the last read found nothing, or there was none.
     pub key_err: bool,
     pub first: bool,
+    /// `TABLE::save_null_flags` of the row that is kept.
+    pub null_flags: Vec<u8>,
 }
 
 impl RowIterator for EqRefIterator {
@@ -183,6 +185,8 @@ impl RowIterator for EqRefIterator {
         if same {
             let table = &mut cx.tables[table];
             if table.has_row() {
+                // An outer join may have made it a row of NULLs since.
+                table.restore_null_flags(&self.null_flags);
                 table.null_row = false;
             }
             return Ok(table.has_row());
@@ -190,6 +194,10 @@ impl RowIterator for EqRefIterator {
         self.inner.last_key.clear();
         self.inner.last_key.extend(key);
         let found = self.inner.read_first(cx)?;
+        if found {
+            self.null_flags.clear();
+            self.null_flags.extend(cx.tables[table].null_flags());
+        }
         self.key_err = false;
         Ok(found)
     }
