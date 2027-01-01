@@ -14,7 +14,7 @@ use crate::sql_parse::Command;
 use crate::{rpl_source, sp, sql_trigger};
 use errors::ER_NOT_SUPPORTED_YET;
 use handler::FieldType;
-use item::{Items, Printer, QT_ORDINARY};
+use item::{Items, Printer, QT_ORDINARY, string_field_type};
 use parser::EnumSpType;
 use parser::{PtShow, WildOrWhere};
 use protocol::SendField;
@@ -272,16 +272,17 @@ pub fn append_identifier(thd: &Thd, out: &mut Vec<u8>, name: &[u8]) {
 /// The metadata of an `Item_empty_string`: a text of so many characters, which is never NULL.
 pub fn empty_string(name: &[u8], chars: u32) -> (SendField<'_>, &'static CharsetInfo) {
     const NOT_NULL_FLAG: u32 = 1;
+    let length = chars * system_charset_info.mbmaxlen;
     let field = SendField {
         db_name: b"",
         table_name: b"",
         org_table_name: b"",
         col_name: name,
         org_col_name: b"",
-        length: chars * system_charset_info.mbmaxlen,
+        length,
         flags: NOT_NULL_FLAG,
         decimals: 31,
-        field_type: FieldType::VarString,
+        field_type: string_field_type(length),
     };
     (field, system_charset_info)
 }
