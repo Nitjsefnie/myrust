@@ -3,7 +3,6 @@
 
 //! Runs the parser for a session: with its settings, and with its diagnostics area for what the parser has to say.
 
-use errors::ER_NOT_SUPPORTED_YET;
 use parser::error::{Level, Warning};
 use parser::{Parsed, ParserOptions};
 use session::{GLOBAL, Reported, Severity, SqlCondition, Thd};
@@ -13,16 +12,7 @@ pub fn parser_options(thd: &mut Thd) -> Result<ParserOptions<'static>, Reported>
     let bootstrap_system_thread = thd.is_bootstrap_system_thread();
     let v = &thd.variables;
     let client = v.character_set_client.get().expect("it cannot be NULL");
-    let charset: &'static dyn parser::client_charset::ClientCharset = match client.csname {
-        "utf8mb4" => &parser::client_charset::Utf8mb4,
-        "utf8mb3" => &parser::client_charset::Utf8mb3,
-        "latin1" => &parser::client_charset::Latin1,
-        "binary" => &parser::client_charset::Binary,
-        name => {
-            let what = format!("character_set_client = {name}");
-            return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.as_str().into()]));
-        }
-    };
+    let charset = parser::client_charset::client_charset(client);
     let collation = |id: session::charset::CollationId| id.get().expect("it cannot be NULL");
     Ok(ParserOptions {
         charset,

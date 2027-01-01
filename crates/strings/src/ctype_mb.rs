@@ -332,6 +332,81 @@ pub(crate) fn my_like_range_mb(
     Some((out, out))
 }
 
+/// `my_like_range_generic`, for the character sets with at least two bytes for each character.
+pub(crate) fn my_like_range_generic(
+    cs: &CharsetInfo,
+    ptr: &[u8],
+    (escape, w_one, w_many): (u8, u8, u8),
+    min_str: &mut [u8],
+    max_str: &mut [u8],
+) -> Option<(usize, usize)> {
+    let res_length = min_str.len();
+    let mut charlen = res_length / cs.mbmaxlen as usize;
+    let (mut p, mut min_len, mut max_len) = (0, 0, 0);
+    let contractions = cs.uca.and_then(|uca| Some((uca.version, uca.contractions.as_ref()?)));
+    // Writes one character to each bound; `false` if one has no room for it.
+    let mut put = |low: u32, high: u32, min_len: &mut usize, max_len: &mut usize| {
+        for (wc, to, len) in [(low, &mut *min_str, min_len), (high, &mut *max_str, max_len)] {
+            match cs.wc_mb(wc, &mut to[*len..]) {
+                written @ 1.. => *len += written as usize,
+                _ => return false,
+            }
+        }
+        true
+    };
+    let mut lengths = None;
+    while charlen > 0 {
+        charlen -= 1;
+        let (len, mut wc) = cs.mb_wc(&ptr[p..]);
+        match len {
+            MY_CS_ILSEQ => return None,
+            ..=0 => break,
+            _ => p += len as usize,
+        }
+        let (mut low, mut high) = (wc, wc);
+        if wc == escape.into() {
+            // An escape at the end stands for itself.
+            match cs.mb_wc(&ptr[p..]) {
+                (MY_CS_ILSEQ, _) => return None,
+                (len @ 1.., escaped) => (p, low, high) = (p + len as usize, escaped, escaped),
+                _ => {}
+            }
+        } else if wc == w_one.into() {
+            (low, high) = (cs.min_sort_char, cs.max_sort_char);
+        } else if wc == w_many.into() {
+            lengths = Some((if cs.is_binsort() { min_len } else { res_length }, res_length));
+            break;
+        } else if let Some((version, contractions)) = contractions
+            && contractions.flags(wc) & MY_UCA_CNT_HEAD != 0
+            && let (len @ 1.., tail) = cs.mb_wc(&ptr[p..])
+        {
+            let is_contraction = contractions.flags(tail) & MY_UCA_CNT_TAIL != 0
+                && contractions
+                    .contraction2(version, wc, tail)
+                    .is_some_and(|weight| weight != 0);
+            if tail == w_one.into() || tail == w_many.into() || is_contraction && charlen == 0 {
+                lengths = Some((res_length, res_length));
+                break;
+            }
+            if is_contraction {
+                p += len as usize;
+                charlen -= 1;
+                if !put(wc, wc, &mut min_len, &mut max_len) {
+                    break;
+                }
+                wc = tail;
+                (low, high) = (wc, wc);
+            }
+        }
+        if !put(low, high, &mut min_len, &mut max_len) {
+            break;
+        }
+    }
+    cs.fill(&mut min_str[min_len..], cs.min_sort_char);
+    cs.fill(&mut max_str[max_len..], cs.max_sort_char);
+    Some(lengths.unwrap_or((min_len, max_len)))
+}
+
 /// `my_mb_ctype_mb`: the length of the character and its `MY_CHAR_` bits.
 pub(crate) fn my_mb_ctype_mb<M: MbWc>(m: M, s: &[u8]) -> (i32, u8) {
     let (res, wc) = m.mb_wc(s);

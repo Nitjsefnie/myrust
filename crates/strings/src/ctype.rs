@@ -9,12 +9,16 @@ use mysys::int2str::longlong10_to_str;
 use mysys::my_strtoll10::{Strtoll10, my_strtoll10};
 
 use crate::charset_info::*;
+use crate::ctype_cjk::*;
+use crate::ctype_czech::*;
 use crate::ctype_filename::*;
+use crate::ctype_gb18030::*;
 use crate::ctype_latin1::*;
 use crate::ctype_mb::*;
 use crate::ctype_simple::*;
+use crate::ctype_tis620::*;
 use crate::ctype_uca::*;
-use crate::ctype_ucs2::{casefold_wide, mb_wc_wide, wc_mb_wide};
+use crate::ctype_ucs2::{casefold_wide, mb_wc_wide, wc_mb_wide, well_formed_len_utf32};
 use crate::ctype_utf8::*;
 
 /// `my_match_t`: where a string was found, in bytes and in characters.
@@ -82,11 +86,6 @@ macro_rules! with_mb_wc {
 
 /// The character set.
 impl CharsetInfo {
-    #[cold]
-    fn not_ported(&self) -> ! {
-        todo!("strings/ctype-*.cc: {}", self.m_coll_name)
-    }
-
     /// Whether a character can have more than one byte. If not, there is no `ismbchar`.
     pub fn use_mb(&self) -> bool {
         self.mbmaxlen > 1
@@ -100,7 +99,8 @@ impl CharsetInfo {
             CharsetHandler::Utf8mb3 => Utf8mb3.mb_wc(s).0,
             _ if self.mbmaxlen == 1 => 0,
             _ if self.is_wide() => mb_wc_wide(self.cset, s).0,
-            _ => self.not_ported(),
+            _ if is_gb18030(self.cset) => return my_ismbchar_gb18030(s),
+            _ => return ismbchar_cjk(self.cset, s),
         };
         if len > 1 { len as usize } else { 0 }
     }
@@ -112,7 +112,8 @@ impl CharsetInfo {
             CharsetHandler::Utf8mb3 => my_mbcharlen_utf8(Utf8mb3, c),
             _ if self.mbmaxlen == 1 => 1,
             _ if self.is_wide() => self.mbminlen,
-            _ => self.not_ported(),
+            _ if is_gb18030(self.cset) => my_mbcharlen_gb18030(c),
+            _ => mbcharlen_cjk(self.cset, c as u8),
         }
     }
 
@@ -120,6 +121,9 @@ impl CharsetInfo {
     pub fn numchars(&self, s: &[u8]) -> usize {
         if self.mbmaxlen == 1 {
             return s.len();
+        }
+        if self.is_wide() {
+            return self.numchars_wide(s);
         }
         my_numchars_mb(self, s)
     }
@@ -129,6 +133,7 @@ impl CharsetInfo {
         match self.cset {
             CharsetHandler::Utf8mb4 => my_charpos_mb4(s, pos),
             _ if self.mbmaxlen == 1 => pos,
+            _ if self.is_wide() => self.charpos_wide(s, pos),
             _ => my_charpos_mb3(self, s, pos),
         }
     }
@@ -143,8 +148,26 @@ impl CharsetInfo {
             _ if self.mbmaxlen == 1 => (s.len().min(nchars), false),
             CharsetHandler::Utf8mb4 => my_well_formed_len_mb(Utf8mb4, s, nchars),
             CharsetHandler::Utf8mb3 => my_well_formed_len_mb(Utf8mb3, s, nchars),
+            CharsetHandler::Utf32 => well_formed_len_utf32(s, nchars),
             _ if self.is_wide() => my_well_formed_len_mb(AnyMbWc(self), s, nchars),
-            _ => self.not_ported(),
+            _ => {
+                let mut pos = 0;
+                for _ in 0..nchars {
+                    let rest = &s[pos..];
+                    if rest.is_empty() {
+                        break;
+                    }
+                    let one = match is_gb18030(self.cset) {
+                        true => well_formed_gb18030(rest),
+                        false => well_formed_cjk(self.cset, rest),
+                    };
+                    match one {
+                        Ok(len) => pos += len,
+                        Err(is_error) => return (pos, is_error),
+                    }
+                }
+                (pos, false)
+            }
         }
     }
 
@@ -164,13 +187,16 @@ impl CharsetInfo {
         match self.cset {
             CharsetHandler::Utf8mb4 => Utf8mb4.mb_wc(s),
             CharsetHandler::Utf8mb3 => Utf8mb3.mb_wc(s),
-            CharsetHandler::Latin1 | CharsetHandler::Bit8 | CharsetHandler::Ascii => my_mb_wc_8bit(self, s),
+            CharsetHandler::Latin1 | CharsetHandler::Bit8 | CharsetHandler::Ascii | CharsetHandler::Tis620 => {
+                my_mb_wc_8bit(self, s)
+            }
             CharsetHandler::Binary => my_mb_wc_bin(s),
             CharsetHandler::Filename => my_mb_wc_filename(s),
             CharsetHandler::Ucs2 | CharsetHandler::Utf16 | CharsetHandler::Utf16le | CharsetHandler::Utf32 => {
                 mb_wc_wide(self.cset, s)
             }
-            _ => self.not_ported(),
+            CharsetHandler::Gb18030 | CharsetHandler::Gb18030Uca => my_mb_wc_gb18030(self.mb(), s),
+            _ => mb_wc_cjk(self.cset, self.mb(), s),
         }
     }
 
@@ -187,7 +213,10 @@ impl CharsetInfo {
             CharsetHandler::Ucs2 | CharsetHandler::Utf16 | CharsetHandler::Utf16le | CharsetHandler::Utf32 => {
                 wc_mb_wide(self.cset, wc, s)
             }
-            _ => self.not_ported(),
+            // MySQL looks at the lowest 16 bits only.
+            CharsetHandler::Tis620 => my_wc_mb_8bit(self, if wc.trailing_zeros() >= 16 { wc } else { wc & 0xFFFF }, s),
+            CharsetHandler::Gb18030 | CharsetHandler::Gb18030Uca => my_wc_mb_gb18030(self.mb(), wc, s),
+            _ => wc_mb_cjk(self.cset, self.mb(), wc, s),
         }
     }
 
@@ -229,7 +258,15 @@ impl CharsetInfo {
                 }
                 s.iter_mut().for_each(|c| *c = map[*c as usize]);
             }
-            _ => self.not_ported(),
+            CharsetHandler::Gb18030Uca if !up_to_zero => casefold_gb18030_uca(self, s, upper),
+            _ => {
+                let map = if upper { self.to_upper } else { self.to_lower };
+                let map = map.expect("letters of the single bytes");
+                match is_gb18030(self.cset) {
+                    true => casefold_gb18030(self, s, map, upper, up_to_zero),
+                    false => casefold_cjk(self, s, map, upper, up_to_zero),
+                }
+            }
         }
     }
 
@@ -279,28 +316,28 @@ impl CharsetInfo {
     /// Reads an integer of 32 bits in a base up to 36, blanks and a sign before it.
     pub fn strntol(&self, s: &[u8], base: u32) -> StrNum<i64> {
         if self.is_wide() {
-            return self.number_of_wide(s, |s| my_strntol_8bit(crate::my_charset_latin1, s, base));
+            return self.signed_wide(s, base, i32::MAX as u64);
         }
         my_strntol_8bit(self, s, base)
     }
 
     pub fn strntoul(&self, s: &[u8], base: u32) -> StrNum<u64> {
         if self.is_wide() {
-            return self.number_of_wide(s, |s| my_strntoul_8bit(crate::my_charset_latin1, s, base));
+            return self.unsigned_wide(s, base, u32::MAX.into());
         }
         my_strntoul_8bit(self, s, base)
     }
 
     pub fn strntoll(&self, s: &[u8], base: u32) -> StrNum<i64> {
         if self.is_wide() {
-            return self.number_of_wide(s, |s| my_strntoll_8bit(crate::my_charset_latin1, s, base));
+            return self.signed_wide(s, base, i64::MAX as u64);
         }
         my_strntoll_8bit(self, s, base)
     }
 
     pub fn strntoull(&self, s: &[u8], base: u32) -> StrNum<u64> {
         if self.is_wide() {
-            return self.number_of_wide(s, |s| my_strntoull_8bit(crate::my_charset_latin1, s, base));
+            return self.unsigned_wide(s, base, u64::MAX);
         }
         my_strntoull_8bit(self, s, base)
     }
@@ -314,9 +351,7 @@ impl CharsetInfo {
 
     pub fn strtoll10(&self, s: &[u8]) -> Strtoll10 {
         if self.is_wide() {
-            let mut number = my_strtoll10(&self.ascii_of_wide(s));
-            number.end *= self.mbminlen as usize;
-            return number;
+            return self.strtoll10_wide(s);
         }
         my_strtoll10(s)
     }
@@ -332,7 +367,7 @@ impl CharsetInfo {
     /// The length of the blanks at the start, or of a point with zeros behind it.
     pub fn scan(&self, s: &[u8], sq: Sequence) -> usize {
         if self.is_wide() {
-            return my_scan_8bit(crate::my_charset_latin1, &self.ascii_of_wide(s), sq) * self.mbminlen as usize;
+            return self.scan_wide(s, sq);
         }
         my_scan_8bit(self, s, sq)
     }
@@ -363,7 +398,10 @@ impl CharsetInfo {
                 self.strnncoll_wide(s, t, t_is_prefix, false, false)
             }
             C::Ucs2Bin | C::Utf16Bin | C::Utf32Bin => self.strnncoll_wide(s, t, t_is_prefix, false, true),
-            _ => self.not_ported(),
+            C::GbkCi | C::Big5ChineseCi | C::SjisCi | C::Cp932Ci => my_strnncoll_cjk(self, s, t, t_is_prefix),
+            C::Gb18030Ci => my_strnncoll_gb18030(self, s, t, t_is_prefix),
+            C::Tis620Ci => my_strnncoll_tis620(self, s, t, t_is_prefix),
+            C::Latin2CzechCi | C::CzechCi => my_strnncoll_czech(self, s, t, t_is_prefix),
         }
     }
 
@@ -385,7 +423,10 @@ impl CharsetInfo {
             C::German2Ci => my_strnncollsp_latin1_de(self, s, t),
             C::Ucs2GeneralCi | C::Utf16GeneralCi | C::Utf32GeneralCi => self.strnncoll_wide(s, t, false, true, false),
             C::Ucs2Bin | C::Utf16Bin | C::Utf32Bin => self.strnncoll_wide(s, t, false, true, true),
-            _ => self.not_ported(),
+            C::GbkCi | C::Big5ChineseCi | C::SjisCi | C::Cp932Ci => my_strnncollsp_cjk(self, s, t),
+            C::Gb18030Ci => my_strnncollsp_gb18030(self, s, t),
+            C::Tis620Ci => my_strnncollsp_tis620(self, s, t),
+            C::Latin2CzechCi | C::CzechCi => my_strnncollsp_czech(self, s, t),
         }
     }
 
@@ -412,7 +453,7 @@ impl CharsetInfo {
             }
             C::Utf8mb4Bin => my_strnxfrm_unicode_full_bin(Utf8mb4, dst, nweights, src, flags),
             C::Utf8mb40900Bin => my_strnxfrm_utf8mb4_0900_bin(dst, src, flags),
-            C::MbBin | C::UjisCi | C::EucjpmsCi | C::EuckrCi | C::Gb2312Ci => {
+            C::MbBin | C::UjisCi | C::EucjpmsCi | C::EuckrCi | C::Gb2312Ci | C::SjisCi | C::Cp932Ci => {
                 my_strnxfrm_mb(self, dst, nweights, src, flags)
             }
             C::AnyUca | C::Ucs2Uca | C::Utf16Uca | C::Utf32Uca | C::Gb18030Uca => {
@@ -423,7 +464,10 @@ impl CharsetInfo {
                 my_strnxfrm_unicode(AnyMbWc(self), self, dst, nweights, src, flags)
             }
             C::Utf16Bin | C::Utf32Bin => my_strnxfrm_unicode_full_bin(AnyMbWc(self), dst, nweights, src, flags),
-            _ => self.not_ported(),
+            C::GbkCi | C::Big5ChineseCi => my_strnxfrm_cjk(self, dst, nweights, src, flags),
+            C::Gb18030Ci => my_strnxfrm_gb18030(self, dst, nweights, src, flags),
+            C::Tis620Ci => my_strnxfrm_tis620(self, dst, nweights, src, flags),
+            C::Latin2CzechCi | C::CzechCi => my_strnxfrm_czech(self, dst, src, flags),
         }
     }
 
@@ -436,7 +480,7 @@ impl CharsetInfo {
             C::Utf8mb3GeneralCi | C::Utf8mb3Bin | C::Filename => len.div_ceil(3) * 2,
             C::Utf8mb4Bin | C::Utf16Bin | C::Utf32Bin => (len + 3) / self.mbmaxlen as usize * 3,
             C::Utf32GeneralCi => len / 2,
-            C::Latin2CzechCi | C::CzechCi | C::Tis620Ci => self.not_ported(),
+            C::Latin2CzechCi => len * 4 + 4,
             _ => len * self.strxfrm_multiply.max(1) as usize,
         }
     }
@@ -452,13 +496,12 @@ impl CharsetInfo {
         min_str: &mut [u8],
         max_str: &mut [u8],
     ) -> Option<(usize, usize)> {
-        if self.is_wide() {
-            // shortcut: `my_like_range_generic` is not ported; without a range LIKE reads the whole index.
-            return None;
-        }
         let wildcards = (escape, w_one, w_many);
         match self.coll {
-            CollationHandler::Latin2CzechCi | CollationHandler::CzechCi => self.not_ported(),
+            _ if self.is_wide() => my_like_range_generic(self, ptr, wildcards, min_str, max_str),
+            CollationHandler::Latin2CzechCi | CollationHandler::CzechCi => {
+                my_like_range_czech(self, ptr, wildcards, min_str, max_str)
+            }
             _ if self.mbmaxlen == 1 => my_like_range_simple(self, ptr, wildcards, min_str, max_str),
             _ => my_like_range_mb(self, ptr, wildcards, min_str, max_str),
         }
@@ -471,8 +514,8 @@ impl CharsetInfo {
         let wildcards = (escape, w_one, w_many);
         let wide = (escape as u32, w_one as u32, w_many as u32);
         match self.coll {
-            C::Binary | C::Bit8Bin => my_wildcmp_8bit(|c| c, true, str, wildstr, wildcards, 1),
-            C::Bit8SimpleCi | C::German2Ci | C::Tis620Ci | C::Latin2CzechCi | C::CzechCi => {
+            C::Binary | C::Bit8Bin | C::Latin2CzechCi => my_wildcmp_8bit(|c| c, true, str, wildstr, wildcards, 1),
+            C::Bit8SimpleCi | C::German2Ci | C::Tis620Ci | C::CzechCi => {
                 let map = self.sort_order();
                 my_wildcmp_8bit(|c| map[c as usize], false, str, wildstr, wildcards, 1)
             }
@@ -507,7 +550,7 @@ impl CharsetInfo {
                 let equal = |a, b| my_uca_equal(self, a, b);
                 with_mb_wc!(self, m => my_wildcmp_unicode(m, equal, str, wildstr, wide, 1))
             }
-            _ => self.not_ported(),
+            C::Gb18030Ci => my_wildcmp_gb18030(self, str, wildstr, wildcards, 1),
         }
     }
 
@@ -526,8 +569,12 @@ impl CharsetInfo {
                 with_mb_wc!(self, m => my_strcasecmp_unicode(m, self.caseinfo(), self.caseinfo(), s, t))
             }
             _ if self.is_wide() => my_strcasecmp_unicode(AnyMbWc(self), ascii, self.caseinfo.unwrap_or(ascii), s, t),
-            _ if self.mbmaxlen == 1 => my_strcasecmp_8bit(self.to_upper.expect("letters"), s, t),
-            _ => self.not_ported(),
+            _ if self.mbmaxlen == 1 || matches!(self.coll, C::SjisCi | C::Cp932Ci) => {
+                my_strcasecmp_8bit(self.to_upper.expect("letters"), s, t)
+            }
+            C::Gb18030Ci => my_strcasecmp_gb18030(self, s, t),
+            C::Gb18030Uca => my_strcasecmp_unicode(AnyMbWc(self), self.caseinfo(), self.caseinfo(), s, t),
+            _ => my_strcasecmp_mb(self, s, t),
         }
     }
 
@@ -555,18 +602,29 @@ impl CharsetInfo {
             C::Bit8Bin | C::MbBin | C::Utf8mb4Bin | C::Utf8mb3Bin | C::Utf8mb40900Bin => {
                 my_hash_sort_mb_bin(key, nr1, nr2)
             }
-            C::Bit8SimpleCi | C::UjisCi | C::EucjpmsCi | C::EuckrCi | C::Gb2312Ci => {
-                my_hash_sort_simple(self.sort_order(), key, nr1, nr2)
-            }
+            C::Bit8SimpleCi
+            | C::UjisCi
+            | C::EucjpmsCi
+            | C::EuckrCi
+            | C::Gb2312Ci
+            | C::SjisCi
+            | C::Cp932Ci
+            | C::GbkCi
+            | C::Big5ChineseCi
+            | C::Tis620Ci
+            | C::Latin2CzechCi
+            | C::CzechCi => my_hash_sort_simple(self.sort_order(), key, nr1, nr2),
             C::Utf8mb4GeneralCi => my_hash_sort_utf8(Utf8mb4, self, key, nr1, nr2),
             C::Utf8mb3GeneralCi | C::Filename => my_hash_sort_utf8(Utf8mb3, self, key, nr1, nr2),
             C::AnyUca | C::Ucs2Uca | C::Utf16Uca | C::Utf32Uca | C::Gb18030Uca => {
                 with_mb_wc!(self, m => my_hash_sort_any_uca(m, self, key, nr1, nr2))
             }
             C::German2Ci => my_hash_sort_latin1_de(self, key, nr1, nr2),
-            C::Ucs2GeneralCi | C::Utf16GeneralCi | C::Utf32GeneralCi => self.hash_sort_wide(key, nr1, nr2),
-            C::Ucs2Bin | C::Utf16Bin | C::Utf32Bin => my_hash_sort_bin(&key[..self.lengthsp_wide(key)], nr1, nr2),
-            _ => self.not_ported(),
+            C::Ucs2GeneralCi | C::Utf16GeneralCi | C::Utf32GeneralCi | C::Utf32Bin => {
+                self.hash_sort_wide(key, nr1, nr2)
+            }
+            C::Ucs2Bin | C::Utf16Bin => my_hash_sort_bin(&key[..self.lengthsp_wide(key)], nr1, nr2),
+            C::Gb18030Ci => my_hash_sort_gb18030(self, key, nr1, nr2),
         }
     }
 
@@ -575,21 +633,9 @@ impl CharsetInfo {
         use CollationHandler as C;
         match self.coll {
             C::Uca900 => self.uca().contractions.is_none(),
-            C::Ucs2GeneralCi
-            | C::Utf16GeneralCi
-            | C::Utf32GeneralCi
-            | C::Utf8mb4GeneralCi
-            | C::Utf8mb3GeneralCi
-            | C::Filename
-            | C::AnyUca
-            | C::Ucs2Uca
-            | C::Utf16Uca => false,
+            C::Utf8mb4GeneralCi | C::Utf8mb3GeneralCi | C::Filename | C::AnyUca | C::Ucs2Uca | C::Utf16Uca => false,
             C::Utf32Uca | C::Gb18030Uca | C::German2Ci => false,
-            C::Binary | C::Bit8Bin | C::MbBin | C::Utf8mb4Bin | C::Utf8mb3Bin | C::Utf8mb40900Bin | C::Bit8SimpleCi => {
-                true
-            }
-            C::Ucs2Bin | C::Utf16Bin | C::Utf32Bin | C::UjisCi | C::EucjpmsCi | C::EuckrCi | C::Gb2312Ci => true,
-            _ => self.not_ported(),
+            _ => true,
         }
     }
 }

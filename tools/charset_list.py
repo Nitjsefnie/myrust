@@ -43,6 +43,7 @@ HEAD = """// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, strings/ctype-*.cc. Made by tools/charset_list.py: do not edit.
 
 use crate::charset_info::{CharsetInfo, Pad};
+use crate::ctype_cjk::{MbTables, Pages};
 use crate::tables::*;
 """
 

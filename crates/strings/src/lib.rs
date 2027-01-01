@@ -17,20 +17,20 @@
 //! - conversion: `my_convert` into a slice, `copy_and_convert` behind the content of a vector; `SqlString::copy_converted`
 //!
 //! `mb_wc` and `wc_mb` give a number of bytes, or a code that is not positive: `MY_CS_ILSEQ`, `MY_CS_ILUNI`, `MY_CS_TOOSMALL`.
-//!
-//! Ported so far are the collations of `binary`, `utf8mb4`, `utf8mb3`, `latin1`, `ascii` and the other 8-bit character sets
-//! but tis620, `latin2_czech_cs` and `cp1250_czech_cs`. The others are in the registry with all their fields, and an
-//! operation on them panics with `not yet implemented`.
 
 mod charset_info;
 #[rustfmt::skip]
 #[allow(non_upper_case_globals)] // the names of MySQL
 mod charset_list;
 mod ctype;
+mod ctype_cjk;
+mod ctype_czech;
 mod ctype_filename;
+mod ctype_gb18030;
 mod ctype_latin1;
 mod ctype_mb;
 mod ctype_simple;
+mod ctype_tis620;
 mod ctype_uca;
 mod ctype_ucs2;
 mod ctype_utf8;

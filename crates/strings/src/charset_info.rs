@@ -5,6 +5,7 @@
 
 use crate::charset_list::{ALL, BY_NAME};
 pub use crate::charset_list::{CharsetHandler, CollationHandler};
+use crate::ctype_cjk::MbTables;
 use crate::tables::{CollParam, UcaInfo, UniIdx, UnicaseInfo, Words256};
 
 // What `mb_wc` and `wc_mb` return without a character.
@@ -113,6 +114,7 @@ pub struct CharsetInfo {
     pub(crate) caseinfo: Option<&'static UnicaseInfo>,
     pub(crate) uca: Option<&'static UcaInfo>,
     pub(crate) coll_param: Option<&'static CollParam>,
+    pub(crate) mb: Option<&'static MbTables>,
 }
 
 impl CharsetInfo {
@@ -195,6 +197,11 @@ impl CharsetInfo {
     #[inline(always)]
     pub(crate) fn uca(&self) -> &'static UcaInfo {
         self.uca.expect("a collation of UCA")
+    }
+
+    #[inline(always)]
+    pub(crate) fn mb(&self) -> &'static MbTables {
+        self.mb.expect("a character set with tables of characters")
     }
 
     /// `my_charset_is_ascii_based`

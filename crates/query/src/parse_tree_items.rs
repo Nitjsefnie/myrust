@@ -316,7 +316,8 @@ impl Resolver<'_> {
             PtExprKind::BinString { digits } => Item::bin(&digits),
             PtExprKind::LiteralUnderscoreCharsetHexNum { charset, literal }
             | PtExprKind::LiteralUnderscoreCharsetBinNum { charset, literal } => {
-                let mut value = SqlString::from_vec(literal.to_vec(), charset);
+                let mut value = SqlString::default();
+                value.copy_aligned(&literal, charset);
                 self.items_context()
                     .eval()
                     .check_well_formed_result(&mut value, true, true)?;

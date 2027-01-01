@@ -125,13 +125,22 @@ int main() {
     printf(" %d", c->coll->wildcmp(c, ca, ca + a.size(), cp, cp + pattern.size(), '\\', w_one, w_many));
     my_match_t m;
     if (c->coll->strstr(c, ca, a.size(), cb, b.size(), &m)) printf(" %u:%u", m.end, m.mb_len); else printf(" none");
-    printf(" %d", sign(c->coll->strcasecmp(c, a.c_str(), b.c_str())));
+    // gb18030_unicode_520_ci has no comparison of names, and that of the wide character sets is an assertion.
+    bool no_names = c->mbminlen > 1 || !c->coll->strcasecmp;
+    if (no_names) printf(" x"); else printf(" %d", sign(c->coll->strcasecmp(c, a.c_str(), b.c_str())));
     printf(" %zu %zu", c->cset->numchars(c, ca, ca + a.size()), c->cset->charpos(c, ca, ca + a.size(), nchars));
     int error;
     n = c->cset->well_formed_len(c, ca, ca + a.size(), nchars, &error);
     printf(" %zu:%d %zu %d", n, error, c->cset->lengthsp(c, ca, a.size()), c->coll->propagate(c, pa, a.size()));
-    for (const string &s : {change(c, a, true), change(c, a, false), change_name(c, a, true), change_name(c, a, false)}) {
+    for (bool upper : {true, false}) {
+      string s = change(c, a, upper);
       printf(" ");
+      put(s.data(), s.size());
+    }
+    for (bool upper : {true, false}) {
+      printf(" ");
+      if (no_names) { printf("x"); continue; }
+      string s = change_name(c, a, upper);
       put(s.data(), s.size());
     }
     std::vector<char> converted(a.size() * to->mbmaxlen + 1);
@@ -178,7 +187,7 @@ def main():
         else:
             operands, _, results = own.partition(" = ")
             got, want = results.split(), his.split()[2:]
-            fields = [n for n, g, w in zip(FIELDS, got, want, strict=True) if g != w]
+            fields = [n for n, g, w in zip(FIELDS, got, want, strict=True) if w not in (g, "x")]
         if fields:
             wrong[collation] += 1
         for field in fields:

@@ -3,8 +3,8 @@
 
 //! What the scanner has to know about the character set of the statement's text (`character_set_client`).
 
-use std::sync::OnceLock;
-use strings::{CharsetInfo, MY_CHAR_L, MY_CHAR_NMR, MY_CHAR_SPC, MY_CHAR_U};
+use std::sync::{Mutex, OnceLock};
+use strings::{CharsetInfo, MY_CHAR_L, MY_CHAR_NMR, MY_CHAR_SPC, MY_CHAR_U, copy_and_convert};
 
 /// `my_lex_states`
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -363,17 +363,69 @@ impl ClientCharset for Binary {
     }
 }
 
+/// Any other character set that a client may have
+struct Other {
+    info: &'static CharsetInfo,
+    maps: OnceLock<&'static StateMaps>,
+}
+
+impl ClientCharset for Other {
+    fn info(&self) -> &'static CharsetInfo {
+        self.info
+    }
+
+    fn mbcharlen(&self, first: u8) -> usize {
+        self.info.mbcharlen(first.into()) as usize
+    }
+
+    fn ismbchar(&self, text: &[u8]) -> usize {
+        self.info.ismbchar(text)
+    }
+
+    fn state_maps(&self) -> &'static StateMaps {
+        self.maps.get_or_init(|| Box::leak(Box::new(StateMaps::new(self))))
+    }
+
+    fn to_utf8mb3(&self, text: &[u8], out: &mut Vec<u8>) -> usize {
+        copy_and_convert(out, strings::my_charset_utf8mb3_general_ci, text, self.info) as usize
+    }
+
+    fn mbmaxlenlen(&self) -> usize {
+        if self.info.csname == "gb18030" { 2 } else { 1 }
+    }
+}
+
+/// What the scanner has to know of a character set.
+pub fn client_charset(cs: &'static CharsetInfo) -> &'static dyn ClientCharset {
+    static OTHERS: Mutex<Vec<&'static Other>> = Mutex::new(Vec::new());
+    match cs.csname {
+        "utf8mb4" => &Utf8mb4,
+        "utf8mb3" => &Utf8mb3,
+        "latin1" => &Latin1,
+        "binary" => &Binary,
+        name => {
+            let mut others = OTHERS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(other) = others.iter().find(|other| other.info.csname == name) {
+                return *other;
+            }
+            let info = strings::find_primary(name.as_bytes()).unwrap_or(cs);
+            let other: &'static Other = Box::leak(Box::new(Other {
+                info,
+                maps: OnceLock::new(),
+            }));
+            others.push(other);
+            other
+        }
+    }
+}
+
 /// `copy_and_convert` from any character set to `utf8mb3`.
-/// shortcut: of a character set other than these only ASCII is kept; use `strings` when it can convert.
 pub(crate) fn convert_to_utf8mb3(cs: &CharsetInfo, text: &[u8], out: &mut Vec<u8>) {
     match cs.csname {
         "utf8mb4" | "utf8mb3" => utf8_to_utf8mb3(text, out),
         "latin1" => Latin1.to_utf8mb3(text, out),
         "binary" => Binary.to_utf8mb3(text, out),
-        _ => {
-            out.extend(text.iter().map(|&c| if c.is_ascii() { c } else { b'?' }));
-            0
-        }
+        _ => copy_and_convert(out, strings::my_charset_utf8mb3_general_ci, text, cs) as usize,
     };
 }
 

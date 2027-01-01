@@ -20,6 +20,17 @@ impl Random {
     }
 }
 
+/// A text in ASCII in this character set
+fn ascii(cs: &CharsetInfo, text: &[u8]) -> Vec<u8> {
+    let mut s = Vec::new();
+    for &c in text {
+        let mut one = [0; 4];
+        let len = cs.wc_mb(c.into(), &mut one);
+        s.extend(&one[..len.max(0) as usize]);
+    }
+    s
+}
+
 /// Characters that some rule treats in its own way.
 const SPECIAL: &[u32] = &[
     0, 9, 0x20, 0x20, 0x20, 0x25, 0x5C, 0x5F, 0xAD, 0xC4, 0xDF, 0xE4, 0xE6, 0x130, 0x131, 0x149, 0x178, 0x17F, 0x1C4,
@@ -66,7 +77,11 @@ fn text(r: &mut Random, cs: &CharsetInfo, near: &[u8]) -> Vec<u8> {
         }
     }
     if r.below(4) == 0 {
-        s.extend(vec![b' '; r.below(12) as usize]);
+        s.extend(ascii(cs, &vec![b' '; r.below(12) as usize]));
+    }
+    // The comparison of the wide character sets is an assertion for half a character.
+    if cs.mbminlen > 1 {
+        s.truncate(s.len() / cs.mbminlen as usize * cs.mbminlen as usize);
     }
     if r.below(12) == 0 && !s.is_empty() {
         let at = r.below(s.len() as u64) as usize;
@@ -109,25 +124,11 @@ fn hex(s: &[u8]) -> String {
     s.iter().map(|b| format!("{b:02x}")).collect::<String>() + "."
 }
 
-/// Whether all of the collation is ported.
-fn ported(cs: &CharsetInfo) -> bool {
-    let kind = matches!(
-        cs.cset,
-        CharsetHandler::Utf8mb4
-            | CharsetHandler::Utf8mb3
-            | CharsetHandler::Latin1
-            | CharsetHandler::Ascii
-            | CharsetHandler::Bit8
-            | CharsetHandler::Binary
-    );
-    kind && !matches!(cs.coll, CollationHandler::Latin2CzechCi | CollationHandler::CzechCi)
-}
-
 fn main() {
     let count: u64 = std::env::args().nth(1).map_or(300, |n| n.parse().expect("a number"));
     let mut r = Random(88172645463325252);
     let out = &mut std::io::BufWriter::new(std::io::stdout().lock());
-    let all: Vec<&CharsetInfo> = all_charsets().iter().filter(|cs| ported(cs)).collect();
+    let all: Vec<&CharsetInfo> = all_charsets().iter().collect();
     for &cs in &all {
         let id = cs.number;
         // The weights of all characters, 256 at a time.
@@ -152,13 +153,15 @@ fn main() {
             let b = text(&mut r, cs, &a);
             let mut pattern = text(&mut r, cs, &a);
             for _ in 0..r.below(4) {
-                let at = r.below(pattern.len() as u64 + 1) as usize;
-                if at == pattern.len() || pattern[at] < 0x80 {
-                    pattern.insert(at, r.pick(b"%%_\\"));
+                let unit = cs.mbminlen as usize;
+                let at = r.below(pattern.len() as u64 + 1) as usize / unit * unit;
+                if at == pattern.len() || unit > 1 || pattern[at] < 0x80 {
+                    let wildcard = ascii(cs, &[r.pick(b"%%_\\")]);
+                    pattern.splice(at..at, wildcard);
                 }
             }
             let to = r.pick(&all);
-            let num = number(&mut r);
+            let num = ascii(cs, &number(&mut r));
             let (len, weights, flags) = (
                 r.below(60) as usize & !1,
                 cs.numchars(&a) as u64 + r.below(6),

@@ -6,128 +6,8 @@ import itertools
 import struct
 import subprocess
 
+from charset_dump import MAIN
 from oracle import build_program
-
-MAIN = r"""
-#include <cstdio>
-#include <map>
-#include "mysql/strings/m_ctype.h"
-#include "mysql/strings/collations.h"
-#include "strings/collations_internal.h"
-#include "strings/m_ctype_internals.h"
-#include "strings/str_uca_type.h"
-static std::map<const void *, int> ids;
-// Whether `p` is seen for the first time.
-static bool fresh(const void *p) {
-  if (!p || ids.count(p)) return false;
-  int n = ids.size();
-  ids[p] = n;
-  return true;
-}
-static int id(const void *p) { return p ? ids[p] : -1; }
-static void nodes(const std::vector<MY_CONTRACTION> &list, int depth, bool context) {
-  for (auto &n : list) {
-    printf("node %d %d %lx %d %zu", depth, context, n.ch, n.is_contraction_tail, n.contraction_len);
-    for (int i = 0; i < MY_UCA_MAX_WEIGHT_SIZE; i++) printf(" %x", n.is_contraction_tail ? n.weight[i] : 0);
-    printf("\n");
-    nodes(n.child_nodes, depth + 1, false);
-    nodes(n.child_nodes_context, depth + 1, true);
-  }
-}
-static void unicase(const MY_UNICASE_INFO *u, int pages, bool legacy) {
-  for (int p = 0; p < pages; p++)
-    if (fresh(u->page[p])) {
-      printf("casepage %d", id(u->page[p]));
-      for (int i = 0; i < 256; i++) printf(" %x,%x,%x", u->page[p][i].toupper, u->page[p][i].tolower, u->page[p][i].sort);
-      printf("\n");
-    }
-  printf("caseinfo %d %d %lx", id(u), legacy, u->maxchar);
-  for (int p = 0; p < pages; p++) printf(" %d", id(u->page[p]));
-  printf("\n");
-}
-static void uca(const MY_UCA_INFO *u) {
-  int pages = (u->maxchar + 1) / 256;
-  for (int p = 0; p < pages; p++) {
-    const uint16_t *w = u->weights[p];
-    if (!fresh(w)) continue;
-    printf("ucapage %d %d", id(w), u->version);
-    for (int ch = 0; ch < 256; ch++) {
-      printf(" 0");
-      int n = u->version == UCA_V900 ? w[ch] * 3 : u->lengths[p];
-      for (int i = 0; i < n; i++) printf(",%x", u->version == UCA_V900 ? w[256 + i * 256 + ch] : w[ch * n + i]);
-    }
-    printf("\n");
-  }
-  printf("uca %d %d %lx %d", id(u), u->version, u->maxchar, u->m_based_on != nullptr);
-  for (int p = 0; p < pages; p++) printf(" %d", id(u->weights[p]));
-  printf("\n");
-  if (u->contraction_flags) {
-    printf("flags");
-    for (int i = 0; i < MY_UCA_CNT_FLAG_SIZE; i++) printf(" %x", (unsigned char)(*u->contraction_flags)[i]);
-    printf("\n");
-    nodes(*u->contraction_nodes, 0, false);
-  }
-}
-int main() {
-  mysql::collation::initialize();
-  printf("ctype");
-  for (int p = 0; p < 256; p++) printf(" %x", my_uni_ctype[p].ctype ? 256 : my_uni_ctype[p].pctype);
-  printf("\n");
-  for (int p = 0; p < 256; p++)
-    if (my_uni_ctype[p].ctype) {
-      printf("ctypepage %d", p);
-      for (int i = 0; i < 256; i++) printf(" %x", my_uni_ctype[p].ctype[i]);
-      printf("\n");
-    }
-  for (unsigned number = 1; number <= 2048; number++) {
-    const CHARSET_INFO *c = number == 2048 ? &my_charset_filename : mysql::collation::find_by_id(number);
-    if (!c) continue;
-    if (fresh(c->tab_to_uni)) {
-      printf("touni %d", id(c->tab_to_uni));
-      for (int i = 0; i < 256; i++) printf(" %x", c->tab_to_uni[i]);
-      printf("\n");
-    }
-    // latin1 has the reverse only in tables of its own: here it is asked character by character.
-    const void *from_uni = c->tab_from_uni;
-    if (!from_uni && c->tab_to_uni) {
-      from_uni = reinterpret_cast<const char *>(c->tab_to_uni) + 1;
-      if (fresh(from_uni)) {
-        printf("fromuni %d", id(from_uni));
-        for (int page = 0; page < 256; page++) {
-          uint8_t ch[256] = {0};
-          int first = -1, last = -1;
-          for (int i = 0; i < 256; i++)
-            if (c->cset->wc_mb(c, page * 256 + i, ch + i, ch + i + 1) == 1) last = i, first = first < 0 ? i : first;
-          if (first < 0) continue;
-          printf(" %x,%x", page * 256 + first, page * 256 + last);
-          for (int i = first; i <= last; i++) printf(",%x", ch[i]);
-        }
-        printf("\n");
-      }
-    }
-    if (fresh(c->tab_from_uni)) {
-      printf("fromuni %d", id(c->tab_from_uni));
-      for (const MY_UNI_IDX *u = c->tab_from_uni; u->tab; u++) {
-        printf(" %x,%x", u->from, u->to);
-        for (int i = u->from; i <= u->to; i++) printf(",%x", u->tab[i - u->from]);
-      }
-      printf("\n");
-    }
-    bool jp = c->mbmaxlen == 3 && !(c->state & MY_CS_UNICODE);
-    if (fresh(c->caseinfo))
-      unicase(c->caseinfo, jp ? 512 : (c->caseinfo->maxchar + 1) / 256, !(c->state & MY_CS_UNICODE) && c->mbmaxlen > 1);
-    if (fresh(c->uca)) uca(c->uca);
-    const Reorder_param *r = c->coll_param ? c->coll_param->reorder_param : nullptr;
-    printf("collation %u %d %d %d %d ", c->number, id(c->tab_to_uni), id(from_uni), id(c->caseinfo), id(c->uca));
-    if (c->coll_param && (r || c->coll_param->case_first)) {
-      printf("%d", c->coll_param->case_first);
-      for (int i = 0; r && i < r->wt_rec_num; i++)
-        printf(",%x,%x,%x", r->wt_rec[i].old_wt_bdy.begin, r->wt_rec[i].old_wt_bdy.end, r->wt_rec[i].new_wt_bdy.begin);
-    }
-    printf("-\n");
-  }
-}
-"""
 
 # The weights that utf8mb4_zh_0900_as_cs gives to the letters behind the Chinese characters are those of the other collations
 # moved by a constant. It shares their pages: the scanner exchanges the two ranges.
@@ -217,6 +97,7 @@ class Tables:
         self.pairs, self.case_pages, self.text, self.fields = {}, [], [], {}
         self.pool.add((0,))
         self.raw, self.names, self.infos = {}, {}, {}
+        self.sparse, self.sorted = {}, {}
 
     def named(self, what, ident, text):
         """Writes the static `text`, unless an equal one is known, and remembers its name for the table `ident` of MySQL."""
@@ -345,8 +226,33 @@ class Tables:
                           f"case_first_upper: {'true' if case_first == '1' else 'false'}, reorder: &{ranges} }};")
         return f"Some(&{name})"
 
+    def pages(self, line):
+        """A table of a character set with characters of several bytes."""
+        _, csname, what, *pages = line.split(" ")
+        numbers = [self.words.add([int(x, 16) for x in page.rstrip(",").split(",")] if page else []) for page in pages]
+        while numbers and not numbers[-1]:
+            numbers.pop()
+        self.sparse.setdefault(csname, {})[what] = f"Pages(&{numbers})"
+
+    def finish(self):
+        """Writes what is made of several lines."""
+        for csname, tables in self.sparse.items():
+            tables.setdefault("weights", "Pages(&[])")
+            self.text.append(f"static MB_{csname.upper()}: MbTables = MbTables {{ {', '.join(f'{k}: {v}' for k, v in tables.items())} }};")
+        for what, tables in self.sorted.items():
+            self.text.append(f"/// Tables of `strings/ctype-{what}.cc`, by pass.\n"
+                             f"pub(crate) static {what.upper()}: [&[u8; 256]; {len(tables)}] = [{', '.join(f'bytes256({t})' for t in tables)}];")
+        pairs = [*self.pairs, *[(0, 0)] * (512 - len(self.pairs))]
+        self.text.append("/// The secondary and tertiary weights of collation elements.\n"
+                         f"pub(crate) static UCA900_PAIRS: [(u16, u16); 512] = {pairs};")
+        self.text.append("/// Blocks of upper, lower and sorted letters.\n"
+                         f"pub(crate) static CASE_PAGES: [[u16; 3]; {len(self.case_pages)}] = {self.case_pages};")
+
     def line(self, line, following):
         """Takes in one line of the program above; `following` are the lines that belong to it."""
+        if line.startswith("sparse"):
+            self.pages(line)
+            return
         what, ident, *values = line.split()
         numbers = [int(v, 16) for v in values] if what in ("ctype", "ctypepage", "touni") else []
         if what == "ctype":
@@ -385,11 +291,18 @@ class Tables:
         elif what == "uca":
             chinese = any(f"{ZH_FIRST:x},{ZH_LAST:x},{ZH_NEW:x}" in f for f in following)
             self.uca(ident, [line, *(f for f in following if not f.startswith("collation"))], chinese)
+        elif what == "strokes":
+            pairs = [tuple(int(x, 16) for x in v.split(",")) for v in (ident, *values)]
+            self.text.append("/// `big5strokexfrm`: the first code of each range with one number of strokes, and its weight.\n"
+                             f"pub(crate) static BIG5_STROKES: [(u16, u16); {len(pairs)}] = {pairs};")
+        elif what in ("czech", "win1250ch"):
+            self.sorted.setdefault(what, []).append(self.bytes(bytes(int(x, 16) for x in (ident, *values))))
         elif what == "collation":
-            param = self.param(values[4])
+            param = self.param(values[5])
             tables = [self.names.get(v, "None") for v in values[:4]]
+            tables += [param, self.names.get(values[4], "None")]
             self.fields[int(ident)] = ", ".join(
-                f"{field}: {table}" for field, table in zip(("tab_to_uni", "tab_from_uni", "caseinfo", "uca", "coll_param"), (*tables, param)))
+                f"{field}: {table}" for field, table in zip(("tab_to_uni", "tab_from_uni", "caseinfo", "uca", "coll_param", "mb"), tables))
 
 
 def make_tables(src, build, tables256):
@@ -397,13 +310,12 @@ def make_tables(src, build, tables256):
     program = build_program(src, build, "charset_tables", MAIN)
     lines = subprocess.run([program], stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines()
     tables = Tables(tables256)
+    for csname in {line.split(" ")[1] for line in lines if line.startswith("sparse")}:
+        tables.names[csname] = f"Some(&MB_{csname.upper()})"
     for i, line in enumerate(lines):
         if not line.startswith(("flags", "node")):
             following = itertools.takewhile(lambda f: f.startswith(("flags", "node")), lines[i + 1:])
             own = list(following) if line.startswith("uca ") else []
             tables.line(line, own + lines[i + 1 + len(own):i + 2 + len(own)])
-    pairs = [*tables.pairs, *[(0, 0)] * (512 - len(tables.pairs))]
-    tables.text.append(f"/// The secondary and tertiary weights of collation elements.\npub(crate) static UCA900_PAIRS: [(u16, u16); 512] = {pairs};")
-    tables.text.append("/// Blocks of upper, lower and sorted letters.\n"
-                       f"pub(crate) static CASE_PAGES: [[u16; 3]; {len(tables.case_pages)}] = {tables.case_pages};")
+    tables.finish()
     return tables
