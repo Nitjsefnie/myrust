@@ -7,7 +7,6 @@ use crate::auth::precheck;
 use crate::decide_logging_format::is_ddl_gtid_compatible;
 use crate::mdl::MdlContext;
 use crate::opt_explain::{self, Format, SqlCmdExplain};
-use crate::sql_prepare::PreparedStatements;
 use crate::sql_rewrite::{Consumer, rewrite_query};
 use crate::sql_select::MakeCmd;
 use crate::sql_show::replication;
@@ -93,6 +92,10 @@ impl Dispatcher for Sql {
         sql_prepare::stmt_execute(thd, protocol, execute);
     }
 
+    fn stmt_fetch(&self, thd: &mut Thd, protocol: &mut Protocol, stmt_id: u32, num_rows: u32) {
+        sql_prepare::stmt_fetch(thd, protocol, stmt_id, num_rows);
+    }
+
     fn stmt_send_long_data(&self, thd: &mut Thd, stmt_id: u32, param_number: u16, data: &[u8]) {
         sql_prepare::stmt_send_long_data(thd, stmt_id, param_number, data);
     }
@@ -106,7 +109,7 @@ impl Dispatcher for Sql {
     }
 
     fn cleanup(&self, thd: &mut Thd) {
-        thd.slot::<PreparedStatements>().clear();
+        sql_prepare::clear(thd);
         lock_tables::unlock_locked_tables(thd);
         sql_handler::mysql_ha_cleanup(thd);
         thd.slot::<UserVars>().clear();

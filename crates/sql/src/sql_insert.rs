@@ -26,7 +26,7 @@ use protocol::Protocol;
 use protocol::mysql_com::CLIENT_FOUND_ROWS;
 use query::{
     ColumnPos, ContextId, DataChange, Executor, FieldTranslator, ModType, ModificationPlan, NewTable, ParseContext,
-    ParsingContext, QueryResult, Resolver, ViewAlgorithm, field_for_view_update, store_row,
+    ParsingContext, QueryResult, Resolver, ViewAlgorithm, field_for_view_update, send_row,
 };
 use session::auth_acls::{DELETE_ACL, INSERT_ACL, UPDATE_ACL};
 use session::query_options::{OPTION_BUFFER_RESULT, OPTION_WARNINGS, SELECT_NO_UNLOCK};
@@ -756,9 +756,7 @@ impl QueryResult for QueryResultInsert<'_> {
                 cx.thd.da().current_row_for_condition = 1;
                 // What is selected may be read from a temporary table by now, so it is not `items` that has it.
                 let items: Vec<ItemId> = shown.chain(buffer.items[buffer.visible..].iter().copied()).collect();
-                store_row(cx, buffer.table, &items)?;
-                let written = cx.tables[buffer.table].ha_write_row(cx.thd);
-                written.map_err(|error| cx.tables[buffer.table].print_error(cx.thd, error))
+                send_row(cx, buffer.table, &items)
             }
             None => {
                 let shown: Vec<ItemId> = shown.collect();

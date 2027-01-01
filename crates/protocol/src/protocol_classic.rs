@@ -532,6 +532,14 @@ impl Protocol {
         self.flush(thd)
     }
 
+    /// The rows that come now are those of a result set whose metadata went before the last command.
+    pub fn resume_rows(&mut self, thd: &Thd, num_cols: usize) {
+        self.bit_fields = (num_cols + 9) / 8;
+        self.field_count = num_cols;
+        self.result_cs = thd.variables.character_set_results.get();
+        self.send_metadata = false;
+    }
+
     /// The texts of the row that comes now are sent in the character sets that they have.
     pub fn convert_nothing(&mut self) {
         self.result_cs = None;

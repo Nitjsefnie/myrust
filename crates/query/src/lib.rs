@@ -57,7 +57,7 @@ pub use opt_explain_format::{ExplainWindow, ExtraTag, ModType, QepRow};
 pub use parse_sql::*;
 pub use parse_tree_nodes::*;
 pub use query_result::*;
-pub use query_term::store_row;
+pub use query_term::send_row;
 pub use sql_base::{ColumnPos, MarkColumns, field_for_view_update, same_name, same_table_name};
 pub use sql_lex::*;
 pub use sql_modify::{ModificationPlan, is_key_used};

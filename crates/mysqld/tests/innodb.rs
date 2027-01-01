@@ -10,15 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
 
-/// A connection, and what of an answer has come already
-struct Client(UnixStream, Vec<u8>);
+/// A connection, what of an answer has come already, and the status that the last EOF told
+struct Client(UnixStream, Vec<u8>, u8);
 
 impl Client {
     fn connect(socket: &Path, user: &str) -> Client {
         let mut client = (0..600)
             .find_map(|_| {
                 std::thread::sleep(Duration::from_millis(50));
-                UnixStream::connect(socket).ok().map(|s| Client(s, Vec::new()))
+                UnixStream::connect(socket).ok().map(|s| Client(s, Vec::new(), 0))
             })
             .expect("the server listens");
         client.read();
@@ -77,6 +77,7 @@ impl Client {
         loop {
             let packet = self.read();
             if packet[0] == 254 && packet.len() < 9 {
+                self.2 = packet[3];
                 return all;
             }
             let failed = packet[0] == 255;
@@ -127,6 +128,47 @@ impl Client {
             all += &format!("({})", values.join(","));
         }
         if all.is_empty() { "no rows".into() } else { all }
+    }
+
+    /// COM_STMT_PREPARE, and COM_STMT_EXECUTE that asks for a cursor
+    fn open_cursor(&mut self, sql: &str) -> String {
+        self.write(0, format!("\x16{sql}").as_bytes());
+        let prepared = self.read();
+        if prepared[0] == 255 {
+            return error(&prepared);
+        }
+        // The columns, then the parameters, each with an EOF
+        for at in [5, 7] {
+            if prepared[at..at + 2] != [0, 0] {
+                self.rows();
+            }
+        }
+        self.write(0, &[b"\x17", &prepared[1..5], &[1, 1, 0, 0, 0]].concat());
+        let first = self.read();
+        if matches!(first[0], 0 | 255) {
+            return if first[0] == 0 { "OK".into() } else { error(&first) };
+        }
+        if let Some(failed) = self.rows().last().filter(|p| p[0] == 255) {
+            return error(failed);
+        }
+        if self.2 & 64 != 0 {
+            "cursor".into()
+        } else {
+            self.binary_rows()
+        }
+    }
+
+    /// The rows in hexadecimal digits, and whether a cursor has no more of them
+    fn binary_rows(&mut self) -> String {
+        let mut all = String::new();
+        for row in self.rows() {
+            if row[0] == 255 {
+                return error(&row);
+            }
+            all += &row.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            all.push(' ');
+        }
+        all + if self.2 & 128 != 0 { "end" } else { "more" }
     }
 
     fn run(&mut self, sql: &str) -> String {
@@ -280,6 +322,25 @@ impl Sessions<'_> {
         if kind == b'=' {
             let (user, database) = sql.split_once(' ').unwrap_or((&sql, ""));
             client.change_user(user, database);
+        }
+        // `1 2`: the number of the statement, which a session counts from 1, and how many rows to fetch
+        let mut numbers = sql.split(' ').map(|n| n.parse().unwrap_or(0u32).to_le_bytes());
+        let mut command = |com: u8, count| {
+            let numbers: Vec<[u8; 4]> = numbers.by_ref().take(count).collect();
+            client.write(0, &[&[com], numbers.concat().as_slice()].concat());
+        };
+        match kind {
+            b'%' => return client.open_cursor(&sql),
+            b'+' => {
+                command(28, 2);
+                return client.binary_rows();
+            }
+            b'-' => command(26, 1),
+            b'!' => {
+                command(25, 1);
+                return "closed".into();
+            }
+            _ => {}
         }
         if matches!(kind, b'>' | b'?') && expected == "waits" && client.waits() {
             return expected.into();

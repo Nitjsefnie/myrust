@@ -11,6 +11,10 @@ The server is that of mysql_connection.py. A line of FILE has a step and, after 
   N<         the answer of what waited
   N@USER     session N is a new one of USER, who has no password, without a database
   N=USER DB  session N changes its user by COM_CHANGE_USER, with an empty password, and its database, which may be left out
+  N% SQL     session N prepares the statement and executes it with the wish for a cursor: that it has one, or the rows
+  N+ ID K    session N fetches K rows of statement ID, counted from 1: the rows in hexadecimal digits, and whether there are more
+  N- ID      session N resets statement ID
+  N! ID      session N closes statement ID, which has no answer
 `$N` in a statement is the number of session N's connection; the host of a client is `localhost` in every answer.
 The file of a LOAD DATA LOCAL INFILE holds its own name; it is sent in pieces of three bytes.
 What an answer looks like is told in dml_cases.py.
@@ -62,6 +66,34 @@ def answer(connection: Connection) -> str:
     return "".join(f"({','.join(map(escaped, text_values(row)))})" for row in rows) or "no rows"
 
 
+def binary_rows(connection: Connection) -> str:
+    """The rows of the binary protocol, and whether a cursor has more of them."""
+    rows = connection.packets()
+    if rows and rows[-1][0] == 255:
+        return f"{int.from_bytes(rows[-1][1:3], 'little')} {escaped(rows[-1][9:])}"
+    return "".join(row.hex() + " " for row in rows) + ("end" if connection.last_eof[3] & 128 else "more")
+
+
+def open_cursor(connection: Connection, sql: str) -> str:
+    """COM_STMT_PREPARE, and COM_STMT_EXECUTE that asks for a cursor."""
+    connection.write(b"\x16" + sql.encode())
+    first = connection.read()
+    if first[0] == 0:
+        for at in (5, 7):
+            if first[at:at + 2] != b"\0\0":
+                connection.packets()
+        connection.write(b"\x17" + first[1:5] + b"\1" + (1).to_bytes(4, "little"))
+        first = connection.read()
+        if first[0] == 0:
+            return "OK"
+    if first[0] != 255:
+        columns = connection.packets()
+        if not columns or columns[-1][0] != 255:
+            return "cursor" if connection.last_eof[3] & 64 else binary_rows(connection)
+        first = columns[-1]
+    return f"{int.from_bytes(first[1:3], 'little')} {escaped(first[9:])}"
+
+
 class Sessions:
     """The sessions of a case, each made when it is named first."""
 
@@ -91,6 +123,15 @@ class Sessions:
         if kind == "=":
             user, _, database = sql.partition(" ")
             connection.change_user(user, database)
+        if kind == "%":
+            return open_cursor(connection, sql)
+        if kind in "+-!":
+            command = {"+": 28, "-": 26, "!": 25}[kind]
+            connection.write(bytes([command]) + b"".join(int(n).to_bytes(4, "little") for n in sql.split()))
+            if kind == "!":
+                return "closed"
+            if kind == "+":
+                return binary_rows(connection)
         patience = 0.5 if kind in ">?" else 60
         if not select.select([connection.socket], [], [], patience)[0]:
             return WAITS

@@ -75,6 +75,12 @@ impl Resolver<'_> {
         self.lex.visible_fields(self.items, block)
     }
 
+    /// A temporary table for the rows of a query.
+    pub fn new_table_of_rows(&mut self, expression: QueryExpressionId) -> Result<TableId, Reported> {
+        let types = self.lex.column_types(self.items, self.lex.top_term(expression));
+        self.new_result_table(&types)
+    }
+
     /// A temporary table for rows of these items that no name in the statement means.
     pub fn new_result_table(&mut self, items: &[ItemId]) -> Result<TableId, Reported> {
         let block = self.lex.current();
@@ -640,8 +646,17 @@ impl Resolver<'_> {
     }
 }
 
+/// `Query_result_union::send_data`: the values of a query as a row of a table from `new_result_table`, which goes to the disk when it is full.
+pub fn send_row(cx: &mut EvalContext, table: TableId, fields: &[ItemId]) -> Result<(), Reported> {
+    store_row(cx, table, fields)?;
+    match cx.tables[table].ha_write_row(cx.thd) {
+        Ok(()) => Ok(()),
+        Err(error) => crate::iterators::move_to_disk(cx, table, &[], error, true, false).map(|_| ()),
+    }
+}
+
 /// Puts the values of a query into the record of a table from `new_result_table`.
-pub fn store_row(cx: &mut EvalContext, table: TableId, fields: &[ItemId]) -> Result<(), Reported> {
+fn store_row(cx: &mut EvalContext, table: TableId, fields: &[ItemId]) -> Result<(), Reported> {
     let first = cx.tables[table].hidden_field_count as usize;
     let share = cx.tables[table].share.clone();
     for (&item, field) in fields.iter().zip(&share.fields[first..]) {

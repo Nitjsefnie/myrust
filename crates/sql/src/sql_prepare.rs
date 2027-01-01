@@ -6,23 +6,24 @@
 //! A statement is kept as its text. PREPARE resolves it once, for its errors and for what the client is told of its columns; each execution
 //! parses and resolves it anew with the values at hand, which is what MySQL calls a re-prepare. So a change of the tables needs no check, and
 //! a parameter has the type of its value.
-//! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
 
 use crate::mdl::MdlContext;
 use crate::query_logger::general_log_write;
 use crate::query_text::{StatementStart, with_params};
 use crate::sp_head::{Argument, SpHead, set_user_variable, variable_value};
+use crate::sql_cursor::{self, CursorWish};
 use crate::sql_parse::{Command, command_of, explain_statement, mysql_execute_command, text_for_display};
 use crate::sql_select;
 use errors::*;
-use handler::{FieldType, ItemResult};
+use handler::{FieldType, ItemResult, Table};
 use item::item_func_var::UserVars;
 use item::{CachedValue, EvalContext, Item, ItemBase, ItemId, ItemKind, Items, NoServices, OpenTables, SpFrame};
 use mysys::my_time::{MysqlTime, TimestampType};
 use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, SpVariableMode, Statement, ViewCreateMode};
-use protocol::mysql_com::CLIENT_PS_MULTI_RESULTS;
+use protocol::mysql_com::{CLIENT_PS_MULTI_RESULTS, CURSOR_TYPE_READ_ONLY};
 use protocol::{Protocol, PsParam, SEND_EOF, SEND_NUM_ROWS, SendField, StmtExecute, StmtParam, make_send_field};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
+use session::status_vars::com_index;
 use session::{
     EnumServerCommand, GLOBAL, InternalErrorHandler, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS,
 };
@@ -48,6 +49,8 @@ struct PreparedStatement {
     /// The types that resolving gave the parameters.
     types: Vec<ParamType>,
     in_use: bool,
+    /// The rows that COM_STMT_FETCH has not sent yet
+    cursor: Option<Box<Table>>,
     psi: PreparedPsi,
     digest: Option<Arc<psi::Digest>>,
 }
@@ -191,17 +194,31 @@ impl PreparedStatements {
         let same = |s: &PreparedStatement| s.name.as_deref().is_some_and(|n| same_name(n, name));
         self.statements.iter().position(same)
     }
+}
 
-    fn remove(&mut self, place: usize) {
-        self.statements.remove(place);
-        PREPARED_STMT_COUNT.fetch_sub(1, Relaxed);
+/// `Prepared_statement::close_cursor`
+fn close_cursor(thd: &mut Thd, place: usize) {
+    if let Some(mut table) = thd.slot::<PreparedStatements>().statements[place].cursor.take() {
+        handler::close_tmp_table(thd, &mut table);
     }
+}
 
-    /// `Prepared_statement_map::reset`: the session ends, or begins anew.
-    pub fn clear(&mut self) {
-        PREPARED_STMT_COUNT.fetch_sub(self.statements.len() as u32, Relaxed);
-        self.statements.clear();
+/// `Prepared_statement::deallocate`
+fn remove(thd: &mut Thd, place: usize) {
+    close_cursor(thd, place);
+    thd.slot::<PreparedStatements>().statements.remove(place);
+    PREPARED_STMT_COUNT.fetch_sub(1, Relaxed);
+}
+
+/// `Prepared_statement_map::reset`: the session ends, or begins anew.
+pub fn clear(thd: &mut Thd) {
+    while let Some(last) = thd.slot::<PreparedStatements>().statements.len().checked_sub(1) {
+        remove(thd, last);
     }
+}
+
+fn count_com(thd: &Thd, index: usize) {
+    thd.shared.status.com[index].add(1);
 }
 
 /// `are_dynamic_parameters_allowed`; the text of a stored program is refused for itself.
@@ -287,6 +304,7 @@ fn prepare(
     text: Arc<[u8]>,
     is_command: bool,
 ) -> Result<u32, Reported> {
+    count_com(thd, const { com_index("stmt_prepare") });
     let text = alloc_query(&text);
     let max = GLOBAL.max_prepared_stmt_count.get();
     if u64::from(prepared_stmt_count()) >= max {
@@ -368,6 +386,7 @@ fn prepare(
         long_data: vec![Vec::new(); count],
         types,
         in_use: false,
+        cursor: None,
     });
     PREPARED_STMT_COUNT.fetch_add(1, Relaxed);
     Ok(id)
@@ -616,12 +635,21 @@ impl InternalErrorHandler for SilenceParser {
 }
 
 /// `execute_loop`
-fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec<ParamValue>) -> Result<(), Reported> {
+fn execute(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    place: usize,
+    mut params: Vec<ParamValue>,
+    open_cursor: bool,
+) -> Result<(), Reported> {
+    count_com(thd, const { com_index("stmt_execute") });
     let statement = &mut thd.slot::<PreparedStatements>().statements[place];
     if statement.in_use {
         return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
     }
     statement.in_use = true;
+    close_cursor(thd, place);
+    let statement = &mut thd.slot::<PreparedStatements>().statements[place];
     let types = statement.types.clone();
     statement.long_data.iter_mut().for_each(Vec::clear);
     statement.params.iter_mut().for_each(|p| p.long_data = false);
@@ -683,6 +711,11 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     let parsed = parse_sql(thd, &text, &options);
     thd.pop_internal_handler();
     let done = match parsed.and_then(|(parsed, _)| {
+        if open_cursor && !is_dml(&parsed.statement) {
+            return Err(thd.my_error(ER_WRONG_ARGUMENTS, &["with cursor".into()]));
+        }
+        thd.slot::<CursorWish>().wanted =
+            open_cursor && matches!(parsed.statement, Statement::Select(_) | Statement::Show(_));
         let whole = with_params(thd, &text, &parsed.param_list, &params)?;
         // A text with a password is logged as it was rewritten.
         let logged = if Arc::ptr_eq(&shown, &text) { &whole } else { &shown };
@@ -700,16 +733,44 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
         Err(reported) => Err(reported),
     };
     thd.set_db(saved_db);
+    let CursorWish { made, .. } = std::mem::take(thd.slot());
+    let (done, mut cursor) = match (done, made) {
+        (Ok(()), Some(table)) => match sql_cursor::open(thd, table) {
+            Ok(table) => (Ok(()), Some(table)),
+            Err(reported) => (Err(reported), None),
+        },
+        (done, made) => {
+            made.into_iter()
+                .for_each(|mut table| handler::close_tmp_table(thd, &mut table));
+            (done, None)
+        }
+    };
     let all = thd.slot::<PreparedStatements>();
     let types = std::mem::take(&mut all.types);
     if let Some(statement) = all.by_id(id) {
         statement.in_use = false;
+        statement.cursor = cursor.take();
         // Those that were used stay, with what resolving said of them the first time.
         if !types.is_empty() && !all_fit {
             statement.types = types;
         }
     }
     done
+}
+
+/// `SQL_CMD_DML`: the statements that a cursor may be asked for. Only those that are queries get one.
+fn is_dml(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::Select(_)
+            | Statement::Do(_)
+            | Statement::Insert(_)
+            | Statement::Update(_)
+            | Statement::Delete(_)
+            | Statement::Call { .. }
+            | Statement::Show(_)
+            | Statement::Explain(_)
+    )
 }
 
 /// `mysql_sql_stmt_prepare`
@@ -721,7 +782,7 @@ pub fn sql_prepare(command: Command, name: &[u8], code: PrepareSrc) -> Result<()
         if all.statements[place].in_use {
             return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
         }
-        all.remove(place);
+        remove(thd, place);
     }
     // `get_dynamic_sql_string`
     let text: Vec<u8> = match code {
@@ -780,7 +841,7 @@ pub fn sql_execute(command: Command, name: &[u8], names: &[parser::LexString]) -
             derived: None,
         }));
     }
-    execute(thd, protocol, place, params)?;
+    execute(thd, protocol, place, params, false)?;
     match thd.slot::<PreparedStatements>().out_params.take() {
         Some(params) => params.store(thd, names),
         None => Ok(()),
@@ -802,7 +863,8 @@ pub fn sql_deallocate(command: Command, name: &[u8]) -> Result<(), Reported> {
         all.statements[place].shown.clone(),
         all.statements[place].digest.clone(),
     );
-    all.remove(place);
+    remove(thd, place);
+    count_com(thd, const { com_index("stmt_close") });
     show_inner_statement(thd, &text, digest.as_ref());
     thd.my_ok(0, 0, b"");
     Ok(())
@@ -824,9 +886,9 @@ pub fn stmt_params(thd: &mut Thd, id: u32) -> Option<Vec<StmtParam>> {
     Some(statement.params.clone())
 }
 
-fn unknown_handler(thd: &mut Thd, id: u32, function: &str) -> Reported {
+fn unknown_handler(thd: &mut Thd, id: u32) {
     let id = id.to_string();
-    thd.my_error(ER_UNKNOWN_STMT_HANDLER, &[(&id).into(), function.into()])
+    thd.my_error(ER_UNKNOWN_STMT_HANDLER, &[(&id).into(), "mysql_stmt_precheck".into()]);
 }
 
 /// COM_STMT_EXECUTE
@@ -836,13 +898,13 @@ pub fn stmt_execute(thd: &mut Thd, protocol: &mut Protocol, how: StmtExecute<'_>
     thd.da().reset_conditions();
     let all = thd.slot::<PreparedStatements>();
     let Some(place) = all.statements.iter().position(|s| s.id == how.stmt_id) else {
-        unknown_handler(thd, how.stmt_id, "mysqld_stmt_execute");
+        unknown_handler(thd, how.stmt_id);
         return;
     };
     let statement = &mut all.statements[place];
     let count = statement.params.len();
     if how.parameters.len() < count {
-        thd.my_error(ER_WRONG_ARGUMENTS, &["mysqld_stmt_execute".into()]);
+        thd.my_error(ER_WRONG_ARGUMENTS, &["COM_STMT_EXECUTE".into()]);
         return;
     }
     let long: Vec<Option<Vec<u8>>> = (statement.params.iter().zip(&statement.long_data))
@@ -861,10 +923,26 @@ pub fn stmt_execute(thd: &mut Thd, protocol: &mut Protocol, how: StmtExecute<'_>
         }
     }
     // Its error is in the diagnostics area.
-    if execute(thd, protocol, place, params).is_ok()
+    let open_cursor = how.open_cursor & CURSOR_TYPE_READ_ONLY != 0;
+    if execute(thd, protocol, place, params, open_cursor).is_ok()
         && let Some(params) = thd.slot::<PreparedStatements>().out_params.take()
     {
         let _ = params.send(thd, protocol);
+    }
+}
+
+/// COM_STMT_FETCH
+pub fn stmt_fetch(thd: &mut Thd, protocol: &mut Protocol, id: u32, num_rows: u32) {
+    thd.da().reset_status();
+    thd.da().reset_conditions();
+    let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) else {
+        return unknown_handler(thd, id);
+    };
+    let cursor = statement.cursor.take();
+    count_com(thd, const { com_index("stmt_fetch") });
+    let cursor = sql_cursor::fetch(thd, protocol, cursor, id, num_rows);
+    if let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) {
+        statement.cursor = cursor;
     }
 }
 
@@ -877,6 +955,7 @@ pub fn stmt_send_long_data(thd: &mut Thd, id: u32, param_number: u16, data: &[u8
     if let Some(param) = statement.params.get_mut(place) {
         param.long_data = true;
         statement.long_data[place].extend_from_slice(data);
+        count_com(thd, const { com_index("stmt_send_long_data") });
     }
     general_log_write(thd, EnumServerCommand::StmtSendLongData, b"");
 }
@@ -885,17 +964,21 @@ pub fn stmt_send_long_data(thd: &mut Thd, id: u32, param_number: u16, data: &[u8
 pub fn stmt_close(thd: &mut Thd, id: u32) {
     let all = thd.slot::<PreparedStatements>();
     if let Some(place) = all.statements.iter().position(|s| s.id == id) {
-        all.remove(place);
+        remove(thd, place);
+        count_com(thd, const { com_index("stmt_close") });
         general_log_write(thd, EnumServerCommand::StmtClose, b"");
     }
 }
 
 /// COM_STMT_RESET
 pub fn stmt_reset(thd: &mut Thd, id: u32) {
-    let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) else {
-        unknown_handler(thd, id, "mysqld_stmt_reset");
-        return;
+    let all = thd.slot::<PreparedStatements>();
+    let Some(place) = all.statements.iter().position(|s| s.id == id) else {
+        return unknown_handler(thd, id);
     };
+    close_cursor(thd, place);
+    count_com(thd, const { com_index("stmt_reset") });
+    let statement = &mut thd.slot::<PreparedStatements>().statements[place];
     statement.long_data.iter_mut().for_each(Vec::clear);
     statement.params.iter_mut().for_each(|p| p.long_data = false);
     general_log_write(thd, EnumServerCommand::StmtReset, b"");
