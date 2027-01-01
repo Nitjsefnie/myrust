@@ -81,8 +81,13 @@ fn kill(command: Command, only_kill_query: bool, value: Expr) -> Result<(), Repo
     };
     let block = r.new_top_level_query()?;
     let mut item = r.itemize(&mut ParseContext::new(block), value)?;
+    if r.lex.table_or_sp_used() {
+        let what = "Usage of subqueries or stored function calls as part of this statement";
+        return Err(r.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
+    }
     r.fix_fields(&mut item)?;
     r.check_cols(item, 1)?;
+    r.optimize_lone_subqueries(block)?;
     let id = r.eval(|cx| cx.val_int(item))?;
     let thd = command.thd;
     thd.check_error()?;

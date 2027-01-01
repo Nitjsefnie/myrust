@@ -784,3 +784,12 @@
 1: ALTER TABLE ud ADD UNIQUE INDEX (a)	1062 'Duplicate entry '1' for key 'ud.a''
 1: SELECT COUNT(*) FROM ud	('2')
 1: DROP TABLE uq, uc, ud	OK 0 0 0 ''
+== a subquery in KILL
+1: KILL (SELECT 1 FROM (SELECT 1 a) x JOIN (SELECT 1 b) y ON x.a = y.b)	1235 'This version of MySQL doesn't yet support 'Usage of subqueries or stored function calls as part of this statement''
+1: CREATE TABLE kq (a INT)	OK 0 0 0 ''
+1: KILL (SELECT a FROM kq)	1235 'This version of MySQL doesn't yet support 'Usage of subqueries or stored function calls as part of this statement''
+1: KILL (SELECT 4294967295)	1094 'Unknown thread id: 4294967295'
+1: KILL (SELECT 1, 2)	1241 'Operand should contain 1 column(s)'
+1: KILL NULL	1094 'Unknown thread id: 0'
+1: SELECT 1	('1')
+1: DROP TABLE kq	OK 0 0 0 ''

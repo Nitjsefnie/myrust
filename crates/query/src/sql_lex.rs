@@ -851,6 +851,11 @@ impl Lex {
             )
     }
 
+    /// `table_or_sp_used`
+    pub fn table_or_sp_used(&self) -> bool {
+        !self.query_tables.is_empty() || !self.sroutines.is_empty()
+    }
+
     /// `sp_add_used_routine`
     pub fn add_sroutine(&mut self, routine_type: RoutineType, db: &[u8], name: &[u8]) {
         let routine = Sroutine {

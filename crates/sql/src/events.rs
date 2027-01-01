@@ -124,7 +124,7 @@ fn with_item<R>(
     let block = r.new_top_level_query()?;
     let mut item = r.itemize(&mut ParseContext::new(block), expr.clone())?;
     // `check_event_schedule_expression`
-    if !(r.lex.query_tables.is_empty() && r.lex.sroutines.is_empty()) {
+    if r.lex.table_or_sp_used() {
         let what = "Event schedule expressions which contain subqueries or stored function calls";
         return Err(r.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
     }
