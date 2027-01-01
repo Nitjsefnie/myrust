@@ -79,7 +79,7 @@ impl UserAttributes {
             return Ok(());
         }
         field.set_notnull(record);
-        field.store_json(thd, record, JsonRef::Dom(&JsonDom::Object(self.0)));
+        let _ = field.store_json(thd, record, JsonRef::Dom(&JsonDom::Object(self.0)));
         thd.check_error()
     }
 
