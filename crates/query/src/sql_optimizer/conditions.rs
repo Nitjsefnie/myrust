@@ -124,7 +124,7 @@ impl Optimizer<'_, '_> {
         };
         let mut eq = self.r.items.new_eq(constant, own);
         self.r.fix_fields(&mut eq)?;
-        let equal = self.r.eval(|cx| cx.val_bool(eq))?.unwrap_or(false);
+        let equal = self.r.eval_item(eq, |cx| cx.val_bool(eq))??.unwrap_or(false);
         self.r.thd.check_error()?;
         if !equal {
             self.change_multi_eq(id, fields, Some(own), true);
@@ -350,6 +350,10 @@ impl Optimizer<'_, '_> {
             return Ok(false);
         }
         let args = self.args(item);
+        // It has to be found again when the rows of the subquery are put into a table.
+        if self.r.items[item].base.created_by_in2exists && !self.r.items[args[0]].base.const_item() {
+            return Ok(false);
+        }
         self.check_simple_equality(args[0], args[1], Some(item), level)
     }
 
@@ -592,7 +596,7 @@ impl Optimizer<'_, '_> {
         if string(self.r.items[item].result_type()) && string(self.r.items[other].result_type())
             || self.r.items[item].result_type() == self.r.items[other].result_type()
         {
-            let value = self.r.eval(|cx| cx.val_native(item))?;
+            let value = self.r.eval_item(item, |cx| cx.val_native(item))??;
             self.r.thd.check_error()?;
             return Ok(self.r.items.add_value(item, value));
         }
@@ -698,7 +702,7 @@ impl Optimizer<'_, '_> {
             return Ok((Some(single.unwrap_or(cond)), value));
         }
         if self.can_evaluate_condition(cond) {
-            let value = self.r.eval(|cx| cx.val_bool(cond))?.unwrap_or(false);
+            let value = self.r.eval_item(cond, |cx| cx.val_bool(cond))??.unwrap_or(false);
             self.r.thd.check_error()?;
             return Ok((None, if value { CondResult::True } else { CondResult::False }));
         }
@@ -899,7 +903,12 @@ impl Optimizer<'_, '_> {
         upper: Option<usize>,
         multi_eq: ItemId,
     ) -> Result<ItemId, Reported> {
-        if self.r.items[multi_eq].base.const_item() && self.r.eval(|cx| cx.val_int(multi_eq))?.unwrap_or(0) == 0 {
+        if let Some(constant) = self.multi_eq(multi_eq).1 {
+            self.r.eval_item(constant, |_| ())?;
+        }
+        if self.r.items[multi_eq].base.const_item()
+            && self.r.eval_item(multi_eq, |cx| cx.val_int(multi_eq))??.unwrap_or(0) == 0
+        {
             return Ok(self.bool_item(false));
         }
         let (fields, constant) = self.multi_eq(multi_eq);
@@ -966,6 +975,7 @@ impl Optimizer<'_, '_> {
             active: true.into(),
             trig_type,
             idx,
+            guard: None,
             note,
         };
         let id = self.r.items.add(Item::func(Box::new(imp), [cond]));

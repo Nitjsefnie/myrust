@@ -118,7 +118,6 @@ pub trait NameResolver {
         tables: &mut OpenTables,
         item: &mut ItemId,
     ) -> Result<(), Reported>;
-    /// Resolves the query of a subquery item.
     fn resolve_subquery(
         &mut self,
         thd: &mut Thd,

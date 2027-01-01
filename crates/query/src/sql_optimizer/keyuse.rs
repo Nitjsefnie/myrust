@@ -2,12 +2,12 @@
 // Ported from MySQL 9.7.4, sql/sql_optimizer.cc (update_ref_and_keys and what it calls), sql/sql_select.cc (create_ref_for_key).
 
 //! Which keys the conditions give values for.
-//! Not here: full text, keys on arrays, keys of derived tables, conditions that a subquery's IN guards.
+//! Not here: full text, keys on arrays.
 
 use super::Optimizer;
 use crate::sql_opt_exec_shared::*;
 use handler::{HA_FULLTEXT, HA_NOSAME, HA_NULL_PART_KEY, HA_SPATIAL, ItemResult, PART_KEY_FLAG, Record};
-use item::item_cmpfunc::ItemFuncBetween;
+use item::item_cmpfunc::{ItemFuncBetween, ItemFuncTrigCond};
 use item::*;
 use session::Reported;
 
@@ -20,6 +20,7 @@ struct KeyField {
     optimize: u8,
     eq_func: bool,
     null_rejecting: bool,
+    cond_guard: Option<(ItemId, usize)>,
 }
 
 /// `SARGABLE_PARAM`: a condition that is one on a constant once other tables are.
@@ -39,6 +40,14 @@ struct KeyFields {
 }
 
 impl Optimizer<'_, '_> {
+    /// The column of a left operand of IN that turns a trigger condition.
+    fn guard_of(&self, cond: ItemId) -> Option<(ItemId, usize)> {
+        match self.kind(cond) {
+            ItemKind::Func(f) => f.imp.as_any().downcast_ref::<ItemFuncTrigCond>()?.guard,
+            _ => None,
+        }
+    }
+
     /// `is_local_field`
     fn local_field(&self, id: ItemId) -> Option<ItemId> {
         let outer = |id: ItemId| match self.kind(id) {
@@ -158,6 +167,7 @@ impl Optimizer<'_, '_> {
             optimize,
             eq_func,
             null_rejecting,
+            cond_guard: None,
         });
     }
 
@@ -215,6 +225,19 @@ impl Optimizer<'_, '_> {
         };
         let args = self.args(cond);
         match func {
+            Functype::TrigCond => {
+                // A comparison that IN has put into its subquery: whether it counts is known for each row outside.
+                let item = self.r.lex[self.expression].item.map(|i| self.kind(i));
+                let is_in = matches!(item, Some(ItemKind::Subselect(s)) if matches!(s.kind, SubselectKind::In { .. }));
+                let (Some(guard), true) = (self.guard_of(cond), is_in) else {
+                    return;
+                };
+                if self.j.group_list.is_empty() && self.j.order.is_empty() && self.r.lex.is_simple(self.expression) {
+                    let start = fields.list.len();
+                    self.add_key_fields(fields, args[0], usable);
+                    fields.list[start..].iter_mut().for_each(|f| f.cond_guard = Some(guard));
+                }
+            }
             // OPTIMIZE_KEY
             Functype::Between => {
                 let ItemKind::Func(f) = self.kind(cond) else {
@@ -527,6 +550,7 @@ impl Optimizer<'_, '_> {
                         optimize: field.optimize & KEY_OPTIMIZE_REF_OR_NULL,
                         ref_table_rows: u64::MAX,
                         null_rejecting: field.null_rejecting,
+                        cond_guard: field.cond_guard,
                         bound_keyparts: 0,
                         fanout: 0.0,
                         read_cost: 0.0,
@@ -610,6 +634,7 @@ impl Optimizer<'_, '_> {
             let u = self.j.keyuses[at].clone();
             let nullable = part.null_bit != 0;
             lookup.items.push(u.val);
+            lookup.cond_guards.push(u.cond_guard);
             if u.null_rejecting && (nullable || self.r.items[u.val].base.nullable) {
                 lookup.null_rejecting |= 1 << i;
             }
@@ -617,7 +642,7 @@ impl Optimizer<'_, '_> {
             let mut store = StoreKey::new(part, &share.fields, offset, u.val, is_const);
             let mut copy = true;
             if u.used_tables & !INNER_TABLE_BIT == 0 && self.evaluate_during_optimization(u.val) {
-                self.r.eval(|cx| store.copy(cx, &mut lookup.key_buff));
+                self.r.eval_item(u.val, |cx| store.copy(cx, &mut lookup.key_buff))?;
                 self.r.thd.check_error()?;
                 copy = store.null_key;
             }

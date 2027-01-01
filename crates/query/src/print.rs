@@ -5,11 +5,13 @@
 //! A query written back as text: the definition of a view, and the note of EXPLAIN.
 
 use crate::sql_lex::*;
+use crate::{JoinType, SubqueryEngine};
 use handler::{MdlType, ThrLockType};
 use item::{
-    EvalContext, ExprServices, Functype, ItemField, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
+    BoolTest, EvalContext, ExprServices, Functype, ItemField, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
     QT_DERIVED_TABLE_ONLY_ALIAS, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB, QT_NORMALIZED_FORMAT,
-    QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId, QueryExpressionId, SubselectKind, TableId,
+    QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId, QueryExpressionId, SubqueryStrategy,
+    SubselectKind, TableId,
 };
 use parser::{
     INDEX_HINT_MASK_ALL, INDEX_HINT_MASK_GROUP, INDEX_HINT_MASK_JOIN, INDEX_HINT_MASK_ORDER, IndexHint, IndexHintType,
@@ -22,21 +24,81 @@ use strings::{my_charset_utf8mb3_bin, my_charset_utf8mb3_general_ci as system_ch
 /// Puts the texts of subqueries and windows into those of expressions.
 struct OfLex<'a>(&'a Lex);
 
+impl OfLex<'_> {
+    /// `subselect_indexsubquery_engine::print`, `subselect_hash_sj_engine::print`
+    fn print_engine(&self, p: &mut Printer, _: ItemId, query: QueryExpressionId, engine: &SubqueryEngine) {
+        if engine.is_hash {
+            p.text(" <materialize> (");
+            self.0.print_expression(p, query);
+            p.text(" ), ");
+        }
+        p.text(match engine.join_type {
+            JoinType::EqRef => "<primary_index_lookup>(",
+            _ => "<index_lookup>(",
+        });
+        p.item(engine.lookup.items[0]);
+        p.text(" in ");
+        p.bytes(&engine.table_name);
+        p.text(" on ");
+        p.text(&engine.key_name);
+        if engine.join_type == JoinType::RefOrNull {
+            p.text(" checking NULL");
+        }
+        for (what, item) in [(" where ", engine.cond), (" having ", engine.having)] {
+            if let Some(item) = item {
+                p.text(what);
+                p.item(item);
+            }
+        }
+        p.text(")");
+    }
+}
+
 impl ExprServices for OfLex<'_> {
     fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported> {
         NoServices.exec_subquery(cx, query, item)
     }
 
     /// `Item_subselect::print` and those of its subclasses
-    fn print_subquery(&self, p: &mut Printer, _: ItemId, subselect: &ItemSubselect) {
-        let negated = matches!(subselect.kind, SubselectKind::Exists { negated: true });
-        match subselect.kind {
-            SubselectKind::SingleRow => {}
-            SubselectKind::Exists { .. } => p.text(if negated { "(not exists" } else { "exists" }),
-            SubselectKind::In { left, negated } => {
-                p.item(left);
-                p.text(if negated { " not in " } else { " in " });
+    fn print_subquery(&self, p: &mut Printer, id: ItemId, s: &ItemSubselect) {
+        let transform = s.value_transform;
+        let by_exists = matches!(s.strategy, SubqueryStrategy::In2ExistsOrMat | SubqueryStrategy::Exists);
+        let in_optimizer = by_exists || s.strategy == SubqueryStrategy::Materialization;
+        // `Item_in_optimizer::print`
+        if let SubselectKind::In { left } | SubselectKind::AllAny { left, .. } = s.kind
+            && in_optimizer
+        {
+            p.text("<in_optimizer>(");
+            p.item(left);
+            p.text(",");
+        }
+        let mut closing = "";
+        match s.kind {
+            SubselectKind::SingleRow => {
+                if let Some(how) = s.max_min {
+                    p.text(if how.is_max { "<max>" } else { "<min>" });
+                }
             }
+            SubselectKind::Exists => {
+                if matches!(transform, BoolTest::IsFalse | BoolTest::Negated | BoolTest::NotTrue) {
+                    p.text("(not ");
+                    closing = ")";
+                }
+                p.text("exists");
+            }
+            SubselectKind::In { left } => {
+                let negated = transform == BoolTest::Negated || s.implicit_is_op && transform == BoolTest::IsFalse;
+                if by_exists {
+                    if negated {
+                        p.text("not ");
+                    }
+                    p.text("<exists>");
+                } else {
+                    p.item(left);
+                    p.text(if negated { " not in " } else { " in " });
+                }
+            }
+            SubselectKind::AllAny { .. } if by_exists => p.text("<exists>"),
             SubselectKind::AllAny { left, op, all } => {
                 p.item(left);
                 p.text(match op {
@@ -53,12 +115,22 @@ impl ExprServices for OfLex<'_> {
         }
         p.text("(");
         if p.has(QT_SUBSELECT_AS_ONLY_SELECT_NUMBER) {
-            let first = self.0[subselect.query].query_blocks[0];
+            let first = self.0[s.query].query_blocks[0];
             p.text(&format!("select #{}", self.0[first].select_number));
+        } else if let Some(engine) = &self.0[s.query].engine {
+            self.print_engine(p, id, s.query, engine);
         } else {
-            self.0.print_expression(p, subselect.query);
+            self.0.print_expression(p, s.query);
         }
-        p.text(if negated { "))" } else { ")" });
+        p.text(")");
+        p.text(closing);
+        if matches!(s.kind, SubselectKind::In { .. }) && !s.implicit_is_op && s.ignore_unknown() {
+            p.text(" ");
+            p.text(transform.name());
+        }
+        if in_optimizer && matches!(s.kind, SubselectKind::In { .. } | SubselectKind::AllAny { .. }) {
+            p.text(")");
+        }
     }
 
     /// `Item_field::print`: the value of a column whose table was found to be a constant.

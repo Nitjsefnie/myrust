@@ -427,9 +427,9 @@ impl Resolver<'_> {
             };
             let (db, table) = (db.clone(), table.clone());
             let subquery = self.lex[self.lex[block].master.unwrap()].item;
-            let in_exists = subquery.is_some_and(|s| {
-                matches!(&self.items[s].kind, ItemKind::Subselect(s) if matches!(s.kind, SubselectKind::Exists { .. }))
-            });
+            let in_exists = subquery.is_some_and(
+                |s| matches!(&self.items[s].kind, ItemKind::Subselect(s) if matches!(s.kind, SubselectKind::Exists)),
+            );
             if in_exists && self.lex[block].having_cond.is_none() {
                 let mut one = Item::int(1, false, 21);
                 one.base.item_name.set(b"Not_used");
@@ -564,6 +564,7 @@ impl Resolver<'_> {
         if let Some(mut cond) = self.lex[block].where_cond {
             self.lex[block].resolve_place = ResolvePlace::Condition;
             self.lex.where_ = "where clause";
+            self.note_and_top(block, cond);
             self.fix_fields(&mut cond)?;
             self.check_cols(cond, 1)?;
             let mut cond = Some(cond);
@@ -593,6 +594,7 @@ impl Resolver<'_> {
             self.lex[block].resolve_place = ResolvePlace::JoinNest;
             self.lex[block].resolve_nest = Some(t);
             self.lex.where_ = "on clause";
+            self.note_and_top(block, cond);
             self.fix_fields(&mut cond)?;
             self.check_cols(cond, 1)?;
             self.lex[block].cond_count += 1;
@@ -604,6 +606,14 @@ impl Resolver<'_> {
             self.lex[block].resolve_nest = None;
         }
         Ok(())
+    }
+
+    fn note_and_top(&mut self, block: QueryBlockId, cond: ItemId) {
+        match &self.items[cond].kind {
+            ItemKind::Cond(c) if c.is_and => c.list.clone().into_iter().for_each(|c| self.note_and_top(block, c)),
+            ItemKind::Subselect(_) => self.lex[block].and_top_subqueries.push(cond),
+            _ => {}
+        }
     }
 
     /// Whether a condition is a constant that may be evaluated now: no parameter, no subquery, no stored function
@@ -1173,7 +1183,7 @@ impl Resolver<'_> {
         let (expression, kind) = (s.query, s.kind);
         match kind {
             SubselectKind::SingleRow => {}
-            SubselectKind::Exists { .. } => self.lex.where_ = "EXISTS subquery",
+            SubselectKind::Exists => self.lex.where_ = "EXISTS subquery",
             _ => self.lex.where_ = "IN/ALL/ANY subquery",
         }
         let saved_where = self.lex.where_;
@@ -1215,7 +1225,8 @@ impl Resolver<'_> {
             .query_blocks
             .iter()
             .any(|&b| self.guaranteed_one_row(b));
-        if kind == SubselectKind::SingleRow {
+        let is_max_min = matches!(&self.items[id].kind, ItemKind::Subselect(s) if s.max_min.is_some());
+        if kind == SubselectKind::SingleRow && !is_max_min {
             let simple = !possibly_empty && !self.lex.is_view_context_analysis() && self.lex.is_simple(expression);
             if let (true, &[field]) = (simple, &columns[..])
                 && !self.items[field].base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION)
@@ -1231,6 +1242,7 @@ impl Resolver<'_> {
             unreachable!("it still is one");
         };
         s.columns = columns.len() as u32;
+        s.query_tables = used;
         match kind {
             SubselectKind::SingleRow => {
                 if let (Some(column), 1) = (shown, columns.len()) {
@@ -1243,7 +1255,7 @@ impl Resolver<'_> {
                     is_row = true;
                 }
             }
-            SubselectKind::Exists { .. } => {
+            SubselectKind::Exists => {
                 base.set_data_type_bool();
                 base.nullable = false;
             }
@@ -1257,8 +1269,11 @@ impl Resolver<'_> {
         base.fixed = true;
         if is_row {
             let caches: Vec<ItemId> = columns.iter().map(|&c| self.items.new_cache(c)).collect();
+            for (&cache, &column) in caches.iter().zip(&columns) {
+                self.items[cache].base.nullable = possibly_empty || self.items[column].base.nullable;
+            }
             if let ItemKind::Subselect(s) = &mut self.items[id].kind {
-                s.comparisons = caches;
+                s.columns_of_row = caches;
             }
             return Ok(());
         }
@@ -1275,22 +1290,36 @@ impl Resolver<'_> {
             if of_left != cols {
                 return Err(self.thd.my_error(ER_OPERAND_COLUMNS, &[of_left.into()]));
             }
-            let op = match kind {
-                SubselectKind::AllAny { op, .. } => op,
-                _ => Functype::Eq,
-            };
-            let mut comparisons = Vec::with_capacity(columns.len());
-            for (i, column) in columns.into_iter().enumerate() {
-                let of_left = self.items.element_index(left, i);
-                let mut comparison = self.items.new_comparison(self.thd, op, of_left, column)?;
-                self.fix_fields(&mut comparison)?;
-                comparisons.push(comparison);
+            if let SubselectKind::AllAny { .. } = kind
+                && cols != 1
+            {
+                return Err(self.thd.my_error(ER_OPERAND_COLUMNS, &[1u32.into()]));
             }
+        }
+        if let (SubselectKind::Exists, ItemKind::Subselect(s)) = (kind, &mut self.items[id].kind) {
+            // `bool_simplify`: it is never NULL.
+            s.value_transform = match s.value_transform {
+                BoolTest::Identity | BoolTest::IsTrue | BoolTest::NotFalse => BoolTest::IsTrue,
+                BoolTest::Negated | BoolTest::IsFalse | BoolTest::NotTrue => BoolTest::IsFalse,
+            };
+        }
+        if kind == SubselectKind::SingleRow || self.lex.is_view_context_analysis() {
+            return Ok(());
+        }
+        if self.is_semijoin_candidate(id) {
             if let ItemKind::Subselect(s) = &mut self.items[id].kind {
-                s.comparisons = comparisons;
+                s.strategy = SubqueryStrategy::Semijoin;
             }
             return Ok(());
         }
+        self.transform_subselect(item)?;
+        if *item != id {
+            let (name, hidden) = (self.items[id].base.item_name.clone(), self.items[id].base.hidden);
+            let base = &mut self.items[*item].base;
+            (base.item_name, base.hidden) = (name, hidden);
+            return self.fix_fields(item);
+        }
+        self.items.update_used_tables(id);
         Ok(())
     }
 

@@ -476,6 +476,7 @@ impl Resolver<'_> {
             unit: None,
             ref_slice: None,
             rematerialize: true,
+            reset_with_join: false,
             limit_rows,
             reject_multiple_rows: false,
             invalidators: Vec::new(),
@@ -610,6 +611,9 @@ impl Resolver<'_> {
         self.lex[block].limit_with_offset = self.lex[expression].select_limit_cnt;
         if is_read {
             self.optimize_block(expression, block)?;
+            // IN asks for one row once the plan is made.
+            self.set_limit(expression, block)?;
+            self.lex[block].limit_with_offset = self.lex[expression].select_limit_cnt;
         }
         children
             .into_iter()

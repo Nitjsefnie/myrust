@@ -702,7 +702,7 @@ impl Items {
         match &mut self[id].kind {
             ItemKind::Func(f) => f.imp.apply_is_true(),
             ItemKind::Cond(c) => c.abort_on_null = true,
-            ItemKind::Subselect(s) => s.is_top_level = true,
+            ItemKind::Subselect(s) => s.apply_is_true(),
             _ => {}
         }
     }
@@ -885,9 +885,20 @@ impl Items {
             match &self[id].kind {
                 ItemKind::Func(f) => f.imp.cleanup(),
                 ItemKind::Cache(_) => self.clear_cache(id),
-                ItemKind::Subselect(s) => s.assigned.set(false),
+                ItemKind::Subselect(s) => {
+                    s.assigned.set(false);
+                    s.result_for_null.set(None);
+                }
                 _ => {}
             }
+        }
+    }
+
+    /// `created_by_in2exists`
+    pub fn created_by_in2exists(&self, id: ItemId) -> bool {
+        match &self[id].kind {
+            ItemKind::Ref(r) if r.target.is_some() => self.created_by_in2exists(self.ref_item(r)),
+            _ => self[id].base.created_by_in2exists,
         }
     }
 

@@ -34,7 +34,7 @@ impl Items {
             | ItemKind::InsertValue(one)
             | ItemKind::ValuesColumn(one)
             | ItemKind::Subselect(ItemSubselect {
-                kind: SubselectKind::In { left: one, .. } | SubselectKind::AllAny { left: one, .. },
+                kind: SubselectKind::In { left: one } | SubselectKind::AllAny { left: one, .. },
                 ..
             }) => [*one].into_iter().collect(),
             ItemKind::NameConst { name, value } => [*name, *value].into_iter().collect(),
@@ -58,7 +58,7 @@ impl Items {
             | ItemKind::InsertValue(one)
             | ItemKind::ValuesColumn(one)
             | ItemKind::Subselect(ItemSubselect {
-                kind: SubselectKind::In { left: one, .. } | SubselectKind::AllAny { left: one, .. },
+                kind: SubselectKind::In { left: one } | SubselectKind::AllAny { left: one, .. },
                 ..
             }) => one,
             ItemKind::NameConst { name, value } => [name, value][i],
@@ -311,6 +311,14 @@ impl Items {
                 not_null = used;
                 properties |= item.base.accum_properties & (PROP_AGGREGATION | PROP_WINDOW_FUNCTION);
             }
+            ItemKind::Subselect(s) if matches!(s.kind, SubselectKind::In { .. } | SubselectKind::AllAny { .. }) => {
+                used |= s.query_tables;
+                // A row without them gives unknown, which is as good as false.
+                if s.value_transform != BoolTest::IsTrue {
+                    not_null = 0;
+                }
+                properties |= PROP_SUBQUERY | item.base.accum_properties;
+            }
             // A column's belong to its table, a subquery's to the query: the crate above sets them.
             _ => return,
         }
@@ -381,7 +389,7 @@ impl Items {
     pub fn element_index(&self, id: ItemId, i: usize) -> ItemId {
         match &self[id].kind {
             ItemKind::Row(items) => items[i],
-            ItemKind::Subselect(s) if s.kind == SubselectKind::SingleRow && s.columns > 1 => s.comparisons[i],
+            ItemKind::Subselect(s) if s.kind == SubselectKind::SingleRow && s.columns > 1 => s.columns_of_row[i],
             ItemKind::Ref(r) if self[id].result_type() == handler::ItemResult::Row => {
                 self.element_index(self.ref_item(r), i)
             }

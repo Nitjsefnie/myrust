@@ -123,8 +123,10 @@ impl Filtering<'_> {
             ItemKind::Ref(r) if r.target.is_some() => return self.of(items.ref_item(r)),
             _ => return COND_FILTER_ALLPASS,
         };
+        // `<nop>` is a kind of NOT for MySQL, too.
+        let is_nop = || f.imp.as_any().is::<item::item_cmpfunc::ItemFuncNotAll>();
         match f.imp.functype() {
-            Functype::Not => {
+            functype if functype == Functype::Not || is_nop() => {
                 let filter = self.of(f.args[0]);
                 if filter >= 0.0 { inverse(filter) } else { filter }
             }

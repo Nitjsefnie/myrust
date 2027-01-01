@@ -101,6 +101,13 @@ pub enum AccessPathKind {
         child: Box<AccessPath>,
         tables: Vec<TableId>,
     },
+    /// `ALTERNATIVE`: the lookup `child`, or all rows when one of these columns of a left operand is NULL.
+    Alternative {
+        child: Box<AccessPath>,
+        table_scan: Box<AccessPath>,
+        table: TableId,
+        guards: Vec<(ItemId, usize)>,
+    },
     /// `REF`, `REF_OR_NULL`, `EQ_REF`
     IndexLookup {
         table: TableId,
@@ -170,6 +177,8 @@ pub struct MaterializePath {
     pub unit: Option<QueryExpressionId>,
     pub ref_slice: Option<usize>,
     pub rematerialize: bool,
+    /// `JOIN::reset` empties it: it belongs to a query that depends on the row around it.
+    pub reset_with_join: bool,
     pub limit_rows: u64,
     pub reject_multiple_rows: bool,
     pub invalidators: Vec<Generation>,
@@ -371,6 +380,7 @@ impl AccessPath {
         match &mut self.kind {
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Alternative { child, .. }
             | AccessPathKind::CacheInvalidator { child, .. }
             | AccessPathKind::Weedout { child, .. }
             | AccessPathKind::Sort { child, .. } => Some(child),
@@ -548,6 +558,19 @@ impl AccessPath {
                 }
                 Box::new(inner)
             }
+            AccessPathKind::Alternative {
+                child,
+                table_scan,
+                table,
+                guards,
+            } => Box::new(AlternativeIterator {
+                table: *table,
+                guards: guards.clone(),
+                source: child.create_iterator(lex, tables, block),
+                table_scan: table_scan.create_iterator(lex, tables, block),
+                scans: false,
+                last_scanned: None,
+            }),
             AccessPathKind::ConstTable { table } => Box::new(ConstIterator {
                 table: *table,
                 first: true,
@@ -653,7 +676,7 @@ impl AccessPath {
                         .clone()
                 };
                 iterator.ref_slice = m.ref_slice.map(|slice| (slices(), slice));
-                iterator.rematerialize = m.rematerialize;
+                iterator.rematerialize = m.rematerialize || m.reset_with_join;
                 iterator.limit_rows = m.limit_rows;
                 iterator.reject_multiple_rows = m.reject_multiple_rows;
                 iterator.invalidators = m.invalidators.iter().map(|g| (g.clone(), g.load(Relaxed))).collect();
@@ -729,6 +752,7 @@ impl AccessPath {
             | AccessPathKind::ZeroRowsAggregated { .. } => {}
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Alternative { child, .. }
             | AccessPathKind::CacheInvalidator { child, .. }
             | AccessPathKind::Weedout { child, .. }
             | AccessPathKind::Sort { child, .. } => child.used_tables(out),
@@ -759,6 +783,7 @@ impl AccessPath {
             }
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Alternative { child, .. }
             | AccessPathKind::CacheInvalidator { child, .. }
             | AccessPathKind::Weedout { child, .. } => child.buffered_tables(out),
             AccessPathKind::Sort { child, .. } => child.used_tables(out),

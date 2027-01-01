@@ -423,7 +423,7 @@ impl Optimizer<'_, '_> {
         left_has_field: bool,
     ) -> Result<Analysis, Reported> {
         let untouched = Ok(Analysis::at(Place::Inside));
-        if self.r.eval(|cx| cx.is_null(constant))? {
+        if self.r.eval_item(constant, |cx| cx.is_null(constant))?? {
             self.r.thd.check_error()?;
             return untouched;
         }

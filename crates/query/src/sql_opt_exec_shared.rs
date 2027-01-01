@@ -53,6 +53,8 @@ pub struct KeyUse {
     pub optimize: u8,
     pub ref_table_rows: u64,
     pub null_rejecting: bool,
+    /// `cond_guard`: the column of a left operand of IN that the condition does not count without.
+    pub cond_guard: Option<(ItemId, usize)>,
     /// What `find_best_ref` notes in the first of its key.
     pub bound_keyparts: KeyPartMap,
     pub fanout: f64,
@@ -196,8 +198,8 @@ pub struct IndexLookup {
     /// Where the NULL byte of a part stands that is looked up as NULL, too.
     pub null_ref_key: Option<u32>,
     pub disable_cache: bool,
-    /// The key is a hash number of all the items.
-    pub keypart_hash: bool,
+    /// `keypart_hash`: the key is a hash number of all the items, as they are in the columns of this table.
+    pub hash_table: Option<TableId>,
     /// `pushed_idx_cond`: what the engine tests on the entries of the index.
     pub index_condition: Option<ItemId>,
     /// `cond_guards`: the left operand of IN that a part gets its value from, if the part must not be used while that is NULL: its subquery, and
@@ -206,6 +208,10 @@ pub struct IndexLookup {
 }
 
 impl IndexLookup {
+    pub fn has_guarded_conds(&self) -> bool {
+        self.cond_guards.iter().any(Option::is_some)
+    }
+
     /// `key_copy[part]->name()`: where the value of a part comes from, as EXPLAIN shows it.
     pub fn reference(&self, items: &Items, item: ItemId, part: usize) -> String {
         let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();

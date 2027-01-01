@@ -183,7 +183,9 @@ impl Optimizer<'_, '_> {
         if is_delete && !using_limit && !self.r.lex[self.block].m_empty_query {
             let holds = match cond {
                 None => true,
-                Some(c) if self.r.items[c].base.const_item() => self.r.eval(|cx| cx.val_int(c))?.unwrap_or(0) != 0,
+                Some(c) if self.r.items[c].base.const_item() => {
+                    self.r.eval_item(c, |cx| cx.val_int(c))??.unwrap_or(0) != 0
+                }
                 Some(_) => false,
             };
             self.r.thd.check_error()?;

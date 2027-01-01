@@ -8,7 +8,7 @@
 use crate::iterators::Generation;
 use crate::sql_base::MarkColumns;
 use crate::table_function::TableFunctionJson;
-use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, ViewRef};
+use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, SubqueryEngine, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
@@ -352,6 +352,8 @@ pub struct QueryExpression {
     /// `m_with_clause`: the common table expressions it defines, by their place in `Lex::with_clauses`.
     pub with_clause: Option<u32>,
     pub root_access_path: Option<AccessPath>,
+    /// `Item_subselect::indexsubquery_engine`
+    pub engine: Option<Box<SubqueryEngine>>,
     /// `subselect_hash_sj_engine::root_access_path`
     pub materialized_path: Option<Box<AccessPath>>,
     /// `Query_result::estimated_rowcount`, `estimated_cost`
@@ -557,6 +559,8 @@ pub struct QueryBlock {
     /// `inner_sum_func_list`: aggregates of this block that stand in subqueries.
     pub inner_sum_func_list: Vec<ItemId>,
     pub sj_candidates: Option<Vec<ItemId>>,
+    /// Those of which WHERE or ON is an AND.
+    pub and_top_subqueries: Vec<ItemId>,
 
     pub m_agg_func_used: bool,
     pub with_sum_func: bool,

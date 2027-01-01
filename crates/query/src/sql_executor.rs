@@ -9,7 +9,7 @@ use crate::access_path::TableFunctionPath;
 use crate::access_path::*;
 use crate::cost_model::CostModel;
 use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind};
-use crate::opt_costmodel::row_evaluate_cost;
+use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
 use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::HA_POS_ERROR;
 use crate::sql_optimizer::{Optimizer, Weedout};
@@ -179,11 +179,28 @@ impl Optimizer<'_, '_> {
             },
         };
         self.set_table_cost(tab, false, &mut path);
+        let guards: Vec<_> = t.lookup.cond_guards.iter().flatten().copied().collect();
+        if guards.is_empty() {
+            return path;
+        }
+        let mut table_scan = AccessPath::table_scan(table);
+        table_scan.num_output_rows = self.stats_records(tab) as f64;
+        table_scan.cost = self.r.tables[table].table_scan_cost();
+        let (rows, cost) = (path.num_output_rows, path.cost);
+        let (child, table_scan) = (Box::new(path), Box::new(table_scan));
+        let kind = AccessPathKind::Alternative {
+            child,
+            table_scan,
+            table,
+            guards,
+        };
+        let mut path = AccessPath::new(kind, rows);
+        path.cost = cost;
         path
     }
 
     /// `GetTableAccessPath`: a table of a query is filled first.
-    fn table_path_with_materialization(&mut self, tab: usize) -> Result<AccessPath, Reported> {
+    pub(crate) fn table_path_with_materialization(&mut self, tab: usize) -> Result<AccessPath, Reported> {
         let path = self.table_access_path(tab);
         let table = self.j.tabs[tab].table();
         if let Some(exec) = self.j.tabs[tab].sj_mat_exec.clone() {
@@ -205,13 +222,11 @@ impl Optimizer<'_, '_> {
             return Ok(path);
         }
         let rematerialize = self.j.tabs[tab].dependent != 0 && self.j.tabs[tab].invalidators.is_empty();
-        let expression = t.derived.expect("just asked");
-        let depends = self.r.lex[expression].uncacheable & crate::UNCACHEABLE_DEPENDENT != 0;
         let invalidators = self.j.tabs[tab].invalidators.clone();
         let (rows, cost) = (path.num_output_rows, path.cost);
         let mut made = self
             .r
-            .access_path_for_derived_table(table, rematerialize || depends, invalidators, path);
+            .access_path_for_derived_table(table, rematerialize, invalidators, path);
         if made.num_output_rows < 0.0 {
             (made.num_output_rows, made.cost) = (rows, cost);
         }
@@ -310,7 +325,7 @@ impl Optimizer<'_, '_> {
         if !self.r.items[cond].base.const_item() {
             return None;
         }
-        let holds = self.r.eval(|cx| cx.val_bool(cond)).ok()?;
+        let holds = self.r.eval_item(cond, |cx| cx.val_bool(cond)).ok()?.ok()?;
         Some((cond, holds == Some(true)))
     }
 
@@ -578,7 +593,9 @@ impl Optimizer<'_, '_> {
                 let expected = table_path.num_output_rows;
                 table_path = self.attach_filter(table_path, below, outer);
                 if has_filter && expected >= 0.0 {
-                    self.set_table_cost(tab, true, &mut table_path);
+                    // Below a sort it costs what the table does.
+                    let sorts = self.j.tabs[tab].filesort.is_some();
+                    self.set_table_cost(tab, !sorts, &mut table_path);
                 }
             }
             for &item in &self.j.tabs[tab].lookup.items {
@@ -642,7 +659,8 @@ impl Optimizer<'_, '_> {
             cte: None,
             unit: None,
             ref_slice: None,
-            rematerialize: self.r.lex[self.block].uncacheable & crate::UNCACHEABLE_DEPENDENT != 0,
+            rematerialize: false,
+            reset_with_join: self.r.lex[self.block].uncacheable & crate::UNCACHEABLE_DEPENDENT != 0,
             limit_rows: HA_POS_ERROR,
             reject_multiple_rows: false,
             invalidators: Vec::new(),
@@ -753,6 +771,7 @@ impl Optimizer<'_, '_> {
             unit: Some(self.expression),
             ref_slice: tab.ref_item_slice,
             rematerialize: true,
+            reset_with_join: false,
             limit_rows: param.end_write_records,
             reject_multiple_rows: false,
             invalidators: Vec::new(),
@@ -957,6 +976,7 @@ impl Resolver<'_> {
             unit: Some(expression),
             ref_slice: None,
             rematerialize,
+            reset_with_join: e.uncacheable & crate::UNCACHEABLE_DEPENDENT != 0,
             limit_rows: HA_POS_ERROR,
             reject_multiple_rows,
             invalidators,

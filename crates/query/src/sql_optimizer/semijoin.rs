@@ -103,7 +103,7 @@ impl Optimizer<'_, '_> {
     }
 
     /// `update_semijoin_strategies`, `set_semijoin_embedding`, `optimize_semijoin_nests_for_materialization`
-    pub(super) fn prepare_semijoins(&mut self) -> Result<(), Reported> {
+    pub(crate) fn prepare_semijoins(&mut self) -> Result<(), Reported> {
         for tab in 0..self.j.tabs.len() {
             let mut nests = self.embeddings(self.j.tabs[tab].table()).into_iter();
             self.j.tabs[tab].emb_sj_nest = nests.rfind(|&n| self.r.lex[n].is_sj_or_aj_nest);
@@ -298,6 +298,7 @@ impl Optimizer<'_, '_> {
                 optimize: 0,
                 ref_table_rows: 0,
                 null_rejecting: true,
+                cond_guard: None,
                 bound_keyparts: 0,
                 fanout: 0.0,
                 read_cost: 0.0,

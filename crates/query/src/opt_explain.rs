@@ -330,16 +330,8 @@ impl Explain<'_, '_> {
     }
 
     /// Whether MySQL has left the query without a plan: the block around it has no rows, and nothing asked for its value.
-    fn is_unplanned(&self, block: QueryBlockId, expression: QueryExpressionId) -> bool {
-        let Some(join) = &self.lex()[block].join else {
-            return !self.lex()[expression].optimized;
-        };
-        let e = &self.lex()[expression];
-        let evaluated = e.item.is_some_and(|i| match &self.r.items[i].kind {
-            ItemKind::Subselect(s) => !s.row.borrow().is_empty(),
-            _ => false,
-        });
-        join.zero_result_cause.is_some() && !join.implicit_grouping && e.derived_table.is_none() && !evaluated
+    fn is_unplanned(&self, expression: QueryExpressionId) -> bool {
+        !self.lex()[expression].optimized
     }
 
     /// `explain_subqueries`
@@ -361,7 +353,7 @@ impl Explain<'_, '_> {
             if clone_id != 0 {
                 self.fmt.entry().derived_clone_id = clone_id;
             }
-            let unplanned = no_table == Some(NOT_OPTIMIZED) || self.is_unplanned(block, expression);
+            let unplanned = no_table == Some(NOT_OPTIMIZED) || self.is_unplanned(expression);
             self.query_expression(expression, unplanned);
             if self.fmt.is_hierarchical() && !unplanned && ctx != Ctx::Derived {
                 self.materialized_subquery(expression);
@@ -701,7 +693,12 @@ impl Explain<'_, '_> {
             let named = share.keys.iter().enumerate().filter(move |(i, _)| keys >> i & 1 != 0);
             named.map(|(_, k)| k.name.to_string()).collect()
         };
-        let join_type = join_type_text(tab.join_type);
+        let own = self.lex()[block].master.and_then(|e| self.lex()[e].engine.as_ref());
+        let join_type = match own.filter(|e| !e.is_hash && e.table == table) {
+            Some(engine) if engine.join_type == JoinType::EqRef => "unique_subquery",
+            Some(_) => "index_subquery",
+            None => join_type_text(tab.join_type),
+        };
         let parts = tab.lookup.items.iter().enumerate();
         let reference = parts
             .map(|(i, &item)| tab.lookup.reference(self.r.items, item, i))
@@ -907,7 +904,7 @@ impl Explain<'_, '_> {
                 if !depending.is_empty() {
                     self.push_extra_with(ExtraTag::Rematerialize, depending.join(","));
                 }
-                if tab.lookup.cond_guards.iter().any(Option::is_some) {
+                if tab.lookup.has_guarded_conds() {
                     self.push_extra(ExtraTag::FullScanOnNullKey);
                 }
                 match tab.use_join_cache {

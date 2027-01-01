@@ -8,7 +8,7 @@ use super::basic_row_iterators::{check, handle_error, table_row_iterator};
 use super::{PushedCondition, RowIterator};
 use crate::sql_opt_exec_shared::IndexLookup;
 use handler::{IndexRead, Inited, RkeyFunction, make_prev_keypart_map};
-use item::{EvalContext, TableId};
+use item::{EvalContext, ItemId, ItemKind, Place, TableId};
 use session::Reported;
 
 /// `construct_lookup` after `impossible_null_ref`: puts the values into the key; `false`: no row can have them.
@@ -18,12 +18,34 @@ pub(crate) fn construct_lookup(cx: &mut EvalContext, lookup: &mut IndexLookup) -
             return Ok(false);
         }
     }
+    if let Some(table) = lookup.hash_table {
+        return hash_of_items(cx, lookup, table);
+    }
     for copy in lookup.key_copy.iter_mut().flatten() {
         if !copy.copy(cx, &mut lookup.key_buff) {
             cx.thd.check_error()?;
             return Ok(false);
         }
     }
+    Ok(true)
+}
+
+/// `store_key_hash_item`: the key is the hash number that a row of these values has in the table.
+fn hash_of_items(cx: &mut EvalContext, lookup: &mut IndexLookup, table: TableId) -> Result<bool, Reported> {
+    let share = cx.tables[table].share.clone();
+    let mut row = share.new_record();
+    let first = cx.tables[table].hidden_field_count as usize;
+    for (&item, field) in lookup.items.iter().zip(&share.fields[first..]) {
+        let status = cx.save_in_field_no_warnings(item, field, Place::Row(&mut row), true);
+        cx.thd.check_error()?;
+        use handler::TypeConversionStatus::*;
+        if !matches!(status, Ok | NoteTruncated | WarnTruncated | NoteTimeTruncated) {
+            return Result::Ok(false);
+        }
+    }
+    let open = &mut cx.tables[table];
+    open.record[0].copy_from(&row);
+    lookup.key_buff.buf[..8].copy_from_slice(&handler::calc_row_hash(open).to_le_bytes());
     Ok(true)
 }
 
@@ -206,6 +228,53 @@ impl RowIterator for EqRefIterator {
     }
     /// The row may be asked for again.
     fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
+
+/// `AlternativeIterator`: a lookup, unless a column of the left operand of IN that it is by is NULL: then all rows are looked at.
+pub struct AlternativeIterator {
+    pub table: TableId,
+    pub guards: Vec<(ItemId, usize)>,
+    pub source: Box<dyn RowIterator>,
+    pub table_scan: Box<dyn RowIterator>,
+    pub scans: bool,
+    /// `m_last_iterator_inited`
+    pub last_scanned: Option<bool>,
+}
+
+impl AlternativeIterator {
+    fn current(&mut self) -> &mut dyn RowIterator {
+        if self.scans {
+            &mut *self.table_scan
+        } else {
+            &mut *self.source
+        }
+    }
+}
+
+impl RowIterator for AlternativeIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.scans = self
+            .guards
+            .iter()
+            .any(|&(subquery, col)| match &cx.items[subquery].kind {
+                ItemKind::Subselect(s) => !s.guards[col].get(),
+                _ => false,
+            });
+        if self.last_scanned != Some(self.scans) {
+            let _ = cx.tables[self.table].ha_index_or_rnd_end();
+            self.last_scanned = Some(self.scans);
+        }
+        self.current().init(cx)
+    }
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        self.current().read(cx)
+    }
+    fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
+        self.source.set_null_row_flag(cx, null_row);
+    }
+    fn unlock_row(&mut self, cx: &mut EvalContext) {
+        self.current().unlock_row(cx);
+    }
 }
 
 /// `ConstIterator`: the row was read when the plan was made.

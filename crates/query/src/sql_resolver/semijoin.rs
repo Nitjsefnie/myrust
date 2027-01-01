@@ -31,35 +31,13 @@ impl Resolver<'_> {
         b.inner_query_expressions.iter().any(|&inner| {
             let item = self.lex[inner].item.map(|i| &self.items[i].kind);
             matches!(item, Some(ItemKind::Subselect(s))
-                if matches!(s.kind, SubselectKind::In { .. } | SubselectKind::Exists { .. }))
+                if matches!(s.kind, SubselectKind::In { .. } | SubselectKind::Exists))
         })
     }
 
     /// `Query_block::flatten_subqueries`
     pub fn flatten_subqueries(&mut self, block: QueryBlockId) -> Result<(), Reported> {
-        let is_query = matches!(
-            self.lex.sql_command,
-            Sqlcom::Select
-                | Sqlcom::InsertSelect
-                | Sqlcom::ReplaceSelect
-                | Sqlcom::SetOption
-                | Sqlcom::Do
-                | Sqlcom::CreateTable
-                | Sqlcom::UpdateMulti
-                | Sqlcom::DeleteMulti
-                | Sqlcom::Update
-                | Sqlcom::Delete
-        );
         let b = &self.lex[block];
-        let excluded = SELECT_STRAIGHT_JOIN | SELECT_NO_SEMI_JOIN;
-        if self.lex.is_view_context_analysis()
-            || !is_query
-            || b.leaf_tables.is_empty()
-            || b.active_options & excluded != 0
-            || !self.thd.optimizer_switch(OPTIMIZER_SWITCH_SEMIJOIN)
-        {
-            return Ok(());
-        }
         let mut candidates = Vec::new();
         if let Some(cond) = b.where_cond {
             self.find_candidates(cond, None, &mut candidates);
@@ -88,6 +66,8 @@ impl Resolver<'_> {
             let added = self.lex[inner].leaf_tables.len() + 1;
             let has_anti = self.lex[inner].table_nest.iter().any(|&t| self.has_anti_nest(t));
             if count + added > MAX_TABLES as usize || has_anti {
+                // It stays what it is, a subquery with tables.
+                self.transform_subselect(&mut { c.item })?;
                 continue;
             }
             count += added;
@@ -147,31 +127,32 @@ impl Resolver<'_> {
     fn find_candidates(&self, cond: ItemId, nest: Option<TableId>, out: &mut Vec<Candidate>) {
         match &self.items[cond].kind {
             ItemKind::Cond(c) if c.is_and => c.list.iter().for_each(|&i| self.find_candidates(i, nest, out)),
-            ItemKind::Subselect(s) => {
-                if let Some(is_anti) = self.is_semijoin_candidate(s) {
-                    out.push(Candidate {
-                        item: cond,
-                        query: s.query,
-                        nest,
-                        is_anti,
-                        priority: 0,
-                    });
-                }
-            }
+            ItemKind::Subselect(s) if s.strategy == SubqueryStrategy::Semijoin => out.push(Candidate {
+                item: cond,
+                query: s.query,
+                nest,
+                is_anti: Self::is_anti(s),
+                priority: 0,
+            }),
             _ => {}
         }
     }
 
-    /// `Item_exists_subselect::is_semijoin_candidate`, and whether it is to be an antijoin.
-    fn is_semijoin_candidate(&self, s: &ItemSubselect) -> Option<bool> {
-        let (left, negated) = match s.kind {
-            SubselectKind::In { left, negated } => (Some(left), negated),
-            SubselectKind::Exists { negated } => (None, negated),
-            _ => return None,
+    /// `Item_exists_subselect::is_semijoin_candidate`
+    pub(crate) fn is_semijoin_candidate(&self, item: ItemId) -> bool {
+        let ItemKind::Subselect(s) = &self.items[item].kind else {
+            return false;
+        };
+        let left = match s.kind {
+            SubselectKind::In { left } => Some(left),
+            SubselectKind::Exists => None,
+            _ => return false,
         };
         let e = &self.lex[s.query];
-        let inner = e.query_blocks[0];
-        let b = &self.lex[inner];
+        let (b, outer) = (
+            &self.lex[e.query_blocks[0]],
+            &self.lex[e.outer_query_block.expect("it is a subquery")],
+        );
         let literal = |item: Option<ItemId>| item.map(|i| matches!(&self.items[i].kind, ItemKind::Literal(_)));
         let value = |item: Option<ItemId>| match item.map(|i| &self.items[i].kind) {
             Some(ItemKind::Literal(Literal {
@@ -183,38 +164,65 @@ impl Resolver<'_> {
         // `limit_offset_preserves_first_row`
         let keeps_first_row = (b.offset_limit.is_none() || value(b.offset_limit) == Some(0))
             && literal(b.select_limit).is_none_or(|l| l && value(b.select_limit) != Some(0));
-        let suits = self.lex.is_simple(s.query)
+        let suits = self.thd.optimizer_switch(OPTIMIZER_SWITCH_SEMIJOIN)
+            && self.lex.is_simple(s.query)
             && !b.is_table_value_constructor
             && !b.is_grouped()
             && !b.with_sum_func
-            && b.n_sum_items == 0
             && b.having_cond.is_none()
             && b.qualify_cond.is_none()
             && b.windows.is_empty()
             && !b.leaf_tables.is_empty()
-            && b.active_options & SELECT_STRAIGHT_JOIN == 0
+            && !outer.leaf_tables.is_empty()
+            && outer.and_top_subqueries.contains(&item)
+            && self.has_subquery_transforms()
+            && (b.active_options | outer.active_options) & SELECT_STRAIGHT_JOIN == 0
+            && outer.active_options & SELECT_NO_SEMI_JOIN == 0
             && keeps_first_row;
         if !suits {
-            return None;
+            return false;
         }
-        let Some(left) = left else {
-            let dependent = e.uncacheable & UNCACHEABLE_DEPENDENT != 0;
-            return (!negated || dependent).then_some(negated);
-        };
-        let base = &self.items[left].base;
-        let is_row_query = matches!(self.items[left].kind, ItemKind::Subselect(_)) && self.items.cols(left) > 1;
-        if base.used_tables & RAND_TABLE_BIT != 0 || is_row_query {
-            return None;
-        }
-        if !negated {
-            return Some(false);
-        }
-        // `allow_table_subquery_transform`: NULL is not to be told from false.
+        let left = left.map(|l| &self.items[l]);
+        // `allow_table_subquery_transform`: a NULL is not to be told from false.
         let nullable = |i: ItemId| self.items[i].base.nullable;
-        let left_nullable = (0..self.items.cols(left)).any(|i| nullable(self.items.element_index(left, i as usize)));
-        let fields = self.lex.visible_fields(self.items, inner);
-        let is_const = base.const_item() && e.uncacheable & UNCACHEABLE_DEPENDENT == 0;
-        (!left_nullable && !fields.into_iter().any(nullable) && !is_const).then_some(true)
+        let fits = match s.value_transform {
+            _ if left.is_none() => true,
+            BoolTest::IsTrue | BoolTest::NotTrue => true,
+            _ => {
+                let fields = self.lex.visible_fields(self.items, e.query_blocks[0]);
+                !left.is_some_and(|l| l.base.nullable) && !fields.into_iter().any(nullable)
+            }
+        };
+        let left_is_const = left.is_none_or(|l| l.base.const_item());
+        let dependent = e.uncacheable & UNCACHEABLE_DEPENDENT != 0;
+        left.is_none_or(|l| l.base.used_tables & RAND_TABLE_BIT == 0)
+            && fits
+            && !(Self::is_anti(s) && left_is_const && !dependent)
+    }
+
+    /// `use_anti_join_transform`
+    fn is_anti(s: &ItemSubselect) -> bool {
+        matches!(
+            s.value_transform,
+            BoolTest::IsFalse | BoolTest::NotTrue | BoolTest::Negated
+        )
+    }
+
+    /// `has_subquery_transforms`: not in a statement that changes one table by itself.
+    fn has_subquery_transforms(&self) -> bool {
+        matches!(
+            self.lex.sql_command,
+            Sqlcom::Select
+                | Sqlcom::InsertSelect
+                | Sqlcom::ReplaceSelect
+                | Sqlcom::SetOption
+                | Sqlcom::Do
+                | Sqlcom::CreateTable
+                | Sqlcom::UpdateMulti
+                | Sqlcom::DeleteMulti
+                | Sqlcom::Update
+                | Sqlcom::Delete
+        )
     }
 
     /// A nest that stands where `place` says, with the tables given.
@@ -325,7 +333,7 @@ impl Resolver<'_> {
         // `build_sj_exprs`, then the equalities of the subquery with the outside.
         let (mut outers, mut inners) = (Vec::new(), Vec::new());
         if let ItemKind::Subselect(ItemSubselect {
-            kind: SubselectKind::In { left, .. },
+            kind: SubselectKind::In { left },
             ..
         }) = self.items[c.item].kind
         {

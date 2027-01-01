@@ -139,7 +139,7 @@ impl Resolver<'_> {
         let of_children = match &self.items[item].kind {
             ItemKind::Sum(s) => s.window.is_some(),
             ItemKind::Func(_) | ItemKind::Row(_) | ItemKind::Cond(_) => true,
-            ItemKind::Subselect(s) => !matches!(s.kind, SubselectKind::SingleRow | SubselectKind::Exists { .. }),
+            ItemKind::Subselect(s) => !matches!(s.kind, SubselectKind::SingleRow | SubselectKind::Exists),
             _ => false,
         };
         if !of_children {
@@ -154,16 +154,6 @@ impl Resolver<'_> {
                 }
                 Some(_) => {}
                 None => changed |= self.wrap_parts(block, child)?,
-            }
-        }
-        // IN compares with the left operand in items of its own.
-        if let ItemKind::Subselect(s) = &self.items[item].kind {
-            for comparison in s.comparisons.clone() {
-                let left = self.items.children(comparison)[0];
-                match self.wrap_grouped_expression(block, left)? {
-                    Some(new) => self.items.set_child(comparison, 0, new),
-                    None => changed |= self.wrap_parts(block, left)?,
-                }
             }
         }
         Ok(changed)

@@ -59,6 +59,7 @@ impl Optimizer<'_, '_> {
         TableOrder::new(self, None).choose_table_order()?;
         self.r.thd.check_killed()?;
         self.r.thd.check_error()?;
+        self.decide_subquery_strategy()?;
         if !self.j.plan_is_const() {
             // `refine_best_rowcount`: one row at most would make a derived table a constant.
             if self.j.best_rowcount <= 1 && self.r.lex[self.expression].derived_table.is_some() {
@@ -293,7 +294,7 @@ impl Optimizer<'_, '_> {
                         let used = self.r.items[u.val].base.used_tables;
                         if used & !self.j.const_table_map == 0
                             && u.null_rejecting
-                            && self.r.eval(|cx| cx.is_null(u.val))?
+                            && self.r.eval_item(u.val, |cx| cx.is_null(u.val))??
                         {
                             self.r.tables[table].set_null_row();
                             self.j.found_const_table_map |= self.map_of(tab);
@@ -403,7 +404,7 @@ impl Optimizer<'_, '_> {
         if let Some(cond) = self.join_cond(tab)
             && !self.r.tables[table].null_row
         {
-            let holds = self.r.eval(|cx| cx.val_int(cond))?.unwrap_or(0) != 0;
+            let holds = self.r.eval_item(cond, |cx| cx.val_int(cond))??.unwrap_or(0) != 0;
             self.r.thd.check_error()?;
             if !holds {
                 self.r.tables[table].set_null_row();
@@ -556,8 +557,8 @@ impl Optimizer<'_, '_> {
                     }
                 }
             } else if let Some(cond) = self.join_cond(tab) {
-                is_false =
-                    self.r.items[cond].base.const_item() && self.r.eval(|cx| cx.val_int(cond))?.unwrap_or(0) == 0;
+                is_false = self.r.items[cond].base.const_item()
+                    && self.r.eval_item(cond, |cx| cx.val_int(cond))??.unwrap_or(0) == 0;
             }
             if is_false && (!is_inner || self.r.lex[table].embedding.is_none()) {
                 self.mark_const_table(tab, None);
@@ -940,7 +941,7 @@ impl Optimizer<'_, '_> {
             if let Some(const_cond) = const_cond
                 && self.evaluate_during_optimization(const_cond)
             {
-                let holds = self.r.eval(|cx| cx.val_int(const_cond))?.unwrap_or(0) != 0;
+                let holds = self.r.eval_item(const_cond, |cx| cx.val_int(const_cond))??.unwrap_or(0) != 0;
                 self.r.thd.check_error()?;
                 if !holds {
                     return Ok(false);
@@ -1186,7 +1187,7 @@ impl Optimizer<'_, '_> {
             return Ok(false);
         }
         // `part_of_refkey`
-        let Some(key) = t.lookup.key else {
+        let Some(key) = t.lookup.key.filter(|_| !t.lookup.has_guarded_conds()) else {
             return Ok(false);
         };
         let share = self.r.tables[table].share.clone();
@@ -1214,7 +1215,11 @@ impl Optimizer<'_, '_> {
         if let Some(other) = self.r.items.field_of(right) {
             return Ok(field.eq_def(other));
         }
-        if !can_evaluate || self.r.items[right].base.nullable && self.r.eval(|cx| cx.is_null(right))? {
+        if let ItemKind::Cache(c) = self.kind(right) {
+            // The equality came from the left operand of IN.
+            return Ok(self.r.items.field_of(c.example).is_some_and(|of| of.eq_def(field)));
+        }
+        if !can_evaluate || self.r.items[right].base.nullable && self.r.eval_item(right, |cx| cx.is_null(right))?? {
             return Ok(false);
         }
         let field_type = field.field_type();
@@ -1228,7 +1233,7 @@ impl Optimizer<'_, '_> {
         // `save_in_field_check_truncation`
         let is_decimal = self.r.items[right].result_type() == ItemResult::Decimal;
         let mut row = share.new_record();
-        self.r.eval(|cx| {
+        self.r.eval_item(right, |cx| {
             let status = cx.save_in_field_no_warnings(right, field, Place::Row(&mut row), true);
             cx.thd.check_error()?;
             if status != TypeConversionStatus::Ok {
@@ -1242,7 +1247,7 @@ impl Optimizer<'_, '_> {
                 return Ok(mysys::my_decimal::my_decimal_cmp(&value, &stored).is_eq());
             }
             Ok(true)
-        })
+        })?
     }
 
     /// A join buffer on an inner table of FirstMatch: only where the whole stretch has one (`setup_join_buffering`).
@@ -1267,6 +1272,7 @@ impl Optimizer<'_, '_> {
         let is_lateral_function = self.r.lex[t.table()].table_function.is_some() && t.dependent != 0;
         let possible = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
             && !is_lateral_function
+            && !t.lookup.has_guarded_conds()
             && i <= no_jbuf_after
             && t.sj_mat_exec.is_none()
             && i != self.j.primary_tables
@@ -1392,7 +1398,7 @@ impl Optimizer<'_, '_> {
             || has_virtual
             || clustered
             || changes_many
-            || t.lookup.cond_guards.iter().any(Option::is_some)
+            || t.lookup.has_guarded_conds()
             || open.file.index_flags(share, key, 0, true) & HA_DO_INDEX_COND_PUSHDOWN == 0
             || !self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_INDEX_CONDITION_PUSHDOWN)
         {

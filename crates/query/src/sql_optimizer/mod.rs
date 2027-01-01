@@ -237,34 +237,12 @@ impl Resolver<'_> {
             }
             _ => self.create_access_paths(expression),
         }
+        self.create_hash_engine_path(expression);
         self.lex[expression].optimized = true;
-        self.compare_with_result(expression);
         if Some(expression) == self.lex.unit {
             self.accumulate_statement_cost();
         }
         Ok(())
-    }
-
-    /// IN, ANY and ALL compare with what the query gives now: its columns may be those of a temporary table.
-    fn compare_with_result(&mut self, expression: QueryExpressionId) {
-        let Some(item) = self.lex[expression].item else {
-            return;
-        };
-        let item::ItemKind::Subselect(s) = &self.items[item].kind else {
-            return;
-        };
-        if s.kind == item::SubselectKind::SingleRow {
-            return;
-        }
-        let comparisons = s.comparisons.clone();
-        let fields = self.lex.get_field_list(expression).to_vec();
-        let fields = fields.into_iter().filter(|&f| !self.items[f].base.hidden);
-        for (comparison, field) in comparisons.into_iter().zip(fields.collect::<Vec<_>>()) {
-            let old = self.items.children(comparison)[1];
-            if old != field && !self.items[old].base.const_item() {
-                self.items.set_child(comparison, 1, field);
-            }
-        }
     }
 
     /// `accumulate_statement_cost`: what `Last_query_cost` shows.
@@ -292,9 +270,26 @@ impl Resolver<'_> {
     /// `Query_block::get_limit`, `get_offset`: NULL, as of a user variable, is 0.
     fn limit_or(&mut self, item: Option<ItemId>, default: u64) -> Result<u64, Reported> {
         match item {
-            Some(item) => Ok(self.eval(|cx| cx.val_int(item))?.unwrap_or(0) as u64),
+            Some(item) => Ok(self.eval_item(item, |cx| cx.val_int(item))??.unwrap_or(0) as u64),
             None => Ok(default),
         }
+    }
+
+    /// Evaluates `item`, whose subqueries are optimized first.
+    pub fn eval_item<T>(&mut self, item: ItemId, f: impl FnOnce(&mut EvalContext) -> T) -> Result<T, Reported> {
+        if self.items[item].base.has(item::PROP_SUBQUERY) {
+            let mut queries = Vec::new();
+            self.items.walk(item, item::Walk::Postfix, &mut |items, id| {
+                if let item::ItemKind::Subselect(s) = &items[id].kind {
+                    queries.push(s.query);
+                }
+                false
+            });
+            queries
+                .into_iter()
+                .try_for_each(|query| self.optimize_expression(query))?;
+        }
+        Ok(self.eval(f))
     }
 
     /// Evaluates something while the plan is being made. Subqueries in it have to be optimized already.
@@ -319,15 +314,10 @@ impl Resolver<'_> {
         expression: QueryExpressionId,
         block: QueryBlockId,
     ) -> Result<(), Reported> {
-        // MySQL optimizes the subqueries after the block, and one that a constant condition needs when it is evaluated. No subquery's plan
-        // depends on that of the block around it, so all of them come first here.
         for inner in self.lex[block].inner_query_expressions.clone() {
-            match self.lex[inner]
-                .derived_table
-                .filter(|&t| self.lex[t].uses_materialization())
-            {
-                Some(table) => self.optimize_derived(table)?,
-                None => self.optimize_expression(inner)?,
+            let table = self.lex[inner].derived_table;
+            if let Some(table) = table.filter(|&t| self.lex[t].uses_materialization()) {
+                self.optimize_derived(table)?;
             }
         }
         let b = &self.lex[block];
@@ -349,7 +339,14 @@ impl Resolver<'_> {
         let path = optimizer.optimize()?;
         let mut join = optimizer.j;
         join.root_access_path = Some(path);
+        let is_empty = join.zero_result_cause.is_some() && !join.implicit_grouping;
         self.lex[block].join = Some(Box::new(join));
+        if is_empty {
+            return Ok(());
+        }
+        for inner in self.lex[block].inner_query_expressions.clone() {
+            self.optimize_expression(inner)?;
+        }
         Ok(())
     }
 
@@ -513,6 +510,17 @@ impl Optimizer<'_, '_> {
         let rest = self.j.having_cond.into_iter().chain(self.j.fields.iter().copied());
         for item in rest.chain(grouped_by).collect::<Vec<_>>() {
             self.r.items_context().cast_incompatible_args(item)?;
+        }
+        if self.replace_index_subquery()? {
+            let tab = self.j.best_ref[0];
+            let mut path = self.table_path_with_materialization(tab)?;
+            if let Some(cond) = self.j.tabs[tab].condition {
+                // Here MySQL leaves the costs unknown, and EXPLAIN shows none.
+                path = path.filter(cond);
+                (path.num_output_rows, path.cost, path.init_cost) = (-1.0, -1.0, -1.0);
+            }
+            let (expression, block) = (self.expression, self.block);
+            return Ok(self.r.attach_having_and_limit(expression, block, &self.j, path));
         }
         let mut simple_sort = true;
         for i in self.j.const_tables..self.j.tables {

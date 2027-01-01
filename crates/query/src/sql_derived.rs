@@ -675,6 +675,9 @@ impl Resolver<'_> {
                 all |= self.items[left].base.used_tables;
             }
             self.items[item].base.used_tables = all;
+            if let ItemKind::Subselect(s) = &mut self.items[item].kind {
+                s.query_tables = own | used;
+            }
         }
         if self.lex[expression].derived_table.is_some() && self.lex[expression].m_lateral_deps != 0 {
             let deps = used & !(INNER_TABLE_BIT | OUTER_REF_TABLE_BIT | RAND_TABLE_BIT);

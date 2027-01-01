@@ -3,15 +3,19 @@
 
 //! Runs an optimized statement.
 
-use crate::iterators::{RowIterator, SavedRows};
-use crate::{Lex, QueryResult, UNCACHEABLE_DEPENDENT};
-use errors::ER_SUBQUERY_NO_1_ROW;
+use crate::item_buff::{CachedItem, update_item_cache_if_changed};
+use crate::iterators::RowIterator;
+use crate::{Lex, QueryResult, SubqueryEngine, UNCACHEABLE_DEPENDENT};
+use errors::{ER_SUBQUERY_NO_1_ROW, HaError};
+use handler::{HA_STATS_RECORDS_IS_EXACT, HA_STATUS_VARIABLE, Inited, RkeyFunction};
 use item::{
-    CachedValue, EvalContext, ExprServices, ItemId, ItemKind, Items, OpenTables, QueryExpressionId, SubselectKind, Val,
+    CachedValue, EvalContext, ExprServices, ItemId, ItemKind, ItemSubselect, Items, MaxMin, OpenTables,
+    QueryExpressionId, SubselectKind, TableId, Val,
 };
 use protocol::{SEND_EOF, SEND_NUM_ROWS};
 use session::{Reported, Thd};
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 /// The running statement: the iterators of its queries, each made when it is first needed.
@@ -19,8 +23,41 @@ pub struct Executor<'a> {
     lex: &'a Lex,
     /// `m_root_iterator` of each query expression. It is taken out while it runs.
     roots: RefCell<Vec<Option<Box<dyn RowIterator>>>>,
-    /// The rows of subqueries that IN, ANY and ALL compare with, where they stay the same.
-    kept_rows: RefCell<HashMap<QueryExpressionId, (SavedRows, Vec<Vec<u8>>)>>,
+    /// The subqueries of IN whose rows were put into a table.
+    in_tables: RefCell<HashMap<QueryExpressionId, InTable>>,
+}
+
+/// What `subselect_hash_sj_engine` and the cache of the left operand know.
+struct InTable {
+    left: Vec<CachedItem>,
+    /// What came of it the last time.
+    value: Option<bool>,
+    has_rows: bool,
+    /// `mat_table_has_nulls`
+    has_nulls: Option<bool>,
+}
+
+/// Whether the materialized table has a row: what the engine knows, or what reading it says.
+fn has_rows(cx: &mut EvalContext, id: TableId) -> Result<bool, Reported> {
+    let (thd, table) = (&mut *cx.thd, &mut cx.tables[id]);
+    let found = table.info(thd, HA_STATUS_VARIABLE).and_then(|()| {
+        if table.state.cached_table_flags & HA_STATS_RECORDS_IS_EXACT != 0 {
+            return Ok(table.file.stats().records != 0);
+        }
+        table.ha_index_or_rnd_end()?;
+        table.ha_rnd_init(thd, true)?;
+        let found = match table.ha_rnd_next(thd) {
+            Err(HaError::END_OF_FILE) => false,
+            read => read.map(|()| true)?,
+        };
+        table.ha_index_or_rnd_end()?;
+        Ok(found)
+    });
+    found.map_err(|e| cx.tables[id].print_error(cx.thd, e))
+}
+
+fn bool_value(value: Option<bool>) -> CachedValue {
+    value.map_or(CachedValue::Null, |v| CachedValue::Int(v.into()))
 }
 
 impl<'a> Executor<'a> {
@@ -28,7 +65,7 @@ impl<'a> Executor<'a> {
         Executor {
             lex,
             roots: RefCell::default(),
-            kept_rows: RefCell::default(),
+            in_tables: RefCell::default(),
         }
     }
 
@@ -39,7 +76,8 @@ impl<'a> Executor<'a> {
             roots.resize_with(place + 1, || None);
         }
         roots[place].take().unwrap_or_else(|| {
-            let path = self.lex[expression].root_access_path.as_ref();
+            let e = &self.lex[expression];
+            let path = e.materialized_path.as_deref().or(e.root_access_path.as_ref());
             let block = self.lex.global_parameters(expression);
             path.expect("the query was optimized")
                 .create_iterator(self.lex, tables, block)
@@ -131,78 +169,168 @@ impl<'a> Executor<'a> {
 }
 
 impl Executor<'_> {
-    /// Compares the left operand of IN, ANY or ALL with the rows of the subquery until one decides: the first that gives `decides`. Without
-    /// one the answer is the other value, or unknown if a NULL was among them.
-    /// shortcut: what MySQL does by in-to-exists, materialization or a semijoin; port item_subselect.cc for its plans and their speed.
-    fn compare_with_rows(
+    /// `ExecuteExistsQuery`: whether there is a row.
+    fn has_row(&self, cx: &mut EvalContext, query: QueryExpressionId) -> Result<bool, Reported> {
+        let mut found = false;
+        self.each_row(cx, query, &mut |_| {
+            found = true;
+            Ok(false)
+        })?;
+        Ok(found)
+    }
+
+    /// `Item_in_optimizer::val_int`: the value of IN, ALL and ANY before what the predicate says about it.
+    fn value_of_in(
         &self,
         cx: &mut EvalContext,
         query: QueryExpressionId,
-        comparisons: &[ItemId],
-        decides: bool,
+        left: ItemId,
+        s: &ItemSubselect,
     ) -> Val<bool> {
-        let mut unknown = false;
-        let mut decided = false;
-        let mut compare = |cx: &mut EvalContext| {
-            let mut of_row = Some(true);
-            for &comparison in comparisons {
-                match cx.val_bool(comparison)? {
-                    Some(true) => {}
-                    Some(false) => {
-                        of_row = Some(false);
-                        break;
-                    }
-                    None => of_row = None,
-                }
-            }
-            unknown |= of_row.is_none();
-            decided = of_row == Some(decides);
-            Ok(!decided)
-        };
-        // What an aggregate has gathered is in no row of a table.
-        let has_sums = self.lex[query].query_blocks.iter().any(|&b| {
-            let join = self.lex[b].join.as_ref();
-            join.is_some_and(|j| !j.sum_funcs.is_empty())
-        });
-        if has_sums || self.lex[query].uncacheable != 0 {
-            self.each_row(cx, query, &mut compare)?;
-        } else {
-            // It is taken out while the rows are compared, since the left operand may be a subquery, too.
-            let known = self.kept_rows.borrow_mut().remove(&query);
-            let (saved, rows) = match known {
-                Some(known) => known,
-                None => {
-                    let path = self.lex[query]
-                        .root_access_path
-                        .as_ref()
-                        .expect("the query was optimized");
-                    let saved = SavedRows::new(path.collect_tables(self.lex, cx.tables));
-                    let mut rows = Vec::new();
-                    self.each_row(cx, query, &mut |cx| {
-                        rows.push(saved.store(cx));
-                        Ok(true)
-                    })?;
-                    (saved, rows)
-                }
-            };
-            let result = rows.iter().try_for_each(|row| {
-                saved.load(cx, row);
-                match compare(cx) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(None),
-                    Err(e) => Err(Some(e)),
-                }
-            });
-            self.kept_rows.borrow_mut().insert(query, (saved, rows));
-            if let Err(Some(e)) = result {
-                return Err(e);
+        let items = cx.items;
+        cx.bring_value(left)?;
+        let mut nulls = Vec::with_capacity(s.left_caches.len());
+        for (i, &slot) in s.left_caches.iter().enumerate() {
+            let cache = &items[items.slot(slot)];
+            let value = cx.value_to_cache(items.element_index(left, i), &cache.base)?;
+            nulls.push(matches!(value, CachedValue::Null));
+            if let ItemKind::Cache(c) = &cache.kind {
+                *c.value.borrow_mut() = Some(value);
             }
         }
-        Ok(if decided {
-            Some(decides)
-        } else {
-            (!unknown).then_some(!decides)
-        })
+        cx.thd.check_error()?;
+        if !nulls.contains(&true) {
+            return self.find_left(cx, query, left, s);
+        }
+        if !s.process_nulls() {
+            return Ok(None);
+        }
+        let all_null = !nulls.contains(&false);
+        if all_null
+            && !s.dependent_before
+            && let Some(is_null) = s.result_for_null.get()
+        {
+            return Ok((!is_null).then_some(false));
+        }
+        for (guard, null) in s.guards.iter().zip(nulls) {
+            guard.set(!null);
+        }
+        let value = self.find_left(cx, query, left, s);
+        s.guards.iter().for_each(|guard| guard.set(true));
+        // A row that the other columns match leaves it open.
+        let value = value?.filter(|&found| !found);
+        if all_null {
+            s.result_for_null.set(Some(value.is_none()));
+        }
+        Ok(value)
+    }
+
+    /// `Item_in_subselect::val_bool_naked`
+    fn find_left(&self, cx: &mut EvalContext, query: QueryExpressionId, left: ItemId, s: &ItemSubselect) -> Val<bool> {
+        if self.lex[query].engine.as_ref().is_some_and(|e| e.is_hash) {
+            return self.find_in_table(cx, query, left, s);
+        }
+        s.was_null.set(false);
+        let found = self.has_row(cx, query)?;
+        Ok((found || !s.was_null.get()).then_some(found))
+    }
+
+    /// `subselect_hash_sj_engine::exec`, with the value of the last time while the left operand stays the same.
+    fn find_in_table(
+        &self,
+        cx: &mut EvalContext,
+        query: QueryExpressionId,
+        left: ItemId,
+        s: &ItemSubselect,
+    ) -> Val<bool> {
+        let engine = self.lex[query].engine.as_ref().expect("the caller looked");
+        let known = self.in_tables.borrow_mut().remove(&query);
+        let is_first = known.is_none();
+        let mut state = known.unwrap_or_else(|| InTable {
+            left: (0..s.left_caches.len())
+                .map(|i| CachedItem::new(cx.items.element_index(left, i)))
+                .collect(),
+            value: None,
+            has_rows: true,
+            has_nulls: None,
+        });
+        let changed = update_item_cache_if_changed(&mut state.left, cx)?.is_some();
+        let result = self.look_up(cx, query, engine, &mut state, is_first, changed || is_first);
+        self.in_tables.borrow_mut().insert(query, state);
+        result
+    }
+
+    fn look_up(
+        &self,
+        cx: &mut EvalContext,
+        query: QueryExpressionId,
+        engine: &SubqueryEngine,
+        state: &mut InTable,
+        is_first: bool,
+        changed: bool,
+    ) -> Val<bool> {
+        if !changed {
+            return Ok(state.value);
+        }
+        if is_first {
+            let mut root = self.take_root(cx.tables, query);
+            let filled = root.init(cx);
+            self.put_root(query, root);
+            filled?;
+            state.has_rows = has_rows(cx, engine.table)?;
+        }
+        if !state.has_rows {
+            state.value = Some(false);
+            return Ok(state.value);
+        }
+        if cx.is_null(engine.lookup.items[0])? {
+            // Who asks makes unknown of it.
+            state.value = Some(true);
+            return Ok(state.value);
+        }
+        let found = self.has_row(cx, query)?;
+        state.value = Some(found);
+        if let Some(at) = engine.lookup.null_ref_key.filter(|_| !found) {
+            let has_nulls = match state.has_nulls {
+                Some(known) => known,
+                None => {
+                    let mut key = engine.lookup.key_buff.buf.to_vec();
+                    key[at as usize] = 1;
+                    let table = &mut cx.tables[engine.table];
+                    let range = table.share.clone().keys[0].range(&key, 1, RkeyFunction::ReadKeyExact);
+                    let read = match table.state.inited {
+                        Inited::None => table.ha_index_init(cx.thd, 0, false),
+                        _ => Ok(()),
+                    };
+                    read.and_then(|()| table.ha_index_read(cx.thd, range)).is_ok()
+                }
+            };
+            state.has_nulls = Some(has_nulls);
+            if has_nulls {
+                state.value = None;
+            }
+        }
+        Ok(state.value)
+    }
+
+    /// `Query_result_max_min_subquery::send_data`: whether `new` takes the place of `old`.
+    fn is_better(&self, cx: &EvalContext, field: ItemId, how: MaxMin, new: &CachedValue, old: &CachedValue) -> bool {
+        use CachedValue::*;
+        let order = match (new, old) {
+            (Null, _) | (_, Null) => {
+                let of = if how.ignore_nulls { new } else { old };
+                return !matches!(of, Null);
+            }
+            (Int(a), Int(b)) => a.cmp(b),
+            (Real(a), Real(b)) => a.total_cmp(b),
+            (Decimal(a), Decimal(b)) => mysys::my_decimal::my_decimal_cmp(a, b),
+            (String(a), String(b)) => strings::sortcmp(a, b, cx.items[field].base.collation.collation).cmp(&0),
+            (Date(a), Date(b)) => a.for_comparison().cmp(&b.for_comparison()),
+            (Time(a), Time(b)) => a.for_comparison().cmp(&b.for_comparison()),
+            (Datetime(a), Datetime(b)) => mysys::my_time::my_time_compare(a, b),
+            _ => return false,
+        };
+        order == if how.is_max { Ordering::Greater } else { Ordering::Less }
     }
 }
 
@@ -225,6 +353,16 @@ impl ExprServices for Executor<'_> {
             SubselectKind::SingleRow => {
                 let mut values = Vec::new();
                 self.each_row(cx, query, &mut |cx| {
+                    if let Some(how) = subselect.max_min {
+                        let mut fields = self.lex.get_field_list(query).iter();
+                        let field = *fields.find(|&&f| !items[f].base.hidden).expect("it has a column");
+                        let new = cx.val_native(field)?;
+                        if !found || self.is_better(cx, field, how, &new, &values[0]) {
+                            values = vec![new];
+                        }
+                        found = true;
+                        return Ok(true);
+                    }
                     if found {
                         return Err(cx.thd.my_error(ER_SUBQUERY_NO_1_ROW, &[]));
                     }
@@ -239,36 +377,29 @@ impl ExprServices for Executor<'_> {
                     found = true;
                     Ok(true)
                 })?;
+                subselect.has_rows.set(found);
                 if !found {
                     values.resize(subselect.columns as usize, item::CachedValue::Null);
                 }
-                for (&column, value) in subselect.comparisons.iter().zip(&values) {
+                for (&column, value) in subselect.columns_of_row.iter().zip(&values) {
                     if let ItemKind::Cache(cache) = &items[column].kind {
                         *cache.value.borrow_mut() = Some(value.clone());
                     }
                 }
                 *subselect.row.borrow_mut() = values;
             }
-            SubselectKind::Exists { negated } => {
-                self.each_row(cx, query, &mut |_| {
-                    found = true;
-                    Ok(false)
-                })?;
-                let value = (found != negated) as i64;
-                *subselect.row.borrow_mut() = vec![item::CachedValue::Int(value)];
-            }
-            SubselectKind::In { .. } | SubselectKind::AllAny { .. } => {
-                for left in items.children(item) {
-                    cx.bring_value(left)?;
-                }
-                let is_all = matches!(subselect.kind, SubselectKind::AllAny { all: true, .. });
-                let negated = matches!(subselect.kind, SubselectKind::In { negated: true, .. });
-                let decided = self.compare_with_rows(cx, query, &subselect.comparisons, !is_all)?;
-                let value = decided.map(|v| v != negated);
-                *subselect.row.borrow_mut() = vec![value.map_or(CachedValue::Null, |v| CachedValue::Int(v.into()))];
+            SubselectKind::Exists => {
+                let value = subselect.return_value(Some(self.has_row(cx, query)?));
+                *subselect.row.borrow_mut() = vec![bool_value(value)];
                 found = true;
-                // The left operand may be another one the next time.
-                return Ok(found);
+            }
+            SubselectKind::In { left } | SubselectKind::AllAny { left, .. } => {
+                let value = subselect.return_value(self.value_of_in(cx, query, left, subselect)?);
+                *subselect.row.borrow_mut() = vec![bool_value(value)];
+                found = true;
+                if self.lex[query].engine.is_some() {
+                    return Ok(found);
+                }
             }
         }
         // One that depends on the row around it is executed again for the next one.

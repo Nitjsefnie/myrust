@@ -436,7 +436,7 @@ impl Resolver<'_> {
                 let id = self.new_subselect(
                     query,
                     match is_in {
-                        true => SubselectKind::In { left, negated: false },
+                        true => SubselectKind::In { left },
                         false => SubselectKind::AllAny {
                             left,
                             op: comparison(comp_op),
@@ -454,7 +454,7 @@ impl Resolver<'_> {
                 let left = self.itemize(pc, left)?;
                 let query = self.contextualize_subquery(pc, *subquery)?;
                 self.test_limit(query)?;
-                return Ok(self.new_subselect(query, SubselectKind::In { left, negated: false }));
+                return Ok(self.new_subselect(query, SubselectKind::In { left }));
             }
             PtExprKind::HandleSql2003Note184Exception {
                 left,
@@ -469,7 +469,7 @@ impl Resolver<'_> {
                     // `a IN ((SELECT ...))` is `a IN (SELECT ...)`.
                     let query = s.query;
                     self.test_limit(query)?;
-                    let id = self.new_subselect(query, SubselectKind::In { left, negated: false });
+                    let id = self.new_subselect(query, SubselectKind::In { left });
                     return Ok(match is_negation {
                         true => self.items.truth_test(id, BoolTest::Negated),
                         false => id,
@@ -511,7 +511,7 @@ impl Resolver<'_> {
             }
             PtExprKind::ExistsSubselect { subselect } => {
                 let query = self.contextualize_subquery(pc, *subselect)?;
-                return Ok(self.new_subselect(query, SubselectKind::Exists { negated: false }));
+                return Ok(self.new_subselect(query, SubselectKind::Exists));
             }
 
             // Functions.
@@ -979,6 +979,8 @@ impl Resolver<'_> {
         let window = self.contextualize_window(pc, *window)?;
         if !self.lex.windows[window as usize].is_reference {
             self.lex[select].windows.push(window);
+            let position = self.lex[select].windows.len() as u32;
+            self.lex.windows[window as usize].definition_position = Some(position);
         }
         let args = self.itemize_all(pc, args)?;
         self.lex[select].in_window_expr -= 1;
@@ -1135,9 +1137,15 @@ impl Resolver<'_> {
     }
 
     /// `Item_subselect::Item_subselect`, `bind`
-    fn new_subselect(&mut self, query: QueryExpressionId, kind: SubselectKind) -> ItemId {
+    pub(crate) fn new_subselect(&mut self, query: QueryExpressionId, kind: SubselectKind) -> ItemId {
+        let b = &self.lex[self.lex[query].query_blocks[0]];
+        let is_asterisk = |f: &ItemId| matches!(self.items[*f].kind, ItemKind::Asterisk { .. });
+        let is_one_value = self.lex.is_simple(query)
+            && !b.has_tables()
+            && b.where_cond.is_none()
+            && matches!(&b.fields[..], [one] if !is_asterisk(one));
         let mut base = ItemBase {
-            nullable: !matches!(kind, SubselectKind::Exists { .. }),
+            nullable: kind != SubselectKind::Exists,
             ..Default::default()
         };
         if kind != SubselectKind::SingleRow {
@@ -1146,14 +1154,8 @@ impl Resolver<'_> {
         let id = self.items.add(Item {
             base,
             kind: ItemKind::Subselect(ItemSubselect {
-                query,
-                kind,
-                is_top_level: false,
-                columns: 0,
-                row: Default::default(),
-                assigned: Default::default(),
-                was_null: Default::default(),
-                comparisons: Vec::new(),
+                is_one_value,
+                ..ItemSubselect::new(query, kind)
             }),
         });
         self.lex[query].item = Some(id);

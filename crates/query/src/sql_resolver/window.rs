@@ -500,9 +500,6 @@ impl Resolver<'_> {
     /// `eliminate_unused_objects`: windows without functions go, and of windows that are sorted alike only the first is sorted.
     pub(super) fn eliminate_unused_windows(&mut self, block: QueryBlockId) {
         let all = self.lex[block].windows.clone();
-        for (i, &w) in all.iter().enumerate() {
-            self.lex.windows[w as usize].definition_position = Some(i as u32 + 1);
-        }
         let used = |r: &Self, w: u32| {
             let own = &r.lex.windows[w as usize];
             let has_subquery = |o: &Order| r.items[r.items.slot(o.item)].base.has(PROP_SUBQUERY);

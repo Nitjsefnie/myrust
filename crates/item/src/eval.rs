@@ -687,7 +687,7 @@ impl EvalContext<'_> {
     }
 
     /// The value as the cache of this type keeps it: a BIT as a number.
-    pub(crate) fn value_to_cache(&mut self, id: ItemId, cache: &ItemBase) -> Result<CachedValue, Reported> {
+    pub fn value_to_cache(&mut self, id: ItemId, cache: &ItemBase) -> Result<CachedValue, Reported> {
         if cache.data_type == FieldType::Bit {
             return Ok(self.val_int(id)?.map_or(CachedValue::Null, CachedValue::Int));
         }

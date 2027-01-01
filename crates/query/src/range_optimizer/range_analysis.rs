@@ -95,7 +95,7 @@ impl Optimizer<'_, '_> {
             return Ok(tree);
         }
         if self.r.items[cond].base.const_item() && !self.is_expensive(cond) {
-            let holds = self.r.eval(|cx| cx.val_int(cond))?.unwrap_or(0) != 0;
+            let holds = self.r.eval_item(cond, |cx| cx.val_int(cond))??.unwrap_or(0) != 0;
             let kind = if holds { TreeType::Always } else { TreeType::Impossible };
             return Ok(Some(SelTree::of_type(kind, param.keys.len())));
         }
@@ -469,7 +469,7 @@ impl Optimizer<'_, '_> {
             }
             let escape = self.imp::<ItemFuncLike>(cond).and_then(ItemFuncLike::escape);
             let mut text = SqlString::default();
-            if self.r.eval(|cx| cx.val_str(value, &mut text))?.is_none() {
+            if self.r.eval_item(value, |cx| cx.val_str(value, &mut text))??.is_none() {
                 return impossible();
             }
             let Some(escape) = escape else {
@@ -515,9 +515,9 @@ impl Optimizer<'_, '_> {
         let mut row = self.r.tables[param.table].share.new_record();
         let saved = self.r.thd.variables.sql_mode;
         self.r.thd.variables.sql_mode |= session::MODE_INVALID_DATES;
-        let status = self
-            .r
-            .eval(|cx| cx.save_in_field_no_warnings(value, field, Place::Row(&mut row), true));
+        let status = self.r.eval_item(value, |cx| {
+            cx.save_in_field_no_warnings(value, field, Place::Row(&mut row), true)
+        })?;
         self.r.thd.variables.sql_mode = saved;
         self.r.thd.check_error()?;
         let is_eq = matches!(op, Functype::Eq | Functype::Equal);
@@ -574,7 +574,7 @@ impl Optimizer<'_, '_> {
         if field.result_type() == ItemResult::Int
             && signed_value
             && unsigned_field
-            && self.r.eval(|cx| cx.val_int(value))?.is_some_and(|v| v < 0)
+            && self.r.eval_item(value, |cx| cx.val_int(value))??.is_some_and(|v| v < 0)
         {
             if is_less {
                 return impossible();
@@ -587,7 +587,9 @@ impl Optimizer<'_, '_> {
             let mut order = std::cmp::Ordering::Equal;
             let whole = info.key_part_flag & HA_PART_KEY_SEG == 0;
             if whole {
-                order = self.r.eval(|cx| cx.stored_field_cmp_to_item(field, &row, value))?;
+                order = self
+                    .r
+                    .eval_item(value, |cx| cx.stored_field_cmp_to_item(field, &row, value))??;
             }
             if is_less {
                 if whole && (op == Functype::Lt && order.is_ge() || op == Functype::Le && order.is_gt()) {

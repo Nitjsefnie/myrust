@@ -178,6 +178,8 @@ pub struct ItemBase {
     /// `hidden`: in the select list only because ORDER BY or the like needs it.
     pub hidden: bool,
     pub accum_properties: u8,
+    /// `m_created_by_in2exists`: a condition that a comparison with a subquery put into it.
+    pub created_by_in2exists: bool,
     pub item_name: ItemName,
     /// `orig_name`: what it was called before it was renamed.
     pub orig_name: Option<Box<[u8]>>,
@@ -200,6 +202,7 @@ impl Default for ItemBase {
             fixed: false,
             hidden: false,
             accum_properties: 0,
+            created_by_in2exists: false,
             item_name: ItemName::default(),
             orig_name: None,
             cmp_context: None,

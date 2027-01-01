@@ -74,7 +74,7 @@ impl ItemFuncComparison {
     }
 
     /// The comparison that is true where this one is false (`negate_item`); `<=>` has none.
-    fn negated(op: Functype) -> Option<Functype> {
+    pub fn negated(op: Functype) -> Option<Functype> {
         Some(match op {
             Functype::Eq => Functype::Ne,
             Functype::Ne => Functype::Eq,
@@ -372,12 +372,51 @@ impl FuncImpl for ItemFuncNot {
 /// `Item::Bool_test`, as far as a query can ask for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoolTest {
+    /// The value as it is.
+    Identity,
     IsTrue,
     IsFalse,
     NotTrue,
     NotFalse,
     /// NOT
     Negated,
+}
+
+impl BoolTest {
+    /// `bool_transform`: the test that says the same as this one and then `test`.
+    pub fn then(self, test: BoolTest) -> BoolTest {
+        use BoolTest::*;
+        let not = |t| match t {
+            Identity => Negated,
+            Negated => Identity,
+            IsTrue => NotTrue,
+            NotTrue => IsTrue,
+            IsFalse => NotFalse,
+            NotFalse => IsFalse,
+        };
+        match (self, test) {
+            (_, Identity) => self,
+            (Identity, _) => test,
+            (_, Negated) => not(self),
+            (Negated, IsTrue) => IsFalse,
+            (Negated, IsFalse) => IsTrue,
+            (Negated, NotTrue) => NotFalse,
+            (Negated, NotFalse) => NotTrue,
+            (_, IsTrue | NotFalse) => self,
+            (_, IsFalse | NotTrue) => not(self),
+        }
+    }
+
+    /// `bool_transform_names`
+    pub fn name(self) -> &'static str {
+        match self {
+            BoolTest::IsTrue => "is true",
+            BoolTest::IsFalse => "is false",
+            BoolTest::NotTrue => "is not true",
+            BoolTest::NotFalse => "is not false",
+            BoolTest::Identity | BoolTest::Negated => "",
+        }
+    }
 }
 
 /// `Item_func_truth`: `x IS [NOT] TRUE`, `x IS [NOT] FALSE`
@@ -479,18 +518,18 @@ impl Items {
             let list = list.collect();
             return Some(self.new_cond(!is_and, list));
         }
-        let ItemKind::Subselect(_) = &self[id].kind else {
+        let ItemKind::Subselect(s) = &mut self[id].kind else {
             return self.truth_transform_func(id, test);
         };
-        if !negate {
-            return None;
-        }
-        let ItemKind::Subselect(s) = &mut self[id].kind else {
-            unreachable!("just seen");
-        };
         match &mut s.kind {
-            SubselectKind::Exists { negated } | SubselectKind::In { negated, .. } => *negated = !*negated,
-            _ => return None,
+            SubselectKind::SingleRow => return None,
+            SubselectKind::In { .. } if s.is_one_value => return None,
+            SubselectKind::Exists | SubselectKind::In { .. } => s.transform(test),
+            SubselectKind::AllAny { .. } if !negate => return None,
+            SubselectKind::AllAny { op, all, .. } => {
+                *op = ItemFuncComparison::negated(*op)?;
+                *all = !*all;
+            }
         }
         Some(id)
     }
@@ -1897,6 +1936,72 @@ impl FuncImpl for ItemIsNotNullTest {
     }
 }
 
+/// `Item_func_not_all`, and with `is_nop` `Item_func_nop_all`: around what became of ALL and ANY, whose value without rows is no comparison's.
+#[derive(Clone)]
+pub struct ItemFuncNotAll {
+    pub is_nop: bool,
+    /// `test_sum_item`, `test_sub_item`: the subquery that gives the smallest or largest row.
+    pub scalar: Option<ItemId>,
+    /// It does so by MIN() or MAX(), which give NULL for no row.
+    pub of_aggregate: bool,
+}
+
+impl ItemFuncNotAll {
+    pub fn new(is_nop: bool) -> ItemFuncNotAll {
+        ItemFuncNotAll {
+            is_nop,
+            scalar: None,
+            of_aggregate: false,
+        }
+    }
+
+    /// `empty_underlying_subquery`
+    fn has_no_rows(&self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let Some(scalar) = self.scalar else {
+            return Ok(false);
+        };
+        if !self.is_nop {
+            // With NULL on the left nobody has asked it yet.
+            cx.bring_value(scalar)?;
+        }
+        Ok(match &cx.items[scalar].kind {
+            ItemKind::Subselect(s) => {
+                let is_null = matches!(s.row.borrow().first(), Some(CachedValue::Null) | None);
+                !s.has_rows.get() || self.of_aggregate && is_null
+            }
+            _ => false,
+        })
+    }
+}
+
+impl FuncImpl for ItemFuncNotAll {
+    fn func_name(&self) -> &'static str {
+        if self.is_nop { "<nop>" } else { "<not>" }
+    }
+    fn functype(&self) -> Functype {
+        if self.is_nop {
+            Functype::Unknown
+        } else {
+            Functype::NotAll
+        }
+    }
+    bool_func!();
+    fn apply_is_true(&mut self) {}
+    fn not_null_tables(&self, _: &Items, _: &[ItemId]) -> Option<TableMap> {
+        (!self.is_nop).then_some(0)
+    }
+    fn resolve_type(&mut self, _: &mut ResolveContext, _: &mut ItemBase, _: &mut [ItemId]) -> Result<(), Reported> {
+        Ok(())
+    }
+    fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        let value = cx.val_bool(args[0])?;
+        if self.has_no_rows(cx)? {
+            return Ok(Some(i64::from(!self.is_nop)));
+        }
+        Ok(value.map(|v| (v == self.is_nop) as i64))
+    }
+}
+
 /// `Item_func_like`; the third argument is that of ESCAPE.
 #[derive(Clone)]
 pub struct ItemFuncLike {
@@ -2059,6 +2164,8 @@ pub struct ItemFuncTrigCond {
     pub trig_type: TrigType,
     /// `m_idx`: the first inner table of the outer join it belongs to, by its place in the plan.
     pub idx: usize,
+    /// The subquery and the column of its left operand that turn it instead (`get_cond_guard`).
+    pub guard: Option<(ItemId, usize)>,
     /// What `print` says about the reason.
     pub note: String,
 }
@@ -2080,11 +2187,14 @@ impl FuncImpl for ItemFuncTrigCond {
         Ok(())
     }
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
-        if self.active.get() {
-            cx.val_int(args[0])
-        } else {
-            Ok(Some(1))
-        }
+        let active = match self.guard {
+            Some((subquery, col)) => match &cx.items[subquery].kind {
+                ItemKind::Subselect(s) => s.guards[col].get(),
+                _ => true,
+            },
+            None => self.active.get(),
+        };
+        if active { cx.val_int(args[0]) } else { Ok(Some(1)) }
     }
     fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
         p.text("<if>(");

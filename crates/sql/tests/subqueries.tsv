@@ -1,0 +1,246 @@
+-- new session	
+drop database if exists subqueries	OK 0 0 1 ''
+create database subqueries	OK 1 0 0 ''
+use subqueries	OK 0 0 0 ''
+create table t1 (a int, b int, c varchar(10), key(a)) engine=memory	OK 0 0 0 ''
+create table t2 (a int not null, b int, c varchar(10), primary key(a), key(b)) engine=memory	OK 0 0 0 ''
+create table t3 (a int, b int not null, c varchar(300)) engine=memory	OK 0 0 0 ''
+create table t4 (a int not null, b int not null, key(a,b)) engine=memory	OK 0 0 0 ''
+create table e1 (a int, b int) engine=memory	OK 0 0 0 ''
+insert into t1 values (1,1,'x'),(2,null,'y'),(null,3,'z'),(4,4,null),(5,2,'x'),(7,7,'q')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+insert into t2 values (1,1,'x'),(2,3,'y'),(3,null,'z'),(5,5,null),(7,2,'x'),(8,2,'k')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+insert into t3 values (1,1,'x'),(2,3,'y'),(null,1,'z'),(5,5,null),(7,2,'x'),(1,1,'x')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+insert into t4 values (1,1),(1,2),(2,3),(3,3),(5,5),(7,7),(7,8)	OK 7 0 0 'Records: 7  Duplicates: 0  Warnings: 0'
+select a,b,a in (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','1')('7','7','1')
+select a,b from t1 where a in (select a from t2) or b=7 order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b from t1 where a in (select a from t2) order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b,a in (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2','1')('7','7','1')
+select a,b from t1 where a in (select a from t3) or b=7 order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b from t1 where a in (select a from t3) order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b,a not in (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','0')
+select a,b from t1 where a not in (select a from t2) or b=7 order by a,b	('4','4')('7','7')
+select a,b from t1 where a not in (select a from t2) order by a,b	('4','4')
+select a,b,a not in (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7','0')
+select a,b from t1 where a not in (select a from t3) or b=7 order by a,b	('7','7')
+select a,b from t1 where a not in (select a from t3) order by a,b	no rows
+select a,b,a in (select b from t2 where c<>'k') v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2',NULL)('7','7',NULL)
+select a,b from t1 where a in (select b from t2 where c<>'k') or b=7 order by a,b	('1','1')('2',NULL)('7','7')
+select a,b from t1 where a in (select b from t2 where c<>'k') order by a,b	('1','1')('2',NULL)
+select a,b,a in (select b from t3 where c<>'k') v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where a in (select b from t3 where c<>'k') or b=7 order by a,b	('1','1')('2',NULL)('7','7')
+select a,b from t1 where a in (select b from t3 where c<>'k') order by a,b	('1','1')('2',NULL)
+select a,b,a not in (select b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7',NULL)
+select a,b from t1 where a not in (select b from t2) or b=7 order by a,b	('7','7')
+select a,b from t1 where a not in (select b from t2) order by a,b	no rows
+select a,b,a not in (select b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b from t1 where a not in (select b from t3) or b=7 order by a,b	('4','4')('7','7')
+select a,b from t1 where a not in (select b from t3) order by a,b	('4','4')('7','7')
+select a,b,a not in (select b from t2 where b is not null) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b from t1 where a not in (select b from t2 where b is not null) or b=7 order by a,b	('4','4')('7','7')
+select a,b from t1 where a not in (select b from t2 where b is not null) order by a,b	('4','4')('7','7')
+select a,b,a not in (select b from t3 where b is not null) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b from t1 where a not in (select b from t3 where b is not null) or b=7 order by a,b	('4','4')('7','7')
+select a,b from t1 where a not in (select b from t3 where b is not null) order by a,b	('4','4')('7','7')
+select a,b,(a,b) in (select a,b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,NULL)('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where (a,b) in (select a,b from t2) or b=7 order by a,b	('1','1')('7','7')
+select a,b from t1 where (a,b) in (select a,b from t2) order by a,b	('1','1')
+select a,b,(a,b) in (select a,b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,NULL)('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where (a,b) in (select a,b from t3) or b=7 order by a,b	('1','1')('7','7')
+select a,b from t1 where (a,b) in (select a,b from t3) order by a,b	('1','1')
+select a,b,(a,b) not in (select a,b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where (a,b) not in (select a,b from t2) or b=7 order by a,b	('4','4')('5','2')('7','7')
+select a,b from t1 where (a,b) not in (select a,b from t2) order by a,b	('4','4')('5','2')('7','7')
+select a,b,(a,b) not in (select a,b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where (a,b) not in (select a,b from t3) or b=7 order by a,b	('4','4')('5','2')('7','7')
+select a,b from t1 where (a,b) not in (select a,b from t3) order by a,b	('4','4')('5','2')('7','7')
+select a,b,(a,b) not in (select a,b from t2 where a>100) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where (a,b) not in (select a,b from t2 where a>100) or b=7 order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where (a,b) not in (select a,b from t2 where a>100) order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b,(a,b) not in (select a,b from t3 where a>100) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where (a,b) not in (select a,b from t3 where a>100) or b=7 order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where (a,b) not in (select a,b from t3 where a>100) order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a > all (select b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','0')('5','2','0')('7','7',NULL)
+select a,b from t1 where a > all (select b from t2) or b=7 order by a,b	('7','7')
+select a,b from t1 where a > all (select b from t2) order by a,b	no rows
+select a,b,a > all (select b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','0')('5','2','0')('7','7','1')
+select a,b from t1 where a > all (select b from t3) or b=7 order by a,b	('7','7')
+select a,b from t1 where a > all (select b from t3) order by a,b	('7','7')
+select a,b,a > any (select b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1',NULL)('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where a > any (select b from t2) or b=7 order by a,b	('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where a > any (select b from t2) order by a,b	('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a > any (select b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where a > any (select b from t3) or b=7 order by a,b	('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where a > any (select b from t3) order by a,b	('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a <= all (select a from t2 where a>100) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where a <= all (select a from t2 where a>100) or b=7 order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where a <= all (select a from t2 where a>100) order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a <= all (select a from t3 where a>100) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where a <= all (select a from t3 where a>100) or b=7 order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where a <= all (select a from t3 where a>100) order by a,b	(NULL,'3')('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a < any (select a from t2 where a>100) v from t1 order by a,b	(NULL,'3','0')('1','1','0')('2',NULL,'0')('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where a < any (select a from t2 where a>100) or b=7 order by a,b	('7','7')
+select a,b from t1 where a < any (select a from t2 where a>100) order by a,b	no rows
+select a,b,a < any (select a from t3 where a>100) v from t1 order by a,b	(NULL,'3','0')('1','1','0')('2',NULL,'0')('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where a < any (select a from t3 where a>100) or b=7 order by a,b	('7','7')
+select a,b from t1 where a < any (select a from t3 where a>100) order by a,b	no rows
+select a,b,a = all (select a from t2 where a=1) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'0')('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where a = all (select a from t2 where a=1) or b=7 order by a,b	('1','1')('7','7')
+select a,b from t1 where a = all (select a from t2 where a=1) order by a,b	('1','1')
+select a,b,a = all (select a from t3 where a=1) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'0')('4','4','0')('5','2','0')('7','7','0')
+select a,b from t1 where a = all (select a from t3 where a=1) or b=7 order by a,b	('1','1')('7','7')
+select a,b from t1 where a = all (select a from t3 where a=1) order by a,b	('1','1')
+select a,b,a <> any (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where a <> any (select a from t2) or b=7 order by a,b	('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where a <> any (select a from t2) order by a,b	('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a <> any (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','1')('5','2','1')('7','7','1')
+select a,b from t1 where a <> any (select a from t3) or b=7 order by a,b	('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b from t1 where a <> any (select a from t3) order by a,b	('1','1')('2',NULL)('4','4')('5','2')('7','7')
+select a,b,a in (select max(a) from t2 group by b) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','1')('7','7','0')
+select a,b from t1 where a in (select max(a) from t2 group by b) or b=7 order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b from t1 where a in (select max(a) from t2 group by b) order by a,b	('1','1')('2',NULL)('5','2')
+select a,b,a in (select max(a) from t3 group by b) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','1')('7','7','1')
+select a,b from t1 where a in (select max(a) from t3 group by b) or b=7 order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b from t1 where a in (select max(a) from t3 group by b) order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b,a not in (select max(b) from t2 group by a) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7',NULL)
+select a,b from t1 where a not in (select max(b) from t2 group by a) or b=7 order by a,b	('7','7')
+select a,b from t1 where a not in (select max(b) from t2 group by a) order by a,b	no rows
+select a,b,a not in (select max(b) from t3 group by a) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b from t1 where a not in (select max(b) from t3 group by a) or b=7 order by a,b	('4','4')('7','7')
+select a,b from t1 where a not in (select max(b) from t3 group by a) order by a,b	('4','4')('7','7')
+select a,b,a in (select a from t2 union select b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2','1')('7','7','1')
+select a,b from t1 where a in (select a from t2 union select b from t2) or b=7 order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b from t1 where a in (select a from t2 union select b from t2) order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b,a in (select a from t3 union select b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2','1')('7','7','1')
+select a,b from t1 where a in (select a from t3 union select b from t3) or b=7 order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b from t1 where a in (select a from t3 union select b from t3) order by a,b	('1','1')('2',NULL)('5','2')('7','7')
+select a,b,exists (select 1 from t2 x where x.a=t1.b) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,'0')('4','4','0')('5','2','1')('7','7','1')
+select a,b from t1 where exists (select 1 from t2 x where x.a=t1.b) or b=7 order by a,b	(NULL,'3')('1','1')('5','2')('7','7')
+select a,b from t1 where exists (select 1 from t2 x where x.a=t1.b) order by a,b	(NULL,'3')('1','1')('5','2')('7','7')
+select a,b,exists (select 1 from t3 x where x.a=t1.b) v from t1 order by a,b	(NULL,'3','0')('1','1','1')('2',NULL,'0')('4','4','0')('5','2','1')('7','7','1')
+select a,b from t1 where exists (select 1 from t3 x where x.a=t1.b) or b=7 order by a,b	('1','1')('5','2')('7','7')
+select a,b from t1 where exists (select 1 from t3 x where x.a=t1.b) order by a,b	('1','1')('5','2')('7','7')
+select a,b,not exists (select 1 from t2 x where x.a=t1.b) v from t1 order by a,b	(NULL,'3','0')('1','1','0')('2',NULL,'1')('4','4','1')('5','2','0')('7','7','0')
+select a,b from t1 where not exists (select 1 from t2 x where x.a=t1.b) or b=7 order by a,b	('2',NULL)('4','4')('7','7')
+select a,b from t1 where not exists (select 1 from t2 x where x.a=t1.b) order by a,b	('2',NULL)('4','4')
+select a,b,not exists (select 1 from t3 x where x.a=t1.b) v from t1 order by a,b	(NULL,'3','1')('1','1','0')('2',NULL,'1')('4','4','1')('5','2','0')('7','7','0')
+select a,b from t1 where not exists (select 1 from t3 x where x.a=t1.b) or b=7 order by a,b	(NULL,'3')('2',NULL)('4','4')('7','7')
+select a,b from t1 where not exists (select 1 from t3 x where x.a=t1.b) order by a,b	(NULL,'3')('2',NULL)('4','4')
+select a,b,b >= all (select b from t2 x where x.a=t1.a) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,NULL)('4','4','1')('5','2','0')('7','7','1')
+select a,b from t1 where b >= all (select b from t2 x where x.a=t1.a) or b=7 order by a,b	(NULL,'3')('1','1')('4','4')('7','7')
+select a,b from t1 where b >= all (select b from t2 x where x.a=t1.a) order by a,b	(NULL,'3')('1','1')('4','4')('7','7')
+select a,b,b >= all (select b from t3 x where x.a=t1.a) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,NULL)('4','4','1')('5','2','0')('7','7','1')
+select a,b from t1 where b >= all (select b from t3 x where x.a=t1.a) or b=7 order by a,b	(NULL,'3')('1','1')('4','4')('7','7')
+select a,b from t1 where b >= all (select b from t3 x where x.a=t1.a) order by a,b	(NULL,'3')('1','1')('4','4')('7','7')
+select a,b,b < any (select b from t2 group by b having b>1) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','0')
+select a,b from t1 where b < any (select b from t2 group by b having b>1) or b=7 order by a,b	(NULL,'3')('1','1')('4','4')('5','2')('7','7')
+select a,b from t1 where b < any (select b from t2 group by b having b>1) order by a,b	(NULL,'3')('1','1')('4','4')('5','2')
+select a,b,b < any (select b from t3 group by b having b>1) v from t1 order by a,b	(NULL,'3','1')('1','1','1')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','0')
+select a,b from t1 where b < any (select b from t3 group by b having b>1) or b=7 order by a,b	(NULL,'3')('1','1')('4','4')('5','2')('7','7')
+select a,b from t1 where b < any (select b from t3 group by b having b>1) order by a,b	(NULL,'3')('1','1')('4','4')('5','2')
+select null in (select a from t3) v	(NULL)
+select null in (select a from e1) v	('0')
+select null not in (select a from t2 where a>100) v	('1')
+select 1 in (select a from t3) v	('1')
+select 9 in (select a from t3) v	(NULL)
+select 9 in (select a from t2) v	('0')
+select (1,null) in (select a,b from t3) v	(NULL)
+select (9,null) in (select a,b from t3) v	(NULL)
+select 1 in (select 1) v	('1')
+select 1 in (select 1 from dual where 0) v	('0')
+select 5 > all (select a from e1) v	('1')
+select 5 > any (select a from e1) v	('0')
+select null > all (select a from e1) v	('1')
+select null > all (select a from t2) v	(NULL)
+select 3 > all (select 2) v	('1')
+select (select a from t2 where a=1) in (select a from t3) v	('1')
+select (1,2) in (select 1,2) v	('1')
+select (1,2) in (select a,b from t3) v	('0')
+select 1 in (select 1 union select 2) v	('1')
+select (select 1,2) in (select a,b from t3) v	('0')
+select 1 > all (values row(1),row(0)) v	('0')
+select (a in (select a from t3)) is true x, (a in (select a from t3)) is false y, (a in (select b from t2)) is not true z, (a in (select b from t2)) is not false u, (a in (select b from t2)) is unknown v from t1 order by a	('0','0','1','1','1')('1','0','0','1','0')('1','0','0','1','0')('0','0','1','1','1')('1','0','0','1','0')('1','0','1','1','1')
+select * from t1 where a in (select a from t2 where a in (select b from t3) or b=3) or b=1 order by a,b,c	('1','1','x')('2',NULL,'y')('5','2','x')
+set optimizer_switch='materialization=off'	OK 0 0 0 ''
+select a,b,a in (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','1')('7','7','1')
+select a,b,a in (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2','1')('7','7','1')
+select a,b,a not in (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','0')
+select a,b,a not in (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7','0')
+select a,b,a in (select b from t2 where c<>'k') v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2',NULL)('7','7',NULL)
+select a,b,a in (select b from t3 where c<>'k') v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','0')('7','7','0')
+select a,b,a not in (select b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7',NULL)
+select a,b,a not in (select b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b,a not in (select b from t2 where b is not null) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b,a not in (select b from t3 where b is not null) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b,(a,b) in (select a,b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,NULL)('4','4','0')('5','2','0')('7','7','0')
+select a,b,(a,b) in (select a,b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,NULL)('4','4','0')('5','2','0')('7','7','0')
+select a,b,(a,b) not in (select a,b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','1')
+select a,b,(a,b) not in (select a,b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','1')
+select c, c in (select c from t3) from t1 order by a	('z','1')('x','1')('y','1')(NULL,NULL)('x','1')('q',NULL)
+set optimizer_switch=default	OK 0 0 0 ''
+set optimizer_switch='subquery_materialization_cost_based=off'	OK 0 0 0 ''
+select a,b,a in (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','1')('7','7','1')
+select a,b,a in (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2','1')('7','7','1')
+select a,b,a not in (select a from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','0')
+select a,b,a not in (select a from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7','0')
+select a,b,a in (select b from t2 where c<>'k') v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4',NULL)('5','2',NULL)('7','7',NULL)
+select a,b,a in (select b from t3 where c<>'k') v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,'1')('4','4','0')('5','2','0')('7','7','0')
+select a,b,a not in (select b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4',NULL)('5','2','0')('7','7',NULL)
+select a,b,a not in (select b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b,a not in (select b from t2 where b is not null) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b,a not in (select b from t3 where b is not null) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,'0')('4','4','1')('5','2','0')('7','7','1')
+select a,b,(a,b) in (select a,b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,NULL)('4','4','0')('5','2','0')('7','7','0')
+select a,b,(a,b) in (select a,b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','1')('2',NULL,NULL)('4','4','0')('5','2','0')('7','7','0')
+select a,b,(a,b) not in (select a,b from t2) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','1')
+select a,b,(a,b) not in (select a,b from t3) v from t1 order by a,b	(NULL,'3',NULL)('1','1','0')('2',NULL,NULL)('4','4','1')('5','2','1')('7','7','1')
+select c, c in (select c from t3) from t1 order by a	('z','1')('x','1')('y','1')(NULL,NULL)('x','1')('q',NULL)
+set optimizer_switch=default	OK 0 0 0 ''
+select count(*), a in (select a from t2) v from t1 group by v order by v	('1',NULL)('1','0')('4','1')
+select b, sum(a) in (select a from t2) from t1 group by b order by b	(NULL,'1')('1','1')('2','1')('3',NULL)('4','0')('7','1')
+select b from t1 group by b having sum(a) in (select b from t2) order by b	(NULL)('1')('2')
+select 1 from t1 having a in (select row_number() over () from t2)	1054 'Unknown column 'a' in 'IN/ALL/ANY subquery''
+select a in (select row_number() over () from t2) from t1 order by a	(NULL)('1')('1')('1')('1')('0')
+select a > all (select row_number() over () from t2) from t1 order by a	1235 'This version of MySQL doesn't yet support 'the combination of this ALL/ANY/SOME/IN subquery with this comparison operator and with contained window functions''
+select (a,b) = any (select a from t2) from t1	1241 'Operand should contain 2 column(s)'
+select (a,b) > any (select a,b from t2) from t1	1241 'Operand should contain 1 column(s)'
+select a in (select a,b from t2) from t1	1241 'Operand should contain 1 column(s)'
+create table p1 (a int, b int) engine=memory	OK 0 0 0 ''
+create table p2 (a int, b int, key(a)) engine=memory	OK 0 0 0 ''
+insert into p1 values (1,1),(2,null),(null,3),(4,4)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+insert into p2 values (1,1),(2,3),(null,1),(5,5)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+prepare s from 'select a, a in (select a from p2 where b > ?) v, a > all (select b from p2 where b < ?) w from p1 order by a'	OK 0 0 0 'Statement prepared'
+set @x=0, @y=3	OK 0 0 0 ''
+execute s using @x, @y	(NULL,NULL,NULL)('1','1','0')('2','1','1')('4',NULL,'1')
+set @x=2, @y=9	OK 0 0 0 ''
+execute s using @x, @y	(NULL,NULL,NULL)('1','0','0')('2','1','0')('4','0','0')
+execute s using @x, @y	(NULL,NULL,NULL)('1','0','0')('2','1','0')('4','0','0')
+prepare s2 from 'select a from p1 where a not in (select a from p2 where p2.b = p1.b) or a in (select a from p2 where a in (select b from p2)) order by a'	OK 0 0 0 'Statement prepared'
+execute s2	('1')('2')('4')
+execute s2	('1')('2')('4')
+set @v=(select max(a) from p2)	OK 0 0 0 ''
+select @v	('5')
+select a, (select count(*) from p2 where p2.a in (select b from p1 o where o.b = p1.b)) c from p1 order by a	(NULL,'0')('1','1')('2','0')('4','0')
+drop table p1, p2	OK 0 0 0 ''
+drop table t1, t2	OK 0 0 0 ''
+create table t1 (a int, b int) engine=memory	OK 0 0 0 ''
+create table t2 (a int not null primary key, b int, key(b)) engine=memory	OK 0 0 0 ''
+insert into t1 values (1,1),(2,null),(null,3),(4,4),(5,2)	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+insert into t2 values (1,1),(2,3),(3,null),(5,5)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+set @x = (select count(*) from t1 join t2 on t1.a=t2.a)	OK 0 0 0 ''
+select @x	('3')
+set @x = (select count(*) from t1 where a in (select a from t2))	OK 0 0 0 ''
+select @x	('3')
+set @x = (select count(*) from t1 where a in (select a from t2) or b=4)	OK 0 0 0 ''
+select @x	('4')
+set @x = (select count(*) from t1 where a not in (select b from t2))	OK 0 0 0 ''
+select @x	('0')
+set @x = 1 in (select a from t2), @y = 9 in (select b from t2), @z = 9 not in (select a from t2)	OK 0 0 0 ''
+select @x, @y, @z	('1',NULL,'1')
+set @x = 3 > all (select a from t2), @y = 9 > all (select a from t2), @z = 1 < any (select b from t2)	OK 0 0 0 ''
+select @x, @y, @z	('0','1','1')
+set @x = exists (select * from t2 where b in (select b from t1)), @y = null in (select a from t2)	OK 0 0 0 ''
+select @x, @y	('1',NULL)
+set @x = (select max(a) from t2 where b > any (select a from t1 where t1.b = t2.b or t1.b = 1))	OK 0 0 0 ''
+select @x	('5')
+set @x = (1,1) in (select a,b from t2), @y = (select a from t1 where b=4) + (select b from t2 where a=5)	OK 0 0 0 ''
+select @x, @y	('1','9')
+drop database subqueries	OK 5 0 0 ''

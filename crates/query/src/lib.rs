@@ -13,6 +13,7 @@ pub mod create_field;
 mod explain_access_path;
 mod filtering_effect;
 mod item_buff;
+mod item_subselect;
 pub mod iterators;
 mod names;
 mod opt_costmodel;
@@ -48,6 +49,7 @@ mod view;
 
 pub use access_path::*;
 pub use explain_access_path::{ExplainPaths, RowsChange};
+pub use item_subselect::SubqueryEngine;
 pub use iterators::{Filesort, SortField};
 pub use opt_explain::*;
 pub use opt_explain_format::{ExplainWindow, ExtraTag, ModType, QepRow};

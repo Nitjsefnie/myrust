@@ -1,7 +1,7 @@
 // Copyright (c) 2026, the myrust contributors.
 
-//! The statements of dml.tsv and groups.tsv, sent one after the other to sessions of an empty server: each has to answer as MySQL 9.7.4 did
-//! (tools/dml_cases.py).
+//! The statements of dml.tsv, groups.tsv and subqueries.tsv, sent one after the other to sessions of an empty server: each has to
+//! answer as MySQL 9.7.4 did (tools/dml_cases.py).
 
 use protocol::{Dispatcher, Net, Protocol, Vio, VioType};
 use session::{Str, Thd};
@@ -124,7 +124,12 @@ fn statements_answer_as_on_mysql() {
     let (mut thd, mut protocol) = session(&listener, number);
     let (mut wrong, mut count) = (Vec::new(), 0);
     // groups.tsv: GROUP BY ... WITH ROLLUP, window functions, EXPLAIN of statements that change rows.
-    let files = [include_str!("dml.tsv"), "-- new session\t", include_str!("groups.tsv")];
+    // subqueries.tsv: IN, ALL, ANY and EXISTS outside of joins, by every strategy, also prepared and in SET.
+    let files = [
+        include_str!("dml.tsv"),
+        include_str!("groups.tsv"),
+        include_str!("subqueries.tsv"),
+    ];
     for line in files.into_iter().flat_map(str::lines) {
         let (statement, expected) = line.split_once('\t').unwrap();
         if statement == "-- new session" {

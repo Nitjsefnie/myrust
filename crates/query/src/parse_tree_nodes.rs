@@ -659,7 +659,10 @@ impl Resolver<'_> {
         self.lex[select].parsing_place = ParsingContext::SelectList;
         let mut windows = Vec::new();
         for window in node.opt_window_clause {
-            windows.push(self.contextualize_window(pc, window)?);
+            let position = (self.lex[select].windows.len() + windows.len()) as u32 + 1;
+            let window = self.contextualize_window(pc, window)?;
+            self.lex.windows[window as usize].definition_position = Some(position);
+            windows.push(window);
         }
         self.lex[select].windows.splice(0..0, windows);
         self.lex[select].parsing_place = ParsingContext::Qualify;

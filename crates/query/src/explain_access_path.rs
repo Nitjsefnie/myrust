@@ -198,7 +198,9 @@ impl<'a> ExplainPaths<'a> {
         if t.is_base_table() && !t.db.is_empty() {
             obj.add(*b"schema_name", string(&text(&t.db)));
         }
-        if open.read_set.is_empty() && open.write_set.is_empty() {
+        // The table of a materialized IN has no place in a list of tables.
+        let is_hash_engine = t.internal_tmp_table && t.derived.is_some();
+        if is_hash_engine || open.read_set.is_empty() && open.write_set.is_empty() {
             return;
         }
         let used = |&i: &u16| open.read_set.is_set(i.into()) || open.write_set.is_set(i.into());
@@ -210,7 +212,7 @@ impl<'a> ExplainPaths<'a> {
     /// `RefToString`
     fn lookup_text(&self, table: TableId, lookup: &IndexLookup, or_null: bool) -> String {
         let key = &self.tables[table].share.keys[lookup.key.expect("it looks a key up") as usize];
-        if lookup.keypart_hash {
+        if lookup.hash_table.is_some() {
             let items: Vec<_> = lookup.items.iter().map(|&i| self.item(i)).collect();
             return format!("{} = hash({})", self.column(table, &key.key_part[0]), items.join(", "));
         }
@@ -721,6 +723,29 @@ impl<'a> ExplainPaths<'a> {
                     None,
                     *reverse,
                 )
+            }
+            AccessPathKind::Alternative {
+                child,
+                table_scan,
+                guards,
+                ..
+            } => {
+                let AccessPathKind::IndexLookup { table, lookup, .. } = &child.kind else {
+                    unreachable!("it is one of a lookup");
+                };
+                let key = &self.tables[*table].share.keys[lookup.key.expect("it has parts") as usize];
+                let named = lookup.cond_guards.iter().enumerate().filter(|(_, g)| g.is_some());
+                let names: Vec<String> = named
+                    .map(|(i, _)| self.field_name(*table, key.key_part[i].field_index))
+                    .collect();
+                let names = match guards.len() {
+                    1 => names.join(", "),
+                    _ => format!(" any of ({})", names.join(", ")),
+                };
+                obj.add(*b"access_type", string("alternative_plans_for_in_subquery"));
+                children.push(Child::new(child));
+                children.push(Child::new(table_scan));
+                format!("Alternative plans for IN subquery: Index lookup unless {names} IS NULL")
             }
             AccessPathKind::ConstTable { table } => {
                 access(obj, "constant_row");
