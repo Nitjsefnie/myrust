@@ -348,6 +348,9 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
     let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
     if !thd.gtid_next.is_automatic() && !gtid_allows(thd, statement, causes_implicit_commit)? {
         thd.my_ok(0, 0, b"");
+        if transaction::ends_gtid(thd, causes_implicit_commit) {
+            binlog::session_log::gtid_end_transaction(thd)?;
+        }
         return Ok(None);
     }
     if causes_implicit_commit {

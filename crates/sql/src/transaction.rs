@@ -89,7 +89,8 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
             result = check_readonly(thd);
         }
     }
-    if is_real_trans && result.is_ok() && !logs {
+    let gtid_ends_here = is_real_trans && !rpl_gtid_state::ends_in_log(thd);
+    if gtid_ends_here && result.is_ok() {
         result = rpl_gtid_state::save_owned_gtid(thd);
     }
     let result = result.and_then(|()| match logs {
@@ -112,6 +113,8 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     if is_real_trans {
         thd.slot::<TransactionCtx>().cleanup();
         *thd.slot() = KnownEngine::default();
+    }
+    if gtid_ends_here {
         rpl_gtid_state::update_on_end(thd, result.is_ok());
         thd.end_transaction_psi(result.is_ok());
     }
@@ -166,8 +169,9 @@ fn push_unsafe_rollback_warnings(thd: &mut Thd) {
 pub(crate) fn commit_log(thd: &mut Thd) -> Result<(), Reported> {
     let is_anonymous = thd.owned_gtid == OwnedGtid::Anonymous;
     session_log::commit_statement_cache(thd)?;
-    if !is_anonymous {
-        rpl_gtid_state::update_on_end(thd, true);
+    if is_anonymous {
+        // The rest of the statement is without a GTID, too.
+        thd.owned_gtid = OwnedGtid::Anonymous;
     }
     Ok(())
 }
@@ -421,6 +425,15 @@ pub fn statement_ends<T>(thd: &mut Thd, result: Result<T, Reported>) -> Result<T
     }
 }
 
+/// `binlog_gtid_end_transaction`: whether the GTID of the session ends with the statement
+pub(crate) fn ends_gtid(thd: &Thd, causes_implicit_commit: bool) -> bool {
+    match thd.sql_command {
+        Sqlcom::Commit | Sqlcom::XaPrepare | Sqlcom::XaCommit | Sqlcom::XaRollback => true,
+        Sqlcom::CreateTable | Sqlcom::DropTable if !thd.in_multi_stmt_transaction_mode() => true,
+        _ => causes_implicit_commit,
+    }
+}
+
 /// The rest of the end of `mysql_execute_command`, when no table is open any more.
 pub fn after_statement(
     thd: &mut Thd,
@@ -444,15 +457,8 @@ pub fn after_statement(
     } else {
         MdlContext::release_statement_locks(thd);
     }
-    // `binlog_gtid_end_transaction`
-    let ends = match thd.sql_command {
-        _ if thd.owned_gtid == OwnedGtid::None => false,
-        Sqlcom::Commit => true,
-        Sqlcom::CreateTable | Sqlcom::DropTable if !thd.in_multi_stmt_transaction_mode() => true,
-        _ => causes_implicit_commit,
-    };
-    if ends && result.is_ok() {
-        result = rpl_gtid_state::gtid_end_transaction(thd);
+    if result.is_ok() && !thd.gtid_next.is_automatic() && ends_gtid(thd, causes_implicit_commit) {
+        result = session_log::gtid_end_transaction(thd);
     }
     result
 }
