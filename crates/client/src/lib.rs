@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql-common/client.cc, sql-common/client_authentication.cc.
 
 //! A connection to another server: what a replica needs of `libmysqlclient`. Of the plugins for authentication it has `caching_sha2_password`, and there is no TLS
-//! yet: a password goes over the wire only as a proof of it, so an account with one that the server has not in its cache cannot come in.
+//! yet: a password goes over the wire as a proof of it, or under the server's public key.
 
 mod errmsg;
 mod vio;
@@ -31,6 +31,9 @@ pub struct Options {
     pub connect_timeout: u64,
     pub read_timeout: u64,
     pub max_allowed_packet: usize,
+    /// `MYSQL_SERVER_PUBLIC_KEY`, the text of the file, and `MYSQL_OPT_GET_SERVER_PUBLIC_KEY`
+    pub public_key: Option<Vec<u8>>,
+    pub get_public_key: bool,
     /// The number of the collation that the session begins with
     pub charset: u32,
     /// `MYSQL_OPT_COMPRESSION_ALGORITHMS`, in order, and the level of zstd
@@ -212,6 +215,7 @@ impl Mysql {
         reply.extend([0; 23]);
         reply.extend(&options.user);
         reply.push(0);
+        let mut scramble = greeting.scramble.clone();
         // Another plugin of the server is asked for by its next packet.
         let proof = |scramble: &[u8]| match options.password.is_empty() {
             true => Vec::new(),
@@ -244,10 +248,21 @@ impl Mysql {
                 [0, ..] => return Ok(compress),
                 // `caching_sha2_password`: it knows the password
                 [1, 3] => {}
+                // The password itself is asked for.
                 [1, 4] => {
-                    // The password itself is asked for, which needs TLS or the key of the server.
-                    let args = [CACHING_SHA2.into(), "Authentication requires secure connection.".into()];
-                    return Err(ClientError::new(CR_AUTH_PLUGIN_ERR, &args));
+                    let key = match &options.public_key {
+                        Some(key) => key.clone(),
+                        None if options.get_public_key => {
+                            self.write(&[2])?;
+                            self.read()?.strip_prefix(&[1]).ok_or_else(malformed)?.to_vec()
+                        }
+                        None => {
+                            let args = [CACHING_SHA2.into(), "Authentication requires secure connection.".into()];
+                            return Err(ClientError::new(CR_AUTH_PLUGIN_ERR, &args));
+                        }
+                    };
+                    let secret = tls::encrypt_password(&key, &options.password, &scramble);
+                    self.write(&secret.ok_or_else(|| ClientError::new(CR_UNKNOWN_ERROR, &[]))?)?;
                 }
                 // Another plugin
                 [254, ref rest @ ..] => {
@@ -257,7 +272,7 @@ impl Mysql {
                         let args = [(&plugin).into(), "not available in this server".into()];
                         return Err(ClientError::new(CR_AUTH_PLUGIN_CANNOT_LOAD, &args));
                     }
-                    let scramble = r.left.strip_suffix(b"\0").unwrap_or(r.left).to_vec();
+                    scramble = r.left.strip_suffix(b"\0").unwrap_or(r.left).to_vec();
                     self.write(&proof(&scramble))?;
                 }
                 _ => return Err(malformed()),

@@ -219,6 +219,10 @@ impl Receiver<'_> {
             connect_timeout: GLOBAL.replica_net_timeout.get().into(),
             read_timeout: GLOBAL.replica_net_timeout.get().into(),
             max_allowed_packet: GLOBAL.replica_max_allowed_packet.get() as usize,
+            public_key: (!mi.public_key_path.is_empty())
+                .then(|| std::fs::read(&mi.public_key_path).ok())
+                .flatten(),
+            get_public_key: mi.get_public_key,
             charset: self.thd.variables.collation_server.0.into(),
             compression_algorithms: algorithms,
             zstd_compression_level: mi.zstd_compression_level,

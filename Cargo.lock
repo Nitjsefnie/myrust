@@ -132,6 +132,7 @@ dependencies = [
  "protocol",
  "session",
  "sha2",
+ "tls",
 ]
 
 [[package]]
