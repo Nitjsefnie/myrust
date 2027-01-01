@@ -594,6 +594,7 @@ impl Resolver<'_> {
         rows: PtInsertValuesList,
     ) -> Result<Vec<Vec<ItemId>>, Reported> {
         let mut out = Vec::with_capacity(rows.many_values.len());
+        self.items.reserve(rows.many_values.iter().map(|row| row.len()).sum());
         for row in rows.many_values {
             let mut items = Vec::with_capacity(row.len());
             for value in row {
@@ -1344,7 +1345,7 @@ impl Resolver<'_> {
             if let Some(error) = error.filter(|_| !new.is_name_of_alias) {
                 return Err(self.thd.my_error(error, &[name.table.as_bytes().into()]));
             }
-            table.alias = new.alias.unwrap_or_else(|| boxed(&name.table));
+            table.alias = new.alias.unwrap_or_else(|| boxed(&name.table)).into();
             let mut table_name = name.table.to_vec();
             if lower_case {
                 system_charset_info.casedn_str(&mut table_name);
@@ -1352,7 +1353,7 @@ impl Resolver<'_> {
             table.table_name = table_name.into();
             match &name.db {
                 Some(db) => {
-                    table.db = self.check_and_convert_db_name(db)?;
+                    table.db = self.check_and_convert_db_name(db)?.into();
                     table.is_fqtn = true;
                 }
                 None => find_cte = new.find_cte && !new.is_name_of_alias,
@@ -1364,7 +1365,7 @@ impl Resolver<'_> {
                 b"*"
             }
             .into();
-            table.alias = new.alias.expect("the grammar asks for one");
+            table.alias = new.alias.expect("the grammar asks for one").into();
         }
         let has_database = table.is_fqtn || new.derived.is_some() || new.is_table_function;
         let id = self.lex.add_table_ref(table);
@@ -1458,7 +1459,7 @@ impl Resolver<'_> {
         self.lex[block].parsing_place = ParsingContext::None;
         self.lex[table].is_alias = true;
         self.lex[table].derived = Some(expression);
-        self.lex[table].db = Box::default();
+        self.lex[table].db = Default::default();
         Ok(true)
     }
 
@@ -1475,7 +1476,7 @@ impl Resolver<'_> {
             }
             // `PT_common_table_expr::match_table_ref`
             let name = self.lex.with_clauses[with as usize].list[i as usize].name.clone();
-            if self.lex[table].table_name != name {
+            if *self.lex[table].table_name != *name {
                 if in_self {
                     return Ok(None);
                 }

@@ -18,6 +18,7 @@ use item::item_cmpfunc::{ItemFuncIsnull, ItemFuncNotAll, ItemFuncTrigCond, ItemI
 use item::*;
 use session::{Reported, Severity};
 use std::cell::Cell;
+use std::sync::Arc;
 
 /// `in_left_expr_name`
 pub(crate) const IN_LEFT_EXPR_NAME: &[u8] = b"<left expr>";
@@ -30,7 +31,7 @@ pub struct SubqueryEngine {
     pub join_type: JoinType,
     pub table: TableId,
     pub lookup: IndexLookup,
-    pub table_name: Box<[u8]>,
+    pub table_name: Arc<[u8]>,
     pub key_name: Box<str>,
     pub cond: Option<ItemId>,
     pub having: Option<ItemId>,

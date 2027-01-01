@@ -116,7 +116,7 @@ pub struct Order {
     /// It is an expression of the select list, by position or by name.
     pub in_field_list: bool,
     /// The alias it was written as.
-    pub used_alias: Option<Box<[u8]>>,
+    pub used_alias: Option<Arc<[u8]>>,
     /// `is_explicit`: the direction was written.
     pub is_explicit: bool,
     pub depend_map: TableMap,
@@ -172,7 +172,7 @@ pub struct NaturalJoinColumn {
     pub view_field: Option<u32>,
     /// The item of a table's column, and the index of its field.
     pub table_field: Option<(ItemId, u16)>,
-    pub name: Box<[u8]>,
+    pub name: Arc<[u8]>,
     pub table_ref: TableId,
     pub is_common: bool,
 }
@@ -181,7 +181,7 @@ pub struct NaturalJoinColumn {
 #[derive(Clone, Debug)]
 pub struct FieldTranslator {
     pub slot: SlotId,
-    pub name: Box<[u8]>,
+    pub name: Arc<[u8]>,
 }
 
 /// `enum_view_algorithm` as it was decided.
@@ -196,9 +196,9 @@ pub enum ViewAlgorithm {
 /// `Table_ref`: one mention of a table, view, derived table or join in a statement.
 #[derive(Debug, Default)]
 pub struct TableRef {
-    pub db: Box<[u8]>,
-    pub table_name: Box<[u8]>,
-    pub alias: Box<[u8]>,
+    pub db: Arc<[u8]>,
+    pub table_name: Arc<[u8]>,
+    pub alias: Arc<[u8]>,
     pub is_alias: bool,
     /// The database was written.
     pub is_fqtn: bool,

@@ -8,6 +8,7 @@ use item::{EvalContext, ItemId, Items, TableId};
 use query::{AccessPath, AccessPathKind, Executor, Lex, ModificationPlan, QueryResult, Resolver};
 use session::query_options::OPTION_SAFE_UPDATES;
 use session::{Reported, Thd};
+use std::sync::Arc;
 
 /// `enum_duplicates`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -412,7 +413,7 @@ pub fn rows_at(
 #[derive(Clone)]
 pub struct CheckOption {
     cond: ItemId,
-    view: (Box<[u8]>, Box<[u8]>),
+    view: (Arc<[u8]>, Arc<[u8]>),
     ignore: bool,
 }
 

@@ -16,6 +16,7 @@ use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
 use crate::statement::Statement;
 use errors::*;
+use std::cell::Cell;
 use strings::CharsetInfo;
 
 /// `MY_YACC_MAX`: how many symbols may be open.
@@ -166,6 +167,11 @@ pub struct Parsed {
     pub digest: Option<SqlDigestStorage>,
 }
 
+thread_local! {
+    /// The stack of the last statement that this thread has parsed.
+    static STACK: Cell<Option<Stack<sql_yacc::Value>>> = const { Cell::new(None) };
+}
+
 /// Parses one statement.
 pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError> {
     let mut parser = Parser {
@@ -192,7 +198,8 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         is_native_function: options.is_native_function,
         statement: Statement::Empty,
     };
-    let result = Stack::default().parse(
+    let mut stack = STACK.take().unwrap_or_default();
+    let result = stack.parse(
         &sql_yacc::YYTABLES,
         &mut parser,
         MY_YACC_MAX,
@@ -200,6 +207,9 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         sql_yacc::reduce,
         |p, at| Err::<(), Reported>(p.lip.parse_error_at(at.raw.start, ErrorArg::Text(ER_SYNTAX_ERROR))),
     );
+    if stack.clear() {
+        STACK.set(Some(stack));
+    }
     let warnings = std::mem::take(&mut parser.lip.warnings);
     match result.and_then(|()| parser.deferred.take().map_or(Ok(()), |error| Err(Stop::Abort(error)))) {
         Ok(()) => {

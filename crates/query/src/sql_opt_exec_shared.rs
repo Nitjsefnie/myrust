@@ -7,6 +7,7 @@ use crate::{AccessPath, Weedout};
 use handler::{Field, KeyPart, KeyPartMap, Record, TypeConversionStatus};
 use item::{EvalContext, INNER_TABLE_BIT, ItemId, ItemKind, Items, Place, Saving, TableId, TableMap};
 use session::{CheckFields, MODE_NO_ZERO_DATE, MODE_NO_ZERO_IN_DATE};
+use std::sync::Arc;
 
 /// `join_type`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -220,7 +221,7 @@ impl IndexLookup {
         match &items[real].kind {
             _ if !copied || items[item].base.const_for_execution() => "const".into(),
             ItemKind::Field(f) => {
-                let part = |n: &Option<Box<[u8]>>| n.as_deref().map(text).filter(|n| !n.is_empty());
+                let part = |n: &Option<Arc<[u8]>>| n.as_deref().map(text).filter(|n| !n.is_empty());
                 let names = [part(&f.ident.db_name), part(&f.ident.table_name)];
                 let names = names.into_iter().flatten().chain([text(&f.ident.field_name)]);
                 names.collect::<Vec<_>>().join(".")

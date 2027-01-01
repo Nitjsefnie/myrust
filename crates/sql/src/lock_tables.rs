@@ -19,11 +19,12 @@ use parser::{LockOption, Statement, TableIdent, TableLock};
 use query::{Lex, NewTable, Resolver, same_table_name};
 use session::query_options::OPTION_TABLE_LOCK;
 use session::{Reported, Slot, Sqlcom, Thd};
+use std::sync::Arc;
 
 /// A table of the list. It is closed, with its lock, when the list is.
 struct LockedTable {
     name: TableName,
-    alias: Box<[u8]>,
+    alias: Arc<[u8]>,
     ident: TableIdent,
     option: LockOption,
     key: MdlKey,
@@ -286,7 +287,7 @@ fn lock(thd: &mut Thd, tables: Vec<TableLock>, unlocks: bool) -> Result<(), Repo
     Ok(())
 }
 
-type Wanted = (TableName, Box<[u8]>, TableLock, bool);
+type Wanted = (TableName, Arc<[u8]>, TableLock, bool);
 
 /// The names are locked for longer than a transaction.
 fn lock_names(r: &mut Resolver, wanted: &[Wanted], keys: &mut Vec<MdlKey>) -> Result<(), Reported> {

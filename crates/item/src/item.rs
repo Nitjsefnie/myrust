@@ -91,12 +91,12 @@ pub enum ItemKind {
 /// `Item_ident`. The names of its table stand apart from those the query gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ItemIdent {
-    pub db_name: Option<Box<[u8]>>,
-    pub table_name: Option<Box<[u8]>>,
-    pub field_name: Box<[u8]>,
-    pub orig_db_name: Option<Box<[u8]>>,
-    pub orig_table_name: Option<Box<[u8]>>,
-    pub orig_field_name: Option<Box<[u8]>>,
+    pub db_name: Option<Arc<[u8]>>,
+    pub table_name: Option<Arc<[u8]>>,
+    pub field_name: Arc<[u8]>,
+    pub orig_db_name: Option<Arc<[u8]>>,
+    pub orig_table_name: Option<Arc<[u8]>>,
+    pub orig_field_name: Option<Arc<[u8]>>,
     /// The table has an alias, so its database is not named.
     pub alias_name_used: bool,
     /// It names an expression of the select list.
@@ -236,8 +236,16 @@ pub struct Items {
 
 impl Items {
     pub fn add(&mut self, item: Item) -> ItemId {
+        if self.items.is_empty() {
+            self.items.reserve(16);
+        }
         self.items.push(item);
         ItemId(self.items.len() as u32 - 1)
+    }
+
+    /// Room for as many more, so that those that are there do not move each time.
+    pub fn reserve(&mut self, additional: usize) {
+        self.items.reserve(additional);
     }
 
     pub fn add_slot(&mut self, item: ItemId) -> SlotId {

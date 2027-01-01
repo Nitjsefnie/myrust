@@ -51,17 +51,26 @@ pub struct Stack<V> {
     locations: Vec<Pos>,
 }
 
+/// The levels that a stack has room for at first (`YYINITDEPTH`).
+const INITIAL_DEPTH: usize = 200;
+
 impl<V> Default for Stack<V> {
     fn default() -> Self {
         Stack {
-            states: Vec::new(),
-            values: Vec::new(),
-            locations: Vec::new(),
+            states: Vec::with_capacity(INITIAL_DEPTH),
+            values: Vec::with_capacity(INITIAL_DEPTH),
+            locations: Vec::with_capacity(INITIAL_DEPTH),
         }
     }
 }
 
 impl<V: Default> Stack<V> {
+    /// Drops the values. Whether it is small enough to be kept for the next text.
+    pub fn clear(&mut self) -> bool {
+        self.pop(self.states.len());
+        self.states.capacity() == INITIAL_DEPTH
+    }
+
     fn push(&mut self, state: usize, value: V, location: Pos) {
         self.states.push(state as u16);
         self.values.push(value);

@@ -399,7 +399,7 @@ impl SqlCmdInsert {
             r.lex.in_update_value_clause = false;
             translation.push(FieldTranslator {
                 slot: r.items.add_slot(item),
-                name: name.clone(),
+                name: name[..].into(),
             });
         }
         let table = &mut r.lex[*table];

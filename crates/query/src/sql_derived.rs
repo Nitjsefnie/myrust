@@ -482,7 +482,7 @@ impl Resolver<'_> {
         let mut translation = Vec::with_capacity(fields.len());
         for (i, item) in fields.into_iter().enumerate() {
             let name = match &names {
-                Some(names) => names[i].clone(),
+                Some(names) => names[i][..].into(),
                 None => self.items[item].base.item_name.as_bytes().into(),
             };
             let slot = self.items.add_slot(item);

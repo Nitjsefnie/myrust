@@ -860,7 +860,7 @@ impl Resolver<'_> {
         self.lex.add_sroutine(RoutineType::Function, db, name);
         let view = self.lex.parsing_view.map(|view| {
             let top = &self.lex[self.lex.top_table(view)];
-            (top.db.clone(), top.table_name.clone())
+            (top.db[..].into(), top.table_name[..].into())
         });
         let function = item_func_sp::ItemFuncSp::new(db, name, is_explicit, view);
         Ok(self.items.add(Item::func(Box::new(function), args)))

@@ -20,13 +20,14 @@ use parser::{CreateTableDefinition, EnumSpType, SpInstrKind, Statement, TableTyp
 use query::{Lex, ParseContext, Resolver, RoutineType, Sroutine, TableRef, same_table_name};
 use session::{DiagnosticsArea, InternalErrorHandler, Reported, Severity, Slot, SqlCondition, Sqlcom, Thd};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// `SP_TABLE`: a table that the statements of a program use.
 #[derive(Clone, Debug)]
 struct SpTable {
-    db: Box<[u8]>,
-    table_name: Box<[u8]>,
-    alias: Box<[u8]>,
+    db: Arc<[u8]>,
+    table_name: Arc<[u8]>,
+    alias: Arc<[u8]>,
     /// The strongest lock that a statement wants.
     lock_type: ThrLockType,
     /// How often one statement names it at most.
@@ -206,7 +207,7 @@ fn merge_instr(thd: &mut Thd, sp: &SpHead, kind: &SpInstrKind, used: &mut UsedBy
 /// A table that was opened for the functions and triggers of the statement.
 struct PrelockedTable {
     name: TableName,
-    alias: Box<[u8]>,
+    alias: Arc<[u8]>,
     lock_type: ThrLockType,
     fk_name: Option<Box<str>>,
     /// `None` while a statement or a foreign key has it: the address is that of the table.
@@ -544,7 +545,7 @@ pub fn give_back(thd: &mut Thd, mut table: Box<Table>) -> Option<Box<Table>> {
 }
 
 /// LOCK TABLES keeps them with the tables that it names: name, alias, whether it is locked for writing, and the table.
-pub fn take_all(thd: &mut Thd) -> impl Iterator<Item = (TableName, Box<[u8]>, bool, Box<Table>)> {
+pub fn take_all(thd: &mut Thd) -> impl Iterator<Item = (TableName, Arc<[u8]>, bool, Box<Table>)> {
     thd.prelocked = false;
     let prelocked = std::mem::take(thd.slot::<Prelocked>());
     prelocked.tables.into_iter().filter_map(|t| {
