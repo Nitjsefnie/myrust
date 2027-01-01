@@ -244,3 +244,40 @@ select @x	('5')
 set @x = (1,1) in (select a,b from t2), @y = (select a from t1 where b=4) + (select b from t2 where a=5)	OK 0 0 0 ''
 select @x, @y	('1','9')
 drop database subqueries	OK 5 0 0 ''
+-- new session	
+drop database if exists loose	OK 0 0 1 ''
+create database loose	OK 1 0 0 ''
+use loose	OK 0 0 0 ''
+create table t (a int, b int, c varchar(10), g char(4) character set latin1, key(a,b) using btree, key(g(2)) using btree, key(c) using btree) engine=memory	OK 0 0 0 ''
+create table n (a int not null, b int not null, key(a,b) using btree, key(b,a) using btree) engine=memory	OK 0 0 0 ''
+insert into t values (1,6,'ab','aa'),(4,6,null,null),(2,6,null,null),(4,0,'zz','aab'),(1,1,'zz','b'),(null,7,'ab',null),(4,4,'','cccc'),(0,3,null,'aa')	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+insert into n select x.a, y.b from t x, t y where x.a is not null	OK 56 0 0 'Records: 56  Duplicates: 0  Warnings: 0'
+insert into n select * from n	OK 56 0 0 'Records: 56  Duplicates: 0  Warnings: 0'
+analyze table t, n	('loose.t','analyze','note','The storage engine for the table doesn't support analyze')('loose.n','analyze','note','The storage engine for the table doesn't support analyze')
+set optimizer_switch='firstmatch=off,materialization=off,duplicateweedout=off'	OK 0 0 0 ''
+explain format=tree select * from t where a in (select a from n where b = 4)	('-> Nested loop inner join (LooseScan)  (cost=11.2 rows=24)\n    -> Remove duplicates from input sorted on b  (cost=2.81 rows=12)\n        -> Filter: (n.b = 4)  (cost=2.81 rows=12)\n            -> Index range scan on n using b over (b = 4)  (cost=2.81 rows=12)\n    -> Index lookup on t using a (a = n.a)  (cost=6.2 rows=2)\n')
+select * from t where a in (select a from n where b = 4) order by a, b	('0','3',NULL,'aa')('1','1','zz','b')('1','6','ab','aa')('2','6',NULL,NULL)('4','0','zz','aab')('4','4','','cccc')('4','6',NULL,NULL)
+explain format=tree select * from t where a+1 in (select a from n where b = 4)	('-> Inner hash join (LooseScan) ((t.a + 1) = n.a)  (cost=15 rows=96)\n    -> Table scan on t  (cost=3.41 rows=8)\n    -> Hash\n        -> Remove duplicates from input sorted on b  (cost=2.81 rows=12)\n            -> Filter: (n.b = 4)  (cost=2.81 rows=12)\n                -> Index range scan on n using b over (b = 4)  (cost=2.81 rows=12)\n')
+select * from t where a+1 in (select a from n where b = 4) order by a, b	('0','3',NULL,'aa')('1','1','zz','b')('1','6','ab','aa')
+set optimizer_switch=default	OK 0 0 0 ''
+select max(g) from t where 'aa' >= g	('aa')
+explain format=tree select max(g) from t where 'aa' >= g	('-> Aggregate: max(t.g)  (cost=1.15 rows=1)\n    -> Filter: ('aa' >= t.g)  (cost=0.685 rows=2)\n        -> Index range scan on t using g over (NULL < g <= 'aa')  (cost=0.685 rows=2)\n')
+explain format=tree select max(b) from t where a = 4	('-> Rows fetched before execution  (cost=0..0 rows=1)\n')
+select max(b), min(b) from t where a = 4	('6','0')
+select min(b) from t where a = 4 and b > 0	('4')
+select max(b) from t where a = 4 and b < 6	('4')
+select max(b) from t where a = 4 and b > 6	(NULL)
+select min(c) from t	('')
+select max(c) from t where c between 'a' and 'b'	('ab')
+select min(a) from t where a is null	(NULL)
+select max(a) from t where a > 4	(NULL)
+select min(b) from t where a = 1 and b between 2 and 9	('6')
+explain format=tree select min(b) from t where a = 9	('-> Zero input rows (No matching min/max row), aggregated into one output row  (cost=0..0 rows=1)\n')
+select a, b from t where a = 4 and b > 0 order by b desc	('4','6')('4','4')
+explain format=tree select a, b from t where a = 4 and b > 0	('-> Filter: ((t.a = 4) and (t.b > 0))  (cost=0.685 rows=2)\n    -> Index range scan on t using a over (a = 4 AND 0 < b)  (cost=0.685 rows=2)\n')
+flush status	OK 0 0 0 ''
+select count(*) from t x join t y where x.b = y.b	('14')
+select * from t where a = 1	('1','1','zz','b')('1','6','ab','aa')
+select a from t where a > 2	('4')('4')('4')
+show status like 'select\_%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','1')('Select_range_check','0')('Select_scan','1')
+drop database loose	OK 2 0 0 ''

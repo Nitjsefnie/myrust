@@ -69,7 +69,7 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn take_root(&self, tables: &OpenTables, expression: QueryExpressionId) -> Box<dyn RowIterator> {
+    fn take_root(&self, thd: &mut Thd, tables: &OpenTables, expression: QueryExpressionId) -> Box<dyn RowIterator> {
         let place = expression.0 as usize;
         let mut roots = self.roots.borrow_mut();
         if roots.len() <= place {
@@ -79,8 +79,11 @@ impl<'a> Executor<'a> {
             let e = &self.lex[expression];
             let path = e.materialized_path.as_deref().or(e.root_access_path.as_ref());
             let block = self.lex.global_parameters(expression);
-            path.expect("the query was optimized")
-                .create_iterator(self.lex, tables, block)
+            let path = path.expect("the query was optimized");
+            if e.materialized_path.is_none() {
+                path.collect_status_variables(self.lex, thd, block);
+            }
+            path.create_iterator(self.lex, tables, block)
         })
     }
 
@@ -101,7 +104,7 @@ impl<'a> Executor<'a> {
         result.start_execution(thd)?;
         result.send_result_set_metadata(thd, items, fields, SEND_NUM_ROWS | SEND_EOF)?;
         thd.da().current_row_for_condition = 1;
-        let mut root = self.take_root(tables, expression);
+        let mut root = self.take_root(thd, tables, expression);
         let cx = &mut EvalContext {
             thd,
             items,
@@ -149,7 +152,7 @@ impl<'a> Executor<'a> {
         expression: QueryExpressionId,
         row: &mut dyn FnMut(&mut EvalContext) -> Result<bool, Reported>,
     ) -> Result<(), Reported> {
-        let mut root = self.take_root(cx.tables, expression);
+        let mut root = self.take_root(cx.thd, cx.tables, expression);
         // It is put back after an error, too: a handler may make the error a warning, and the subquery is asked again.
         let mut run = || {
             root.init(cx)?;
@@ -273,7 +276,7 @@ impl Executor<'_> {
             return Ok(state.value);
         }
         if is_first {
-            let mut root = self.take_root(cx.tables, query);
+            let mut root = self.take_root(cx.thd, cx.tables, query);
             let filled = root.init(cx);
             self.put_root(query, root);
             filled?;

@@ -263,6 +263,9 @@ impl Optimizer<'_, '_> {
                 _ => false,
             };
         }
+        if self.j.tabs[0].quick.keys == 0 {
+            self.r.thd.server_status |= session::SERVER_QUERY_NO_INDEX_USED;
+        }
         let examined_rows = match &range {
             Some(range) => range.num_output_rows as u64,
             None if cond.is_none() && !need_sort && using_limit => limit,

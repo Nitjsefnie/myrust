@@ -11,6 +11,7 @@ use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_tmp_table::TempTableParam;
 use crate::table_function::{TableFunctionIterator, TableFunctionJson};
 use item::{ItemId, OpenTables, QueryBlockId, QueryExpressionId, TableId};
+use session::{SERVER_QUERY_NO_INDEX_USED, Thd};
 use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -816,6 +817,86 @@ impl AccessPath {
             | AccessPathKind::Weedout { child, .. } => child.buffered_tables(out),
             AccessPathKind::Sort { child, .. } => child.used_tables(out),
             _ => {}
+        }
+    }
+
+    /// `CollectStatusVariables`: counts how the tables of the plan are read, the first of each query block apart from the others.
+    pub(crate) fn collect_status_variables(&self, lex: &Lex, thd: &mut Thd, block: QueryBlockId) {
+        self.count_tables(lex, thd, block, &mut Vec::new());
+    }
+
+    fn count_tables(&self, lex: &Lex, thd: &mut Thd, block: QueryBlockId, seen: &mut Vec<QueryBlockId>) {
+        enum Access {
+            Scan,
+            Range,
+            Other,
+        }
+        let mut below = |path: &AccessPath, block| path.count_tables(lex, thd, block, seen);
+        let (table, access) = match &self.kind {
+            AccessPathKind::TableScan { table } | AccessPathKind::IndexScan { table, .. } => (*table, Access::Scan),
+            AccessPathKind::IndexRangeScan(scan) => (scan.table, Access::Range),
+            AccessPathKind::IndexLookup { table, .. }
+            | AccessPathKind::ConstTable { table }
+            | AccessPathKind::FollowTail { table, .. } => (*table, Access::Other),
+            AccessPathKind::MaterializedTableFunction(f) => (f.table, Access::Other),
+            AccessPathKind::NestedLoopJoin { outer, inner, .. } => {
+                below(outer, block);
+                return below(inner, block);
+            }
+            AccessPathKind::HashJoin { outer, inner, .. } => {
+                below(inner, block);
+                return below(outer, block);
+            }
+            AccessPathKind::RemoveDuplicatesOnIndex { child, inner, .. } => {
+                below(child, block);
+                return inner.iter().for_each(|i| below(i, block));
+            }
+            AccessPathKind::Filter { child, .. }
+            | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Alternative { child, .. }
+            | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Weedout { child, .. }
+            | AccessPathKind::Sort { child, .. } => return below(child, block),
+            AccessPathKind::Aggregate(a) => return below(&a.child, block),
+            AccessPathKind::TemptableAggregate(a) => {
+                below(&a.child, block);
+                return below(&a.table_path, block);
+            }
+            AccessPathKind::Window(w) => return below(&w.child, block),
+            AccessPathKind::Stream(s) => return below(&s.child, s.block),
+            AccessPathKind::Materialize(m) => {
+                below(&m.table_path, block);
+                return m.operands.iter().for_each(|o| below(&o.path, o.block));
+            }
+            AccessPathKind::Append { children } => return children.iter().for_each(|(c, b)| below(c, *b)),
+            AccessPathKind::UnqualifiedCount { .. }
+            | AccessPathKind::TableValueConstructor { .. }
+            | AccessPathKind::FakeSingleRow
+            | AccessPathKind::ZeroRows { .. }
+            | AccessPathKind::ZeroRowsAggregated { .. } => return,
+        };
+        // A temporary table of the optimizer does not count, but for that of a materialized semijoin.
+        let of_semijoin = || {
+            let tabs = lex[block].join.iter().flat_map(|j| &j.tabs);
+            tabs.filter(|t| t.sj_mat_exec.is_some()).any(|t| t.table == Some(table))
+        };
+        if table.0 as usize >= lex.table_refs.len() && !of_semijoin() {
+            return;
+        }
+        let is_first = !seen.contains(&block);
+        if is_first {
+            seen.push(block);
+        }
+        if matches!(self.kind, AccessPathKind::TableScan { .. }) {
+            thd.server_status |= SERVER_QUERY_NO_INDEX_USED;
+        }
+        let status = &thd.shared.status;
+        match (access, is_first) {
+            (Access::Scan, true) => status.select_scan_count.add(1),
+            (Access::Scan, false) => status.select_full_join_count.add(1),
+            (Access::Range, true) => status.select_range_count.add(1),
+            (Access::Range, false) => status.select_full_range_join_count.add(1),
+            (Access::Other, _) => {}
         }
     }
 
