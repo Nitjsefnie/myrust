@@ -20,6 +20,7 @@ True
 """
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import pathlib
 import re
@@ -43,7 +44,7 @@ def row(n):
     return f"({n},{n % 40},'owner {n % 500}',{n * 7919 % 1000003 / 100:.2f},'{2020 + n % 5}-{1 + n % 12:02}-{1 + n % 28:02}',{note})"
 
 
-# The tables are filled a hundred rows a statement; every other workload runs after `load`, whose cost is taken off.
+# The tables are filled a hundred rows a statement; every other workload runs after `load`, in a connection of its own, and only that one counts.
 LOAD = ["CREATE DATABASE b", "USE b",
         "CREATE TABLE account (id INT PRIMARY KEY, branch INT NOT NULL, owner VARCHAR(20) NOT NULL, balance DECIMAL(15,2) NOT NULL, "
         "opened DATE NOT NULL, note VARCHAR(20), KEY (branch) USING BTREE) ENGINE=MEMORY",
@@ -81,13 +82,26 @@ def listens(path):
     return any(line[-1] == path and int(line[3], 16) & 0x10000 for line in lines[1:])
 
 
-def count(mysqld, client, ready, statements, kept=None):
-    """The instructions, as `total` gives them, of a server that starts on a copy of `ready`, runs the statements for one client and stops."""
+def threads(pid):
+    """The names of a process's threads; the one that serves a client is called `connection` in MySQL, too."""
+    for task in pathlib.Path(f"/proc/{pid}/task").iterdir():
+        with contextlib.suppress(OSError):  # it has ended meanwhile
+            yield (task / "comm").read_text(encoding="utf-8").strip()
+
+
+def count(mysqld, client, ready, statements, before=(), kept=None):
+    """The instructions, as `total` gives them, of a server that starts on a copy of `ready`, runs the statements for one client and stops.
+    What it spends up to the end of the statements `before`, which another client gives it, is not counted."""
+    def run(sql):
+        subprocess.run([client, "--no-defaults", "-uroot", f"-S{socket}"], input=";\n".join(sql) + ";\n", text=True,
+                       stdout=subprocess.DEVNULL, check=True, timeout=600)
+
     with tempfile.TemporaryDirectory() as work:
         socket, data = f"{work}/s", f"{work}/data"
         subprocess.run(["cp", "-a", ready, data], check=True)
         command = ["valgrind", "--tool=callgrind", "--separate-threads=yes", f"--callgrind-out-file={work}/out", mysqld, "--no-defaults",
-                   f"--datadir={data}", f"--socket={socket}", "--skip-networking", "--skip-mysqlx", f"--log-error={work}/log", "--user=root"]
+                   f"--datadir={data}", f"--socket={socket}", "--skip-networking", "--skip-mysqlx", "--thread-cache-size=0",
+                   f"--log-error={work}/log", "--user=root"]
         with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
             try:
                 deadline = time.monotonic() + 300
@@ -95,8 +109,14 @@ def count(mysqld, client, ready, statements, kept=None):
                     if server.poll() is not None or time.monotonic() > deadline:
                         sys.exit("The server did not start:\n" + pathlib.Path(work, "log").read_text(encoding="utf-8")[-2000:])
                     time.sleep(0.1)
-                subprocess.run([client, "--no-defaults", "-uroot", f"-S{socket}"], input=";\n".join(statements) + ";\n", text=True,
-                               stdout=subprocess.DEVNULL, check=True, timeout=600)
+                if before:
+                    run(before)
+                    # The thread of that client still cleans up when the client is gone.
+                    while "connection" in threads(server.pid):
+                        assert time.monotonic() < deadline, "the thread of the first client does not end"
+                        time.sleep(0.1)
+                    subprocess.run(["vgdb", f"--pid={server.pid}", "zero"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60)
+                run(statements)
             finally:
                 server.terminate()
         files = sorted(pathlib.Path(work).glob("out-*"))
@@ -112,11 +132,11 @@ def measure(mysqld, client, keep=None):
         # A slow shutdown leaves no purge behind, which each start would do and count.
         subprocess.run([mysqld, "--no-defaults", "--initialize-insecure", "--innodb-fast-shutdown=0", "--user=root", f"--datadir={ready}",
                         f"--log-error={work}/log"], check=True)
-        runs = {"start": ["SELECT 1"], "load": LOAD, **{name: LOAD + statements for name, statements in WORKLOADS.items()}}
-        waiting = {name: pool.submit(count, mysqld, client, ready, statements, keep and keep / f"callgrind.{name}") for name, statements in runs.items()}
+        runs = {"start": (["SELECT 1"],), "load": (LOAD,), **{name: (["USE b", *statements], LOAD) for name, statements in WORKLOADS.items()}}
+        waiting = {name: pool.submit(count, mysqld, client, ready, *run, kept=keep and keep / f"callgrind.{name}") for name, run in runs.items()}
         counts = {name: one.result() for name, one in waiting.items()}
     served = {name: serving for name, (_, serving) in counts.items()}
-    return {"start": sum(counts["start"]), "load": served["load"] - served["start"], **{name: served[name] - served["load"] for name in WORKLOADS}}
+    return {"start": sum(counts["start"]), **{name: served[name] - served["start"] for name in ("load", *WORKLOADS)}}
 
 
 def judge(counts, budgets, tolerance):
