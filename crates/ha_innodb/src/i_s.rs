@@ -3,10 +3,12 @@
 
 //! What InnoDB shows in `information_schema`: its tables, columns, indexes and tablespaces as it knows them.
 
+use crate::ha_innopart::{file_name, leaf_partitions, open_leaf, partition_suffix};
 use crate::hton::*;
 use auth::check_global_access;
 use dd::cache::Object;
 use dd::{DictionaryClient, Kind, Table as DdTable};
+use innodb::db0err::DbResult;
 use innodb::dict0mem::*;
 use innodb::dict0stats::dict_stats_update_if_needed;
 use innodb::fsp0types::*;
@@ -55,23 +57,43 @@ fn n(v: impl Into<u64>) -> Value {
     Value::Uint(v.into())
 }
 
-/// The tables of InnoDB but those of the dictionary itself (`dict_sys_t::is_dd_table_id`), with the partitions after them
-fn all_tables(thd: &mut Thd) -> Result<Vec<(Arc<DdTable>, Arc<dict_table_t>)>, Reported> {
-    let mut out = Vec::new();
+/// A table of InnoDB, or a partition of one
+struct Shown {
+    def: Arc<DdTable>,
+    table: Arc<dict_table_t>,
+    /// As its file is called
+    name: String,
+}
+
+/// The tables of InnoDB but those of the dictionary itself (`dict_sys_t::is_dd_table_id`), and after them as many partitions of each as are wanted
+fn all_tables(thd: &mut Thd, partitions: usize) -> Result<Vec<Shown>, Reported> {
+    let (mut whole, mut parts) = (Vec::new(), Vec::new());
     for object in DictionaryClient::fetch_components(thd, Kind::AbstractTable)? {
-        let Object::Table(t) = object else { continue };
-        let is_own = t.se_private_id > LAST_DD_TABLE_ID && t.partitions.is_empty();
-        if t.engine == ENGINE_NAME && is_own {
-            // A table whose file is gone is not shown.
-            out.extend(open_dict_table(&t).ok().map(|i| (t.clone(), i)));
+        let Object::Table(def) = object else { continue };
+        if def.engine != ENGINE_NAME {
+            continue;
+        }
+        let encoded = |name: &str| file_name(name.as_bytes());
+        let name = format!("{}/{}", encoded(&def.schema_ref), encoded(&def.name));
+        // A table whose file is gone is not shown.
+        let shown = |table: DbResult<Arc<dict_table_t>>, name| {
+            let def = def.clone();
+            table.ok().map(|table| Shown { def, table, name })
+        };
+        for leaf in leaf_partitions(&def).into_iter().take(partitions) {
+            parts.extend(shown(open_leaf(&def, leaf), name.clone() + &partition_suffix(leaf)));
+        }
+        if def.partitions.is_empty() && def.se_private_id > LAST_DD_TABLE_ID {
+            whole.extend(shown(open_dict_table(&def), name));
         }
     }
-    Ok(out)
+    whole.extend(parts);
+    Ok(whole)
 }
 
 fn innodb_tables(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     allowed(thd)?;
-    let row = |(_, t): (_, Arc<dict_table_t>)| {
+    let row = |Shown { table: t, name, .. }| {
         let row_format = match (t.is_comp(), t.has_atomic_blobs(), t.zip_ssize()) {
             (false, ..) => "Redundant",
             (_, false, _) => "Compact",
@@ -93,7 +115,7 @@ fn innodb_tables(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
         };
         vec![
             n(t.id),
-            text(&t.name),
+            text(&name),
             n(t.flags),
             n(t.n_cols as u64),
             n(t.space),
@@ -104,7 +126,7 @@ fn innodb_tables(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
             n(t.current_row_version),
         ]
     };
-    Ok(all_tables(thd)?.into_iter().map(row).collect())
+    Ok(all_tables(thd, usize::MAX)?.into_iter().map(row).collect())
 }
 
 fn fsp_is_system_or_temp(space: space_id_t) -> bool {
@@ -113,10 +135,10 @@ fn fsp_is_system_or_temp(space: space_id_t) -> bool {
 
 fn innodb_tablestats(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     allowed(thd)?;
-    let row = |(_, t): (_, Arc<dict_table_t>)| {
+    let row = |Shown { table: t, name, .. }| {
         let _ = dict_stats_update_if_needed(&t);
         let stats = t.state.stats.read();
-        let mut out = vec![n(t.id), text(&t.name)];
+        let mut out = vec![n(t.id), text(&name)];
         if stats.initialized {
             let size = |i: &dict_index_stats_t| u64::from(i.index_size);
             out.extend([
@@ -134,13 +156,13 @@ fn innodb_tablestats(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
         out.extend([n(*t.state.autoinc.enter()), n(references as u64)]);
         out
     };
-    Ok(all_tables(thd)?.into_iter().map(row).collect())
+    Ok(all_tables(thd, 0)?.into_iter().map(row).collect())
 }
 
 fn innodb_indexes(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     allowed(thd)?;
     let mut rows = Vec::new();
-    for (_, t) in all_tables(thd)? {
+    for Shown { table: t, .. } in all_tables(thd, 0)? {
         for i in t.indexes.iter().filter(|i| i.space != DICT_SPACE_ID) {
             let row = vec![
                 n(i.id),
@@ -174,7 +196,7 @@ fn v_places(d: &DdTable) -> Vec<usize> {
 fn innodb_columns(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     allowed(thd)?;
     let mut rows = Vec::new();
-    for (d, t) in all_tables(thd)? {
+    for Shown { def: d, table: t, .. } in all_tables(thd, usize::MAX)? {
         let places = v_places(&d);
         let (mut i, mut v) = (0, 0);
         while i < t.n_cols || v < t.v_cols.len() {
@@ -212,7 +234,8 @@ fn innodb_columns(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
 fn innodb_virtual(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     allowed(thd)?;
     let mut rows = Vec::new();
-    for (d, t) in all_tables(thd)? {
+    // MySQL takes the number of the table from the column, which has that of the first partition.
+    for Shown { def: d, table: t, .. } in all_tables(thd, 1)? {
         if t.v_cols.is_empty() {
             continue;
         }

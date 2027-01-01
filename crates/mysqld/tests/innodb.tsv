@@ -1749,3 +1749,16 @@
 1: DELETE FROM boss WHERE id IN (1, 2, 3)	OK 3 0 0 ''
 1: SELECT * FROM boss	('4',NULL)('5',NULL)
 1: DROP TABLE boss	OK 0 0 0 ''
+== what InnoDB shows of partitions, and names beyond ASCII
+1: CREATE TABLE p (id INT PRIMARY KEY, d INT, g INT AS (d + 1) VIRTUAL) PARTITION BY RANGE (id) (PARTITION `Pé` VALUES LESS THAN (10), PARTITION pmax VALUES LESS THAN MAXVALUE)	OK 0 0 0 ''
+1: CREATE TABLE `sé-b` (`é` INT PRIMARY KEY) PARTITION BY RANGE (`é`) SUBPARTITION BY HASH (`é`) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN (10), PARTITION Pmax VALUES LESS THAN MAXVALUE)	OK 0 0 0 ''
+1: CREATE TABLE `né-c` (id INT PRIMARY KEY)	OK 0 0 0 ''
+1: SHOW CREATE TABLE p	('p','CREATE TABLE `p` (\n  `id` int NOT NULL,\n  `d` int DEFAULT NULL,\n  `g` int GENERATED ALWAYS AS ((`d` + 1)) VIRTUAL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci\n/*!50100 PARTITION BY RANGE (`id`)\n(PARTITION `Pé` VALUES LESS THAN (10) ENGINE = InnoDB,\n PARTITION pmax VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */')
+1: SHOW CREATE TABLE `sé-b`	('sé-b','CREATE TABLE `sé-b` (\n  `é` int NOT NULL,\n  PRIMARY KEY (`é`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci\n/*!50100 PARTITION BY RANGE (`é`)\nSUBPARTITION BY HASH (`é`)\nSUBPARTITIONS 2\n(PARTITION p0 VALUES LESS THAN (10) ENGINE = InnoDB,\n PARTITION Pmax VALUES LESS THAN MAXVALUE ENGINE = InnoDB) */')
+1: SELECT name, n_cols, row_format, space_type FROM information_schema.innodb_tables WHERE name LIKE 'innodb@_s/%' ORDER BY name	no rows
+1: SELECT name, n_cols, row_format, space_type FROM information_schema.innodb_tables WHERE name REGEXP '^innodb_s/(p#|[ns]@)' ORDER BY name	('innodb_s/n@0p@002dc','4','Dynamic','Single')('innodb_s/p#p#p@0p','5','Dynamic','Single')('innodb_s/p#p#pmax','5','Dynamic','Single')('innodb_s/s@0p@002db#p#p0#sp#p0sp0','4','Dynamic','Single')('innodb_s/s@0p@002db#p#p0#sp#p0sp1','4','Dynamic','Single')('innodb_s/s@0p@002db#p#pmax#sp#pmaxsp0','4','Dynamic','Single')('innodb_s/s@0p@002db#p#pmax#sp#pmaxsp1','4','Dynamic','Single')
+1: SELECT t.name, c.name, c.pos FROM information_schema.innodb_tables t JOIN information_schema.innodb_columns c USING (table_id) WHERE t.name REGEXP '^innodb_s/(p#|[ns]@)' ORDER BY 1, 3	('innodb_s/n@0p@002dc','id','0')('innodb_s/p#p#p@0p','id','0')('innodb_s/p#p#p@0p','d','1')('innodb_s/p#p#p@0p','g','65538')('innodb_s/p#p#pmax','id','0')('innodb_s/p#p#pmax','d','1')('innodb_s/p#p#pmax','g','65538')('innodb_s/s@0p@002db#p#p0#sp#p0sp0','é','0')('innodb_s/s@0p@002db#p#p0#sp#p0sp1','é','0')('innodb_s/s@0p@002db#p#pmax#sp#pmaxsp0','é','0')('innodb_s/s@0p@002db#p#pmax#sp#pmaxsp1','é','0')
+1: SELECT t.name, v.pos, v.base_pos FROM information_schema.innodb_tables t JOIN information_schema.innodb_virtual v USING (table_id) WHERE t.name REGEXP '^innodb_s/(p#|[ns]@)'	('innodb_s/p#p#p@0p','65538','1')
+1: SELECT t.name, i.name FROM information_schema.innodb_tables t JOIN information_schema.innodb_indexes i USING (table_id) WHERE t.name REGEXP '^innodb_s/(p#|[ns]@)'	('innodb_s/n@0p@002dc','PRIMARY')
+1: SELECT name FROM information_schema.innodb_tablestats WHERE name REGEXP '^innodb_s/(p#|[ns]@)'	('innodb_s/n@0p@002dc')
+1: DROP TABLE p, `sé-b`, `né-c`	OK 0 0 0 ''

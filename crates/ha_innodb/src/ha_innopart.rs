@@ -65,14 +65,19 @@ pub(crate) fn space_name(path: &str) -> String {
     parts.collect::<Vec<_>>().join("/")
 }
 
+/// A name as it stands in that of a file
+pub(crate) fn file_name(name: &[u8]) -> String {
+    let mut to = vec![0; name.len() * 5 + 1];
+    let (length, _) = my_convert(&mut to, my_charset_filename, name, system_charset_info);
+    String::from_utf8_lossy(&to[..length]).into_owned()
+}
+
 /// `dict_name::build_partition`: what stands behind the name of the table in that of the file, `#p#p0#sp#p0sp0`.
-fn partition_suffix((part, sub): (&Partition, Option<&Partition>)) -> String {
+pub(crate) fn partition_suffix((part, sub): (&Partition, Option<&Partition>)) -> String {
     let encoded = |name: &str| {
         let mut name = name.as_bytes().to_vec();
         system_charset_info.casedn(&mut name);
-        let mut to = vec![0; name.len() * 5 + 1];
-        let (length, _) = my_convert(&mut to, my_charset_filename, &name, system_charset_info);
-        String::from_utf8_lossy(&to[..length]).into_owned()
+        file_name(&name)
     };
     let mut suffix = format!("#p#{}", encoded(&part.name));
     if let Some(sub) = sub {
@@ -127,7 +132,7 @@ fn store_partition(t: &mut DdTable, number: usize, table: &DdTable) {
     p.indexes = table.indexes.iter().enumerate().map(index).collect();
 }
 
-fn open_leaf(t: &DdTable, leaf: (&Partition, Option<&Partition>)) -> DbResult<Arc<dict_table_t>> {
+pub(crate) fn open_leaf(t: &DdTable, leaf: (&Partition, Option<&Partition>)) -> DbResult<Arc<dict_table_t>> {
     let id = leaf.1.unwrap_or(leaf.0).se_private_id;
     match dict_sys().get(id) {
         Some(table) => Ok(table),
