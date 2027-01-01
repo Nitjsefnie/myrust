@@ -64,17 +64,35 @@ impl Item {
         Item::literal(base, CachedValue::Int(value))
     }
 
-    /// `Item_func_true`, `Item_func_false`: named as they are printed.
+    /// `Item_func_true`, `Item_func_false`
     pub fn bool(value: bool) -> Item {
         let mut item = Item::int(value as i64, false, 1);
         item.base.set_data_type_bool();
-        item.base.item_name.name = Some((if value { &b"true"[..] } else { b"false" }).into());
-        item
+        item.typed()
+    }
+
+    fn typed(mut self) -> Item {
+        if let ItemKind::Literal(l) = &mut self.kind {
+            l.typed = true;
+        }
+        self
+    }
+
+    /// `Item_date_literal`, `Item_time_literal`, `Item_datetime_literal`
+    pub fn temporal_literal(value: CachedValue, decimals: u8) -> Item {
+        let mut base = ItemBase::default();
+        match value {
+            CachedValue::Date(_) => base.set_data_type_date(),
+            CachedValue::Time(_) => base.set_data_type_time(decimals),
+            _ => base.set_data_type_datetime(decimals),
+        }
+        Item::literal(base, value).typed()
     }
 
     pub fn null() -> Item {
         let mut base = ItemBase::default();
         base.set_data_type_null();
+        base.item_name.name = Some(b"NULL"[..].into());
         base.fixed = true;
         Item {
             base,

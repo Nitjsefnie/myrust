@@ -7,13 +7,16 @@ use handler::{HTON_HIDDEN, HTON_TEMPORARY_NOT_SUPPORTED, installed_engines};
 use perfschema::{Row, StateTable, Value, register, text};
 use session::sql_plugin::LoadOption;
 use session::thd_manager::THD_MANAGER;
-use session::{EnumServerCommand, Reported, Thd};
+use session::{EnumServerCommand, Reported, Severity, Thd};
 
 pub fn init() {
     type Rows = fn(&mut Thd) -> Result<Vec<Row>, Reported>;
     let tables: [(&str, Rows); 4] = [
         ("ENGINES", |thd| Ok(engines(thd))),
-        ("PROCESSLIST", |thd| Ok(processlist(thd, false))),
+        ("PROCESSLIST", |thd| {
+            warn_processlist(thd);
+            Ok(processlist(thd, false))
+        }),
         ("PLUGINS", |_| Ok(plugins())),
         ("OPEN_TABLES", |_| Ok(open_tables())),
     ];
@@ -56,6 +59,15 @@ fn engines(thd: &Thd) -> Vec<Row> {
         .collect()
 }
 
+/// What `List_process_list` and `Fill_process_list` say first.
+pub fn warn_processlist(thd: &mut Thd) {
+    let args = [
+        "INFORMATION_SCHEMA.PROCESSLIST".into(),
+        "performance_schema.processlist".into(),
+    ];
+    thd.push_warning(Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, &args);
+}
+
 /// `fill_schema_processlist`. `Info` of all of a statement, or of its first 100 characters.
 pub fn processlist(thd: &Thd, full: bool) -> Vec<Row> {
     let now = session::my_micro_time() / 1_000_000;
@@ -96,7 +108,9 @@ pub fn processlist(thd: &Thd, full: bool) -> Vec<Row> {
             if command == EnumServerCommand::Sleep {
                 text("")
             } else {
-                state.map_or(Value::Null, text)
+                // `stage_init`: what the session that asks is in
+                let own = (thread.thread_id == thd.shared.thread_id).then_some("init");
+                state.or(own).map_or(Value::Null, text)
             },
             info.map_or(Value::Null, Value::Text),
         ]);

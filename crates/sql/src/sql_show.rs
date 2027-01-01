@@ -204,12 +204,13 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
 /// `mysqld_list_processes`
 fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
+    crate::system_tables::state::warn_processlist(thd);
     let rows = crate::system_tables::state::processlist(thd, verbose);
     let number = |name| {
         let (field, cs) = empty_string(name, 0);
         let number = SendField {
-            length: 21,
-            flags: 1 | 32 | 128,
+            length: 22,
+            flags: 1 | 128,
             decimals: 0,
             field_type: FieldType::Longlong,
             ..field
@@ -219,8 +220,8 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
     let time = |name| {
         let (field, _) = number(name);
         let time = SendField {
-            length: 7,
-            flags: 128,
+            length: 8,
+            flags: 1 | 128,
             field_type: FieldType::Long,
             ..field
         };
@@ -239,7 +240,7 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
     let columns = [
         (id, strings::my_charset_bin),
         empty_string(b"User", 32),
-        empty_string(b"Host", 64),
+        empty_string(b"Host", 255),
         nullable(b"db", 64),
         empty_string(b"Command", 16),
         time(b"Time"),

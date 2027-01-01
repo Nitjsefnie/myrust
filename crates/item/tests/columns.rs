@@ -59,6 +59,7 @@ fn values_are_saved_as_mysqls() {
             tables: &mut tables,
             names: &mut common::NoNames,
             view_context_analysis: false,
+            in_ands: true,
         };
         let _ = made.and_then(|mut id| {
             cx.fix_fields(&mut id)?;

@@ -433,7 +433,7 @@ impl Items {
         match &self[id].kind {
             ItemKind::Func(f) => f.imp.is_bool_func(),
             ItemKind::Cond(_) => true,
-            ItemKind::Literal(_) => self[id].base.item_name.is("TRUE") || self[id].base.item_name.is("FALSE"),
+            ItemKind::Literal(l) => l.typed && matches!(l.value, CachedValue::Int(_)),
             ItemKind::Subselect(s) => s.kind != SubselectKind::SingleRow,
             ItemKind::Ref(r) => r.target.is_some() && self.is_bool_func(self.ref_item(r)),
             _ => false,
@@ -1844,7 +1844,7 @@ impl FuncImpl for ItemFuncIsnull {
         let last_insert_id = cx.thd.variables.option_bits & session::query_options::OPTION_AUTO_IS_NULL != 0
             && field.flags & handler::AUTO_INCREMENT_FLAG != 0
             && !cx.base(args[0]).nullable;
-        if zero_dates && cx.names.in_and_condition() {
+        if zero_dates && cx.in_ands && cx.names.in_condition() {
             let zero = cx.items.add(Item::int(0, false, 21));
             let eq = Item::func(Box::new(ItemFuncComparison::new(Functype::Eq)), [args[0], zero]);
             if !cx.names.is_outer_field(cx.items, args[0]) {

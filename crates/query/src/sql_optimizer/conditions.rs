@@ -719,7 +719,7 @@ impl Optimizer<'_, '_> {
                 return Ok((None, result));
             }
         }
-        Ok((Some(cond), CondResult::Ok))
+        self.fold_condition_exec(cond)
     }
 
     /// `make_cond_for_table`: the part of a condition that can be tested once `tables` are read, but, where `used_table` is given, not before.

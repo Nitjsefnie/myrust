@@ -3,7 +3,7 @@
 
 //! CREATE TABLE … LIKE.
 
-use super::create::{create_from_definition, end_statement, table_exists};
+use super::create::{create_from_definition, end_statement, table_exists, warn_on_deprecated_type};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::lock_table_names;
@@ -102,6 +102,8 @@ pub(super) fn create_like_table(
         if t.is_numeric() || t.is_temporal() || t == FieldType::Year {
             column.collation_id = my_charset_numeric.number.into();
         }
+        let flags = (column.is_unsigned, column.is_zerofill);
+        warn_on_deprecated_type(thd, t, !column.numeric_scale_null, flags);
     }
     def.sort_constraints();
     def.name.clone_from(&name.table_name);

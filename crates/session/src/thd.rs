@@ -283,6 +283,8 @@ pub struct Thd {
     pub num_truncated_fields: u64,
     /// `lex->is_ignore()`: INSERT IGNORE and its kind.
     pub is_ignore: bool,
+    /// It was resolved before, by PREPARE or when its program was made, and what its text was warned of has been said then.
+    pub is_resolved_again: bool,
     /// The statement is INSERT or REPLACE, of values or of a query (`lex->sql_command`).
     pub is_insert: bool,
     /// `thd_in_lock_tables`: LOCK TABLES is running.
@@ -398,6 +400,7 @@ impl Thd {
             check_for_truncated_fields: CheckFields::Ignore,
             num_truncated_fields: 0,
             is_ignore: false,
+            is_resolved_again: false,
             is_insert: false,
             in_lock_tables: false,
             under_lock_tables: false,

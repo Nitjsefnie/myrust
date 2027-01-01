@@ -6,7 +6,7 @@
 
 use crate::sql_parse::Command;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
-use errors::ER_COLLATION_CHARSET_MISMATCH;
+use errors::{ER_COLLATION_CHARSET_MISMATCH, ER_WARN_DEPRECATED_IDENT};
 use item::item_func_var::{ItemFuncSetUserVar, UserVarUpdate};
 use item::{CachedValue, Item, ItemKind, Items, OpenTables, QueryBlockId};
 use parser::{Expr, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList, TxIsolation};
@@ -215,6 +215,11 @@ fn with_value(
         Some(expr) => value_of(resolver, expr)?,
         None => SetValue::Default,
     };
+    // FULL is a word here, not a name.
+    let conditions = &resolver.thd.da().conditions;
+    if conditions.iter().any(|c| c.mysql_errno == ER_WARN_DEPRECATED_IDENT) {
+        resolver.thd.da().reset_conditions();
+    }
     variable(resolver, scope, &name, value)
 }
 

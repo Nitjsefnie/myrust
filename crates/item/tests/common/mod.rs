@@ -184,6 +184,7 @@ fn evaluate(
         tables,
         names: &mut NoNames,
         view_context_analysis: false,
+        in_ands: true,
     };
     let result = made.and_then(|mut id| {
         cx.fix_fields(&mut id)?;

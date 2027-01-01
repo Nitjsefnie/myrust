@@ -86,6 +86,7 @@ impl Resolver<'_> {
             tables: self.tables,
             names: self.lex,
             view_context_analysis,
+            in_ands: true,
         }
     }
 

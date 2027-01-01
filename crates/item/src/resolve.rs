@@ -86,6 +86,11 @@ impl ResolveContext<'_> {
         !self.view_context_analysis && base.const_item() && !base.has(PROP_SUBQUERY)
     }
 
+    /// `const_item() && may_eval_const_item()`: a literal is looked at in a view that is being made, too.
+    pub fn may_eval_const_item(&self, id: ItemId) -> bool {
+        self.may_evaluate_const(id) || self.items[id].basic_const_item() && self.base(id).const_item()
+    }
+
     /// `Item::check_cols`
     pub fn check_cols(&mut self, id: ItemId, cols: u32) -> Result<(), Reported> {
         if self.items.cols(id) == cols {
@@ -312,6 +317,8 @@ impl ResolveContext<'_> {
         waiting.reverse();
         let mut list = Vec::with_capacity(waiting.len());
         let mut nullable = false;
+        let in_ands = self.in_ands;
+        self.in_ands &= is_and;
         while let Some(mut arg) = waiting.pop() {
             if let ItemKind::Cond(inner) = &self.items[arg].kind
                 && inner.is_and == is_and
@@ -329,6 +336,7 @@ impl ResolveContext<'_> {
             nullable |= self.base(arg).nullable;
             list.push(arg);
         }
+        self.in_ands = in_ands;
         let item = &mut self.items[*id];
         if let ItemKind::Cond(cond) = &mut item.kind {
             cond.list = list;
@@ -369,6 +377,7 @@ impl ResolveContext<'_> {
             me.used_tables = func.imp.initial_pseudo_tables();
             me.not_null_tables = 0;
             let mut cols = func.imp.allowed_arg_cols();
+            let in_ands = std::mem::replace(&mut cx.in_ands, false);
             for arg in &mut func.args {
                 cx.fix_fields(arg)?;
                 if cols == 0 {
@@ -378,6 +387,7 @@ impl ResolveContext<'_> {
                 }
                 add_argument(me, &cx.items[*arg].base, func.imp.null_on_null());
             }
+            cx.in_ands = in_ands;
             func.imp.resolve_type(cx, me, &mut func.args)?;
             cx.thd.check_error()?;
             me.nullable |= func.imp.nullable_in_strict_mode() && cx.thd.is_strict_mode();

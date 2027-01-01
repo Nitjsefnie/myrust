@@ -127,7 +127,7 @@ impl ItemFuncSp {
         result
     }
 
-    fn field(&self) -> &Field {
+    pub(crate) fn field(&self) -> &Field {
         &self.result.as_ref().expect("the function is resolved").fields[0]
     }
 

@@ -526,6 +526,9 @@ pub fn show_state(
 pub fn show_count(command: Command, what: &str) -> Result<(), Reported> {
     let text = format!("SELECT @@session.{}_count", &what[..what.len() - 1]).into_bytes();
     let Command { thd, protocol, .. } = command;
+    // `DA_KEEP_DIAGNOSTICS`: the conditions are still there, and the variables tell of them.
+    let da = thd.da();
+    da.saved_counts = da.counts;
     let options = query::parser_options(thd)?;
     let (parsed, _) = query::parse_sql(thd, &text, &options)?;
     let Statement::Select(select) = parsed.statement else {

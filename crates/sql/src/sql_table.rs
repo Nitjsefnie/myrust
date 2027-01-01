@@ -17,6 +17,7 @@ mod truncate;
 
 pub use alter::{alter_table, create_index, drop_index};
 pub(crate) use checksum::checksum_table;
+pub(crate) use create::warn_on_deprecated_type;
 pub use create::{create_table, mysql_create_table};
 pub(crate) use create::{definition_of, end_statement, promote_first_timestamp_column, table_exists};
 pub use drop::{DropTables, close_temporary_tables, mysql_rm_table, mysql_rm_table_no_locks};

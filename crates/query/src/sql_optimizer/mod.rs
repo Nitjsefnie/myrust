@@ -8,6 +8,7 @@ mod join_plan;
 mod keyuse;
 mod order;
 mod semijoin;
+mod sql_const_folding;
 
 pub use conditions::CondResult;
 pub(crate) use join_plan::find_shortest_key;

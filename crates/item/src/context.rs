@@ -82,6 +82,8 @@ pub struct ResolveContext<'a> {
     pub names: &'a mut dyn NameResolver,
     /// `LEX::is_view_context_analysis`: a view is being made; constants are not evaluated.
     pub view_context_analysis: bool,
+    /// `condition_context`: only ANDs stand above it.
+    pub in_ands: bool,
 }
 
 impl ResolveContext<'_> {
@@ -126,9 +128,8 @@ pub trait NameResolver {
     ) -> Result<(), Reported>;
     /// For GROUPING(): gives the tables of the query.
     fn check_grouping(&self, thd: &mut Thd, args: usize) -> Result<TableMap, Reported>;
-    /// Whether an item is resolved as part of a condition whose operands all have to hold, for the first time (`resolve_place`,
-    /// `condition_context`, `first_execution`).
-    fn in_and_condition(&self) -> bool {
+    /// WHERE is being resolved (`RESOLVE_CONDITION`) for the first time (`first_execution`).
+    fn in_condition(&self) -> bool {
         false
     }
     /// It is the whole of WHERE.

@@ -362,6 +362,30 @@ pub(crate) fn promote_first_timestamp_column(columns: &mut [CreateField]) {
     }
 }
 
+/// `warn_on_deprecated_float_precision`, `_float_unsigned` and `_zerofill`: the parser warns of the types that are written out. The flags
+/// say whether the column is unsigned and whether it is filled with zeros.
+pub(crate) fn warn_on_deprecated_type(
+    thd: &mut Thd,
+    sql_type: FieldType,
+    has_decimals: bool,
+    (is_unsigned, is_zerofill): (bool, bool),
+) {
+    let is_float = matches!(sql_type, FieldType::Float | FieldType::Double);
+    for (warns, text) in [
+        (is_float && has_decimals, ER_WARN_DEPRECATED_FLOAT_DIGITS),
+        (
+            is_unsigned && (is_float || sql_type == FieldType::Newdecimal),
+            ER_WARN_DEPRECATED_FLOAT_UNSIGNED,
+        ),
+        (is_zerofill && sql_type != FieldType::Year, ER_WARN_DEPRECATED_ZEROFILL),
+    ] {
+        if warns {
+            let text = text_in(text, thd.message_language);
+            thd.push_warning_text(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT, text.into());
+        }
+    }
+}
+
 /// `mysql_create_table`; the caller commits.
 pub fn mysql_create_table(
     thd: &mut Thd,

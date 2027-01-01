@@ -46,7 +46,7 @@ impl ResolveContext<'_> {
 
     /// An integer argument that is known now; `None` in it: it is NULL. The value may be above `i64::MAX`, hence the wide type.
     fn known_int(&mut self, arg: ItemId) -> Result<Option<Option<i128>>, Reported> {
-        if !self.may_evaluate_const(arg) {
+        if !self.may_eval_const_item(arg) {
             return Ok(None);
         }
         let unsigned = self.base(arg).unsigned_flag;

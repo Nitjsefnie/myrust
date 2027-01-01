@@ -307,9 +307,7 @@ impl<'a> Printer<'a> {
 
     fn literal(&mut self, l: &Literal, base: &ItemBase) {
         match &l.value {
-            CachedValue::Int(_) if base.item_name.is("TRUE") || base.item_name.is("FALSE") => {
-                self.out.extend_from_slice(base.item_name.as_bytes());
-            }
+            CachedValue::Int(v) if l.typed => self.text(if *v != 0 { "true" } else { "false" }),
             CachedValue::Real(_) | CachedValue::String(_) if l.presentation.is_some() => {
                 self.out
                     .extend_from_slice(l.presentation.as_deref().unwrap_or_default());

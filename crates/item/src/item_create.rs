@@ -492,10 +492,15 @@ pub fn create_native(
             let extract = Box::new(ItemJsonFunc::new(JsonKind::Extract));
             args = vec![cx.items.add(Item::func(extract, [doc, path]))];
         }
-        ("json_merge", _) => {
+        ("json_merge", _) if !cx.thd.is_resolved_again => {
             let values = ["JSON_MERGE".into(), "JSON_MERGE_PRESERVE/JSON_MERGE_PATCH".into()];
             cx.thd
                 .push_warning(session::Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, &values);
+        }
+        ("found_rows", _) if !cx.thd.is_resolved_again => {
+            let text = errors::text_in(errors::ER_WARN_DEPRECATED_FOUND_ROWS, cx.thd.message_language);
+            let (severity, code) = (session::Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX);
+            cx.thd.push_warning_text(severity, code, text.into());
         }
         _ => {}
     }
@@ -548,27 +553,15 @@ pub fn create_temporal_literal(thd: &mut Thd, text: &SqlString, data_type: Field
     }
     check_deprecated_datetime_format(thd, text.charset(), &mut status);
     let fsp = status.fractional_digits.min(6) as u8;
-    let mut base = ItemBase::default();
     let value = match data_type {
-        FieldType::Date => {
-            base.set_data_type_date();
-            CachedValue::Date(DateVal::from(&dt))
-        }
-        FieldType::Time => {
-            base.set_data_type_time(fsp);
-            CachedValue::Time(TimeVal::from(&dt))
-        }
+        FieldType::Date => CachedValue::Date(DateVal::from(&dt)),
+        FieldType::Time => CachedValue::Time(TimeVal::from(&dt)),
         _ => {
             convert_time_zone_displacement(thd, &mut dt)?;
-            base.set_data_type_datetime(fsp);
             CachedValue::Datetime(dt)
         }
     };
-    let mut item = Item::literal(base, value);
-    if let ItemKind::Literal(l) = &mut item.kind {
-        l.typed = true;
-    }
-    Ok(item)
+    Ok(Item::temporal_literal(value, fsp))
 }
 
 #[cfg(test)]

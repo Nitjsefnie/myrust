@@ -220,7 +220,9 @@ impl SpHead {
         self.show_query(thd, self.query_text(query.at, query.is_set));
         // A statement before the program may have failed in the middle of its rows.
         thd.result_set_started = false;
+        let again = std::mem::replace(&mut thd.is_resolved_again, true);
         let result = execute_command(self.command(thd, protocol), statement.clone(), false);
+        thd.is_resolved_again = again;
         // A result set is told at once, since another may follow.
         if matches!(thd.da().status, DiagnosticsStatus::Eof) {
             protocol.send_statement_status(thd);

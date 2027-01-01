@@ -14,6 +14,7 @@ use mysys::my_strtoll10::{MY_ERRNO_EDOM, MY_ERRNO_ERANGE};
 use mysys::my_time::YY_PART_YEAR;
 use session::sql_time::ErrConvString;
 use session::{CheckFields, Reported, Severity, Thd};
+use std::cmp::Ordering;
 use std::sync::LazyLock;
 use strings::*;
 
@@ -257,16 +258,19 @@ impl Field {
         false
     }
 
-    /// `Field_real::truncate`: the nearest number of the type, and whether it is another one.
-    fn truncate(&self, thd: &mut Thd, row: &mut Record, mut nr: f64, max_value: f64, not_fixed: bool) -> (f64, bool) {
+    /// `Field_real::truncate`: the nearest number of the type, and on which side of its range `nr` lies.
+    pub fn truncate_real(&self, mut nr: f64) -> (f64, Option<Ordering>) {
+        let (mut max_value, not_fixed) = match self.kind {
+            FieldKind::Float { not_fixed } => (f32::MAX as f64, not_fixed),
+            FieldKind::Double { not_fixed } => (f64::MAX, not_fixed),
+            _ => unreachable!("a FLOAT or DOUBLE"),
+        };
         if nr.is_nan() {
-            self.set_null(thd, row);
-            return (0.0, true);
+            return (0.0, Some(Ordering::Greater));
         }
         if self.is_unsigned() && nr < 0.0 {
-            return (0.0, true);
+            return (0.0, Some(Ordering::Less));
         }
-        let mut max_value = max_value;
         if !not_fixed {
             let dec = self.dec as usize;
             let mut order = self.field_length as usize - dec;
@@ -283,30 +287,25 @@ impl Field {
             }
         }
         if nr < -max_value {
-            (-max_value, true)
+            (-max_value, Some(Ordering::Less))
         } else if nr > max_value {
-            (max_value, true)
+            (max_value, Some(Ordering::Greater))
         } else {
-            (nr, false)
+            (nr, None)
         }
     }
 
     /// `Field_float::store(double)`, `Field_double::store(double)`
     pub(crate) fn real_store_real(&self, thd: &mut Thd, row: &mut Record, nr: f64) -> TypeConversionStatus {
-        let cut = match self.kind {
-            FieldKind::Float { not_fixed } => {
-                let (nr, cut) = self.truncate(thd, row, nr, f32::MAX as f64, not_fixed);
-                self.put(row, &(nr as f32).to_le_bytes());
-                cut
-            }
-            FieldKind::Double { not_fixed } => {
-                let (nr, cut) = self.truncate(thd, row, nr, f64::MAX, not_fixed);
-                self.put(row, &nr.to_le_bytes());
-                cut
-            }
-            _ => unreachable!("a FLOAT or DOUBLE"),
-        };
-        if cut { self.out_of_range(thd) } else { Ok }
+        if nr.is_nan() {
+            self.set_null(thd, row);
+        }
+        let (nr, cut) = self.truncate_real(nr);
+        match self.kind {
+            FieldKind::Float { .. } => self.put(row, &(nr as f32).to_le_bytes()),
+            _ => self.put(row, &nr.to_le_bytes()),
+        }
+        if cut.is_some() { self.out_of_range(thd) } else { Ok }
     }
 
     pub(crate) fn real_store_str(

@@ -76,6 +76,14 @@ impl Items {
                 ..make_send_field(field)
             };
         }
+        if let ItemKind::Func(f) = &item.kind
+            && let Some(f) = f.imp.as_any().downcast_ref::<item_func_sp::ItemFuncSp>()
+        {
+            return SendField {
+                col_name: base.item_name.as_bytes(),
+                ..make_send_field(f.field())
+            };
+        }
         let mut flags = if base.nullable { 0 } else { NOT_NULL_FLAG };
         if base.data_type != FieldType::Bit && item.charset_for_protocol().state & MY_CS_BINSORT != 0 {
             flags |= BINARY_FLAG;

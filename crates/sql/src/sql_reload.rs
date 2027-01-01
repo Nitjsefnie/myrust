@@ -16,7 +16,7 @@ use session::auth_acls::RELOAD_ACL;
 use session::security_ctx::SUPER_ACL;
 use session::status_vars::flush_global_status;
 use session::thd_manager::THD_MANAGER;
-use session::{KilledState, Reported, Thd};
+use session::{KilledState, Reported, Severity, Thd};
 use std::sync::OnceLock;
 
 /// `kill_mysql`: the program ends the server.
@@ -130,6 +130,8 @@ fn shutdown(thd: &mut Thd) -> Result<(), Reported> {
 /// `handle_reload_request`. The logs other than the error log are not written yet, so nothing is to be done for them.
 fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reported> {
     if type_ & REFRESH_GRANT != 0 {
+        let args = ["FLUSH PRIVILEGES".into()];
+        thd.push_warning(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT, &args);
         crate::auth::reload(thd)?;
     }
     if type_ & (REFRESH_READ_LOCK | REFRESH_FOR_EXPORT) != 0 {

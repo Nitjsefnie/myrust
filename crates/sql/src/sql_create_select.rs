@@ -127,6 +127,9 @@ impl CreateSelect<'_> {
         }
         for &item in &fields {
             let column = generate_create_field(r, item)?;
+            let has_decimals = column.decimals != u32::from(DECIMAL_NOT_SPECIFIED);
+            let flags = (column.flags & UNSIGNED_FLAG != 0, column.flags & ZEROFILL_FLAG != 0);
+            sql_table::warn_on_deprecated_type(r.thd, column.sql_type, has_decimals, flags);
             self.alter_info.create_list.push(column);
         }
         self.create_info.select_field_count = fields.len();
@@ -389,9 +392,6 @@ fn from_field(thd: &mut Thd, field: &Field, name: &str, nullable: bool) -> Resul
     column.gcol_info = None;
     column.default_val_expr = None;
     column.field = None;
-    if field.field_type() == FieldType::Double {
-        column.decimals = DECIMAL_NOT_SPECIFIED.into();
-    }
     if column.hidden == HiddenType::HiddenUser {
         column.hidden = HiddenType::Visible;
     }

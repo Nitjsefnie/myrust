@@ -2696,7 +2696,7 @@ impl FuncImpl for ItemFuncStrToTemporal {
         me.nullable = true;
         self.cached_timestamp_type = TimestampType::Datetime;
         me.set_data_type_datetime(6);
-        if cx.may_evaluate_const(args[1]) {
+        if cx.may_eval_const_item(args[1]) {
             let mut format = Buf::new();
             if cx.eval().val_str(args[1], &mut format)?.is_some() {
                 self.fix_from_format(me, format.as_bytes());

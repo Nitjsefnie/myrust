@@ -19,7 +19,7 @@ use mysys::my_time::{MysqlTime, TimestampType};
 use parser::{Parsed, ParserOptions, PrepareSrc, PtShow, Statement, ViewCreateMode};
 use protocol::{Protocol, PsParam, SEND_EOF, StmtExecute, StmtParam};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
-use session::{GLOBAL, Reported, Slot, Thd};
+use session::{GLOBAL, InternalErrorHandler, Reported, Severity, Slot, SqlCondition, Thd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use strings::{CharsetInfo, SqlString};
@@ -293,6 +293,18 @@ fn fits(value: &mut ParamValue, to: &ItemBase) -> bool {
     }
 }
 
+/// What the parser warns of was said by PREPARE.
+struct SilenceParser;
+
+impl InternalErrorHandler for SilenceParser {
+    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
+        condition.severity != Severity::Error
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 /// `execute_loop`
 fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec<ParamValue>) -> Result<(), Reported> {
     let statement = &mut thd.slot::<PreparedStatements>().statements[place];
@@ -320,8 +332,16 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     // `mysql_opt_change_db`
     let saved_db = thd.db().cloned();
     thd.set_db(db);
-    let done = match parse_sql(thd, &text, &options) {
-        Ok((parsed, _)) => mysql_execute_command(thd, protocol, &text, parsed, true, params),
+    thd.push_internal_handler(Box::new(SilenceParser));
+    let parsed = parse_sql(thd, &text, &options);
+    thd.pop_internal_handler();
+    let done = match parsed {
+        Ok((parsed, _)) => {
+            let again = std::mem::replace(&mut thd.is_resolved_again, true);
+            let done = mysql_execute_command(thd, protocol, &text, parsed, true, params);
+            thd.is_resolved_again = again;
+            done
+        }
         Err(reported) => Err(reported),
     };
     thd.set_db(saved_db);

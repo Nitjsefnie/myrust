@@ -28,6 +28,19 @@ impl NameResolver for Lex {
         Ok(block.all_tables_map())
     }
 
+    fn in_condition(&self) -> bool {
+        self[self.current()].resolve_place == ResolvePlace::Condition
+    }
+
+    fn is_where_cond(&self, item: ItemId) -> bool {
+        self[self.current()].where_cond == Some(item)
+    }
+
+    fn is_outer_field(&self, items: &Items, field: ItemId) -> bool {
+        matches!(&items[items.real_item(field)].kind, ItemKind::Field(f)
+            if f.table.is_some_and(|t| self.is_inner_table_of_outer_join(t)))
+    }
+
     fn assigns_variable(&self, items: &Items, name: &[u8]) -> bool {
         self.set_var_list.iter().any(|&id| match &items[id].kind {
             ItemKind::Func(f) => {
@@ -598,7 +611,7 @@ impl Resolver<'_> {
             let name = base.item_name.clone();
             *base = from;
             base.item_name = name;
-            if is_values_function {
+            if is_values_function && !self.thd.is_resolved_again {
                 let args = [
                     "VALUES function".into(),
                     "an alias (INSERT INTO ... VALUES (...) AS alias) and replace VALUES(col) in the ON DUPLICATE KEY \
