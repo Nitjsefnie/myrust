@@ -4,7 +4,7 @@
 //! What a password must have. The component and the older plugin are two installations of the same: each has its variables.
 
 use crate::{Component, Parts};
-use error_log::{WARNING_LEVEL, log_err};
+use error_log::{WARNING_LEVEL, log_message, log_plugin_message};
 use errors::*;
 use mysys::my_systime::localtime_r;
 use parking_lot::RwLock;
@@ -76,6 +76,7 @@ struct Installation {
     policy: &'static CellU64,
     dictionary_file: &'static CellStr,
     dictionary: RwLock<Dictionary>,
+    is_plugin: bool,
 }
 
 struct Dictionary {
@@ -93,6 +94,7 @@ static OF_COMPONENT: Installation = Installation {
     policy: &COMPONENT_VARIABLES.policy,
     dictionary_file: &COMPONENT_VARIABLES.dictionary_file,
     dictionary: RwLock::new(Dictionary::NONE),
+    is_plugin: false,
 };
 
 static OF_PLUGIN: Installation = Installation {
@@ -105,6 +107,7 @@ static OF_PLUGIN: Installation = Installation {
     policy: &PLUGIN_VARIABLES.policy,
     dictionary_file: &PLUGIN_VARIABLES.dictionary_file,
     dictionary: RwLock::new(Dictionary::NONE),
+    is_plugin: true,
 };
 
 pub static COMPONENT: Component = Component {
@@ -247,6 +250,14 @@ impl Installation {
         self.readjust_length();
     }
 
+    /// A warning in the log: the two have some messages of their own.
+    fn warn(&self, of_component: u32, of_plugin: u32, args: &[Arg]) {
+        match self.is_plugin {
+            true => log_plugin_message(WARNING_LEVEL, of_plugin, "validate_password", args),
+            false => log_message(WARNING_LEVEL, of_component, "Server", args),
+        }
+    }
+
     fn last_parsed(&self) -> Value {
         Value::Str(Str::from(self.dictionary.read().last_parsed.as_bytes()))
     }
@@ -271,17 +282,20 @@ impl Installation {
     fn read_dictionary_file(&self) {
         let Some(file) = self.dictionary_file.get() else {
             if self.policy.get() == STRONG {
-                log_err!(WARNING_LEVEL, ER_VALIDATE_PWD_STRONG_POLICY_DICT_FILE_UNSPECIFIED);
+                let of_component = ER_VALIDATE_PWD_STRONG_POLICY_DICT_FILE_UNSPECIFIED;
+                self.warn(of_component, ER_VALIDATE_PWD_DICT_FILE_NOT_SPECIFIED, &[]);
             }
             return self.activate(BTreeSet::new());
         };
         let path = String::from_utf8_lossy(&file).into_owned();
         let Ok(file) = std::fs::File::open(path) else {
-            log_err!(WARNING_LEVEL, ER_VALIDATE_PWD_DICT_FILE_OPEN_FAILED);
+            let of_component = ER_VALIDATE_PWD_DICT_FILE_OPEN_FAILED;
+            self.warn(of_component, ER_VALIDATE_PWD_DICT_FILE_NOT_LOADED, &[]);
             return;
         };
         if file.metadata().is_ok_and(|m| m.len() > MAX_DICTIONARY_FILE_LENGTH) {
-            log_err!(WARNING_LEVEL, ER_VALIDATE_PWD_DICT_FILE_TOO_BIG);
+            let code = ER_VALIDATE_PWD_DICT_FILE_TOO_BIG;
+            self.warn(code, code, &[]);
             return;
         }
         let mut words = BTreeSet::new();
@@ -317,7 +331,8 @@ impl Installation {
         ];
         let least = counts.iter().fold(0i32, |sum, count| sum.wrapping_add(count.get()));
         if self.length.get() < least {
-            log_err!(WARNING_LEVEL, ER_VALIDATE_PWD_LENGTH_CHANGED, least);
+            let code = ER_VALIDATE_PWD_LENGTH_CHANGED;
+            self.warn(code, code, &[least.into()]);
             self.length.set(least);
         }
     }

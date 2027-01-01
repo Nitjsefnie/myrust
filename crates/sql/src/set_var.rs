@@ -374,8 +374,15 @@ fn value_of_item(resolver: &mut Resolver, item: ItemId) -> Result<SetValue, Repo
         CachedValue::Decimal(v) => SetValue::Decimal(mysys::my_decimal::my_decimal2double(&v)),
         CachedValue::String(s) => SetValue::Str(s.as_bytes().to_vec()),
         CachedValue::Json(ref v) => SetValue::Str(item::json_text(v)),
+        // Its `result_type` is that of a text.
         CachedValue::Date(_) | CachedValue::Time(_) | CachedValue::Datetime(_) => {
-            return Err(resolver.not_supported("SET to a date or time"));
+            let mut text = item::Buf::new();
+            let is_null = resolver.eval(|cx| Ok(cx.val_str(item, &mut text)?.is_none()))?;
+            resolver.thd.check_error()?;
+            match is_null {
+                true => SetValue::Null,
+                false => SetValue::Str(text.as_bytes().to_vec()),
+            }
         }
     })
 }

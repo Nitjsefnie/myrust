@@ -424,8 +424,9 @@ impl SetVar {
 /// key cache that it is a part of.
 pub fn find_tracked(thd: &mut Thd, name: &[u8]) -> Result<(String, &'static SysVar), Reported> {
     let (cache, plain) = match name.iter().position(|&c| c == b'.') {
-        Some(dot) => (&name[..dot], &name[dot + 1..]),
-        None => (&b""[..], name),
+        // The name of a component's variable has two parts itself.
+        Some(dot) if find_sys_var(name).is_none() => (&name[..dot], &name[dot + 1..]),
+        _ => (&b""[..], name),
     };
     let is_keycache = |v: &&SysVar| cache.is_empty() || KEY_CACHE_VARIABLES.contains(&v.name);
     let Some(var) = find_sys_var(plain).filter(is_keycache) else {

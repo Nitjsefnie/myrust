@@ -5,7 +5,7 @@
 //! its variables and its own list of the accounts.
 
 use crate::{Component, Parts};
-use error_log::{WARNING_LEVEL, log_text};
+use error_log::{WARNING_LEVEL, log_plugin_message};
 use errors::{ER_CONNECTION_CONTROL_VARIABLE_REGISTRATION_FAILED, ER_SERVER_WARN_DEPRECATED};
 use parking_lot::RwLock;
 use perfschema::{LoadableTable, Row, StateTable, add_table, remove_table, text};
@@ -132,7 +132,11 @@ pub static PLUGIN: Parts = Parts {
         }),
     ],
     init: |_| {
-        warn_of_plugin();
+        let args = [
+            "connection_control plugin".into(),
+            "component_connection_control".into(),
+        ];
+        log_plugin_message(WARNING_LEVEL, ER_SERVER_WARN_DEPRECATED, "CONNECTION_CONTROL", &args);
         CONNECTION_EVENTS.register("CONNECTION_CONTROL", |thd, status| {
             OF_PLUGIN.notify_event(thd, status);
         });
@@ -279,11 +283,4 @@ impl Installation {
         }
         waits
     }
-}
-
-/// `my_plugin_log_message`
-fn warn_of_plugin() {
-    let text = "Plugin CONNECTION_CONTROL reported: ''connection_control plugin' is deprecated and will be removed in a future \
-                release. Please use component_connection_control instead'";
-    log_text(WARNING_LEVEL, ER_SERVER_WARN_DEPRECATED, "Server", text.into());
 }

@@ -77,6 +77,29 @@ fn plugin_of(thd: &mut Thd, name: &[u8]) -> Result<&'static plugins::Plugin, Rep
     plugins::find(name).ok_or_else(|| thd.my_error(ER_PLUGIN_IS_NOT_LOADED, &[name.into()]))
 }
 
+/// What `set_and_validate_user_attributes` asks of an account for which the statement does nothing: there already, or not there.
+/// `is_noop`: CREATE USER IF NOT EXISTS, which takes any password.
+fn validate_unused(thd: &mut Thd, user: &LexUser, is_noop: bool) -> Result<(), Reported> {
+    let auth = &user.first_factor_auth_info;
+    let (by_password, by_text) = (auth.uses_identified_by_clause, auth.uses_authentication_string_clause);
+    if is_noop && !by_password && !by_text {
+        return Ok(());
+    }
+    let name = match auth.uses_identified_with_clause {
+        true => auth.plugin.to_vec(),
+        false => default_plugin(),
+    };
+    let plugin = plugin_of(thd, &name)?;
+    let text = auth.auth.as_ref().map(|a| a.to_vec()).unwrap_or_default();
+    if by_text && !(plugin.validate_authentication_string)(&text) {
+        return Err(thd.my_error(ER_PASSWORD_FORMAT, &[]));
+    }
+    if by_password && !is_noop && !auth.has_password_generator {
+        validate_password_policy(thd, &text)?;
+    }
+    Ok(())
+}
+
 /// `set_and_validate_user_attributes`: what the clauses about the password come to. `old` is the account, if it is there.
 fn validate_attributes(
     thd: &mut Thd,
@@ -445,6 +468,7 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
                 continue;
             }
             if acl.find_user(id).is_some() || tables.has_account(thd, id)? {
+                validate_unused(thd, user, stmt.if_exists)?;
                 if stmt.if_exists {
                     let mut name = Vec::new();
                     log_user(thd, &mut name, id, None);
@@ -525,6 +549,7 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
         let (mut wrong, mut made_up) = (Vec::new(), Vec::new());
         for (user, id) in stmt.users.iter().zip(&ids) {
             let Some(old) = acl.find_user(id).cloned() else {
+                validate_unused(thd, user, false)?;
                 if stmt.if_exists {
                     let mut name = Vec::new();
                     log_user(thd, &mut name, id, None);
