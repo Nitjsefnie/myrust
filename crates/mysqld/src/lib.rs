@@ -219,6 +219,10 @@ fn start_and_serve(
         log_err!(SYSTEM_LEVEL, code);
     }
     early.map_err(|_| Exit::ABORT)?;
+    if GLOBAL.ssl_fips_mode.get() != 0 && !is_help_or_validate_option() {
+        log_err!(ERROR_LEVEL, ER_SSL_FIPS_MODE_ERROR, "there is no FIPS provider");
+        return Err(Exit::ABORT);
+    }
     if !OPT.validate_config.get() {
         adjust_related_options();
     }
@@ -320,6 +324,16 @@ fn start_and_serve(
         port,
         &comment
     );
+    if let Some(address) = GLOBAL.admin_address.get().filter(|_| !GLOBAL.skip_networking.get()) {
+        let (address, port) = (text_of(Some(address)), GLOBAL.admin_port.get());
+        log_err!(
+            SYSTEM_LEVEL,
+            ER_SERVER_STARTUP_ADMIN_INTERFACE,
+            &address,
+            port,
+            &comment
+        );
+    }
     signal_parent(true);
     connection::connection_event_loop(listener, server);
     Ok(())
@@ -551,7 +565,13 @@ fn init_character_sets() -> Result<(), Exit> {
     use session::charset::*;
     let charset = |cell: &session::sys_vars::CellStr| {
         let name = text_of(cell.get());
-        get_charset_by_csname(name.as_bytes()).ok_or_else(|| {
+        // `utf8_alias_lookup`: which of the two it means is a matter of a session.
+        let is_alias = name.eq_ignore_ascii_case("utf8");
+        if is_alias {
+            log_err!(ERROR_LEVEL, ER_INVALID_SERVER_OPTION_CHARSET);
+        }
+        let found = get_charset_by_csname(name.as_bytes()).filter(|_| !is_alias);
+        found.ok_or_else(|| {
             log_err!(ERROR_LEVEL, ER_FAILED_TO_FIND_CHARSET_NAME, &name);
             Exit::ABORT
         })
@@ -559,7 +579,11 @@ fn init_character_sets() -> Result<(), Exit> {
     let mut default = charset(&OPT.character_set_server)?;
     if OPT.collation_server.get().is_some() {
         let name = text_of(OPT.collation_server.get());
-        let Some(collation) = get_charset_by_name(name.as_bytes()) else {
+        let is_alias = name.get(..5).is_some_and(|n| n.eq_ignore_ascii_case("utf8_"));
+        if is_alias {
+            log_err!(ERROR_LEVEL, ER_INVALID_SERVER_OPTION_COLLATION, &name);
+        }
+        let Some(collation) = get_charset_by_name(name.as_bytes()).filter(|_| !is_alias) else {
             log_err!(ERROR_LEVEL, ER_FAILED_TO_FIND_COLLATION_NAME, &name);
             return Err(Exit::ABORT);
         };

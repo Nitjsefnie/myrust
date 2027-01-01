@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_ACCEPT_RETRY: u32 = 10;
+const MYSQL_ADMIN_PORT: u32 = 33062;
 
 fn errno(e: &io::Error) -> i32 {
     e.raw_os_error().unwrap_or(0)
@@ -86,9 +87,17 @@ impl AsRawFd for Socket {
     }
 }
 
+/// `check_admin_address_has_valid_value`: one address, which does not stand for all of them.
+fn admin_address(text: &str) -> Option<BindAddress> {
+    parse_address_string(text).filter(|at| !check_address_is_wildcard(&at.address))
+}
+
 /// `Mysqld_socket_listener`
 pub struct MysqldSocketListener {
+    /// The admin interface is first, unless it has a thread of its own.
     sockets: Vec<Socket>,
+    admin_interface: Option<Socket>,
+    admin_is_first: bool,
     unix_sockname: Option<String>,
     /// Whoever writes to the other end stops the server.
     abort: UnixStream,
@@ -270,16 +279,29 @@ impl MysqldSocketListener {
             log_err!(ERROR_LEVEL, ER_INVALID_VALUE_OF_BIND_ADDRESSES, &list);
             return Err(Logged);
         };
-        let mut open = |at: BindAddress, port: u32| {
-            let socket = listen_tcp(&at, port, backlog)?;
-            sockets.push(Socket::Tcp(socket));
-            Ok(())
-        };
+        let (mut admin_interface, mut admin_is_first) = (None, false);
         if networking {
+            if let Some(text) = GLOBAL.admin_address.get() {
+                let text = text_of(Some(text));
+                let Some(at) = admin_address(&text) else {
+                    log_err!(ERROR_LEVEL, ER_INVALID_ADMIN_ADDRESS, &text);
+                    return Err(Logged);
+                };
+                if GLOBAL.admin_port.get() == 0 {
+                    GLOBAL.admin_port.set(MYSQL_ADMIN_PORT);
+                }
+                let socket = Socket::Tcp(listen_tcp(&at, GLOBAL.admin_port.get(), backlog)?);
+                admin_is_first = !GLOBAL.create_admin_listener_thread.get();
+                if admin_is_first {
+                    sockets.push(socket);
+                } else {
+                    admin_interface = Some(socket);
+                }
+            }
             let port = GLOBAL.port.get();
             if port != 0 {
                 for at in addresses {
-                    open(at, port)?;
+                    sockets.push(Socket::Tcp(listen_tcp(&at, port, backlog)?));
                 }
             }
         }
@@ -289,7 +311,7 @@ impl MysqldSocketListener {
             sockets.push(Socket::Unix(listen_unix(&name, backlog)?));
             unix_sockname = Some(name);
         }
-        for socket in &sockets {
+        for socket in sockets.iter().chain(&admin_interface) {
             let _ = match socket {
                 Socket::Tcp(s) => s.set_nonblocking(true),
                 Socket::Unix(s) => s.set_nonblocking(true),
@@ -301,17 +323,33 @@ impl MysqldSocketListener {
         })?;
         Ok(MysqldSocketListener {
             sockets,
+            admin_interface,
+            admin_is_first,
             unix_sockname,
             abort,
             abort_handle: Arc::new(handle),
         })
     }
 
+    /// Whether the admin interface waits for a thread of its own (`--create-admin-listener-thread`).
+    pub fn has_separate_admin_interface(&self) -> bool {
+        self.admin_interface.is_some()
+    }
+
     /// `listen_for_connection_event`: the next client; `None` when the server stops.
     pub fn accept(&self) -> Option<SocketVio> {
+        self.accept_from(&self.sockets, self.admin_is_first)
+    }
+
+    /// `handle_admin_socket`: the same for the admin interface with a thread of its own.
+    pub fn accept_admin(&self) -> Option<SocketVio> {
+        self.accept_from(self.admin_interface.as_slice(), true)
+    }
+
+    fn accept_from(&self, sockets: &[Socket], admin_is_first: bool) -> Option<SocketVio> {
         loop {
             let mut fds = vec![self.abort.as_raw_fd()];
-            fds.extend(self.sockets.iter().map(AsRawFd::as_raw_fd));
+            fds.extend(sockets.iter().map(AsRawFd::as_raw_fd));
             let ready = match sys::poll_readable(&fds) {
                 Ok(ready) => ready,
                 Err(e) => {
@@ -323,8 +361,9 @@ impl MysqldSocketListener {
                 }
             };
             for i in ready {
-                let from = &self.sockets[i.checked_sub(1)?];
-                match accept_connection(from).and_then(SocketVio::new) {
+                let i = i.checked_sub(1)?;
+                let is_admin = admin_is_first && i == 0;
+                match accept_connection(&sockets[i]).and_then(|s| SocketVio::new(s, is_admin)) {
                     Ok(vio) => return Some(vio),
                     // Another client may have been faster to leave than we to accept.
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -374,10 +413,14 @@ enum Stream {
 }
 
 /// `Vio` on a socket.
-pub struct SocketVio(Arc<Stream>);
+pub struct SocketVio {
+    stream: Arc<Stream>,
+    /// `Channel_info::is_admin_connection`: the client came in by the admin interface.
+    pub is_admin_connection: bool,
+}
 
 impl SocketVio {
-    fn new(stream: Stream) -> io::Result<SocketVio> {
+    fn new(stream: Stream, is_admin_connection: bool) -> io::Result<SocketVio> {
         match &stream {
             Stream::Tcp(s) => {
                 s.set_nonblocking(false)?;
@@ -385,12 +428,15 @@ impl SocketVio {
             }
             Stream::Unix(s) => s.set_nonblocking(false)?,
         }
-        Ok(SocketVio(Arc::new(stream)))
+        Ok(SocketVio {
+            stream: Arc::new(stream),
+            is_admin_connection,
+        })
     }
 
     /// `vio_peer_addr`: address and port of the client; `None` for the Unix socket.
     pub fn peer_addr(&self) -> Option<io::Result<(String, u16)>> {
-        match &*self.0 {
+        match &*self.stream {
             Stream::Tcp(s) => Some(s.peer_addr().map(|a| (a.ip().to_canonical().to_string(), a.port()))),
             Stream::Unix(_) => None,
         }
@@ -399,42 +445,42 @@ impl SocketVio {
 
 impl Vio for SocketVio {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match &*self.0 {
+        match &*self.stream {
             Stream::Tcp(s) => (&mut &*s).read(buf),
             Stream::Unix(s) => (&mut &*s).read(buf),
         }
     }
 
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &*self.0 {
+        match &*self.stream {
             Stream::Tcp(s) => (&mut &*s).write(buf),
             Stream::Unix(s) => (&mut &*s).write(buf),
         }
     }
 
     fn set_read_timeout(&mut self, timeout: Option<Duration>) {
-        let _ = match &*self.0 {
+        let _ = match &*self.stream {
             Stream::Tcp(s) => s.set_read_timeout(timeout),
             Stream::Unix(s) => s.set_read_timeout(timeout),
         };
     }
 
     fn set_write_timeout(&mut self, timeout: Option<Duration>) {
-        let _ = match &*self.0 {
+        let _ = match &*self.stream {
             Stream::Tcp(s) => s.set_write_timeout(timeout),
             Stream::Unix(s) => s.set_write_timeout(timeout),
         };
     }
 
     fn vio_type(&self) -> VioType {
-        match &*self.0 {
+        match &*self.stream {
             Stream::Tcp(_) => VioType::TcpIp,
             Stream::Unix(_) => VioType::Socket,
         }
     }
 
     fn shutdown_fn(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let stream = self.0.clone();
+        let stream = self.stream.clone();
         Arc::new(move || {
             let _ = match &*stream {
                 Stream::Tcp(s) => s.shutdown(Shutdown::Both),

@@ -69,9 +69,26 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
         log_err!(ERROR_LEVEL, ER_CANT_CREATE_INTERRUPT_THREAD, errno, errno);
         return;
     }
-    while let Some(vio) = listener.accept() {
-        process_new_connection(vio, server);
-    }
+    thread::scope(|scope| {
+        if listener.has_separate_admin_interface() {
+            let admin = || {
+                while let Some(vio) = listener.accept_admin() {
+                    process_new_connection(vio, server);
+                }
+            };
+            let admin = move || psi::run_thread("thread/sql/admin_interface", admin);
+            if let Err(e) = thread::Builder::new()
+                .name("con_admin".into())
+                .spawn_scoped(scope, admin)
+            {
+                log_err!(ERROR_LEVEL, ER_CANT_CREATE_ADMIN_THREAD, e.raw_os_error().unwrap_or(0));
+                return;
+            }
+        }
+        while let Some(vio) = listener.accept() {
+            process_new_connection(vio, server);
+        }
+    });
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_START);
     drop(listener);
     log_err!(INFORMATION_LEVEL, ER_DEPART_WITH_GRACE, THD_MANAGER.get_thd_count());
@@ -83,10 +100,11 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_END);
 }
 
-/// `check_and_incr_conn_count`: one more than `max_connections` may come in, which has to be an administrator.
-fn check_and_incr_conn_count() -> bool {
+/// `check_and_incr_conn_count`: one more than `max_connections` may come in, which has to be an administrator, and all by the
+/// admin interface.
+fn check_and_incr_conn_count(is_admin_connection: bool) -> bool {
     let count = &GLOBAL_STATUS.connection_count;
-    if count.get() > GLOBAL.max_connections.get() {
+    if count.get() > GLOBAL.max_connections.get() && !is_admin_connection {
         return false;
     }
     count.add(1);
@@ -97,14 +115,14 @@ fn check_and_incr_conn_count() -> bool {
 fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
     let thread_id = THD_MANAGER.get_new_thread_id();
     let shared = Arc::new(ThdShared::new(thread_id));
-    let peer = vio.peer_addr();
+    let (peer, is_admin_connection) = (vio.peer_addr(), vio.is_admin_connection);
     shared.data().active_vio = Some(vio.shutdown_fn());
     let mut protocol = Protocol::new(Net::new(Some(Box::new(vio)), shared.clone()));
     let refuse = |protocol: &mut Protocol, code: u32, text: &[u8]| {
         let _ = protocol.net.send_error(code, text);
         THD_MANAGER.release_thread_id(thread_id);
     };
-    if !check_and_incr_conn_count() {
+    if !check_and_incr_conn_count(is_admin_connection) {
         return refuse(&mut protocol, ER_CON_COUNT_ERROR, &error!(ER_CON_COUNT_ERROR));
     }
     let own_server = server.clone();
@@ -117,6 +135,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
         // One statement that fails unforeseen ends its session, not the server.
         let done = catch_unwind(AssertUnwindSafe(|| {
             let mut thd = Thd::from_shared(own_shared.clone());
+            thd.is_admin_connection = is_admin_connection;
             handle_connection(&mut thd, &mut protocol, peer, &own_server);
         }));
         if done.is_err() {

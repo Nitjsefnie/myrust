@@ -257,6 +257,8 @@ pub struct Thd {
     query: Option<Arc<[u8]>>,
     /// `is_fatal_error`: the statement cannot go on, and no handler of a stored program catches the error.
     pub is_fatal_error: bool,
+    /// The client came in by the admin interface (`--admin-address`).
+    pub is_admin_connection: bool,
     /// `ROW_COUNT()`
     pub row_count_func: i64,
     /// `current_found_rows`, and `previous_found_rows`, which FOUND_ROWS() shows: of the statement before.
@@ -385,6 +387,7 @@ impl Thd {
             db: None,
             query: None,
             is_fatal_error: false,
+            is_admin_connection: false,
             row_count_func: 0,
             current_found_rows: 0,
             previous_found_rows: 0,

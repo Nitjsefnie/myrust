@@ -105,6 +105,16 @@ pub fn fix_paths(hostname: &str) -> Result<(), Exit> {
     // init_tmpdir: a list with `:` between its parts.
     let tmpdir = given(&GLOBAL.tmpdir).or(std::env::var("TMPDIR").ok().filter(|d| !d.is_empty()));
     let tmpdir = tmpdir.unwrap_or("/tmp".into());
+    for dir in tmpdir.split(':').map(cleanup_dirname) {
+        if let Err(e) = fs::metadata(&dir) {
+            let (errno, text) = (e.raw_os_error().unwrap_or(0), my_strerror(&e));
+            eprintln!(
+                "{}: Can't get stat of '{dir}' (OS errno {errno} - {text})",
+                program_name()
+            );
+            return Err(Exit::ABORT);
+        }
+    }
     if given(&GLOBAL.tmpdir).is_none() {
         set_text(&GLOBAL.tmpdir, &tmpdir);
     }

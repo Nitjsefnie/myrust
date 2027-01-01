@@ -77,7 +77,11 @@ pub fn acl_authenticate(
     enter_account(thd, protocol, account.as_ref())?;
     // check_restrictions_for_com_connect_command
     let ctx = &thd.security_ctx;
-    let admin = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
+    let service = ctx.has_global_grant("SERVICE_CONNECTION_ADMIN");
+    if thd.is_admin_connection && !service {
+        return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["SERVICE_CONNECTION_ADMIN".into()]));
+    }
+    let admin = service || ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
     if !admin && GLOBAL_STATUS.connection_count.get() > GLOBAL.max_connections.get() {
         return Err(thd.my_error(ER_CON_COUNT_ERROR, &[]));
     }
