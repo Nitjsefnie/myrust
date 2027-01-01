@@ -5,14 +5,44 @@
 use crate::db0err::*;
 use crate::dict0dict::*;
 use crate::dict0sdi::DICT_SDI_TABLE_ID_BASE;
+use crate::row0ins::check_trees_writable;
 use crate::row0undo::*;
 use crate::trx0rec::*;
 use crate::trx0sys::*;
 use crate::trx0trx::*;
 use crate::trx0undo::*;
 use crate::univ::*;
+use std::collections::BTreeSet;
 
 impl trx_t {
+    /// A table that the transaction has changed and whose changes cannot be undone here. To be asked before a rollback, which has no
+    /// way back.
+    pub fn table_not_undoable(&self) -> DbResult<Option<table_id_t>> {
+        let p = &self.rsegs[M_REDO];
+        let mut seen = BTreeSet::new();
+        for (undo, is_insert) in [(&p.insert_undo, true), (&p.update_undo, false)] {
+            let Some(undo) = undo else { continue };
+            let mut at = undo.top;
+            while let Some((page_no, offset, _)) = at {
+                let roll_ptr = trx_undo_build_roll_ptr(RollPtr {
+                    is_insert,
+                    undo_space_num: undo_id2num(undo.space),
+                    page_no,
+                    offset,
+                });
+                let id = trx_undo_rec_get_pars(&trx_undo_get_undo_rec_low(roll_ptr, false)?)?.table_id;
+                if seen.insert(id) {
+                    match dict_sys().open_on_id(id) {
+                        Ok(table) if table.as_ref().is_none_or(|t| check_trees_writable(t).is_ok()) => {}
+                        _ => return Ok(Some(id)),
+                    }
+                }
+                at = trx_undo_get_prev_rec(undo, page_no, offset)?;
+            }
+        }
+        Ok(None)
+    }
+
     /// The table of the last undo record
     fn top_table_id(&self) -> DbResult<Option<table_id_t>> {
         let p = &self.rsegs[M_REDO];
@@ -158,6 +188,12 @@ impl trx_t {
     }
 }
 
+/// A transaction that cannot be rolled back, and the table that is the reason
+pub struct stuck_trx_t {
+    pub trx: trx_t,
+    pub table_id: table_id_t,
+}
+
 /// Rolls back what a crash interrupted in the dictionary's own tables and in the documents beside the tables: before anybody reads the
 /// dictionary to write it again. The others stay in `found`, since their tables are known only then.
 pub fn trx_rollback_dictionary(found: &mut Vec<trx_t>) -> DbResult<()> {
@@ -175,15 +211,32 @@ pub fn trx_rollback_dictionary(found: &mut Vec<trx_t>) -> DbResult<()> {
 }
 
 /// `trx_rollback_or_clean_recovered`: rolls back what a crash interrupted. Tables come from `dict_sys`, whose loader has to
-/// be there. The prepared transactions stay, and are returned.
-pub fn trx_rollback_or_clean_recovered(found: Vec<trx_t>) -> DbResult<Vec<trx_t>> {
-    let mut prepared = Vec::new();
-    for mut trx in found {
+/// be there. The prepared transactions stay, and are returned, and so are those that only MySQL can roll back.
+pub fn trx_rollback_or_clean_recovered(found: Vec<trx_t>) -> DbResult<(Vec<trx_t>, Vec<stuck_trx_t>)> {
+    let (mut prepared, mut stuck) = (Vec::new(), Vec::new());
+    let mut found = found.into_iter();
+    while let Some(mut trx) = found.next() {
         if trx.state() == TRX_STATE_PREPARED {
             prepared.push(trx);
-        } else {
-            trx.rollback()?;
+            continue;
+        }
+        match trx.table_not_undoable().and_then(|table| match table {
+            None => trx.rollback().map(|()| None),
+            stuck => Ok(stuck),
+        }) {
+            Ok(None) => {}
+            Ok(Some(table_id)) => stuck.push(stuck_trx_t { trx, table_id }),
+            Err(e) => {
+                eprintln!(
+                    "InnoDB: rollback of transaction {} in table {:?}: {e}",
+                    trx.id,
+                    trx.top_table_id()
+                );
+                let others = prepared.into_iter().chain(stuck.into_iter().map(|s| s.trx));
+                others.chain([trx]).chain(found).for_each(|mut trx| trx.forget());
+                return Err(e);
+            }
         }
     }
-    Ok(prepared)
+    Ok((prepared, stuck))
 }

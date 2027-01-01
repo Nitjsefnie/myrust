@@ -246,13 +246,29 @@ impl InnobaseHton {
         find: impl Fn(table_id_t) -> Option<Arc<DdTable>> + Send + Sync + 'static,
     ) -> DbResult<()> {
         crate::vcol::init();
+        let find = Arc::new(find);
+        let found = find.clone();
         dict_sys().set_loader(Some(Box::new(move |id| {
-            find(id).map(|t| open_table_or_partition(&t, id)).transpose()
+            found(id).map(|t| open_table_or_partition(&t, id)).transpose()
         })));
+        let keep = |srv: &mut srv_t, trx: trx_t, table_id| {
+            let name = find(table_id).map_or(format!("number {table_id}"), |t| format!("{}.{}", t.schema_ref, t.name));
+            let text = format!(
+                "InnoDB: a transaction that was open when the server ended has changed the table {name}. This server cannot undo \
+                 that, because of an index or a format of the table. The transaction stays as it is, with its locks, until MySQL \
+                 starts on this data directory and rolls it back."
+            );
+            log_err!(ERROR_LEVEL, ER_LOG_PRINTF_MSG, &text);
+            srv.keep(trx);
+        };
         let mut srv = self.srv.lock();
         let Some(srv) = &mut *srv else { return Ok(()) };
         dict_persist_load(&srv.recovery.metadata)?;
-        for mut trx in srv.rollback_recovered(cfg)? {
+        let (prepared, stuck) = srv.rollback_recovered(cfg)?;
+        for stuck in stuck {
+            keep(srv, stuck.trx, stuck.table_id);
+        }
+        for mut trx in prepared {
             match trx
                 .xid()
                 .filter(|x| !x.data.starts_with(MYSQL_XID_PREFIX))
@@ -262,7 +278,10 @@ impl InnobaseHton {
                 // What the server itself has prepared is as the binary log has it.
                 None => match trx.xid().and_then(server_xid_number) {
                     Some(n) if COMMITTED_XIDS.get().is_some_and(|all| all.contains(&n)) => trx.commit()?,
-                    _ => trx.rollback()?,
+                    _ => match trx.table_not_undoable()? {
+                        Some(table_id) => keep(srv, trx, table_id),
+                        None => trx.rollback()?,
+                    },
                 },
             }
         }
@@ -754,6 +773,10 @@ impl Handlerton for InnobaseHton {
         if let Some(id) = implicit_tablespace(t) {
             DictionaryClient::drop(thd, Kind::Tablespace, id);
         }
+        for aux in fts_tables(thd, t)? {
+            self.delete_table(thd, name, &*aux)?;
+            DictionaryClient::drop(thd, Kind::AbstractTable, aux.id);
+        }
         match open_dict_table(t) {
             Ok(table) if table.is_temporary() => dict_drop_table(&table).map_err(convert_error),
             Ok(table) => {
@@ -799,6 +822,18 @@ impl Handlerton for InnobaseHton {
         let name = space_name(&path);
         if !table.is_temporary() {
             let _ = dict_stats_rename_table(&table.name, Some(&name));
+        }
+        // `fts_rename_aux_tables`: they are in the database of their table.
+        if let Some(to_def) = dd_to.downcast_ref::<DdTable>().filter(|to| to.schema_id != t.schema_id) {
+            let (schema_id, schema_ref) = (to_def.schema_id, to_def.schema_ref.clone());
+            let beside =
+                |path: &str, name: &str| format!("{}/{name}", path.rsplit_once('/').map_or(".", |(dir, _)| dir));
+            for aux in fts_tables(thd, t)? {
+                let mut new = DdTable::clone(&aux);
+                (new.schema_id, new.schema_ref) = (schema_id, schema_ref.clone());
+                self.rename_table(thd, &beside(from, &aux.name), &beside(to, &aux.name), &*aux, &mut new)?;
+                DictionaryClient::update(thd, Arc::new(new));
+            }
         }
         // `dd_tablespace_rename`
         if let Some(id) = implicit_tablespace(t)
@@ -854,6 +889,13 @@ impl Handlerton for InnobaseHton {
     fn second_phase_xa(&self, xid: &XaXid, commits: bool) -> Option<HaResult<()>> {
         let mut prepared = self.prepared.lock();
         let at = prepared.iter().position(|(x, _)| x == xid)?;
+        if !commits {
+            match prepared[at].1.table_not_undoable() {
+                Ok(None) => {}
+                Ok(Some(_)) => return Some(Err(HaError::UNSUPPORTED)),
+                Err(e) => return Some(Err(convert_error(e))),
+            }
+        }
         let (_, mut trx) = prepared.remove(at);
         drop(prepared);
         let done = if commits { trx.commit() } else { trx.rollback() };
@@ -981,6 +1023,16 @@ pub(crate) fn check_index_names(thd: &mut Thd, t: &DdTable) -> HaResult<()> {
     thd.push_warning_text(Severity::Warning, ER_WRONG_NAME_FOR_INDEX, text.into_bytes());
     let _ = thd.my_error(ER_WRONG_NAME_FOR_INDEX, &[innobase_index_reserve_name.into()]);
     Err(HaError::GENERIC)
+}
+
+/// The auxiliary tables of its FULLTEXT indexes, which only the engine sees (`fts_get_table_name`)
+fn fts_tables(thd: &mut Thd, t: &DdTable) -> HaResult<Vec<Arc<DdTable>>> {
+    if !t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) && !t.columns.iter().any(|c| c.name == FTS_DOC_ID)
+    {
+        return Ok(Vec::new());
+    }
+    let prefix = format!("fts_{:016x}_", t.se_private_id);
+    DictionaryClient::fetch_tables_hidden_by_se(thd, t.schema_id, &prefix).map_err(|_| HaError::GENERIC)
 }
 
 /// `fts_is_aux_table_name`: `fts_`, the number of a table, and what the table is for, or the number of an index and its part.

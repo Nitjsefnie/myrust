@@ -346,15 +346,20 @@ impl srv_t {
     }
 
     /// Rolls back what a crash interrupted, and begins to purge. Before it `dict_sys` has to be able to find tables. Returns
-    /// the transactions that were prepared: their fate is the binary log's or a coordinator's.
-    pub fn rollback_recovered(&mut self, cfg: &srv_config_t) -> DbResult<Vec<trx_t>> {
-        let prepared = trx_rollback_or_clean_recovered(std::mem::take(&mut self.recovered))?;
+    /// the transactions that were prepared, whose fate is the binary log's or a coordinator's, and those that cannot be rolled back.
+    pub fn rollback_recovered(&mut self, cfg: &srv_config_t) -> DbResult<(Vec<trx_t>, Vec<stuck_trx_t>)> {
+        let found = trx_rollback_or_clean_recovered(std::mem::take(&mut self.recovered))?;
         if cfg.purge {
             let thread = srv_purge_thread::start().map_err(|e| os_file_error(&e))?;
             self.purge = Some(thread);
             self.stats = Some(dict_stats_thread::start().map_err(|e| os_file_error(&e))?);
         }
-        Ok(prepared)
+        Ok(found)
+    }
+
+    /// Leaves a transaction as it is for the next start of a server.
+    pub fn keep(&mut self, trx: trx_t) {
+        self.recovered.push(trx);
     }
 
     /// How many transactions [`Self::rollback_recovered`] would find

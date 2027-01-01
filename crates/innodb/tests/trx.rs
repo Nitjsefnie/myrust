@@ -10,6 +10,7 @@ use common::pages::random;
 use common::rows::*;
 use common::tree::validate;
 use innodb::db0err::*;
+use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::*;
 use innodb::fil0fil::*;
 use innodb::log0log::*;
@@ -150,6 +151,17 @@ fn rollback_purge_and_crash() {
         srv.crash();
         srv = dir.start();
         fil_ibd_open(50, "t/rows50", "./t/rows50.ibd").unwrap();
+        if round == 1 {
+            // A table that only MySQL can change: its transaction waits for the next start.
+            dict_sys().set_loader(Some(Box::new(|_| Err(dberr_t::DB_UNSUPPORTED))));
+            let (_, mut stuck) = srv.rollback_recovered(&dir.cfg).unwrap();
+            let only = stuck.pop().unwrap();
+            assert!(stuck.is_empty() && only.table_id == 50);
+            srv.keep(only.trx);
+            srv.shutdown().unwrap();
+            srv = dir.start();
+            fil_ibd_open(50, "t/rows50", "./t/rows50.ibd").unwrap();
+        }
         t = rows_table(50, roots, false);
         assert_eq!(srv.n_recovered(), 1);
         srv.rollback_recovered(&dir.cfg).unwrap();

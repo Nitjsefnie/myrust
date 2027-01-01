@@ -36,6 +36,10 @@ pub const DICT_TF_POS_SHARED_SPACE: u32 = 7;
 pub const DICT_TF_BITS: u32 = 8;
 pub const DICT_TF_COMPACT: u32 = 1;
 
+/// The numbers of the documents that the FULLTEXT indexes of a table know, and the index of them
+pub const FTS_DOC_ID: &str = "FTS_DOC_ID";
+pub const FTS_DOC_ID_INDEX: &str = "FTS_DOC_ID_INDEX";
+
 pub const DICT_TF2_TEMPORARY: u32 = 1;
 pub const DICT_TF2_FTS_HAS_DOC_ID: u32 = 2;
 pub const DICT_TF2_FTS: u32 = 4;

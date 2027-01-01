@@ -329,13 +329,21 @@ pub fn row_ins_sec_index_entry(index: &dict_index_t, entry: &mut dtuple_t, trx: 
     sec_index_entry_low(index, entry, trx, true)
 }
 
-/// Whether rows of the table can be changed: `DB_UNSUPPORTED` where an index needs what is not ported.
-pub fn check_writable(table: &dict_table_t) -> DbResult<()> {
+/// Whether the trees of the table can be changed: `DB_UNSUPPORTED` where an index needs what is not ported.
+pub fn check_trees_writable(table: &dict_table_t) -> DbResult<()> {
     let bad = |i: &std::sync::Arc<dict_index_t>| i.is_spatial() || i.typ & DICT_MULTI_VALUE != 0;
-    if table.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 || table.indexes.iter().any(bad) {
+    match table.indexes.iter().any(bad) {
+        true => Err(dberr_t::DB_UNSUPPORTED),
+        false => Ok(()),
+    }
+}
+
+/// Whether rows of the table can be changed. A FULLTEXT index has to hear of them, but not of what is rolled back.
+pub fn check_writable(table: &dict_table_t) -> DbResult<()> {
+    if table.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 {
         return Err(dberr_t::DB_UNSUPPORTED);
     }
-    Ok(())
+    check_trees_writable(table)
 }
 
 impl ins_node_t {

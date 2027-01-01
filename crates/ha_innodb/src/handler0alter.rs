@@ -233,6 +233,11 @@ pub fn check_if_supported_inplace_alter(
     if table.is_temporary() {
         return NotSupported;
     }
+    // A copy has no column for the numbers of documents once the last FULLTEXT index is gone; with one it is refused.
+    if table.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 {
+        info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FTS);
+        return NotSupported;
+    }
     let flags = info.handler_flags;
     if flags & !(INNOBASE_INPLACE_IGNORE | INNOBASE_ALTER_NOREBUILD | INNOBASE_ALTER_REBUILD) != 0 {
         if info.any(ALTER_STORED_COLUMN_TYPE) {

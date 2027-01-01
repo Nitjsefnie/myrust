@@ -251,6 +251,24 @@ impl DictionaryClient {
         Self::entries(thd, kind, fits).into_iter().map(|e| e.name).collect()
     }
 
+    /// The tables of a schema that only the engine sees and whose names begin so
+    pub fn fetch_tables_hidden_by_se(
+        thd: &mut Thd,
+        schema_id: ObjectId,
+        prefix: &str,
+    ) -> Result<Vec<Arc<Table>>, Reported> {
+        let fits =
+            |e: &Entry| e.schema_id == schema_id && e.hidden == TableHidden::HiddenSe && e.name.starts_with(prefix);
+        let found = Self::entries(thd, Kind::AbstractTable, fits);
+        let mut tables = Vec::with_capacity(found.len());
+        for entry in found {
+            if let Some(Object::Table(table)) = Self::acquire_by_id(thd, Kind::AbstractTable, entry.id)? {
+                tables.push(table);
+            }
+        }
+        Ok(tables)
+    }
+
     /// `fetch_schema_table_names_not_hidden_by_se`, with whether it is a view.
     pub fn fetch_schema_table_names_not_hidden_by_se(thd: &mut Thd, schema_id: ObjectId) -> Vec<(String, bool)> {
         let fits = |e: &Entry| e.schema_id == schema_id && e.hidden != TableHidden::HiddenSe;

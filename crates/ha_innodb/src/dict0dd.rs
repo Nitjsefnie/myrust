@@ -4,6 +4,7 @@
 
 //! Between the tables of the data dictionary and those of InnoDB.
 
+use crate::hton::is_array;
 use dd::{
     Column, ColumnHidden, EnumColumnTypes as T, EnumIndexAlgorithm, EnumIndexElementOrder, EnumIndexType,
     EnumRowFormat, Index, IndexElement, Table,
@@ -170,7 +171,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             place.push(None);
             continue;
         }
-        if c.is_se_hidden() && c.name == "FTS_DOC_ID" {
+        if c.is_se_hidden() && c.name == FTS_DOC_ID {
             def.flags2 |= DICT_TF2_FTS_HAS_DOC_ID;
         }
         let mut col = dict_col_t::new(&c.name, column_type(c)?);
@@ -230,7 +231,9 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         let mut row_id = false;
         for e in &ix.elements {
             let c = t.columns.get(e.column_opx as usize).ok_or(bad)?;
-            if e.hidden {
+            // `dd_fill_one_dict_index`: the key of this index is a column that only the engine sees.
+            let is_doc_id = ix.name == FTS_DOC_ID_INDEX && key.is_empty() && c.name == FTS_DOC_ID;
+            if e.hidden && !is_doc_id {
                 row_id |= key.is_empty() && is_sys_col(&c.name) == Some(DATA_ROW_ID);
                 continue;
             }
@@ -241,6 +244,11 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             key.push((n, is_virtual, if whole { 0 } else { e.length }, asc));
         }
         let of_virtual = if key.iter().any(|k| k.1) { DICT_VIRTUAL } else { 0 };
+        let of_array = if ix.elements.iter().any(|e| is_array(t, e)) {
+            DICT_MULTI_VALUE
+        } else {
+            0
+        };
         let private = &ix.se_private_data;
         specs.push(IndexSpec {
             id: private.get("id").ok_or(bad)?,
@@ -252,7 +260,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             typ: match (specs.is_empty(), row_id) {
                 (true, true) => DICT_CLUSTERED,
                 (true, false) => DICT_CLUSTERED | DICT_UNIQUE,
-                _ => typ | of_virtual,
+                _ => typ | of_virtual | of_array,
             },
             space,
             page: private.get("root").ok_or(bad)?,
