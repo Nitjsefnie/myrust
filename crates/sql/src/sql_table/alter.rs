@@ -357,7 +357,11 @@ impl Alter<'_> {
         let Some(place) = list.iter().position(|a| same_ident(&a.0, &field.field_name)) else {
             return Ok(());
         };
-        match list.remove(place).1 {
+        let change = list.remove(place).1;
+        if matches!(change, AlterColumn::SetDefault(_) | AlterColumn::DropDefault) {
+            self.alter_info.changed_defaults.push(field.field_name.clone());
+        }
+        match change {
             AlterColumn::Visible(true) => field.hidden = HiddenType::Visible,
             AlterColumn::Visible(false) => field.hidden = HiddenType::HiddenUser,
             AlterColumn::MaskingPolicy(policy) => field.masking_policy = policy.map(Into::into),

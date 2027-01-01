@@ -212,6 +212,7 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
         return Ok(None);
     }
     if causes_implicit_commit {
+        transaction::trans_check_state(thd)?;
         transaction::trans_commit_implicit(thd)?;
         MdlContext::release_transactional_locks(thd);
     }

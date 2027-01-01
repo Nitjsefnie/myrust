@@ -743,7 +743,7 @@ fn check_tx_characteristics(thd: &mut Thd, set: &mut SetVar) -> Checked {
 fn check_timestamp(thd: &mut Thd, set: &mut SetVar) -> Checked {
     // TYPE_TIMESTAMP_MIN_VALUE, TYPE_TIMESTAMP_MAX_VALUE
     let v = set.save.as_f64();
-    if set.value == SetValue::Default || v == 0.0 || (1.0..=32536771199.0).contains(&v) {
+    if set.value == SetValue::Default || v == 0.0 || (1.0..=f64::from(i32::MAX)).contains(&v) {
         return Ok(());
     }
     Err(set.wrong_value(thd, &double_text(v)).into())

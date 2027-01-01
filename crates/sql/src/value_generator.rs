@@ -182,7 +182,10 @@ impl StatementItems {
         let definition = |c: &CreateField| ColumnDefinition {
             field: FieldDefinition {
                 field_name: "",
-                auto_flags: 0,
+                auto_flags: match c.default_val_expr {
+                    Some(_) => GENERATED_FROM_EXPRESSION,
+                    None => 0,
+                },
                 ..c.definition()
             },
             ..ColumnDefinition::default()
@@ -423,7 +426,7 @@ fn banned_function(name: &'static str, source: Source) -> Option<&'static str> {
         "now",
         "utc_timestamp",
     ];
-    const NOT_GENERATED: [&str; 3] = ["statement_digest", "statement_digest_text", "unix_timestamp"];
+    const NOT_GENERATED: [&str; 4] = ["statement_digest", "statement_digest_text", "sysdate", "unix_timestamp"];
     let is_one_of = |list: &[&str]| list.contains(&name);
     let banned = is_one_of(&ALWAYS)
         || source != Source::DefaultExpression && is_one_of(&NOT_THE_SAME)

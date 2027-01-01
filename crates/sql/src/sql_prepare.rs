@@ -81,6 +81,25 @@ impl PreparedStatements {
     }
 }
 
+/// `are_dynamic_parameters_allowed`; the text of a stored program is refused for itself.
+fn are_dynamic_parameters_allowed(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::Select(_)
+            | Statement::Do(_)
+            | Statement::Insert(_)
+            | Statement::Update(_)
+            | Statement::Delete(_)
+            | Statement::Call { .. }
+            | Statement::Explain(_)
+            | Statement::Show(_)
+            | Statement::Set(_)
+            | Statement::CreateTable(_)
+            | Statement::CreateRoutine(_)
+            | Statement::CreateTrigger(_)
+    )
+}
+
 /// Whether PREPARE takes the statement (`prepare_query`).
 fn is_preparable(statement: &Statement) -> bool {
     match statement {
@@ -162,6 +181,13 @@ fn prepare(
     }
     if matches!(parsed.statement, Statement::Empty) {
         return Err(thd.my_error(ER_EMPTY_QUERY, &[]));
+    }
+    if count > 0 && !are_dynamic_parameters_allowed(&parsed.statement) {
+        let error = match parsed.statement {
+            Statement::CreateView(_) => ER_VIEW_SELECT_VARIABLE,
+            _ => ER_NON_DML_DYNAMIC_PARAMETERS,
+        };
+        return Err(thd.my_error(error, &[]));
     }
     if !is_preparable(&parsed.statement) {
         return Err(thd.my_error(ER_UNSUPPORTED_PS, &[]));

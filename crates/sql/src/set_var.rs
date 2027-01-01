@@ -6,7 +6,7 @@
 
 use crate::sql_parse::Command;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
-use errors::{ER_COLLATION_CHARSET_MISMATCH, ER_WARN_DEPRECATED_IDENT};
+use errors::{ER_COLLATION_CHARSET_MISMATCH, ER_WARN_DEPRECATED_IDENT, ER_WRONG_TYPE_FOR_VAR};
 use item::item_func_var::{ItemFuncSetUserVar, UserVarUpdate};
 use item::{CachedValue, Item, ItemKind, Items, OpenTables, QueryBlockId};
 use parser::{Expr, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList, TxIsolation};
@@ -212,7 +212,7 @@ fn with_value(
         None => name.as_bytes().to_vec(),
     };
     let value = match expr {
-        Some(expr) => value_of(resolver, expr)?,
+        Some(expr) => value_of(resolver, expr, &name)?,
         None => SetValue::Default,
     };
     // FULL is a word here, not a name.
@@ -227,11 +227,14 @@ fn variable(resolver: &mut Resolver, scope: VarType, name: &[u8], value: SetValu
     Ok(Box::new(SetVar::new(resolver.thd, scope, name, value)?))
 }
 
-/// The value of the expression, in the type it is computed in.
-fn value_of(resolver: &mut Resolver, expr: Expr) -> Result<SetValue, Reported> {
+/// The value of the expression for a variable, in the type it is computed in.
+fn value_of(resolver: &mut Resolver, expr: Expr, name: &[u8]) -> Result<SetValue, Reported> {
     let block = top_level_block(resolver)?;
     let mut item = resolver.itemize(&mut ParseContext::new(block), expr)?;
     if let ItemKind::Field(f) = &resolver.items[item].kind {
+        if f.ident.table_name.is_some() {
+            return Err(resolver.thd.my_error(ER_WRONG_TYPE_FOR_VAR, &[name.into()]));
+        }
         // A name is a word here: `SET default_storage_engine = InnoDB`.
         return Ok(SetValue::Str(f.ident.field_name.to_vec()));
     }

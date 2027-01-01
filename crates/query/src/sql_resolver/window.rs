@@ -560,6 +560,9 @@ impl Resolver<'_> {
                     LeadLag { .. } if args.len() > 1 => (args[1], 0, false),
                     _ => continue,
                 };
+                if self.is_wrong_pinned_param(arg) {
+                    return Err(self.thd.my_error(ER_WRONG_ARGUMENTS, &["EXECUTE".into()]));
+                }
                 let is_int =
                     self.items[arg].base.const_for_execution() && self.items[arg].result_type() == ItemResult::Int;
                 let value = match is_int {
@@ -572,6 +575,13 @@ impl Resolver<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `Item_param::set_from_user_var`: whether a parameter that has to be an integer was given something else.
+    fn is_wrong_pinned_param(&self, param: ItemId) -> bool {
+        let place = self.lex.param_list.iter().position(|&id| id == param);
+        let given = place.and_then(|i| self.lex.param_values.get(i));
+        given.is_some_and(|given| !matches!(given.value, CachedValue::Null | CachedValue::Int(_)))
     }
 
     /// `check_border_sanity2`

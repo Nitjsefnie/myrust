@@ -41,7 +41,7 @@ struct UnsafeRollback(bool);
 impl Slot for UnsafeRollback {}
 
 /// `trans_check_state`
-fn trans_check_state(thd: &mut Thd) -> Result<(), Reported> {
+pub(crate) fn trans_check_state(thd: &mut Thd) -> Result<(), Reported> {
     if thd.in_sub_stmt != 0 {
         return Err(thd.my_error(ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, &[]));
     }

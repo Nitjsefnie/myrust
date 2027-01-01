@@ -119,7 +119,11 @@ impl CreateSelect<'_> {
             }
         }
         let unit = r.lex.unit.expect("the statement has a query");
+        r.check_secondary_engine()?;
         r.prepare_expression(unit, SELECT_NO_UNLOCK, 0)?;
+        if r.lex.only_in_secondary_engine.is_some() {
+            return Err(r.no_secondary_engine());
+        }
         Ok(false)
     }
 

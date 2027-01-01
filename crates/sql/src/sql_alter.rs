@@ -14,7 +14,7 @@ use handler::*;
 use item::ItemId;
 use parser::{
     ColumnAttrKind, ColumnFormatType, FieldTypes, FkMatchOpt, FkOption, HaKeyAlg, KeyType, LexString,
-    PtCheckConstraint, PtColumnDef, PtCreateTableOption, PtFieldDef, PtForeignKeyDefinition, PtIndexOption,
+    PtCheckConstraint, PtColumnDef, PtCreateTableOption, PtExprKind, PtFieldDef, PtForeignKeyDefinition, PtIndexOption,
     PtInlineIndexDefinition, PtKeyPartSpecification, PtTableConstraintDef, PtTableElement, StorageMedia, TernaryOption,
 };
 use query::create_field::{field_type, geometry_type};
@@ -282,6 +282,8 @@ pub struct AlterInfo {
     pub flags: u64,
     pub drop_list: Vec<(DropType, String)>,
     pub alter_list: Vec<(String, AlterColumn)>,
+    /// `cols_with_default_change`, of SET DEFAULT and DROP DEFAULT
+    pub changed_defaults: Vec<String>,
     pub alter_rename_key_list: Vec<(String, String)>,
     pub alter_rename_column_list: Vec<(String, String)>,
     pub alter_index_visibility_list: Vec<(String, bool)>,
@@ -548,6 +550,9 @@ impl AlterInfo {
         let datetime_precision = node.dec.as_ref().map_or(0, digits);
         let (mut constant, mut default_now) = (None, false);
         if let Some(expr) = f.default_value {
+            if matches!(expr.kind, PtExprKind::TemporalLiteral { .. }) {
+                return invalid(thd, ER_INVALID_DEFAULT);
+            }
             match items.default_literal(thd, expr, field_type)? {
                 DefaultLiteral::Now(dec) => {
                     if !real_type_with_now(field_type) || u32::from(dec) != datetime_precision {

@@ -196,6 +196,7 @@ pub enum ViewAlgorithm {
 /// `Table_ref`: one mention of a table, view, derived table or join in a statement.
 #[derive(Debug, Default)]
 pub struct TableRef {
+    pub sampling_percentage: Option<ItemId>,
     pub db: Arc<[u8]>,
     pub table_name: Arc<[u8]>,
     pub alias: Arc<[u8]>,
@@ -734,7 +735,8 @@ pub struct Lex {
     /// What tables in FROM are locked with: `Yacc_state::m_lock_type`, `m_mdl_type`.
     pub yacc_lock_type: ThrLockType,
     pub yacc_mdl_type: MdlType,
-    pub execute_only_in_secondary_engine: bool,
+    /// The clause that no engine here computes
+    pub only_in_secondary_engine: Option<&'static str>,
     /// UPDATE and DELETE: rows that are put aside keep the positions of the tables' rows (`tables_to_get_rowid_for`).
     pub needs_row_ids: bool,
     /// `sroutines`: the stored programs that the statement calls itself, each once.

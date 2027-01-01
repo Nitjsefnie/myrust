@@ -794,7 +794,7 @@ enum Op {
     Round(usize),
     /// Remembers the place; leaves the loop when a round has matched nothing.
     Mark(usize),
-    LeaveIfEmpty(usize, usize),
+    LeaveIfEmpty(usize, usize, u32, usize),
     /// The operations up to `end` matched on their own.
     Look {
         ahead: bool,
@@ -921,7 +921,7 @@ impl Compiler {
                 self.code[jump] = Op::Jump(self.code.len());
                 self.code.push(Op::Loop(counter, body, *min, *max, is_greedy));
                 self.code[leave] = if can_be_empty {
-                    Op::LeaveIfEmpty(mark, self.code.len())
+                    Op::LeaveIfEmpty(mark, counter, *min, self.code.len())
                 } else {
                     Op::Jump(leave + 1)
                 };
@@ -1086,7 +1086,11 @@ impl Matcher<'_> {
                         ));
                         pc += 1;
                     }
-                    Op::LeaveIfEmpty(counter, out) => pc = if self.counters[*counter] == at { *out } else { pc + 1 },
+                    Op::LeaveIfEmpty(mark, counter, min, out) => {
+                        // The rounds that have to be are made, and count, though they are empty.
+                        let may_leave = self.counters[*mark] == at && self.counters[*counter] >= *min as usize;
+                        pc = if may_leave { *out } else { pc + 1 };
+                    }
                     Op::Loop(counter, body, min, max, is_greedy) => {
                         let rounds = self.counters[*counter];
                         if max.is_some_and(|max| rounds >= max as usize) {
@@ -1104,6 +1108,11 @@ impl Matcher<'_> {
                         }
                     }
                     Op::Round(counter) => {
+                        // `fTickCounter`: a round counts like a branch.
+                        self.branches_left -= 1;
+                        if self.branches_left < 0 {
+                            return fail(ER_REGEXP_TIME_OUT);
+                        }
                         undo.push(Undo::Counter(*counter, self.counters[*counter]));
                         self.counters[*counter] += 1;
                         pc += 1;

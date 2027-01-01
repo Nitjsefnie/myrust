@@ -217,6 +217,10 @@ impl ThdShared {
 
 /// `Internal_error_handler`: sees a condition before the diagnostics area does, may change its severity, and swallows it by returning `true`.
 pub trait InternalErrorHandler {
+    /// It is asked about the statement with IGNORE only, not about those of a trigger that it fires.
+    fn is_for_ignore(&self) -> bool {
+        false
+    }
     fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool;
     fn as_any(self: Box<Self>) -> Box<dyn Any>;
 }
@@ -513,7 +517,7 @@ impl Thd {
             return;
         }
         for handler in self.handlers.iter_mut().rev() {
-            if handler.handle_condition(&mut condition) {
+            if (self.is_ignore || !handler.is_for_ignore()) && handler.handle_condition(&mut condition) {
                 return;
             }
         }

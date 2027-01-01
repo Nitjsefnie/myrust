@@ -100,7 +100,11 @@ fn execute_prepared(
     if only_prepare.is_some() && r.lex.keep_diagnostics {
         return Err(r.thd.my_error(errors::ER_UNSUPPORTED_PS, &[]));
     }
+    r.check_secondary_engine()?;
     cmd.prepare_inner(r)?;
+    if r.lex.only_in_secondary_engine.is_some() {
+        return Err(r.no_secondary_engine());
+    }
     if !r.lex.param_list.is_empty() {
         sql_prepare::keep_types(r);
     }

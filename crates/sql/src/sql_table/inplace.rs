@@ -189,8 +189,14 @@ fn fill_alter_inplace_info(info: &mut AlterInplaceInfo, alter_info: &AlterInfo, 
         .iter()
         .filter(|f| f.is_gcol() && !info.dropped_columns.contains(&f.field_index))
     {
-        let base = &field.gcol_info.as_ref().expect("a generated column").base_columns;
-        if renamed_or_dropped.iter().any(|&c| base.is_set(c.into())) {
+        let generator = field.gcol_info.as_ref().expect("a generated column");
+        let base = &generator.base_columns;
+        // `check_gcol_depend_default_processor`, in the text as it is printed
+        let expr = String::from_utf8_lossy(&generator.expr).to_lowercase();
+        let reads_default = |name: &String| expr.contains(&format!("default(`{}`)", name.to_lowercase()));
+        if renamed_or_dropped.iter().any(|&c| base.is_set(c.into()))
+            || alter_info.changed_defaults.iter().any(reads_default)
+        {
             out |= if field.is_virtual_gcol() {
                 VIRTUAL_GCOL_REEVAL
             } else {

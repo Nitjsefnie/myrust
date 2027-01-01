@@ -708,7 +708,7 @@ impl Resolver<'_> {
             .can_absorb_order_and_limit(node.order.is_some(), node.limit.is_some());
         pc.push(SurroundingContext::QueryExpression, node.order.is_some());
         if let Some(with) = node.with_clause {
-            self.contextualize_with(pc, *with);
+            self.contextualize_with(pc, *with)?;
         }
         self.contextualize_query(pc, node.body)?;
         let mut level = pc.stack.pop().expect("it was pushed");
@@ -867,7 +867,7 @@ impl Resolver<'_> {
             }
             self.lex[select].number_of_grouping_sets = numbers as u32;
             if olap == OlapType::Cube || olap == OlapType::GroupingSets && sets > 1 {
-                self.lex.execute_only_in_secondary_engine = true;
+                self.lex.only_in_secondary_engine = Some(wrong_usage);
             }
         }
         for order in &mut self.lex[select].group_list {
@@ -1113,10 +1113,16 @@ impl Resolver<'_> {
     }
 
     /// `PT_with_clause::do_contextualize`: only noted; a table that names an element takes it apart.
-    pub fn contextualize_with(&mut self, pc: &ParseContext, node: PtWithClause) {
+    pub fn contextualize_with(&mut self, pc: &ParseContext, node: PtWithClause) -> Result<(), Reported> {
         let params_before = |r: &Self, at: u32| r.lex.param_positions.partition_point(|&p| p < at) as u32;
         let mut list = Vec::with_capacity(node.list.len());
         for element in node.list {
+            if list
+                .iter()
+                .any(|e: &CommonTableExpr| *e.name == *element.name.as_bytes())
+            {
+                return Err(self.thd.my_error(ER_NONUNIQ_TABLE, &[element.name.as_bytes().into()]));
+            }
             list.push(CommonTableExpr {
                 tmp_tables: Vec::new(),
                 name: boxed(&element.name),
@@ -1135,6 +1141,7 @@ impl Resolver<'_> {
         });
         let expression = self.lex[pc.select].master.expect("it is part of a query");
         self.lex[expression].with_clause = Some(self.lex.with_clauses.len() as u32 - 1);
+        Ok(())
     }
 
     /// `PT_subquery::do_contextualize`: gives the query expression.
@@ -1220,8 +1227,9 @@ impl Resolver<'_> {
         self.lex[table].index_hints = node.opt_key_definition.unwrap_or_default();
         self.lex[table].partition_names = node.opt_use_partition.map(|l| l.iter().map(boxed).collect());
         if let Some(sample) = node.opt_tablesample {
-            self.itemize(pc, sample.sample_percentage)?;
-            self.lex.execute_only_in_secondary_engine = true;
+            let percentage = self.itemize(pc, sample.sample_percentage)?;
+            self.lex[table].sampling_percentage = Some(percentage);
+            self.lex.only_in_secondary_engine = Some("TABLESAMPLE");
         }
         self.lex.add_joined_table(select, table);
         Ok(table)

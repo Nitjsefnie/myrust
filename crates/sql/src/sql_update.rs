@@ -71,7 +71,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtUpdate) -> Result<Box<dyn SqlCmdDml>, 
     let context = r.lex[block].context.expect("every block has one");
     let mut pc = ParseContext::new(block);
     if let Some(with) = tree.with_clause {
-        r.contextualize_with(&pc, *with);
+        r.contextualize_with(&pc, *with)?;
     }
     for table in tree.join_table_list {
         r.contextualize_table(&mut pc, table)?;

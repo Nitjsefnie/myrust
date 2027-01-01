@@ -46,7 +46,12 @@ impl SqlCmdDml for SqlCmdExplain {
 
     fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported> {
         r.lex.is_explain = true;
-        self.cmd.prepare_inner(r)
+        r.check_secondary_engine()?;
+        self.cmd.prepare_inner(r)?;
+        match r.lex.only_in_secondary_engine {
+            Some(_) => Err(r.no_secondary_engine()),
+            None => Ok(()),
+        }
     }
 
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {

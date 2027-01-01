@@ -219,6 +219,20 @@ pub fn column_numbers(items: &Items, columns: &[ItemId]) -> Vec<u16> {
     columns.iter().map(number).collect()
 }
 
+/// `check_valid_table_refs`: what stands in an INSERT into a view reads only the table that the rows go into.
+fn check_valid_table_refs(r: &mut Resolver, values: &[ItemId]) -> Result<(), Reported> {
+    let view = r.lex.insert_table.expect("the statement names it");
+    let leaf = r.lex.insert_table_leaf.expect("it was looked for");
+    let map = r.lex[leaf].map | query::PSEUDO_TABLE_BITS;
+    if !r.lex[view].is_view || values.iter().all(|&v| r.items[v].base.used_tables & !map == 0) {
+        return Ok(());
+    }
+    let (db, name) = (r.lex[view].db.clone(), r.lex[view].table_name.clone());
+    Err(r
+        .thd
+        .my_error(ER_VIEW_MULTIUPDATE, &[(&db[..]).into(), (&name[..]).into()]))
+}
+
 /// `validate_gc_assignment`: a generated column takes `DEFAULT` only.
 pub fn validate_gc_assignment(
     r: &mut Resolver,
@@ -349,6 +363,7 @@ impl SqlCmdInsert {
                 self.insert_field_list.clear();
             }
             r.setup_values(&self.insert_field_list, values)?;
+            check_valid_table_refs(r, values)?;
             validate_gc_assignment(r, self.table, &self.insert_field_list, values)?;
         }
         self.insert_many_values = Some(rows);
@@ -412,6 +427,7 @@ impl SqlCmdInsert {
     fn resolve_update_expressions(&mut self, r: &mut Resolver) -> Result<(), Reported> {
         r.lex.in_update_value_clause = true;
         r.setup_values(&self.update_field_list, &mut self.update_value_list)?;
+        check_valid_table_refs(r, &self.update_value_list)?;
         validate_gc_assignment(r, self.table, &self.update_field_list, &self.update_value_list)?;
         r.lex.in_update_value_clause = false;
         // `update_value_transformer`: columns of the query are read where its rows were put aside.
@@ -584,6 +600,7 @@ impl SqlCmdDml for SqlCmdInsert {
         self.get_default_columns(r);
         self.prepare_values_table(r)?;
         r.setup_columns(&mut self.update_field_list, false)?;
+        check_valid_table_refs(r, &self.update_field_list)?;
         if into_view {
             r.prepare_check_option(view, false)?;
             self.check_option = CheckOption::of(r, view);

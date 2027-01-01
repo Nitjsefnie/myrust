@@ -46,7 +46,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtDelete) -> Result<Box<dyn SqlCmdDml>, 
         r.lex[block].add_base_options(OPTION_QUICK);
     }
     if let Some(with) = tree.with_clause {
-        r.contextualize_with(&pc, *with);
+        r.contextualize_with(&pc, *with)?;
     }
     let low_priority = tree.opt_delete_options & DELETE_LOW_PRIORITY != 0;
     let (lock_type, mdl_type) = if low_priority {
@@ -61,6 +61,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtDelete) -> Result<Box<dyn SqlCmdDml>, 
         mdl_type,
         updating: true,
         is_name_of_alias,
+        find_cte: true,
         ..Default::default()
     };
     let multitable = matches!(tree.tables, DeleteTables::Multi { .. });

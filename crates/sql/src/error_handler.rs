@@ -10,6 +10,9 @@ use session::{InternalErrorHandler, Severity, SqlCondition};
 pub struct IgnoreErrorHandler;
 
 impl InternalErrorHandler for IgnoreErrorHandler {
+    fn is_for_ignore(&self) -> bool {
+        true
+    }
     fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
         if matches!(
             condition.mysql_errno,

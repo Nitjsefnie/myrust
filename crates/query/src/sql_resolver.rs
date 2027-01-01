@@ -13,10 +13,10 @@ use crate::optimizer_switch::{OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER, OptimizerSw
 use crate::sql_base::*;
 use crate::sql_lex::*;
 use errors::*;
-use handler::FieldType;
+use handler::{FieldType, ItemResult};
 use item::*;
 use parser::IndexHintType;
-use session::{Reported, STACK_MIN_SIZE, Severity};
+use session::{Reported, STACK_MIN_SIZE, Severity, Sqlcom};
 
 pub const DEFAULT_WHERE: &str = "field list";
 
@@ -50,6 +50,39 @@ impl Resolver<'_> {
         self.prepare_top_term(expression, added_options, removed_options)
     }
 
+    /// `open_secondary_engine_tables`: what only another engine computes needs a table, and leave to use one.
+    pub fn check_secondary_engine(&mut self) -> Result<(), Reported> {
+        let Some(clause) = self.lex.only_in_secondary_engine else {
+            return Ok(());
+        };
+        let tables = self.lex.query_tables.iter().filter(|&&t| self.has_table(t)).count();
+        let can = match self.lex.sql_command {
+            Sqlcom::Select => tables > 0,
+            Sqlcom::InsertSelect | Sqlcom::CreateTable => tables > 1,
+            _ => false,
+        };
+        match can && self.thd.variables.use_secondary_engine != 0 {
+            true => Ok(()),
+            false => Err(self.thd.my_error(ER_CANNOT_EXECUTE_IN_PRIMARY, &[clause.into()])),
+        }
+    }
+
+    /// `find_and_set_offload_fail_reason`: no table here has a secondary engine.
+    pub fn no_secondary_engine(&mut self) -> Reported {
+        let why = if self.thd.in_active_multi_stmt_transaction() {
+            "Query is part of a multi-statement transaction, which is not supported in secondary engines.".to_owned()
+        } else {
+            let first = self.lex.query_tables.iter().find(|&&t| self.has_table(t));
+            let name = first.map_or(Vec::new(), |&t| {
+                [&self.lex[t].db[..], b".", &self.lex[t].table_name].concat()
+            });
+            let name = String::from_utf8_lossy(&name);
+            format!("You have not defined the secondary engine for at least one of the query tables [{name}].")
+        };
+        let why = format!("Reason: \"{why}\"");
+        self.thd.my_error(ER_SECONDARY_ENGINE, &[why.as_str().into()])
+    }
+
     // Query blocks.
 
     /// `Query_block::prepare`
@@ -59,13 +92,7 @@ impl Resolver<'_> {
         }
         let rollup = self.lex[block].olap == OlapType::Rollup;
         if !rollup && self.lex[block].olap != OlapType::Unspecified {
-            // `ER_SECONDARY_ENGINE`: no engine here computes these.
-            let table = self.lex[block].table_list.first().map(|&t| &self.lex[t]);
-            let name = table.map_or(Vec::new(), |t| [&t.db[..], b".", &t.table_name].concat());
-            let name = String::from_utf8_lossy(&name);
-            let why =
-                format!("You have not defined the secondary engine for at least one of the query tables [{name}].");
-            return Err(self.thd.my_error(ER_SECONDARY_ENGINE, &[why.as_str().into()]));
+            return Err(self.no_secondary_engine());
         }
         let expression = self.lex[block].master.unwrap();
         let nest = self.lex[block].table_nest.clone();
@@ -357,12 +384,31 @@ impl Resolver<'_> {
                 return Err(self.thd.my_error(ER_TOO_MANY_TABLES, &[MAX_TABLES.into()]));
             }
             self.lex[t].set_tableno(tableno as u32);
+            if let Some(percentage) = self.lex[t].sampling_percentage {
+                self.validate_tablesample(percentage)?;
+            }
             if self.has_table(t) {
                 self.process_index_hints(t)?;
             }
         }
         self.lex[block].leaf_tables = leaves;
         Ok(())
+    }
+
+    /// `Table_ref::validate_tablesample_clause`
+    fn validate_tablesample(&mut self, mut item: ItemId) -> Result<(), Reported> {
+        self.fix_fields(&mut item)?;
+        if self.items[item].base.data_type == FieldType::Invalid {
+            return self.items_context().propagate_pinned_type(item, FieldType::Double);
+        }
+        let is_number = self.items[item].result_type() != ItemResult::String;
+        let is_right = is_number
+            && (!self.items[item].base.const_item()
+                || (self.items_context().eval().val_real(item)?).is_some_and(|p| (0.0..=100.0).contains(&p)));
+        match is_right {
+            true => Ok(()),
+            false => Err(self.thd.my_error(ER_TABLESAMPLE_PERCENTAGE, &[])),
+        }
     }
 
     /// `Table_ref::process_index_hints`: the keys that may be used to read the table, to sort and to group.
