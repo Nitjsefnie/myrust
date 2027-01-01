@@ -23,7 +23,7 @@ heap = { path = "crates/heap" }
 innodb = { path = "crates/innodb" }
 libc = "0.2"
 mysys = { path = "crates/mysys" }
-parking_lot = "0.12"
+parking_lot = "0.13"
 parser = { path = "crates/parser" }
 session = { path = "crates/session" }
 smallvec = "2.0"
@@ -34,7 +34,7 @@ protocol = { path = "crates/protocol" }
 query = { path = "crates/query" }
 sql = { path = "crates/sql" }
 ruzstd = "0.9.1"
-sha2 = "0.10"
+sha2 = "0.11"
 filesort = { path = "crates/filesort" }
 temptable = { path = "crates/temptable" }
 strings = { path = "crates/strings" }
