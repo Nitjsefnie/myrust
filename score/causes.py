@@ -6,7 +6,7 @@ import pathlib
 import re
 
 RESULT = re.compile(r"^\[\s*\d+%\]\s+(\S+)(?:\s+'[^']*')?\s+(?:w\d+\s+)?\[ (?:retry-)?fail \]")
-CAUSE = re.compile(r"^mysqltest: |^Returned error|^Query: |^Expected error|^Query was expected|check-testcase|\[ERROR\]"
+CAUSE = re.compile(r"^mysqltest: |^Returned error|^Query: |^Query sent to server: |^Expected error|^Query was expected|check-testcase|\[ERROR\]"
                    r"|^Could not|^mysql-test-run: \*\*\*|^[-+](?![-+])")
 OWN = re.compile(r"`[^`]*`|\"[^\"]*\"|\b\d+\b")
 
@@ -25,10 +25,15 @@ def group_of(lines):
     """
     >>> group_of(["mysqltest: At line 3: Query failed.", "Returned error: ER_X(12): no `t`"])
     'Returned error: ER_X(#): no #'
+    >>> group_of(["Query sent to server: 'RESET BINARY LOGS AND GTIDS'", "Returned error: ER_X(12): not yet 'this statement'"])
+    "Returned error: ER_X(#): not yet 'this statement': RESET BINARY LOGS"
     """
     told = next((line for line in lines if line.startswith("Returned error")), None)
     if told is None and lines and lines[0][0] in "-+":
         return "the result differs"
+    query = next((line for line in lines if line.startswith("Query")), None)
+    if told and query and told.rstrip().endswith("'this statement'"):
+        return OWN.sub("#", told.rstrip()) + ": " + " ".join(query.partition("'")[2].rstrip("'").split()[:3]).upper()
     return OWN.sub("#", told or (lines[0] if lines else "no cause in the log"))
 
 
