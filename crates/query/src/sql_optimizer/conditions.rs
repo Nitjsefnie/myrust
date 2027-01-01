@@ -4,7 +4,7 @@
 
 //! Conditions before and after the order of the tables is known: columns that are equal are gathered in multiple equalities, constants
 //! take the place of columns, and what is always true or false goes away.
-//! Not here: `fold_condition` (sql/sql_const_folding.cc), which only makes a condition simpler, and JSON.
+//! Not here: JSON.
 
 use super::{CondEqual, Optimizer};
 use handler::{FieldType, ItemResult, ZEROFILL_FLAG};
