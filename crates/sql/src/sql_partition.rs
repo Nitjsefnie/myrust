@@ -1048,6 +1048,11 @@ fn dd_partition(part: &PartitionElement, engine: &str, number: u32) -> Partition
     if let Some(n) = part.nodegroup_id {
         options.set("nodegroup_id", n);
     }
+    // `fill_dd_tablespace_id_or_name`: InnoDB has no partition in a tablespace that the dictionary knows.
+    if let Some(name) = part.tablespace_name.as_deref().filter(|n| !n.is_empty()) {
+        options.set("tablespace", name);
+        options.set_bool("explicit_tablespace", true);
+    }
     options.set("secondary_load", 0);
     object
 }
@@ -1209,6 +1214,7 @@ fn element_from_dd(part: &Partition) -> PartitionElement {
         data_file_name: path("data_file_name"),
         index_file_name: path("index_file_name"),
         nodegroup_id: part.options.get("nodegroup_id"),
+        tablespace_name: part.options.get_str("tablespace").map(str::to_owned),
         engine: Some(part.engine.clone()),
         ..PartitionElement::default()
     }

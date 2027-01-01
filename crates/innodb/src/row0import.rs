@@ -617,10 +617,11 @@ pub fn row_import_for_mysql(
     table: &dict_table_t,
     path: &str,
     cfg_missing: &mut bool,
+    converts: &mut bool,
     out: &mut Messages,
 ) -> DbResult<imported_t> {
     let cfg_file = std::fs::read(fil_system().path(&cfg_path(path)));
-    let mut pages = Pages::open(path)?;
+    let mut pages = None;
     let cfg = match cfg_file {
         Ok(bytes) => {
             let cfg = CfgReader(&bytes).cfg()?;
@@ -644,9 +645,11 @@ pub fn row_import_for_mysql(
         }
         Err(_) => {
             *cfg_missing = true;
-            pages.find_roots(table, out)?
+            pages.insert(Pages::open(path)?).find_roots(table, out)?
         }
     };
+    *converts = true;
+    let mut pages = pages.map_or_else(|| Pages::open(path), Ok)?;
     let (trx_id, lsn) = (trx_sys().next_trx_id(), log_sys().get_lsn());
     let mut converter = PageConverter {
         table,

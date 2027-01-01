@@ -249,10 +249,22 @@ pub fn check_if_supported_inplace_alter(
     if flags & ADD_FOREIGN_KEY != 0 && check_foreigns {
         return unless(info, ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FK_CHECK);
     }
-    match instant_type(thd, info, &table) {
+    let kind = match instant_type(thd, info, &table) {
         Err(_) => return Error,
-        Ok(InstantType::Impossible) => {}
-        Ok(_) => return Instant,
+        Ok(kind) => kind,
+    };
+    // `prepare_inplace_alter_table`: what makes the table anew, and what would in older versions
+    let rows_change = match kind {
+        InstantType::Impossible => innobase_need_rebuild(info),
+        InstantType::NoChange => flags & (ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN) != 0,
+        InstantType::AddDropColumn => true,
+    };
+    if rows_change && table.flags2 & DICT_TF2_DISCARDED != 0 {
+        let _ = thd.my_error(ER_TABLESPACE_DISCARDED, &[(&table.name).into()]);
+        return Error;
+    }
+    if kind != InstantType::Impossible {
+        return Instant;
     }
     let strict = thd.variables.sql_mode & (MODE_STRICT_ALL_TABLES | MODE_STRICT_TRANS_TABLES) != 0;
     if flags & ALTER_COLUMN_NOT_NULLABLE != 0 && !strict {
@@ -518,16 +530,23 @@ fn add_indexes(
     }
     let failed = |e| (e, None);
     let trx_id = ddl::new_trx_id().map_err(failed)?;
+    let is_discarded = table.flags2 & DICT_TF2_DISCARDED != 0;
     for &i in &added {
         let id = dict_hdr_get_new_index_id().map_err(failed)?;
-        let root = dict_create_index_tree(table.space, 0, id, table.is_comp()).map_err(failed)?;
-        ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
+        let mut root = FIL_NULL;
+        if !is_discarded {
+            root = dict_create_index_tree(table.space, 0, id, table.is_comp()).map_err(failed)?;
+            ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
+        }
         let p = &mut new.indexes[i].se_private_data;
         p.set("id", id);
         p.set("space_id", table.space);
         p.set("table_id", table.id);
         p.set("root", root);
         p.set("trx_id", trx_id);
+    }
+    if is_discarded {
+        return Ok(());
     }
     let def = dd_fill_dict_table(new).map_err(failed)?;
     let shared = thd.shared.clone();
@@ -566,6 +585,7 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     check_index_names(thd, new)?;
     let table = open_dict_table(old).map_err(convert_error)?;
     let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
+    let is_discarded = table.flags2 & DICT_TF2_DISCARDED != 0;
     copy_private(old, new, info);
     // `commit_get_autoinc`: a number that the table has is passed over when it is opened again.
     if let Some(next) = info.auto_increment_value
@@ -590,7 +610,7 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     }
     // What is dropped goes when the dictionary has forgotten it.
     for (i, ix) in old.indexes.iter().enumerate() {
-        if !pairs.iter().any(|(_, from)| *from == Some(i)) {
+        if !is_discarded && !pairs.iter().any(|(_, from)| *from == Some(i)) {
             let p = &ix.se_private_data;
             let (Some(root), Some(id)) = (p.get("root"), p.get("id")) else {
                 continue;

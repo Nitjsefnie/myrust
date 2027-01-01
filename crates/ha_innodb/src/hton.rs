@@ -43,7 +43,6 @@ use innodb::trx0trx::*;
 use innodb::trx0undo::Xid;
 use innodb::univ::*;
 use parking_lot::Mutex;
-use session::sql_command::Sqlcom;
 use session::sys_vars_hooks::{register_update, text_of};
 use session::{GLOBAL, KilledState, Severity, Slot, Sqlcom, Thd, ThdShared, ThreadType};
 use std::any::Any;
@@ -348,8 +347,15 @@ impl InnobaseHton {
             0 => EnumRowFormat::Redundant,
             _ => EnumRowFormat::Dynamic,
         };
-        if t.options.exists("row_type") {
-            t.options.set("row_type", t.row_format as u32);
+        // `dd_set_table_options`. A temporary table keeps what it was told, whatever it got.
+        if !temporary {
+            if t.options.exists("row_type") {
+                t.options.set("row_type", t.row_format as u32);
+            }
+            t.options.set("key_block_size", 0);
+            for i in &mut t.indexes {
+                i.options.remove("block_size");
+            }
         }
         let table_id = dict_hdr_get_new_table_id().map_err(convert_error)?;
         let mut space = SRV_TMP_SPACE_ID;
@@ -909,8 +915,9 @@ impl Handlerton for InnobaseHton {
     fn sdi_set(&self, thd: &mut Thd, tablespace: &dyn Any, key: (u32, u64), sdi: Option<&[u8]>) -> HaResult<()> {
         let space = tablespace.downcast_ref::<Tablespace>().ok_or(HaError::INTERNAL_ERROR)?;
         let id = space.se_private_data.get("id").ok_or(HaError::INTERNAL_ERROR)?;
-        // `dd_sdi_acquire…`: undo tablespaces and the temporary one have none.
-        if fsp_is_system_temporary(id) || id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id) {
+        // `dd_sdi_acquire…`: undo tablespaces and the temporary one have none, and a discarded one is not there.
+        let is_discarded = space.se_private_data.get_str("state") == Some("discarded");
+        if is_discarded || fsp_is_system_temporary(id) || id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id) {
             return Ok(());
         }
         dict_sdi_set(id, key, sdi, thd_to_trx(thd)).map_err(convert_error)

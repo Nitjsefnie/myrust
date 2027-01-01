@@ -58,15 +58,23 @@ fn n(v: impl Into<u64>) -> Value {
 
 /// The tables of InnoDB but those of the dictionary itself (`dict_sys_t::is_dd_table_id`), with the partitions after them
 fn all_tables(thd: &mut Thd) -> Result<Vec<(Arc<DdTable>, Arc<dict_table_t>)>, Reported> {
-    let mut out = Vec::new();
+    let (mut out, mut partitions) = (Vec::new(), Vec::new());
     for object in DictionaryClient::fetch_components(thd, Kind::AbstractTable)? {
         let Object::Table(t) = object else { continue };
         let is_own = t.se_private_id > LAST_DD_TABLE_ID && t.partitions.is_empty();
-        if t.engine == ENGINE_NAME && is_own {
+        if t.engine != ENGINE_NAME {
+            continue;
+        }
+        if is_own {
             // A table whose file is gone is not shown.
             out.extend(open_dict_table(&t).ok().map(|i| (t.clone(), i)));
         }
+        let _ = InnobaseHton::for_each_partition(&t, |_, p| {
+            partitions.extend(open_dict_table(p).ok().map(|i| (Arc::new(p.clone()), i)));
+            Ok(())
+        });
     }
+    out.append(&mut partitions);
     Ok(out)
 }
 

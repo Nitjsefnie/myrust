@@ -14,7 +14,7 @@ use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::dict_table_t;
 use innodb::univ::table_id_t;
 use parking_lot::Mutex;
-use session::Thd;
+use session::{Sqlcom, Thd};
 use std::any::Any;
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -217,6 +217,10 @@ impl InnobaseHton {
         drop: &[u32],
         create: &[u32],
     ) -> HaResult<()> {
+        // `alter_part_add::prepare`
+        if !create.is_empty() && thd.sql_command == Sqlcom::AlterTable {
+            refuse_shared_tablespace(thd, info, share.part_info.as_deref())?;
+        }
         // The numbers of AUTO_INCREMENT go on behind the greatest of all partitions.
         let mut autoinc = 0;
         for leaf in leaf_partitions(old) {

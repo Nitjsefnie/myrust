@@ -132,7 +132,11 @@ pub fn ha_create_table(
     table_def: &mut dd::Table,
 ) -> Result<(), Reported> {
     let whole = Arc::new(table_def.clone());
-    let share = open_table_def(thd, &whole, &open_as(db, &table_def.name, path), hton.clone())?;
+    let mut open = open_as(db, &table_def.name, path);
+    if create_info.options & HA_LEX_CREATE_TMP_TABLE != 0 {
+        (open.category, open.tmp_table) = (TableCategory::Temporary, TmpTableType::Transactional);
+    }
+    let share = open_table_def(thd, &whole, &open, hton.clone())?;
     let share = Arc::new(if share.vfields > 0 {
         set_base_columns(thd, share)?
     } else {

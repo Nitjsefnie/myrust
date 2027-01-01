@@ -3,6 +3,7 @@
 
 //! `ha_innobase`: one opening of a table.
 
+use crate::discard_import::warn;
 use crate::hton::*;
 use crate::intrinsic;
 use dd::Table as DdTable;
@@ -497,6 +498,9 @@ impl HaInnobase {
 
     fn fetch(&mut self, cx: &mut HaContext, buf: &mut Record, f: Fetch) -> DbResult<()> {
         if !self.built {
+            if self.is_discarded() {
+                return Err(dberr_t::DB_TABLESPACE_DELETED);
+            }
             self.build_template(cx).map_err(|_| dberr_t::DB_ERROR)?;
         }
         let table = self.table.clone().ok_or(dberr_t::DB_ERROR)?;
@@ -561,7 +565,15 @@ impl HaInnobase {
         }
     }
 
+    fn is_discarded(&self) -> bool {
+        self.table.as_ref().is_some_and(|t| t.flags2 & DICT_TF2_DISCARDED != 0)
+    }
+
     fn failed(&mut self, thd: &mut Thd, e: dberr_t) -> HaError {
+        if let (dberr_t::DB_TABLESPACE_DELETED, Some(share)) = (e, &self.share) {
+            let _ = thd.my_error(ER_TABLESPACE_DISCARDED, &[(&share.table_name).into()]);
+            return HaError::NO_SUCH_TABLE;
+        }
         let flags = self.table.as_ref().map_or(0, |t| t.flags);
         convert_error_code_to_mysql(e, flags, thd)
     }
@@ -625,6 +637,10 @@ impl HaInnobase {
     ) -> HaResult<()> {
         let table = self.table()?.clone();
         self.errkey = None;
+        if self.is_discarded() {
+            self.failed(cx.thd, dberr_t::DB_TABLESPACE_DELETED);
+            return Err(HaError::TABLESPACE_MISSING);
+        }
         let timeout = cx.thd.variables.innodb_lock_wait_timeout;
         let trx = thd_to_trx(cx.thd);
         trx.lock_wait_timeout = std::time::Duration::from_secs(timeout);
@@ -642,7 +658,6 @@ impl HaInnobase {
         })
     }
 
-    /// The largest value of the AUTO_INCREMENT column: `get_int_col_max_value`
     /// The rest of `open`: the same for a table and a partition
     pub(crate) fn open_dict(&mut self, cx: &mut HaContext, table: Arc<dict_table_t>) -> HaResult<()> {
         self.clust_index_was_generated = !table.first_index().is_unique();
@@ -713,7 +728,10 @@ impl HaInnobase {
             .find(|c| c.field == n as usize)
             .ok_or(HaError::CRASHED)?
             .col;
-        let max = row_search_max_autoinc(&table, col).map_err(convert_error)?;
+        let max = match self.is_discarded() {
+            true => 0,
+            false => row_search_max_autoinc(&table, col).map_err(convert_error)?,
+        };
         let options = share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
         let said = options
             .and_then(|t| t.se_private_data.get::<u64>("autoinc"))
@@ -858,6 +876,14 @@ impl Handler for HaInnobase {
             // Every row that is read may be changed next; no lock is taken for it.
             self.prebuilt.select_lock_type = LOCK_X;
         }
+        let alters = matches!(
+            cx.thd.sql_command,
+            Sqlcom::AlterTable | Sqlcom::CreateIndex | Sqlcom::DropIndex
+        );
+        if alters && table.flags2 & DICT_TF2_DISCARDED != 0 {
+            let text = format!("Tablespace is discarded for table, '{}'", cx.share.table_name);
+            warn(cx.thd, ER_TABLESPACE_DISCARDED, &text);
+        }
         self.open_dict(cx, table)
     }
 
@@ -876,11 +902,8 @@ impl Handler for HaInnobase {
             }
             return statement_unlocks(cx.thd).map_err(convert_error);
         }
-        if self.table()?.flags2 & DICT_TF2_DISCARDED != 0 {
-            let _ = cx
-                .thd
-                .my_error(ER_TABLESPACE_DISCARDED, &[(&cx.share.table_name).into()]);
-            return Err(HaError::NO_SUCH_TABLE);
+        if cx.thd.sql_command == Sqlcom::Flush && self.is_discarded() {
+            return Err(self.failed(cx.thd, dberr_t::DB_TABLESPACE_DELETED));
         }
         let multi = cx.thd.in_multi_stmt_transaction_mode();
         cx.thd.slot::<innodb_session_t>().n_mysql_tables_in_use += 1;
@@ -1141,6 +1164,9 @@ impl Handler for HaInnobase {
         let (Some(table), Some(&i)) = (&self.table, self.key_map.get(idx as usize)) else {
             return HA_POS_ERROR;
         };
+        if self.is_discarded() {
+            return HA_POS_ERROR;
+        }
         let Some(index) = table.indexes.get(i) else {
             return HA_POS_ERROR;
         };

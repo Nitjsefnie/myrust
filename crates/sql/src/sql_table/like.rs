@@ -115,8 +115,16 @@ pub(super) fn create_like_table(
     let share = open_table_def(thd, &def, &open_as(&source.db, &def.name, &path), hton.clone())?;
     let info = HaCreateInfo {
         data_file_name: None,
+        options: if is_temporary { HA_LEX_CREATE_TMP_TABLE } else { 0 },
         ..options_of_table(thd, &share, &def)?
     };
+    // `invalid_tablespace_usage`
+    if info.tablespace.as_deref() == Some("mysql") && name.db != "mysql" {
+        return Err(thd.my_error(
+            ER_RESERVED_TABLESPACE_NAME,
+            &[(&name.table_name).into(), "mysql".into()],
+        ));
+    }
     let mut def = Arc::unwrap_or_clone(def);
     without_engine_data(&mut def);
     // A column that is made from a field has the field's character set.

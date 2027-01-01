@@ -34,6 +34,7 @@ fn ut_strerr(e: dberr_t) -> &'static str {
         DB_UNSUPPORTED => "Unsupported",
         DB_IO_ERROR => "I/O error",
         DB_TABLESPACE_EXISTS => "Tablespace already exists",
+        DB_ERROR => "Generic error",
         _ => "Generic error",
     }
 }
@@ -86,12 +87,21 @@ pub(crate) fn discard_or_import(thd: &mut Thd, t: &mut DdTable, discard: bool) -
     import_tablespace(thd, t, &table)
 }
 
+/// `ib_senderrf` of a warning
+pub(crate) fn warn(thd: &mut Thd, code: u32, text: &str) {
+    thd.push_warning_text(Severity::Warning, code, format!("InnoDB: {text}").into_bytes());
+}
+
 /// `row_discard_tablespace_for_mysql`: the table gets another number, so that purge does not look for its old rows in a file that is
 /// imported later. The file goes when the statement has ended.
 fn discard_tablespace(thd: &mut Thd, t: &mut DdTable, table: &dict_table_t) -> DbResult<()> {
     match fil_space_get(table.space) {
         Some(space) => ddl::write_drop_space_log(thd, table.space, &space.path()),
-        None => thd.push_warning(Severity::Warning, ER_TABLESPACE_MISSING, &[(&table.name).into()]),
+        None => warn(
+            thd,
+            ER_TABLESPACE_MISSING,
+            &format!("Tablespace is missing for table {}.", table.name),
+        ),
     }
     let id = dict_hdr_get_new_table_id()?;
     ddl::write_remove_cache_log(thd, table.id);
@@ -117,15 +127,14 @@ fn import_tablespace(thd: &mut Thd, t: &mut DdTable, table: &dict_table_t) -> Ha
         _ => return Err(HaError::TABLESPACE_MISSING),
     };
     let path = space.files.first().map(|f| f.filename.clone()).unwrap_or_default();
-    let (mut cfg_missing, mut messages) = (false, Messages::new());
-    let done = row_import_for_mysql(table, &path, &mut cfg_missing, &mut messages);
+    let (mut cfg_missing, mut converts, mut messages) = (false, false, Messages::new());
+    let done = row_import_for_mysql(table, &path, &mut cfg_missing, &mut converts, &mut messages);
     if cfg_missing {
         let text = format!(
-            "Error opening '{}', will attempt to import without schema verification",
+            "IO Read error: (2, No such file or directory) Error opening '{}', will attempt to import without schema verification",
             cfg_path(&path)
         );
-        let args = [2.into(), "No such file or directory".into(), (&text).into()];
-        thd.push_warning(Severity::Warning, ER_IO_READ_ERROR, &args);
+        warn(thd, ER_IO_READ_ERROR, &text);
     }
     for text in &messages {
         let _ = thd.my_error(ER_TABLE_SCHEMA_MISMATCH, &[text.into()]);
@@ -134,14 +143,14 @@ fn import_tablespace(thd: &mut Thd, t: &mut DdTable, table: &dict_table_t) -> Ha
     let imported = match done {
         Ok(imported) => imported,
         Err(e) => {
-            if e == dberr_t::DB_TABLESPACE_NOT_FOUND {
-                let _ = thd.my_error(ER_TABLESPACE_MISSING, &[(&name).into()]);
-            } else if messages.is_empty() {
+            if converts {
                 let text = format!("Cannot reset LSNs in table {name} : {}", ut_strerr(e));
                 let _ = thd.my_error(ER_INTERNAL_ERROR, &[(&text).into()]);
             } else {
-                let args = [(&name).into(), (e as u32).into(), ut_strerr(e).into()];
-                let _ = thd.my_error(ER_INNODB_IMPORT_ERROR, &args);
+                // `row_import_error`
+                let (number, text) = (e as u32, ut_strerr(e));
+                let text = format!("ALTER TABLE {name} IMPORT TABLESPACE failed with error {number} : '{text}'");
+                warn(thd, ER_INNODB_IMPORT_ERROR, &text);
             }
             if fil_space_get(table.space).is_some() {
                 // The file stays, and is nobody's.
