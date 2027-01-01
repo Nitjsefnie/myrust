@@ -96,3 +96,16 @@ impl std::fmt::Display for page_id_t {
         write!(f, "[page id: space={}, page number={}]", self.space, self.page_no)
     }
 }
+
+/// `ib::fatal`
+pub fn ib_fatal(text: &str) -> ! {
+    eprintln!("InnoDB: {text}");
+    std::process::abort()
+}
+
+/// A thread of the engine: a panic in it ends the process, as `ut_a` does.
+pub fn ib_thread(body: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)).is_err() {
+        ib_fatal("a background thread has failed");
+    }
+}

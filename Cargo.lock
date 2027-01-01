@@ -311,6 +311,7 @@ dependencies = [
  "errors",
  "handler",
  "innodb",
+ "mysys",
  "parking_lot",
  "perfschema",
  "session",

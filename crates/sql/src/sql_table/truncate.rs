@@ -61,6 +61,7 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
         let info = HaCreateInfo {
             db_type: Some(hton.clone()),
             tablespace: share.tablespace.filter(|_| is_explicit),
+            row_type: share.real_row_type,
             ..HaCreateInfo::default()
         };
         match deleted {

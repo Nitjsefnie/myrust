@@ -1,6 +1,7 @@
 //! A data directory from the first start on: made with its dictionary in `mysql.ibd`, used, left in the middle of a transaction and
 //! opened again. Each step is a process of its own, as a server is; this test starts itself for them.
 
+use dd::DictionaryClient;
 use dd::bootstrapper::{Ddse, init};
 use ha_innodb::*;
 use handler::*;
@@ -75,6 +76,21 @@ fn rows(thd: &mut Thd, table_name: &str) -> Vec<Vec<Option<i64>>> {
     found
 }
 
+/// The trees of a table, as CHECK TABLE looks at them.
+fn check(thd: &mut Thd, table: &str) {
+    let def = DictionaryClient::acquire_table(thd, "test", table)
+        .ok()
+        .flatten()
+        .unwrap();
+    let table = innodb::dict0dict::dict_sys()
+        .open_on_id(def.se_private_id)
+        .unwrap()
+        .unwrap();
+    for index in &table.indexes {
+        innodb::btr0btr::btr_validate_index(index).unwrap();
+    }
+}
+
 fn step(number: &str) {
     let hton = start(number == "1");
     let mut thd = Thd::new(8);
@@ -93,6 +109,23 @@ fn step(number: &str) {
                     "insert into a(n) values (5),(6),(7)",
                     "create table b (x int) engine=innodb row_format=redundant",
                     "insert into b values (1),(null)",
+                    "create table p (id int primary key, n int) engine=innodb partition by hash(id) partitions 3",
+                    "insert into p values (1,1),(2,2),(3,3)",
+                    "create table l (id int primary key, c longtext, n bigint, key(c(40))) engine=innodb",
+                    "insert into l values (1, concat('first', repeat('a', 9000)), 0), (2, repeat('b', 20000), 0)",
+                    "begin",
+                    "update l set c = 'short' where id = 1",
+                    "rollback",
+                    "create table i (id int primary key, a decimal(10,2), d datetime(3), t time(5), n int) engine=innodb",
+                    "insert into i values (1, 5, '2020-01-01', '10:00:00', 7), (2, null, null, null, 8)",
+                    "alter table i drop column a, drop column d, drop column t, algorithm=instant",
+                    "create table r (id int primary key, n int, key(n)) engine=innodb row_format=redundant",
+                    "insert into r values (1, 1)",
+                    "truncate table r",
+                    "insert into r values (10, 1), (11, null)",
+                    "create table k (id int primary key, n int) engine=innodb",
+                    "insert into k values (1, 1), (2, 2)",
+                    "create index n on k (n)",
                     "begin",
                     "insert into a(n) values (8)",
                     "savepoint s",
@@ -101,6 +134,9 @@ fn step(number: &str) {
                     "commit",
                     "begin",
                     "insert into b values (3)",
+                    "insert into p values (4,4),(5,5),(6,6)",
+                    "update p set n = 9 where id < 4",
+                    "update l set c = 'short' where id = 1",
                 ],
             );
             // Its log is on the disk, but it is not committed: the process just ends.
@@ -111,6 +147,22 @@ fn step(number: &str) {
             run(thd, &["use test"]);
             assert_eq!(rows(thd, "a"), some(&[&[1, 5], &[2, 6], &[3, 7], &[4, 8]]));
             assert_eq!(rows(thd, "b"), [[Some(1)], [None]]);
+            let p = some(&[&[3, 3], &[1, 1], &[2, 2]]);
+            assert_eq!(rows(thd, "p"), p, "what was not committed is gone from every partition");
+            assert_eq!(rows(thd, "i"), some(&[&[1, 7], &[2, 8]]));
+            run(
+                thd,
+                &["update l set n = length(c)", "create table m as select id, n from l"],
+            );
+            assert_eq!(rows(thd, "m"), some(&[&[1, 9005], &[2, 20000]]));
+            assert_eq!(
+                rows(thd, "r"),
+                some(&[&[10, 1]])
+                    .into_iter()
+                    .chain([vec![Some(11), None]])
+                    .collect::<Vec<_>>()
+            );
+            ["r", "k", "l"].iter().for_each(|t| check(thd, t));
             // The rolled back row has used up the numbers to 50.
             run(
                 thd,

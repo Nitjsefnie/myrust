@@ -118,6 +118,8 @@ pub struct Entry {
     pub hidden: TableHidden,
     pub engine: String,
     pub se_private_id: ObjectId,
+    /// The same of its partitions and their parts
+    pub partition_ids: Vec<ObjectId>,
     /// The schemas and tables that the foreign keys name, or those that a view reads.
     pub references: Vec<(String, String)>,
 }
@@ -133,6 +135,7 @@ impl Entry {
             hidden: TableHidden::Visible,
             engine: String::new(),
             se_private_id: crate::INVALID_OBJECT_ID,
+            partition_ids: Vec::new(),
             references: Vec::new(),
         };
         match object {
@@ -140,6 +143,11 @@ impl Entry {
                 entry.hidden = t.hidden;
                 entry.engine.clone_from(&t.engine);
                 entry.se_private_id = t.se_private_id;
+                let all = t
+                    .partitions
+                    .iter()
+                    .flat_map(|p| std::iter::once(p).chain(&p.subpartitions));
+                entry.partition_ids = all.map(|p| p.se_private_id).collect();
                 let parent = |f: &ForeignKey| (f.referenced_table_schema_name.clone(), f.referenced_table_name.clone());
                 entry.references = t.foreign_keys.iter().map(parent).collect();
             }

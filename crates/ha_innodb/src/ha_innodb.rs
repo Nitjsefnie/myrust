@@ -6,8 +6,10 @@
 use crate::hton::*;
 use crate::intrinsic;
 use dd::Table as DdTable;
-use errors::HaError;
+use error_log::{ERROR_LEVEL, log_err};
+use errors::{ER_LOG_PRINTF_MSG, ER_NOT_KEYFILE, HaError};
 use handler::*;
+use innodb::btr0btr::btr_validate_index;
 use innodb::btr0cur::btr_estimate_n_rows_in_range;
 use innodb::data0data::*;
 use innodb::data0type::*;
@@ -26,7 +28,7 @@ use innodb::row0row::{row_compute_v_cols, row_init};
 use innodb::row0sel::*;
 use innodb::row0upd::*;
 use innodb::trx0trx::*;
-use session::{GLOBAL, Sqlcom, Thd};
+use session::{GLOBAL, KilledState, Severity, Sqlcom, Thd};
 use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -772,6 +774,11 @@ impl Handler for HaInnobase {
     }
 
     fn index_flags(&self, share: &TableShare, idx: u32, _part: u32, _all_parts: bool) -> IndexFlags {
+        // CREATE TABLE asks before the table has keys.
+        let key = share.keys.get(idx as usize);
+        if key.is_some_and(|k| k.algorithm == KeyAlgorithm::Fulltext) {
+            return 0;
+        }
         let icp = if idx == share.primary_key {
             0
         } else {
@@ -1330,22 +1337,70 @@ impl Handler for HaInnobase {
     }
 
     /// `ha_innobase::check`
-    ///
-    /// shortcut: every row is read by the clustered index; the other indexes and the order of the keys are not held against it.
-    fn check(&mut self, cx: &mut HaContext, _: u32) -> HaAdmin {
+    fn check(&mut self, cx: &mut HaContext, flags: u32) -> HaAdmin {
+        let Ok(table) = self.table().cloned() else {
+            return HaAdmin::Corrupt;
+        };
         // What others have changed and not committed is none of its business.
         self.prebuilt.select_lock_type = LOCK_NONE;
+        let trx = thd_to_trx(cx.thd);
+        let level = std::mem::replace(&mut trx.isolation_level, REPEATABLE_READ);
         let mut row = cx.share.new_record();
-        if self.rnd_init(cx, true).is_err() {
-            return HaAdmin::Corrupt;
-        }
-        loop {
-            match self.rnd_next(cx, &mut row) {
-                Ok(()) => {}
-                Err(HaError::END_OF_FILE) => return HaAdmin::Ok,
-                Err(_) => return HaAdmin::Corrupt,
+        let (mut n_rows_in_table, mut is_ok) = (0, true);
+        for (i, index) in table.indexes.iter().enumerate() {
+            let warn = |thd: &mut Thd, code, text: String| {
+                thd.push_warning_text(Severity::Warning, code, format!("InnoDB: {text}").into_bytes());
+            };
+            let corrupted = format!("The B-tree of index {} is corrupted.", index.name);
+            if flags & T_QUICK == 0
+                && !index.is_spatial()
+                && let Err(why) = btr_validate_index(index)
+            {
+                log_err!(
+                    ERROR_LEVEL,
+                    ER_LOG_PRINTF_MSG,
+                    &format!("InnoDB: {}: {why}", table.name)
+                );
+                warn(cx.thd, ER_NOT_KEYFILE, corrupted);
+                is_ok = false;
+                continue;
+            }
+            let key = self.key_map.iter().position(|k| *k == i);
+            // No statement reads an index that only the engine knows, and the others have no entry for each row.
+            if i > 0 && (key.is_none() || index.is_spatial() || index.typ & DICT_MULTI_VALUE != 0) {
+                continue;
+            }
+            self.change_active_index(i);
+            let (mut n_rows, mut read) = (0u64, self.index_first(cx, &mut row));
+            while read.is_ok() && cx.thd.shared.killed() == KilledState::NotKilled {
+                n_rows += 1;
+                read = self.general_fetch(cx, &mut row, ROW_SEL_NEXT, ROW_SEL_ANY);
+            }
+            match read {
+                // KILL
+                Ok(()) => break,
+                Err(HaError::END_OF_FILE) if i == 0 => n_rows_in_table = n_rows,
+                Err(HaError::END_OF_FILE) if n_rows == n_rows_in_table => {}
+                Err(HaError::END_OF_FILE) => {
+                    let text = format!(
+                        "Index '{}' contains {n_rows} entries, should be {n_rows_in_table}.",
+                        index.name
+                    );
+                    warn(cx.thd, ER_NOT_KEYFILE, text);
+                    is_ok = false;
+                }
+                Err(HaError::TABLE_DEF_CHANGED) => {
+                    let text = format!("Insufficient history for index {}", index.name);
+                    warn(cx.thd, HaError::TABLE_DEF_CHANGED.0 as u32, text);
+                }
+                Err(_) => {
+                    warn(cx.thd, ER_NOT_KEYFILE, corrupted);
+                    is_ok = false;
+                }
             }
         }
+        thd_to_trx(cx.thd).isolation_level = level;
+        if is_ok { HaAdmin::Ok } else { HaAdmin::Corrupt }
     }
 
     fn stats(&self) -> &HaStatistics {

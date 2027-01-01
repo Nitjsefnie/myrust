@@ -11,6 +11,7 @@ use handler::*;
 use innodb::db0err::*;
 use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::dict_table_t;
+use innodb::fil0fil::fil_path_to_space_name;
 use innodb::univ::table_id_t;
 use parking_lot::Mutex;
 use session::Thd;
@@ -45,6 +46,25 @@ fn leaf_partitions_mut(t: &mut DdTable) -> Vec<&mut Partition> {
     all
 }
 
+/// `dict_name::convert_to_space`: the name of the tablespace in the dictionary, from that of its file. What is encoded has no `#`.
+pub(crate) fn space_name(path: &str) -> String {
+    let decoded = |name: &str| {
+        let mut to = vec![0; name.len() * 3 + 1];
+        let (length, errors) = my_convert(&mut to, system_charset_info, name.as_bytes(), my_charset_filename);
+        to.truncate(length);
+        match String::from_utf8(to) {
+            Ok(to) if errors == 0 => to,
+            _ => name.to_owned(),
+        }
+    };
+    let name = fil_path_to_space_name(path);
+    let parts = name.split('/').map(|name| match name.starts_with("#sql") {
+        true => name.to_owned(),
+        false => name.split('#').map(decoded).collect::<Vec<_>>().join("#"),
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
 /// `dict_name::build_partition`: what stands behind the name of the table in that of the file, `#p#p0#sp#p0sp0`.
 fn partition_suffix((part, sub): (&Partition, Option<&Partition>)) -> String {
     let encoded = |name: &str| {
@@ -65,7 +85,7 @@ fn partition_suffix((part, sub): (&Partition, Option<&Partition>)) -> String {
 fn partition_table(t: &DdTable, leaf: (&Partition, Option<&Partition>)) -> DdTable {
     let p = leaf.1.unwrap_or(leaf.0);
     let mut table = DdTable {
-        name: t.name.clone() + &partition_suffix(leaf),
+        name: t.name.clone() + &space_name(&partition_suffix(leaf)),
         se_private_id: p.se_private_id,
         se_private_data: p.se_private_data.clone(),
         tablespace_id: p.tablespace_id,
@@ -1248,5 +1268,24 @@ pub(crate) fn two_tables<'a>(a: &'a mut dyn Any, b: &'a mut dyn Any) -> HaResult
     match (a.downcast_mut(), b.downcast_mut()) {
         (Some(a), Some(b)) => Ok((a, b)),
         _ => Err(HaError::INTERNAL_ERROR),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::space_name;
+
+    #[test]
+    fn names_of_tablespaces_are_not_encoded() {
+        for (file, name) in [
+            ("./z/a@0020b.ibd", "z/a b"),
+            ("./z/part#p#@0p.ibd", "z/part#p#é"),
+            ("./a@002db/t#p#p0#sp#p@0020s.ibd", "a-b/t#p#p0#sp#p s"),
+            ("./z/a@0023p.ibd", "z/a#p"),
+            ("./z/#sql-ib5-7.ibd", "z/#sql-ib5-7"),
+            ("./z/part#p#@0p#tmp.ibd", "z/part#p#é#tmp"),
+        ] {
+            assert_eq!(space_name(file), name);
+        }
     }
 }

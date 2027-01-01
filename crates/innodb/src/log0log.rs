@@ -197,6 +197,35 @@ fn write_file_head(f: &File, header: &Log_file_header, checkpoint: Option<lsn_t>
 }
 
 impl log_files_t {
+    /// A file of the size that the next ones have. One that could not be made whole goes: MySQL does not start with it.
+    fn sized_file(&self, path: &Path, is_new: bool) -> DbResult<File> {
+        let io = |e: std::io::Error| os_file_error(&e);
+        let f = os_file_create(path, is_new, OS_LOG_FILE, false).map_err(io)?;
+        let (len, size) = (f.metadata().map_err(io)?.len(), self.next_file_size);
+        let sized = match len < size {
+            true => os_file_set_size(&f, len, size - len),
+            false => f.set_len(size).map_err(io),
+        };
+        if sized.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        sized.map(|()| f)
+    }
+
+    /// Takes the room for the whole log, as far as the disk has it: a log that cannot go on ends the server.
+    fn create_unused(&mut self) {
+        let newest = self.files.back().expect("the log has a file").id;
+        let mut id = self.unused.iter().copied().fold(newest, u64::max) + 1;
+        while self.files.len() + self.unused.len() < LOG_N_FILES as usize {
+            let path = log_file_path_for_unused_file(&self.dir, id);
+            if self.sized_file(&path, true).is_err() {
+                return;
+            }
+            self.unused.push(id);
+            id += 1;
+        }
+    }
+
     /// `log_files_create_next_as_unused_file`, `log_files_mark_current_file_as_full`
     fn create_next(&mut self) -> DbResult<()> {
         let last = self.files.back().expect("the log has a file").clone();
@@ -206,14 +235,8 @@ impl log_files_t {
             Some(old) => (log_file_path_for_unused_file(&self.dir, old), true),
             None => (log_file_path_for_unused_file(&self.dir, id), false),
         };
-        let f = os_file_create(&tmp, !reused, OS_LOG_FILE, false).map_err(|e| os_file_error(&e))?;
-        let len = f.metadata().map_err(|e| os_file_error(&e))?.len();
         let size = self.next_file_size;
-        if len < size {
-            os_file_set_size(&f, len, size - len)?;
-        } else if len > size {
-            f.set_len(size).map_err(|e| os_file_error(&e))?;
-        }
+        let f = self.sized_file(&tmp, !reused)?;
         write_file_head(&f, &header, None)?;
         os_file_flush(&f);
         let path = log_file_path(&self.dir, id);
@@ -273,7 +296,7 @@ impl log_files_t {
         for _ in 0..i {
             let old = self.files.pop_front().unwrap();
             let path = log_file_path(&self.dir, old.id);
-            if self.unused.len() < 2 && old.size == self.next_file_size {
+            if self.files.len() + self.unused.len() < LOG_N_FILES as usize && old.size == self.next_file_size {
                 let to = log_file_path_for_unused_file(&self.dir, old.id);
                 std::fs::rename(&path, &to).map_err(|e| os_file_error(&e))?;
                 self.unused.push(old.id);
@@ -490,7 +513,8 @@ impl log_t {
                 log_block_store_checksum(block);
             }
             if let Err(e) = files.write_blocks(&out, start) {
-                panic!("InnoDB: cannot write the redo log: {e}");
+                // Who came next would write behind a gap, and recovery ends there.
+                ib_fatal(&format!("cannot write the redo log: {e}"));
             }
             if out.capacity() <= LOG_BUFFER_KEEP {
                 self.buf.enter().spare = out;
@@ -533,11 +557,11 @@ impl log_t {
         // A position at the very end of a file has no block yet.
         while files.files.back().unwrap().end_lsn() <= lsn {
             if let Err(e) = files.create_next() {
-                panic!("InnoDB: cannot create a redo log file: {e}");
+                ib_fatal(&format!("cannot create a redo log file: {e}"));
             }
         }
         if let Err(e) = files.write_checkpoint(lsn) {
-            panic!("InnoDB: cannot write a checkpoint: {e}");
+            ib_fatal(&format!("cannot write a checkpoint: {e}"));
         }
         self.last_checkpoint_lsn.store(lsn, Release);
         true
@@ -592,16 +616,19 @@ impl log_checkpointer {
             .name("ib_log_checkpt".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                psi::run_thread("thread/innodb/log_checkpointer_thread", || {
-                    while !s.load(Acquire) {
-                        log.checkpoint_event.wait_for(Duration::from_secs(1));
-                        log.flush_to_disk();
-                        // The oldest pages go first, so that the log does not fill up.
-                        if log.age() > log.capacity / 2 {
-                            buf_pool().flush_lists(usize::MAX, log.get_lsn() - log.capacity / 4);
+                ib_thread(|| {
+                    psi::run_thread("thread/innodb/log_checkpointer_thread", || {
+                        while !s.load(Acquire) {
+                            log.files.enter().create_unused();
+                            log.checkpoint_event.wait_for(Duration::from_secs(1));
+                            log.flush_to_disk();
+                            // The oldest pages go first, so that the log does not fill up.
+                            if log.age() > log.capacity / 2 {
+                                buf_pool().flush_lists(usize::MAX, log.get_lsn() - log.capacity / 4);
+                            }
+                            log.checkpoint();
                         }
-                        log.checkpoint();
-                    }
+                    })
                 })
             })?;
         Ok(log_checkpointer {

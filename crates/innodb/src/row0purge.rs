@@ -12,6 +12,7 @@ use crate::dict0mem::*;
 use crate::lob0purge::*;
 use crate::mtr0mtr::*;
 use crate::rem0rec::*;
+use crate::row0ins::check_writable;
 use crate::row0row::*;
 use crate::row0undo::*;
 use crate::row0upd::*;
@@ -150,10 +151,13 @@ pub fn row_purge(rec: &purge_rec_t) -> DbResult<()> {
     }
     let dict = dict_sys();
     let _no_ddl = dict.operation_lock.read();
-    let Some(table) = dict.open_on_id(pars.table_id)? else {
-        return Ok(());
+    let table = match dict.open_on_id(pars.table_id) {
+        Err(dberr_t::DB_UNSUPPORTED) => None,
+        found => found?,
     };
-    if table.is_temporary() {
+    let Some(table) = table else { return Ok(()) };
+    // Of a table that only MySQL can change what is marked as deleted stays: nobody sees it, and its indexes agree.
+    if table.is_temporary() || check_writable(&table).is_err() {
         return Ok(());
     }
     let clust = table.first_index();

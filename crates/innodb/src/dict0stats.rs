@@ -535,7 +535,9 @@ impl dict_stats_thread {
                 }
             }
         };
-        let thread = std::thread::Builder::new().name("ib_dict_stats".into()).spawn(run)?;
+        let thread = std::thread::Builder::new()
+            .name("ib_dict_stats".into())
+            .spawn(move || ib_thread(run))?;
         Ok(dict_stats_thread(Some(thread)))
     }
 }

@@ -332,7 +332,7 @@ pub fn row_ins_sec_index_entry(index: &dict_index_t, entry: &mut dtuple_t, trx: 
 /// Whether rows of the table can be changed: `DB_UNSUPPORTED` where an index needs what is not ported.
 pub fn check_writable(table: &dict_table_t) -> DbResult<()> {
     let bad = |i: &std::sync::Arc<dict_index_t>| i.is_spatial() || i.typ & DICT_MULTI_VALUE != 0;
-    if table.indexes.iter().any(bad) {
+    if table.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 || table.indexes.iter().any(bad) {
         return Err(dberr_t::DB_UNSUPPORTED);
     }
     Ok(())

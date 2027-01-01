@@ -170,9 +170,12 @@ impl Dictionary {
         all.map(|e| e.1).filter(|e| fits(e)).cloned().collect()
     }
 
-    /// `get_table_by_se_private_id`, for the engine itself: the committed table with this number of the engine's.
+    /// `get_table_by_se_private_id`, `get_table_by_partition_se_private_id`, for the engine itself: the committed table that has this number of
+    /// the engine's, or has a partition with it.
     pub fn table_by_se_private_id(&self, engine: &str, se_private_id: ObjectId) -> Option<Arc<Table>> {
-        let fits = |e: &Entry| e.se_private_id == se_private_id && e.engine == engine;
+        let fits = |e: &Entry| {
+            e.engine == engine && (e.se_private_id == se_private_id || e.partition_ids.contains(&se_private_id))
+        };
         let found = self.entries(Kind::AbstractTable, fits).into_iter().next()?;
         match self.get(Kind::AbstractTable, found.id) {
             Ok(Some(Object::Table(t))) => Some(t),

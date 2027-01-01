@@ -6,7 +6,7 @@
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
-use crate::ha_innopart::{HaInnopart, open_table_or_partition, two_tables};
+use crate::ha_innopart::{HaInnopart, open_table_or_partition, space_name, two_tables};
 use crate::handler0alter;
 use crate::intrinsic;
 use dd::cache::Object;
@@ -427,7 +427,7 @@ impl InnobaseHton {
         let path = format!("{name}.ibd");
         let mut ts = tablespace(
             space,
-            &fil_path_to_space_name(&path),
+            &space_name(&path),
             &path,
             dict_tf_to_fsp_flags(table_flags),
             "normal",
@@ -714,6 +714,7 @@ impl Handlerton for InnobaseHton {
             ddl::write_rename_log(thd, &table, &path).map_err(convert_error)?;
         }
         dict_rename_table(&table, &name, &path).map_err(convert_error)?;
+        let name = space_name(&path);
         if !table.is_temporary() {
             let _ = dict_stats_rename_table(&table.name, Some(&name));
         }

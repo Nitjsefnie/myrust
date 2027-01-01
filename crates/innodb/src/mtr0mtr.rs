@@ -78,7 +78,13 @@ pub struct mtr_t {
     memo: Vec<mtr_memo_slot_t>,
     commit_lsn: lsn_t,
     active: bool,
+    /// It began in the clean-up after a panic.
+    unwinding: bool,
     not_send: PhantomData<*const ()>,
+}
+
+fn is_modified(s: &mtr_memo_slot_t) -> bool {
+    matches!(s, Page { guard, .. } if guard.is_modified())
 }
 
 impl mtr_t {
@@ -89,6 +95,7 @@ impl mtr_t {
             memo,
             commit_lsn: 0,
             active: true,
+            unwinding: std::thread::panicking(),
             not_send: PhantomData,
         }
     }
@@ -406,10 +413,9 @@ impl mtr_t {
             return;
         }
         self.active = false;
-        let modified = |s: &mtr_memo_slot_t| matches!(s, Page { guard, .. } if guard.is_modified());
         if self.log.is_empty() {
             debug_assert!(
-                self.log.mode != MTR_LOG_ALL || !self.memo.iter().any(modified) || std::thread::panicking(),
+                self.log.mode != MTR_LOG_ALL || !self.memo.iter().any(is_modified) || std::thread::panicking(),
                 "a page was changed without redo"
             );
         } else {
@@ -446,6 +452,10 @@ impl mtr_t {
 
 impl Drop for mtr_t {
     fn drop(&mut self) {
+        // A page that was left half changed must not reach the disk.
+        if self.active && std::thread::panicking() && !self.unwinding && self.memo.iter().any(is_modified) {
+            ib_fatal("a panic in the middle of a change of pages");
+        }
         self.commit();
     }
 }

@@ -41,8 +41,8 @@ fn cmp_entries(index: &dict_index_t, a: &dtuple_t, b: &dtuple_t) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
-/// Puts an entry into the tree of an index that nobody else knows. `DB_DUPLICATE_KEY` if its key is there already.
-fn insert(index: &dict_index_t, entry: &mut dtuple_t) -> DbResult<()> {
+/// Puts an entry into the tree of an index that nobody else knows, which `trx_id` makes. `DB_DUPLICATE_KEY` if its key is there already.
+fn insert(index: &dict_index_t, entry: &mut dtuple_t, trx_id: trx_id_t) -> DbResult<()> {
     let flags = BTR_NO_UNDO_LOG_FLAG | BTR_NO_LOCKING_FLAG;
     log_sys().free_check();
     let mut mtr = mtr_t::start_for(index.table.is_temporary());
@@ -63,7 +63,12 @@ fn insert(index: &dict_index_t, entry: &mut dtuple_t) -> DbResult<()> {
         };
         match done {
             Err(dberr_t::DB_FAIL) if mode == BTR_MODIFY_LEAF => mtr.restart(),
-            done => return done.map(|_| ()),
+            done => {
+                done?;
+                let (page, log) = mtr.page_mut(cursor.block);
+                page_update_max_trx_id(page, trx_id, log);
+                return Ok(());
+            }
         }
     }
     Err(dberr_t::DB_FAIL)
@@ -73,6 +78,7 @@ fn insert(index: &dict_index_t, entry: &mut dtuple_t) -> DbResult<()> {
 pub fn ddl_build_index(
     table: &dict_table_t,
     n: usize,
+    trx_id: trx_id_t,
     is_interrupted: &dyn Fn() -> bool,
 ) -> Result<(), (dberr_t, Option<dtuple_t>)> {
     let (clust, index) = (table.first_index(), &table.indexes[n]);
@@ -113,7 +119,7 @@ pub fn ddl_build_index(
             if is_interrupted() {
                 return Err(failed(dberr_t::DB_INTERRUPTED));
             }
-            insert(index, &mut entry).map_err(|e| (e, Some(entry)))?;
+            insert(index, &mut entry, trx_id).map_err(|e| (e, Some(entry)))?;
         }
         if !more {
             return Ok(());

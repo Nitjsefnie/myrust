@@ -212,6 +212,12 @@ pub fn row_upd_index_replace_new_col_vals_index_pos(
         if f.field_no < n.min(entry.n_fields()) {
             f.ext_in_old = entry.fields[f.field_no].ext;
             entry.copy_field(f.field_no, &update.vals, i);
+            // `row_upd_index_replace_new_col_val`: the undo log has a longer start of the value than the record had, for the indexes on it.
+            if let Some(v) = update.vals.field(i).filter(|_| f.orig_len != 0) {
+                let (start, reference) = v.split_at(v.len() - BTR_EXTERN_FIELD_REF_SIZE);
+                let start = &start[..f.orig_len as usize - BTR_EXTERN_FIELD_REF_SIZE];
+                entry.set_ext_field(f.field_no, &[start, reference].concat());
+            }
         }
     }
 }

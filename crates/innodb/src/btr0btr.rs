@@ -27,6 +27,7 @@ use crate::rem0cmp::*;
 use crate::rem0rec::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
+use crate::trx0sys::trx_sys;
 use crate::univ::*;
 use crate::ut0mem::*;
 
@@ -84,6 +85,7 @@ pub fn btr_root_block_get(mtr: &mut mtr_t, index: &dict_index_t, latch: u32) -> 
     if !fil_page_index_page_check(mtr.page(b)) {
         return Err(dberr_t::DB_INDEX_CORRUPT);
     }
+    btr_remember_segs(mtr.page(b), index);
     Ok(b)
 }
 
@@ -133,13 +135,11 @@ fn btr_page_empty(mtr: &mut mtr_t, b: block_t, index: &dict_index_t, level: usiz
     mtr.modify_clock_inc(b);
 }
 
-/// Header of the segment that pages of a level belong to. A search through the tree has remembered it; only without one
-/// the root is read, which the thread then must not have latched.
+/// Header of the segment that pages of a level belong to. Who has latched the root has remembered it; only without that
+/// the root is read.
 fn btr_seg_header(index: &dict_index_t, level: usize) -> DbResult<fseg_header_t> {
     if index.state.segs.get().is_none() {
-        let mut mtr = mtr_t::start();
-        let root = btr_root_block_get(&mut mtr, index, RW_S_LATCH)?;
-        btr_remember_segs(mtr.page(root), index);
+        btr_root_block_get(&mut mtr_t::start(), index, RW_S_LATCH)?;
     }
     Ok(index.state.segs.get().expect("just set")[(level > 0) as usize])
 }
@@ -1008,6 +1008,15 @@ pub fn btr_validate_index(index: &dict_index_t) -> Result<(), String> {
             }
             if page_is_empty(page) && page_no != index.page {
                 return bad("empty");
+            }
+            let max = page_get_max_trx_id(page);
+            if level == 0
+                && index.is_sec_or_ibuf()
+                && !index.table.is_temporary()
+                && !page_is_empty(page)
+                && !(1..trx_sys().next_trx_id()).contains(&max)
+            {
+                return bad(&format!("PAGE_MAX_TRX_ID out of bounds: {max}"));
             }
             if level < height {
                 match parents.get(n_page) {

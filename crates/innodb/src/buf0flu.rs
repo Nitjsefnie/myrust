@@ -220,7 +220,7 @@ impl buf_pool_t {
                 Ok(()) => spaces.push(b.id().space),
                 // The tablespace was dropped meanwhile.
                 Err(dberr_t::DB_TABLESPACE_DELETED) => (),
-                Err(e) => panic!("InnoDB: cannot write {}: {e}", b.id()),
+                Err(e) => ib_fatal(&format!("cannot write {}: {e}", b.id())),
             }
         }
         self.stat.n_pages_written.fetch_add(pages.len() as u64, Relaxed);
@@ -277,7 +277,7 @@ impl buf_flush_page_cleaner {
             .stack_size(256 * 1024)
             .spawn(move || {
                 let class = "thread/innodb/page_flush_coordinator_thread";
-                psi::run_thread(class, || page_cleaner_coordinator(pool, &s))
+                ib_thread(|| psi::run_thread(class, || page_cleaner_coordinator(pool, &s)))
             })?;
         Ok(buf_flush_page_cleaner {
             shared,

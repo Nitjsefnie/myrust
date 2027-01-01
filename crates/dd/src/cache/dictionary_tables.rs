@@ -547,6 +547,10 @@ impl StorageAdapter for Arc<DictionaryTables> {
                 let to = (f.object.referenced_table_schema_name, f.object.referenced_table_name);
                 references.entry(f.parent).or_default().push(to);
             }
+            let mut partitions: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+            for p in o.scan("table_partitions", rows::table_partitions)? {
+                partitions.entry(p.parent).or_default().push(p.object.se_private_id);
+            }
             for t in o.scan("tables", table_entry)? {
                 let is_view = t.type_ != EnumTableType::BaseTable;
                 if is_view {
@@ -561,6 +565,7 @@ impl StorageAdapter for Arc<DictionaryTables> {
                     hidden: t.hidden,
                     engine: t.engine,
                     se_private_id: t.se_private_id,
+                    partition_ids: partitions.remove(&t.id).unwrap_or_default(),
                     references: references.remove(&t.id).unwrap_or_default(),
                 };
                 entries.push((Kind::AbstractTable, entry));

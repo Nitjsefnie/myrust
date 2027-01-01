@@ -535,7 +535,7 @@ fn add_indexes(
     for i in added {
         let n = def.indexes.iter().position(|d| d.name == new.indexes[i].name);
         let n = n.ok_or(failed(dberr_t::DB_CORRUPTION))?;
-        let built = crate::vcol::with_sql_mode(thd, || ddl_build_index(&def, n, &is_killed));
+        let built = crate::vcol::with_sql_mode(thd, || ddl_build_index(&def, n, trx_id, &is_killed));
         built.map_err(|(e, entry)| (e, entry.map(|t| (t, i))))?;
     }
     innodb::log0log::log_sys().flush_to_disk();

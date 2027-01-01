@@ -8,11 +8,13 @@ use dd::{
     Column, ColumnHidden, EnumColumnTypes as T, EnumIndexAlgorithm, EnumIndexElementOrder, EnumIndexType,
     EnumRowFormat, Index, IndexElement, Table,
 };
+use handler::{MAX_DATETIME_WIDTH, MAX_TIME_WIDTH};
 use innodb::data0type::*;
 use innodb::db0err::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
 use innodb::univ::*;
+use mysys::my_decimal::{DECIMAL_MAX_PRECISION, my_decimal_length_to_precision};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -21,7 +23,16 @@ pub(crate) fn column_type(c: &Column) -> DbResult<dtype_t> {
     let coll = c.collation_id as u32;
     let chars = c.char_length as u32;
     let bin = coll == DATA_MYSQL_BINARY_CHARSET_COLL;
-    let frac = c.datetime_precision.div_ceil(2);
+    // `fill_dict_dropped_column`: of a dropped column the dictionary has only the length in characters and the scale.
+    let dropped = c.se_private_data.exists("version_dropped");
+    let frac = |width: u32| match dropped {
+        true => chars.saturating_sub(width + 1),
+        false => c.datetime_precision,
+    };
+    let precision = match dropped {
+        true => my_decimal_length_to_precision(chars, c.numeric_scale, c.is_unsigned).min(DECIMAL_MAX_PRECISION as u32),
+        false => c.numeric_precision,
+    };
     let text = |b, latin1, other| match coll {
         _ if bin => b,
         8 => latin1,
@@ -40,14 +51,10 @@ pub(crate) fn column_type(c: &Column) -> DbResult<dtype_t> {
         T::Int24 => (DATA_INT, 3, 9),
         T::Year => (DATA_INT, 1, 13),
         T::Newdate | T::Date => (DATA_INT, 3, 10),
-        T::Timestamp2 => (DATA_FIXBINARY, 4 + frac, 7),
-        T::Datetime2 => (DATA_FIXBINARY, 5 + frac, 12),
-        T::Time2 => (DATA_FIXBINARY, 3 + frac, 11),
-        T::Newdecimal => (
-            DATA_FIXBINARY,
-            decimal_bin_size(c.numeric_precision, c.numeric_scale),
-            246,
-        ),
+        T::Timestamp2 => (DATA_FIXBINARY, 4 + frac(MAX_DATETIME_WIDTH).div_ceil(2), 7),
+        T::Datetime2 => (DATA_FIXBINARY, 5 + frac(MAX_DATETIME_WIDTH).div_ceil(2), 12),
+        T::Time2 => (DATA_FIXBINARY, 3 + frac(MAX_TIME_WIDTH).div_ceil(2), 11),
+        T::Newdecimal => (DATA_FIXBINARY, decimal_bin_size(precision, c.numeric_scale), 246),
         T::Bit => (DATA_FIXBINARY, chars.div_ceil(8), 16),
         T::Enum | T::Set => {
             (unsigned, binary) = (true, false);
@@ -162,6 +169,9 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             place.push(None);
             continue;
         }
+        if c.is_se_hidden() && c.name == "FTS_DOC_ID" {
+            def.flags2 |= DICT_TF2_FTS_HAS_DOC_ID;
+        }
         let mut col = dict_col_t::new(&c.name, column_type(c)?);
         col.phy_pos = phy_pos;
         col.version_added = p.get("version_added").unwrap_or(INVALID_ROW_VERSION);
@@ -209,7 +219,10 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         let typ = match ix.type_ {
             EnumIndexType::Primary | EnumIndexType::Unique => DICT_UNIQUE,
             EnumIndexType::Multiple => 0,
-            EnumIndexType::Fulltext => continue,
+            EnumIndexType::Fulltext => {
+                def.flags2 |= DICT_TF2_FTS;
+                continue;
+            }
             EnumIndexType::Spatial => DICT_SPATIAL,
         };
         let mut key = Vec::new();
