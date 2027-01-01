@@ -50,8 +50,9 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 ## Sessions, threads, memory
 
 - One thread per connection, as MySQL's default. `performance_schema.threads`, `KILL`, `GET_LOCK` and lock waits are
-  defined by it, and a blocked statement needs no scheduler. The cost of an idle connection is its stack: threads get a
-  small one, and what a statement needs is freed with the statement. *Not taken:* an async runtime, whose gain is idle
+  defined by it, and a blocked statement needs no scheduler. The cost of an idle connection is its stack. A
+  thread gets 16 times `thread_stack`, because a level of an expression takes more of it here than in MySQL; only what was
+  used takes memory, and `session::stack_overrun` counts in MySQL's measure. What a statement needs is freed with it. *Not taken:* an async runtime, whose gain is idle
   connections and whose price is every blocking path in the server.
 - `Thd` is owned by its thread and passed as `&mut Thd`; what other threads may see of it (state, statement, kill flag,
   `SHOW PROCESSLIST`) stands in a shared part of its own behind an `Arc`.
