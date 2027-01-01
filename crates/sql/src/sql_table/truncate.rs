@@ -4,11 +4,14 @@
 //! TRUNCATE TABLE.
 
 use super::build_table_filename;
+use super::create::create_temporary_table;
+use super::drop::drop_temporary_table;
 use super::like::without_engine_data;
 use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, open_as, table_storage_engine};
 use crate::lock::lock_table_names;
+use crate::sql_alter::HA_LEX_CREATE_TMP_TABLE;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
-use crate::table::table_name;
+use crate::table::{TableName, table_name};
 use dd::{AbstractTable, DictionaryClient, Table};
 use errors::*;
 use handler::*;
@@ -21,11 +24,7 @@ use std::sync::Arc;
 pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported> {
     let name = table_name(thd, ident)?;
     if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
-        let mut list = thd.take_slot::<TemporaryTables>();
-        let table = list.tables[place].table.as_mut().expect("no statement has it");
-        let emptied = table.ha_delete_all_rows(thd);
-        let result = emptied.map_err(|e| table.print_error(thd, e));
-        thd.put_slot(list);
+        let result = truncate_temporary(thd, &name, place);
         return super::create::end_statement(thd, result);
     }
     lock_table_names(thd, std::slice::from_ref(&name), true, false)?;
@@ -75,6 +74,34 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
         DictionaryClient::update(thd, Arc::new(new));
     }
     super::create::end_statement(thd, result)
+}
+
+/// `truncate_temporary`
+fn truncate_temporary(thd: &mut Thd, name: &TableName, place: usize) -> Result<(), Reported> {
+    let hton = thd.slot::<TemporaryTables>().tables[place].share.db_type.clone();
+    if hton.flags() & HTON_CAN_RECREATE == 0 {
+        let mut list = thd.take_slot::<TemporaryTables>();
+        let table = list.tables[place].table.as_mut().expect("no statement has it");
+        let emptied = table.ha_delete_all_rows(thd);
+        let result = emptied.map_err(|e| table.print_error(thd, e));
+        thd.put_slot(list);
+        return result;
+    }
+    let mut def = thd.slot::<TemporaryTables>().tables[place].tmp_table_def.clone();
+    without_engine_data(&mut def);
+    let path = thd.slot::<TemporaryTables>().tables[place]
+        .share
+        .normalized_path
+        .clone();
+    drop_temporary_table(thd, name);
+    let info = HaCreateInfo {
+        db_type: Some(hton.clone()),
+        options: HA_LEX_CREATE_TMP_TABLE,
+        ..HaCreateInfo::default()
+    };
+    let made = create_temporary_table(thd, name, &path, &info, &hton, def)?;
+    thd.slot::<TemporaryTables>().tables.insert(place, made);
+    Ok(())
 }
 
 /// `handler_truncate`: the engine empties the table that is open.

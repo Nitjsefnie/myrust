@@ -661,7 +661,12 @@ pub(super) fn create_from_definition(
     def: Table,
 ) -> Result<(), Reported> {
     if def.is_temporary {
-        return create_temporary_table(thd, table, create_info, hton, def);
+        let number = thd.slot::<TemporaryTables>().number;
+        thd.slot::<TemporaryTables>().number += 1;
+        let path = build_tmptable_filename(thd.shared.thread_id, number);
+        let made = create_temporary_table(thd, table, &path, create_info, hton, def)?;
+        thd.slot::<TemporaryTables>().tables.insert(0, made);
+        return Ok(());
     }
     let path = build_table_filename(&table.db, &table.table_name, "", 0);
     if path.len() > FN_REFLEN {
@@ -689,17 +694,15 @@ pub(super) fn create_from_definition(
 }
 
 /// A temporary table lies in no dictionary, and is open until it is dropped.
-fn create_temporary_table(
+pub(super) fn create_temporary_table(
     thd: &mut Thd,
     table: &TableName,
+    path: &str,
     create_info: &HaCreateInfo,
     hton: &Arc<dyn Handlerton>,
     mut def: Table,
-) -> Result<(), Reported> {
-    let number = thd.slot::<TemporaryTables>().number;
-    thd.slot::<TemporaryTables>().number += 1;
-    let path = build_tmptable_filename(thd.shared.thread_id, number);
-    ha_create_table(thd, &path, &table.db, create_info, hton, &mut def)?;
+) -> Result<TemporaryTable, Reported> {
+    ha_create_table(thd, path, &table.db, create_info, hton, &mut def)?;
     let whole = Arc::new(def.clone());
     let how = dd::dd_table_share::OpenAs {
         category: TableCategory::Temporary,
@@ -708,17 +711,15 @@ fn create_temporary_table(
         } else {
             TmpTableType::Transactional
         },
-        ..open_as(&table.db, &table.table_name, &path)
+        ..open_as(&table.db, &table.table_name, path)
     };
     let share = dd::dd_table_share::open_table_def(thd, &whole, &how, hton.clone())?;
     let share = Arc::new(set_base_columns(thd, share)?);
     let mut open = handler::Table::open(thd, share.clone(), HA_OPEN_TMP_TABLE)?;
     open_generators(thd, &mut open)?;
-    let made = TemporaryTable {
+    Ok(TemporaryTable {
         share,
         tmp_table_def: def,
         table: Some(open),
-    };
-    thd.slot::<TemporaryTables>().tables.insert(0, made);
-    Ok(())
+    })
 }
