@@ -19,9 +19,10 @@ use ::auth::check_table_access;
 use dd::DictionaryClient;
 use dd::sdi::MYSQL_VERSION_ID;
 use errors::*;
-use handler::{HA_OPEN_FOR_REPAIR, HaAdmin, HaContext, HaCreateInfo, Handler, Table, TmpTableType};
+use handler::{HA_CAN_REPAIR, HA_OPEN_FOR_REPAIR, HaAdmin, HaContext, HaCreateInfo, Handler, Table, TmpTableType};
 use parser::{
-    AdmPartition, Histogram, IndexHint, KeycacheTable, MiFlags, Statement, TT_FOR_UPGRADE, TT_USEFRM, TableIdent,
+    AdmPartition, Histogram, IndexHint, KeycacheTable, MiFlags, PtAlterTableStandaloneAction as Action, Statement,
+    TT_FOR_UPGRADE, TT_USEFRM, TableIdent,
 };
 use protocol::{Net, Protocol, SEND_EOF, SEND_NUM_ROWS, SendField};
 use session::auth_acls::{INDEX_ACL, INSERT_ACL, SELECT_ACL};
@@ -83,6 +84,8 @@ struct How {
     keys: Option<Vec<Vec<u8>>>,
     key_cache: String,
     ignore_leaves: bool,
+    /// `ALTER_ADMIN_PARTITION`: only these, or (`None` in it) all of them one by one.
+    partitions: Option<Option<Vec<String>>>,
 }
 
 /// `lex->sql_command` of a statement that [`execute`] runs
@@ -118,29 +121,64 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
         Statement::RepairTable { tables, options, .. } => (Repair, all(tables, options)),
         Statement::CacheIndex { tables, key_cache_name } => {
             let key_cache = String::from_utf8_lossy(&key_cache_name).into_owned();
-            (AssignToKeycache, of_keycache(command.thd, tables, &key_cache)?)
+            (AssignToKeycache, of_keycache(tables, &key_cache))
         }
-        Statement::LoadIndex { tables } => (PreloadKeys, of_keycache(command.thd, tables, "")?),
+        Statement::LoadIndex { tables } => (PreloadKeys, of_keycache(tables, "")),
         _ => unreachable!("`sql_command` knows only the ones above"),
     };
     mysql_admin_table(command, &tables, operation)
 }
 
-fn of_keycache(thd: &mut Thd, tables: Vec<KeycacheTable>, key_cache: &str) -> Result<Vec<(TableIdent, How)>, Reported> {
-    if tables.iter().any(|t| !matches!(t.partition, AdmPartition::None)) {
-        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partitioned tables".into()]));
-    }
+fn of_keycache(tables: Vec<KeycacheTable>, key_cache: &str) -> Vec<(TableIdent, How)> {
     let one = |t: KeycacheTable| {
         let names = |hints: Vec<IndexHint>| hints.into_iter().filter_map(|h| h.key_name).map(|n| n.to_vec());
         let how = How {
             keys: t.opt_cache_key_list.map(|hints| names(hints).collect()),
             key_cache: key_cache.into(),
             ignore_leaves: t.ignore_leaves,
+            partitions: match t.partition {
+                AdmPartition::None => None,
+                AdmPartition::All => Some(None),
+                AdmPartition::Names(list) => Some(Some(partition_names(&list))),
+            },
             ..How::default()
         };
         (t.table, how)
     };
-    Ok(tables.into_iter().map(one).collect())
+    tables.into_iter().map(one).collect()
+}
+
+fn partition_names(list: &[parser::LexString]) -> Vec<String> {
+    list.iter()
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect()
+}
+
+/// `ALTER TABLE ... ANALYZE | CHECK | OPTIMIZE | REPAIR PARTITION`; `false`: it is another action.
+pub fn is_partition_admin(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::AnalyzePartition { .. }
+            | Action::CheckPartition { .. }
+            | Action::OptimizePartition { .. }
+            | Action::RepairPartition { .. }
+    )
+}
+
+pub fn execute_on_partitions(command: Command, table: TableIdent, action: Action) -> Result<(), Reported> {
+    let (operation, names, options) = match action {
+        Action::AnalyzePartition { names, .. } => (Analyze, names, MiFlags::default()),
+        Action::CheckPartition { names, options } => (Check, names, options),
+        Action::OptimizePartition { names, .. } => (Optimize, names, MiFlags::default()),
+        Action::RepairPartition { names, options, .. } => (Repair, names, options),
+        _ => unreachable!("`is_partition_admin` knows only the ones above"),
+    };
+    let how = How {
+        options,
+        partitions: Some(names.as_deref().map(partition_names)),
+        ..How::default()
+    };
+    mysql_admin_table(command, &[(table, how)], operation)
 }
 
 fn mysql_admin_table(command: Command, tables: &[(TableIdent, How)], operation: Operation) -> Result<(), Reported> {
@@ -183,6 +221,7 @@ fn mysql_admin_table(command: Command, tables: &[(TableIdent, How)], operation: 
             operation,
             messages: Vec::new(),
             is_told: false,
+            can_repair: false,
         };
         admin.one_table(name, how)?;
     }
@@ -201,6 +240,8 @@ struct Admin<'a> {
     messages: Vec<(&'static str, String)>,
     /// `send_check_errmsg`: there is no row for the result.
     is_told: bool,
+    /// `HA_CAN_REPAIR`
+    can_repair: bool,
 }
 
 /// `table_not_corrupt_error`
@@ -266,7 +307,7 @@ impl Admin<'_> {
             return Ok(());
         }
         self.send_errors()?;
-        self.result(name, result)
+        self.result(name, result, how)
     }
 
     fn end_transaction(&mut self, good: bool) {
@@ -362,6 +403,20 @@ impl Admin<'_> {
     }
 
     fn run_opened(&mut self, table: &mut Table, how: &How) -> HaAdmin {
+        if let Some(names) = &how.partitions {
+            let Some(part_info) = &mut table.part_info else {
+                let _ = self.thd.my_error(ER_PARTITION_MGMT_ON_NONPARTITIONED, &[]);
+                return HaAdmin::Failed;
+            };
+            if let Some(names) = names
+                && part_info.set_read_partitions(names).is_err()
+            {
+                let args = [(&self.table).into()];
+                let _ = self.thd.my_error(ER_DROP_PARTITION_NON_EXISTENT, &args);
+                return HaAdmin::Failed;
+            }
+        }
+        self.can_repair = table.file.table_flags(self.thd) & HA_CAN_REPAIR != 0;
         let (file, mut cx, _) = table.parts(self.thd);
         let result = self.operation.run(&mut *file, &mut cx, how);
         self.messages = std::mem::take(&mut table.state.admin_messages);
@@ -460,7 +515,7 @@ impl Admin<'_> {
     }
 
     /// The last row of a table: `send_result_message`
-    fn result(&mut self, name: &TableName, result: HaAdmin) -> Result<(), Reported> {
+    fn result(&mut self, name: &TableName, result: HaAdmin, how: &How) -> Result<(), Reported> {
         let language = self.thd.message_language;
         let message = |code: u32, arg: &str| {
             text_in(code, language)
@@ -479,9 +534,16 @@ impl Admin<'_> {
             HaAdmin::StatsUpdErr => self.row("status", b"Unable to write table statistics to DD tables"),
             HaAdmin::Corrupt => self.row("error", b"Corrupt"),
             HaAdmin::Invalid => self.row("error", b"Invalid argument"),
-            HaAdmin::TryAlter => self.recreate(name),
+            HaAdmin::TryAlter => self.recreate(name, how),
             HaAdmin::NeedsUpgrade | HaAdmin::NeedsAlter => {
-                let text = message(ER_TABLE_NEEDS_REBUILD, &name.table_name);
+                let text = message(
+                    if self.can_repair {
+                        ER_TABLE_NEEDS_UPGRADE
+                    } else {
+                        ER_TABLE_NEEDS_REBUILD
+                    },
+                    &name.table_name,
+                );
                 self.row("error", text.as_bytes())
             }
             other => {
@@ -492,8 +554,11 @@ impl Admin<'_> {
     }
 
     /// `HA_ADMIN_TRY_ALTER`: the table is made again, then analyzed.
-    fn recreate(&mut self, name: &TableName) -> Result<(), Reported> {
-        let what = b"Table does not support optimize, doing recreate + analyze instead";
+    fn recreate(&mut self, name: &TableName, how: &How) -> Result<(), Reported> {
+        let what: &[u8] = match how.partitions {
+            Some(_) => b"Table does not support optimize on partitions. All partitions will be rebuilt and analyzed.",
+            None => b"Table does not support optimize, doing recreate + analyze instead",
+        };
         self.row("note", what)?;
         let mut done = self.mysql_recreate_table(name).is_ok();
         if done {

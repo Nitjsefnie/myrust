@@ -14,7 +14,8 @@ use crate::table::TableName;
 use crate::xa::check_xa_idle;
 use errors::{
     ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK,
-    ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_UPDATE_TABLE_USED,
+    ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_PARTITION_CLAUSE_ON_NONPARTITIONED, ER_UNKNOWN_PARTITION,
+    ER_UPDATE_TABLE_USED,
 };
 use handler::{ExternalLock, MdlType, Table, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
@@ -60,8 +61,41 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     while let Some(&t) = resolver.lex.query_tables.get(next) {
         next += 1;
         open_one(resolver, t)?;
+        set_partition_bitmaps(resolver, t)?;
     }
     prelocking::prelock(resolver)
+}
+
+/// `opt_use_partition` of a statement, for `TableRef::partition_names`
+pub fn partition_names(list: Option<Vec<parser::LexString>>) -> Option<Vec<Box<[u8]>>> {
+    list.map(|list| list.iter().map(|name| name.as_bytes().into()).collect())
+}
+
+/// `partition_info::set_partition_bitmaps`: the partitions that the statement names.
+fn set_partition_bitmaps(r: &mut Resolver, t: TableId) -> Result<(), Reported> {
+    let Some(names) = r.lex[t].partition_names.as_ref().filter(|names| !names.is_empty()) else {
+        return Ok(());
+    };
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    let part_info = r.tables.tables[t.0 as usize].as_mut().map(|table| &mut table.part_info);
+    let Some(Some(part_info)) = part_info else {
+        return Err(r.thd.my_error(ER_PARTITION_CLAUSE_ON_NONPARTITIONED, &[]));
+    };
+    match part_info.set_read_partitions(&names) {
+        Ok(()) => {
+            part_info.lock_partitions = part_info.read_partitions.clone();
+            Ok(())
+        }
+        Err(name) => {
+            let alias = r.lex[t].alias.clone();
+            Err(r
+                .thd
+                .my_error(ER_UNKNOWN_PARTITION, &[name.into(), (&alias[..]).into()]))
+        }
+    }
 }
 
 /// `LEX::set_trg_event_type_for_tables`: what the statement does to the tables that it changes.

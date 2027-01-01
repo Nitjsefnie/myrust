@@ -23,6 +23,7 @@ mod pack_rows;
 mod parse_sql;
 mod parse_tree_items;
 mod parse_tree_nodes;
+mod partition_pruning;
 mod print;
 mod query_result;
 mod query_term;

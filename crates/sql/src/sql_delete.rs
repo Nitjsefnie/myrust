@@ -8,7 +8,7 @@ use crate::sql_foreign_key_constraint::{FkDmlType, check_all_child_fk_ref};
 use crate::sql_insert::end_scans;
 use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{mark_fields, process_triggers};
-use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use crate::thread_tables::{partition_names, unique_table, update_non_unique_table_error};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
@@ -69,11 +69,9 @@ pub fn make_cmd(r: &mut Resolver, tree: PtDelete) -> Result<Box<dyn SqlCmdDml>, 
             opt_table_alias,
             opt_use_partition,
         } => {
-            if opt_use_partition.is_some() {
-                return Err(r.not_supported("PARTITION (...)"));
-            }
             let alias = opt_table_alias.map(|a| a.as_bytes().into());
             let table = r.add_table_to_list(block, new_table(table_ident, alias, false))?;
+            r.lex[table].partition_names = partition_names(opt_use_partition);
             r.lex.add_joined_table(block, table);
         }
         DeleteTables::Multi {

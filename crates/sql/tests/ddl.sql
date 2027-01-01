@@ -292,3 +292,27 @@ drop view v3, v4
 create view v3 as with q as (select a from t1), r(z) as (select 2) select * from q, r, q as q2
 create view v11 as select a from t1 as `x y` left join (select 1 as z) y on y.z = `x y`.a where not (a = 3 or a is null) group by a having a > 1 order by a desc
 DROP DATABASE w
+# partitions
+create database parted
+use parted
+create table r (a int not null, b int, key(b)) partition by range(a) (partition p0 values less than (10), partition p1 values less than (20))
+create table no1 (a int) partition by range(a) (partition p0 values less than (10), partition p1 values less than (5))
+create table no2 (a int, b int primary key) partition by hash(a)
+create table no3 (a varchar(5)) partition by hash(a)
+create table no4 (a int) partition by range(a)
+create table no5 (a int) partition by list(a) (partition p0 values in (1), partition p1 values in (1))
+create table no6 (a int) partition by hash(rand())
+create table no7 (a int) partition by hash(1)
+create table no8 (a int) partition by range(a) (partition p0 values less than (1), partition P0 values less than (2))
+create table no9 (a int unsigned) partition by range(a) (partition p values less than (-1))
+create table no10 (a int) partition by range columns(a) (partition p values less than ('a'))
+create table no11 (a timestamp) partition by range(year(a)) (partition p values less than (1))
+create temporary table no12 (a int) partition by hash(a)
+create table l (a int, b varchar(10)) partition by list columns(a,b) subpartition by key(a) subpartitions 2 (partition p0 values in ((1,'a'),(null,'b')))
+alter table r add partition (partition p1 values less than (30))
+alter table r add partition partitions 2
+alter table r drop partition p0, p1
+alter table r drop partition nope
+alter table r reorganize partition p0 into (partition p0 values less than (11))
+alter table r coalesce partition 1
+drop database parted

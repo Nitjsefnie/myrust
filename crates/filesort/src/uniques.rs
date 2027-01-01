@@ -2,8 +2,8 @@
 // Ported from MySQL 9.7.4, sql/uniques.h, sql/uniques.cc.
 
 use crate::filesort::*;
-use crate::priority_queue::PriorityQueue;
 use errors::HaError;
+use handler::PriorityQueue;
 use handler::tree::{Path, SIZEOF_TREE_ELEMENT, Tree};
 use handler::{
     Table, TypeConversionStatus, check_unique_fields, close_tmp_table, create_duplicate_weedout_tmp_table,

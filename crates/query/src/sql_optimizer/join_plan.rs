@@ -248,10 +248,13 @@ impl Optimizer<'_, '_> {
     fn extract_const_tables(&mut self) -> Result<(), Reported> {
         for tab in 0..self.j.tabs.len() {
             let table = self.j.tabs[tab].table();
-            if !self.records_are_exact(tab) || !self.embeddings(table).is_empty() {
+            // `all_partitions_pruned_away`: it is as good as empty.
+            let is_pruned_away =
+                (self.r.tables[table].part_info.as_ref()).is_some_and(|p| p.read_partitions.iter().next().is_none());
+            if !(self.records_are_exact(tab) || is_pruned_away) || !self.embeddings(table).is_empty() {
                 continue;
             }
-            let records = self.stats_records(tab);
+            let records = if is_pruned_away { 0 } else { self.stats_records(tab) };
             let is_const = if self.join_cond(tab).is_some() {
                 records == 0
             } else {

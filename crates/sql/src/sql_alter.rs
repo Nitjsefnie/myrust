@@ -92,6 +92,10 @@ pub struct CreateInfo {
     pub null_bits: u32,
     /// How many of the last columns come from a SELECT.
     pub select_field_count: usize,
+    /// `thd->work_part_info`
+    pub part_info: Option<Box<handler::PartitionInfo>>,
+    /// What ALTER TABLE wants to do with the partitions.
+    pub partition_change: Option<crate::sql_partition_alter::PartitionChange>,
 }
 
 impl CreateInfo {
@@ -263,6 +267,8 @@ pub enum AlterColumn {
 /// `Alter_info`: columns, keys and checks to make, and what ALTER TABLE does to those there are.
 #[derive(Default)]
 pub struct AlterInfo {
+    /// REORGANIZE PARTITION: a row that no partition takes any more is gone.
+    pub drops_lost_rows: bool,
     /// `ENABLE KEYS`, `DISABLE KEYS`
     pub keys_onoff: Option<bool>,
     pub create_list: Vec<CreateField>,

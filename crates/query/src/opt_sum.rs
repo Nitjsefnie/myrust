@@ -120,9 +120,6 @@ impl Optimizer<'_, '_> {
         if impossible {
             return Ok(AggregateEvaluated::Regular);
         }
-        if delayed {
-            return Ok(AggregateEvaluated::Delayed);
-        }
         // `make_const`
         for (id, value) in constants {
             let Item { base, kind } = &mut self.r.items[id];
@@ -132,7 +129,12 @@ impl Optimizer<'_, '_> {
                 sum.hold(Some(value));
             }
         }
-        Ok(AggregateEvaluated::Complete)
+        // MIN() and MAX() are constants beside a COUNT() that is still to come.
+        Ok(if delayed {
+            AggregateEvaluated::Delayed
+        } else {
+            AggregateEvaluated::Complete
+        })
     }
 
     /// Whether an expression of the select list stands on aggregates only that are known by now.

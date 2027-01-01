@@ -408,6 +408,7 @@ impl Optimizer<'_, '_> {
                 return Ok(self.zero_rows("Impossible HAVING"));
             }
         }
+        self.prune_table_partitions(self.j.where_cond)?;
         if self.r.lex[self.block].leaf_tables.is_empty() {
             self.j.best_rowcount = 1;
             self.make_tmp_tables_info()?;

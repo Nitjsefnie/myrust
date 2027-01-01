@@ -12,9 +12,11 @@ use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
 use crate::lock::{lock_constraint_names, lock_fk_tables, lock_table_names};
 use crate::mdl::Namespace;
+use crate::partition_info::{check_partition_info, fix_parser_data, partition_info_of};
 use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
 use crate::sql_create_select::CreateSelect;
+use crate::sql_partition::store_partitioning;
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{Source, StatementItems};
@@ -41,10 +43,7 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
             return super::like::create_like_table(thd, &name, &source, is_temporary, stmt.only_if_not_exists);
         }
     };
-    let not_yet = [
-        (elements.opt_partitioning.is_some(), "partitioned tables"),
-        (stmt.table_type == TableType::External, "external tables"),
-    ];
+    let not_yet = [(stmt.table_type == TableType::External, "external tables")];
     if let Some((_, what)) = not_yet.iter().find(|n| n.0) {
         return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[(*what).into()]));
     }
@@ -62,6 +61,11 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
     }
     alter_info.flags &= !ALTER_OPTIONS;
     choose_engine(thd, &mut create_info, &name)?;
+    if let Some(tree) = elements.opt_partitioning {
+        let (mut info, _) = partition_info_of(thd, text, *tree)?;
+        fix_parser_data(thd, &mut info)?;
+        create_info.part_info = Some(Box::new(info));
+    }
     if let Some(query) = elements.opt_query_expression {
         let create = CreateSelect {
             name: &name,
@@ -402,7 +406,17 @@ pub fn mysql_create_table(
         thd.push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &[(&table.table_name).into()]);
         return Ok(());
     }
-    let file = hton.create_handler(false);
+    if let Some(info) = &mut create_info.part_info {
+        if is_temporary {
+            return Err(thd.my_error(ER_PARTITION_NO_TEMPORARY, &[]));
+        }
+        let engine_is_set = create_info.info.used_fields & HA_CREATE_USED_ENGINE != 0;
+        check_partition_info(thd, info, hton.name(), engine_is_set)?;
+        if !hton.can_partition() {
+            return Err(thd.my_error(ER_CHECK_NOT_IMPLEMENTED, &["native partitioning".into()]));
+        }
+    }
+    let file = hton.create_handler(create_info.part_info.is_some());
     let select_field_count = create_info.select_field_count;
     let mut prepare = Prepare {
         db: &table.db,
@@ -592,6 +606,12 @@ pub(super) fn table_definition(
     let checks = alter_info.check_constraint_spec_list.iter();
     let checks: Vec<_> = checks.map(|c| (c.name.clone(), c.check_expr)).collect();
     items.resolve_generators(thd, &alter_info.create_list, &alter_info.generators, &checks)?;
+    if let Some(info) = &create_info.part_info {
+        if !def.foreign_keys.is_empty() {
+            return Err(thd.my_error(ER_FOREIGN_KEY_ON_PARTITIONED, &[]));
+        }
+        store_partitioning(thd, &mut def, &schema.name, &hton, info)?;
+    }
     Ok(def)
 }
 

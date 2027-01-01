@@ -62,6 +62,8 @@ pub struct TableShare {
     pub tmp_table: TmpTableType,
     pub db_type: Arc<dyn Handlerton>,
     pub partitioned: bool,
+    /// How it is divided; the server gives it once it knows the columns.
+    pub part_info: Option<Arc<PartitionInfo>>,
     pub fields: Vec<Field>,
     pub keys: Vec<Key>,
     /// `MAX_KEY` when there is none.
@@ -144,6 +146,7 @@ impl TableShare {
             tmp_table: TmpTableType::NoTmpTable,
             db_type,
             partitioned: false,
+            part_info: None,
             fields: Vec::new(),
             keys: Vec::new(),
             primary_key: MAX_KEY,
@@ -280,6 +283,7 @@ pub struct Table {
     /// The columns that an INSERT has given values (`fields_set_during_insert`), if it asks.
     pub fields_set_during_insert: Option<Bitmap>,
     pub generators: Option<Box<dyn ValueGenerators>>,
+    pub part_info: Option<Box<TablePartitions>>,
     /// The row that INSERT ... ON DUPLICATE KEY UPDATE could not write: what `VALUES(col)` reads.
     pub insert_values: Option<Box<Record>>,
     /// Its rows are not written to the binary log.
@@ -334,6 +338,7 @@ impl Table {
             autoinc_field_has_explicit_non_null_value: Cell::new(false),
             fields_set_during_insert: None,
             generators: None,
+            part_info: None,
             insert_values: None,
             no_replicate: false,
             hidden_field_count: 0,
@@ -418,6 +423,9 @@ impl Table {
         self.write_set.clear_all();
         self.fields_set_during_insert = None;
         self.insert_values = None;
+        if let Some(part_info) = &mut self.part_info {
+            part_info.reset();
+        }
         self.record.iter_mut().for_each(Record::reset_states);
     }
 

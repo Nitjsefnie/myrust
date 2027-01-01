@@ -56,6 +56,15 @@ pub(super) fn without_engine_data(def: &mut Table) {
     if !def.options.get_bool("explicit_tablespace").unwrap_or(false) {
         def.tablespace_id = TablespaceId::default();
     }
+    let clear = |part: &mut dd::Partition| {
+        (part.se_private_id, part.tablespace_id) = (dd::INVALID_OBJECT_ID, Default::default());
+        part.se_private_data = Default::default();
+        part.indexes.clear();
+    };
+    for part in &mut def.partitions {
+        clear(part);
+        part.subpartitions.iter_mut().for_each(clear);
+    }
 }
 
 /// CREATE [TEMPORARY] TABLE `name` LIKE `source`: with its keys and checks, without its foreign keys.
@@ -75,9 +84,6 @@ pub(super) fn create_like_table(
     if is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0 {
         let args = [hton.name().into(), "TEMPORARY".into()];
         return Err(thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &args));
-    }
-    if def.partition_type != dd::EnumPartitionType::None {
-        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partitioned tables".into()]));
     }
     let Some(schema) = DictionaryClient::acquire_schema(thd, &name.db)? else {
         return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&name.db).into()]));
