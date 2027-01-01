@@ -7,11 +7,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-graviola.workspace = true
-rsa.workspace = true
-rustls.workspace = true
-rustls-graviola.workspace = true
-sha1.workspace = true
 auth.workspace = true
 blackhole.workspace = true
 csv.workspace = true
@@ -32,6 +27,7 @@ session.workspace = true
 sha2.workspace = true
 sql.workspace = true
 temptable.workspace = true
+tls.workspace = true
 
 [dev-dependencies]
 strings.workspace = true

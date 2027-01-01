@@ -6,10 +6,10 @@
 use crate::ServerHooks;
 use crate::bootstrap::CommandIterator;
 use crate::options::log_my_error;
-use crate::rnd::random_bytes;
 use crate::sql_bootstrap::{BootstrapParser, NextQuery};
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, WARNING_LEVEL, log_err, my_strerror};
 use errors::*;
+use mysys::my_rnd::random_bytes;
 use session::GLOBAL;
 use session::mysqld_options::OPT;
 use std::fs::{self, DirBuilder};

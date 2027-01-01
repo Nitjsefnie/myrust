@@ -14,6 +14,7 @@ pub mod int2str;
 pub mod integer_digits;
 pub mod my_aes;
 pub mod my_decimal;
+pub mod my_rnd;
 pub mod my_strtoll10;
 pub mod my_systime;
 pub mod my_temporal;

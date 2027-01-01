@@ -1,0 +1,23 @@
+[package]
+name = "tls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+error_log.workspace = true
+errors.workspace = true
+graviola.workspace = true
+mysys.workspace = true
+protocol.workspace = true
+rsa.workspace = true
+rustls.workspace = true
+rustls-graviola.workspace = true
+session.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

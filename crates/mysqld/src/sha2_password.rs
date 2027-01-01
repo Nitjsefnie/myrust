@@ -5,10 +5,10 @@
 //! `sha256_password`. And those that an account has proved once, in memory.
 
 use crate::crypt_genhash::{CRYPT_SALT_LENGTH, my_crypt_genhash, sha256};
-use crate::rnd::random_bytes;
 use auth::plugins::{Plugin, register, set_forget_password};
 use errors::ER_UNKNOWN_ERROR;
 use mysys::base64::base64_encode;
+use mysys::my_rnd::random_bytes;
 use protocol::mysql_com::SCRAMBLE_LENGTH;
 use session::{GLOBAL, Reported, Thd};
 use sha2::{Digest as _, Sha512};

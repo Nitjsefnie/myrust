@@ -9,17 +9,16 @@ use crate::Server;
 use crate::connection::default_zlib;
 use crate::crypt_genhash::sha256;
 use crate::sha2_password::*;
-use crate::tls;
 use auth::{AclUser, acl_read};
 use error_log::{INFORMATION_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
 use protocol::mysql_com::*;
-use protocol::{CompressContext, CompressionAlgorithm, Protocol, Vio, VioType};
+use protocol::{CompressContext, CompressionAlgorithm, Protocol, VioType};
 use session::charset::CollationId;
 use session::security_ctx::SUPER_ACL;
 use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
-use session::{GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, SslInfo, Thd};
+use session::{GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
 
 const FAST_AUTH_SUCCESS: u8 = 3;
 const PERFORM_FULL_AUTHENTICATION: u8 = 4;
@@ -244,15 +243,7 @@ impl Handshake<'_> {
         let Ok(vio) = tls::accept(vio, &channel) else {
             return Err(self.handshake_error());
         };
-        let (version, cipher) = vio.ssl_info().expect("it is TLS");
-        self.thd.shared.data().ssl = Some(SslInfo {
-            version: version.into(),
-            cipher: cipher.into(),
-            peer: vio
-                .peer
-                .as_ref()
-                .map(|peer| (peer.issuer.clone(), peer.subject.clone())),
-        });
+        self.thd.shared.data().ssl = Some(vio.info());
         self.protocol.net.set_vio(Box::new(vio));
         self.read()
     }

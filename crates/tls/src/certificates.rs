@@ -4,9 +4,9 @@
 
 //! The keys and certificates that the server makes for itself in an empty data directory, and what it reads in a certificate.
 
-use crate::rnd::random_bytes;
 use error_log::{INFORMATION_LEVEL, Logged, log_err};
 use errors::*;
+use mysys::my_rnd::random_bytes;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
 use rsa::rand_core::{Infallible, TryCryptoRng, TryRng};
@@ -196,14 +196,14 @@ fn pem(label: &str, der: &[u8]) -> Vec<u8> {
     out
 }
 
-fn write(path: &str, text: &[u8], mode: u32) -> std::io::Result<()> {
+fn write(path: &Path, text: &[u8], mode: u32) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     let mut file = options.write(true).create(true).truncate(true).mode(mode).open(path)?;
     file.write_all(text)?;
     file.sync_all()
 }
 
-fn write_key(path: &str, key: &PrivateKey) -> Option<()> {
+fn write_key(path: &Path, key: &PrivateKey) -> Option<()> {
     let der = key.to_pkcs8_der().ok()?;
     write(path, &pem("PRIVATE KEY", der.as_bytes()), 0o600).ok()
 }
@@ -213,7 +213,7 @@ fn new_key() -> Option<PrivateKey> {
 }
 
 /// `do_auto_cert_generation`: the certificates, if none of their files is there and nothing else was asked for
-pub fn generate_certificates() -> Result<(), Logged> {
+pub fn generate_certificates(dir: &Path) -> Result<(), Logged> {
     let version = format!("MySQL_Server_{}", SERVER_VERSION);
     let (ca, server, client) = (
         format!("{version}_Auto_Generated_CA_Certificate"),
@@ -222,9 +222,9 @@ pub fn generate_certificates() -> Result<(), Logged> {
     );
     let make = || {
         let ca_key = new_key()?;
-        write_key(CA_KEY, &ca_key)?;
+        write_key(&dir.join(CA_KEY), &ca_key)?;
         write(
-            CA_CERT,
+            &dir.join(CA_CERT),
             &pem("CERTIFICATE", &certificate(1, &ca, &ca_key, &ca, &ca_key, true)?),
             0o644,
         )
@@ -234,9 +234,9 @@ pub fn generate_certificates() -> Result<(), Logged> {
             (3, &client, CLIENT_CERT, CLIENT_KEY),
         ] {
             let key = new_key()?;
-            write_key(key_file, &key)?;
+            write_key(&dir.join(key_file), &key)?;
             let made = certificate(serial, subject, &key, &ca, &ca_key, false)?;
-            write(cert, &pem("CERTIFICATE", &made), 0o644).ok()?;
+            write(&dir.join(cert), &pem("CERTIFICATE", &made), 0o644).ok()?;
         }
         Some(())
     };
@@ -246,12 +246,12 @@ pub fn generate_certificates() -> Result<(), Logged> {
 }
 
 /// `generate_rsa_keys`
-pub fn generate_rsa_keys() -> Result<(), Logged> {
+pub fn generate_rsa_keys(dir: &Path) -> Result<(), Logged> {
     let make = || {
         let key = new_key()?;
-        write_key(PRIVATE_KEY, &key)?;
+        write_key(&dir.join(PRIVATE_KEY), &key)?;
         let public = key.to_public_key().to_public_key_der().ok()?;
-        write(PUBLIC_KEY, &pem("PUBLIC KEY", public.as_bytes()), 0o644).ok()
+        write(&dir.join(PUBLIC_KEY), &pem("PUBLIC KEY", public.as_bytes()), 0o644).ok()
     };
     make().ok_or(Logged)
 }

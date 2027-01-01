@@ -2,11 +2,12 @@
 // Ported from MySQL 9.7.4, sql/ssl_init_callback.cc, sql/ssl_acceptor_context_data.cc, sql/ssl_acceptor_context_status.cc, vio/viossl.cc,
 // vio/viosslfactories.cc.
 
-//! TLS for the connections of clients. `rustls` speaks the protocol, and `graviola` has the algorithms; the key exchange that is offered first
-//! is X25519MLKEM768. What OpenSSL offers and rustls does not: cipher suites of TLS 1.2 without an ephemeral elliptic curve, and CCM.
+//! TLS for the connections of clients, on the port of MySQL's protocol and on any other ([`accept`]). `rustls` speaks the protocol, and `graviola` has
+//! the algorithms; the key exchange that is offered first is X25519MLKEM768. What OpenSSL offers and rustls does not: cipher suites of TLS 1.2 without an ephemeral elliptic curve, and CCM.
 
-use crate::certificates::{self, About, RsaKeys};
-use crate::fix_paths::datadir;
+mod certificates;
+
+pub use certificates::{About, RsaKeys};
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
 use protocol::{Vio, VioType};
@@ -16,7 +17,7 @@ use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKey
 use rustls::server::WebPkiClientVerifier;
 use rustls::{CipherSuite, ProtocolVersion, RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use session::status_vars::register_status;
-use session::{GLOBAL, SysStr, Thd, Value};
+use session::{GLOBAL, SslInfo, SysStr, Thd, Value};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -92,22 +93,25 @@ fn files_of(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The options of one channel
-struct Parameters {
-    ca: Option<PathBuf>,
-    capath: Option<PathBuf>,
-    cert: Option<PathBuf>,
-    key: Option<PathBuf>,
-    crl: Option<PathBuf>,
-    crlpath: Option<PathBuf>,
-    versions: Vec<String>,
-    ciphers: Vec<String>,
-    ciphersuites: Option<Vec<String>>,
+/// The options of one channel. A port with options of its own builds its channel of them; the others take [`main_channel`].
+pub struct Parameters {
+    pub ca: Option<PathBuf>,
+    pub capath: Option<PathBuf>,
+    pub cert: Option<PathBuf>,
+    pub key: Option<PathBuf>,
+    pub crl: Option<PathBuf>,
+    pub crlpath: Option<PathBuf>,
+    /// As `tls_version` has them: `TLSv1.2`, `TLSv1.3`
+    pub versions: Vec<String>,
+    /// By OpenSSL's names, up to TLS 1.2; none: all
+    pub ciphers: Vec<String>,
+    /// For TLS 1.3; `None`: all
+    pub ciphersuites: Option<Vec<String>>,
 }
 
 impl Parameters {
     /// `Ssl_init_callback_server_main::read_parameters`
-    fn of_main() -> Parameters {
+    pub fn of_main() -> Parameters {
         Parameters {
             ca: given(&GLOBAL.ssl_ca.get()),
             capath: given(&GLOBAL.ssl_capath.get()),
@@ -121,7 +125,7 @@ impl Parameters {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         let files = [&self.ca, &self.capath, &self.cert, &self.key, &self.crl, &self.crlpath];
         files.iter().all(|file| file.is_none())
     }
@@ -139,7 +143,7 @@ impl Parameters {
     }
 
     /// `new_VioSSLFd`
-    fn build(&self) -> Result<Channel, String> {
+    pub fn build(&self) -> Result<Channel, String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
         let (Some(cert), Some(key)) = (&self.cert, &self.key) else {
             return Err("Unable to get certificate".into());
@@ -226,7 +230,6 @@ fn set_path(option: &session::sys_vars::CellStr, file: &str) {
 
 /// `init_ssl_communication`, `provision_certs`, `init_rsa_keys`: in the data directory, which is the current one
 pub fn init(initialize: bool) {
-    debug_assert!(!datadir().is_empty());
     if !rustls_graviola_works() {
         log_err!(
             WARNING_LEVEL,
@@ -248,7 +251,7 @@ pub fn init(initialize: bool) {
         && is_default
         && !is_there(&private)
         && !is_there(&public)
-        && certificates::generate_rsa_keys().is_ok()
+        && certificates::generate_rsa_keys(Path::new("")).is_ok()
     {
         log_err!(
             INFORMATION_LEVEL,
@@ -275,7 +278,7 @@ fn init_main(initialize: bool) {
         let made = !all
             && found == [false; 3]
             && GLOBAL.auto_generate_certs.get()
-            && certificates::generate_certificates().is_ok();
+            && certificates::generate_certificates(Path::new("")).is_ok();
         if all {
             log_err!(
                 INFORMATION_LEVEL,
@@ -396,7 +399,7 @@ pub struct TlsVio {
     version: &'static str,
     cipher: String,
     /// Of the certificate that the client has shown, and that was checked
-    pub peer: Option<About>,
+    peer: Option<About>,
 }
 
 /// `sslaccept`: the client has said that it wants TLS. Without an answer that fits the connection is over.
@@ -421,6 +424,18 @@ pub fn accept(vio: Box<dyn Vio>, channel: &Channel) -> io::Result<TlsVio> {
         cipher: cipher.unwrap_or_default(),
         peer,
     })
+}
+
+impl TlsVio {
+    /// What the session keeps of it (`ThdData::ssl`)
+    pub fn info(&self) -> SslInfo {
+        let peer = self.peer.as_ref();
+        SslInfo {
+            version: self.version.into(),
+            cipher: self.cipher.clone(),
+            peer: peer.map(|peer| (peer.issuer.clone(), peer.subject.clone())),
+        }
+    }
 }
 
 impl Vio for TlsVio {
@@ -453,25 +468,5 @@ impl Vio for TlsVio {
     }
 }
 
-#[test]
-fn ciphers_have_the_names_of_openssl() {
-    let names = [
-        (CipherSuite::TLS13_AES_256_GCM_SHA384, "TLS_AES_256_GCM_SHA384"),
-        (
-            CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-            "ECDHE-RSA-AES128-GCM-SHA256",
-        ),
-        (
-            CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-            "ECDHE-RSA-CHACHA20-POLY1305",
-        ),
-    ];
-    assert!(names.iter().all(|(suite, name)| cipher_name(*suite) == *name));
-}
-
-/// The key exchange that this server takes first is the hybrid one with ML-KEM.
-#[test]
-fn the_first_key_exchange_is_post_quantum() {
-    let groups = rustls_graviola::default_provider().kx_groups;
-    assert_eq!(groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
-}
+#[cfg(test)]
+mod tests;

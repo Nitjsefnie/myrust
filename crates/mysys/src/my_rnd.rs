@@ -1,6 +1,8 @@
 // Copyright (c) 2013, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, mysys/my_rnd.cc.
 
+//! Random bytes of the operating system.
+
 use std::io::{self, Read};
 
 /// `my_rand_buffer`: bytes that nobody can guess.

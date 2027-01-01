@@ -7,7 +7,6 @@
 pub mod auth;
 mod auto_options;
 mod bootstrap;
-mod certificates;
 pub mod connection;
 pub mod crypt_genhash;
 mod fix_paths;
@@ -17,14 +16,12 @@ pub mod my_getopt;
 mod my_path;
 pub mod options;
 mod performance_schema;
-mod rnd;
 mod sha2_password;
 pub mod socket_connection;
 mod sql_bootstrap;
 pub mod sql_initialize;
 pub mod sql_parse;
 mod sys;
-pub mod tls;
 
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;

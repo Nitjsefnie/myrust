@@ -127,19 +127,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
-name = "components"
-version = "0.0.0"
-dependencies = [
- "error_log",
- "errors",
- "mysys",
- "parking_lot",
- "perfschema",
- "session",
- "strings",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -469,12 +456,10 @@ version = "0.0.0"
 dependencies = [
  "auth",
  "blackhole",
- "components",
  "csv",
  "dd",
  "error_log",
  "errors",
- "graviola",
  "ha_innodb",
  "handler",
  "heap",
@@ -485,15 +470,12 @@ dependencies = [
  "perfschema",
  "protocol",
  "psi",
- "rsa",
- "rustls",
- "rustls-graviola",
  "session",
- "sha1",
  "sha2",
  "sql",
  "strings",
  "temptable",
+ "tls",
 ]
 
 [[package]]
@@ -889,7 +871,6 @@ dependencies = [
  "auth",
  "binlog",
  "binlog_event",
- "components",
  "dd",
  "error_log",
  "errors",
@@ -945,6 +926,23 @@ dependencies = [
  "parking_lot",
  "session",
  "strings",
+]
+
+[[package]]
+name = "tls"
+version = "0.0.0"
+dependencies = [
+ "error_log",
+ "errors",
+ "graviola",
+ "mysys",
+ "protocol",
+ "rsa",
+ "rustls",
+ "rustls-graviola",
+ "session",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]

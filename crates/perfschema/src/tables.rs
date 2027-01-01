@@ -103,7 +103,11 @@ fn threads(_: &mut Thd) -> Rows {
                 let data = t.data();
                 let is_client = pfs.class.is_some_and(psi::ThreadClass::is_user);
                 if is_client {
-                    connection = text(if data.peer_port != 0 { "TCP/IP" } else { "Socket" });
+                    connection = text(match data.peer_port {
+                        _ if data.ssl.is_some() => "SSL/TLS",
+                        0 => "Socket",
+                        _ => "TCP/IP",
+                    });
                 }
                 row.extend([or_null(&data.user), or_null(&data.host)]);
                 row.push(data.db.as_ref().map_or(Value::Null, text));

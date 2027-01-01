@@ -22,7 +22,10 @@ pub static RELOAD_TLS: OnceLock<fn(&mut Thd, bool) -> Result<(), Reported>> = On
 
 /// ALTER INSTANCE RELOAD TLS [FOR CHANNEL x] [NO ROLLBACK ON ERROR]
 pub fn reload_tls(thd: &mut Thd, channel: &[u8], rollback_on_error: bool) -> Result<(), Reported> {
-    if ![&b"mysql_main"[..], b"mysql_admin"].iter().any(|known| channel.eq_ignore_ascii_case(known)) {
+    if ![&b"mysql_main"[..], b"mysql_admin"]
+        .iter()
+        .any(|known| channel.eq_ignore_ascii_case(known))
+    {
         return Err(thd.my_error(ER_SYNTAX_ERROR, &[]));
     }
     if !thd.security_ctx.skip_grants && !thd.security_ctx.has_global_grant("CONNECTION_ADMIN") {
