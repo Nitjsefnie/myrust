@@ -3,7 +3,6 @@
 
 //! The tables of `information_schema` whose rows are the state of the server.
 
-use errors::ER_WARN_DEPRECATED_SYNTAX;
 use handler::{HTON_HIDDEN, HTON_TEMPORARY_NOT_SUPPORTED, installed_engines};
 use perfschema::{Row, StateTable, Value, register, text};
 use session::sql_plugin::LoadOption;
@@ -35,7 +34,6 @@ fn privileges(thd: &Thd, table: &str) -> Vec<Row> {
     crate::auth::privilege_rows(thd, table).unwrap_or_default()
 }
 
-/// Both ways to the old list are deprecated.
 /// `table_metadata_locks`
 fn metadata_locks() -> Vec<Row> {
     use crate::mdl::{MdlDuration, MdlType as T, Namespace as N, metadata_locks};

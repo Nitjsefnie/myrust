@@ -269,10 +269,14 @@ fn mandatory_roles_json(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
     Ok(Some(roles_json(&mandatory_roles())))
 }
 
-fn roles_graphml(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
-    Ok(Some(
-        ::auth::acl_read().map_or(Vec::new(), |acl| ::auth::roles_graphml(&acl)),
-    ))
+/// `calculate_graphml`
+fn roles_graphml(cx: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    let ctx = &cx.thd.security_ctx;
+    let may = !ctx.skip_grants && (ctx.has_global_grant("ROLE_ADMIN") || ctx.check_access(SUPER_ACL));
+    Ok(Some(match ::auth::acl_read().filter(|_| may) {
+        Some(acl) => ::auth::roles_graphml(&acl),
+        None => br#"<?xml version="1.0" encoding="UTF-8"?><graphml />"#.to_vec(),
+    }))
 }
 
 fn is_enabled_role(cx: &mut EvalContext, args: Args) -> Val<i64> {

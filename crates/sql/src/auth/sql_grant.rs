@@ -415,7 +415,10 @@ fn db_grant(
             let mut rights = on.rights;
             if let Some(new) = aggregate_restrictions(thd, acl, id, op, on.rights)? {
                 put_restrictions(thd, (tables, acl), id, &new.restrictions)?;
-                let Some(left) = new.db_rights else { continue };
+                let Some(left) = new.db_rights else {
+                    tables.refresh(thd, acl, std::slice::from_ref(id))?;
+                    continue;
+                };
                 rights = left;
             }
             if rights & !DB_ACLS != 0 {

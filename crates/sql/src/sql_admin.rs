@@ -5,6 +5,7 @@
 //!
 //! Left out: histograms, partitions.
 
+use crate::auth::precheck::check_table;
 use crate::handler::{open_as, table_storage_engine};
 use crate::lock::lock_table_names;
 use crate::lock_tables;
@@ -112,6 +113,10 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
     let (operation, tables) = match statement {
         Statement::AnalyzeTable { tables, histogram, .. } => {
             if !matches!(*histogram, Histogram::None) {
+                let want = SELECT_ACL | INSERT_ACL;
+                tables
+                    .iter()
+                    .try_for_each(|table| check_table(command.thd, want, table, false))?;
                 return Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["histograms".into()]));
             }
             (Analyze, all(tables, MiFlags::default()))

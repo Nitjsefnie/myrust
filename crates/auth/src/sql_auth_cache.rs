@@ -190,8 +190,13 @@ impl PasswordLockedState {
         if left > 0 {
             return Some(left);
         }
-        *self = PasswordLockedState::new(self.password_lock_time_days, self.failed_login_attempts);
+        self.reset();
         None
+    }
+
+    /// Forgets the failed logins.
+    pub fn reset(&mut self) {
+        *self = PasswordLockedState::new(self.password_lock_time_days, self.failed_login_attempts);
     }
 }
 

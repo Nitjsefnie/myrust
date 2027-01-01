@@ -356,7 +356,7 @@ impl GrantTables {
                 let (was, is) = (old.password_locked_state, &mut user.password_locked_state);
                 let same = was.failed_login_attempts == is.failed_login_attempts
                     && was.password_lock_time_days == is.password_lock_time_days;
-                if same && was.is_active() && !(old.account_locked && !user.account_locked) {
+                if same && was.is_active() {
                     *is = was;
                 }
             }

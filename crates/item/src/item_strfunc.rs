@@ -2996,9 +2996,17 @@ impl FuncImpl for ItemFuncCurrentRole {
         me.set_data_type_string_32(MAX_BLOB_WIDTH);
         Ok(())
     }
-    fn str_op(&self, _cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId], out: &mut SqlString) -> Val<()> {
-        // No session has a role yet.
-        out.copy_from(b"NONE", system_charset_info);
+    /// `func_current_role`
+    fn str_op(&self, cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId], out: &mut SqlString) -> Val<()> {
+        let mut roles: Vec<_> = cx.thd.security_ctx.active_roles.iter().collect();
+        roles.sort();
+        let names: Vec<_> = roles.iter().map(|role| role.auth_str()).collect();
+        let text = if names.is_empty() {
+            b"NONE".to_vec()
+        } else {
+            names.join(&b","[..])
+        };
+        out.copy_from(&text, system_charset_info);
         Ok(Some(()))
     }
 }

@@ -186,11 +186,7 @@ fn prepare(
         multi_statements: false,
         ..parser_options(thd)?
     };
-    let digest = if is_command {
-        crate::sql_parse::wants_digest(thd)
-    } else {
-        None
-    };
+    let digest = crate::sql_parse::wants_digest(thd);
     let (parsed, _) = parse_sql(thd, &text, &ParserOptions { digest, ..options })?;
     let digest = match is_command {
         true => crate::sql_parse::set_digest(thd, &parsed),

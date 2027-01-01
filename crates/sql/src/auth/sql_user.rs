@@ -420,7 +420,12 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
     with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, &ids)?;
         let (mut wrong, mut made_up) = (Vec::new(), Vec::new());
+        let mut is_anonymous_user = false;
         for (user, id) in stmt.users.iter().zip(&ids) {
+            if id.user.is_empty() && stmt.alter_password.password_expire.is_some() {
+                is_anonymous_user = true;
+                continue;
+            }
             if acl.find_user(id).is_some() {
                 if stmt.if_exists {
                     let mut name = Vec::new();
@@ -445,6 +450,9 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
             if !stmt.default_roles.is_empty() {
                 sql_role::default_roles_of_new_user(thd, tables, acl, id, &stmt.default_roles)?;
             }
+        }
+        if is_anonymous_user {
+            return Err(cannot_user(thd, what, b"anonymous user"));
         }
         if !wrong.is_empty() {
             return Err(cannot_user(thd, what, &wrong));
@@ -521,6 +529,13 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
             let id = old.id();
             replace_user_table(thd, tables, &id, &change)?;
             tables.refresh(thd, acl, std::slice::from_ref(&id))?;
+            let alter = &change.alter;
+            let sets_lock = alter.failed_login_attempts.is_some() || alter.password_lock_time.is_some();
+            if (sets_lock || alter.account_locked == Some(false))
+                && let Some(user) = acl.find_user_mut(&id)
+            {
+                user.password_locked_state.reset();
+            }
             if is_priv_user(&thd.security_ctx, &id) {
                 let expires = change.alter.password_expire == Some(PasswordExpire::Now);
                 if expires || change.auth.is_some() {
