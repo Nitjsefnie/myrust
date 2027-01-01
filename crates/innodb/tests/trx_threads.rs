@@ -41,7 +41,14 @@ fn transfer(s: &mut Session, r: &mut u64) -> DbResult<()> {
         s.delete(extra, extra)?;
         s.update(to, to, row.1, 0, None)?;
     } else if random(r) % 3 == 0 {
-        s.insert((extra, n, len.unwrap_or(0)))?;
+        match s.insert((extra, n, len.unwrap_or(0))) {
+            // No lock keeps others from a row that is not there: one of them was faster.
+            Err(dberr_t::DB_DUPLICATE_KEY) if level == READ_COMMITTED => {
+                s.rollback();
+                return Err(dberr_t::DB_DEADLOCK);
+            }
+            done => done?,
+        }
         s.update(from, from, -n, 0, None)?;
     }
     s.update(from, from, -n, 0, len)?;
