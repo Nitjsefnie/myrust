@@ -4,6 +4,7 @@
 
 //! CREATE TABLE ... SELECT: the columns of a query become those of the table, and its rows the table's.
 
+use crate::auth::precheck::check_ddl;
 use crate::decide_logging_format::{
     UNSAFE_CREATE_IGNORE_SELECT, UNSAFE_CREATE_REPLACE_SELECT, UNSAFE_CREATE_SELECT_AUTOINC,
 };
@@ -12,6 +13,8 @@ use crate::sql_alter::{AlterInfo, CreateInfo};
 use crate::sql_base::{OpenedTable, open_table, tdc_remove_table};
 use crate::sql_data_change::{CopyInfo, Duplicates};
 use crate::sql_insert::{InsertTarget, insert_query};
+use crate::sql_parse::{Command, Params};
+use crate::sql_prepare;
 use crate::sql_table::{self, DropTables, mysql_create_table};
 use crate::statement_log;
 use crate::table::TableName;
@@ -22,10 +25,11 @@ use errors::*;
 use handler::*;
 use item::{ItemId, ItemKind, Items, OpenTables, SpFrame, Sumfunctype, TableId};
 use mysys::my_decimal::{my_decimal_length_to_precision, my_decimal_precision_to_length};
-use parser::{OnDuplicate, QueryExpressionBody};
+use parser::{CreateTableDefinition, OnDuplicate, PtCreateTableStmt, QueryExpressionBody, Statement};
 use query::{Lex, ParseContext, Resolver, TableRef};
 use session::query_options::SELECT_NO_UNLOCK;
 use session::{Reported, Severity, Sqlcom, Thd};
+use std::sync::Arc;
 
 /// `CONVERT_IF_BIGGER_TO_BLOB`
 const CONVERT_IF_BIGGER_TO_BLOB: u32 = 512;
@@ -43,17 +47,80 @@ pub struct CreateSelect<'a> {
     pub on_duplicate: OnDuplicate,
 }
 
+fn lex_of(text: Arc<[u8]>, params: Params, on_duplicate: OnDuplicate) -> Lex {
+    Lex {
+        text,
+        param_positions: params.list,
+        param_values: params.values,
+        yacc_lock_type: ThrLockType::ReadDefault,
+        sql_command: Sqlcom::CreateTable,
+        ignore: on_duplicate == OnDuplicate::IgnoreDup,
+        ..Default::default()
+    }
+}
+
+/// `Sql_cmd_create_table::prepare`: resolves the query, for PREPARE.
+pub fn prepare(command: Command, stmt: PtCreateTableStmt) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let statement = Statement::CreateTable(Box::new(stmt));
+    check_ddl(thd, &statement)?;
+    let Statement::CreateTable(stmt) = statement else {
+        unreachable!("just made");
+    };
+    let CreateTableDefinition::Elements(elements) = stmt.definition else {
+        unreachable!("the caller asked for its query");
+    };
+    let query = elements.opt_query_expression.expect("the caller asked for it");
+    let params = Params {
+        list: command.param_list,
+        values: command.params,
+    };
+    let (mut items, mut tables) = (Items::default(), OpenTables::default());
+    let mut lex = lex_of(command.text, params, elements.on_duplicate);
+    let mut r = Resolver {
+        thd,
+        items: &mut items,
+        tables: &mut tables,
+        lex: &mut lex,
+    };
+    let answer = command.only_prepare.flatten();
+    let done = contextualize(&mut r, query)
+        .and_then(|()| open_tables(&mut r))
+        .and_then(|()| resolve(&mut r))
+        .and_then(|()| sql_prepare::end_prepare(&mut r, protocol, answer));
+    close_thread_tables(thd, &mut tables);
+    done
+}
+
+fn contextualize(r: &mut Resolver, query: QueryExpressionBody) -> Result<(), Reported> {
+    let block = r.new_top_level_query()?;
+    let mut pc = ParseContext::new(block);
+    r.contextualize_query(&mut pc, query)?;
+    r.finalize_query_expression(&mut pc)
+}
+
+/// `select_like_stmt_test`
+fn resolve(r: &mut Resolver) -> Result<(), Reported> {
+    let unit = r.lex.unit.expect("the statement has a query");
+    r.check_secondary_engine()?;
+    r.prepare_expression(unit, SELECT_NO_UNLOCK, 0)?;
+    match r.lex.only_in_secondary_engine {
+        Some(_) => Err(r.no_secondary_engine()),
+        None => Ok(()),
+    }
+}
+
 impl CreateSelect<'_> {
     /// `Sql_cmd_create_table::execute` with a query. It answers.
-    pub fn execute(mut self, thd: &mut Thd, text: &[u8], query: QueryExpressionBody) -> Result<(), Reported> {
+    pub fn execute(
+        mut self,
+        thd: &mut Thd,
+        text: &[u8],
+        params: Params,
+        query: QueryExpressionBody,
+    ) -> Result<(), Reported> {
         let (mut items, mut tables) = (Items::default(), OpenTables::default());
-        let mut lex = Lex {
-            text: text.into(),
-            yacc_lock_type: ThrLockType::ReadDefault,
-            sql_command: Sqlcom::CreateTable,
-            ignore: self.on_duplicate == OnDuplicate::IgnoreDup,
-            ..Default::default()
-        };
+        let mut lex = lex_of(text.into(), params, self.on_duplicate);
         let mut r = Resolver {
             thd,
             items: &mut items,
@@ -65,10 +132,7 @@ impl CreateSelect<'_> {
         } else if self.on_duplicate == OnDuplicate::ReplaceDup {
             r.lex.binlog_stmt_flags |= UNSAFE_CREATE_REPLACE_SELECT;
         }
-        let block = r.new_top_level_query()?;
-        let mut pc = ParseContext::new(block);
-        r.contextualize_query(&mut pc, query)?;
-        r.finalize_query_expression(&mut pc)?;
+        contextualize(&mut r, query)?;
         let mut created = false;
         let ignore = r.lex.ignore;
         // Constants are converted while the query is resolved, and only warn.
@@ -130,12 +194,8 @@ impl CreateSelect<'_> {
                 return Err(r.thd.my_error(ER_CANT_UPDATE_TABLE_IN_CREATE_TABLE_SELECT, &args));
             }
         }
-        let unit = r.lex.unit.expect("the statement has a query");
-        r.check_secondary_engine()?;
-        r.prepare_expression(unit, SELECT_NO_UNLOCK, 0)?;
-        if r.lex.only_in_secondary_engine.is_some() {
-            return Err(r.no_secondary_engine());
-        }
+        resolve(r)?;
+        sql_prepare::keep_types(r);
         Ok(false)
     }
 

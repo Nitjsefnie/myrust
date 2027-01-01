@@ -5,10 +5,12 @@
 //! SET.
 
 use crate::sql_parse::Command;
+use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use errors::{ER_COLLATION_CHARSET_MISMATCH, ER_WARN_DEPRECATED_IDENT, ER_WRONG_TYPE_FOR_VAR};
+use handler::FieldType;
 use item::item_func_var::{ItemFuncSetUserVar, UserVarUpdate};
-use item::{CachedValue, Item, ItemKind, Items, OpenTables, QueryBlockId};
+use item::{CachedValue, Item, ItemId, ItemKind, Items, OpenTables, QueryBlockId};
 use parser::{Expr, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList, TxIsolation};
 use query::{Lex, ParseContext, Resolver};
 use session::charset::{CharsetInfo, CollationId};
@@ -23,7 +25,12 @@ pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
     if let PtStartOptionValueList::Password(set) = &set.list {
         return set_password(command, set);
     }
-    let thd = command.thd;
+    let Command {
+        thd,
+        protocol,
+        only_prepare,
+        ..
+    } = command;
     let (mut items, mut tables) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
         text: command.text,
@@ -37,12 +44,62 @@ pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
         tables: &mut tables,
         lex: &mut lex,
     };
+    if let Some(answer) = only_prepare {
+        let prepared = prepare(&mut resolver, set.list);
+        let prepared = prepared.and_then(|()| sql_prepare::end_prepare(&mut resolver, protocol, answer));
+        close_thread_tables(thd, &mut tables);
+        return prepared;
+    }
     let list = assignments(&mut resolver, set.list);
+    sql_prepare::keep_types(&mut resolver);
     close_thread_tables(thd, &mut tables);
     let mut list = list?;
     sql_set_variables(thd, &mut list)?;
     thd.check_error()?;
     thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
+/// `mysql_test_set_fields`
+fn prepare(resolver: &mut Resolver, list: PtStartOptionValueList) -> Result<(), Reported> {
+    let PtStartOptionValueList::Values(values) = list else {
+        return Ok(());
+    };
+    let mut scope = VarType::Session;
+    for PtOptionValue { type_, value, .. } in values {
+        scope = type_.map_or(scope, var_type);
+        let (scope, prefix, name, expr) = match value {
+            OptionValueKind::UserVar { name, expr } => {
+                resolve_user_variable(resolver, &name, expr, false)?;
+                continue;
+            }
+            OptionValueKind::ScopedSystemVariable {
+                opt_prefix,
+                name,
+                opt_expr,
+                ..
+            }
+            | OptionValueKind::Variable {
+                opt_prefix,
+                name,
+                opt_expr,
+                ..
+            } => (scope, opt_prefix, name, opt_expr),
+            OptionValueKind::SystemVariable {
+                scope,
+                opt_prefix,
+                name,
+                opt_expr,
+                ..
+            } => (var_type(scope), opt_prefix, name, opt_expr),
+            _ => continue,
+        };
+        let name = whole_name(prefix, &name);
+        SetVar::new(resolver.thd, scope, &name, SetValue::Default)?.check_scope(resolver.thd)?;
+        if let Some(expr) = expr {
+            let _ = resolve_value(resolver, expr, &name, false)?;
+        }
+    }
     Ok(())
 }
 
@@ -166,13 +223,25 @@ impl SetVarBase for SetVarUser {
     }
 }
 
-fn user_variable(resolver: &mut Resolver, name: &[u8], expr: Expr) -> Result<Assignment, Reported> {
+/// `set_var_user::light_check`
+fn resolve_user_variable(
+    resolver: &mut Resolver,
+    name: &[u8],
+    expr: Expr,
+    lock: bool,
+) -> Result<(ItemFuncSetUserVar, ItemId), Reported> {
     let block = top_level_block(resolver)?;
     let arg = resolver.itemize(&mut ParseContext::new(block), expr)?;
     let set = ItemFuncSetUserVar::new(name);
     let mut item = resolver.items.add(Item::func(Box::new(set.clone()), [arg]));
-    open_and_lock_tables(resolver)?;
+    open_value_tables(resolver, lock)?;
     resolver.fix_fields(&mut item)?;
+    Ok((set, item))
+}
+
+fn user_variable(resolver: &mut Resolver, name: &[u8], expr: Expr) -> Result<Assignment, Reported> {
+    let (set, item) = resolve_user_variable(resolver, name, expr, true)?;
+    let block = top_level_block(resolver)?;
     resolver.optimize_lone_subqueries(block)?;
     let args = resolver.items.children(item);
     let update = resolver.eval(|cx| set.check(cx, &args))?;
@@ -187,10 +256,12 @@ fn top_level_block(resolver: &mut Resolver) -> Result<QueryBlockId, Reported> {
 }
 
 /// The tables of the subqueries in one value; those of the values before it are done with.
-fn open_and_lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+fn open_value_tables(resolver: &mut Resolver, lock: bool) -> Result<(), Reported> {
     close_thread_tables(resolver.thd, resolver.tables);
     open_tables(resolver)?;
-    lock_tables(resolver)?;
+    if lock {
+        lock_tables(resolver)?;
+    }
     resolver.lex.query_tables.clear();
     Ok(())
 }
@@ -200,6 +271,13 @@ fn default_client() -> &'static CharsetInfo {
     client.get().expect("it cannot be NULL")
 }
 
+fn whole_name(prefix: Option<LexString>, name: &LexString) -> Vec<u8> {
+    match prefix {
+        Some(prefix) => [prefix.as_bytes(), b".", name.as_bytes()].concat(),
+        None => name.as_bytes().to_vec(),
+    }
+}
+
 fn with_value(
     resolver: &mut Resolver,
     scope: VarType,
@@ -207,10 +285,7 @@ fn with_value(
     name: LexString,
     expr: Option<Expr>,
 ) -> Result<Assignment, Reported> {
-    let name = match prefix {
-        Some(prefix) => [prefix.as_bytes(), b".", name.as_bytes()].concat(),
-        None => name.as_bytes().to_vec(),
-    };
+    let name = whole_name(prefix, &name);
     let value = match expr {
         Some(expr) => value_of(resolver, expr, &name)?,
         None => SetValue::Default,
@@ -227,20 +302,37 @@ fn variable(resolver: &mut Resolver, scope: VarType, name: &[u8], value: SetValu
     Ok(Box::new(SetVar::new(resolver.thd, scope, name, value)?))
 }
 
-/// The value of the expression for a variable, in the type it is computed in.
-fn value_of(resolver: &mut Resolver, expr: Expr, name: &[u8]) -> Result<SetValue, Reported> {
+/// `set_var::light_check` of the value; `Err` inside: a name that is a word here, `SET default_storage_engine = InnoDB`
+fn resolve_value(
+    resolver: &mut Resolver,
+    expr: Expr,
+    name: &[u8],
+    lock: bool,
+) -> Result<Result<ItemId, Box<[u8]>>, Reported> {
     let block = top_level_block(resolver)?;
     let mut item = resolver.itemize(&mut ParseContext::new(block), expr)?;
     if let ItemKind::Field(f) = &resolver.items[item].kind {
         if f.ident.table_name.is_some() {
             return Err(resolver.thd.my_error(ER_WRONG_TYPE_FOR_VAR, &[name.into()]));
         }
-        // A name is a word here: `SET default_storage_engine = InnoDB`.
-        return Ok(SetValue::Str(f.ident.field_name.to_vec()));
+        return Ok(Err(f.ident.field_name.to_vec().into()));
     }
-    open_and_lock_tables(resolver)?;
+    open_value_tables(resolver, lock)?;
     resolver.fix_fields(&mut item)?;
+    resolver
+        .items_context()
+        .param_type_is_default(&[item], FieldType::Varchar)?;
     resolver.check_cols(item, 1)?;
+    Ok(Ok(item))
+}
+
+/// The value of the expression for a variable, in the type it is computed in.
+fn value_of(resolver: &mut Resolver, expr: Expr, name: &[u8]) -> Result<SetValue, Reported> {
+    let item = match resolve_value(resolver, expr, name, true)? {
+        Ok(item) => item,
+        Err(word) => return Ok(SetValue::Str(word.into())),
+    };
+    let block = top_level_block(resolver)?;
     resolver.optimize_lone_subqueries(block)?;
     let unsigned = resolver.items[item].base.unsigned_flag;
     let value = resolver.eval(|cx| cx.val_native(item))?;

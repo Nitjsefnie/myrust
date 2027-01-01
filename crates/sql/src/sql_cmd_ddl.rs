@@ -3,6 +3,7 @@
 
 //! The statements that change the dictionary, each handed to its function.
 
+use crate::sql_parse::Params;
 use crate::{sp, sql_db, sql_table, sql_view};
 use auth::{CheckDb, check_access};
 use dd::{DictionaryClient, EnumRoutineType, EnumSecurityType, EnumSqlDataAccess, Routine};
@@ -41,19 +42,19 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
 }
 
 /// Runs the statement, which answers with an OK. `text` is the one in which the positions of the tree count.
-pub fn execute(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), Reported> {
+pub fn execute(thd: &mut Thd, text: &[u8], statement: Statement, params: Params) -> Result<(), Reported> {
     // What is wrong with a value is an error in strict mode for those that make or change columns.
     let makes_columns = matches!(
         statement,
         Statement::CreateTable(_) | Statement::AlterTable(_) | Statement::CreateIndex(_) | Statement::DropIndex(_)
     );
     thd.strict_error_handler = makes_columns && thd.is_strict_mode();
-    let done = execute_command(thd, text, statement);
+    let done = execute_command(thd, text, statement, params);
     thd.strict_error_handler = false;
     done
 }
 
-fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), Reported> {
+fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement, params: Params) -> Result<(), Reported> {
     crate::auth::precheck::check_ddl(thd, &statement)?;
     match statement {
         Statement::CreateDatabase {
@@ -76,7 +77,7 @@ fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(
             };
             sql_table::mysql_rm_table(thd, &tables, how)
         }
-        Statement::CreateTable(stmt) => sql_table::create_table(thd, text, *stmt),
+        Statement::CreateTable(stmt) => sql_table::create_table(thd, text, *stmt, params),
         Statement::RenameTable(pairs) => sql_table::mysql_rename_tables(thd, &pairs),
         Statement::AlterTable(stmt) => sql_table::alter_table(thd, text, *stmt),
         Statement::CreateIndex(stmt) => sql_table::create_index(thd, text, *stmt),

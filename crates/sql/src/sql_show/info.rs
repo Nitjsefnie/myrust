@@ -104,7 +104,14 @@ impl ShowQuery<'_> {
 
     /// `prepare_like_item`, or the condition after WHERE.
     fn run(self, command: Command, like: &str, filter: WildOrWhere) -> Result<(), Reported> {
-        let Command { thd, protocol, .. } = command;
+        let Command {
+            thd,
+            protocol,
+            param_list,
+            params,
+            only_prepare,
+            ..
+        } = command;
         let like = filter
             .wild
             .map(|wild| format!(" WHERE {} LIKE {}", identifier(like), literal(thd, &wild)));
@@ -128,9 +135,9 @@ impl ShowQuery<'_> {
             thd: &mut *thd,
             protocol,
             text: text.into(),
-            param_list: Vec::new(),
-            params: Vec::new(),
-            only_prepare: None,
+            param_list,
+            params,
+            only_prepare,
         };
         let result = sql_select::execute(
             command,

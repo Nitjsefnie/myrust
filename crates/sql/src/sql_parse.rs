@@ -46,6 +46,13 @@ pub struct Command<'a> {
     pub only_prepare: Option<Option<u32>>,
 }
 
+/// The parameters of a statement: where each `?` stands, and what EXECUTE gives them
+#[derive(Default)]
+pub struct Params {
+    pub list: Vec<u32>,
+    pub values: Vec<ParamValue>,
+}
+
 impl Dispatcher for Sql {
     fn query(&self, thd: &mut Thd, protocol: &mut Protocol, query: &[u8], _: &[PsParam<'_>]) -> bool {
         let mut rest = query;
@@ -506,7 +513,11 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
                     Statement::RenameTable(pairs) => pairs.clone(),
                     _ => Vec::new(),
                 };
-                let done = sql_cmd_ddl::execute(command.thd, &command.text, ddl);
+                let params = Params {
+                    list: command.param_list,
+                    values: command.params,
+                };
+                let done = sql_cmd_ddl::execute(command.thd, &command.text, ddl, params);
                 lock_tables::reopen(command.thd, closed, &renamed);
                 done
             })

@@ -114,6 +114,19 @@ impl SetVar {
                 return Err(self.incorrect(thd, "non persistent read only"));
             }
         }
+        self.check_scope(thd)?;
+        if self.is_global_persist() {
+            check_priv(thd, only)?;
+        }
+        if matches!(self.var_type, VarType::Persist | VarType::PersistOnly) && var.is_non_persistent() {
+            return Err(self.incorrect(thd, "non persistent"));
+        }
+        Ok(())
+    }
+
+    /// `sys_var::check_scope`
+    pub fn check_scope(&self, thd: &mut Thd) -> Result<(), Reported> {
+        let var = self.var;
         let scope_fits = if self.is_global_persist() {
             !var.is_session_only()
         } else {
@@ -126,12 +139,6 @@ impl SetVar {
                 errors::ER_GLOBAL_VARIABLE
             };
             return Err(thd.my_error(code, &[var.name.into()]));
-        }
-        if self.is_global_persist() {
-            check_priv(thd, only)?;
-        }
-        if matches!(self.var_type, VarType::Persist | VarType::PersistOnly) && var.is_non_persistent() {
-            return Err(self.incorrect(thd, "non persistent"));
         }
         Ok(())
     }

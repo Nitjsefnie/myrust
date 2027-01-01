@@ -3,7 +3,7 @@
 
 //! SHOW WARNINGS and SHOW ERRORS.
 
-use crate::sql_parse::Command;
+use crate::sql_parse::{Command, Params};
 use handler::FieldType;
 use item::{Items, OpenTables};
 use parser::PtLimitClause;
@@ -19,11 +19,16 @@ const BINARY_FLAG: u32 = 128;
 const MYSQL_ERRMSG_SIZE: u32 = 512;
 
 /// LIMIT of a SHOW statement: how many rows are passed over, and the number of the last one
-pub fn limits(thd: &mut Thd, limit: Option<Box<PtLimitClause>>) -> Result<(u64, u64), Reported> {
+pub fn limits(thd: &mut Thd, limit: Option<Box<PtLimitClause>>, params: Params) -> Result<(u64, u64), Reported> {
     let Some(limit) = limit else {
         return Ok((0, HA_POS_ERROR));
     };
-    let (mut items, mut tables, mut lex) = (Items::default(), OpenTables::default(), Lex::default());
+    let (mut items, mut tables) = (Items::default(), OpenTables::default());
+    let mut lex = Lex {
+        param_positions: params.list,
+        param_values: params.values,
+        ..Lex::default()
+    };
     let mut resolver = Resolver {
         thd,
         items: &mut items,
@@ -40,7 +45,7 @@ pub fn limits(thd: &mut Thd, limit: Option<Box<PtLimitClause>>) -> Result<(u64, 
 
 pub fn show_warnings(command: Command, limit: Option<Box<PtLimitClause>>, only_errors: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
-    let (offset, end) = limits(thd, limit)?;
+    let (offset, end) = limits(thd, limit, Params::default())?;
     let text = |name, length| SendField {
         db_name: b"",
         table_name: b"",

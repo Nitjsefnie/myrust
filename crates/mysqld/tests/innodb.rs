@@ -130,8 +130,8 @@ impl Client {
         if all.is_empty() { "no rows".into() } else { all }
     }
 
-    /// COM_STMT_PREPARE, and COM_STMT_EXECUTE that asks for a cursor
-    fn open_cursor(&mut self, sql: &str) -> String {
+    /// COM_STMT_PREPARE, and COM_STMT_EXECUTE that asks for a cursor or has parameters, each a type and a value
+    fn execute(&mut self, sql: &str, cursor: bool, params: &[Vec<u8>]) -> String {
         self.write(0, format!("\x16{sql}").as_bytes());
         let prepared = self.read();
         if prepared[0] == 255 {
@@ -143,7 +143,14 @@ impl Client {
                 self.rows();
             }
         }
-        self.write(0, &[b"\x17", &prepared[1..5], &[1, 1, 0, 0, 0]].concat());
+        let mut packet = [b"\x17", &prepared[1..5], &[cursor.into(), 1, 0, 0, 0]].concat();
+        if !params.is_empty() {
+            packet.extend([0].repeat(params.len().div_ceil(8)));
+            packet.push(1);
+            packet.extend(params.iter().flat_map(|p| [p[0], 0]));
+            packet.extend(params.iter().flat_map(|p| &p[1..]));
+        }
+        self.write(0, &packet);
         let first = self.read();
         if matches!(first[0], 0 | 255) {
             return if first[0] == 0 { "OK".into() } else { error(&first) };
@@ -330,7 +337,16 @@ impl Sessions<'_> {
             client.write(0, &[&[com], numbers.concat().as_slice()].concat());
         };
         match kind {
-            b'%' => return client.open_cursor(&sql),
+            b'%' => return client.execute(&sql, true, &[]),
+            b'#' => {
+                let (params, sql) = sql.split_once(' ').expect("parameters and a statement");
+                let byte = |digits: &[u8]| u8::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap();
+                let params: Vec<Vec<u8>> = params
+                    .split(',')
+                    .map(|p| p.as_bytes().chunks(2).map(byte).collect())
+                    .collect();
+                return client.execute(sql, false, &params);
+            }
             b'+' => {
                 command(28, 2);
                 return client.binary_rows();

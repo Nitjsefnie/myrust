@@ -12,6 +12,8 @@ The server is that of mysql_connection.py. A line of FILE has a step and, after 
   N@USER     session N is a new one of USER, who has no password, without a database
   N=USER DB  session N changes its user by COM_CHANGE_USER, with an empty password, and its database, which may be left out
   N% SQL     session N prepares the statement and executes it with the wish for a cursor: that it has one, or the rows
+  N# P,P SQL session N prepares the statement and executes it with parameters, each the type and the value of the protocol in hexadecimal
+             digits: the rows
   N+ ID K    session N fetches K rows of statement ID, counted from 1: the rows in hexadecimal digits, and whether there are more
   N- ID      session N resets statement ID
   N! ID      session N closes statement ID, which has no answer
@@ -74,15 +76,19 @@ def binary_rows(connection: Connection) -> str:
     return "".join(row.hex() + " " for row in rows) + ("end" if connection.last_eof[3] & 128 else "more")
 
 
-def open_cursor(connection: Connection, sql: str) -> str:
-    """COM_STMT_PREPARE, and COM_STMT_EXECUTE that asks for a cursor."""
+def execute(connection: Connection, sql: str, *, cursor: bool, params: list[bytes]) -> str:
+    """COM_STMT_PREPARE, and COM_STMT_EXECUTE that asks for a cursor or has parameters, each a type and a value."""
     connection.write(b"\x16" + sql.encode())
     first = connection.read()
     if first[0] == 0:
         for at in (5, 7):
             if first[at:at + 2] != b"\0\0":
                 connection.packets()
-        connection.write(b"\x17" + first[1:5] + b"\1" + (1).to_bytes(4, "little"))
+        packet = b"\x17" + first[1:5] + bytes([cursor]) + (1).to_bytes(4, "little")
+        if params:
+            packet += bytes((len(params) + 7) // 8) + b"\1"
+            packet += b"".join(bytes([p[0], 0]) for p in params) + b"".join(p[1:] for p in params)
+        connection.write(packet)
         first = connection.read()
         if first[0] == 0:
             return "OK"
@@ -124,7 +130,10 @@ class Sessions:
             user, _, database = sql.partition(" ")
             connection.change_user(user, database)
         if kind == "%":
-            return open_cursor(connection, sql)
+            return execute(connection, sql, cursor=True, params=[])
+        if kind == "#":
+            params, _, sql = sql.partition(" ")
+            return execute(connection, sql, cursor=False, params=[bytes.fromhex(p) for p in params.split(",")])
         if kind in "+-!":
             command = {"+": 28, "-": 26, "!": 25}[kind]
             connection.write(bytes([command]) + b"".join(int(n).to_bytes(4, "little") for n in sql.split()))

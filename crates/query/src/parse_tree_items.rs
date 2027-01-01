@@ -222,6 +222,26 @@ impl Resolver<'_> {
         list.into_iter().map(|expr| self.itemize(pc, expr)).collect()
     }
 
+    /// The items of all `?` in the order of the text, which the parser makes: a common table expression is taken apart later than what
+    /// stands behind it, or never.
+    pub(crate) fn make_params(&mut self) -> Result<(), Reported> {
+        for index in self.lex.param_list.len()..self.lex.param_positions.len() {
+            let mut item = Item::param(self.lex.param_positions[index]);
+            if let Some(value) = self.lex.param_values.get(index) {
+                item.bind_param(&value.value, value.unsigned);
+                if let Some(derived) = &value.derived {
+                    item.base = (**derived).clone();
+                    if let ItemKind::Param(param) = &item.kind {
+                        param.convert_value(self.thd, &item.base)?;
+                    }
+                }
+            }
+            let item = self.items.add(item);
+            self.lex.param_list.push(item);
+        }
+        Ok(())
+    }
+
     /// `Item::itemize`
     pub fn itemize(&mut self, pc: &mut ParseContext, expr: Expr) -> Result<ItemId, Reported> {
         use ParsingContext::*;
@@ -368,23 +388,10 @@ impl Resolver<'_> {
                 self.variables_allowed()?;
                 // A common table expression that is parsed again has the parameters of the first time.
                 let index = (index + self.lex.first_param) as usize;
-                if let Some(&param) = self.lex.param_list.get(index) {
-                    return Ok(param);
-                }
-                let position = self.lex.param_positions.get(index).copied().unwrap_or(pos.raw.start);
-                let param = self.items.add(Item::param(position));
-                if let Some(value) = self.lex.param_values.get(index) {
-                    self.items[param].bind_param(&value.value, value.unsigned);
-                    if let Some(derived) = &value.derived {
-                        self.items[param].base = (**derived).clone();
-                        let base = &self.items[param].base;
-                        if let ItemKind::Param(p) = &self.items[param].kind {
-                            p.convert_value(self.thd, base)?;
-                        }
-                    }
-                }
-                self.lex.param_list.push(param);
-                return Ok(param);
+                return match self.lex.param_list.get(index) {
+                    Some(&param) => Ok(param),
+                    _ => Err(self.not_supported("a parameter here")),
+                };
             }
             PtExprKind::LimitOptionParamMarker { param_marker } => {
                 let param = self.itemize(pc, param_marker)?;

@@ -364,6 +364,7 @@ impl Resolver<'_> {
         self.lex.unit = self.lex[block].master;
         self.lex.current_query_block = Some(block);
         self.lex.where_ = crate::sql_resolver::DEFAULT_WHERE;
+        self.make_params()?;
         Ok(block)
     }
 

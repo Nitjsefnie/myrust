@@ -6,7 +6,7 @@
 use super::{append_identifier, empty_string};
 use crate::rpl_source::{base_name, number};
 use crate::sql_error::limits;
-use crate::sql_parse::Command;
+use crate::sql_parse::{Command, Params};
 use ::auth::check_global_access;
 use binlog::binlog::{END_POS, is_open, log_name_of, logs};
 use binlog::binlog_reader::{BinlogFileReader, ReadError};
@@ -60,9 +60,15 @@ pub fn show_events(
     pos: u64,
     limit: Option<Box<PtLimitClause>>,
 ) -> Result<(), Reported> {
-    let Command { thd, protocol, .. } = command;
+    let Command {
+        thd,
+        protocol,
+        param_list: list,
+        params: values,
+        ..
+    } = command;
     check_global_access(thd, REPL_SLAVE_ACL)?;
-    let (offset, end) = limits(thd, limit)?;
+    let (offset, end) = limits(thd, limit, Params { list, values })?;
     let (server_id, _) = number(b"Server_id");
     let columns = [
         empty_string(b"Log_name", 20),

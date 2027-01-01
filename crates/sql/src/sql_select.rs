@@ -109,17 +109,12 @@ fn execute_prepared(
     if r.lex.only_in_secondary_engine.is_some() {
         return Err(r.no_secondary_engine());
     }
-    if !r.lex.param_list.is_empty() {
-        sql_prepare::keep_types(r);
-    }
+    sql_prepare::keep_types(r);
     match only_prepare {
         Some(Some(id)) => {
-            return sql_prepare::send_statement(
-                r,
-                protocol,
-                id,
-                r.lex.sql_command == Sqlcom::Select && r.lex.result.is_none() && !r.lex.is_explain,
-            );
+            let is_query = r.lex.sql_command == Sqlcom::Select || r.lex.sql_command.is_status_command();
+            let has_rows = is_query && r.lex.result.is_none() && !r.lex.is_explain;
+            return sql_prepare::send_statement(r, protocol, id, has_rows);
         }
         Some(None) => return Ok(()),
         None => {}

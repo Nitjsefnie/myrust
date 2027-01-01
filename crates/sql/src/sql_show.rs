@@ -74,6 +74,30 @@ pub fn sql_command(show: &PtShow) -> Sqlcom {
     }
 }
 
+/// The statement is a query on views, which PREPARE resolves.
+pub fn is_query(show: &PtShow) -> bool {
+    matches!(
+        show,
+        PtShow::Charsets(_)
+            | PtShow::Collations(_)
+            | PtShow::Databases(_)
+            | PtShow::Tables { .. }
+            | PtShow::TableStatus { .. }
+            | PtShow::Fields { .. }
+            | PtShow::Keys { .. }
+            | PtShow::Triggers { .. }
+            | PtShow::Events { .. }
+            | PtShow::StatusProc(_)
+            | PtShow::StatusFunc(_)
+            | PtShow::StatusLibrary(_)
+            | PtShow::Variables { .. }
+            | PtShow::Status { .. }
+            | PtShow::Engines
+            | PtShow::Plugins
+            | PtShow::OpenTables { .. }
+    )
+}
+
 /// `Sql_cmd_show::execute`
 pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
     crate::auth::precheck::check_show(command.thd, &show)?;

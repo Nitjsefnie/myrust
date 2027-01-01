@@ -16,6 +16,7 @@ use crate::partition_info::{check_partition_info, fix_parser_data, partition_inf
 use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
 use crate::sql_create_select::CreateSelect;
+use crate::sql_parse::Params;
 use crate::sql_partition::store_partitioning;
 use crate::statement_log;
 use crate::table::{TableName, same_ident, table_name};
@@ -66,7 +67,7 @@ pub fn check_create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -
 }
 
 /// CREATE TABLE. `text` is the statement, in which the positions of its tree count.
-pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Result<(), Reported> {
+pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt, params: Params) -> Result<(), Reported> {
     let name = table_name(thd, &stmt.table_name)?;
     let elements = match stmt.definition {
         CreateTableDefinition::Elements(elements) => *elements,
@@ -103,7 +104,7 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
             if_not_exists: stmt.only_if_not_exists,
             on_duplicate: elements.on_duplicate,
         };
-        return create.execute(thd, text, query);
+        return create.execute(thd, text, params, query);
     }
     let created = mysql_create_table(
         thd,

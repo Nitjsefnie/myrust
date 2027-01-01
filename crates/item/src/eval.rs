@@ -115,15 +115,16 @@ impl EvalContext<'_> {
         out.copy_from(&buf[..len], my_charset_numeric);
     }
 
+    /// A parameter that stands for a text has the decimals of one: no digits are told.
     pub fn time_to_string(&mut self, t: TimeVal, decimals: u8, out: &mut SqlString) {
         let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
-        let len = t.to_string(&mut buf, decimals as u32);
+        let len = t.to_string(&mut buf, u32::from(decimals.min(crate::DATETIME_MAX_DECIMALS)));
         out.copy_from(&buf[..len], my_charset_numeric);
     }
 
     pub fn datetime_to_string(&mut self, dt: &DatetimeVal, decimals: u8, out: &mut SqlString) {
         let mut buf = [0; MAX_DATE_STRING_REP_LENGTH];
-        let len = my_datetime_to_str(dt, &mut buf, decimals as u32);
+        let len = my_datetime_to_str(dt, &mut buf, u32::from(decimals.min(crate::DATETIME_MAX_DECIMALS)));
         out.copy_from(&buf[..len], my_charset_numeric);
     }
 

@@ -14,12 +14,16 @@ use crate::sp_head::{Argument, SpHead, set_user_variable, variable_value};
 use crate::sql_cursor::{self, CursorWish};
 use crate::sql_parse::{Command, command_of, explain_statement, mysql_execute_command, text_for_display};
 use crate::sql_select;
+use crate::sql_show;
 use errors::*;
 use handler::{FieldType, ItemResult, Table};
 use item::item_func_var::UserVars;
 use item::{CachedValue, EvalContext, Item, ItemBase, ItemId, ItemKind, Items, NoServices, OpenTables, SpFrame};
 use mysys::my_time::{MysqlTime, TimestampType};
-use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, SpVariableMode, Statement, ViewCreateMode};
+use parser::{
+    CreateTableDefinition, Explainable, Parsed, ParserOptions, PrepareSrc, PtCreateTableStmt, PtShow, SpVariableMode,
+    Statement, ViewCreateMode,
+};
 use protocol::mysql_com::{CLIENT_PS_MULTI_RESULTS, CURSOR_TYPE_READ_ONLY};
 use protocol::{Protocol, PsParam, SEND_EOF, SEND_NUM_ROWS, SendField, StmtExecute, StmtParam, make_send_field};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
@@ -433,6 +437,11 @@ fn prepare_query(
         Statement::Explain(explain) if matches!(explain.explainable, Explainable::Statement(_)) => {
             Ok(Box::new(|command| explain_statement(command, *explain)))
         }
+        Statement::Show(show) if sql_show::is_query(&show) => Ok(Box::new(|command| sql_show::execute(command, *show))),
+        Statement::Set(set) => Ok(Box::new(|command| crate::set_var::execute(command, *set))),
+        Statement::CreateTable(create) if has_query(&create) => {
+            Ok(Box::new(|command| crate::sql_create_select::prepare(command, *create)))
+        }
         other => command_of(other).map(|(sqlcom, make_cmd)| {
             Box::new(move |command: Command| sql_select::execute(command, sqlcom, make_cmd)) as Prepare
         }),
@@ -449,20 +458,41 @@ fn prepare_query(
         Err(_) => match answer {
             Some(id) => {
                 let warnings = thd.da().conditions.len() as u64;
-                protocol.store_ps_status(thd, id, 0, count, warnings)
+                protocol.store_ps_status(thd, id, 0, count, warnings)?;
+                // Only a LIMIT can have one here.
+                let mut items = Items::default();
+                let mut number = || {
+                    let mut param = Item::param(0);
+                    param.base.set_data_type_longlong();
+                    param.base.unsigned_flag = true;
+                    items.add(param)
+                };
+                let params: Vec<ItemId> = (0..count).map(|_| number()).collect();
+                match params.is_empty() {
+                    true => Ok(()),
+                    false => items.send_result_metadata(thd, protocol, &params, SEND_EOF),
+                }
             }
             None => Ok(()),
         },
     }
 }
 
+fn has_query(create: &PtCreateTableStmt) -> bool {
+    matches!(&create.definition, CreateTableDefinition::Elements(e) if e.opt_query_expression.is_some())
+}
+
+/// The end of PREPARE for a statement whose parts are resolved
+pub fn end_prepare(r: &mut Resolver, protocol: &mut Protocol, answer: Option<u32>) -> Result<(), Reported> {
+    keep_types(r);
+    answer.map_or(Ok(()), |id| send_statement(r, protocol, id, false))
+}
+
 /// `send_statement`: the statement as COM_STMT_PREPARE tells it, once it is resolved.
 pub fn send_statement(r: &mut Resolver, protocol: &mut Protocol, id: u32, has_rows: bool) -> Result<(), Reported> {
-    let unit = r.lex.unit.expect("the statement has a query");
-    let columns: Vec<ItemId> = if has_rows {
-        r.visible_fields(r.lex.global_parameters(unit))
-    } else {
-        Vec::new()
+    let columns: Vec<ItemId> = match r.lex.unit.filter(|_| has_rows) {
+        Some(unit) => r.visible_fields(r.lex.global_parameters(unit)),
+        None => Vec::new(),
     };
     let params = r.lex.param_list.clone();
     let warnings = r.thd.da().conditions.len() as u64;
@@ -478,6 +508,9 @@ pub fn send_statement(r: &mut Resolver, protocol: &mut Protocol, id: u32, has_ro
 
 /// Notes the types of the parameters once a statement is resolved.
 pub fn keep_types(r: &mut Resolver) {
+    if r.lex.param_list.is_empty() {
+        return;
+    }
     let of = |&id: &ItemId| {
         let (pinned, inherited) = match &r.items[id].kind {
             ItemKind::Param(p) => (p.type_pinned, p.type_inherited),

@@ -1285,9 +1285,7 @@ fn resolve_arguments(
             r.items_context().propagate_type(*item, (&variable).into())?;
         }
     }
-    if !r.lex.param_list.is_empty() {
-        sql_prepare::keep_types(r);
-    }
+    sql_prepare::keep_types(r);
     Ok((block, items))
 }
 

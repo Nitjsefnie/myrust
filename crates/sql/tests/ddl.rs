@@ -183,7 +183,7 @@ fn run(thd: &mut Thd, statement: &str) -> (String, String) {
             return ("no DDL".into(), String::new());
         }
         let text = parsed.cpp.text(statement.as_bytes()).to_vec();
-        let ended = sql_cmd_ddl::execute(thd, &text, parsed.statement);
+        let ended = sql_cmd_ddl::execute(thd, &text, parsed.statement, Default::default());
         // `mysql_execute_command` does this at the end of a statement.
         MdlContext::release_transactional_locks(thd);
         assert_eq!(ended.is_err(), thd.da().is_error(), "{statement}");

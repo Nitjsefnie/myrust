@@ -5,6 +5,11 @@
 mod common;
 
 use common::table::TestTable;
+use item::{EvalContext, Items, NoServices, OpenTables};
+use mysys::my_temporal::TimeVal;
+use mysys::my_time::{MysqlTime, TimestampType};
+use session::Thd;
+use strings::SqlString;
 
 #[test]
 fn numeric_functions_are_mysqls() {
@@ -50,4 +55,26 @@ fn aggregates_are_mysqls() {
 #[test]
 fn functions_of_json_are_mysqls() {
     common::check_file(include_str!("json.tsv"), None);
+}
+
+/// A parameter that stands for a text has the 31 decimals of one, and a date keeps its six.
+#[test]
+fn a_date_as_text_has_six_decimals_at_most() {
+    let (mut thd, mut items, mut tables) = (Thd::new(1), Items::default(), OpenTables::default());
+    let mut cx = EvalContext {
+        thd: &mut thd,
+        items: &mut items,
+        tables: &mut tables,
+        services: &NoServices,
+    };
+    let dt = MysqlTime::datetime(2020, 2, 29, 10, 20, 30, 1500);
+    let clock = MysqlTime {
+        time_type: TimestampType::Time,
+        ..dt
+    };
+    let (mut date, mut time) = (SqlString::default(), SqlString::default());
+    cx.datetime_to_string(&dt, 31, &mut date);
+    cx.time_to_string(TimeVal::from(&clock), 31, &mut time);
+    assert_eq!(date.as_bytes(), b"2020-02-29 10:20:30.001500");
+    assert_eq!(time.as_bytes(), b"10:20:30.001500");
 }
