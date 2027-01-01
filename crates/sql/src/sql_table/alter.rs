@@ -4,7 +4,10 @@
 
 //! ALTER TABLE, CREATE INDEX and DROP INDEX: a new table that takes over the rows, or a new description of the same one.
 
-use super::create::{check_constraint_names, check_engine, end_statement, prepare_check_constraints, table_definition};
+use super::create::{
+    check_constraint_names, check_engine, end_statement, prepare_check_constraints, promote_first_timestamp_column,
+    table_definition,
+};
 use super::foreign_key::{
     AlteredColumns, AlteredTable, adjust_fk_children_after_parent_def_change, adjust_fk_children_after_parent_rename,
     check_fk_children_after_parent_def_change, fk_check_copy_alter_table, rename_parent,
@@ -30,7 +33,6 @@ use dd::dd_table_share::open_table_def;
 use dd::{AbstractTable, DictionaryClient, EnumColumnTypes, EnumConstraintState, Table, TableHidden};
 use errors::*;
 use handler::*;
-use item::{Saving, field_conv};
 use parser::{
     AlterFlags, AlterTableActions, AlterTableAlgorithm, KeyType, PtAlterTableStandaloneAction, PtAlterTableStmt,
     PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt,
@@ -887,6 +889,7 @@ fn mysql_alter_table(
     )?;
     let share = Arc::new(set_base_columns(thd, share)?);
     init_create_options(&mut create_info, &share, &old);
+    keep_auto_increment(thd, &mut create_info, &alter_info, &share)?;
     if create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET)
         && !create_info.uses(HA_CREATE_USED_DEFAULT_COLLATE)
         && create_info.info.default_table_charset == Some(strings::my_charset_utf8mb4_0900_ai_ci)
@@ -915,6 +918,9 @@ fn mysql_alter_table(
         items: &mut items,
     };
     alter.columns(thd)?;
+    if !thd.variables.explicit_defaults_for_timestamp {
+        promote_first_timestamp_column(&mut alter.alter_info.create_list);
+    }
     alter.keys(thd)?;
     let old_fks = alter.foreign_keys(thd, table, &target)?;
     let old_checks = alter.checks(thd)?;
@@ -1003,8 +1009,19 @@ fn mysql_alter_table(
             fk_check_copy_alter_table(thd, table, &altered, &foreign_keys)?;
         }
         if !matches!(how, Algorithm::Inplace) {
-            copied = copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?;
-            if matches!(how, Algorithm::Rebuild) {
+            let in_place = matches!(how, Algorithm::Rebuild);
+            copied = copy_table(
+                thd,
+                table,
+                &target,
+                &old,
+                &share,
+                &mut new,
+                &create_info,
+                &alter_info,
+                in_place,
+            )?;
+            if in_place {
                 copied = 0;
             }
         } else if is_renamed {
@@ -1035,7 +1052,17 @@ fn mysql_alter_table(
             ));
         }
         fk_check_copy_alter_table(thd, table, &altered, &foreign_keys)?;
-        let copied = copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?;
+        let copied = copy_table(
+            thd,
+            table,
+            &target,
+            &old,
+            &share,
+            &mut new,
+            &create_info,
+            &alter_info,
+            false,
+        )?;
         if of_partitions { 0 } else { copied }
     } else {
         keep_engine_data(&old, &mut new);
@@ -1151,6 +1178,32 @@ fn keep_engine_data(old: &Table, new: &mut Table) {
     new.tablespace_id = old.tablespace_id;
 }
 
+/// The new table counts on where the old one is, if that has a counter and loses it not.
+fn keep_auto_increment(
+    thd: &mut Thd,
+    create_info: &mut CreateInfo,
+    alter_info: &AlterInfo,
+    share: &Arc<TableShare>,
+) -> Result<(), Reported> {
+    let Some(column) = share
+        .found_next_number_field
+        .filter(|_| !create_info.uses(HA_CREATE_USED_AUTO))
+    else {
+        return Ok(());
+    };
+    let name = &share.fields[usize::from(column)].field_name;
+    let mut drops = alter_info.drop_list.iter();
+    if drops.any(|d| d.0 == DropType::Column && same_ident(&d.1, name)) {
+        create_info.info.used_fields |= HA_CREATE_USED_AUTO;
+        return Ok(());
+    }
+    let mut table = handler::Table::open(thd, share.clone(), 0)?;
+    let told = table.info(thd, HA_STATUS_AUTO);
+    create_info.info.auto_increment_value = table.file.stats().auto_increment_value;
+    let _ = table.close();
+    told.map_err(|e| table.print_error(thd, e))
+}
+
 /// The copy algorithm: a new table under a name of the server's, the rows, then the exchange of the two.
 #[allow(clippy::too_many_arguments)]
 fn copy_table(
@@ -1162,6 +1215,7 @@ fn copy_table(
     new: &mut Table,
     create_info: &CreateInfo,
     alter_info: &AlterInfo,
+    in_place: bool,
 ) -> Result<u64, Reported> {
     let hton = create_info.hton().clone();
     let tmp_name = format!("{TMP_FILE_PREFIX}-{:x}_{:x}", std::process::id(), thd.shared.thread_id);
@@ -1180,7 +1234,8 @@ fn copy_table(
         open_generators(thd, &mut to)?;
         let locked = lock_for_copy(thd, &mut from, ExternalLock::Read);
         let locked = locked.and_then(|()| lock_for_copy(thd, &mut to, ExternalLock::Write));
-        let copied = locked.and_then(|()| copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name));
+        let copied =
+            locked.and_then(|()| copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name, in_place));
         // `mysql_trans_commit_alter_copy_data`: the rows are a transaction of their own.
         let end = if copied.is_ok() { ha_commit_low } else { ha_rollback_low };
         let ended = end(thd, false).and_then(|()| end(thd, true));
@@ -1259,13 +1314,14 @@ fn lock_for_copy(thd: &mut Thd, table: &mut handler::Table, lock: ExternalLock) 
     table.ha_external_lock(thd, lock).map_err(|e| table.print_error(thd, e))
 }
 
-/// `copy_data_between_tables`
+/// `copy_data_between_tables`. `in_place`: as the engine would do it, which takes no NULL for a column that is NOT NULL now.
 fn copy_data_between_tables(
     thd: &mut Thd,
     from: &mut handler::Table,
     to: &mut handler::Table,
     alter_info: &AlterInfo,
     name: &str,
+    in_place: bool,
 ) -> Result<u64, Reported> {
     let columns: Vec<(usize, Option<u16>)> = alter_info
         .create_list
@@ -1286,12 +1342,29 @@ fn copy_data_between_tables(
     let numbered = to.share.found_next_number_field;
     let old_number = columns
         .iter()
-        .any(|(i, old)| numbered == Some(*i as u16) && old.is_some());
-    if old_number {
+        .find(|(i, _)| numbered == Some(*i as u16))
+        .and_then(|c| c.1);
+    if old_number.is_some() && old_number == from.share.found_next_number_field {
         thd.variables.sql_mode |= MODE_NO_AUTO_VALUE_ON_ZERO;
     }
     thd.check_for_truncated_fields = CheckFields::Warn;
     to.next_number_field = numbered;
+    let copies: Vec<(usize, u16, CopyField)> = columns
+        .iter()
+        .filter_map(|&(i, old)| {
+            let (field, old) = (&to.share.fields[i], old?);
+            let from_field = &from.share.fields[usize::from(old)];
+            let is_number = numbered == Some(i as u16);
+            Some((
+                i,
+                old,
+                CopyField::new(thd, field, from_field, from_field.is_nullable(), false, is_number),
+            ))
+        })
+        .collect();
+    from.info(thd, HA_STATUS_VARIABLE | HA_STATUS_NO_LOCK)
+        .map_err(|e| from.print_error(thd, e))?;
+    to.ha_start_bulk_insert(from.file.stats().records);
     let mut copied = 0;
     let mut run = |thd: &mut Thd| -> Result<(), Reported> {
         if let Err(e) = from.ha_rnd_init(thd, true) {
@@ -1307,27 +1380,31 @@ fn copy_data_between_tables(
             }
             let share = to.share.clone();
             to.record[0].copy_from(&share.default_values);
-            for (i, old) in &columns {
-                if let Some(old) = old {
-                    let from_field = &from.share.fields[usize::from(*old)];
-                    // What does not fit is a warning, or an error that strict mode has made of it.
-                    let _ = field_conv(
-                        thd,
-                        &share.fields[*i],
-                        &mut to.record[0],
-                        from_field,
-                        &from.record[0],
-                        Saving::default(),
-                    );
+            to.autoinc_field_has_explicit_non_null_value.set(old_number.is_some());
+            for (i, old, copy) in &copies {
+                let from_field = &from.share.fields[usize::from(*old)];
+                if in_place && !share.fields[*i].is_nullable() && from_field.is_null(&from.record[0]) {
+                    return Err(thd.my_error(ER_INVALID_USE_OF_NULL, &[]));
                 }
+                let explicit = Some(&to.autoinc_field_has_explicit_non_null_value);
+                let field = &share.fields[*i];
+                copy.copy(
+                    thd,
+                    field,
+                    &mut to.record[0],
+                    from_field,
+                    &from.record[0],
+                    false,
+                    explicit,
+                );
             }
+            thd.check_error()?;
             for &column in &new_defaults {
                 store_default(thd, to, column)?;
             }
             update_generated_write_fields(thd, to, None)?;
             check_constraints(thd, to, false)?;
             check_all_parent_fk_ref(thd, to, FkDmlType::Insert)?;
-            to.autoinc_field_has_explicit_non_null_value.set(old_number);
             thd.check_error()?;
             if let Err(e) = to.ha_write_row(thd) {
                 if e == HaError::NO_PARTITION_FOUND && alter_info.drops_lost_rows {
@@ -1346,8 +1423,13 @@ fn copy_data_between_tables(
         }
         Ok(())
     };
-    let done = run(thd);
+    let mut done = run(thd);
     let _ = from.ha_rnd_end();
+    if let Err(e) = to.ha_end_bulk_insert(thd)
+        && done.is_ok()
+    {
+        done = failed(thd, to, e);
+    }
     (thd.variables.sql_mode, thd.check_for_truncated_fields) = (mode, check);
     done.map(|()| copied)
 }

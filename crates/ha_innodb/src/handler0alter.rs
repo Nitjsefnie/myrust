@@ -566,6 +566,12 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     let table = open_dict_table(old).map_err(convert_error)?;
     let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
     copy_private(old, new, info);
+    // `commit_get_autoinc`: a number that the table has is passed over when it is opened again.
+    if let Some(next) = info.auto_increment_value
+        && info.new_share.found_next_number_field.is_some()
+    {
+        dd_set_autoinc(&mut new.se_private_data, next);
+    }
     let flags = table.flags;
     let pairs = index_pairs(old, new, info);
     if kind == InstantType::AddDropColumn {

@@ -200,10 +200,9 @@ impl ResolveContext<'_> {
         }
         let mut base = self.items[id].base.clone();
         base.set_field_properties(field);
-        let from = self.base(self.items.real_item(arg));
-        base.nullable |= from.nullable;
-        base.used_tables = from.used_tables;
-        base.not_null_tables = from.not_null_tables;
+        base.nullable |= self.base(self.items.real_item(arg)).nullable;
+        // It reads no row.
+        (base.used_tables, base.not_null_tables) = (0, 0);
         base.fixed = true;
         self.items[id].base = base;
         Ok(())

@@ -152,6 +152,7 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
         thd.shared.status.clear();
         THD_MANAGER.clear_finished();
         flush_global_status();
+        crate::status_readers::status_is_flushed();
     }
     if type_ & REFRESH_SOURCE != 0 {
         rpl_source::reset_binary_logs_and_gtids(thd)?;

@@ -97,7 +97,9 @@ pub(crate) fn convert_constant_item(
     let real = cx.items.real_item(column);
     let field_type = cx.base(real).data_type;
     let constant = &cx.items[*item];
+    // A parameter is a constant for the execution only.
     if !cx.may_evaluate_const(*item)
+        || matches!(constant.kind, ItemKind::Param(_))
         || constant.base.data_type == field_type && constant.basic_const_item()
         || cx.eval().is_null(*item)?
     {

@@ -10,7 +10,7 @@ use errors::*;
 use item::{Derivation, Item, Items, OpenTables, SpFrame};
 use parser::{ConditionItemName, DiagnosticsInformation, DiagnosticsTarget, GetDiagnostics};
 use query::{Lex, ParseContext, Resolver};
-use session::{DiagnosticsArea, Reported, SqlCondition, Sqlcom, Thd};
+use session::{DiagnosticsArea, OkStatus, Reported, SqlCondition, Sqlcom, Thd};
 use std::sync::Arc;
 
 /// `Sql_cmd_get_diagnostics::execute`
@@ -32,7 +32,7 @@ pub fn execute(command: Command, get: GetDiagnostics) -> Result<(), Reported> {
     };
     let da = thd.pop_diagnostics_area();
     let Some(error) = da.error().filter(|_| done.is_err()) else {
-        thd.my_ok(0, 0, b"");
+        thd.da().set_ok_status(OkStatus::default());
         return Ok(());
     };
     if thd.is_fatal_error {
@@ -42,7 +42,7 @@ pub fn execute(command: Command, get: GetDiagnostics) -> Result<(), Reported> {
     // It is a condition of the statement before now, and no error of this one.
     let max = thd.variables.max_error_count;
     thd.da().push_condition(error.clone(), max);
-    thd.my_ok(0, 0, b"");
+    thd.da().set_ok_status(OkStatus::default());
     Ok(())
 }
 
