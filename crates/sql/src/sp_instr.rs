@@ -315,11 +315,7 @@ fn resolve_and_use<R>(
             .propagate_default_type(item, ::handler::FieldType::Varchar)?;
     }
     lock_tables(r)?;
-    for query in r.lex[block].inner_query_expressions.clone() {
-        if !r.lex[query].optimized {
-            r.optimize_expression(query)?;
-        }
-    }
+    r.optimize_lone_subqueries(block)?;
     let result = r.eval(|cx| use_it(cx, item))?;
     Ok((item, result))
 }

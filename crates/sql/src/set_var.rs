@@ -173,7 +173,7 @@ fn user_variable(resolver: &mut Resolver, name: &[u8], expr: Expr) -> Result<Ass
     let mut item = resolver.items.add(Item::func(Box::new(set.clone()), [arg]));
     open_and_lock_tables(resolver)?;
     resolver.fix_fields(&mut item)?;
-    optimize_subqueries(resolver, block)?;
+    resolver.optimize_lone_subqueries(block)?;
     let args = resolver.items.children(item);
     let update = resolver.eval(|cx| set.check(cx, &args))?;
     Ok(Box::new(SetVarUser(Some(update))))
@@ -192,15 +192,6 @@ fn open_and_lock_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     open_tables(resolver)?;
     lock_tables(resolver)?;
     resolver.lex.query_tables.clear();
-    Ok(())
-}
-
-fn optimize_subqueries(resolver: &mut Resolver, block: QueryBlockId) -> Result<(), Reported> {
-    for query in resolver.lex[block].inner_query_expressions.clone() {
-        if !resolver.lex[query].optimized {
-            resolver.optimize_expression(query)?;
-        }
-    }
     Ok(())
 }
 
@@ -242,7 +233,7 @@ fn value_of(resolver: &mut Resolver, expr: Expr) -> Result<SetValue, Reported> {
     open_and_lock_tables(resolver)?;
     resolver.fix_fields(&mut item)?;
     resolver.check_cols(item, 1)?;
-    optimize_subqueries(resolver, block)?;
+    resolver.optimize_lone_subqueries(block)?;
     let unsigned = resolver.items[item].base.unsigned_flag;
     let value = resolver.eval(|cx| cx.val_native(item))?;
     resolver.thd.check_error()?;

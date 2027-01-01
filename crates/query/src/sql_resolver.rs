@@ -988,6 +988,22 @@ impl Resolver<'_> {
 
     // Transformations.
 
+    /// The subqueries of a value that stands in no query, as in SET or a stored program: each is the outermost query here.
+    pub fn optimize_lone_subqueries(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        for query in self.lex[block].inner_query_expressions.clone() {
+            if self.lex[query].optimized {
+                continue;
+            }
+            for inner in self.lex[query].query_blocks.clone() {
+                self.lex.current_query_block = Some(inner);
+                self.apply_local_transforms(inner)?;
+            }
+            self.lex.current_query_block = Some(block);
+            self.optimize_expression(query)?;
+        }
+        Ok(())
+    }
+
     /// `Query_block::apply_local_transforms`: those of the inner queries first.
     pub fn apply_local_transforms(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         for expression in self.lex[block].inner_query_expressions.clone() {

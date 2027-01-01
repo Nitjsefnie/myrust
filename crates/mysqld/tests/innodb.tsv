@@ -258,6 +258,31 @@
 2<	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
 2: COMMIT	OK 0 0 0 ''
 3<	OK 0 0 0 ''
+== subqueries that stand in no query
+1: CREATE TABLE a (id INT PRIMARY KEY, v INT)	OK 0 0 0 ''
+1: CREATE TABLE b (id INT PRIMARY KEY, w INT)	OK 0 0 0 ''
+1: INSERT INTO a VALUES (1,1),(2,2),(3,3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO b VALUES (1,5),(2,6),(3,7),(4,8)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: CREATE VIEW v AS SELECT a.id, b.w FROM a JOIN b ON a.id=b.id	OK 0 0 0 ''
+1: SET @x=(SELECT COUNT(*) FROM a JOIN b ON a.id=b.id), @y=(SELECT COUNT(*) FROM v), @z=(SELECT COUNT(*) FROM b LEFT JOIN a ON a.id=b.id WHERE a.id IS NULL)	OK 0 0 0 ''
+1: SELECT @x, @y, @z	('3','3','1')
+1: SET @x=4 IN (SELECT a.id FROM a JOIN b ON a.id=b.id), @y=(SELECT (SELECT COUNT(*) FROM b JOIN v ON b.id=v.id WHERE b.id>=a.id) FROM a WHERE a.id=2)	OK 0 0 0 ''
+1: SELECT @x, @y	('0','2')
+1: SET @x=(SELECT a.id FROM a JOIN b ON a.id=b.id)	1242 'Subquery returns more than 1 row'
+1: SET SESSION sort_buffer_size=40000+(SELECT COUNT(*) FROM a JOIN b ON a.id=b.id)	OK 0 0 0 ''
+1: SELECT @@sort_buffer_size	('40003')
+1: CREATE FUNCTION f() RETURNS INT READS SQL DATA BEGIN DECLARE r INT DEFAULT (SELECT COUNT(*) FROM v); SET r=r*10+(SELECT COUNT(*) FROM a JOIN b ON a.id=b.id); IF (SELECT COUNT(*) FROM a JOIN b ON a.id=b.id)=3 THEN SET r=r+100; END IF; RETURN r+(SELECT COUNT(*) FROM a JOIN b ON a.id=b.id)*1000; END	OK 0 0 0 ''
+1: SELECT f(), f()	('3133','3133')
+1: CREATE PROCEDURE p(n INT) SET @p=n	OK 0 0 0 ''
+1: CALL p((SELECT COUNT(*) FROM a JOIN b ON a.id=b.id))	OK 0 0 0 ''
+1: SELECT @p	('3')
+1: CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.v=(SELECT COUNT(*) FROM a JOIN b ON a.id=b.id)	OK 0 0 0 ''
+1: INSERT INTO a VALUES (4,0)	OK 1 0 0 ''
+1: SELECT * FROM a WHERE id=4	('4','3')
+1: DROP FUNCTION f	OK 0 0 0 ''
+1: DROP PROCEDURE p	OK 0 0 0 ''
+1: DROP VIEW v	OK 0 0 0 ''
+1: DROP TABLE a, b	OK 0 0 0 ''
 == snapshot
 1: START TRANSACTION WITH CONSISTENT SNAPSHOT	OK 0 0 0 ''
 2: UPDATE t SET c='later'	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'

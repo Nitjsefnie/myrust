@@ -1011,11 +1011,7 @@ fn eval_arguments(r: &mut Resolver, sp: &SpHead, rctx: &SpRcontext, args: parser
         }
     }
     lock_tables(r)?;
-    for query in r.lex[block].inner_query_expressions.clone() {
-        if !r.lex[query].optimized {
-            r.optimize_expression(query)?;
-        }
-    }
+    r.optimize_lone_subqueries(block)?;
     let root = sp.program.contexts.root();
     r.eval(|cx| {
         for (i, &item) in items.iter().enumerate() {

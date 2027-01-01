@@ -130,11 +130,7 @@ fn with_item<R>(
     }
     r.fix_fields(&mut item)?;
     r.check_cols(item, 1)?;
-    for query in r.lex[block].inner_query_expressions.clone() {
-        if !r.lex[query].optimized {
-            r.optimize_expression(query)?;
-        }
-    }
+    r.optimize_lone_subqueries(block)?;
     r.eval(|cx| use_it(cx, item))
 }
 
