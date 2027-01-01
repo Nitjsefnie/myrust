@@ -4,7 +4,8 @@
 //! `GTID_SUBSET`, `GTID_SUBTRACT`, `WAIT_FOR_EXECUTED_GTID_SET`
 
 use crate::*;
-use binlog::rpl_gtid_state::{gtid_mode, wait_for_gtid_set};
+use binlog::gtid_mode;
+use binlog::rpl_gtid_state::wait_for_gtid_set;
 use binlog_event::gtid::{GtidSet, OwnedGtid, UUID_TEXT_LENGTH};
 use binlog_event::gtid_strconv::decode_gtid_set;
 use errors::*;

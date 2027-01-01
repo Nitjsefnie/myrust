@@ -3,11 +3,11 @@
 
 //! An event of any type, as it is read from a log.
 
-use crate::binlog_event::*;
 use crate::control_events::*;
 use crate::gtid::GtidSet;
 use crate::rows_event::*;
 use crate::statement_events::*;
+use crate::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {

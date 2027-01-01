@@ -3,7 +3,7 @@
 
 //! The events of statements, and what a statement needs to give the same again.
 
-use crate::binlog_event::*;
+use crate::*;
 
 /// `MAX_DBS_IN_EVENT_MTS`
 pub const MAX_DBS_IN_EVENT_MTS: usize = 254;

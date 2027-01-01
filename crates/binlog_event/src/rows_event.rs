@@ -3,7 +3,7 @@
 
 //! The events of rows: which table it is and what its columns are, and the rows as they were and are.
 
-use crate::binlog_event::*;
+use crate::*;
 
 /// `Table_map_event::flag_set`
 pub const TM_NO_FLAGS: u16 = 0;

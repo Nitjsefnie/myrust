@@ -6,25 +6,15 @@
 //! MySQL has a lock for each source and a read-write lock for their table. Every change here is a few steps in memory, so one lock guards all of it, and who
 //! waits for a transaction waits on one condition.
 
+use crate::gtid_mode;
 use binlog_event::gtid::{Gtid, GtidSet, GtidSetText, GtidSpecification, Interval, Malformed, OwnedGtid, Tsid, Uuid};
 use error_log::{WARNING_LEVEL, log_err};
 use errors::*;
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use session::{GLOBAL, Reported, Thd, stages};
+use session::{Reported, Thd, stages};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-
-/// `Gtid_mode`
-pub mod gtid_mode {
-    pub const OFF: u64 = 0;
-    pub const ON_PERMISSIVE: u64 = 2;
-    pub const ON: u64 = 3;
-
-    pub fn get() -> u64 {
-        session::GLOBAL.gtid_mode.get()
-    }
-}
 
 /// `GNO_WARNING_THRESHOLD`
 const GNO_WARNING_THRESHOLD: i64 = i64::MAX / 100 * 99;
@@ -420,9 +410,4 @@ pub fn gtid_reacquire_ownership_if_anonymous(thd: &mut Thd) -> Result<(), Report
         true => set_gtid_next(thd, GtidSpecification::Anonymous),
         false => Ok(()),
     }
-}
-
-/// `opt_bin_log`
-pub fn opt_bin_log() -> bool {
-    GLOBAL.log_bin.get()
 }
