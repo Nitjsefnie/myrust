@@ -100,7 +100,7 @@ impl TinaShare {
     }
 
     /// `get_share`
-    fn get(name: &str) -> HaResult<Arc<TinaShare>> {
+    fn get(thd: &mut Thd, name: &str) -> HaResult<Arc<TinaShare>> {
         let mut tables = OPEN_TABLES.lock();
         if let Some(share) = tables.get(name) {
             share.state.lock().use_count += 1;
@@ -113,7 +113,15 @@ impl TinaShare {
             saved_data_file_length: length,
             state: Mutex::default(),
         };
-        let data = std::fs::metadata(share.path(CSV_EXT)).map_err(|_| HaError::OUT_OF_MEM)?;
+        let path = share.path(CSV_EXT);
+        let data = std::fs::metadata(&path).map_err(|e| {
+            let error = ha_error(&e);
+            let _ = thd.my_error(
+                errors::EE_STAT,
+                &[(&path).into(), error.0.into(), (&error.text()).into()],
+            );
+            HaError::OUT_OF_MEM
+        })?;
         share.saved_data_file_length.store(data.len(), Relaxed);
         {
             let mut state = share.state.lock();
@@ -495,8 +503,8 @@ impl Handler for HaTina {
         8
     }
 
-    fn open(&mut self, _: &mut HaContext, name: &str, flags: u32) -> HaResult<()> {
-        let share = TinaShare::get(name)?;
+    fn open(&mut self, cx: &mut HaContext, name: &str, flags: u32) -> HaResult<()> {
+        let share = TinaShare::get(cx.thd, name)?;
         let (crashed, version) = {
             let state = share.state.lock();
             (state.crashed, state.data_file_version)
@@ -674,6 +682,10 @@ impl Handler for HaTina {
 
     fn auto_repair(&self) -> bool {
         true
+    }
+
+    fn check_and_repair(&mut self, cx: &mut HaContext) -> bool {
+        self.repair(cx, 0) == HaAdmin::Ok
     }
 
     fn check(&mut self, cx: &mut HaContext, _: u32) -> HaAdmin {
