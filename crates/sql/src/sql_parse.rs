@@ -9,7 +9,7 @@ use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
     Sql, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load, sql_prepare,
-    sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
+    sql_reload, sql_select, sql_show, sql_table, sql_update, statement_log, transaction,
 };
 use crate::{events, sp, sql_get_diagnostics, sql_signal, sql_trigger};
 use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
@@ -106,6 +106,7 @@ impl Dispatcher for Sql {
         let _ = transaction::trans_rollback_implicit(thd);
         crate::xa::close(thd);
         handler::ha_close_connection(thd);
+        binlog::session_log::close_connection(thd);
         // The locks are given back when the context goes.
         thd.take_slot::<MdlContext>();
     }
@@ -173,12 +174,14 @@ fn create_program(
     if begin_statement(thd, &statement, keep_conditions)?.is_none() {
         return Ok(());
     }
+    let plan = statement_log::plan(thd, &statement);
     let result = match statement {
         Statement::CreateRoutine(create) => sp::create_routine(thd, raw, text, *create),
         Statement::CreateTrigger(create) => sql_trigger::create_trigger(thd, raw, text, *create),
         Statement::Event(event) => events::create_or_alter_event(thd, raw, text, *event),
         _ => unreachable!("the caller looked"),
     };
+    let result = result.and_then(|()| statement_log::write(thd, plan));
     let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();
     transaction::after_statement(thd, true, result)
@@ -278,6 +281,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
     let Some(causes_implicit_commit) = begin_statement(thd, &statement, keep_conditions)? else {
         return Ok(());
     };
+    let plan = statement_log::plan(thd, &statement);
     let command = Command {
         thd: &mut *thd,
         ..command
@@ -414,6 +418,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
     };
+    let result = result.and_then(|()| statement_log::write(thd, plan));
     let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();
     if thd.in_sub_stmt != 0 {

@@ -323,6 +323,8 @@ impl SqlCmdDml for SqlCmdUpdate {
     }
 
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
+        // shortcut: the bit of a single table; those of a multi-table UPDATE are its tables' numbers, for a replica's filters.
+        r.thd.table_map_for_update = 1;
         let plan = self.plan(r)?;
         if plan.is_none() {
             check_sql_safe_update(r)?;

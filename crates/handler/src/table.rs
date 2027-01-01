@@ -340,7 +340,7 @@ impl Table {
             generators: None,
             part_info: None,
             insert_values: None,
-            no_replicate: false,
+            no_replicate: true,
             hidden_field_count: 0,
             hash_field: None,
             group: None,
@@ -388,10 +388,12 @@ impl Table {
             });
         }
         table.created = true;
-        table.no_replicate = matches!(
-            share.category,
-            TableCategory::Log | TableCategory::RplInfo | TableCategory::Gtid
-        ) || table_flags & (HA_BINLOG_STMT_CAPABLE | HA_BINLOG_ROW_CAPABLE) == 0
+        table.no_replicate = share.tmp_table != TmpTableType::NoTmpTable
+            || matches!(
+                share.category,
+                TableCategory::Dictionary | TableCategory::Log | TableCategory::RplInfo | TableCategory::Gtid
+            )
+            || table_flags & (HA_BINLOG_STMT_CAPABLE | HA_BINLOG_ROW_CAPABLE) == 0
             || table_flags & HA_HAS_OWN_BINLOGGING != 0;
         thd.shared.status.opened_tables.add(1);
         Ok(table)

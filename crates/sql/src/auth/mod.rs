@@ -12,7 +12,7 @@ mod sql_user_table;
 
 pub use sql_grant::{sp_grant_privileges, sp_revoke_privileges};
 pub use sql_role::set_role;
-pub use sql_show_user::{privilege_rows, show_create_user, show_grants};
+pub use sql_show_user::{accounts_for_log, privilege_rows, show_create_user, show_grants};
 pub use sql_user::{change_password, send_password_result_set};
 pub(crate) use sql_user_table::{get_field, put_field, put_number};
 

@@ -11,6 +11,7 @@ use error_log::{ERROR_LEVEL, log_err};
 use errors::HaError;
 use session::{MODE_NO_AUTO_VALUE_ON_ZERO, Reported, Thd};
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
 /// One way to go to a row of the active index.
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +28,10 @@ pub enum IndexRead<'a> {
 
 /// The result of a read when computing a generated column failed: `update_generated_read_fields` answers 1.
 const GENERATED_COLUMN_FAILED: HaError = HaError(1);
+
+/// What the binary log does with a changed row; `before` and `after` are places in `record`. Brought at the start, if there is a log.
+pub static BINLOG_LOG_ROW: OnceLock<fn(&mut Thd, &Table, Option<usize>, Option<usize>) -> Result<(), Reported>> =
+    OnceLock::new();
 
 impl Table {
     /// The engine, what it may see of the table, and the records, apart from each other.
@@ -344,21 +349,36 @@ impl Table {
     pub fn ha_write_row(&mut self, thd: &mut Thd) -> HaResult<()> {
         self.mark_trx_read_write(thd);
         let (file, mut cx, record) = self.parts(thd);
-        file.write_row(&mut cx, &mut record[0])
+        file.write_row(&mut cx, &mut record[0])?;
+        self.binlog_log_row(thd, None, Some(0))
+    }
+
+    /// `binlog_log_row`: the binary log hears of the change.
+    #[inline]
+    fn binlog_log_row(&self, thd: &mut Thd, before: Option<usize>, after: Option<usize>) -> HaResult<()> {
+        if self.no_replicate {
+            return Ok(());
+        }
+        match BINLOG_LOG_ROW.get() {
+            Some(log) => log(thd, self, before, after).map_err(|_| HaError::RBR_LOGGING_FAILED),
+            None => Ok(()),
+        }
     }
 
     /// `record[1]` is the old row, `record[0]` the new one.
     pub fn ha_update_row(&mut self, thd: &mut Thd) -> HaResult<()> {
         self.mark_trx_read_write(thd);
         let (file, mut cx, [new, old]) = self.parts(thd);
-        file.update_row(&mut cx, old, new)
+        file.update_row(&mut cx, old, new)?;
+        self.binlog_log_row(thd, Some(1), Some(0))
     }
 
     /// Deletes the current row, which is `record[record]`.
     pub fn ha_delete_row(&mut self, thd: &mut Thd, record: usize) -> HaResult<()> {
         self.mark_trx_read_write(thd);
         let (file, mut cx, records) = self.parts(thd);
-        file.delete_row(&mut cx, &records[record])
+        file.delete_row(&mut cx, &records[record])?;
+        self.binlog_log_row(thd, Some(record), None)
     }
 
     pub fn ha_delete_all_rows(&mut self, thd: &mut Thd) -> HaResult<()> {

@@ -294,7 +294,7 @@ fn lock_names(r: &mut Resolver, wanted: &[Wanted], keys: &mut Vec<MdlKey>) -> Re
 }
 
 /// The tables that a statement of DDL makes, changes or drops.
-fn tables_of_ddl(statement: &Statement) -> Vec<TableIdent> {
+pub fn tables_of_ddl(statement: &Statement) -> Vec<TableIdent> {
     match statement {
         Statement::CreateTable(s) if s.table_type != parser::TableType::Temporary => vec![s.table_name.clone()],
         Statement::AlterTable(s) => vec![s.table_name.clone()],

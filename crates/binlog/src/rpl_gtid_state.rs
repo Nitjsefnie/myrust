@@ -34,7 +34,7 @@ pub trait GtidTablePersistor: Sync {
 /// `gtid_table_persistor`
 pub static GTID_TABLE_PERSISTOR: OnceLock<&'static dyn GtidTablePersistor> = OnceLock::new();
 
-fn persistor() -> &'static dyn GtidTablePersistor {
+pub(crate) fn persistor() -> &'static dyn GtidTablePersistor {
     *GTID_TABLE_PERSISTOR.get().expect("set at the start of the server")
 }
 
@@ -183,28 +183,27 @@ impl GtidState {
         None
     }
 
-    /// `specify_transaction_sidno`, `generate_automatic_gtid`: the transaction is about to be written.
-    pub fn generate_automatic_gtid(&mut self, thd: &mut Thd) -> Result<(), Reported> {
-        if gtid_mode::get() < gtid_mode::ON_PERMISSIVE {
-            thd.owned_gtid = OwnedGtid::Anonymous;
-            return Ok(());
+    /// `assign_automatic_gtids_to_flush_group`, for the session that writes for another; `None` when the numbers are taken.
+    pub fn assign_gtid(&mut self, thread_id: u32, next: &GtidSpecification) -> Option<OwnedGtid> {
+        if gtid_mode::get() < gtid_mode::ON_PERMISSIVE || !next.is_automatic() {
+            return Some(OwnedGtid::Anonymous);
         }
-        let tsid = match &thd.gtid_next {
-            GtidSpecification::Automatic(tag) if !tag.is_empty() => Tsid {
-                uuid: self.server_tsid.uuid,
-                tag: tag.clone(),
-            },
-            _ => self.server_tsid.clone(),
+        let tag = match next {
+            GtidSpecification::Automatic(tag) => tag.clone(),
+            _ => String::new(),
         };
-        let Some(gno) = self.get_automatic_gno(&tsid) else {
-            return Err(thd.my_error(ER_GNO_EXHAUSTED, &[]));
+        let tsid = Tsid {
+            uuid: self.server_tsid.uuid,
+            tag,
         };
+        let gno = self.get_automatic_gno(&tsid)?;
         match self.next_free_gno.get_mut(&tsid) {
             Some(next) => *next = gno + 1,
             None => drop(self.next_free_gno.insert(tsid.clone(), gno + 1)),
         }
-        self.acquire_ownership(thd, Gtid { tsid, gno });
-        Ok(())
+        let gtid = Gtid { tsid, gno };
+        self.owned_gtids.insert(gtid.clone(), thread_id);
+        Some(OwnedGtid::Gtid(gtid))
     }
 
     /// `update_gtids_impl`: the transaction of the session has ended. Tells that the numbers run out.
@@ -276,6 +275,21 @@ pub fn add_lost_gtids(thd: &mut Thd, text: GtidSetText) -> Result<(), Reported> 
     // MySQL has a thread for it. What goes wrong is no error of the statement.
     let _ = persistor().compress();
     Ok(())
+}
+
+/// `save_gtids_of_last_binlog_into_table`: the log is full, or the server stops.
+pub fn save_gtids_of_last_binlog_into_table() -> Result<(), Reported> {
+    let mut state = gtid_state();
+    let mut logged = state.executed_gtids.clone();
+    logged.remove_gtid_set(&state.previous_gtids_logged);
+    logged.remove_gtid_set(&state.gtids_only_in_table);
+    if logged.is_empty() {
+        return Ok(());
+    }
+    state.previous_gtids_logged.add_gtid_set(&logged);
+    drop(state);
+    persistor().save(&logged)?;
+    persistor().compress()
 }
 
 /// `update_on_commit`, `update_on_rollback`

@@ -266,6 +266,7 @@ impl Slot for TimeZoneSlot {}
 impl Thd {
     /// `THD::time_zone`. Who lets `SET time_zone` take a name of the tables has given that zone to `add_time_zone`.
     pub fn time_zone(&mut self) -> Arc<TimeZone> {
+        self.time_zone_used = true;
         let name = self.variables.time_zone.clone();
         let slot = self.slot::<TimeZoneSlot>();
         if let Some((known, tz)) = &slot.0
@@ -296,7 +297,8 @@ impl Thd {
     }
 
     /// With `decimals` digits of the fraction.
-    pub fn query_start_timeval_trunc(&self, decimals: u32) -> MyTimeval {
+    pub fn query_start_timeval_trunc(&mut self, decimals: u32) -> MyTimeval {
+        self.query_start_usec_used |= decimals > 0;
         let mut tv = MyTimeval {
             tv_sec: self.query_start_in_secs(),
             tv_usec: (self.query_start() % 1_000_000) as i64,

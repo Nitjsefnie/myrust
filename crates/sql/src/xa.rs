@@ -12,6 +12,7 @@ use crate::lock_tables::is_under_lock_tables;
 use crate::mdl::MdlContext;
 use crate::sql_parse::Command;
 use crate::transaction::{commit_or_rollback_of_xa, trans_begin};
+use binlog::session_log;
 use errors::*;
 use handler::{FieldType, TransactionCtx, XaXid, ha_detach_xa, ha_prepare_xa, ha_recover_xa, ha_second_phase_xa};
 use parser::{XaCommand, XaOption, Xid};
@@ -104,8 +105,18 @@ fn xid_of(xid: &Xid) -> XaXid {
     }
 }
 
+/// As the log names it
+fn log_xid(xid: &XaXid) -> binlog_event::control_events::Xid {
+    binlog_event::control_events::Xid {
+        format_id: xid.format_id,
+        gtrid: xid.gtrid.clone(),
+        bqual: xid.bqual.clone(),
+    }
+}
+
 /// `reset_xa_connection`
 fn leave(thd: &mut Thd) {
+    session_log::set_xa(thd, None);
     *thd.slot() = XidState::default();
 }
 
@@ -145,6 +156,7 @@ fn start(thd: &mut Thd, xid: XaXid, option: XaOption) -> Result<(), Reported> {
         let _ = commit_or_rollback_of_xa(thd, false);
         return Err(thd.my_error(ER_XAER_DUPID, &[]));
     }
+    session_log::set_xa(thd, Some(log_xid(&xid)));
     *thd.slot() = XidState {
         state: XaState::Active,
         xid,
@@ -205,6 +217,7 @@ fn prepare(thd: &mut Thd, xid: &XaXid) -> Result<(), Reported> {
         return Err(thd.my_error(ER_XAER_NOTA, &[]));
     }
     let prepared = ha_prepare_xa(thd, xid);
+    let prepared = prepared.and_then(|()| session_log::commit_xa(thd, log_xid(xid), false, |_| Ok(())));
     if prepared.is_ok() {
         ha_detach_xa(thd, xid);
         if !ha_recover_xa().contains(xid) {
@@ -237,11 +250,15 @@ fn second_phase(thd: &mut Thd, xid: &XaXid, commits: bool, one_phase: bool) -> R
         if EMPTY.lock().extract_if(.., |x| x == xid).count() > 0 {
             return Ok(());
         }
-        return match ha_second_phase_xa(xid, commits) {
+        if !prepared().contains(xid) {
+            return Err(thd.my_error(ER_XAER_NOTA, &[]));
+        }
+        let query = format!("XA {} {}", if commits { "COMMIT" } else { "ROLLBACK" }, log_xid(xid));
+        return session_log::second_phase_xa(thd, &query, |thd| match ha_second_phase_xa(xid, commits) {
             Some(Ok(())) => Ok(()),
             Some(Err(_)) => Err(thd.my_error(ER_XAER_RMERR, &[])),
             None => Err(thd.my_error(ER_XAER_NOTA, &[])),
-        };
+        });
     }
     match (state, commits, one_phase) {
         (XaState::RollbackOnly, ..) => {
@@ -249,7 +266,10 @@ fn second_phase(thd: &mut Thd, xid: &XaXid, commits: bool, one_phase: bool) -> R
             let why = if commits { check_rolled_back(thd) } else { Ok(()) };
             finish(thd, xid, false).and(why)
         }
-        (XaState::Idle, true, true) => finish(thd, xid, true),
+        (XaState::Idle, true, true) => {
+            session_log::commit_xa(thd, log_xid(xid), true, |_| Ok(()))?;
+            finish(thd, xid, true)
+        }
         (XaState::Idle, false, _) => finish(thd, xid, false),
         _ => Err(wrong_state(thd)),
     }

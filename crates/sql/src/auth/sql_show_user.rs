@@ -57,32 +57,15 @@ pub fn show_grants(command: Command, user: Option<&LexUser>, using: &[LexUser]) 
     send_texts(command, &title, 1024, &rows)
 }
 
-/// `mysql_show_create_user`
-pub fn show_create_user(command: Command, user: &LexUser) -> Result<(), Reported> {
-    let thd = &mut *command.thd;
-    let id = account_of(thd, user);
-    let is_own = is_priv_user(&thd.security_ctx, &id);
-    let sees_hash = may_access(thd, SELECT_ACL, CheckDb::Name(b"mysql"), true).is_some();
-    if !is_own {
-        check_access(thd, SELECT_ACL, CheckDb::Name(b"mysql"), true)?;
-    }
-    let acl = acl_read();
-    let Some((user, acl)) = acl.as_ref().and_then(|acl| Some((acl.find_user(&id)?, acl))) else {
-        let mut name = Vec::new();
-        log_user(thd, &mut name, &id, Some("User account does not exist"));
-        return Err(thd.my_error(ER_CANNOT_USER, &["SHOW CREATE USER".into(), (&name).into()]));
-    };
-    let mut out = b"CREATE USER ".to_vec();
+/// The account with how it is authenticated, and its other properties, as CREATE USER takes them
+fn user_text(thd: &Thd, acl: &AclCaches, user: &AclUser, sees_hash: bool) -> [Vec<u8>; 2] {
+    let mut out = Vec::new();
     let account = |out: &mut Vec<u8>, id: &AuthId| {
         append_identifier(thd, out, &id.user);
         out.push(b'@');
         append_identifier(thd, out, &id.host);
     };
-    let quoted = |out: &mut Vec<u8>, text: &[u8]| {
-        out.push(b'\'');
-        handler::append_unescaped(out, text);
-        out.push(b'\'');
-    };
+    let quoted = handler::append_unescaped;
     account(&mut out, &user.id());
     out.extend(b" IDENTIFIED WITH ");
     quoted(&mut out, &user.plugin);
@@ -98,6 +81,7 @@ pub fn show_create_user(command: Command, user: &LexUser) -> Result<(), Reported
             quoted(&mut out, &user.auth_string);
         }
     }
+    let name = std::mem::take(&mut out);
     let default = acl.roles.default_roles(&user.id());
     for (i, role) in default.iter().enumerate() {
         out.extend(if i == 0 { &b" DEFAULT ROLE "[..] } else { b"," });
@@ -158,6 +142,41 @@ pub fn show_create_user(command: Command, user: &LexUser) -> Result<(), Reported
         -1 => out.extend(b" PASSWORD_LOCK_TIME UNBOUNDED"),
         days => out.extend(format!(" PASSWORD_LOCK_TIME {days}").bytes()),
     }
+    [name, out]
+}
+
+/// The text of CREATE USER and ALTER USER for the binary log, which never has a password but its hash
+pub fn accounts_for_log(thd: &Thd, verb: &str, users: &[LexUser]) -> Option<Vec<u8>> {
+    let acl = acl_read();
+    let acl = acl.as_ref()?;
+    let found = users.iter().filter_map(|u| acl.find_user(&account_of(thd, u)));
+    let texts: Vec<[Vec<u8>; 2]> = found.map(|user| user_text(thd, acl, user, true)).collect();
+    let options = texts.first()?[1].clone();
+    let names = texts
+        .into_iter()
+        .map(|[name, _]| name)
+        .collect::<Vec<_>>()
+        .join(&b","[..]);
+    Some([verb.as_bytes(), b" ", &names, &options].concat())
+}
+
+/// `mysql_show_create_user`
+pub fn show_create_user(command: Command, user: &LexUser) -> Result<(), Reported> {
+    let thd = &mut *command.thd;
+    let id = account_of(thd, user);
+    let is_own = is_priv_user(&thd.security_ctx, &id);
+    let sees_hash = may_access(thd, SELECT_ACL, CheckDb::Name(b"mysql"), true).is_some();
+    if !is_own {
+        check_access(thd, SELECT_ACL, CheckDb::Name(b"mysql"), true)?;
+    }
+    let acl = acl_read();
+    let Some((user, acl)) = acl.as_ref().and_then(|acl| Some((acl.find_user(&id)?, acl))) else {
+        let mut name = Vec::new();
+        log_user(thd, &mut name, &id, Some("User account does not exist"));
+        return Err(thd.my_error(ER_CANNOT_USER, &["SHOW CREATE USER".into(), (&name).into()]));
+    };
+    let [name, options] = user_text(thd, acl, user, sees_hash);
+    let out = [b"CREATE USER ", &name[..], &options].concat();
     let title = [b"CREATE USER for ", &id.user[..], b"@", &id.host].concat();
     send_texts(command, &title, 256, &[out])
 }

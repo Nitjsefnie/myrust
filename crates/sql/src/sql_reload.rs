@@ -3,7 +3,7 @@
 
 //! KILL, SHUTDOWN, FLUSH and RESET PERSIST: statements to the server itself.
 
-use crate::rpl_source;
+use crate::rpl_source::{self, Purge};
 use crate::sql_base::{close_cached_tables, tdc_remove_table};
 use crate::sql_parse::Command;
 use crate::table::table_name;
@@ -40,7 +40,7 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
     match statement {
         Statement::Kill { only_kill_query, value } => kill(command, only_kill_query, value),
         Statement::Shutdown => shutdown(command.thd),
-        Statement::Flush { type_, tables, .. } => flush(command.thd, type_, &tables),
+        Statement::Flush { type_, tables, .. } => flush(command.thd, type_, &tables, None),
         Statement::ResetPersist { if_exists, name } => {
             let name = name.map(|n| String::from_utf8_lossy(&n).into_owned());
             session::persisted_variable::reset_persisted_variables(command.thd, name.as_deref(), if_exists)?;
@@ -50,6 +50,7 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
         Statement::Reset {
             type_,
             opt_channel_name,
+            next_binlog_file_nr,
             ..
         } => {
             check_global_access(command.thd, RELOAD_ACL)?;
@@ -58,11 +59,39 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
                 let args = [(&name[..]).into()];
                 return Err(command.thd.my_error(ER_REPLICA_CHANNEL_DOES_NOT_EXIST, &args));
             }
-            flush(command.thd, type_, &[])
+            flush(command.thd, type_, &[], next_binlog_file_nr)
         }
-        Statement::PurgeTo { .. } | Statement::PurgeBefore(_) => rpl_source::purge_source_logs(command.thd),
+        Statement::PurgeTo { to_log } => rpl_source::purge_source_logs(command.thd, Purge::To(&to_log)),
+        Statement::PurgeBefore(time) => purge_before(command, time),
         _ => unreachable!("`is_reload` knows only the ones above"),
     }
+}
+
+/// PURGE BINARY LOGS BEFORE
+fn purge_before(command: Command, time: Expr) -> Result<(), Reported> {
+    let (mut items, mut tables) = (Items::default(), OpenTables::default());
+    let mut lex = Lex {
+        text: command.text,
+        param_positions: command.param_list,
+        ..Lex::default()
+    };
+    let mut r = Resolver {
+        thd: command.thd,
+        items: &mut items,
+        tables: &mut tables,
+        lex: &mut lex,
+    };
+    let block = r.new_top_level_query()?;
+    let mut item = r.itemize(&mut ParseContext::new(block), time)?;
+    r.fix_fields(&mut item)?;
+    r.check_cols(item, 1)?;
+    let mut warnings = 0;
+    let time = r.eval(|cx| cx.get_timeval(item, &mut warnings))?;
+    r.thd.check_error()?;
+    let Some(time) = time else {
+        return Err(r.thd.my_error(ER_WRONG_ARGUMENTS, &["PURGE LOGS BEFORE".into()]));
+    };
+    rpl_source::purge_source_logs(r.thd, Purge::Before(time.tv_sec as u64))
 }
 
 /// `sql_kill`, `kill_one_thread`
@@ -128,7 +157,7 @@ fn shutdown(thd: &mut Thd) -> Result<(), Reported> {
 }
 
 /// `handle_reload_request`. The logs other than the error log are not written yet, so nothing is to be done for them.
-fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reported> {
+fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent], number: Option<u64>) -> Result<(), Reported> {
     if type_ & REFRESH_GRANT != 0 {
         crate::auth::reload(thd)?;
     }
@@ -151,8 +180,11 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
         THD_MANAGER.clear_finished();
         flush_global_status();
     }
+    if type_ & (REFRESH_LOG | REFRESH_BINARY_LOG) != 0 && binlog::binlog::is_open() {
+        binlog::binlog::rotate_and_purge(true);
+    }
     if type_ & REFRESH_SOURCE != 0 {
-        rpl_source::reset_binary_logs_and_gtids(thd)?;
+        rpl_source::reset_binary_logs_and_gtids(thd, number)?;
     }
     thd.my_ok(0, 0, b"");
     Ok(())

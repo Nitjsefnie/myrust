@@ -8,6 +8,7 @@
 
 pub mod auth;
 mod dd_sql_view;
+mod decide_logging_format;
 mod error_handler;
 mod event_queue;
 mod event_scheduler;
@@ -59,6 +60,7 @@ pub mod sql_trigger;
 mod sql_update;
 mod sql_view;
 mod statement_digest;
+mod statement_log;
 pub mod system_tables;
 pub mod table;
 mod table_generators;
@@ -72,6 +74,8 @@ pub fn init() {
     item::item_func_sp::set_stored_functions(&sp::Functions);
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
     binlog::sys_vars::init();
+    binlog::session_log::init();
+    let _ = binlog::binlog::FLUSH_ENGINES.set(rpl_source::ha_flush_logs);
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);
 }

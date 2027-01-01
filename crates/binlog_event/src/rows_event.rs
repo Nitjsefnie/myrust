@@ -84,6 +84,8 @@ pub const STMT_END_F: u16 = 1;
 pub const NO_FOREIGN_KEY_CHECKS_F: u16 = 2;
 pub const RELAXED_UNIQUE_CHECKS_F: u16 = 4;
 pub const COMPLETE_ROWS_F: u16 = 8;
+/// The server checks foreign keys, not the engine.
+pub const USE_SQL_FOREIGN_KEY_F: u16 = 1 << 4;
 pub const ROWS_HEADER_LEN_V2: usize = 10;
 
 /// `Rows_event`: one of the five of today. `rows` holds the images one after the other.

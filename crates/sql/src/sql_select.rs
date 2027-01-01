@@ -80,6 +80,7 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     if result.is_ok() {
         thd.previous_found_rows = thd.current_found_rows;
     }
+    let result = crate::statement_log::write_change(thd, sql_command, result);
     let result = statement_ends(thd, result);
     close_thread_tables(thd, resolver.tables);
     result
