@@ -277,6 +277,12 @@ pub fn btr_store_big_rec_extern_fields(
     big_rec: &big_rec_t,
     undo: (trx_id_t, undo_no_t),
 ) -> DbResult<()> {
+    // The pages come out of the tree's segment: as in MySQL who stores them has the latch of the tree.
+    debug_assert!(
+        mtr.owns_index(index) || index.table.is_intrinsic(),
+        "values of index {} stored without its latch",
+        index.name
+    );
     for f in &big_rec.fields {
         offsets.make_nth_extern(index, f.field_no);
     }

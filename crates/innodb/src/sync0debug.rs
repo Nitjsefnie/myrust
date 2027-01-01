@@ -16,6 +16,14 @@ fn crash(latches: &[(usize, latch_level_t)], level: latch_level_t) -> ! {
     panic!("latch order: {level:?} asked for while holding {held:?}");
 }
 
+/// `sync_array_print_long_waits`: the wait for a latch that lasted so long that it cannot end.
+#[cold]
+pub fn sync_long_wait(level: latch_level_t, lock_word: i32) -> ! {
+    let held: Vec<_> = LATCHES.with_borrow(|l| l.iter().map(|l| l.1).collect());
+    let at = std::backtrace::Backtrace::force_capture();
+    panic!("a long semaphore wait for {level:?}, lock word {lock_word:#x}, while holding {held:?}\n{at}");
+}
+
 /// `LatchDebug::check_order`
 fn check_order(latches: &[(usize, latch_level_t)], level: latch_level_t) {
     let held = |l| latches.iter().any(|x| x.1 == l);

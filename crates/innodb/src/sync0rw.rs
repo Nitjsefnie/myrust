@@ -7,6 +7,7 @@
 //! `lock_word`: `X_LOCK_DECR` when free, less 1 for each reader, less `X_LOCK_HALF_DECR` for SX, less `X_LOCK_DECR` for X.
 
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering::*};
+use std::time::Duration;
 
 use crate::sync0debug::*;
 use crate::sync0types::*;
@@ -15,6 +16,8 @@ pub const X_LOCK_DECR: i32 = 0x2000_0000;
 pub const X_LOCK_HALF_DECR: i32 = 0x1000_0000;
 /// Rounds of spinning before a thread sleeps
 const N_SPIN_WAIT_ROUNDS: u32 = 30;
+/// `srv_fatal_semaphore_wait_threshold`, for debug builds only: a deadlock of latches ends the test that has it.
+const FATAL_SEMAPHORE_WAIT: Duration = Duration::from_secs(60);
 
 pub const RW_S_LATCH: u32 = 1;
 pub const RW_X_LATCH: u32 = 2;
@@ -84,7 +87,14 @@ impl rw_lock_t {
         self.waiters.fetch_add(1, SeqCst);
         let mut g = self.mutex.lock();
         while !f() {
-            self.cond.wait(&mut g);
+            if !cfg!(debug_assertions) {
+                self.cond.wait(&mut g);
+            } else if self.cond.wait_for(&mut g, FATAL_SEMAPHORE_WAIT).timed_out() {
+                if f() {
+                    break;
+                }
+                sync_long_wait(self.level, self.lock_word.load(Relaxed));
+            }
         }
         drop(g);
         self.waiters.fetch_sub(1, SeqCst);

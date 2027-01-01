@@ -142,10 +142,13 @@ pub fn insert(index: &dict_index_t, mut entry: dtuple_t) {
         Ok(Some(big))
     });
     if let Some(big) = big {
-        at(index, &key, 0, |mtr, pcur, _| {
-            pcur.btr_cur.get_offsets(mtr, index, &mut offsets);
-            btr_store_big_rec_extern_fields(mtr, index, pcur, &mut offsets, &big, (9, 0)).map(Some)
-        });
+        // As `row_ins_index_entry_big_rec`, with the latch of the tree
+        log_sys().free_check();
+        let mut mtr = mtr_t::start();
+        let mut pcur = btr_pcur_t::default();
+        pcur.open(&mut mtr, index, &key, PAGE_CUR_LE, BTR_MODIFY_TREE).unwrap();
+        pcur.btr_cur.get_offsets(&mtr, index, &mut offsets);
+        btr_store_big_rec_extern_fields(&mut mtr, index, &mut pcur, &mut offsets, &big, (9, 0)).unwrap();
     }
 }
 
