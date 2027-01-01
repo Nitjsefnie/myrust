@@ -405,7 +405,10 @@ pub fn statement_ends<T>(thd: &mut Thd, result: Result<T, Reported>) -> Result<T
     let logged = session_log::statement_ends(thd);
     let checked = result.and_then(|value| {
         logged?;
-        thd.check_killed()?;
+        // The server may be stopping its sessions already.
+        if thd.sql_command != Sqlcom::Shutdown {
+            thd.check_killed()?;
+        }
         thd.check_error()?;
         Ok(value)
     });

@@ -23,6 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// `mysqld_process_must_end_at_startup`: the statement SHUTDOWN stood in the file of `--init-file`.
 pub(crate) static MUST_END: AtomicBool = AtomicBool::new(false);
@@ -92,10 +93,14 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_START);
     drop(listener);
     log_err!(INFORMATION_LEVEL, ER_DEPART_WITH_GRACE, THD_MANAGER.get_thd_count());
-    for thd in THD_MANAGER.all_thds() {
-        thd.disconnect();
-    }
+    THD_MANAGER.all_thds().iter().for_each(|thd| thd.wind_up());
     server.hooks.end_background_sessions();
+    // "Give threads time to die"
+    let until = Instant::now() + Duration::from_secs(2);
+    while THD_MANAGER.get_thd_count() > 0 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    THD_MANAGER.all_thds().iter().for_each(|thd| thd.disconnect());
     THD_MANAGER.wait_till_no_thd();
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_END);
 }
