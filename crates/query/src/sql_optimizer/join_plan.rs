@@ -271,6 +271,8 @@ impl Optimizer<'_, '_> {
             self.make_items_const(tab);
             if self.join_read_const_table(tab, n)? {
                 self.j.found_const_table_map |= self.map_of(tab);
+                let table = self.j.tabs[tab].table();
+                self.r.lex[table].optimized_away = true;
             }
         }
         Ok(())

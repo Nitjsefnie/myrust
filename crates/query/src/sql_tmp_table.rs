@@ -615,8 +615,12 @@ impl Resolver<'_> {
 /// `copy_funcs`: stores the values of the items in the columns of the table.
 pub(crate) fn copy_funcs(cx: &mut EvalContext, table: TableId, copy: &[(ItemId, u16)]) -> Result<(), Reported> {
     let share = cx.tables[table].share.clone();
+    let how = Saving {
+        no_conversions: true,
+        next_number: None,
+    };
     for &(item, column) in copy {
-        let _ = cx.save_in_field_no_warnings(item, &share.fields[column as usize], Place::Table(table, 0), true);
+        let _ = cx.save_in_field(item, &share.fields[column as usize], Place::Table(table, 0), how);
         cx.thd.check_error()?;
     }
     Ok(())

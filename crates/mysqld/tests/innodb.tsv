@@ -932,3 +932,48 @@
 1: SELECT * FROM rm WHERE a IN (1,2,3,4,5,6) AND b IN (1,2,3,4,5,6) AND c IN (1,2,3,4,5,6) AND d IN (1,2)	('1','1','1','1')('2','2','2','2')
 1: SHOW WARNINGS	no rows
 1: DROP TABLE rm	OK 0 0 0 ''
+== comparisons of a column with a constant
+1: CREATE TABLE ct (t TINYINT, tu TINYINT UNSIGNED, i INT, iu INT UNSIGNED NOT NULL, bu BIGINT UNSIGNED, d DECIMAL(5,2), f2 FLOAT(5,2), y YEAR, ts TIMESTAMP NULL, dt DATETIME, da DATE)	OK 0 0 1 ''
+1: INSERT INTO ct VALUES (1,2,3,4,5,1.23,1.01,2000,'2020-01-01 1:1:1','2020-01-01 1:1:1','2020-01-01'),(127,255,-1,0,0,-1.23,-1.5,2155,'2037-01-01','2020-01-02','2020-01-02'),(NULL,NULL,NULL,1,NULL,NULL,NULL,NULL,NULL,NULL,NULL)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT t, (t = 128) IS NULL n FROM ct WHERE t = 128	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE t = 128	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (t <> 128 AND t < 128) IS NULL n FROM ct WHERE t <> 128 AND t < 128	('1','0')('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE t <> 128 AND t < 128	('-> Filter: ((ct.t is not null) and (ct.t is not null))  (cost=0.55 rows=1.33)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (t >= 127) IS NULL n FROM ct WHERE t >= 127	('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE t >= 127	('-> Filter: (ct.t = 127)  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (128 < t OR 128 >= t) IS NULL n FROM ct WHERE 128 < t OR 128 >= t	('1','0')('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE 128 < t OR 128 >= t	('-> Filter: (ct.t is not null)  (cost=0.55 rows=2)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (NOT (t = -129)) IS NULL n FROM ct WHERE NOT (t = -129)	('1','0')('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE NOT (t = -129)	('-> Filter: (ct.t is not null)  (cost=0.55 rows=2)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (tu <= -1 AND i > 0) IS NULL n FROM ct WHERE tu <= -1 AND i > 0	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE tu <= -1 AND i > 0	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (tu > 1.5 AND tu <= 2.5) IS NULL n FROM ct WHERE tu > 1.5 AND tu <= 2.5	('1','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE tu > 1.5 AND tu <= 2.5	('-> Filter: ((ct.tu > 1) and (ct.tu < 3))  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (i <=> 2147483648) IS NULL n FROM ct WHERE i <=> 2147483648	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE i <=> 2147483648	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (iu >= 0) IS NULL n FROM ct WHERE iu >= 0	('1','0')('127','0')(NULL,'0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE iu >= 0	('-> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (bu <= 0) IS NULL n FROM ct WHERE bu <= 0	('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE bu <= 0	('-> Filter: (ct.bu = 0)  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (d = 1.234) IS NULL n FROM ct WHERE d = 1.234	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE d = 1.234	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (d > 1.234 AND d < -1.239) IS NULL n FROM ct WHERE d > 1.234 AND d < -1.239	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE d > 1.234 AND d < -1.239	('-> Filter: ((ct.d > 1.23) and (ct.d < -1.23))  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (d <= 1e30) IS NULL n FROM ct WHERE d <= 1e30	('1','0')('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE d <= 1e30	('-> Filter: (ct.d is not null)  (cost=0.55 rows=2)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (f2 = 1.005) IS NULL n FROM ct WHERE f2 = 1.005	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE f2 = 1.005	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (y > 2155 OR y = 1900) IS NULL n FROM ct WHERE y > 2155 OR y = 1900	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE y > 2155 OR y = 1900	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (y = '2000') IS NULL n FROM ct WHERE y = '2000'	('1','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE y = '2000'	('-> Filter: (ct.y = 2000)  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (ts < '1969-01-01') IS NULL n FROM ct WHERE ts < '1969-01-01'	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE ts < '1969-01-01'	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (da = '2020-01-01 10:00:00') IS NULL n FROM ct WHERE da = '2020-01-01 10:00:00'	no rows
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE da = '2020-01-01 10:00:00'	('-> Zero rows (Impossible WHERE)  (cost=0..0 rows=0)\n')
+1: SELECT t, (da > '2020-01-01 10:00:00') IS NULL n FROM ct WHERE da > '2020-01-01 10:00:00'	('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE da > '2020-01-01 10:00:00'	('-> Filter: (ct.da > DATE'2020-01-01')  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT t, (dt > '2020-01-01') IS NULL n FROM ct WHERE dt > '2020-01-01'	('1','0')('127','0')
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE dt > '2020-01-01'	('-> Filter: (ct.dt > TIMESTAMP'2020-01-01 00:00:00')  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
+1: SELECT d > 1.234, 1.234 < d, t >= 128, i = 1.5, tu <> -1 FROM ct	('0','0','0','0','1')('0','0','0','0','1')(NULL,NULL,NULL,NULL,NULL)
+1: DROP TABLE ct	OK 0 0 0 ''

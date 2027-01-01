@@ -59,6 +59,7 @@ pub mod sql_trigger;
 mod sql_update;
 mod sql_view;
 mod statement_digest;
+mod status_readers;
 pub mod system_tables;
 pub mod table;
 mod table_generators;
@@ -75,6 +76,7 @@ pub fn init() {
     binlog::sys_vars::init();
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);
+    status_readers::register();
 }
 
 /// The statements of all sessions are answered by it.

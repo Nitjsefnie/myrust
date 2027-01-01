@@ -584,12 +584,25 @@ impl EvalContext<'_> {
     }
 
     pub fn val_date(&mut self, id: ItemId, flags: u32) -> Val<DateVal> {
+        if let ItemKind::Param(p) = &self.items[id].kind
+            && let Some(CachedValue::Datetime(dt)) = &*p.value.borrow()
+        {
+            return Ok(Some(DateVal::strip_time(dt)));
+        }
         by_class!(self, id, "val_date", f, me => f.imp.val_date(self, me, &f.args, flags), v => v.to_date(self, flags),
             v => v.to_date(self, flags), r => self.val_date(r, flags),
             s, imp => imp.val_date(self, me, flags), field, row => field.val_date(self.thd, row, flags))
     }
 
     pub fn val_datetime(&mut self, id: ItemId, flags: u32) -> Val<DatetimeVal> {
+        // `Item_param::val_datetime`: the value as it was given, whatever `flags` forbid.
+        if let ItemKind::Param(p) = &self.items[id].kind {
+            match &*p.value.borrow() {
+                Some(CachedValue::Date(d)) => return Ok(Some(d.to_datetime())),
+                Some(CachedValue::Datetime(dt)) => return Ok(Some(*dt)),
+                _ => {}
+            }
+        }
         by_class!(self, id, "val_datetime", f, me => f.imp.val_datetime(self, me, &f.args, flags),
             v => v.to_datetime(self, flags), v => v.to_datetime(self, flags), r => self.val_datetime(r, flags),
             s, imp => imp.val_datetime(self, me, flags), field, row => field.val_datetime(self.thd, row, flags))

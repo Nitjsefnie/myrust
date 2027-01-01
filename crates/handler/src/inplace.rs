@@ -81,6 +81,8 @@ pub struct AlterInplaceInfo<'a> {
     pub indexes: Vec<Option<usize>>,
     /// Row format, block size or tablespace are named (`HA_CREATE_USED_…`).
     pub names_storage: bool,
+    /// `AUTO_INCREMENT=` of the statement (`HA_CREATE_USED_AUTO`)
+    pub auto_increment_value: Option<u64>,
     pub requested_algorithm: RequestedAlgorithm,
     /// `unsupported_reason`, a number of a message
     pub unsupported_reason: Option<u32>,

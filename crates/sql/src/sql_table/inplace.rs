@@ -331,6 +331,9 @@ pub fn alter_inplace(
         dropped_columns: Vec::new(),
         indexes: Vec::new(),
         names_storage: create_info.uses(named),
+        auto_increment_value: create_info
+            .uses(HA_CREATE_USED_AUTO)
+            .then_some(create_info.info.auto_increment_value),
         requested_algorithm: requested,
         unsupported_reason: None,
         rebuilds: false,

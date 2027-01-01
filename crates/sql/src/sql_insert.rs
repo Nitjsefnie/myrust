@@ -724,6 +724,8 @@ impl QueryResult for QueryResultInsert<'_> {
         let shown = fields.iter().copied().filter(|&f| !all[f].base.hidden);
         match self.buffer {
             Some(buffer) => {
+                // The temporary table is filled while the first row is asked for.
+                cx.thd.da().current_row_for_condition = 1;
                 // What is selected may be read from a temporary table by now, so it is not `items` that has it.
                 let items: Vec<ItemId> = shown.chain(buffer.items[buffer.visible..].iter().copied()).collect();
                 store_row(cx, buffer.table, &items)?;

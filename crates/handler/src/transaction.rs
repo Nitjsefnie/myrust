@@ -23,7 +23,8 @@ struct Savepoint {
     name: String,
     /// What the engines know it by.
     engine_name: String,
-    /// How many engines took part then
+    /// Whether it is one of the transaction, or of the statement that a function or trigger runs in; and how many engines took part then
+    all: bool,
     engines: usize,
     /// How many locks on names the session had: `mdl_savepoint`, of the owner of those.
     mdl: (usize, usize),
@@ -229,8 +230,9 @@ pub fn ha_savepoint(thd: &mut Thd, name: &str, mdl: (usize, usize)) -> Result<()
         release(thd, i)?;
         thd.slot::<TransactionCtx>().savepoints.remove(i);
     }
+    let all = thd.in_sub_stmt == 0;
     let t = thd.slot::<TransactionCtx>();
-    let engines = t.session.clone();
+    let engines = t.list(all).clone();
     let engine_name = match t.level_start {
         0 => name.to_owned(),
         level => format!("{name}\0{level}"),
@@ -248,6 +250,7 @@ pub fn ha_savepoint(thd: &mut Thd, name: &str, mdl: (usize, usize)) -> Result<()
     thd.slot::<TransactionCtx>().savepoints.push(Savepoint {
         name: name.to_owned(),
         engine_name,
+        all,
         engines: engines.len(),
         mdl,
     });
@@ -259,16 +262,20 @@ pub fn ha_rollback_to_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reporte
     let t = thd.slot::<TransactionCtx>();
     let i = t.find_savepoint(name).expect("the caller has looked");
     t.savepoints.truncate(i + 1);
-    let engines = t.session.clone();
-    let (n, name) = (t.savepoints[i].engines, t.savepoints[i].engine_name.clone());
-    t.session.truncate(n);
+    let (n, name, all) = (
+        t.savepoints[i].engines,
+        t.savepoints[i].engine_name.clone(),
+        t.savepoints[i].all,
+    );
+    let engines = t.list(all).clone();
+    t.list(all).truncate(n);
     let result = each(thd, &engines[..n], ER_ERROR_DURING_ROLLBACK, |thd, h| {
         thd.shared.status.ha_savepoint_rollback_count.add(1);
         h.savepoint_rollback(thd, &name)
     });
     let later = each(thd, &engines[n..], ER_ERROR_DURING_ROLLBACK, |thd, h| {
         thd.shared.status.ha_rollback_count.add(1);
-        h.rollback(thd, true)
+        h.rollback(thd, all)
     });
     result.and(later)
 }
@@ -292,8 +299,12 @@ pub fn leave_savepoint_level(thd: &mut Thd, outer: usize) {
 /// Tells the engines that a savepoint goes.
 fn release(thd: &mut Thd, i: usize) -> Result<(), Reported> {
     let t = thd.slot::<TransactionCtx>();
-    let (n, name) = (t.savepoints[i].engines, t.savepoints[i].engine_name.clone());
-    let engines = t.session[..n].to_vec();
+    let (n, name, all) = (
+        t.savepoints[i].engines,
+        t.savepoints[i].engine_name.clone(),
+        t.savepoints[i].all,
+    );
+    let engines: Vec<HaTrxInfo> = t.list(all).iter().take(n).cloned().collect();
     each(thd, &engines, ER_GET_ERRNO, |thd, h| h.savepoint_release(thd, &name))
 }
 
