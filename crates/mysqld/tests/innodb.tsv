@@ -1325,3 +1325,9 @@
 1: CREATE TABLE fts_0000000000000424_00000000000000ff_index_1 (a INT)	1103 'Incorrect table name 'fts_0000000000000424_00000000000000ff_index_1''
 1: CREATE TABLE fts_0000000000000424_other (a INT)	OK 0 0 0 ''
 1: DROP TABLE gi, fts_0000000000000424_other	OK 0 0 0 ''
+== a temporary table that HANDLER has open is told by the name that HANDLER gave it
+1: CREATE TEMPORARY TABLE ha1 (a INT)	OK 0 0 0 ''
+1: HANDLER ha1 OPEN AS other	OK 0 0 0 ''
+1: SELECT * FROM ha1	1137 'Can't reopen table: 'other''
+1: HANDLER other CLOSE	OK 0 0 0 ''
+1: SELECT * FROM ha1	no rows

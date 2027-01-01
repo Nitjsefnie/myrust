@@ -55,6 +55,13 @@ fn find(thd: &mut Thd, alias: &[u8]) -> Option<usize> {
     thd.slot::<HandlerTables>().0.iter().position(same)
 }
 
+/// The name under which HANDLER has the temporary table open.
+pub fn alias_of(thd: &mut Thd, name: &TableName) -> Option<Vec<u8>> {
+    let open = &thd.slot::<HandlerTables>().0;
+    let is_it = |t: &&HandlerTable| t.is_temporary() && t.name.is(&name.db, &name.table_name);
+    open.iter().find(is_it).map(|t| t.alias.clone())
+}
+
 /// `mysql_ha_close_table`
 fn close(thd: &mut Thd, place: usize) {
     let own = &mut thd.slot::<HandlerTables>().0[place];

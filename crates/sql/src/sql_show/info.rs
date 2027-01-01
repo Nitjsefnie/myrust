@@ -532,7 +532,8 @@ pub fn show_state(
     conditions: Vec<String>,
     filter: WildOrWhere,
 ) -> Result<(), Reported> {
-    let like = names[0].1;
+    // Of these statements only SHOW OPEN TABLES has LIKE.
+    let like = "Table";
     let query = ShowQuery {
         sql_command,
         from: (INFORMATION_SCHEMA, table),

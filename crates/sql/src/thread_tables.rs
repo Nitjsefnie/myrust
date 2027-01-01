@@ -10,7 +10,7 @@ use crate::lock_tables;
 use crate::prelocking::{self, Prelocked};
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
 use crate::sql_foreign_key_constraint::close_fk_tables;
-use crate::sql_handler::mysql_ha_flush;
+use crate::sql_handler::{alias_of, mysql_ha_flush};
 use crate::sql_trigger::{TRG_DELETE, TRG_INSERT, TRG_UPDATE};
 use crate::sql_view::open_view;
 use crate::system_tables;
@@ -219,8 +219,11 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
             .query_tables
             .iter()
             .filter(|t| open[t.0 as usize].is_some());
-        let user = others.find(is_same).copied().unwrap_or(t);
-        let alias = resolver.lex[user].alias.clone();
+        let user = others.find(is_same).copied();
+        let alias = match user {
+            Some(user) => resolver.lex[user].alias.to_vec(),
+            None => alias_of(resolver.thd, &name).unwrap_or(alias.to_vec()),
+        };
         return Err(resolver.thd.my_error(ER_CANT_REOPEN_TABLE, &[(&alias[..]).into()]));
     }
     let opened = match &resolver.lex[t] {
