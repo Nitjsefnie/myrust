@@ -4,6 +4,7 @@
 //! What all statements on rows go through, and SELECT and DO.
 
 use crate::error_handler::IgnoreErrorHandler;
+use crate::query_text::subst_spvars;
 use crate::sql_parse::Command;
 use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
@@ -60,6 +61,7 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     };
     resolver.new_top_level_query()?;
     let mut cmd = make_cmd(&mut resolver)?;
+    subst_spvars(resolver.thd, resolver.lex)?;
     let changes = cmd.is_data_change_stmt();
     let is_ignore = changes && resolver.lex.ignore;
     let thd = &mut *resolver.thd;
@@ -80,6 +82,7 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     if result.is_ok() {
         thd.previous_found_rows = thd.current_found_rows;
     }
+    let result = crate::statement_log::write_change(thd, sql_command, result);
     let result = statement_ends(thd, result);
     close_thread_tables(thd, resolver.tables);
     result

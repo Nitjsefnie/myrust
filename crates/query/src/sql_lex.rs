@@ -738,6 +738,8 @@ pub struct Lex {
     pub param_values: Vec<ParamValue>,
     /// Where each `?` stands in the raw text (`pos_in_query`).
     pub param_positions: Vec<u32>,
+    /// Where the variables of the stored program stand in the text
+    pub sp_variable_uses: Vec<SpVariableUse>,
     /// `reparse_common_table_expr_at`: the number of the first `?` of the text being taken apart.
     pub first_param: u32,
     /// `result`: where `SELECT ... INTO` sends its rows.
@@ -776,6 +778,16 @@ pub struct DataChange {
     pub insert_many_values: Vec<Vec<ItemId>>,
     pub update_field_list: Vec<ItemId>,
     pub update_value_list: Vec<ItemId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SpVariableUse {
+    pub start: u32,
+    pub end: u32,
+    pub offset: u32,
+    pub name: Box<[u8]>,
+    /// `limit_clause_param`
+    pub is_limit: bool,
 }
 
 /// What EXECUTE gives a parameter.

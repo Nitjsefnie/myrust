@@ -3,6 +3,7 @@
 
 //! The SHOW statements.
 
+mod binlog_events;
 mod create;
 mod engine;
 mod info;
@@ -190,6 +191,11 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
             replication::show_replica_status(command, opt_channel_name.as_ref().map(|name| &name[..]))
         }
         PtShow::BinaryLogStatus => rpl_source::show_binary_log_status(command),
+        PtShow::BinlogEvents {
+            opt_log_file_name,
+            pos,
+            opt_limit_clause,
+        } => binlog_events::show_binlog_events(command, opt_log_file_name.as_deref(), pos, opt_limit_clause),
         PtShow::Binlogs => rpl_source::show_binlogs(command),
         PtShow::CountWarnings | PtShow::CountErrors => {
             let count = if matches!(show, PtShow::CountErrors) {

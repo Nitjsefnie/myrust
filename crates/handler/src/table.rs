@@ -364,7 +364,7 @@ impl Table {
             generators: None,
             part_info: None,
             insert_values: None,
-            no_replicate: false,
+            no_replicate: true,
             hidden_field_count: 0,
             hash_field: None,
             group: None,
@@ -414,10 +414,12 @@ impl Table {
         }
         table.created = true;
         table.psi = TablePsi::open(&share);
-        table.no_replicate = matches!(
-            share.category,
-            TableCategory::Log | TableCategory::RplInfo | TableCategory::Gtid
-        ) || table_flags & (HA_BINLOG_STMT_CAPABLE | HA_BINLOG_ROW_CAPABLE) == 0
+        table.no_replicate = share.tmp_table != TmpTableType::NoTmpTable
+            || matches!(
+                share.category,
+                TableCategory::Dictionary | TableCategory::Log | TableCategory::RplInfo | TableCategory::Gtid
+            )
+            || table_flags & (HA_BINLOG_STMT_CAPABLE | HA_BINLOG_ROW_CAPABLE) == 0
             || table_flags & HA_HAS_OWN_BINLOGGING != 0;
         thd.shared.status.opened_tables.add(1);
         Ok(table)
@@ -584,6 +586,35 @@ impl Table {
     pub fn mark_columns_needed_for_insert(&mut self) {
         self.mark_auto_increment_column();
         self.mark_generated_columns(false);
+    }
+
+    /// `mark_columns_per_binlog_row_image`: what the log takes of a changed row; `binlog_row_image` is 0 for MINIMAL, 1 for NOBLOB, 2 for FULL.
+    pub fn mark_columns_per_binlog_row_image(&mut self, binlog_row_image: u64) {
+        let share = self.share.clone();
+        let has_key = share.has_primary_key();
+        if !has_key {
+            self.read_set.set_all();
+        }
+        match binlog_row_image {
+            0 if has_key => self.mark_columns_used_by_index(share.primary_key, 0),
+            0 => {}
+            1 => {
+                for field in &share.fields {
+                    let is_blob = field.field_type() == FieldType::Blob;
+                    if has_key && (!is_blob || field.flags & PRI_KEY_FLAG != 0) {
+                        self.read_set.set(field.field_index.into());
+                    }
+                    if !is_blob {
+                        self.write_set.set(field.field_index.into());
+                    }
+                }
+            }
+            _ => {
+                self.read_set.set_all();
+                self.write_set.set_all();
+            }
+        }
+        self.file.column_bitmaps_signal();
     }
 
     /// What an engine must know of a row that it changes in its indexes or finds by its primary key.

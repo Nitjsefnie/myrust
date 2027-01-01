@@ -139,11 +139,21 @@ pub fn ha_create_table(
         share
     });
     match hton.create_table(thd, path, &share, create_info, table_def) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            note_atomicity(thd, hton);
+            Ok(())
+        }
         Err(e) => {
             let reported = Table::new(share).print_error(thd, e);
             thd.check_error().and(Err(reported))
         }
+    }
+}
+
+/// The log hears whether what the engine has done commits with the dictionary.
+pub fn note_atomicity(thd: &mut Thd, hton: &Arc<dyn Handlerton>) {
+    if hton.flags() & HTON_SUPPORTS_ATOMIC_DDL == 0 {
+        crate::statement_log::is_not_atomic(thd);
     }
 }
 

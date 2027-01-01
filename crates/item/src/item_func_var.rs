@@ -4,6 +4,7 @@
 //! Functions that read or change what belongs to the session: user and system variables, the last insert id, locks, SLEEP and BENCHMARK.
 
 use crate::*;
+use binlog_event::statement_events::{self, UserVarEvent};
 use handler::{FieldType, ItemResult};
 use session::set_var::{SysVarType, SystemVariableRef};
 use session::{Reported, Severity, Slot, Thd, Value};
@@ -211,6 +212,39 @@ impl ItemFuncSetUserVar {
     }
 }
 
+/// `get_var_with_binlog`: the log tells the variable before the text of the statement that reads it.
+fn log_user_var(thd: &mut Thd, name: &[u8]) {
+    use binlog::session_log;
+    if !session_log::may_need_user_vars(thd) {
+        return;
+    }
+    let var = thd.slot::<UserVars>().get(name);
+    let value = var.and_then(|var| {
+        let (type_, val) = match &var.value {
+            CachedValue::String(text) => (0, text.as_bytes().to_vec()),
+            CachedValue::Real(number) => (1, number.to_le_bytes().to_vec()),
+            CachedValue::Int(number) => (2, number.to_le_bytes().to_vec()),
+            CachedValue::Decimal(number) => {
+                let (precision, scale) = (number.intg + number.frac, number.frac);
+                let size = mysys::decimal::decimal_bin_size(precision, scale);
+                let mut val = vec![0; 2 + size as usize];
+                (val[0], val[1]) = (precision as u8, scale as u8);
+                mysys::decimal::decimal2bin(number, &mut val[2..], precision, scale);
+                (4, val)
+            }
+            _ => return None,
+        };
+        Some(statement_events::UserVarValue {
+            type_,
+            charset_number: var.collation.collation.number,
+            val,
+            unsigned: var.unsigned_flag,
+        })
+    });
+    let name = name.to_vec();
+    session_log::note_user_var(thd, UserVarEvent { name, value });
+}
+
 /// `Item_func_set_user_var::save_result`: what a variable is to become.
 #[derive(Debug)]
 pub struct UserVarUpdate {
@@ -379,6 +413,7 @@ impl FuncImpl for ItemFuncGetUserVar {
         me.nullable = true;
         self.is_assigned = cx.names.assigns_variable(cx.items, &self.name);
         self.is_known = false;
+        log_user_var(cx.thd, &self.name);
         // What is not known yet takes its type from its place: `propagate_type`.
         if let Some(var) = cx.thd.slot::<UserVars>().get(&self.name) {
             self.is_known = true;
@@ -623,7 +658,10 @@ macro_rules! session_func {
 const NO_TABLES: TableMap = 0;
 
 session_func! {
-    ItemFuncConnectionId "connection_id" INNER_TABLE_BIT true |thd| thd.variables.pseudo_thread_id as i64;
+    ItemFuncConnectionId "connection_id" INNER_TABLE_BIT true |thd| {
+        thd.thread_specific_used = true;
+        thd.variables.pseudo_thread_id as i64
+    };
     ItemFuncRowCount "row_count" NO_TABLES false |thd| thd.row_count_func;
     ItemFuncFoundRows "found_rows" NO_TABLES false |thd| thd.previous_found_rows as i64;
     ItemFuncUuidShort "uuid_short" RAND_TABLE_BIT true |_thd| uuid_short();
@@ -665,6 +703,9 @@ impl FuncImpl for ItemFuncLastInsertId {
     ) -> Result<(), Reported> {
         cx.param_type_is_default(args, FieldType::Longlong)?;
         me.unsigned_flag = true;
+        if args.is_empty() {
+            binlog::session_log::note_last_insert_id(cx.thd);
+        }
         Ok(())
     }
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {

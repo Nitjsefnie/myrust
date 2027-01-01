@@ -11,8 +11,12 @@ description = "The binary log: its files, the GTIDs of the server, and how trans
 binlog_event.workspace = true
 error_log.workspace = true
 errors.workspace = true
+handler.workspace = true
+libc.workspace = true
 parking_lot.workspace = true
+ruzstd.workspace = true
 session.workspace = true
+xxhash-rust.workspace = true
 
 [lints]
 workspace = true

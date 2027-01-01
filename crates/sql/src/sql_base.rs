@@ -232,6 +232,7 @@ pub fn open_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<Ope
 /// The same with flags for the engine (`HA_OPEN_FOR_REPAIR`).
 pub fn open_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: u32) -> Result<OpenedTable, Reported> {
     if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
+        thd.thread_specific_used = true;
         return match thd.slot::<TemporaryTables>().tables[place].table.take() {
             Some(table) => Ok(OpenedTable::Table(Box::new(table))),
             None => Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&name.table_name).into()])),
@@ -435,6 +436,8 @@ pub struct TemporaryTable {
     pub tmp_table_def: dd::Table,
     /// `None` while a statement has it.
     pub table: Option<Table>,
+    /// `should_binlog_drop_if_temp`: the statement that made it stands in the log.
+    pub binlog_drop: bool,
 }
 
 /// `THD::temporary_tables`, the newest first.

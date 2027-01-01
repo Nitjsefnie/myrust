@@ -14,7 +14,9 @@ use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{
     check_field_nulls, enable_fields_temporary_nullability, has_triggers, mark_fields, process_triggers,
 };
+use crate::statement_log::warn_of_unsafe;
 use crate::thread_tables::{partition_names, unique_table, update_non_unique_table_error};
+use binlog::session_log::mark_row_image;
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
@@ -698,6 +700,7 @@ fn insert_values(
         r.optimize_expression(inner)?;
     }
     target.start(&mut r.tables[target.id], r.lex.ignore, rows.len() as u64);
+    mark_row_image(r.thd, &mut r.tables[target.id]);
     let thd = &mut *r.thd;
     thd.check_for_truncated_fields = if rows.len() == 1 && !r.lex.ignore {
         CheckFields::ErrorForNull
@@ -808,6 +811,7 @@ impl SqlCmdInsert {
         r.optimize_expression(unit)?;
         r.tables[target.id].restore_default_values();
         target.start(&mut r.tables[target.id], r.lex.ignore, 0);
+        mark_row_image(r.thd, &mut r.tables[target.id]);
         target.autoinc_value_of_last_inserted_row = Some(0);
         insert_query(r, target, self.buffer.as_ref(), counts_found)
     }
@@ -975,6 +979,7 @@ impl InsertTarget {
         self.creates = true;
         table.restore_default_values();
         self.start(table, ignore, 0);
+        mark_row_image(thd, table);
         if let Some(set) = &mut table.fields_set_during_insert {
             self.info.changed_columns.iter().for_each(|&c| set.set(c.into()));
             self.info.add_function_default_columns_to(set);
@@ -1387,6 +1392,7 @@ impl InsertTarget {
         } else {
             stats.deleted + updated
         };
+        warn_of_unsafe(thd);
         let warnings = thd.da().current_statement_cond_count;
         let text = text_in(ER_INSERT_INFO, thd.message_language);
         let args = [stats.records.into(), duplicates.into(), warnings.into()];

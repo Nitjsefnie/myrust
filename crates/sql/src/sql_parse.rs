@@ -4,14 +4,15 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::auth::precheck;
+use crate::decide_logging_format::is_ddl_gtid_compatible;
 use crate::mdl::MdlContext;
 use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
-use crate::sql_rewrite::rewrite_query;
+use crate::sql_rewrite::{Consumer, rewrite_query};
 use crate::sql_select::MakeCmd;
 use crate::{
     Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
-    sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
+    sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, statement_log, transaction,
 };
 use crate::{events, sp, sql_get_diagnostics, sql_handler, sql_signal, sql_trigger};
 use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
@@ -111,6 +112,7 @@ impl Dispatcher for Sql {
         let _ = transaction::trans_rollback_implicit(thd);
         crate::xa::close(thd);
         handler::ha_close_connection(thd);
+        binlog::session_log::close_connection(thd);
         // The locks are given back when the context goes.
         thd.take_slot::<MdlContext>();
     }
@@ -197,7 +199,7 @@ pub fn explain_statement(command: Command, explain: PtExplain) -> Result<(), Rep
 pub fn text_for_display(thd: &Thd, parsed: &Parsed) -> Option<Arc<[u8]>> {
     let rewritten = parsed
         .contains_plaintext_password
-        .then(|| rewrite_query(thd, &parsed.statement));
+        .then(|| rewrite_query(thd, &parsed.statement, Consumer::TextLog));
     rewritten.flatten().map(Arc::from)
 }
 
@@ -290,12 +292,14 @@ fn create_program(
     if begin_statement(thd, &statement, keep_conditions)?.is_none() {
         return Ok(());
     }
+    let plan = statement_log::plan(thd, &statement);
     let result = match statement {
         Statement::CreateRoutine(create) => sp::create_routine(thd, raw, text, *create),
         Statement::CreateTrigger(create) => sql_trigger::create_trigger(thd, raw, text, *create),
         Statement::Event(event) => events::create_or_alter_event(thd, raw, text, *event),
         _ => unreachable!("the caller looked"),
     };
+    let result = result.and_then(|()| statement_log::write(thd, plan));
     let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();
     transaction::after_statement(thd, true, result)
@@ -323,6 +327,7 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
         thd.shared.status.com[place].add(1);
     }
     thd.sql_command = sql_command.unwrap_or_default();
+    is_ddl_gtid_compatible(thd, statement)?;
     let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
     if !thd.gtid_next.is_automatic() && !gtid_allows(thd, statement, causes_implicit_commit)? {
         thd.my_ok(0, 0, b"");
@@ -397,6 +402,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         return Ok(());
     };
     sql_handler::before_statement(thd, &statement);
+    let plan = statement_log::plan(thd, &statement);
     let command = Command {
         thd: &mut *thd,
         ..command
@@ -510,6 +516,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         other => precheck::check_unported(command.thd, &other)
             .and_then(|()| Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()]))),
     };
+    let result = result.and_then(|()| statement_log::write(thd, plan));
     let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();
     if thd.in_sub_stmt != 0 {

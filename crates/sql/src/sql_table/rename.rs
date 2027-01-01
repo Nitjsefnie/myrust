@@ -9,7 +9,7 @@ use super::foreign_key::{
 };
 use super::{FN_IS_TMP, build_table_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
-use crate::handler::table_storage_engine;
+use crate::handler::{note_atomicity, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_alter::check_ident_length;
 use crate::table::{TableName, table_name};
@@ -178,6 +178,7 @@ pub(super) fn mysql_rename_table(
     }
     let from_path = build_table_filename(&from.db, &from.table_name, "", flags);
     let to_path = build_table_filename(&to.db, &to.table_name, "", 0);
+    note_atomicity(thd, &hton);
     if let Err(e) = hton.rename_table(thd, &from_path, &to_path, def, &mut new) {
         let why = e.text();
         let args = [(&from_path).into(), (&to_path).into(), e.0.into(), (&why).into()];

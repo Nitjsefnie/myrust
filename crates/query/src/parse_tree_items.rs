@@ -244,17 +244,26 @@ impl Resolver<'_> {
             PtExprKind::SpLocal { .. } if !self.lex.parsing_options.allows_variable => {
                 return Err(self.thd.my_error(ER_VIEW_SELECT_VARIABLE, &[]));
             }
-            PtExprKind::SpLocal { name, offset } => Item {
-                base: ItemBase {
-                    used_tables: INNER_TABLE_BIT,
-                    nullable: true,
-                    ..Default::default()
-                },
-                kind: ItemKind::SpLocal {
-                    name: name.as_bytes().into(),
+            PtExprKind::SpLocal { name, offset } => {
+                self.lex.sp_variable_uses.push(SpVariableUse {
+                    start: pos.raw.start,
+                    end: pos.raw.end,
                     offset,
-                },
-            },
+                    name: name.as_bytes().into(),
+                    is_limit: false,
+                });
+                Item {
+                    base: ItemBase {
+                        used_tables: INNER_TABLE_BIT,
+                        nullable: true,
+                        ..Default::default()
+                    },
+                    kind: ItemKind::SpLocal {
+                        name: name.as_bytes().into(),
+                        offset,
+                    },
+                }
+            }
             PtExprKind::SystemString { str } => Item::string(
                 str.to_vec(),
                 strings::my_charset_utf8mb3_general_ci,

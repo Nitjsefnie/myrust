@@ -4,6 +4,7 @@
 //! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
 use crate::auth::precheck;
+use crate::decide_logging_format::decide_logging_format;
 use crate::global_read_lock;
 use crate::lock::check_readonly;
 use crate::lock_tables;
@@ -419,7 +420,7 @@ fn lock_with(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(), R
         data.iter_mut().for_each(|d| d.lock_type = ThrLockType::Unlock);
     }
     match result {
-        ThrLockResult::Success => Ok(()),
+        ThrLockResult::Success => decide_logging_format(resolver, prelocked),
         ThrLockResult::Aborted => {
             resolver.thd.check_killed()?;
             Err(resolver.thd.my_error(ER_LOCK_ABORTED, &[]))

@@ -9,6 +9,7 @@ use crate::sql_insert::end_scans;
 use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
 use crate::thread_tables::{partition_names, unique_table, update_non_unique_table_error};
+use binlog::session_log::mark_row_image;
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
@@ -16,8 +17,8 @@ use item::{EvalContext, ItemId, Items, TableId};
 use parser::{DELETE_IGNORE, DELETE_LOW_PRIORITY, DELETE_QUICK, DeleteTables, PtDelete, TableIdent};
 use protocol::Protocol;
 use query::{
-    Executor, MarkColumns, ModType, ModificationPlan, NewTable, ParseContext, ParsingContext, QueryResult, Resolver,
-    same_table_name,
+    BINLOG_STMT_UNSAFE_LIMIT, Executor, MarkColumns, ModType, ModificationPlan, NewTable, ParseContext, ParsingContext,
+    QueryResult, Resolver, same_table_name,
 };
 use session::query_options::{OPTION_BUFFER_RESULT, OPTION_QUICK, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
 use session::{Reported, Severity, Sqlcom, Thd};
@@ -100,6 +101,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtDelete) -> Result<Box<dyn SqlCmdDml>, 
     r.contextualize_order_and_limit(&mut pc, tree.opt_order_clause.map(|o| *o), None)?;
     if let Some(limit) = tree.opt_delete_limit_clause {
         r.lex[block].select_limit = Some(r.itemize(&mut pc, limit)?);
+        r.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_LIMIT;
     }
     for target in targets {
         let table = multi_delete_table_match(r, target)?;
@@ -272,6 +274,7 @@ impl SqlCmdDml for SqlCmdDelete {
         if r.lex.ignore {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
         }
+        mark_row_image(r.thd, &mut r.tables[table]);
         let mut deleted_rows = 0;
         let done = for_each_row(r, table, &plan, plan.is_sorted, &mut |cx| {
             delete_current_row(cx, table, &mut deleted_rows)
@@ -375,6 +378,7 @@ fn delete_from_tables(r: &mut Resolver) -> Result<(), Reported> {
     let immediate = immediate_tables(r, &deleted);
     let mut targets = Vec::new();
     for table in deleted {
+        mark_row_image(r.thd, &mut r.tables[table]);
         if r.lex.ignore {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
         }

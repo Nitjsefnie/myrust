@@ -160,7 +160,8 @@ fn create_library(thd: &mut Thd, library: CreateLibrary) -> Result<(), Reported>
         schema_id: schema.id,
         ..Routine::default()
     };
-    sp::store_routine(thd, type_, db, routine)
+    let before_name = (library.if_not_exists, library.name.db.is_some());
+    sp::store_routine(thd, type_, db, routine, before_name)
 }
 
 fn text(bytes: &[u8]) -> String {

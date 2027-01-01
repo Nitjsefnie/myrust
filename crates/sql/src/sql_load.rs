@@ -4,30 +4,36 @@
 //! LOAD DATA of a file on the server.
 //! shortcut: the file is read as a whole; XML, LOCAL and the bulk loader are refused, port READ_INFO::read_xml and _my_b_net_read for them.
 
+use crate::decide_logging_format::BINLOG_FORMAT_STMT;
 use crate::select_into::{path_of_file, separator};
 use crate::sql_data_change::{CopyInfo, Duplicates};
 use crate::sql_insert::{InsertTarget, column_numbers, end_scans, fill_record, validate_gc_assignment};
 use crate::sql_select::SqlCmdDml;
+use crate::sql_show::append_identifier;
+use crate::statement_log::{cache_of_text, warn_of_unsafe};
+use binlog::session_log;
+use binlog_event::statement_events::LoadQuery;
 use errors::*;
 use handler::*;
 use item::item_func_var::ItemFuncSetUserVar;
 use item::{CachedValue, EvalContext, Item, ItemId, ItemKind, TableId};
-use parser::{FileType, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable};
+use parser::{FileType, LexString, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable, PtString};
 use protocol::Protocol;
 use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver};
 use session::auth_acls::{DELETE_ACL, INSERT_ACL};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
-use session::{CheckFields, Reported, Severity};
+use session::{CheckFields, Reported, Severity, Thd};
 use strings::{CharsetInfo, SqlString};
 
 /// Where a field of the file goes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Place {
     Column(ItemId),
     /// The assignment to a variable, and the parameter that is its value.
     Variable {
         set: ItemId,
         value: ItemId,
+        name: LexString,
     },
 }
 
@@ -81,7 +87,8 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
             let set = Item::func(Box::new(ItemFuncSetUserVar::new(name)), [value]);
             let set = r.items.add(set);
             r.lex.set_var_list.push(set);
-            places.push(Place::Variable { set, value });
+            let name = name.clone();
+            places.push(Place::Variable { set, value, name });
         } else {
             places.push(Place::Column(r.itemize(&mut pc, expr)?));
         }
@@ -155,6 +162,8 @@ impl SqlCmdDml for SqlCmdLoadTable {
             r.thd
                 .my_error(EE_STAT, &[(&name).into(), number.into(), (&text).into()])
         })?;
+        let query = self.load_query(r);
+        let logged = (r.thd.variables.binlog_format == BINLOG_FORMAT_STMT).then(|| data.clone());
         let mut file = self.read_info(r, data);
         let own = self.places.iter().filter_map(|p| match p {
             Place::Column(column) => Some(*column),
@@ -185,8 +194,10 @@ impl SqlCmdDml for SqlCmdLoadTable {
         end_scans(cx.tables);
         let ended = target.end(cx, loaded);
         cx.thd.check_for_truncated_fields = CheckFields::Ignore;
-        ended?;
         let stats = target.info.stats;
+        log_load(cx.thd, logged.as_deref().unwrap_or_default(), query, ended.is_ok())?;
+        ended?;
+        warn_of_unsafe(cx.thd);
         let warnings = cx.thd.da().current_statement_cond_count;
         let args = [
             stats.records.into(),
@@ -200,7 +211,117 @@ impl SqlCmdDml for SqlCmdLoadTable {
     }
 }
 
+/// The file and the statement come into a log that has no rows. After an error they do if something is left of the statement.
+fn log_load(thd: &mut Thd, data: &[u8], (query, name): (Vec<u8>, [usize; 2]), done: bool) -> Result<(), Reported> {
+    let Some(trx) = cache_of_text(thd).filter(|_| !data.is_empty()) else {
+        return Ok(());
+    };
+    let file_id = session_log::write_loaded_file(thd, data, trx)?;
+    if !done && !thd.cannot_safely_rollback_stmt {
+        return session_log::write_delete_file(thd, file_id, trx);
+    }
+    let dup_handling = if query[name[0]..name[1]].ends_with(b" REPLACE INTO") {
+        2
+    } else {
+        u8::from(query[name[0]..name[1]].ends_with(b" IGNORE INTO"))
+    };
+    let load = LoadQuery {
+        file_id,
+        fn_pos_start: name[0] as u32,
+        fn_pos_end: name[1] as u32,
+        dup_handling,
+    };
+    let error_code = thd.da().error().map_or(0, |e| e.mysql_errno as u16);
+    session_log::write_query_of(thd, &query, trx, false, error_code, Some(load))
+}
+
+/// `pretty_print_str`
+fn quoted(text: &[u8], out: &mut Vec<u8>) {
+    out.push(b'\'');
+    for &c in text {
+        match c {
+            b'\n' => out.extend(b"\\n"),
+            b'\r' => out.extend(b"\\r"),
+            8 => out.extend(b"\\b"),
+            b'\t' => out.extend(b"\\t"),
+            0 => out.extend(b"\\0"),
+            b'\\' | b'\'' => out.extend([b'\\', c]),
+            _ => out.push(c),
+        }
+    }
+    out.push(b'\'');
+}
+
 impl SqlCmdLoadTable {
+    /// `Load_query_generator::generate`: the statement with all it has left to the defaults, and where in it the name of the file stands
+    fn load_query(&self, r: &Resolver) -> (Vec<u8>, [usize; 2]) {
+        let (thd, tree) = (&*r.thd, &self.tree);
+        let mut out = b"LOAD DATA ".to_vec();
+        if tree.lock_type == LoadDataLock::WriteConcurrentInsert {
+            out.extend(b"CONCURRENT ");
+        }
+        let start = out.len() - 1;
+        out.extend(b"INFILE ");
+        quoted(&tree.filename, &mut out);
+        out.extend(match tree.on_duplicate {
+            OnDuplicate::ReplaceDup => &b" REPLACE INTO"[..],
+            OnDuplicate::IgnoreDup => b" IGNORE INTO",
+            _ => b" INTO",
+        });
+        let end = out.len();
+        out.extend(b" TABLE ");
+        let share = &r.tables[self.table].share;
+        if thd.db().is_none_or(|db| db[..] != *share.db.as_bytes()) {
+            append_identifier(thd, &mut out, share.db.as_bytes());
+            out.push(b'.');
+        }
+        append_identifier(thd, &mut out, share.table_name.as_bytes());
+        if let Some(cs) = tree.opt_charset {
+            out.extend([b" CHARACTER SET ", cs.csname.as_bytes()].concat());
+        }
+        let (field, line) = (&tree.field_separators, &tree.line_separators);
+        let text = |given: &Option<PtString>, default: &'static [u8]| {
+            given.as_ref().map_or(default.to_vec(), |s| s.str.to_vec())
+        };
+        out.extend(b" FIELDS TERMINATED BY ");
+        quoted(&text(&field.field_term, b"\t"), &mut out);
+        out.extend(if field.opt_enclosed {
+            &b" OPTIONALLY  ENCLOSED BY "[..]
+        } else {
+            b" ENCLOSED BY "
+        });
+        quoted(&text(&field.enclosed, b""), &mut out);
+        out.extend(b" ESCAPED BY ");
+        quoted(&text(&field.escaped, b"\\"), &mut out);
+        out.extend(b" LINES TERMINATED BY ");
+        quoted(&text(&line.line_term, b"\n"), &mut out);
+        let line_start = text(&line.line_start, b"");
+        if !line_start.is_empty() {
+            out.extend(b" STARTING BY ");
+            quoted(&line_start, &mut out);
+        }
+        if tree.ignore_lines > 0 {
+            out.extend(format!(" IGNORE {} LINES ", tree.ignore_lines).bytes());
+        }
+        for (i, place) in self.places.iter().enumerate() {
+            out.extend(if i == 0 { &b" ("[..] } else { b", " });
+            match place {
+                Place::Column(column) => append_identifier(thd, &mut out, r.items[*column].base.item_name.as_bytes()),
+                Place::Variable { name, .. } => {
+                    out.push(b'@');
+                    append_identifier(thd, &mut out, name);
+                }
+            }
+        }
+        out.extend(if self.places.is_empty() { &b""[..] } else { b")" });
+        for (i, (column, text)) in self.set_columns.iter().zip(&tree.set_list.set_expr_strs).enumerate() {
+            out.extend(if i == 0 { &b" SET "[..] } else { b", " });
+            append_identifier(thd, &mut out, r.items[*column].base.item_name.as_bytes());
+            out.extend_from_slice(text);
+        }
+        (out, [start, end])
+    }
+
     fn read_info(&self, r: &Resolver, data: Vec<u8>) -> ReadInfo {
         let (field, line) = (&self.tree.field_separators, &self.tree.line_separators);
         let without_escapes = r.thd.variables.sql_mode & MODE_NO_BACKSLASH_ESCAPES != 0 && field.escaped.is_none();
@@ -276,7 +397,7 @@ impl SqlCmdLoadTable {
                         }
                         let _ = field.store_str(cx.thd, &mut t.record[0], &text, file.cs);
                     }
-                    Place::Variable { set, value } => {
+                    Place::Variable { set, value, .. } => {
                         let text = (!is_null).then(|| SqlString::from_bytes(&text, file.cs));
                         assign(cx, *set, *value, text)?;
                     }
@@ -301,7 +422,7 @@ impl SqlCmdLoadTable {
                             .push_warning(Severity::Warning, ER_WARN_TOO_FEW_RECORDS, &[number.into()]);
                         cx.thd.check_error()?;
                     }
-                    Place::Variable { set, value } => assign(cx, *set, *value, None)?,
+                    Place::Variable { set, value, .. } => assign(cx, *set, *value, None)?,
                 }
             }
             fill_record(cx, table, &share, set_columns, &self.set_exprs, true)?;

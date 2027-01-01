@@ -9,6 +9,7 @@
 //! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
 
 use crate::mdl::MdlContext;
+use crate::query_text::{StatementStart, with_params};
 use crate::sp_head::{Argument, SpHead, set_user_variable, variable_value};
 use crate::sql_parse::{Command, command_of, explain_statement, mysql_execute_command, text_for_display};
 use crate::sql_select;
@@ -562,8 +563,13 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     thd.push_internal_handler(Box::new(SilenceParser));
     let parsed = parse_sql(thd, &text, &options);
     thd.pop_internal_handler();
-    let done = match parsed {
-        Ok((parsed, _)) => {
+    let done = match parsed.and_then(|(parsed, _)| {
+        let shown = with_params(thd, &text, &parsed.param_list, &params)?;
+        thd.set_query(Some(shown));
+        *thd.slot() = StatementStart(None);
+        Ok(parsed)
+    }) {
+        Ok(parsed) => {
             let again = std::mem::replace(&mut thd.is_resolved_again, true);
             let done = mysql_execute_command(thd, protocol, &text, parsed, true, params);
             thd.is_resolved_again = again;

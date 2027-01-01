@@ -17,6 +17,7 @@ use crate::sql_trigger::{
 use crate::table::{TableName, same_ident, same_name};
 use crate::thread_tables::{is_used_outside, note_used_table};
 use auth::check_some_access;
+use binlog::write_set::ForeignKeyUse;
 use dd::{DictionaryClient, EnumActionTiming, EnumEventType, EnumRule, ForeignKeyParent};
 use errors::*;
 use handler::*;
@@ -44,6 +45,7 @@ pub enum FkDmlType {
 #[derive(Clone, Debug)]
 struct FkInfo {
     name: String,
+    unique_constraint_name: String,
     referenced_table: TableName,
     update_rule: EnumRule,
     delete_rule: EnumRule,
@@ -99,6 +101,7 @@ pub fn fill_foreign_keys(thd: &mut Thd, share: &mut TableShare, old: Option<&dd:
         };
         all.keys.push(FkInfo {
             name: fk.name.clone(),
+            unique_constraint_name: fk.unique_constraint_name.clone(),
             referenced_table: TableName {
                 db: fk.referenced_table_schema_name.clone(),
                 table_name: fk.referenced_table_name.clone(),
@@ -118,6 +121,22 @@ pub fn fill_foreign_keys(thd: &mut Thd, share: &mut TableShare, old: Option<&dd:
 
 fn foreign_keys(share: &TableShare) -> Option<&ShareForeignKeys> {
     share.foreign_keys.as_ref()?.downcast_ref()
+}
+
+/// Once, at the start: the binary log asks which rows of a parent a row refers to.
+pub fn init() {
+    let _ = binlog::write_set::FOREIGN_KEYS.set(|share, tell| {
+        let Some(all) = foreign_keys(share) else { return false };
+        for fk in &all.keys {
+            tell(ForeignKeyUse {
+                unique_constraint_name: &fk.unique_constraint_name,
+                referenced_db: &fk.referenced_table.db,
+                referenced_table: &fk.referenced_table.table_name,
+                columns: &fk.referencing_columns,
+            });
+        }
+        !all.parents.is_empty()
+    });
 }
 
 /// `is_referenced_by_foreign_key`

@@ -1016,7 +1016,7 @@ sys_vars! {
         replica_preserve_commit_order: Bool() = true, P.persist_read_only().cmd(OptArg).check("check_slave_stopped"),
             "Force replication worker threads to commit in the same order as on the source. Enabled by default";
         binlog_checksum: Enum(BINLOG_CHECKSUM_TYPE_NAMES) = 1,
-            P.cmd(ReqArg).persist_read_only().check("check_outside_trx"),
+            P.cmd(ReqArg).persist_read_only().check("check_outside_trx").update("binlog_checksum_update"),
             "Type of BINLOG_CHECKSUM_ALG. Include checksum for log events in the binary log. Possible values are \
             NONE and CRC32; default is CRC32.";
         source_verify_checksum: Bool() = false, P.cmd(OptArg),

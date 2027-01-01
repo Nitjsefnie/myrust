@@ -610,7 +610,7 @@ impl Field {
     }
 
     /// The size of the length before the value of a blob.
-    pub(crate) fn blob_packlength(&self) -> usize {
+    pub fn blob_packlength(&self) -> usize {
         match self.kind {
             FieldKind::Blob { packlength } => packlength as usize,
             _ => 4,

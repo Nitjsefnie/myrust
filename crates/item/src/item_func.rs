@@ -1412,6 +1412,15 @@ pub struct ItemFuncRand {
     rand: Cell<Option<RandStruct>>,
 }
 
+/// `THD::rand`, which the server seeds when the session begins
+fn session_rand(thd: &mut session::Thd) -> [u32; 2] {
+    if thd.rand_seeds == [0; 2] {
+        let random = RandomState::new().hash_one(thd.shared.thread_id);
+        thd.rand_seeds = [random as u32, (random >> 32) as u32];
+    }
+    thd.rand_seeds
+}
+
 impl FuncImpl for ItemFuncRand {
     fn func_name(&self) -> &'static str {
         "rand"
@@ -1431,16 +1440,15 @@ impl FuncImpl for ItemFuncRand {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.param_type_is_default(args, FieldType::Double)?;
+        if args.is_empty() {
+            let seeds = session_rand(cx.thd);
+            binlog::session_log::note_rand(cx.thd, seeds);
+        }
         cx.reject_geometry_vector("rand", args)
     }
     fn real_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<f64> {
         let Some(&seed) = args.first() else {
-            // `THD::rand`, which the server seeds when the session begins.
-            if cx.thd.rand_seeds == [0; 2] {
-                let random = RandomState::new().hash_one(cx.thd.shared.thread_id);
-                cx.thd.rand_seeds = [random as u32, (random >> 32) as u32];
-            }
-            let [seed1, seed2] = cx.thd.rand_seeds.map(u64::from);
+            let [seed1, seed2] = session_rand(cx.thd).map(u64::from);
             let mut rand = RandStruct { seed1, seed2 };
             let value = rand.next();
             cx.thd.rand_seeds = [rand.seed1 as u32, rand.seed2 as u32];

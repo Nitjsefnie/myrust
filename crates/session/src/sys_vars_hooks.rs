@@ -249,7 +249,7 @@ fn session_admin(thd: &Thd, set: &SetVar) -> bool {
     set.is_global_persist() || has(thd, "SESSION_VARIABLES_ADMIN") || has(thd, "SYSTEM_VARIABLES_ADMIN")
 }
 
-fn check_session_admin(thd: &mut Thd, set: &mut SetVar) -> Checked {
+pub fn check_session_admin(thd: &mut Thd, set: &mut SetVar) -> Checked {
     let may = session_admin(thd, set) || is_super(thd);
     need(thd, may, "SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN")
 }
@@ -340,8 +340,8 @@ fn of_scope(thd: &Thd, set: &SetVar, read: impl Fn(&SystemVariables) -> u64) -> 
     }
 }
 
-/// The parts that ask for replication channels are the binary log's to add.
-fn binlog_format_check(thd: &mut Thd, set: &mut SetVar) -> Checked {
+/// Who knows the temporary tables and the replication channels looks first.
+pub fn binlog_format_check(thd: &mut Thd, set: &mut SetVar) -> Checked {
     check_session_admin(thd, set)?;
     if !set.is_global_persist() {
         if thd.in_sub_stmt != 0 {
@@ -1354,12 +1354,16 @@ fn fix_sql_mode(thd: &mut Thd, _: &SetVar, var_type: VarType) -> Updated {
 }
 
 fn fix_autocommit(thd: &mut Thd, _: &SetVar, var_type: VarType) -> Updated {
+    let was_off = thd.variables.option_bits & OPTION_NOT_AUTOCOMMIT != 0;
     in_scope(thd, var_type, |v| {
         put_bit(v, OPTION_NOT_AUTOCOMMIT, v.option_bits & OPTION_AUTOCOMMIT == 0)
     });
     if var_type != VarType::Global {
         if thd.variables.option_bits & OPTION_AUTOCOMMIT != 0 {
-            thd.variables.option_bits &= !OPTION_BEGIN;
+            // A transaction goes on when autocommit was on already.
+            if was_off {
+                thd.variables.option_bits &= !OPTION_BEGIN;
+            }
             thd.server_status |= SERVER_STATUS_AUTOCOMMIT;
         } else {
             thd.server_status &= !SERVER_STATUS_AUTOCOMMIT;

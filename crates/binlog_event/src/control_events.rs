@@ -3,8 +3,8 @@
 
 //! The events that say something of the log or of a transaction, not of data.
 
-use crate::binlog_event::*;
 use crate::gtid::{GNO_END, Gtid, GtidSet, Tsid, UUID_BYTE_LENGTH, Uuid};
+use crate::*;
 
 pub const ST_SERVER_VER_LEN: usize = 50;
 const FN_REFLEN: usize = 512;
@@ -278,6 +278,18 @@ pub struct Xid {
     pub format_id: i32,
     pub gtrid: Vec<u8>,
     pub bqual: Vec<u8>,
+}
+
+/// `XID::serialize`: `X'…',X'…',n`
+impl std::fmt::Display for Xid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for part in [&self.gtrid, &self.bqual] {
+            f.write_str("X'")?;
+            part.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
+            f.write_str("',")?;
+        }
+        write!(f, "{}", self.format_id)
+    }
 }
 
 /// `XA_prepare_event`, or with `one_phase` an XA COMMIT without it

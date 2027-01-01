@@ -56,8 +56,12 @@ dependencies = [
  "binlog_event",
  "error_log",
  "errors",
+ "handler",
+ "libc",
  "parking_lot",
+ "ruzstd",
  "session",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -456,6 +460,7 @@ name = "mysqld"
 version = "0.0.0"
 dependencies = [
  "auth",
+ "binlog",
  "blackhole",
  "csv",
  "dd",

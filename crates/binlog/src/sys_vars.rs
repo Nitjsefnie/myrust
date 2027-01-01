@@ -3,11 +3,12 @@
 
 //! The variables whose values are the binary log's.
 
-use crate::rpl_gtid_state::{add_lost_gtids, gtid_state, opt_bin_log, set_gtid_next};
+use crate::opt_bin_log;
+use crate::rpl_gtid_state::{add_lost_gtids, gtid_state, set_gtid_next};
 use binlog_event::gtid::{GtidSet, GtidSpecification};
 use errors::ER_MALFORMED_GTID_SPECIFICATION;
 use session::set_var::SetVar;
-use session::sys_vars_hooks::{register_pre_update, register_read};
+use session::sys_vars_hooks::{register_pre_update, register_read, register_update};
 use session::{Reported, Thd, Value};
 
 /// Once, at the start
@@ -27,6 +28,11 @@ pub fn init() {
         false => text(thd.owned_gtid.to_string()),
     });
     register_pre_update("gtid_next", update_gtid_next);
+    // `Sys_var_enum_binlog_checksum::global_update`: another checksum begins with another file.
+    register_update("binlog_checksum_update", |thd, _, _| {
+        let rotated = crate::binlog::rotate_and_purge(true);
+        rotated.map_err(|(code, text)| thd.my_message(code, text))
+    });
     register_pre_update("gtid_purged", |thd, set| {
         let parsed = GtidSet::parse(set.save.as_bytes().unwrap_or_default());
         match parsed {
