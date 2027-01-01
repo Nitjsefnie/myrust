@@ -6,7 +6,7 @@
 
 use crate::crypt_genhash::{CRYPT_SALT_LENGTH, my_crypt_genhash, sha256};
 use crate::rnd::random_bytes;
-use auth::plugins::{Plugin, register, set_forget_password};
+use auth::plugins::{Plugin, add_forget_password, register};
 use errors::ER_UNKNOWN_ERROR;
 use mysys::base64::base64_encode;
 use protocol::mysql_com::SCRAMBLE_LENGTH;
@@ -223,7 +223,7 @@ static SHA256_PASSWORD: Plugin = Plugin {
 pub fn init() {
     register(&CACHING_SHA2_PASSWORD);
     register(&SHA256_PASSWORD);
-    set_forget_password(forget_password);
+    add_forget_password(forget_password);
 }
 
 #[cfg(test)]

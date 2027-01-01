@@ -610,10 +610,15 @@ pub fn checkout_access_maps(acl: &AclCaches, ctx: &mut SecurityContext) {
 
 /// `acl_getroot`: the context of an account, for a stored program or a view of its. `None`: there is no such account.
 pub fn acl_getroot(user: &[u8], host: &[u8], db: Option<&[u8]>) -> Option<SecurityContext> {
+    security_context_lookup(user, host, host, db)
+}
+
+/// `security_context_lookup`: of a client whose host and address are known.
+pub fn security_context_lookup(user: &[u8], host: &[u8], ip: &[u8], db: Option<&[u8]>) -> Option<SecurityContext> {
     let mut ctx = SecurityContext {
         user: user.to_vec(),
         host: host.to_vec(),
-        ip: host.to_vec(),
+        ip: ip.to_vec(),
         ..SecurityContext::nobody()
     };
     if !is_initialized() {
@@ -626,7 +631,7 @@ pub fn acl_getroot(user: &[u8], host: &[u8], db: Option<&[u8]>) -> Option<Securi
     let found = acl
         .users
         .iter()
-        .find(|u| u.user == user && u.host.compare_hostname(host, host))?;
+        .find(|u| u.user == user && u.host.compare_hostname(host, ip))?;
     (ctx.priv_user, ctx.priv_host) = (user.to_vec(), found.host.name().to_vec());
     ctx.password_expired = found.password_expired;
     acl.enter_account(&mut ctx, found);

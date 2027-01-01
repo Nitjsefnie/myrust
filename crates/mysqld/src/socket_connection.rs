@@ -1,27 +1,24 @@
 // Copyright (c) 2013, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/conn_handler/socket_connection.cc, sql/mysqld.cc (network_init, check_bind_address_has_valid_value),
-// sql/net_ns.cc, vio/viosocket.cc.
+// Ported from MySQL 9.7.4, sql/conn_handler/socket_connection.cc, sql/mysqld.cc (network_init, check_bind_address_has_valid_value).
 
-//! The sockets that the server listens on, and `Vio` on a socket.
+//! The sockets that the server listens on.
 
 use crate::sys;
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, WARNING_LEVEL, log_err, my_strerror};
 use errors::*;
-use protocol::{Vio, VioType};
+use protocol::viosocket::{Socket, SocketVio, in_namespace, listen, poll_readable};
 use session::GLOBAL;
 use session::mysqld_options::OPT;
 use session::status_vars::GLOBAL_STATUS;
 use session::sys_vars_hooks::text_of;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::time::Duration;
-
-const MAX_ACCEPT_RETRY: u32 = 10;
 
 fn errno(e: &io::Error) -> i32 {
     e.raw_os_error().unwrap_or(0)
@@ -70,20 +67,6 @@ fn bind_addresses(list: &str) -> Option<Vec<BindAddress>> {
         return None;
     }
     parts.into_iter().map(parse_address_string).collect()
-}
-
-enum Socket {
-    Tcp(TcpListener),
-    Unix(UnixListener),
-}
-
-impl AsRawFd for Socket {
-    fn as_raw_fd(&self) -> i32 {
-        match self {
-            Socket::Tcp(s) => s.as_raw_fd(),
-            Socket::Unix(s) => s.as_raw_fd(),
-        }
-    }
 }
 
 /// `Mysqld_socket_listener`
@@ -160,32 +143,10 @@ fn listen_unix(name: &str, backlog: i32) -> Result<UnixListener, Logged> {
         let _ = fs::remove_file(format!("{name}.lock"));
         Logged
     })?;
-    if let Err(e) = sys::listen(&socket, backlog) {
+    if let Err(e) = listen(&socket, backlog) {
         log_err!(WARNING_LEVEL, ER_CONN_UNIX_LISTEN_FAILED, errno(&e));
     }
     Ok(socket)
-}
-
-/// Does something in another network namespace.
-fn in_namespace<T>(namespace: &str, what: impl FnOnce() -> T) -> Result<T, Logged> {
-    if namespace.is_empty() {
-        return Ok(what());
-    }
-    let fail = |e: io::Error| {
-        let error = my_strerror(&e);
-        log_err!(ERROR_LEVEL, ER_SETNS_FAILED, &error);
-        Logged
-    };
-    let own = fs::File::open("/proc/self/ns/net").map_err(fail)?;
-    let path = format!("/var/run/netns/{namespace}");
-    let other = fs::File::open(&path).map_err(|_| {
-        log_err!(ERROR_LEVEL, ER_UNKNOWN_NETWORK_NAMESPACE, namespace);
-        Logged
-    })?;
-    sys::set_network_namespace(&other).map_err(fail)?;
-    let done = what();
-    sys::set_network_namespace(&own).map_err(fail)?;
-    Ok(done)
 }
 
 /// `TCP_socket::get_listener_socket`
@@ -226,7 +187,7 @@ fn listen_tcp(at: &BindAddress, port: u32, backlog: i32) -> Result<TcpListener, 
     let first = found.iter().find(|a| a.is_ipv4()).or(found.first()).ok_or(Logged)?;
     log_err!(INFORMATION_LEVEL, ER_CONN_TCP_CREATED, &first.ip().to_string());
     let socket = bind_with_retries(at, *first)?;
-    sys::listen(&socket, backlog).map_err(|e| {
+    listen(&socket, backlog).map_err(|e| {
         log_err!(ERROR_LEVEL, ER_CONN_TCP_START_FAIL, &my_strerror(&e));
         log_err!(ERROR_LEVEL, ER_CONN_TCP_LISTEN_FAIL, errno(&e));
         Logged
@@ -312,7 +273,7 @@ impl MysqldSocketListener {
         loop {
             let mut fds = vec![self.abort.as_raw_fd()];
             fds.extend(self.sockets.iter().map(AsRawFd::as_raw_fd));
-            let ready = match sys::poll_readable(&fds) {
+            let ready = match poll_readable(&fds, None) {
                 Ok(ready) => ready,
                 Err(e) => {
                     if GLOBAL_STATUS.connection_errors_select.get() == 0 {
@@ -324,7 +285,7 @@ impl MysqldSocketListener {
             };
             for i in ready {
                 let from = &self.sockets[i.checked_sub(1)?];
-                match accept_connection(from).and_then(SocketVio::new) {
+                match from.accept() {
                     Ok(vio) => return Some(vio),
                     // Another client may have been faster to leave than we to accept.
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -344,102 +305,11 @@ impl MysqldSocketListener {
     }
 }
 
-fn accept_connection(socket: &Socket) -> io::Result<Stream> {
-    let mut last = io::Error::from(io::ErrorKind::WouldBlock);
-    for _ in 0..MAX_ACCEPT_RETRY {
-        let accepted = match socket {
-            Socket::Tcp(s) => s.accept().map(|(s, _)| Stream::Tcp(s)),
-            Socket::Unix(s) => s.accept().map(|(s, _)| Stream::Unix(s)),
-        };
-        match accepted {
-            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => last = e,
-            done => return done,
-        }
-    }
-    Err(last)
-}
-
 impl Drop for MysqldSocketListener {
     fn drop(&mut self) {
         if let Some(name) = &self.unix_sockname {
             let _ = fs::remove_file(name);
             let _ = fs::remove_file(format!("{name}.lock"));
         }
-    }
-}
-
-enum Stream {
-    Tcp(TcpStream),
-    Unix(UnixStream),
-}
-
-/// `Vio` on a socket.
-pub struct SocketVio(Arc<Stream>);
-
-impl SocketVio {
-    fn new(stream: Stream) -> io::Result<SocketVio> {
-        match &stream {
-            Stream::Tcp(s) => {
-                s.set_nonblocking(false)?;
-                s.set_nodelay(true)?;
-            }
-            Stream::Unix(s) => s.set_nonblocking(false)?,
-        }
-        Ok(SocketVio(Arc::new(stream)))
-    }
-
-    /// `vio_peer_addr`: address and port of the client; `None` for the Unix socket.
-    pub fn peer_addr(&self) -> Option<io::Result<(String, u16)>> {
-        match &*self.0 {
-            Stream::Tcp(s) => Some(s.peer_addr().map(|a| (a.ip().to_canonical().to_string(), a.port()))),
-            Stream::Unix(_) => None,
-        }
-    }
-}
-
-impl Vio for SocketVio {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match &*self.0 {
-            Stream::Tcp(s) => (&mut &*s).read(buf),
-            Stream::Unix(s) => (&mut &*s).read(buf),
-        }
-    }
-
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match &*self.0 {
-            Stream::Tcp(s) => (&mut &*s).write(buf),
-            Stream::Unix(s) => (&mut &*s).write(buf),
-        }
-    }
-
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) {
-        let _ = match &*self.0 {
-            Stream::Tcp(s) => s.set_read_timeout(timeout),
-            Stream::Unix(s) => s.set_read_timeout(timeout),
-        };
-    }
-
-    fn set_write_timeout(&mut self, timeout: Option<Duration>) {
-        let _ = match &*self.0 {
-            Stream::Tcp(s) => s.set_write_timeout(timeout),
-            Stream::Unix(s) => s.set_write_timeout(timeout),
-        };
-    }
-
-    fn vio_type(&self) -> VioType {
-        match &*self.0 {
-            Stream::Tcp(_) => VioType::TcpIp,
-            Stream::Unix(_) => VioType::Socket,
-        }
-    }
-
-    fn shutdown_fn(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let stream = self.0.clone();
-        Arc::new(move || {
-            let _ = match &*stream {
-                Stream::Tcp(s) => s.shutdown(Shutdown::Both),
-                Stream::Unix(s) => s.shutdown(Shutdown::Both),
-            };
-        })
     }
 }

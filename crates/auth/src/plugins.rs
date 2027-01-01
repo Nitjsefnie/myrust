@@ -32,16 +32,16 @@ pub fn find(name: &[u8]) -> Option<&'static Plugin> {
         .copied()
 }
 
-/// What forgets a cached password, with `None` all.
+/// What forgets a cached password, with `None` all: each cache has one.
 type Forget = fn(Option<(&[u8], &[u8])>);
-static FORGET: RwLock<Option<Forget>> = RwLock::new(None);
+static FORGET: RwLock<Vec<Forget>> = RwLock::new(Vec::new());
 
-pub fn set_forget_password(forget: Forget) {
-    *FORGET.write() = Some(forget);
+pub fn add_forget_password(forget: Forget) {
+    FORGET.write().push(forget);
 }
 
 pub fn forget_password(account: Option<(&[u8], &[u8])>) {
-    if let Some(forget) = *FORGET.read() {
+    for forget in FORGET.read().iter() {
         forget(account);
     }
 }

@@ -10,6 +10,7 @@ publish.workspace = true
 error_log.workspace = true
 errors.workspace = true
 handler.workspace = true
+libc.workspace = true
 miniz_oxide.workspace = true
 mysys.workspace = true
 ruzstd.workspace = true

@@ -455,13 +455,13 @@ sys_vars! {
         ndbinfo_show_hidden: Bool() = false, P.plugin("ndbinfo").cmd(ReqArg),
             "Control if tables should be visible or not";
         mysqlx_wait_timeout: Uint(1, 2147483, 1) = 28800,
-            P.plugin("mysqlx").cmd(OptArg),
+            P.plugin("mysqlx").cmd(OptArg).update("mysqlx_timeout"),
             "Number or seconds that X Plugin must wait for activity on noninteractive connection";
         mysqlx_read_timeout: Uint(1, 2147483, 1) = 30,
-            P.plugin("mysqlx").cmd(OptArg),
+            P.plugin("mysqlx").cmd(OptArg).update("mysqlx_timeout"),
             "Number or seconds that X Plugin must wait for blocking read operation to complete";
         mysqlx_write_timeout: Uint(1, 2147483, 1) = 60,
-            P.plugin("mysqlx").cmd(OptArg),
+            P.plugin("mysqlx").cmd(OptArg).update("mysqlx_timeout"),
             "Number or seconds that X Plugin must wait for blocking write operation to complete";
         collation_server: Collation() = UTF8MB4_0900_AI_CI, P.binlog().check("check_collation_not_null"),
             "The server default collation";

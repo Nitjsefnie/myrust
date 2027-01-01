@@ -42,6 +42,7 @@ mod protocol_callback;
 mod protocol_classic;
 mod store_field;
 mod vio;
+pub mod viosocket;
 
 pub use com_data::*;
 pub use dispatcher::*;
