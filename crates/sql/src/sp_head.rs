@@ -262,11 +262,17 @@ impl SpHead {
         let caller = SpFrame::of(thd);
         let saved = rctx.enter(thd);
         let option_bits = thd.variables.option_bits;
-        thd.variables.option_bits |= OPTION_LOG_OFF;
+        let enable_slow_log = thd.enable_slow_log;
+        // The statements of an event are logged as if a client had sent them.
+        if self.type_ != EnumSpType::Event {
+            thd.variables.option_bits |= OPTION_LOG_OFF;
+            thd.enable_slow_log = false;
+        }
         let security_ctx = match self.set_security_ctx(thd) {
             Ok(security_ctx) => security_ctx,
             Err(reported) => {
                 thd.variables.option_bits = option_bits;
+                thd.enable_slow_log = enable_slow_log;
                 thd.sp_runtime_ctx = saved;
                 return Err(reported);
             }
@@ -275,6 +281,7 @@ impl SpHead {
         if option_bits & OPTION_LOG_OFF == 0 {
             thd.variables.option_bits &= !OPTION_LOG_OFF;
         }
+        thd.enable_slow_log = enable_slow_log;
         if result.is_ok() {
             result = self.store_out_params(thd, caller.as_deref(), args);
         }

@@ -1386,3 +1386,38 @@
 1: SET innodb_strict_mode = ON	OK 0 0 0 ''
 1: TRUNCATE TABLE wide	OK 0 0 1 ''
 1: DROP TABLE sys1, bits, wide	OK 0 0 0 ''
+== the query logs, into their tables
+2: SELECT 1	('1')
+1: SET GLOBAL log_output = 'TABLE'	OK 0 0 0 ''
+1: TRUNCATE mysql.general_log	OK 0 0 0 ''
+1: SET GLOBAL general_log = ON	OK 0 0 0 ''
+1: CREATE TABLE t (a INT) ENGINE=InnoDB	OK 0 0 0 ''
+2: SELECT 'of another session'	('of another session')
+1: CREATE USER logged@localhost IDENTIFIED BY 'secret'	OK 0 0 0 ''
+1: DROP USER logged@localhost	OK 0 0 0 ''
+1: PREPARE s FROM 'SELECT 5'	OK 0 0 0 'Statement prepared'
+1: EXECUTE s	('5')
+1: SELEKT 1	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'SELEKT 1' at line 1'
+1: FLUSH TABLES WITH READ LOCK	OK 0 0 0 ''
+1: SELECT 6	('6')
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: SET sql_log_off = ON	OK 0 0 0 ''
+1: SELECT 7	('7')
+1: SET sql_log_off = OFF	OK 0 0 0 ''
+1: RENAME TABLE mysql.general_log TO mysql.general_log_2	1581 'Cannot rename 'general_log'. When logging enabled, rename to/from log table must rename two tables: the log table to an archive table and another table back to 'general_log''
+1: DROP TABLE mysql.general_log	1580 'You cannot 'DROP' a log table if logging is enabled'
+1: SET GLOBAL general_log = OFF	OK 0 0 0 ''
+1: SELECT command_type, CONVERT(argument USING utf8mb4) FROM mysql.general_log WHERE argument <> '' ORDER BY event_time	('Query','CREATE TABLE t (a INT) ENGINE=InnoDB')('Query','SELECT 'of another session'')('Query','CREATE USER 'logged'@'localhost' IDENTIFIED BY <secret>')('Query','DROP USER logged@localhost')('Query','PREPARE s FROM ...')('Prepare','SELECT 5')('Query','EXECUTE s')('Execute','SELECT 5')('Query','FLUSH TABLES WITH READ LOCK')('Query','SELECT 6')('Query','UNLOCK TABLES')('Query','SET sql_log_off = ON')('Query','RENAME TABLE mysql.general_log TO mysql.general_log_2')('Query','DROP TABLE mysql.general_log')('Query','SET GLOBAL general_log = OFF')
+1: TRUNCATE mysql.slow_log	OK 0 0 0 ''
+1: SET GLOBAL slow_query_log = ON	OK 0 0 0 ''
+1: SET long_query_time = 0	OK 0 0 0 ''
+1: SELECT 8	('8')
+1: ALTER TABLE t ADD b INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SET GLOBAL slow_query_log = OFF	OK 0 0 0 ''
+1: SELECT rows_sent, rows_examined, db, CONVERT(sql_text USING utf8mb4) FROM mysql.slow_log ORDER BY start_time	('0','0','innodb_s','SET long_query_time = 0')('1','1','innodb_s','SELECT 8')
+1: SET GLOBAL general_log_file = '/no/such/directory/x.log'	1231 'Variable 'general_log_file' can't be set to the value of '/no/such/directory/x.log''
+1: SET GLOBAL slow_query_log_file = 'my.cnf'	1231 'Variable 'slow_query_log_file' can't be set to the value of 'my.cnf''
+1: TRUNCATE mysql.general_log	OK 0 0 0 ''
+1: TRUNCATE mysql.slow_log	OK 0 0 0 ''
+1: SET GLOBAL log_output = DEFAULT	OK 0 0 0 ''
+1: DROP TABLE t	OK 0 0 0 ''

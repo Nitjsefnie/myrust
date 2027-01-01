@@ -307,6 +307,14 @@ pub struct Thd {
     /// `m_sent_row_count`, `m_examined_row_count`: they only grow.
     pub sent_row_count: u64,
     pub examined_row_count: u64,
+    /// The two when the statement began
+    row_counts_before: (u64, u64),
+    /// What the slow log is told of this statement at all: not when it is one of administration, or stands in a procedure.
+    pub enable_slow_log: bool,
+    /// `copy_status_var_ptr`, for `log_slow_extra`
+    status_before: Option<Box<[u64; SlowLogStart::NAMES.len()]>>,
+    /// `rewritten_query()`: the statement without the password in it
+    pub rewritten_query: Option<Arc<[u8]>>,
     /// The variables that the statement has set, for the session tracker of the OK packet, which empties the list.
     pub changed_sysvars: Vec<&'static str>,
     pub check_for_truncated_fields: CheckFields,
@@ -379,6 +387,30 @@ pub fn message(code: u32, language: &str, args: &[Arg]) -> Vec<u8> {
     text
 }
 
+/// The counters whose change by a statement the slow log tells with `log_slow_extra`
+pub struct SlowLogStart;
+
+macro_rules! slow_log_counters {
+    ($($field:ident $name:literal),* $(,)?) => {
+        impl SlowLogStart {
+            pub const NAMES: &[&str] = &[$($name),*];
+
+            fn of(thd: &Thd) -> [u64; Self::NAMES.len()] {
+                [$(thd.shared.status.$field.get()),*]
+            }
+        }
+    };
+}
+
+slow_log_counters! {
+    bytes_received "Bytes_received", bytes_sent "Bytes_sent", ha_read_first_count "Read_first",
+    ha_read_last_count "Read_last", ha_read_key_count "Read_key", ha_read_next_count "Read_next",
+    ha_read_prev_count "Read_prev", ha_read_rnd_count "Read_rnd", ha_read_rnd_next_count "Read_rnd_next",
+    filesort_merge_passes "Sort_merge_passes", filesort_range_count "Sort_range_count", filesort_rows "Sort_rows",
+    filesort_scan_count "Sort_scan_count", created_tmp_disk_tables "Created_tmp_disk_tables",
+    created_tmp_tables "Created_tmp_tables", count_hit_tmp_table_size "Count_hit_tmp_table_size",
+}
+
 /// `my_micro_time`: microseconds since 1970.
 pub fn my_micro_time() -> u64 {
     SystemTime::now()
@@ -431,6 +463,10 @@ impl Thd {
             transaction_psi: None,
             sent_row_count: 0,
             examined_row_count: 0,
+            row_counts_before: (0, 0),
+            enable_slow_log: false,
+            status_before: None,
+            rewritten_query: None,
             sql_command: Sqlcom::EmptyQuery,
             changed_sysvars: Vec::new(),
             check_for_truncated_fields: CheckFields::Ignore,
@@ -695,10 +731,45 @@ impl Thd {
     /// one stay until the statement proves to be none that shows them (`DiagnosticsArea::reset_conditions`).
     pub fn reset_for_next_command(&mut self) {
         self.is_fatal_error = false;
+        self.row_counts_before = (self.sent_row_count, self.examined_row_count);
+        self.rewritten_query = None;
         self.server_status &= !SERVER_STATUS_CLEAR_SET;
         let da = self.da();
         da.reset_status();
         da.current_statement_cond_count = 0;
+    }
+
+    /// `get_sent_row_count`, `get_examined_row_count`
+    pub fn statement_row_counts(&self) -> (u64, u64) {
+        let (sent, examined) = self.row_counts_before;
+        (self.sent_row_count - sent, self.examined_row_count - examined)
+    }
+
+    /// A statement begins that the slow log may tell of: `reset_copy_status_var`, or its copy with `log_slow_extra`.
+    pub fn begin_slow_log(&mut self) {
+        self.enable_slow_log = true;
+        self.status_before = None;
+        if crate::GLOBAL.log_slow_extra.get() && crate::GLOBAL.slow_query_log.get() {
+            self.status_before = Some(Box::new(SlowLogStart::of(self)));
+        }
+    }
+
+    /// What `log_slow_extra` adds, by the names of `SlowLogStart`
+    pub fn slow_log_extra(&self) -> Option<[u64; SlowLogStart::NAMES.len()]> {
+        let before = self.status_before.as_deref()?;
+        let mut counts = SlowLogStart::of(self);
+        counts
+            .iter_mut()
+            .zip(before)
+            .for_each(|(now, before)| *now = now.saturating_sub(*before));
+        Some(counts)
+    }
+
+    /// `update_slow_query_status`
+    pub fn update_slow_query_status(&mut self) {
+        if my_micro_time() > self.start_utime + self.variables.long_query_time_us {
+            self.server_status |= SERVER_QUERY_WAS_SLOW;
+        }
     }
 
     /// `record_first_successful_insert_id_in_cur_stmt`

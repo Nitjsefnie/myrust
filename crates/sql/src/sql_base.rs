@@ -255,11 +255,24 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
     }
     let lock = table_lock(&name.db, &name.table_name, type_, MdlDuration::Transaction);
     MdlContext::acquire_lock(thd, &lock)?;
+    // `MYSQL_OPEN_IGNORE_FLUSH`, for who only wants the description
+    open_locked_table(thd, name, flags, type_ == MdlType::SharedHighPrio)
+}
+
+/// `open_log_table`: neither a global read lock nor a FLUSH that waits keeps the logs from their tables.
+pub fn open_log_table(thd: &mut Thd, name: &TableName) -> Result<OpenedTable, Reported> {
+    let type_ = MdlType::SharedWrite;
+    let lock = table_lock(&name.db, &name.table_name, type_, MdlDuration::Transaction);
+    MdlContext::acquire_lock(thd, &lock)?;
+    open_locked_table(thd, name, 0, true)
+}
+
+/// The rest of `open_table`, when the lock on the name is there
+fn open_locked_table(thd: &mut Thd, name: &TableName, flags: u32, ignore_flush: bool) -> Result<OpenedTable, Reported> {
     let key = share_key(&name.db, &name.table_name);
     let mut found = None;
     let mut definitions = DEFINITIONS.lock();
-    // `MYSQL_OPEN_IGNORE_FLUSH`, for who only wants the description
-    if !definitions.old.is_empty() && type_ != MdlType::SharedHighPrio {
+    if !definitions.old.is_empty() && !ignore_flush {
         drop(definitions);
         tdc_wait_for_old_version(thd, &key)?;
         definitions = DEFINITIONS.lock();
@@ -293,7 +306,7 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
         Err(_) if crashed => {
             drop(in_use);
             auto_repair_table(thd, name)?;
-            return open_base_table_with(thd, name, type_, flags);
+            return open_locked_table(thd, name, flags, ignore_flush);
         }
         opened => opened?,
     };

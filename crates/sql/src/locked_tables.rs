@@ -4,10 +4,11 @@
 //! Tables that the server opens for itself, outside of a query: those of accounts, and one that CHECKSUM TABLE reads.
 
 use crate::mdl::MdlType;
-use crate::sql_base::{OpenedTable, close_table, open_table_with};
+use crate::sql_base::{OpenedTable, close_table, open_log_table, open_table_with};
 use crate::table::TableName;
 use errors::{ER_LOCK_ABORTED, ER_WRONG_OBJECT};
 use handler::{ExternalLock, Table, ThrLockResult, ThrLockType, thr_multi_lock};
+use session::sys_vars::LONG_TIMEOUT;
 use session::{Reported, Thd};
 
 /// In the boxes in which the cache of open tables has them, so that none is copied.
@@ -55,6 +56,27 @@ pub fn open_and_lock_tables_with(
     }
 }
 
+/// The same for a table of the query logs: rows come at its end while others read it.
+pub fn open_and_lock_log_table(thd: &mut Thd, name: &TableName) -> Result<LockedTables, Reported> {
+    let OpenedTable::Table(table) = open_log_table(thd, name)? else {
+        let args = [(&name.db).into(), (&name.table_name).into(), "BASE TABLE".into()];
+        return Err(thd.my_error(ER_WRONG_OBJECT, &args));
+    };
+    let mut tables = vec![table];
+    match lock_all(
+        thd,
+        &mut tables,
+        ThrLockType::WriteConcurrentInsert,
+        ExternalLock::Write,
+    ) {
+        Ok(()) => Ok(tables),
+        Err(e) => {
+            close_locked_tables(thd, tables);
+            Err(e)
+        }
+    }
+}
+
 fn lock_all(thd: &mut Thd, tables: &mut [Box<Table>], lock: ThrLockType, how: ExternalLock) -> Result<(), Reported> {
     for table in tables.iter_mut() {
         table.lock_type = lock;
@@ -70,7 +92,7 @@ fn lock_all(thd: &mut Thd, tables: &mut [Box<Table>], lock: ThrLockType, how: Ex
         .filter_map(|t| t.file.store_lock(thd, ThrLockType::Ignore))
         .collect();
     // `MYSQL_LOCK_IGNORE_TIMEOUT`
-    match thr_multi_lock(thd, &mut data, u64::MAX) {
+    match thr_multi_lock(thd, &mut data, LONG_TIMEOUT) {
         ThrLockResult::Success => Ok(()),
         _ => {
             data.iter_mut().for_each(|d| d.lock_type = ThrLockType::Unlock);

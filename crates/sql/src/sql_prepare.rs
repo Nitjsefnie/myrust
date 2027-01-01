@@ -9,6 +9,7 @@
 //! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
 
 use crate::mdl::MdlContext;
+use crate::query_logger::general_log_write;
 use crate::sp_head::{Argument, SpHead, set_user_variable, variable_value};
 use crate::sql_parse::{Command, command_of, explain_statement, mysql_execute_command, text_for_display};
 use crate::sql_select;
@@ -21,7 +22,9 @@ use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, SpVariableM
 use protocol::mysql_com::CLIENT_PS_MULTI_RESULTS;
 use protocol::{Protocol, PsParam, SEND_EOF, SEND_NUM_ROWS, SendField, StmtExecute, StmtParam, make_send_field};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
-use session::{GLOBAL, InternalErrorHandler, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS};
+use session::{
+    EnumServerCommand, GLOBAL, InternalErrorHandler, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS,
+};
 use session::{Severity, Slot, SqlCondition, Thd};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -57,6 +60,13 @@ fn show_inner_statement(thd: &mut Thd, text: &Arc<[u8]>, inner: Option<&Arc<psi:
     {
         let tokens = [&own.tokens[..TOKEN.min(own.tokens.len())], &inner.tokens].concat();
         locker.set_digest(Arc::new(psi::Digest { tokens, cs: inner.cs }));
+    }
+}
+
+/// The statement behind PREPARE and EXECUTE in the general log, beside these themselves. What a stored program does is not logged.
+fn log_inner_statement(thd: &mut Thd, command: EnumServerCommand, text: &[u8]) {
+    if thd.sp_runtime_ctx.is_none() {
+        general_log_write(thd, command, text);
     }
 }
 
@@ -278,7 +288,11 @@ fn prepare(
     };
     let digest = crate::sql_parse::wants_digest(thd);
     let (parsed, _) = parse_sql(thd, &text, &ParserOptions { digest, ..options })?;
-    let shown = text_for_display(thd, &parsed).unwrap_or_else(|| text.clone());
+    let rewritten = text_for_display(thd, &parsed);
+    let shown = rewritten.clone().unwrap_or_else(|| text.clone());
+    if is_command {
+        thd.rewritten_query = rewritten;
+    }
     let digest = match is_command {
         true => {
             thd.set_query_for_display(&shown);
@@ -328,6 +342,7 @@ fn prepare(
         name.as_deref(),
         &shown,
     ));
+    log_inner_statement(thd, EnumServerCommand::StmtPrepare, &shown);
     let types = std::mem::take(&mut thd.slot::<PreparedStatements>().types);
     thd.slot::<PreparedStatements>().statements.push(PreparedStatement {
         id,
@@ -543,6 +558,7 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     }
     if is_command {
         thd.set_query_for_display(&shown);
+        thd.rewritten_query = (!Arc::ptr_eq(&shown, &text)).then(|| shown.clone());
     }
     if let Some(locker) = thd.statement_psi_locker() {
         if let Some(psi) = psi {
@@ -564,6 +580,7 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     thd.pop_internal_handler();
     let done = match parsed {
         Ok((parsed, _)) => {
+            log_inner_statement(thd, EnumServerCommand::StmtExecute, &shown);
             let again = std::mem::replace(&mut thd.is_resolved_again, true);
             let done = mysql_execute_command(thd, protocol, &text, parsed, true, params);
             thd.is_resolved_again = again;
@@ -760,6 +777,7 @@ pub fn stmt_send_long_data(thd: &mut Thd, id: u32, param_number: u16, data: &[u8
         param.long_data = true;
         statement.long_data[place].extend_from_slice(data);
     }
+    general_log_write(thd, EnumServerCommand::StmtSendLongData, b"");
 }
 
 /// COM_STMT_CLOSE
@@ -767,6 +785,7 @@ pub fn stmt_close(thd: &mut Thd, id: u32) {
     let all = thd.slot::<PreparedStatements>();
     if let Some(place) = all.statements.iter().position(|s| s.id == id) {
         all.remove(place);
+        general_log_write(thd, EnumServerCommand::StmtClose, b"");
     }
 }
 
@@ -778,6 +797,7 @@ pub fn stmt_reset(thd: &mut Thd, id: u32) {
     };
     statement.long_data.iter_mut().for_each(Vec::clear);
     statement.params.iter_mut().for_each(|p| p.long_data = false);
+    general_log_write(thd, EnumServerCommand::StmtReset, b"");
     thd.my_ok(0, 0, b"");
 }
 

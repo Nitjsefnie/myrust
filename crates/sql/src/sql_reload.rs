@@ -4,18 +4,20 @@
 //! KILL, SHUTDOWN, FLUSH and RESET PERSIST: statements to the server itself.
 
 use crate::lock_tables;
+use crate::query_logger::reopen_log_file;
 use crate::rpl_source;
-use crate::sql_base::close_cached_tables;
+use crate::sql_base::{LogTable, close_cached_tables};
 use crate::sql_parse::Command;
 use crate::table::table_name;
 use errors::*;
 use item::{Items, OpenTables};
+pub use parser::REFRESH_LOG;
 use parser::*;
 use query::{Lex, ParseContext, Resolver};
 use session::security_ctx::SUPER_ACL;
 use session::status_vars::flush_global_status;
 use session::thd_manager::THD_MANAGER;
-use session::{KilledState, Reported, Severity, Thd};
+use session::{EnumServerCommand, GLOBAL, KilledState, Reported, Severity, Thd};
 use std::sync::OnceLock;
 
 /// `handle_reload_request` of ALTER INSTANCE RELOAD TLS, which the crate with the connections has
@@ -147,13 +149,32 @@ fn shutdown(thd: &mut Thd) -> Result<(), Reported> {
         return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["SHUTDOWN".into()]));
     }
     thd.my_ok(0, 0, b"");
+    crate::query_logger::general_log_write(thd, EnumServerCommand::Query, b"");
     if let Some(kill_mysql) = KILL_MYSQL.get() {
         kill_mysql();
     }
     Ok(())
 }
 
-/// `handle_reload_request`. The logs other than the error log are not written yet, so nothing is to be done for them.
+/// The part of `handle_reload_request` that begins the files of the general and the slow log again
+pub fn reopen_query_logs(type_: u32) -> bool {
+    const LOG_FILE: u64 = 2;
+    let to_file = GLOBAL.log_output.get() & LOG_FILE != 0;
+    let is_due = |flag: u32, is_on: bool| to_file && is_on && type_ & (REFRESH_LOG | flag) != 0;
+    let slow = !is_due(REFRESH_SLOW_LOG, GLOBAL.slow_query_log.get()) || reopen_log_file(LogTable::Slow);
+    let general = !is_due(REFRESH_GENERAL_LOG, GLOBAL.general_log.get()) || reopen_log_file(LogTable::General);
+    slow && general
+}
+
+fn flush_query_logs(thd: &mut Thd, type_: u32) -> Result<(), Reported> {
+    match reopen_query_logs(type_) {
+        true => Ok(()),
+        // The reason is in the error log.
+        false => Err(thd.my_error(ER_UNKNOWN_ERROR, &[])),
+    }
+}
+
+/// `handle_reload_request`
 fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reported> {
     crate::auth::precheck::check_reload(thd, type_)?;
     if type_ & REFRESH_GRANT != 0 {
@@ -193,6 +214,7 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
         flush_global_status();
         crate::status_readers::status_is_flushed();
     }
+    flush_query_logs(thd, type_)?;
     if type_ & REFRESH_SOURCE != 0 {
         rpl_source::reset_binary_logs_and_gtids(thd)?;
     }

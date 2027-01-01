@@ -187,6 +187,7 @@ fn execute(thd: &mut Thd, event: &dd::Event, definer: &str) -> Result<(), Report
         let sp = event_program(thd, event).inspect_err(|_| {
             log_err!(ERROR_LEVEL, ER_EVENT_ERROR_DURING_COMPILATION, "", db, name);
         })?;
+        thd.enable_slow_log = true;
         let rctx = SpRcontext::new(thd, &sp, None);
         let mut protocol = protocol_of_nobody(thd);
         sp.execute_procedure(thd, &mut protocol, rctx, &[])

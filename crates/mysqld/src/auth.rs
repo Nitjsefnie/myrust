@@ -18,7 +18,8 @@ use session::charset::CollationId;
 use session::security_ctx::SUPER_ACL;
 use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
-use session::{GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
+use session::{EnumServerCommand as Com, GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
+use sql::query_logger::general_log_print;
 
 const FAST_AUTH_SUCCESS: u8 = 3;
 const PERFORM_FULL_AUTHENTICATION: u8 = 4;
@@ -68,6 +69,7 @@ pub fn acl_authenticate(
     let account = handshake.authenticate();
     let Handshake { user, db, compress, .. } = handshake;
     thd.security_ctx.user = user;
+    acl_log_connect(thd, protocol, &db);
     let account = match account {
         Ok(account) => account,
         Err(Failed::Reported(r)) => return Err(r),
@@ -92,6 +94,16 @@ pub fn acl_authenticate(
     Ok(compress)
 }
 
+/// `acl_log_connect`
+fn acl_log_connect(thd: &mut Thd, protocol: &Protocol, db: &[u8]) {
+    let transport = protocol.net.vio().map_or("", |v| v.vio_type().name());
+    general_log_print(thd, Com::Connect, |thd| {
+        let ctx = &thd.security_ctx;
+        let using = [b" using ", transport.as_bytes()].concat();
+        [&ctx.user[..], b"@", ctx.host_or_ip(), b" on ", db, &using].concat()
+    });
+}
+
 /// `login_failed_error`
 fn login_failed_error(thd: &mut Thd, password_used: bool) -> Reported {
     let ctx = &thd.security_ctx;
@@ -105,6 +117,14 @@ fn login_failed_error(thd: &mut Thd, password_used: bool) -> Reported {
         &text(&host),
         used
     );
+    general_log_print(thd, Com::Connect, |_| {
+        let used = text_in(if password_used { ER_YES } else { ER_NO }, "eng");
+        session::message(
+            ER_ACCESS_DENIED_ERROR,
+            "eng",
+            &[(&user).into(), (&host).into(), used.into()],
+        )
+    });
     thd.my_error(ER_ACCESS_DENIED_ERROR, &args)
 }
 
@@ -200,6 +220,9 @@ fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) 
     let expired = user.password_expired || is_password_too_old(thd, user);
     let can_handle = protocol.has_client_capability(CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS);
     if expired && !can_handle && GLOBAL.disconnect_on_expired_password.get() {
+        general_log_print(thd, Com::Connect, |_| {
+            session::message(ER_MUST_CHANGE_PASSWORD_LOGIN, "eng", &[])
+        });
         return Err(thd.my_error(ER_MUST_CHANGE_PASSWORD_LOGIN, &[]));
     }
     thd.security_ctx.password_expired = expired;
@@ -493,6 +516,9 @@ impl Handshake<'_> {
         self.thd_init_client_charset(charset)?;
         self.pick_compression(level)?;
         if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
+            general_log_print(self.thd, Com::Connect, |_| {
+                session::message(ER_NOT_SUPPORTED_AUTH_MODE, "eng", &[])
+            });
             return Err(self.thd.my_error(ER_NOT_SUPPORTED_AUTH_MODE, &[]).into());
         }
         if plugin.eq_ignore_ascii_case(CACHING_SHA2.as_bytes()) {

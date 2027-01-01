@@ -17,10 +17,12 @@ pub mod handler;
 pub mod lock;
 mod lock_tables;
 mod locked_tables;
+mod log_tables;
 pub mod mdl;
 mod opt_explain;
 mod partition_info;
 mod prelocking;
+pub mod query_logger;
 pub mod scripts;
 mod select_into;
 mod set_var;
@@ -82,6 +84,7 @@ pub fn init() {
     auth::init();
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);
     status_readers::register();
+    query_logger::register();
 }
 
 /// The statements of all sessions are answered by it.

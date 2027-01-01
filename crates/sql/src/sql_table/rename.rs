@@ -12,6 +12,7 @@ use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_alter::check_ident_length;
+use crate::sql_base::{LogTable, log_table};
 use crate::table::{TableName, table_name};
 use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Schema, Table, TableHidden, View};
@@ -21,12 +22,37 @@ use parser::TableIdent;
 use session::{GLOBAL, Reported, Severity, Thd};
 use std::sync::Arc;
 
+/// A table of a log that is written to may only go if the same statement puts another in its place.
+fn check_log_tables(thd: &mut Thd, renames: &[(TableName, TableName)]) -> Result<(), Reported> {
+    let in_use = |name: &TableName| log_table(name).filter(|log| log.is_enabled());
+    // The slow log first, as MySQL reports them.
+    for log in [LogTable::Slow, LogTable::General] {
+        let mut missing: Option<&TableName> = None;
+        for (name, is_target) in renames.iter().flat_map(|(from, to)| [(from, false), (to, true)]) {
+            if in_use(name) != Some(log) {
+                continue;
+            }
+            if missing.is_some() != is_target {
+                let args = [(&name.table_name).into(), (&name.table_name).into()];
+                return Err(thd.my_error(ER_CANT_RENAME_LOG_TABLE, &args));
+            }
+            missing = (!is_target).then_some(name);
+        }
+        if let Some(name) = missing {
+            let args = [(&name.table_name).into(), (&name.table_name).into()];
+            return Err(thd.my_error(ER_CANT_RENAME_LOG_TABLE, &args));
+        }
+    }
+    Ok(())
+}
+
 /// RENAME TABLE a TO b, …: `mysql_rename_tables`, from the left to the right.
 pub fn mysql_rename_tables(thd: &mut Thd, pairs: &[(TableIdent, TableIdent)]) -> Result<(), Reported> {
     let mut renames = Vec::with_capacity(pairs.len());
     for (from, to) in pairs {
         renames.push((table_name(thd, from)?, table_name(thd, to)?));
     }
+    check_log_tables(thd, &renames)?;
     let names: Vec<TableName> = renames.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
     lock_table_names(thd, &names, false, false)?;
     lock_fk_tables(thd, &names, Vec::new())?;

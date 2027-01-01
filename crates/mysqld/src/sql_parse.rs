@@ -12,9 +12,10 @@ use session::security_ctx::SUPER_ACL;
 use session::status_vars::{GLOBAL_STATUS, com_index};
 use session::thd_manager::THD_MANAGER;
 use session::{
-    EnumServerCommand as Com, KilledState, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CLEAR_SET, Severity,
+    EnumServerCommand as Com, GLOBAL, KilledState, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CLEAR_SET, Severity,
     SystemVariables, Thd, my_micro_time, next_query_id,
 };
+use sql::query_logger::{general_log_print, general_log_write, log_slow_statement};
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -76,6 +77,7 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
     thd.set_time();
     thd.query_id = next_query_id();
     THD_MANAGER.inc_thread_running();
+    thd.begin_slow_log();
     if !command.skips_questions() {
         thd.shared.status.questions.add(1);
     }
@@ -108,6 +110,8 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
         ComData::InitDb(db) => {
             count_com(thd, const { com_index("change_db") });
             if sql.init_db(thd, db).is_ok() {
+                let db = thd.db().cloned().unwrap_or_default();
+                general_log_write(thd, command, &db);
                 thd.my_ok(0, 0, b"");
             }
         }
@@ -115,12 +119,16 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
             // `alloc_query`: spaces and semicolons around the statement are not part of it.
             let query = trim_query(query);
             thd.set_query(Some(query.into()));
+            if GLOBAL.log_raw.get() {
+                general_log_write(thd, command, query);
+            }
             end = sql.query(thd, protocol, query, &parameters);
         }
         ComData::FieldList { table_name, wild } => {
             let args = ["COM_FIELD_LIST".into(), "SHOW COLUMNS FROM statement".into()];
             thd.push_warning(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX, &args);
             count_com(thd, const { com_index("show_fields") });
+            general_log_print(thd, command, |_| [table_name, b" ", wild].concat());
             sql.field_list(thd, protocol, table_name, wild);
         }
         ComData::StmtPrepare(query) => {
@@ -178,8 +186,10 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
     if thd.shared.killed() != KilledState::NotKilled && !thd.da().is_set() {
         let _ = thd.check_killed();
     }
+    thd.update_slow_query_status();
     protocol.send_statement_status(thd);
     thd.end_statement_psi();
+    log_slow_statement(thd);
     thd.set_query(None);
     thd.shared.set_command(Com::Sleep);
     thd.leave_stage();
@@ -198,12 +208,14 @@ fn trim_query(query: &[u8]) -> &[u8] {
 fn other_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, command: Com, packet: &[u8]) -> bool {
     match command {
         Com::Quit => {
+            general_log_write(thd, command, b"");
             protocol.net.error = NetErrorState::Unset;
             thd.da().disable_status();
             return true;
         }
         Com::Ping => thd.my_ok(0, 0, b""),
         Com::Statistics => {
+            general_log_write(thd, command, b"");
             count_com(thd, const { com_index("show_status") });
             let text = statistics(thd);
             let sent = protocol.net.write(text.as_bytes()).and_then(|()| protocol.net.flush());
@@ -218,6 +230,7 @@ fn other_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, comman
         }
         Com::Debug => {
             if thd.security_ctx.check_access(SUPER_ACL) {
+                general_log_write(thd, command, b"");
                 thd.my_eof();
             } else {
                 let _ = thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["SUPER".into()]);

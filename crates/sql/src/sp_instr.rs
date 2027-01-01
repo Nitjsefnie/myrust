@@ -7,6 +7,7 @@
 //! statement, and an expression with a subquery, a stored function or a user variable, whose type can be another one the next time, is
 //! taken apart anew from a copy of its tree, as MySQL does after a change of its metadata.
 
+use crate::query_logger::{general_log_write, log_slow_statement};
 use crate::sp_head::{SpHead, release_locks};
 use crate::sp_rcontext::SpRcontext;
 use crate::sql_cursor::QueryResultMaterialize;
@@ -21,7 +22,8 @@ use parser::{SpExpr, SpInstrKind, SpPcontextId, SpQuery, Statement, SymbolLocati
 use protocol::Protocol;
 use query::{Lex, ParseContext, Resolver};
 use session::auth_acls::UPDATE_ACL;
-use session::{DiagnosticsStatus, Reported, Sqlcom, Thd, next_query_id};
+use session::query_options::OPTION_LOG_OFF;
+use session::{DiagnosticsStatus, EnumServerCommand, Reported, Sqlcom, Thd, next_query_id};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -262,6 +264,10 @@ impl SpHead {
         statement: &Statement,
     ) -> Result<(), Reported> {
         self.show_query(thd, self.query_text(query.at, query.is_set));
+        let is_logged = thd.variables.option_bits & OPTION_LOG_OFF == 0;
+        if is_logged && let Some(text) = thd.query().cloned() {
+            general_log_write(thd, EnumServerCommand::Query, &text);
+        }
         // A statement before the program may have failed in the middle of its rows.
         thd.result_set_started = false;
         let again = std::mem::replace(&mut thd.is_resolved_again, true);
@@ -269,9 +275,13 @@ impl SpHead {
         thd.is_resolved_again = again;
         // A result set is told at once, since another may follow.
         if matches!(thd.da().status, DiagnosticsStatus::Eof) {
+            thd.update_slow_query_status();
             protocol.send_statement_status(thd);
         }
         rctx.end_partial_result_set = std::mem::take(&mut thd.result_set_started) && result.is_err();
+        if result.is_ok() && thd.enable_slow_log {
+            log_slow_statement(thd);
+        }
         result?;
         thd.check_error()
     }

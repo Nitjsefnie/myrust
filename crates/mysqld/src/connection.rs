@@ -31,6 +31,7 @@ static ABORT: OnceLock<Arc<UnixStream>> = OnceLock::new();
 /// `kill_mysql`: the server stops, as after SIGTERM. For the statement SHUTDOWN.
 pub fn kill_mysql() {
     MUST_END.store(true, Relaxed);
+    sql::query_logger::use_files_only();
     if let Some(abort) = ABORT.get() {
         let _ = (&mut &**abort).write_all(b"x");
     }
@@ -51,11 +52,12 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
                     }
                     kill_mysql();
                 }
-                // The other things that SIGHUP refreshes are `sql`'s.
+                // shortcut: SIGHUP should flush the tables and the privileges, too; they need a session to do it.
                 (libc::SIGHUP | libc::SIGUSR1, _) => {
                     if let Err((name, e)) = reopen_error_log() {
                         log_err!(ERROR_LEVEL, ER_CANT_OPEN_ERROR_LOG, &name, ": ", &my_strerror(&e));
                     }
+                    sql::sql_reload::reopen_query_logs(sql::sql_reload::REFRESH_LOG);
                 }
                 _ => {}
             }

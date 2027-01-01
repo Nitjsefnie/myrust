@@ -13,7 +13,7 @@ use crate::{
     Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
     sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
 };
-use crate::{events, sp, sql_get_diagnostics, sql_handler, sql_signal, sql_trigger};
+use crate::{events, query_logger, sp, sql_get_diagnostics, sql_handler, sql_signal, sql_trigger};
 use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
 use binlog_event::gtid::GtidSpecification;
 use errors::{
@@ -28,7 +28,7 @@ use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
 use session::query_options::OPTION_TABLE_LOCK;
-use session::{KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
+use session::{EnumServerCommand, KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
 use std::sync::Arc;
 
 /// A statement on its way: MySQL finds all of it through `thd`.
@@ -57,13 +57,16 @@ impl Dispatcher for Sql {
             else {
                 return false;
             };
+            thd.update_slow_query_status();
             protocol.send_statement_status(thd);
             thd.end_statement_psi();
+            query_logger::log_slow_statement(thd);
+            thd.begin_slow_log();
             rest = &rest[next..];
             let space = |c: &u8| c.is_ascii_whitespace() || *c == 0x0B;
             rest = &rest[rest.iter().position(|c| !space(c)).unwrap_or(rest.len())..];
             thd.query_id = next_query_id();
-            thd.start_statement_psi(session::com_class(session::EnumServerCommand::Query), None);
+            thd.start_statement_psi(session::com_class(EnumServerCommand::Query), None);
             thd.set_query(Some(rest.into()));
             thd.shared.status.questions.add(1);
             thd.set_time();
@@ -148,8 +151,12 @@ fn dispatch_sql_command(thd: &mut Thd, protocol: &mut Protocol, text: &[u8]) -> 
         thd.set_query(Some(Arc::from(&text[..next - 1])));
         thd.server_status |= SERVER_MORE_RESULTS_EXISTS;
     }
-    if let Some(text) = text_for_display(thd, &parsed).or_else(|| thd.query().cloned()) {
+    thd.rewritten_query = text_for_display(thd, &parsed);
+    if let Some(text) = thd.rewritten_query.as_ref().or(thd.query()).cloned() {
         thd.set_query_for_display(&text);
+        if !session::GLOBAL.log_raw.get() {
+            query_logger::general_log_write(thd, EnumServerCommand::Query, &text);
+        }
     }
     // Its error is reported.
     let _ = mysql_execute_command(thd, protocol, text, parsed, keep_conditions, Vec::new());
@@ -323,6 +330,16 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
         thd.shared.status.com[place].add(1);
     }
     thd.sql_command = sql_command.unwrap_or_default();
+    if let Sqlcom::AlterTable
+    | Sqlcom::CreateIndex
+    | Sqlcom::DropIndex
+    | Sqlcom::Analyze
+    | Sqlcom::Check
+    | Sqlcom::Optimize
+    | Sqlcom::Repair = thd.sql_command
+    {
+        thd.enable_slow_log &= session::GLOBAL.log_slow_admin_statements.get();
+    }
     let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
     if !thd.gtid_next.is_automatic() && !gtid_allows(thd, statement, causes_implicit_commit)? {
         thd.my_ok(0, 0, b"");

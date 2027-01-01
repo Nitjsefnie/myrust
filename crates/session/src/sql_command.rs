@@ -183,6 +183,11 @@ impl Sqlcom {
     pub fn com_index(self) -> Option<usize> {
         COM_INDEX.get(self as usize).copied()
     }
+
+    /// `CF_STATUS_COMMAND`: it shows what the server knows of itself.
+    pub fn is_status_command(self) -> bool {
+        NAMES.get(self as usize).is_some_and(|name| name.starts_with("show_"))
+    }
 }
 
 const NAMES: [&str; 168] = [

@@ -124,6 +124,7 @@ fn clean_up(server: &Server, print_message: bool) {
     }
     if PLUGINS_INITIALIZED.swap(false, Relaxed) {
         let tell = !opt_initialize();
+        sql::query_logger::cleanup();
         server.hooks.clean_up();
         if tell {
             log_err!(INFORMATION_LEVEL, ER_PLUGINS_SHUTDOWN_START);
@@ -289,6 +290,7 @@ fn start_and_serve(
     connection::register_status_readers();
     performance_schema::configure();
     server.hooks.init_server_components(opt_initialize()).map_err(abort)?;
+    sql::query_logger::init(&program_name(), opt_initialize());
     if !is_specified("server_id") {
         log_err!(INFORMATION_LEVEL, ER_WARN_NO_SERVERID_SPECIFIED);
     }
@@ -532,13 +534,8 @@ fn init_common_variables(words: &mut Vec<Word>, hostname: &str) -> Result<(), Ex
         GLOBAL.back_log.set(connections.min(65535));
     }
     init_character_sets()?;
-    for (file, name) in [
-        (&GLOBAL.general_log_file, ".log"),
-        (&GLOBAL.slow_query_log_file, "-slow.log"),
-    ] {
-        if file.get().is_none_or(|f| f.is_empty()) {
-            set_text(file, &format!("{}{hostname}{name}", datadir()));
-        }
+    if !sql::query_logger::check_options() {
+        return Err(Exit::ABORT);
     }
     if !OPT.validate_config.get() && opt_initialize() {
         sql_initialize::initialize_create_data_directory(&datadir()).map_err(|Logged| Exit::ABORT)?;

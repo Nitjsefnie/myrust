@@ -368,6 +368,9 @@ pub fn mysql_change_db(thd: &mut Thd, name: &[u8], force_switch: bool) -> Result
         let ctx = &thd.security_ctx;
         let (user, host) = (ctx.priv_user.clone(), ctx.priv_host.clone());
         let args = [(&user).into(), (&host).into(), (&db).into()];
+        crate::query_logger::general_log_print(thd, session::EnumServerCommand::InitDb, |_| {
+            session::message(ER_DBACCESS_DENIED_ERROR, "eng", &args)
+        });
         return Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &args));
     }
     mdl_lock_schema(thd, &db, MdlDuration::Statement)?;
