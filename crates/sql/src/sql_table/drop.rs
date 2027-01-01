@@ -8,13 +8,17 @@ use crate::dd_sql_view::mark_referencing_views_invalid;
 use crate::handler::{cannot_drop, ha_delete_table, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_base::{LogTable, TemporaryTable, TemporaryTables, find_temporary_table, log_table};
+use crate::statement_log::{DropQuery, logs_temporary, write_drop, write_drop_at_end};
 use crate::table::{TableName, same_name, table_name};
+use crate::transaction::{commit_log, trans_commit_implicit, trans_commit_stmt};
+use binlog::rpl_gtid_state;
+use binlog_event::gtid::GtidSpecification;
 use dd::{AbstractTable, DictionaryClient, Kind, Table, TableHidden};
 use errors::*;
-use handler::HTON_SUPPORTS_ATOMIC_DDL;
+use handler::{HTON_SUPPORTS_ATOMIC_DDL, TmpTableType};
 use parser::TableIdent;
 use session::query_options::OPTION_NO_FOREIGN_KEY_CHECKS;
-use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Thd};
+use session::{DROPPED_TEMP_TABLE, InternalErrorHandler, Reported, Severity, SqlCondition, Thd};
 use std::sync::Arc;
 
 /// How tables are dropped. A whole database takes the views along.
@@ -40,6 +44,7 @@ impl InternalErrorHandler for DropTableErrorHandler {
 
 /// DROP TABLE: `mysql_rm_table`.
 pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> Result<(), Reported> {
+    crate::xa::check_xa_idle(thd)?;
     let mut names: Vec<TableName> = Vec::with_capacity(tables.len());
     for ident in tables {
         let name = table_name(thd, ident)?;
@@ -75,9 +80,35 @@ pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> 
 struct DropTablesCtx {
     base_atomic: Vec<(TableName, Arc<Table>)>,
     base_non_atomic: Vec<(TableName, Arc<Table>)>,
-    temporary: Vec<TableName>,
+    /// Those of engines without transactions, and those of engines with them; each with whether the log hears of it
+    temporary: [Vec<(TableName, bool)>; 2],
     nonexistent: Vec<TableName>,
     views: Vec<(TableName, u64)>,
+}
+
+impl DropTablesCtx {
+    fn temporary_to_binlog(&self, trans: bool) -> Vec<&TableName> {
+        let tables = self.temporary[usize::from(trans)].iter();
+        tables.filter(|(_, logged)| *logged).map(|(table, _)| table).collect()
+    }
+
+    /// `rm_table_eval_gtid_and_table_groups_state`, `GTID_MANY_TABLE_GROUPS`: one GTID is given for what would stand in the log as several statements. Then
+    /// one tells of all, at the end.
+    fn has_gtid_many_table_groups(&self, thd: &mut Thd, how: DropTables) -> Result<bool, Reported> {
+        if !matches!(thd.gtid_next, GtidSpecification::Assigned(_)) {
+            return Ok(false);
+        }
+        let others = !self.base_atomic.is_empty() || !self.nonexistent.is_empty();
+        if how.drop_database {
+            return Ok(!self.base_non_atomic.is_empty());
+        }
+        let has_base = !how.drop_temporary && (others || !self.base_non_atomic.is_empty());
+        let groups = [false, true].map(|trans| !self.temporary_to_binlog(trans).is_empty());
+        if usize::from(has_base) + groups.iter().filter(|g| **g).count() > 1 {
+            return Err(thd.my_error(ER_GTID_UNSAFE_BINLOG_SPLITTABLE_STATEMENT_AND_ASSIGNED_GTID, &[]));
+        }
+        Ok(self.base_non_atomic.len() + usize::from(others) > 1)
+    }
 }
 
 /// `rm_table_sort_into_groups`
@@ -88,10 +119,12 @@ fn rm_table_sort_into_groups(thd: &mut Thd, tables: &[TableName], how: DropTable
         if !how.drop_database {
             if let Some(place) = find_temporary_table(thd, &table.db, &table.table_name) {
                 // A statement around this one uses it.
-                if thd.slot::<TemporaryTables>().tables[place].table.is_none() {
+                let found = &thd.slot::<TemporaryTables>().tables[place];
+                if found.table.is_none() {
                     return Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&table.table_name).into()]));
                 }
-                ctx.temporary.push(table.clone());
+                let trans = found.share.tmp_table == TmpTableType::Transactional;
+                ctx.temporary[usize::from(trans)].push((table.clone(), found.binlog_drop));
                 continue;
             }
             if how.drop_temporary {
@@ -185,8 +218,8 @@ fn drop_base_table(thd: &mut Thd, table: &TableName, def: &Table, how: DropTable
     mark_referencing_views_invalid(thd, table, how.drop_database.then_some(&table.db))
 }
 
-/// `mysql_rm_table_no_locks`. The tables of engines whose changes cannot be taken back go first, each with a commit of
-/// its own; the caller commits the others.
+/// `mysql_rm_table_no_locks`. The tables of engines whose changes cannot be taken back go first, each with a commit and a
+/// statement in the log of its own; the caller commits the others.
 pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTables) -> Result<(), Reported> {
     let ctx = rm_table_sort_into_groups(thd, tables, how)?;
     if !how.if_exists && !ctx.nonexistent.is_empty() {
@@ -197,31 +230,118 @@ pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTab
     for table in &ctx.nonexistent {
         thd.push_warning(Severity::Note, ER_BAD_TABLE_ERROR, &[(&table.text()).into()]);
     }
-    for (table, def) in &ctx.base_non_atomic {
-        drop_base_table(thd, table, def, how)?;
+    let at_end = ctx.has_gtid_many_table_groups(thd, how)?;
+    let single = ctx.base_non_atomic.len() == 1 && ctx.base_atomic.is_empty() && ctx.nonexistent.is_empty();
+    let query = DropQuery {
+        if_exists: how.if_exists,
+        ..DropQuery::default()
+    };
+    for (i, (table, def)) in ctx.base_non_atomic.iter().enumerate() {
+        if let Err(reported) = drop_base_table(thd, table, def, how) {
+            if at_end && !how.drop_database && i > 0 {
+                // What is gone is gone, and the GTID stands for it.
+                let gone: Vec<_> = ctx.base_non_atomic[..i].iter().map(|(table, _)| table).collect();
+                let _ = write_drop(thd, query, &gone).and_then(|()| commit_log(thd));
+            }
+            return Err(reported);
+        }
         DictionaryClient::commit_modified_objects(thd)?;
+        if at_end {
+            continue;
+        }
+        let of_database = how.drop_database.then_some(&table.db[..]);
+        write_drop(thd, DropQuery { of_database, ..query }, &[table])?;
+        if !single || how.drop_database {
+            commit_log(thd)?;
+        }
     }
     for (table, def) in &ctx.base_atomic {
         drop_base_table(thd, table, def, how)?;
+    }
+    if !how.drop_database && !how.drop_temporary {
+        let mut tables = Vec::new();
+        if at_end {
+            tables.extend(ctx.base_non_atomic.iter().map(|(table, _)| table));
+        }
+        tables.extend(ctx.base_atomic.iter().map(|(table, _)| table));
+        tables.extend(&ctx.nonexistent);
+        if !tables.is_empty() {
+            let using_trans = !ctx.base_atomic.is_empty();
+            write_drop(thd, DropQuery { using_trans, ..query }, &tables)?;
+            if !at_end && ctx.temporary.iter().any(|t| !t.is_empty()) {
+                // What is said of temporary tables stands behind it, as statements of their own.
+                trans_commit_stmt(thd)?;
+                trans_commit_implicit(thd)?;
+            }
+        }
     }
     for (view, id) in &ctx.views {
         DictionaryClient::drop(thd, Kind::AbstractTable, *id);
         mark_referencing_views_invalid(thd, view, Some(&view.db))?;
     }
-    for table in &ctx.temporary {
-        drop_temporary_table(thd, table);
+    for trans in [false, true] {
+        drop_temporary_tables(thd, &ctx, trans, how)?;
     }
     Ok(())
 }
 
+/// Temporary tables go last, since that cannot fail; those of each kind with a statement in the log.
+fn drop_temporary_tables(thd: &mut Thd, ctx: &DropTablesCtx, trans: bool, how: DropTables) -> Result<(), Reported> {
+    for (table, _) in &ctx.temporary[usize::from(trans)] {
+        drop_temporary_table(thd, table);
+        thd.temp_tables_stmt |= DROPPED_TEMP_TABLE;
+    }
+    let mut tables = ctx.temporary_to_binlog(trans);
+    if how.drop_temporary && logs_temporary(thd) && (trans == ctx.temporary[0].is_empty()) {
+        tables.extend(&ctx.nonexistent);
+    }
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let no_db = match thd.db().cloned().filter(|_| how.if_exists) {
+        Some(db) => DictionaryClient::acquire_schema(thd, &String::from_utf8_lossy(&db))?.is_none(),
+        None => false,
+    };
+    let query = DropQuery {
+        temporary: true,
+        if_exists: how.if_exists,
+        using_trans: trans && how.drop_temporary,
+        no_db,
+        of_database: None,
+    };
+    write_drop(thd, query, &tables)?;
+    if matches!(thd.gtid_next, GtidSpecification::Assigned(_)) || thd.in_active_multi_stmt_transaction() {
+        return Ok(());
+    }
+    commit_log(thd)
+}
+
 /// `close_temporary_tables`: the session ends, or begins anew.
 pub fn close_temporary_tables(thd: &mut Thd) {
+    // Each run of tables of one database is told of together, those of engines with transactions first.
+    let mut runs: Vec<(String, [Vec<String>; 2])> = Vec::new();
+    for table in &thd.slot::<TemporaryTables>().tables {
+        if runs.last().is_none_or(|(db, _)| *db != table.share.db) {
+            runs.push((table.share.db.clone(), Default::default()));
+        }
+        if let (true, Some((_, logged))) = (table.binlog_drop, runs.last_mut()) {
+            let kind = usize::from(table.share.tmp_table != TmpTableType::Transactional);
+            logged[kind].push(table.share.table_name.clone());
+        }
+    }
     while let Some(table) = thd.slot::<TemporaryTables>().tables.first() {
         let name = TableName {
             db: table.share.db.clone(),
             table_name: table.share.table_name.clone(),
         };
         drop_temporary_table(thd, &name);
+    }
+    for (db, logged) in runs {
+        for tables in logged.iter().filter(|tables| !tables.is_empty()) {
+            rpl_gtid_state::update_on_end(thd, false);
+            thd.gtid_next = GtidSpecification::default();
+            write_drop_at_end(thd, &db, tables);
+        }
     }
 }
 

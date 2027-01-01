@@ -8,6 +8,7 @@
 
 pub mod auth;
 mod dd_sql_view;
+mod decide_logging_format;
 mod error_handler;
 mod event_queue;
 mod event_scheduler;
@@ -23,6 +24,7 @@ mod opt_explain;
 mod partition_info;
 mod prelocking;
 pub mod query_logger;
+mod query_text;
 pub mod scripts;
 mod select_into;
 mod set_var;
@@ -64,6 +66,7 @@ pub mod sql_trigger;
 mod sql_update;
 mod sql_view;
 mod statement_digest;
+mod statement_log;
 mod status_readers;
 pub mod system_tables;
 pub mod table;
@@ -80,6 +83,9 @@ pub fn init() {
     let _ = ::handler::UNPACK_TABLE.set(table_generators::unpack_table);
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
     binlog::sys_vars::init();
+    binlog::session_log::init();
+    sql_foreign_key_constraint::init();
+    let _ = binlog::binlog::FLUSH_ENGINES.set(rpl_source::ha_flush_logs);
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);
     auth::init();
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);

@@ -14,7 +14,9 @@ use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{
     check_field_nulls, enable_fields_temporary_nullability, has_triggers, mark_fields, process_triggers,
 };
+use crate::statement_log::warn_of_unsafe;
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use binlog::session_log::mark_row_image;
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
@@ -23,8 +25,8 @@ use parser::{PtTableReference, PtUpdate, TableReferenceKind};
 use protocol::Protocol;
 use protocol::mysql_com::CLIENT_FOUND_ROWS;
 use query::{
-    DataChange, Executor, JoinTab, JoinType, MarkColumns, ModType, ModificationPlan, ParseContext, ParsingContext,
-    QueryResult, Resolver, field_for_view_update, is_key_used,
+    BINLOG_STMT_UNSAFE_LIMIT, DataChange, Executor, JoinTab, JoinType, MarkColumns, ModType, ModificationPlan,
+    ParseContext, ParsingContext, QueryResult, Resolver, field_for_view_update, is_key_used,
 };
 use session::query_options::{OPTION_BUFFER_RESULT, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
 use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
@@ -105,6 +107,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtUpdate) -> Result<Box<dyn SqlCmdDml>, 
     r.contextualize_order_and_limit(&mut pc, tree.opt_order_clause.map(|o| *o), None)?;
     if let Some(limit) = tree.opt_limit_clause {
         r.lex[block].select_limit = Some(r.itemize(&mut pc, limit)?);
+        r.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_LIMIT;
     }
     Ok(Box::new(SqlCmdUpdate {
         multitable,
@@ -324,6 +327,8 @@ impl SqlCmdDml for SqlCmdUpdate {
     }
 
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
+        // shortcut: the bit of a single table; those of a multi-table UPDATE are its tables' numbers, for a replica's filters.
+        r.thd.table_map_for_update = 1;
         let plan = self.plan(r)?;
         if plan.is_none() {
             check_sql_safe_update(r)?;
@@ -343,6 +348,7 @@ impl SqlCmdDml for SqlCmdUpdate {
         thd.check_for_truncated_fields = CheckFields::Ignore;
         done?;
         thd.current_found_rows = counts.found;
+        warn_of_unsafe(thd);
         let warnings = thd.da().current_statement_cond_count;
         let text = text_in(ER_UPDATE_INFO, thd.message_language);
         let text = format(text, &[counts.found.into(), counts.updated.into(), warnings.into()]);
@@ -491,6 +497,7 @@ impl SqlCmdUpdate {
         let buffered = plan.buffered;
         let plan = SingleTablePlan::from(plan);
         r.thd.check_for_truncated_fields = CheckFields::Warn;
+        mark_row_image(r.thd, &mut r.tables[update.table]);
         r.tables[update.table].file.try_semi_consistent_read(!plan.is_sorted);
         let done = for_each_row(r, update.table, &plan, buffered, &mut |cx| {
             update.update_row(cx, counts)
@@ -543,6 +550,9 @@ impl SqlCmdUpdate {
     /// `Sql_cmd_dml::execute_inner` with a `Query_result_update`.
     fn update_tables(&self, r: &mut Resolver, counts: &mut Counts) -> Result<(), Reported> {
         let immediate = self.immediate_table(r);
+        for update in &self.updates {
+            mark_row_image(r.thd, &mut r.tables[update.table]);
+        }
         let block = r.lex.current();
         let context = r.lex[block].context.expect("every block has one");
         let mut delayed = Vec::new();

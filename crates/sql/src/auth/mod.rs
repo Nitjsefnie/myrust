@@ -16,9 +16,11 @@ pub use sql_grant::{sp_grant_privileges, sp_revoke_privileges};
 pub use sql_role::set_role;
 pub use sql_show_user::{privilege_rows, show_create_user, show_grants, show_privileges};
 pub use sql_user::{change_password, send_password_result_set};
+pub(crate) use sql_user_table::is_acl_table;
 pub(crate) use sql_user_table::{get_field, get_number, put_field, put_number};
 
 use crate::mdl::MdlContext;
+use crate::sql_rewrite::Consumer;
 use crate::transaction::*;
 use ::auth::*;
 use error_log::{ERROR_LEVEL, Logged, log_err};
@@ -136,7 +138,7 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
 /// Runs the statement. What it answers with, if not with an OK, is a result: the passwords that it has made up.
 pub fn execute(command: crate::sql_parse::Command, statement: Statement) -> Result<(), Reported> {
     let crate::sql_parse::Command { thd, protocol, .. } = command;
-    let shown = crate::sql_rewrite::rewrite_query(thd, &statement);
+    let shown = crate::sql_rewrite::rewrite_query(thd, &statement, Consumer::TextLog);
     let made_up = match statement {
         Statement::CreateUser(stmt) => sql_user::create_user(thd, *stmt)?,
         Statement::AlterUser(stmt) => sql_user::alter_user(thd, *stmt)?,

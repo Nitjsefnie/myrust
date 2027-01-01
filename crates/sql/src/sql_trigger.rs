@@ -14,6 +14,7 @@ use crate::sp_rcontext::SpRcontext;
 use crate::sql_base::find_temporary_table;
 use crate::sql_data_change::update_generated_write_fields;
 use crate::sql_parse::Command;
+use crate::statement_log;
 use crate::table::{TableName, check_and_convert_db_name, table_name};
 use ::handler::{Table, TableShare};
 use auth::{check_table_access, check_valid_definer, may_access_table};
@@ -289,6 +290,8 @@ fn create(
     )?;
     let definer = definer_of(thd, create.definer.as_deref());
     check_valid_definer(thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
+    let (begin, end) = (create.definition_begin, create.body.definition_end);
+    statement_log::set_definition(thd, (&definer.0, &definer.1), &cpp, begin, end);
     mdl_lock_schema(thd, &table.db, MdlDuration::Transaction)?;
     let share = subject_table(thd, &table)?;
     *closed = lock_tables::close_for_ddl(thd, vec![table.clone()])?;
@@ -310,6 +313,7 @@ fn create(
         }
         let args = [(&name).into(), (&table.db).into(), (&of).into()];
         thd.push_warning(Severity::Note, ER_WARN_TRG_ALREADY_EXISTS, &args);
+        statement_log::is_not_atomic(thd);
         thd.my_ok(0, 0, b"");
         return Ok(());
     }
@@ -349,7 +353,8 @@ fn create(
     };
     let database = dd::dd_schema::get_default_db_collation(thd, &schema)?;
     // Microseconds, of which two digits behind the point are kept.
-    let now = thd.start_time / 10_000 * 10_000;
+    let now = thd.query_start_timeval_trunc(2);
+    let now = now.tv_sec as u64 * 1_000_000 + now.tv_usec as u64;
     let trigger = Trigger {
         name,
         event_type: match create.event {
@@ -448,6 +453,7 @@ fn table_for_trigger(thd: &mut Thd, db: &str, name: &str, if_exists: bool) -> Re
         }
     };
     if of.is_none() {
+        statement_log::did_nothing(thd);
         let args = [db.into()];
         let args = if code == ER_BAD_DB_ERROR { &args[..] } else { &[] };
         if !if_exists {

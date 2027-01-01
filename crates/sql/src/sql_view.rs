@@ -13,8 +13,10 @@ pub use open::{open_view, resolve_view};
 use crate::auth::precheck;
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::lock::lock_table_names;
+use crate::sp::append_definer;
 use crate::sql_base::tdc_remove_table;
 use crate::sql_table::end_statement;
+use crate::statement_log;
 use crate::table::{TableName, table_name};
 use crate::thread_tables::{close_thread_tables, open_tables};
 use ::auth::check_valid_definer;
@@ -23,7 +25,7 @@ use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumTableType, Kind, View};
 use errors::*;
 use handler::TmpTableType;
-use item::{ItemId, ItemKind, Items, OpenTables};
+use item::{ItemId, ItemKind, Items, OpenTables, Printer};
 use parser::{CreateView, LexUser, TableIdent, ViewAlgorithm, ViewCheck, ViewCreateMode, ViewSuid};
 use query::{
     CONTEXT_ANALYSIS_ONLY_VIEW, Lex, ParseContext, ParsingOptions, Resolver, TableRef, check_column_name, same_name,
@@ -54,6 +56,7 @@ struct Clauses {
     if_not_exists: bool,
     column_names: Vec<parser::LexString>,
     check: ViewCheck,
+    query_block: parser::SymbolLocation,
 }
 
 /// A view of the server itself, from its statement.
@@ -113,6 +116,7 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
         if_not_exists: stmt.if_not_exists,
         column_names: stmt.column_names,
         check: stmt.check,
+        query_block: stmt.query_block,
     };
     // The view itself is the first table of the statement while the query is taken apart.
     let block = r.new_top_level_query()?;
@@ -170,8 +174,11 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
 
     precheck::check_view_columns(r, view)?;
 
+    let text = text_for_log(r, view, &stmt, &definer);
+    statement_log::set_text(r.thd, text);
     let use_existing_view = register_view(r, view, &schema, old, &stmt, definer)?;
     if use_existing_view {
+        statement_log::is_not_atomic(r.thd);
         let args = [(&view.table_name).into()];
         r.thd.push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &args);
         return Ok(());
@@ -183,6 +190,42 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
 pub(crate) fn visible_fields(r: &Resolver, block: item::QueryBlockId) -> Vec<ItemId> {
     let fields = r.lex[block].fields.iter().copied();
     fields.filter(|&f| !r.items[f].base.hidden).collect()
+}
+
+/// The statement as the log has it: with what the client has left out
+fn text_for_log(r: &mut Resolver, view: &TableName, stmt: &Clauses, definer: &(String, String)) -> Vec<u8> {
+    let mut out = match stmt.mode {
+        ViewCreateMode::CreateNew => b"CREATE ".to_vec(),
+        ViewCreateMode::Alter => b"ALTER ".to_vec(),
+        ViewCreateMode::CreateOrReplace => b"CREATE OR REPLACE ".to_vec(),
+    };
+    let query = r.lex.text[stmt.query_block.range()].trim_ascii();
+    let mut p = Printer::new(r.items, r.thd, &mut out, 0);
+    p.text(match stmt.algorithm {
+        ViewAlgorithm::Undefined => "ALGORITHM=UNDEFINED ",
+        ViewAlgorithm::Temptable => "ALGORITHM=TEMPTABLE ",
+        ViewAlgorithm::Merge => "ALGORITHM=MERGE ",
+    });
+    append_definer(&mut p, (&definer.0, &definer.1));
+    p.text(match stmt.suid {
+        ViewSuid::Invoker => "SQL SECURITY INVOKER VIEW ",
+        ViewSuid::Default | ViewSuid::Definer => "SQL SECURITY DEFINER VIEW ",
+    });
+    if stmt.mode == ViewCreateMode::CreateNew && stmt.if_not_exists {
+        p.text("IF NOT EXISTS ");
+    }
+    if r.thd.db().is_none_or(|db| db[..] != *view.db.as_bytes()) {
+        p.identifier(view.db.as_bytes());
+        p.text(".");
+    }
+    p.identifier(view.table_name.as_bytes());
+    for (i, name) in stmt.column_names.iter().enumerate() {
+        p.text(if i > 0 { ", " } else { "(" });
+        p.identifier(name);
+    }
+    p.text(if stmt.column_names.is_empty() { " AS " } else { ") AS " });
+    p.out.extend_from_slice(query);
+    out
 }
 
 /// `fill_defined_view_parts`: what ALTER VIEW does not say stays.
@@ -473,6 +516,9 @@ fn drop_views(thd: &mut Thd, if_exists: bool, names: &[TableName]) -> Result<(),
     }
     if !missing.is_empty() {
         return Err(thd.my_error(ER_BAD_TABLE_ERROR, &[(&missing.join(",")).into()]));
+    }
+    if views.is_empty() {
+        statement_log::did_nothing(thd);
     }
     for (name, id) in views {
         DictionaryClient::drop(thd, Kind::AbstractTable, id);

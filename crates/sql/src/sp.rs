@@ -12,6 +12,7 @@ use crate::sp_rcontext::SpRcontext;
 use crate::sql_parse::Command;
 use crate::sql_prepare;
 use crate::sql_table::prepare_sp_create_field;
+use crate::statement_log;
 use crate::table::{TableName, check_and_convert_db_name};
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use ::handler::{CreateField, Field, Record, TransactionCtx, leave_savepoint_level};
@@ -213,7 +214,7 @@ fn db_load_routine(thd: &mut Thd, type_: EnumSpType, db: &str, routine: &Routine
         database: collation(routine.schema_collation_id),
     };
     let chistics = chistics_of(routine);
-    let source = create_string(thd, type_, routine, &chistics);
+    let source = create_string(thd, type_, routine, &chistics, (false, None));
     let definer = (routine.definer_user.clone(), routine.definer_host.clone());
     sp_compile(thd, db, &source, routine.sql_mode, creation_ctx, definer)
 }
@@ -609,7 +610,8 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         schema_id: schema.id,
         ..Routine::default()
     };
-    store_routine(thd, type_, db, routine)
+    let before_name = (create.if_not_exists, create.name.db.is_some());
+    store_routine(thd, type_, db, routine, before_name)
 }
 
 /// `check_routine_already_exists`, under the lock that the statement keeps; then the answer has been given.
@@ -631,13 +633,28 @@ pub(crate) fn is_there_already(
         return Err(thd.my_error(ER_SP_ALREADY_EXISTS, &args));
     }
     thd.push_warning(Severity::Note, ER_SP_ALREADY_EXISTS, &args);
+    statement_log::is_not_atomic(thd);
     thd.my_ok(0, 0, b"");
     Ok(true)
 }
 
-/// The end of `CREATE`: into the dictionary, and its maker may use it.
-pub(crate) fn store_routine(thd: &mut Thd, type_: EnumSpType, db: String, routine: Routine) -> Result<(), Reported> {
+/// The end of `CREATE`: into the dictionary, and its maker may use it. `before_name`: the statement says IF NOT EXISTS, and it names the database.
+pub(crate) fn store_routine(
+    thd: &mut Thd,
+    type_: EnumSpType,
+    db: String,
+    routine: Routine,
+    before_name: (bool, bool),
+) -> Result<(), Reported> {
     let name = routine.name.clone();
+    if GLOBAL.log_bin.get() {
+        let before_name = (before_name.0, before_name.1.then_some(&db[..]));
+        let text = match type_ {
+            EnumSpType::Library => create_library_string(thd, &routine, before_name),
+            _ => create_string(thd, type_, &routine, &chistics_of(&routine), before_name),
+        };
+        statement_log::set_text(thd, text);
+    }
     DictionaryClient::store(thd, Arc::new(routine))?;
     DictionaryClient::commit_modified_objects(thd)?;
     sp_cache_invalidate();
@@ -722,6 +739,14 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
         check_comment(thd, what, &qname, comment)?;
     }
     check_operates_with(thd, &routine.definer_user, &routine.definer_host)?;
+    let changes = matches!(
+        chistics.daccess,
+        Some(SpDataAccess::ContainsSql | SpDataAccess::ModifiesSqlData)
+    );
+    let trusts = !GLOBAL.log_bin.get() || GLOBAL.log_bin_trust_function_creators.get();
+    if type_ == EnumSpType::Function && changes && !trusts && !routine.is_deterministic {
+        return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
+    }
     let mut routine = (*routine).clone();
     let imports = chistics.imported_libraries.as_deref();
     for import in imports.unwrap_or_default() {
@@ -783,6 +808,7 @@ pub fn drop_routine(thd: &mut Thd, type_: EnumSpType, if_exists: bool, name: &Sp
         let args = [what.into(), (&qname).into()];
         if if_exists {
             thd.push_warning(Severity::Note, ER_SP_DOES_NOT_EXIST, &args);
+            statement_log::did_nothing(thd);
             thd.my_ok(0, 0, b"");
             return Ok(());
         }
@@ -893,13 +919,22 @@ fn append_external_body(out: &mut Vec<u8>, language: &str, body: &[u8]) {
     }
 }
 
+fn name_of_new(p: &mut Printer, name: &str, (if_not_exists, db): (bool, Option<&str>)) {
+    p.text(if if_not_exists { "IF NOT EXISTS " } else { "" });
+    if let Some(db) = db {
+        p.identifier(db.as_bytes());
+        p.text(".");
+    }
+    p.identifier(name.as_bytes());
+}
+
 /// `create_library_string`
-fn create_library_string(thd: &mut Thd, routine: &Routine) -> Vec<u8> {
+fn create_library_string(thd: &mut Thd, routine: &Routine, before_name: (bool, Option<&str>)) -> Vec<u8> {
     let caller_mode = std::mem::replace(&mut thd.variables.sql_mode, routine.sql_mode);
     let mut out = b"CREATE LIBRARY ".to_vec();
     let items = Items::default();
     let mut p = Printer::new(&items, thd, &mut out, 0);
-    p.identifier(routine.name.as_bytes());
+    name_of_new(&mut p, &routine.name, before_name);
     p.text("\n");
     if !routine.comment.is_empty() {
         p.text("    COMMENT ");
@@ -957,8 +992,14 @@ pub fn append_unescaped(out: &mut Vec<u8>, value: &[u8]) {
     out.push(b'\'');
 }
 
-/// `create_string`: the statement that makes the program. Names are quoted as its `sql_mode` wants it.
-fn create_string(thd: &mut Thd, type_: EnumSpType, routine: &Routine, chistics: &SpChistics) -> Vec<u8> {
+/// `create_string`: the statement that makes the program. Names are quoted as its `sql_mode` wants it. `before_name` stands before the name of the program.
+fn create_string(
+    thd: &mut Thd,
+    type_: EnumSpType,
+    routine: &Routine,
+    chistics: &SpChistics,
+    before_name: (bool, Option<&str>),
+) -> Vec<u8> {
     let caller_mode = std::mem::replace(&mut thd.variables.sql_mode, routine.sql_mode);
     let mut out = b"CREATE ".to_vec();
     let items = Items::default();
@@ -966,7 +1007,7 @@ fn create_string(thd: &mut Thd, type_: EnumSpType, routine: &Routine, chistics: 
     append_definer(&mut p, (&routine.definer_user, &routine.definer_host));
     p.text(type_name(type_));
     p.text(" ");
-    p.identifier(routine.name.as_bytes());
+    name_of_new(&mut p, &routine.name, before_name);
     p.text("(");
     p.out.extend(&routine.parameter_str);
     p.text(")");
@@ -1081,8 +1122,8 @@ pub fn show_create_routine(command: Command, type_: EnumSpType, name: &SpName) -
         return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &[type_name(type_).into(), (&name).into()]));
     }
     let source = match type_ {
-        EnumSpType::Library => create_library_string(thd, &routine),
-        _ => create_string(thd, type_, &routine, &chistics_of(&routine)),
+        EnumSpType::Library => create_library_string(thd, &routine, (false, None)),
+        _ => create_string(thd, type_, &routine, &chistics_of(&routine), (false, None)),
     };
     let source = full_access.then_some(source);
     let client = CollationId(routine.client_collation_id as u16).get();

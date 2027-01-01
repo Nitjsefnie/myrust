@@ -9,7 +9,7 @@ use item::{Items, OpenTables};
 use parser::PtLimitClause;
 use protocol::{SEND_EOF, SEND_NUM_ROWS, SendField};
 use query::{HA_POS_ERROR, Lex, ParseContext, Resolver};
-use session::{Reported, Severity, SqlCondition};
+use session::{Reported, Severity, SqlCondition, Thd};
 use strings::my_charset_utf8mb3_general_ci;
 
 const NOT_NULL_FLAG: u32 = 1;
@@ -18,24 +18,29 @@ const BINARY_FLAG: u32 = 128;
 /// `MYSQL_ERRMSG_SIZE`
 const MYSQL_ERRMSG_SIZE: u32 = 512;
 
+/// LIMIT of a SHOW statement: how many rows are passed over, and the number of the last one
+pub fn limits(thd: &mut Thd, limit: Option<Box<PtLimitClause>>) -> Result<(u64, u64), Reported> {
+    let Some(limit) = limit else {
+        return Ok((0, HA_POS_ERROR));
+    };
+    let (mut items, mut tables, mut lex) = (Items::default(), OpenTables::default(), Lex::default());
+    let mut resolver = Resolver {
+        thd,
+        items: &mut items,
+        tables: &mut tables,
+        lex: &mut lex,
+    };
+    let block = resolver.new_top_level_query()?;
+    resolver.contextualize_limit(&mut ParseContext::new(block), *limit)?;
+    resolver.resolve_limits(block)?;
+    let unit = resolver.lex.unit.expect("a query was made");
+    resolver.set_limit(unit, block)?;
+    Ok((lex[unit].offset_limit_cnt, lex[unit].select_limit_cnt))
+}
+
 pub fn show_warnings(command: Command, limit: Option<Box<PtLimitClause>>, only_errors: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
-    let (mut offset, mut end) = (0, HA_POS_ERROR);
-    if let Some(limit) = limit {
-        let (mut items, mut tables, mut lex) = (Items::default(), OpenTables::default(), Lex::default());
-        let mut resolver = Resolver {
-            thd,
-            items: &mut items,
-            tables: &mut tables,
-            lex: &mut lex,
-        };
-        let block = resolver.new_top_level_query()?;
-        resolver.contextualize_limit(&mut ParseContext::new(block), *limit)?;
-        resolver.resolve_limits(block)?;
-        let unit = resolver.lex.unit.expect("a query was made");
-        resolver.set_limit(unit, block)?;
-        (offset, end) = (lex[unit].offset_limit_cnt, lex[unit].select_limit_cnt);
-    }
+    let (offset, end) = limits(thd, limit)?;
     let text = |name, length| SendField {
         db_name: b"",
         table_name: b"",

@@ -17,6 +17,7 @@ use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
 use crate::sql_create_select::CreateSelect;
 use crate::sql_partition::store_partitioning;
+use crate::statement_log;
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{Source, StatementItems};
@@ -82,6 +83,9 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
     let (mut items, mut alter_info, mut create_info) = contextualize(thd, text, &name, list, options)?;
     if stmt.table_type == TableType::Temporary {
         create_info.info.options |= HA_LEX_CREATE_TMP_TABLE;
+    }
+    if stmt.only_if_not_exists {
+        create_info.info.options |= HA_LEX_CREATE_IF_NOT_EXISTS;
     }
     alter_info.flags &= !ALTER_OPTIONS;
     choose_engine(thd, &mut create_info, &name)?;
@@ -312,17 +316,17 @@ pub(super) fn check_constraint_names(
     Ok(())
 }
 
-/// `is_candidate_table_for_invisible_primary_key_generation`, `validate_and_generate_invisible_primary_key`
+/// `is_candidate_table_for_invisible_primary_key_generation`, `validate_and_generate_invisible_primary_key`. Tells whether the table gets one.
 fn generate_invisible_primary_key(
     thd: &mut Thd,
     create_info: &CreateInfo,
     alter_info: &mut AlterInfo,
-) -> Result<(), Reported> {
+) -> Result<bool, Reported> {
     if !thd.variables.sql_generate_invisible_primary_key
         || thd.is_bootstrap_system_thread()
         || create_info.hton().flags() & HTON_SUPPORTS_GENERATED_INVISIBLE_PK == 0
     {
-        return Ok(());
+        return Ok(false);
     }
     let columns = &alter_info.create_list;
     let serves = |key: &KeySpec| {
@@ -335,7 +339,7 @@ fn generate_invisible_primary_key(
             && (key.key_type == KeyType::Primary || key.key_type == KeyType::Unique && key.columns.iter().all(whole))
     };
     if alter_info.key_list.iter().any(serves) {
-        return Ok(());
+        return Ok(false);
     }
     for field in columns {
         if same_ident(&field.field_name, GENERATED_INVISIBLE_PK_NAME) {
@@ -371,7 +375,7 @@ fn generate_invisible_primary_key(
     alter_info.create_list.insert(0, field);
     let columns = vec![KeyPartSpec::column(GENERATED_INVISIBLE_PK_NAME, 0)];
     alter_info.key_list.push(KeySpec::new(KeyType::Primary, None, columns));
-    Ok(())
+    Ok(true)
 }
 
 /// `promote_first_timestamp_column`: without `explicit_defaults_for_timestamp`.
@@ -449,7 +453,7 @@ pub fn mysql_create_table(
     if !thd.variables.explicit_defaults_for_timestamp && create_info.select_field_count == 0 {
         promote_first_timestamp_column(&mut alter_info.create_list);
     }
-    generate_invisible_primary_key(thd, create_info, alter_info)?;
+    let is_pk_generated = generate_invisible_primary_key(thd, create_info, alter_info)?;
     // mysql_create_table_no_lock
     let Some(schema) = DictionaryClient::acquire_schema(thd, &table.db)? else {
         return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&table.db).into()]));
@@ -462,6 +466,7 @@ pub fn mysql_create_table(
             return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&table.table_name).into()]));
         }
         thd.push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &[(&table.table_name).into()]);
+        statement_log::is_not_atomic(thd);
         return Ok(());
     }
     if let Some(info) = &mut create_info.part_info {
@@ -526,6 +531,9 @@ pub fn mysql_create_table(
         && let Some(made) = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)?
     {
         adjust_fk_children_after_parent_def_change(thd, table, &made, None)?;
+    }
+    if is_pk_generated && select_field_count == 0 {
+        statement_log::write_as_created(thd, table, create_info)?;
     }
     Ok(())
 }
@@ -697,6 +705,7 @@ pub(super) fn create_from_definition(
     if def.is_temporary {
         let path = temporary_path(thd);
         let made = create_temporary_table(thd, table, &path, create_info, hton, def)?;
+        thd.temp_tables_stmt |= session::CREATED_TEMP_TABLE;
         thd.slot::<TemporaryTables>().tables.insert(0, made);
         return Ok(());
     }
@@ -760,5 +769,6 @@ pub(super) fn create_temporary_table(
         share,
         tmp_table_def: def,
         table: Some(open),
+        binlog_drop: statement_log::logs_temporary(thd),
     })
 }

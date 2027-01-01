@@ -8,6 +8,7 @@
 //! taken apart anew from a copy of its tree, as MySQL does after a change of its metadata.
 
 use crate::query_logger::{general_log_write, log_slow_statement};
+use crate::query_text::StatementStart;
 use crate::sp_head::{SpHead, release_locks};
 use crate::sp_rcontext::SpRcontext;
 use crate::sql_cursor::QueryResultMaterialize;
@@ -205,7 +206,7 @@ impl SpHead {
                 let SpInstrKind::Cpush { select, query, .. } = &self.program.instructions[push].kind else {
                     unreachable!("a cursor is declared by it");
                 };
-                self.show_query(thd, self.query_text(*query, false));
+                self.show_query(thd, query.start, self.query_text(*query, false));
                 let rows = Rc::new(RefCell::new(QueryResultMaterialize::default()));
                 let command = self.command(thd, protocol);
                 let done = execute_into(command, (**select).clone(), rows.clone());
@@ -237,7 +238,8 @@ impl SpHead {
         }
     }
 
-    fn show_query(&self, thd: &mut Thd, text: Arc<[u8]>) {
+    fn show_query(&self, thd: &mut Thd, start: u32, text: Arc<[u8]>) {
+        *thd.slot() = StatementStart(Some(start));
         thd.query_id = next_query_id();
         thd.set_query_for_display(&text);
         thd.set_query(Some(text));
@@ -263,7 +265,7 @@ impl SpHead {
         query: SpQuery,
         statement: &Statement,
     ) -> Result<(), Reported> {
-        self.show_query(thd, self.query_text(query.at, query.is_set));
+        self.show_query(thd, query.at.start, self.query_text(query.at, query.is_set));
         let is_logged = thd.variables.option_bits & OPTION_LOG_OFF == 0;
         if is_logged && let Some(text) = thd.query().cloned() {
             general_log_write(thd, EnumServerCommand::Query, &text);

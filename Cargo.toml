@@ -48,7 +48,7 @@ filesort = { path = "crates/filesort" }
 temptable = { path = "crates/temptable" }
 tls = { path = "crates/tls" }
 strings = { path = "crates/strings" }
-xxhash-rust = { version = "0.8", features = ["xxh3"] }
+xxhash-rust = { version = "0.8", features = ["xxh3", "xxh64"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [workspace.lints.rust]

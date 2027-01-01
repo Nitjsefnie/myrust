@@ -11,6 +11,7 @@ use crate::sp_check::check_program;
 use crate::sp_head::{CreationCtx, SpHead};
 use crate::sql_parse::Command;
 use crate::sql_show_program::{ShownColumn, show_row};
+use crate::statement_log;
 use crate::table::check_and_convert_db_name;
 use ::handler::ThrLockType;
 use auth::{CheckDb, check_access, check_valid_definer};
@@ -257,6 +258,7 @@ impl EventParseData {
             event.event_status = status_of(self.status);
         }
         event.originator = GLOBAL.server_id.get();
+        thd.time_zone_used |= self.interval.is_some() || self.execute_at.is_some();
         let time_zone = || text(thd.variables.time_zone.as_deref().unwrap_or(b"SYSTEM"));
         if let Some((value, interval)) = self.interval {
             event.time_zone = time_zone();
@@ -374,6 +376,10 @@ pub fn create_or_alter_event(
         return Err(thd.my_error(ER_COMMENT_CONTAINS_INVALID_STRING, &args));
     }
     let definer = definer_of(thd, tree.definer.as_deref());
+    if let Some(body) = tree.body.as_deref().filter(|_| !tree.is_alter) {
+        let names = (&definer.0[..], &definer.1[..]);
+        statement_log::set_definition(thd, names, &cpp, tree.definition_begin, body.definition_end);
+    }
     check_valid_definer(thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
     let data = EventParseData::new(thd, &cpp, &tree)?;
     let body = tree.body.take();
@@ -416,6 +422,7 @@ pub fn create_or_alter_event(
             return Err(thd.my_error(ER_EVENT_ALREADY_EXISTS, &[(&name).into()]));
         }
         thd.push_warning(Severity::Note, ER_EVENT_ALREADY_EXISTS, &[(&name).into()]);
+        statement_log::is_not_atomic(thd);
         thd.my_ok(0, 0, b"");
         return Ok(());
     }
@@ -528,7 +535,10 @@ pub fn drop_named_event(thd: &mut Thd, db: &str, name: &str, if_exists: bool) ->
             DictionaryClient::drop(thd, Kind::Event, event.id);
             DictionaryClient::commit_modified_objects(thd)?;
         }
-        None if if_exists => thd.push_warning(Severity::Note, ER_SP_DOES_NOT_EXIST, &["Event".into(), name.into()]),
+        None if if_exists => {
+            thd.push_warning(Severity::Note, ER_SP_DOES_NOT_EXIST, &["Event".into(), name.into()]);
+            statement_log::is_not_atomic(thd);
+        }
         None => return Err(thd.my_error(ER_EVENT_DOES_NOT_EXIST, &[name.into()])),
     }
     EVENT_QUEUE.drop_event(db, name);

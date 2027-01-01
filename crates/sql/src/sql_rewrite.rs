@@ -1,21 +1,34 @@
 // Copyright (c) 2011, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/sql_rewrite.cc, sql/sql_admin.cc (Sql_cmd_clone::rewrite), sql/set_var.cc (set_var_password::print).
+// Ported from MySQL 9.7.4, sql/sql_rewrite.cc, sql/sql_admin.cc (Sql_cmd_clone::rewrite), sql/set_var.cc (set_var_password::print),
+// sql/auth/sql_authorization.cc (mysql_grant, what is rewritten).
 
-//! The texts of statements with passwords as others may see them: `<secret>` in place of each password, every account with its host.
+//! The texts of statements with passwords as others may see them, every account with its host: `<secret>` in place of each password, or its hash for
+//! the binary log.
 
 use crate::auth::{account_of, append_account as append_auth_id, append_query_string};
 use crate::sql_show::append_identifier;
+use auth::AclCaches;
 use parser::*;
-use session::Thd;
 use session::auth_acls::acl_names;
 use session::security_ctx::AuthId;
+use session::{GLOBAL, Thd};
 
-/// `rewrite_query` for the consumer TEXTLOG; `None` for a statement that is shown as the client has written it.
-pub fn rewrite_query(thd: &Thd, statement: &Statement) -> Option<Vec<u8>> {
+/// `Consumer_type`
+#[derive(Clone, Copy)]
+pub enum Consumer<'a> {
+    /// Who looks at statements
+    TextLog,
+    /// The binary log, when the statement has run and the accounts have the hashes of their passwords
+    BinLog(&'a AclCaches),
+}
+use Consumer::*;
+
+/// `None` for a statement that stays as the client has written it. The binary log asks for those about accounts only.
+pub fn rewrite_query(thd: &Thd, statement: &Statement, consumer: Consumer) -> Option<Vec<u8>> {
     match statement {
-        Statement::CreateUser(stmt) => Some(rewrite_user(thd, stmt, true)),
-        Statement::AlterUser(stmt) => Some(rewrite_user(thd, stmt, false)),
-        Statement::Grant(stmt) => rewrite_grant(thd, stmt),
+        Statement::CreateUser(stmt) => Some(rewrite_user(thd, stmt, true, consumer)),
+        Statement::AlterUser(stmt) => Some(rewrite_user(thd, stmt, false, consumer)),
+        Statement::Grant(stmt) => rewrite_grant(thd, stmt, consumer),
         Statement::Set(set) => match &set.list {
             PtStartOptionValueList::Password(set) => Some(rewrite_set_password(thd, set)),
             _ => None,
@@ -244,6 +257,17 @@ fn rewrite_set_password(thd: &Thd, set: &PtSetPassword) -> Vec<u8> {
     out
 }
 
+/// `Rewriter_set_password` for the binary log: SET PASSWORD is the change of one account.
+pub fn rewrite_set_password_for_log(thd: &Thd, id: &AuthId, retain: bool, acl: &AclCaches) -> Option<Vec<u8>> {
+    let account = acl.find_user(id)?;
+    let mut out = b"ALTER USER ".to_vec();
+    append_auth_id(thd, &mut out, id);
+    out.extend([b" IDENTIFIED WITH '", &account.plugin[..], b"' AS "].concat());
+    append_query_string(thd, &mut out, &account.auth_string);
+    out.extend(if retain { &b" RETAIN CURRENT PASSWORD"[..] } else { b"" });
+    Some(out)
+}
+
 fn append_auth_ids(thd: &Thd, out: &mut Vec<u8>, ids: impl IntoIterator<Item = AuthId>) {
     for (i, id) in ids.into_iter().enumerate() {
         out.extend(if i > 0 { &b","[..] } else { b"" });
@@ -271,9 +295,11 @@ fn append_auth(thd: &Thd, out: &mut Vec<u8>, factor: &LexMfa) {
 }
 
 /// `append_user_auth_info` of CREATE and of ALTER USER
-fn append_user_auth_info(thd: &Thd, out: &mut Vec<u8>, user: &LexUser, creates: bool) {
-    append_auth_id(thd, out, &account_of(thd, user));
+fn append_user_auth_info(thd: &Thd, out: &mut Vec<u8>, user: &LexUser, creates: bool, consumer: Consumer) {
+    let id = account_of(thd, user);
+    append_auth_id(thd, out, &id);
     let info = &user.first_factor_auth_info;
+    let has_auth = info.uses_identified_by_clause || info.uses_authentication_string_clause;
     if creates && user.with_initial_auth {
         out.extend(b" IDENTIFIED");
         if let Some(factor) = user.mfa_list.first().filter(|factor| !factor.plugin.is_empty()) {
@@ -282,19 +308,32 @@ fn append_user_auth_info(thd: &Thd, out: &mut Vec<u8>, user: &LexUser, creates: 
         }
         out.extend(b" INITIAL AUTHENTICATION");
     }
-    if info.uses_identified_by_clause || info.uses_identified_with_clause || info.uses_authentication_string_clause {
+    let in_log = match consumer {
+        TextLog => None,
+        BinLog(acl) => Some(acl.find_user(&id)),
+    };
+    if has_auth || info.uses_identified_with_clause || creates && in_log.is_some() {
         out.extend(b" IDENTIFIED");
-        if info.uses_identified_with_clause {
+        if info.uses_identified_with_clause || in_log.is_some() {
             // `append_plugin_name`: that of `authentication_policy`, if none is named
-            let plugin = match &info.plugin[..] {
+            let plugin = match in_log.flatten().map_or(&info.plugin[..], |account| &account.plugin) {
                 b"" => b"caching_sha2_password",
                 plugin => plugin,
             };
             out.extend(b" WITH ");
             append_query_string(thd, out, plugin);
         }
-        append_auth(thd, out, info);
-        if !creates && info.uses_identified_by_clause && user.current_auth.is_some() {
+        match in_log {
+            None => append_auth(thd, out, info),
+            Some(account) => {
+                let auth = account.map_or(&b""[..], |account| &account.auth_string);
+                if !auth.is_empty() || !creates && has_auth {
+                    out.extend(b" AS ");
+                    append_query_string(thd, out, auth);
+                }
+            }
+        }
+        if !creates && in_log.is_none() && info.uses_identified_by_clause && user.current_auth.is_some() {
             out.extend(b" REPLACE <secret>");
         }
         if !creates && user.retain_current_password {
@@ -326,7 +365,7 @@ fn append_user_auth_info(thd: &Thd, out: &mut Vec<u8>, user: &LexUser, creates: 
 }
 
 /// `Rewriter_create_user`, `Rewriter_alter_user`
-fn rewrite_user(thd: &Thd, statement: &UserStatement, creates: bool) -> Vec<u8> {
+fn rewrite_user(thd: &Thd, statement: &UserStatement, creates: bool, consumer: Consumer) -> Vec<u8> {
     let mut out = if creates {
         b"CREATE USER ".to_vec()
     } else {
@@ -337,7 +376,7 @@ fn rewrite_user(thd: &Thd, statement: &UserStatement, creates: bool) -> Vec<u8> 
     }
     for (i, user) in statement.users.iter().enumerate() {
         out.extend(if i > 0 { &b","[..] } else { b"" });
-        append_user_auth_info(thd, &mut out, user, creates);
+        append_user_auth_info(thd, &mut out, user, creates, consumer);
     }
     if !statement.default_roles.is_empty() {
         out.extend(b" DEFAULT ROLE ");
@@ -439,7 +478,7 @@ fn rewrite_options(out: &mut Vec<u8>, limits: &UserResources, alter: &LexAlter) 
 }
 
 /// `Rewriter_grant`; the other statements about privileges have no password and stay as they are.
-fn rewrite_grant(thd: &Thd, statement: &GrantStatement) -> Option<Vec<u8>> {
+fn rewrite_grant(thd: &Thd, statement: &GrantStatement, consumer: Consumer) -> Option<Vec<u8>> {
     let mut out = b"GRANT ".to_vec();
     let ids = |users: &[LexUser]| users.iter().map(|u| account_of(thd, u)).collect::<Vec<_>>();
     let (grant, grant_as) = match statement {
@@ -490,7 +529,9 @@ fn rewrite_grant(thd: &Thd, statement: &GrantStatement) -> Option<Vec<u8>> {
     if grant.privileges.grant & GRANT_ACL != 0 {
         out.extend(b" WITH GRANT OPTION");
     }
-    append_grant_as(thd, &mut out, grant_as.as_deref());
+    // What a global privilege takes along of the restrictions of who gives it is no more to be seen on a replica.
+    let adds_grantor = matches!(consumer, BinLog(_)) && db.is_none() && GLOBAL.partial_revokes.get();
+    append_grant_as(thd, &mut out, grant_as.as_deref(), adds_grantor);
     Some(out)
 }
 
@@ -536,11 +577,18 @@ fn append_privileges(thd: &Thd, out: &mut Vec<u8>, grant: &GrantPrivileges) {
     }
 }
 
-/// `AS user WITH ROLE ...`
-fn append_grant_as(thd: &Thd, out: &mut Vec<u8>, given: Option<&GrantAs>) {
-    let Some(given) = given else { return };
-    let roles: Vec<_> = given.role_list.iter().map(|u| account_of(thd, u)).collect();
-    let (user, role_type) = (account_of(thd, &given.user), &given.role_type);
+/// `AS user WITH ROLE ...`, as it was given or, if `adds_grantor`, with the session's account and roles
+fn append_grant_as(thd: &Thd, out: &mut Vec<u8>, given: Option<&GrantAs>, adds_grantor: bool) {
+    let ctx = &thd.security_ctx;
+    let (user, role_type, roles) = match given {
+        Some(given) => {
+            let roles: Vec<_> = given.role_list.iter().map(|u| account_of(thd, u)).collect();
+            (account_of(thd, &given.user), &given.role_type, roles)
+        }
+        None if adds_grantor && ctx.active_roles.is_empty() => (ctx.priv_id(), &RoleEnum::None, Vec::new()),
+        None if adds_grantor => (ctx.priv_id(), &RoleEnum::Name, ctx.active_roles.to_vec()),
+        None => return,
+    };
     out.extend(b" AS ");
     append_auth_id(thd, out, &user);
     out.extend(b" WITH ROLE ");

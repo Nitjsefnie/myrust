@@ -5,20 +5,22 @@
 //! Where transactions begin and end: BEGIN, COMMIT, ROLLBACK and savepoints, the end of each statement, and what DDL does to the
 //! transaction it meets. What the engines do is `handler::transaction`.
 
+use crate::decide_logging_format::KnownEngine;
 use crate::lock::check_readonly;
 use crate::lock_tables::unlock_locked_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::xa::{check_in_xa, note_rollback};
-use binlog::rpl_gtid_state;
+use binlog::{rpl_gtid_state, session_log};
 use binlog_event::gtid::OwnedGtid;
 use dd::DictionaryClient;
-use errors::{ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, ER_SP_DOES_NOT_EXIST, ER_WARNING_NOT_COMPLETE_ROLLBACK};
+use errors::*;
 use handler::*;
 use parser::{Statement, TableType};
 use session::query_options::{OPTION_BEGIN, OPTION_TABLE_LOCK};
 use session::sys_vars_hooks::register_update;
 use session::{
-    KilledState, Reported, SERVER_STATUS_IN_TRANS, SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Sqlcom, Thd,
+    CREATED_TEMP_TABLE, DROPPED_TEMP_TABLE, KilledState, Reported, SERVER_STATUS_IN_TRANS,
+    SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Sqlcom, Thd,
 };
 
 /// `MYSQL_START_TRANS_OPT_…`
@@ -32,11 +34,15 @@ pub fn init() {
         trans_commit_stmt(thd)?;
         trans_commit(thd)
     });
+    crate::statement_log::init();
 }
 
-/// `m_unsafe_rollback_flags` of the transaction: a table without transactions was changed in it.
+/// `m_unsafe_rollback_flags` of the transaction: a table without transactions was changed in it, and with the bits above that temporary tables were made
+/// or dropped.
 #[derive(Default)]
-struct UnsafeRollback(bool);
+struct UnsafeRollback(u8);
+
+const MODIFIED_NON_TRANS_TABLE: u8 = 4;
 
 impl Slot for UnsafeRollback {}
 
@@ -58,12 +64,10 @@ pub(crate) fn commit_or_rollback_of_xa(thd: &mut Thd, commits: bool) -> Result<(
 
 fn leave_transaction(thd: &mut Thd) {
     thd.variables.option_bits &= !OPTION_BEGIN;
-    *thd.slot() = UnsafeRollback(false);
+    *thd.slot() = UnsafeRollback(0);
 }
 
 /// `ha_commit_trans`: the statement, or with `all` the transaction, stays. If it cannot, it is gone.
-///
-/// shortcut: one phase, in every engine for itself, until there is a log that needs two.
 fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     if thd.in_sub_stmt != 0 {
         return if all { trans_check_state(thd) } else { Ok(()) };
@@ -72,7 +76,10 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     let is_real_trans = all || !trx.is_active(true);
     let mut result = Ok(());
     let mut lock = None;
-    if trx.rw_ha_count(all) > 0 && is_real_trans {
+    let changed = trx.rw_ha_count(all);
+    let logs = session_log::logs(thd);
+    // What only the log has to write changes no table that others see.
+    if changed > usize::from(logs) && is_real_trans {
         // `FLUSH TABLES WITH READ LOCK` keeps commits off.
         let ix = MdlType::IntentionExclusive;
         let request = MdlRequest::new(Namespace::Commit, "", "", ix, MdlDuration::Explicit);
@@ -82,10 +89,20 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
             result = check_readonly(thd);
         }
     }
-    if is_real_trans && result.is_ok() {
+    if is_real_trans && result.is_ok() && !logs {
         result = rpl_gtid_state::save_owned_gtid(thd);
     }
-    let result = result.and_then(|()| ha_commit_low(thd, all));
+    let result = result.and_then(|()| match logs {
+        true => {
+            // The log and an engine: the number tells after a crash whether the transaction is in the log.
+            let xid = (is_real_trans && thd.slot::<TransactionCtx>().rw_ha_count(all) > 1).then_some(thd.query_id);
+            if xid.is_some() {
+                ha_prepare_low(thd, all)?;
+            }
+            session_log::commit(thd, all, xid, |thd| ha_commit_low(thd, all))
+        }
+        false => ha_commit_low(thd, all),
+    });
     if result.is_err() {
         let _ = ha_rollback_trans(thd, all);
     }
@@ -94,6 +111,7 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     }
     if is_real_trans {
         thd.slot::<TransactionCtx>().cleanup();
+        *thd.slot() = KnownEngine::default();
         rpl_gtid_state::update_on_end(thd, result.is_ok());
         thd.end_transaction_psi(result.is_ok());
     }
@@ -106,7 +124,7 @@ fn ha_rollback_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
         return if all { trans_check_state(thd) } else { Ok(()) };
     }
     let is_real_trans = all || !thd.slot::<TransactionCtx>().is_active(true);
-    let result = ha_rollback_low(thd, all);
+    let result = ha_rollback_low(thd, all).and(session_log::rollback(thd, all));
     let trx = thd.slot::<TransactionCtx>();
     if is_real_trans {
         trx.cleanup();
@@ -115,13 +133,43 @@ fn ha_rollback_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
         trx.rollback_request = false;
     }
     if is_real_trans {
+        *thd.slot() = KnownEngine::default();
         rpl_gtid_state::update_on_end(thd, false);
         thd.end_transaction_psi(false);
     }
-    if is_real_trans && thd.slot::<UnsafeRollback>().0 && thd.shared.killed() != KilledState::KillConnection {
-        thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
+    if is_real_trans && thd.shared.killed() != KilledState::KillConnection {
+        push_unsafe_rollback_warnings(thd);
     }
     result
+}
+
+fn push_unsafe_rollback_warnings(thd: &mut Thd) {
+    let flags = thd.slot::<UnsafeRollback>().0;
+    for (flag, code) in [
+        (MODIFIED_NON_TRANS_TABLE, ER_WARNING_NOT_COMPLETE_ROLLBACK),
+        (
+            CREATED_TEMP_TABLE,
+            ER_WARNING_NOT_COMPLETE_ROLLBACK_WITH_CREATED_TEMP_TABLE,
+        ),
+        (
+            DROPPED_TEMP_TABLE,
+            ER_WARNING_NOT_COMPLETE_ROLLBACK_WITH_DROPPED_TEMP_TABLE,
+        ),
+    ] {
+        if flags & flag != 0 {
+            thd.push_warning(Severity::Warning, code, &[]);
+        }
+    }
+}
+
+/// `mysql_bin_log.commit` within a statement: what it has written so far beside the transaction is one of its own.
+pub(crate) fn commit_log(thd: &mut Thd) -> Result<(), Reported> {
+    let is_anonymous = thd.owned_gtid == OwnedGtid::Anonymous;
+    session_log::commit_statement_cache(thd)?;
+    if !is_anonymous {
+        rpl_gtid_state::update_on_end(thd, true);
+    }
+    Ok(())
 }
 
 /// `trans_begin`: what is open is committed.
@@ -210,8 +258,9 @@ pub fn trans_rollback_implicit(thd: &mut Thd) -> Result<(), Reported> {
 }
 
 fn merge_unsafe_rollback_flags(thd: &mut Thd) {
-    let stmt = thd.cannot_safely_rollback_stmt;
-    thd.slot::<UnsafeRollback>().0 |= stmt;
+    let changed = u8::from(thd.cannot_safely_rollback_stmt) * MODIFIED_NON_TRANS_TABLE;
+    let temporary = thd.temp_tables_stmt;
+    thd.slot::<UnsafeRollback>().0 |= changed | temporary;
 }
 
 /// `trans_commit_stmt`
@@ -274,9 +323,7 @@ pub fn trans_rollback_to_savepoint(thd: &mut Thd, name: &str) -> Result<(), Repo
     if let Some(locker) = &mut thd.transaction_psi {
         locker.inc_rollback_to_savepoint();
     }
-    if thd.slot::<UnsafeRollback>().0 {
-        thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
-    }
+    push_unsafe_rollback_warnings(thd);
     if ha_rollback_to_savepoint_can_release_mdl(thd)
         && let Some(mdl) = thd.slot::<TransactionCtx>().mdl_savepoint(name)
     {
@@ -355,7 +402,9 @@ pub fn statement_ends<T>(thd: &mut Thd, result: Result<T, Reported>) -> Result<T
     if thd.in_sub_stmt != 0 {
         return result;
     }
+    let logged = session_log::statement_ends(thd);
     let checked = result.and_then(|value| {
+        logged?;
         thd.check_killed()?;
         thd.check_error()?;
         Ok(value)
@@ -378,6 +427,7 @@ pub fn after_statement(
     if thd.in_sub_stmt != 0 {
         return result;
     }
+    session_log::forget_accessed_dbs(thd);
     let mut result = result;
     if thd.slot::<TransactionCtx>().rollback_request {
         note_rollback(thd);

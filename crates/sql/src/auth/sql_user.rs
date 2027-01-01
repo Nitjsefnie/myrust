@@ -234,7 +234,7 @@ fn verify_password_history(
     }
     let table = tables.get(AclTable::PasswordHistory);
     let day = |year, month, day| mysys::my_time::calc_daynr(year, month, day);
-    let now = thd.time_zone().gmt_sec_to_TIME(thd.query_start_in_secs());
+    let now = thd.time_zone().gmt_sec_to_TIME(thd.query_start_timeval_trunc(6).tv_sec);
     let today = day(now.year, now.month, now.day);
     let (mut count, mut too_old, mut is_used) = (0, Vec::new(), false);
     // The newest comes first.
@@ -739,6 +739,7 @@ pub fn change_password(
         thd.security_ctx.password_expired = false;
     }
     plugins::forget_password(Some((&id.user, &id.host)));
+    crate::statement_log::write_set_password(thd, &id, retain_current_password)?;
     Ok(made_up)
 }
 

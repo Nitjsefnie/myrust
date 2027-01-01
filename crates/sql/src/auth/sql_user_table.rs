@@ -35,6 +35,10 @@ pub enum AclTable {
 use AclTable::*;
 
 /// With the number of their columns
+pub(crate) fn is_acl_table(name: &str) -> bool {
+    ACL_TABLES.iter().any(|(_, table, _)| *table == name)
+}
+
 const ACL_TABLES: [(AclTable, &str, usize); 10] = [
     (User, "user", 51),
     (Db, "db", 22),
@@ -331,6 +335,14 @@ impl GrantTables {
 
     /// What is in memory of these accounts is read again.
     pub fn refresh(&mut self, thd: &mut Thd, acl: &mut AclCaches, ids: &[AuthId]) -> Result<(), Reported> {
+        // The times of the rows are no part of what the statement does.
+        let zone_used = thd.time_zone_used;
+        let done = self.read_again(thd, acl, ids);
+        thd.time_zone_used = zone_used;
+        done
+    }
+
+    fn read_again(&mut self, thd: &mut Thd, acl: &mut AclCaches, ids: &[AuthId]) -> Result<(), Reported> {
         for id in ids {
             let old = acl.find_user(id).cloned();
             forget_account(acl, id);

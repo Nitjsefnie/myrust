@@ -954,6 +954,7 @@ fn mysql_alter_table(
         share: listed.share.clone(),
         tmp_table_def: listed.tmp_table_def.clone(),
         table: Some(open),
+        binlog_drop: listed.binlog_drop,
     };
     let own_ = Some(&mut own);
     let altered = alter_open_table(thd, table, new_name, create_info, alter_info, items, flags, own_);

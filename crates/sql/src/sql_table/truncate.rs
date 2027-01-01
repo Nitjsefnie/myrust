@@ -7,10 +7,11 @@ use super::build_table_filename;
 use super::create::create_temporary_table;
 use super::drop::drop_temporary_table;
 use super::like::without_engine_data;
-use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, open_as, table_storage_engine};
+use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, note_atomicity, open_as, table_storage_engine};
 use crate::lock::lock_table_names;
 use crate::sql_alter::HA_LEX_CREATE_TMP_TABLE;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
+use crate::statement_log;
 use crate::table::{TableName, table_name};
 use dd::{AbstractTable, DictionaryClient, Table};
 use errors::*;
@@ -24,6 +25,9 @@ use std::sync::Arc;
 pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported> {
     let name = table_name(thd, ident)?;
     if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
+        if !statement_log::logs_temporary(thd) {
+            statement_log::is_not_logged(thd);
+        }
         let result = truncate_temporary(thd, &name, place);
         return super::create::end_statement(thd, result);
     }
@@ -69,6 +73,7 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
             Ok(()) => ha_create_table(thd, &path, &name.db, &info, &hton, &mut new),
         }
     } else {
+        note_atomicity(thd, &hton);
         handler_truncate(thd, &name.db, &path, &hton, &def, &mut new)
     };
     if result.is_ok() {
@@ -90,17 +95,16 @@ fn truncate_temporary(thd: &mut Thd, name: &TableName, place: usize) -> Result<(
     }
     let mut def = thd.slot::<TemporaryTables>().tables[place].tmp_table_def.clone();
     without_engine_data(&mut def);
-    let path = thd.slot::<TemporaryTables>().tables[place]
-        .share
-        .normalized_path
-        .clone();
+    let old = &thd.slot::<TemporaryTables>().tables[place];
+    let (path, binlog_drop) = (old.share.normalized_path.clone(), old.binlog_drop);
     drop_temporary_table(thd, name);
     let info = HaCreateInfo {
         db_type: Some(hton.clone()),
         options: HA_LEX_CREATE_TMP_TABLE,
         ..HaCreateInfo::default()
     };
-    let made = create_temporary_table(thd, name, &path, &info, &hton, def)?;
+    let mut made = create_temporary_table(thd, name, &path, &info, &hton, def)?;
+    made.binlog_drop = binlog_drop;
     thd.slot::<TemporaryTables>().tables.insert(place, made);
     Ok(())
 }

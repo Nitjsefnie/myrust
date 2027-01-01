@@ -14,6 +14,7 @@ use binlog_event::gtid::{GtidSpecification, OwnedGtid};
 use errors::Arg;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -246,6 +247,28 @@ pub trait InternalErrorHandler {
 /// A part of a session that belongs to a higher crate (open tables, transaction, prepared statements), found by its type.
 pub trait Slot: Any + Default {}
 
+/// A type's number is a hash already.
+#[derive(Default)]
+struct TypeIdHasher(u64);
+
+impl Hasher for TypeIdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes
+            .iter()
+            .for_each(|b| self.0 = self.0.rotate_left(8) ^ u64::from(*b));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// Bits of [`Thd::temp_tables_stmt`]
+pub const CREATED_TEMP_TABLE: u8 = 1;
+pub const DROPPED_TEMP_TABLE: u8 = 2;
+
 /// `THD`
 pub struct Thd {
     pub variables: SystemVariables,
@@ -253,7 +276,7 @@ pub struct Thd {
     /// The last one is the current one: a handler of a stored program works in one of its own.
     da: Vec<DiagnosticsArea>,
     handlers: Vec<Box<dyn InternalErrorHandler>>,
-    slots: HashMap<TypeId, Box<dyn Any>>,
+    slots: HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<TypeIdHasher>>,
     /// `lc_messages`, as the short name of `errors::LANGUAGES`.
     pub message_language: &'static str,
     pub security_ctx: SecurityContext,
@@ -333,8 +356,17 @@ pub struct Thd {
     pub prelocked: bool,
     /// `get_transaction()->cannot_safely_rollback(STMT)`: the statement has changed a table without transactions.
     pub cannot_safely_rollback_stmt: bool,
+    /// `mark_created_temp_table`, `mark_dropped_temp_table`: what the statement has done that no rollback undoes
+    pub temp_tables_stmt: u8,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
     pub strict_error_handler: bool,
+    /// The statement has asked for the time zone, and for more of the time than seconds: the binary log tells them to the replica.
+    pub time_zone_used: bool,
+    pub query_start_usec_used: bool,
+    /// The statement has to do with what only this session has: temporary tables, its number.
+    pub thread_specific_used: bool,
+    /// The tables that an UPDATE changes, as bits by their place: a replica decides by it what it filters.
+    pub table_map_for_update: u64,
     /// `m_skip_readonly_check`: the server writes its own tables, whatever `read_only` says.
     pub skip_readonly_check: bool,
     /// The `CLIENT_…` flags of the connection; 0 without one.
@@ -342,6 +374,8 @@ pub struct Thd {
     /// `variables.gtid_next` as the text there says it, but for the end of a transaction with an assigned one.
     pub gtid_next: GtidSpecification,
     pub owned_gtid: OwnedGtid,
+    /// The server where the changes of the session come from: this one, or the source of a replica
+    pub server_id: u32,
     /// `m_connection_attributes`: names and values, each with its length before it.
     pub connection_attributes: Vec<u8>,
 }
@@ -433,7 +467,7 @@ impl Thd {
             shared,
             da: vec![DiagnosticsArea::default()],
             handlers: Vec::new(),
-            slots: HashMap::new(),
+            slots: HashMap::default(),
             security_ctx: SecurityContext::default(),
             system_thread: ThreadType::NonSystem,
             server_status: SERVER_STATUS_AUTOCOMMIT,
@@ -478,11 +512,17 @@ impl Thd {
             under_lock_tables: false,
             prelocked: false,
             cannot_safely_rollback_stmt: false,
+            temp_tables_stmt: 0,
             strict_error_handler: false,
             skip_readonly_check: false,
+            time_zone_used: false,
+            query_start_usec_used: false,
+            thread_specific_used: false,
+            table_map_for_update: 0,
             client_capabilities: 0,
             gtid_next: GtidSpecification::default(),
             owned_gtid: OwnedGtid::None,
+            server_id: crate::GLOBAL.server_id.get() as u32,
             connection_attributes: Vec::new(),
             variables,
         }
@@ -733,6 +773,9 @@ impl Thd {
         self.is_fatal_error = false;
         self.row_counts_before = (self.sent_row_count, self.examined_row_count);
         self.rewritten_query = None;
+        (self.time_zone_used, self.query_start_usec_used) = (false, false);
+        self.thread_specific_used = false;
+        self.table_map_for_update = 0;
         self.server_status &= !SERVER_STATUS_CLEAR_SET;
         let da = self.da();
         da.reset_status();
@@ -788,6 +831,7 @@ impl Thd {
         self.arg_of_last_insert_id_function = false;
         // Of `Transaction_ctx`, for the statement.
         self.cannot_safely_rollback_stmt = false;
+        self.temp_tables_stmt = 0;
     }
 
     /// Lets the process list and KILL know who the session is, after `security_ctx` changed.
@@ -829,14 +873,21 @@ impl Thd {
 
     /// Takes the part out, to use it beside `&mut Thd`; `put_slot` brings it back.
     pub fn take_slot<T: Slot>(&mut self) -> T {
-        self.slots
-            .remove(&TypeId::of::<T>())
-            .and_then(|b| b.downcast().ok())
-            .map_or_else(T::default, |b| *b)
+        *self.take_slot_box()
     }
 
     pub fn put_slot<T: Slot>(&mut self, value: T) {
-        self.slots.insert(TypeId::of::<T>(), Box::new(value));
+        self.put_slot_box(Box::new(value));
+    }
+
+    /// The same for what is done with each row: the part stays where it is in memory.
+    pub fn take_slot_box<T: Slot>(&mut self) -> Box<T> {
+        let taken = self.slots.remove(&TypeId::of::<T>());
+        taken.and_then(|b| b.downcast().ok()).unwrap_or_default()
+    }
+
+    pub fn put_slot_box<T: Slot>(&mut self, value: Box<T>) {
+        self.slots.insert(TypeId::of::<T>(), value);
     }
 }
 

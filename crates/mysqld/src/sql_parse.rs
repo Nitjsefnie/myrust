@@ -190,6 +190,9 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
     protocol.send_statement_status(thd);
     thd.end_statement_psi();
     log_slow_statement(thd);
+    if binlog::binlog::is_aborting() {
+        std::process::abort();
+    }
     thd.set_query(None);
     thd.shared.set_command(Com::Sleep);
     thd.leave_stage();

@@ -52,6 +52,7 @@ pub const HA_CREATE_USED_AUTOEXTEND_SIZE: u64 = 1 << 35;
 
 /// `HA_LEX_CREATE_TMP_TABLE` in `HaCreateInfo::options`
 pub const HA_LEX_CREATE_TMP_TABLE: u32 = 1;
+pub const HA_LEX_CREATE_IF_NOT_EXISTS: u32 = 2;
 
 // `Alter_info::Alter_info_flag`
 pub const ALTER_ADD_COLUMN: u64 = 1;

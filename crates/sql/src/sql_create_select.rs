@@ -4,12 +4,16 @@
 
 //! CREATE TABLE ... SELECT: the columns of a query become those of the table, and its rows the table's.
 
+use crate::decide_logging_format::{
+    UNSAFE_CREATE_IGNORE_SELECT, UNSAFE_CREATE_REPLACE_SELECT, UNSAFE_CREATE_SELECT_AUTOINC,
+};
 use crate::error_handler::IgnoreErrorHandler;
 use crate::sql_alter::{AlterInfo, CreateInfo};
 use crate::sql_base::{OpenedTable, open_table, tdc_remove_table};
 use crate::sql_data_change::{CopyInfo, Duplicates};
 use crate::sql_insert::{InsertTarget, insert_query};
 use crate::sql_table::{self, DropTables, mysql_create_table};
+use crate::statement_log;
 use crate::table::TableName;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use crate::value_generator::StatementItems;
@@ -56,6 +60,11 @@ impl CreateSelect<'_> {
             tables: &mut tables,
             lex: &mut lex,
         };
+        if r.lex.ignore {
+            r.lex.binlog_stmt_flags |= UNSAFE_CREATE_IGNORE_SELECT;
+        } else if self.on_duplicate == OnDuplicate::ReplaceDup {
+            r.lex.binlog_stmt_flags |= UNSAFE_CREATE_REPLACE_SELECT;
+        }
         let block = r.new_top_level_query()?;
         let mut pc = ParseContext::new(block);
         r.contextualize_query(&mut pc, query)?;
@@ -111,6 +120,7 @@ impl CreateSelect<'_> {
             }
             r.thd
                 .push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &[name.into()]);
+            statement_log::is_not_logged(r.thd);
             return Ok(true);
         }
         for &t in &r.lex.query_tables {
@@ -157,6 +167,9 @@ impl CreateSelect<'_> {
         if field_count < fields.len() {
             return Err(r.thd.my_error(ER_WRONG_VALUE_COUNT_ON_ROW, &[1.into()]));
         }
+        if share.found_next_number_field.is_some() {
+            r.lex.binlog_stmt_flags |= UNSAFE_CREATE_SELECT_AUTOINC;
+        }
         let table_fields = &share.fields[field_count - fields.len()..];
         if let Some(field) = table_fields
             .iter()
@@ -167,6 +180,7 @@ impl CreateSelect<'_> {
         }
         let columns: Vec<u16> = table_fields[..fields.len()].iter().map(|f| f.field_index).collect();
         lock_tables(r)?;
+        statement_log::write_create_select(r.thd, &mut r.tables[id], self.create_info)?;
         r.optimize_expression(unit)?;
         let duplicates = match self.on_duplicate {
             OnDuplicate::ReplaceDup => Duplicates::Replace,

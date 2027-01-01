@@ -5,6 +5,10 @@
 
 use super::{append_identifier, empty_string};
 use crate::auth::precheck;
+use crate::sql_alter::{
+    CreateInfo, HA_CREATE_USED_AUTOEXTEND_SIZE, HA_CREATE_USED_DEFAULT_CHARSET, HA_CREATE_USED_ENGINE,
+    HA_LEX_CREATE_IF_NOT_EXISTS,
+};
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
 use crate::sql_parse::Command;
 use crate::sql_view::resolve_view;
@@ -45,7 +49,7 @@ pub fn show_create(command: Command, ident: &TableIdent, only_view: bool) -> Res
         let args = [(&name.db).into(), (&name.table_name).into(), "VIEW".into()];
         Err(thd.my_error(ER_WRONG_OBJECT, &args))
     } else {
-        store_create_info(thd, &mut table, false, true)
+        store_create_info(thd, &mut table, None)
     };
     close_table(thd, table);
     let text = created?;
@@ -507,13 +511,9 @@ fn is_encrypted(encrypt_type: &[u8]) -> bool {
     !encrypt_type.is_empty() && !encrypt_type.eq_ignore_ascii_case(b"n")
 }
 
-/// `store_create_info`: the CREATE TABLE statement. `for_show_create_stmt`: a generated invisible primary key may be left out.
-pub fn store_create_info(
-    thd: &mut Thd,
-    table: &mut Table,
-    show_database: bool,
-    for_show_create_stmt: bool,
-) -> Result<Vec<u8>, Reported> {
+/// `store_create_info`: the CREATE TABLE statement. `for_log`: it is not for SHOW but for the log, which gets what this statement has made, and of the engine
+/// and the character set only what it has named.
+pub fn store_create_info(thd: &mut Thd, table: &mut Table, for_log: Option<&CreateInfo>) -> Result<Vec<u8>, Reported> {
     let share = table.share.clone();
     let own;
     let def: &dd::Table = match find_temporary_table(thd, &share.db, &share.table_name) {
@@ -534,13 +534,16 @@ pub fn store_create_info(
     } else {
         "CREATE TABLE "
     });
-    if show_database && thd.db().is_none_or(|db| **db != *share.db.as_bytes()) {
+    if for_log.is_some_and(|info| info.info.options & HA_LEX_CREATE_IF_NOT_EXISTS != 0) {
+        out.text("IF NOT EXISTS ");
+    }
+    if for_log.is_some() && thd.db().is_none_or(|db| **db != *share.db.as_bytes()) {
         append_identifier(thd, &mut out, share.db.as_bytes());
         out.push(b'.');
     }
     append_identifier(thd, &mut out, share.table_name.as_bytes());
     out.text(" (\n");
-    let skip_gipk = for_show_create_stmt
+    let skip_gipk = for_log.is_none()
         && has_generated_invisible_primary_key(&share)
         && !thd.variables.show_gipk_in_create_table_and_information_schema;
     let shown = share.fields.iter().skip(skip_gipk.into());
@@ -565,8 +568,11 @@ pub fn store_create_info(
         }
     }
     out.text("\n)");
+    if for_log.is_some_and(|i| i.select_field_count > 0 && i.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL != 0) {
+        out.text(" START TRANSACTION");
+    }
     if thd.variables.sql_mode & MODE_ANSI == 0 {
-        append_table_options(thd, &mut out, table, def, skip_gipk)?;
+        append_table_options(thd, &mut out, table, def, (skip_gipk, for_log))?;
         if let Some(info) = &share.part_info {
             out.extend(crate::sql_partition::show_partitioning(thd, info));
         }
@@ -586,9 +592,10 @@ fn append_table_options(
     out: &mut Vec<u8>,
     table: &mut Table,
     def: &dd::Table,
-    skip_gipk: bool,
+    (skip_gipk, for_log): (bool, Option<&CreateInfo>),
 ) -> Result<(), Reported> {
     let share = table.share.clone();
+    let names = |what| for_log.is_none_or(|info| info.uses(what));
     let is_temporary = share.tmp_table != TmpTableType::NoTmpTable;
     let explicit = is_temporary || def.options.get_bool("explicit_tablespace").unwrap_or(false);
     let tablespace = share.tablespace.as_ref().filter(|_| explicit);
@@ -606,11 +613,13 @@ fn append_table_options(
         });
         out.text(" */");
     }
-    if !is_temporary && share.autoextend_size > 0 {
+    if !is_temporary && share.autoextend_size > 0 && names(HA_CREATE_USED_AUTOEXTEND_SIZE) {
         out.text(&format!(" /*!80023 AUTOEXTEND_SIZE={} */", share.autoextend_size));
     }
-    out.text(" ENGINE=");
-    out.text(table.file.table_type());
+    if names(HA_CREATE_USED_ENGINE) {
+        out.text(" ENGINE=");
+        out.text(table.file.table_type());
+    }
     if share.found_next_number_field.is_some() && !skip_gipk {
         // `update_create_info` of the engines
         if let Err(error) = table.info(thd, HA_STATUS_AUTO) {
@@ -619,9 +628,11 @@ fn append_table_options(
         let next = table.file.stats().auto_increment_value;
         append_number(out, "AUTO_INCREMENT", if next > 1 { next } else { 0 });
     }
-    out.text(" DEFAULT CHARSET=");
-    out.text(share.table_charset.csname);
-    append_collation(out, share.table_charset, " COLLATE=");
+    if names(HA_CREATE_USED_DEFAULT_CHARSET) {
+        out.text(" DEFAULT CHARSET=");
+        out.text(share.table_charset.csname);
+        append_collation(out, share.table_charset, " COLLATE=");
+    }
     append_number(out, "MIN_ROWS", share.min_rows);
     append_number(out, "MAX_ROWS", share.max_rows);
     append_number(out, "AVG_ROW_LENGTH", share.avg_row_length.into());
@@ -693,7 +704,7 @@ fn append_table_options(
     if !share.engine_attribute.is_empty() {
         // Written again from its value, as MySQL does.
         let text = match Json::parse(&share.engine_attribute) {
-            Some(json @ Json::Object(_)) => json.to_text(),
+            Some(json @ Json::Object(_)) if for_log.is_none() => json.to_text(),
             _ => share.engine_attribute.clone(),
         };
         if text != b"{}" {

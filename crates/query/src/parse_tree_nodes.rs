@@ -812,6 +812,7 @@ impl Resolver<'_> {
 
     /// `PT_limit_clause`
     pub fn contextualize_limit(&mut self, pc: &mut ParseContext, node: PtLimitClause) -> Result<(), Reported> {
+        let uses = self.lex.sp_variable_uses.len();
         let mut offset = None;
         let mut opt_offset = node.opt_offset;
         if node.is_offset_first
@@ -823,6 +824,9 @@ impl Resolver<'_> {
         if let Some(o) = opt_offset {
             offset = Some(self.itemize(pc, o)?);
         }
+        self.lex.sp_variable_uses[uses..]
+            .iter_mut()
+            .for_each(|u| u.is_limit = true);
         self.lex[pc.select].select_limit = Some(limit);
         self.lex[pc.select].offset_limit = offset;
         self.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_LIMIT;
