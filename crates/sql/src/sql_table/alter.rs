@@ -5,9 +5,10 @@
 //! ALTER TABLE, CREATE INDEX and DROP INDEX: a new table that takes over the rows, or a new description of the same one.
 
 use super::create::{
-    check_constraint_names, check_engine, end_statement, prepare_check_constraints, promote_first_timestamp_column,
-    table_definition,
+    check_constraint_names, check_engine, create_temporary_table, end_statement, prepare_check_constraints,
+    prepare_encryption, promote_first_timestamp_column, table_definition, temporary_path,
 };
+use super::drop::delete_temporary_table;
 use super::foreign_key::{
     AlteredColumns, AlteredTable, adjust_fk_children_after_parent_def_change, adjust_fk_children_after_parent_rename,
     check_fk_children_after_parent_def_change, fk_check_copy_alter_table, rename_parent,
@@ -21,7 +22,9 @@ use crate::handler::*;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::lock_tables::check_is_locked;
 use crate::sql_alter::*;
-use crate::sql_base::{OpenedTable, close_table, find_temporary_table, log_table, open_table};
+use crate::sql_base::{
+    OpenedTable, TemporaryTable, TemporaryTables, close_table, find_temporary_table, log_table, open_table,
+};
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_parent_fk_ref, close_fk_tables, fill_foreign_keys};
 use crate::sql_partition_alter::*;
@@ -40,7 +43,7 @@ use parser::{
     PtAlterTableStmt, PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt, PtExprKind,
 };
 use query::same_table_name;
-use session::sql_mode::MODE_NO_AUTO_VALUE_ON_ZERO;
+use session::sql_mode::{MODE_NO_AUTO_VALUE_ON_ZERO, MODE_NO_ENGINE_SUBSTITUTION};
 use session::stages::stage_copy_to_tmp_table;
 use session::{CheckFields, Reported, Severity, Thd};
 use std::sync::Arc;
@@ -198,7 +201,8 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             | ALTER_RENAME
             | ALTER_OPTIONS
             | ALTER_CHANGE_COLUMN_DEFAULT)
-        != 0;
+        != 0
+        && find_temporary_table(thd, &name.db, &name.table_name).is_none();
     let to = new_name.clone();
     create_info.partition_change = partition_change;
     let altered = mysql_alter_table(thd, &name, new_name, create_info, info, items, stmt.flags).and_then(|copied| {
@@ -881,9 +885,49 @@ fn is_description_only(old: &Table, new: &Table) -> bool {
 }
 
 /// `mysql_alter_table`: the number of rows that were copied; `None` if the table only got another name.
+fn mysql_alter_table(
+    thd: &mut Thd,
+    table: &TableName,
+    new_name: Option<TableName>,
+    create_info: CreateInfo,
+    alter_info: AlterInfo,
+    items: StatementItems,
+    flags: AlterFlags,
+) -> Result<Option<u64>, Reported> {
+    let Some(place) = find_temporary_table(thd, &table.db, &table.table_name) else {
+        return alter_open_table(thd, table, new_name, create_info, alter_info, items, flags, None);
+    };
+    let listed = &mut thd.slot::<TemporaryTables>().tables[place];
+    let Some(open) = listed.table.take() else {
+        return Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&table.table_name).into()]));
+    };
+    let mut own = TemporaryTable {
+        share: listed.share.clone(),
+        tmp_table_def: listed.tmp_table_def.clone(),
+        table: Some(open),
+    };
+    let own_ = Some(&mut own);
+    let altered = alter_open_table(thd, table, new_name, create_info, alter_info, items, flags, own_);
+    if let Some(open) = &mut own.table {
+        let _ = open.ha_reset();
+        open.reset();
+    }
+    let tables = &mut thd.slot::<TemporaryTables>().tables;
+    match altered {
+        Ok(_) => {
+            tables.remove(place);
+            tables.insert(0, own);
+        }
+        Err(_) => tables[place].table = own.table,
+    }
+    altered
+}
+
+/// The same, of a temporary table if one is given, in whose place its new version is afterwards.
 /// Engines without transactions are not asked what they can do in place: their tables are copied where more than the description
 /// changes.
-fn mysql_alter_table(
+#[allow(clippy::too_many_arguments)]
+fn alter_open_table(
     thd: &mut Thd,
     table: &TableName,
     new_name: Option<TableName>,
@@ -891,7 +935,9 @@ fn mysql_alter_table(
     mut alter_info: AlterInfo,
     mut items: StatementItems,
     flags: AlterFlags,
+    mut temporary: Option<&mut TemporaryTable>,
 ) -> Result<Option<u64>, Reported> {
+    let is_temporary = temporary.is_some();
     check_alter(thd, table, &create_info, &alter_info, &flags)?;
     // The files of a table stay where they are.
     let moved = [
@@ -907,44 +953,54 @@ fn mysql_alter_table(
     if is_renamed {
         names.push(target.clone());
     }
-    if find_temporary_table(thd, &table.db, &table.table_name).is_some() {
-        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["ALTER TABLE of a temporary table".into()]));
+    if is_temporary {
+        create_info.info.options |= HA_LEX_CREATE_TMP_TABLE;
+    } else {
+        lock_table_names(thd, &names, true, false)?;
     }
-    lock_table_names(thd, &names, true, false)?;
     let parents = alter_info.key_list.iter().filter_map(|key| key.foreign.as_ref());
     let parents = parents.map(|fk| TableName {
         db: fk.ref_db.clone(),
         table_name: fk.ref_table.clone(),
     });
     let parents: Vec<TableName> = parents.collect();
-    for parent in parents
-        .iter()
-        .filter(|p| !names.iter().any(|n| n.is(&p.db, &p.table_name)))
-    {
-        check_is_locked(thd, parent)?;
-    }
-    lock_fk_tables(thd, &names, parents.clone())?;
-    let db_and_name = [(&table.db).into(), (&table.table_name).into()];
-    let old = match DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)? {
-        Some(AbstractTable::Table(def)) => {
-            let mut def = Table::clone(&def);
-            def.sort_constraints();
-            Arc::new(def)
+    if !is_temporary {
+        for parent in parents
+            .iter()
+            .filter(|p| !names.iter().any(|n| n.is(&p.db, &p.table_name)))
+        {
+            check_is_locked(thd, parent)?;
         }
+        lock_fk_tables(thd, &names, parents.clone())?;
+    }
+    let db_and_name = [(&table.db).into(), (&table.table_name).into()];
+    let sorted = |mut def: Table| {
+        def.sort_constraints();
+        Arc::new(def)
+    };
+    let found = match &temporary {
+        Some(own) => Some(AbstractTable::Table(Arc::new(own.tmp_table_def.clone()))),
+        None => DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)?,
+    };
+    let old = match found {
+        Some(AbstractTable::Table(def)) => sorted(Table::clone(&def)),
         Some(AbstractTable::View(_)) => {
             let args = [(&table.db).into(), (&table.table_name).into(), "BASE TABLE".into()];
             return Err(thd.my_error(ER_WRONG_OBJECT, &args));
         }
         None => return Err(thd.my_error(ER_NO_SUCH_TABLE, &db_and_name)),
     };
-    if is_renamed && DictionaryClient::acquire_abstract_table(thd, &target.db, &target.table_name)?.is_some() {
+    if is_renamed && super::create::table_exists(thd, &target, is_temporary)? {
         return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&target.table_name).into()]));
     }
     for parent in &parents {
         crate::auth::precheck::check_parent(thd, parent)?;
     }
     super::rename::check_trigger_schema(thd, &old, table, &target)?;
-    let schema = DictionaryClient::acquire_schema(thd, &target.db)?.expect("its name is locked, and it was there");
+    // That of a temporary table can have been dropped since.
+    let Some(schema) = DictionaryClient::acquire_schema(thd, &target.db)? else {
+        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&target.db).into()]));
+    };
     let old_hton = table_storage_engine(thd, &old)?;
     let partition_change = create_info.partition_change.take();
     // ADD, DROP and the like answer as what an engine does in place.
@@ -952,7 +1008,9 @@ fn mysql_alter_table(
         .as_ref()
         .is_some_and(|c| !matches!(c, PartitionChange::By(_) | PartitionChange::Remove));
     let no_lock = flags.lock == Some(AlterTableLock::None);
-    if partition_change.is_none()
+    // `is_simple_rename_or_index_change`; a temporary table is copied for that too.
+    let is_simple = partition_change.is_none() && !is_temporary;
+    if is_simple
         && alter_info.flags & !(ALTER_RENAME | ALTER_KEYS_ONOFF) == 0
         && create_info.info.used_fields == 0
         && alter_info.alter_list.is_empty()
@@ -962,7 +1020,7 @@ fn mysql_alter_table(
         let args = ["LOCK=NONE/SHARED".into(), "LOCK=EXCLUSIVE".into()];
         return Err(thd.my_error(ER_ALTER_OPERATION_NOT_SUPPORTED, &args));
     }
-    if partition_change.is_none()
+    if is_simple
         && alter_info.flags & !ALTER_RENAME == 0
         && create_info.info.used_fields == 0
         && alter_info.alter_list.is_empty()
@@ -973,6 +1031,7 @@ fn mysql_alter_table(
         return Ok(None);
     }
     if let Some(enable) = alter_info.keys_onoff
+        && !is_temporary
         && alter_info.flags & !ALTER_KEYS_ONOFF == 0
         && create_info.info.used_fields == 0
     {
@@ -982,15 +1041,17 @@ fn mysql_alter_table(
     choose_engine_for_alter(thd, &mut create_info, &old_hton)?;
     let hton = create_info.hton().clone();
     let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
-    let share = open_table_def(
-        thd,
-        &old,
-        &open_as(&table.db, &table.table_name, &old_path),
-        old_hton.clone(),
-    )?;
-    let share = Arc::new(set_base_columns(thd, share)?);
+    let share = match &temporary {
+        Some(own) => own.share.clone(),
+        None => {
+            let how = open_as(&table.db, &table.table_name, &old_path);
+            let share = open_table_def(thd, &old, &how, old_hton.clone())?;
+            Arc::new(set_base_columns(thd, share)?)
+        }
+    };
     init_create_options(&mut create_info, &share, &old);
-    keep_auto_increment(thd, &mut create_info, &alter_info, &share)?;
+    let open = temporary.as_mut().and_then(|own| own.table.as_mut());
+    keep_auto_increment(thd, &mut create_info, &alter_info, &share, open)?;
     if create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET)
         && !create_info.uses(HA_CREATE_USED_DEFAULT_COLLATE)
         && create_info.info.default_table_charset == Some(strings::my_charset_utf8mb4_0900_ai_ci)
@@ -1004,6 +1065,7 @@ fn mysql_alter_table(
     check_engine(thd, &create_info)?;
     let of_old = (&table.db, &table.table_name);
     if hton.name() != old_hton.name()
+        && !is_temporary
         && !(old.foreign_keys.is_empty()
             && DictionaryClient::fetch_foreign_key_parents(thd, of_old.0, of_old.1)?.is_empty())
     {
@@ -1025,6 +1087,9 @@ fn mysql_alter_table(
     let partitioning = prep_alter_part_table(thd, &share, &hton, engine_is_set, partition_change)?;
     create_info.part_info = partitioning.info;
     alter_info.drops_lost_rows = of_partitions;
+    if is_temporary && create_info.part_info.is_some() {
+        return Err(thd.my_error(ER_PARTITION_NO_TEMPORARY, &[]));
+    }
     if create_info.part_info.is_some()
         && !DictionaryClient::fetch_foreign_key_parents(thd, &table.db, &table.table_name)?.is_empty()
     {
@@ -1057,6 +1122,9 @@ fn mysql_alter_table(
     let fk_number = highest(&mut old.foreign_keys.iter().map(|f| &f.name), "_ibfk_");
     let check_number = highest(&mut old.check_constraints.iter().map(|c| &c.name), "_chk_");
     prepare_check_constraints(thd, &target, &mut alter_info, &items, check_number)?;
+    if is_temporary {
+        prepare_encryption(thd, &schema, &mut create_info)?;
+    }
     let file = hton.create_handler(create_info.part_info.is_some());
     let mut prepare = Prepare {
         db: &target.db,
@@ -1076,7 +1144,9 @@ fn mysql_alter_table(
     };
     let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, old_fks, Some(&altered), fk_number)?;
     prepare.finish(thd)?;
-    check_constraint_names(thd, &schema, &alter_info, &foreign_keys, old.id)?;
+    if !is_temporary {
+        check_constraint_names(thd, &schema, &alter_info, &foreign_keys, old.id)?;
+    }
     let mut new = table_definition(
         thd,
         &schema,
@@ -1098,7 +1168,7 @@ fn mysql_alter_table(
     };
     // `Handlerton`: another engine has only keys that wait for a parent.
     let same_engine = hton.name() == old_hton.name();
-    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
+    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 && !is_temporary {
         check_fk_children_after_parent_def_change(thd, table, &new, same_engine.then_some(&altered), None)?;
         if is_renamed {
             check_fk_children_after_parent_def_change(thd, &target, &new, None, Some(table))?;
@@ -1112,6 +1182,21 @@ fn mysql_alter_table(
             let args = [name.into(), (&table.table_name).into()];
             return Err(thd.my_error(ER_KEY_DOES_NOT_EXITS, &args));
         }
+    }
+    if let Some(own) = temporary {
+        check_may_copy(thd, &flags)?;
+        let path = temporary_path(thd);
+        let mut made = create_temporary_table(thd, &target, &path, &create_info.info, &hton, new)?;
+        let (Some(from), Some(to)) = (&mut own.table, &mut made.table) else {
+            unreachable!("both are open")
+        };
+        let copied = copy_rows(thd, from, to, &alter_info, &target.table_name, false);
+        let other = match copied {
+            Ok(_) => std::mem::replace(own, made),
+            Err(_) => made,
+        };
+        delete_temporary_table(thd, other);
+        return copied.map(Some);
     }
     let asks_engine = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0 && hton.name() == old_hton.name()
         // shortcut: partitions of a table are not altered in place but for ADD, DROP and the like; the table is copied.
@@ -1167,19 +1252,8 @@ fn mysql_alter_table(
         || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced)
         || !is_description_only(&old, &new);
     let copied = if copies {
-        if let Some(algorithm @ (AlterTableAlgorithm::Instant | AlterTableAlgorithm::Inplace)) = flags.algo
-            && !(of_partitions && algorithm == AlterTableAlgorithm::Inplace)
-        {
-            let name = if algorithm == AlterTableAlgorithm::Instant {
-                "INSTANT"
-            } else {
-                "INPLACE"
-            };
-            let args = [format!("ALGORITHM={name}"), "ALGORITHM=COPY".into()];
-            return Err(thd.my_error(
-                ER_ALTER_OPERATION_NOT_SUPPORTED,
-                &[(&args[0]).into(), (&args[1]).into()],
-            ));
+        if !(of_partitions && flags.algo == Some(AlterTableAlgorithm::Inplace)) {
+            check_may_copy(thd, &flags)?;
         }
         if no_lock {
             let is_copy = flags.algo == Some(AlterTableAlgorithm::Copy);
@@ -1271,6 +1345,17 @@ fn rename_altered(
     Ok(Some(0))
 }
 
+/// A statement that asks for an algorithm without a copy of the table gets none with one.
+fn check_may_copy(thd: &mut Thd, flags: &AlterFlags) -> Result<(), Reported> {
+    let name = match flags.algo {
+        Some(AlterTableAlgorithm::Instant) => "ALGORITHM=INSTANT",
+        Some(AlterTableAlgorithm::Inplace) => "ALGORITHM=INPLACE",
+        _ => return Ok(()),
+    };
+    let args = [name.into(), "ALGORITHM=COPY".into()];
+    Err(thd.my_error(ER_ALTER_OPERATION_NOT_SUPPORTED, &args))
+}
+
 /// `get_viable_handlerton_for_alter`
 fn choose_engine_for_alter(
     thd: &mut Thd,
@@ -1279,11 +1364,21 @@ fn choose_engine_for_alter(
 ) -> Result<(), Reported> {
     let requested = create_info.info.db_type.clone().filter(|h| h.name() != old.name());
     let hton = requested.unwrap_or_else(|| old.clone());
-    if ha_is_storage_engine_disabled(&*hton) && hton.name() != old.name() {
-        return Err(thd.my_error(ER_DISABLED_STORAGE_ENGINE, &[hton.name().into()]));
+    let is_disabled = ha_is_storage_engine_disabled(&*hton);
+    let is_viable = !is_disabled && !(create_info.is_temporary() && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0);
+    create_info.info.db_type = Some(hton.clone());
+    if is_viable || hton.name() == old.name() {
+        return Ok(());
     }
-    create_info.info.db_type = Some(hton);
-    Ok(())
+    if thd.variables.sql_mode & MODE_NO_ENGINE_SUBSTITUTION == 0 {
+        thd.push_warning(Severity::Warning, ER_UNKNOWN_STORAGE_ENGINE, &[hton.name().into()]);
+        create_info.info.db_type = Some(old.clone());
+        return Ok(());
+    }
+    Err(match is_disabled {
+        true => thd.my_error(ER_DISABLED_STORAGE_ENGINE, &[hton.name().into()]),
+        false => thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &[hton.name().into(), "TEMPORARY".into()]),
+    })
 }
 
 /// What the engine has written into the old object stays, as its table does.
@@ -1316,12 +1411,13 @@ fn keep_engine_data(old: &Table, new: &mut Table) {
     new.tablespace_id = old.tablespace_id;
 }
 
-/// The new table counts on where the old one is, if that has a counter and loses it not.
+/// The new table counts on where the old one is, if that has a counter and loses it not. `open`: the table, if the session has it open.
 fn keep_auto_increment(
     thd: &mut Thd,
     create_info: &mut CreateInfo,
     alter_info: &AlterInfo,
     share: &Arc<TableShare>,
+    open: Option<&mut handler::Table>,
 ) -> Result<(), Reported> {
     let Some(column) = share
         .found_next_number_field
@@ -1335,11 +1431,18 @@ fn keep_auto_increment(
         create_info.info.used_fields |= HA_CREATE_USED_AUTO;
         return Ok(());
     }
+    let mut ask = |thd: &mut Thd, table: &mut handler::Table| {
+        let told = table.info(thd, HA_STATUS_AUTO);
+        create_info.info.auto_increment_value = table.file.stats().auto_increment_value;
+        told.map_err(|e| table.print_error(thd, e))
+    };
+    if let Some(table) = open {
+        return ask(thd, table);
+    }
     let mut table = handler::Table::open(thd, share.clone(), 0)?;
-    let told = table.info(thd, HA_STATUS_AUTO);
-    create_info.info.auto_increment_value = table.file.stats().auto_increment_value;
+    let told = ask(thd, &mut table);
     let _ = table.close();
-    told.map_err(|e| table.print_error(thd, e))
+    told
 }
 
 /// The copy algorithm: a new table under a name of the server's, the rows, then the exchange of the two.
@@ -1370,19 +1473,11 @@ fn copy_table(
         let mut to = handler::Table::open(thd, Arc::new(new_share), 0)?;
         open_generators(thd, &mut from)?;
         open_generators(thd, &mut to)?;
-        let locked = lock_for_copy(thd, &mut from, ExternalLock::Read);
-        let locked = locked.and_then(|()| lock_for_copy(thd, &mut to, ExternalLock::Write));
-        let copied =
-            locked.and_then(|()| copy_data_between_tables(thd, &mut from, &mut to, alter_info, &final_name, in_place));
-        // `mysql_trans_commit_alter_copy_data`: the rows are a transaction of their own.
-        let end = if copied.is_ok() { ha_commit_low } else { ha_rollback_low };
-        let ended = end(thd, false).and_then(|()| end(thd, true));
+        let copied = copy_rows(thd, &mut from, &mut to, alter_info, &final_name, in_place);
         for table in [&mut from, &mut to] {
-            let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
             let _ = table.close();
         }
-        close_fk_tables(thd);
-        copied.and_then(|copied| ended.map(|()| copied))
+        copied
     });
     let old_hton = table_storage_engine(thd, old)?;
     let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
@@ -1407,6 +1502,28 @@ fn copy_table(
         return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
     }
     Ok(copied)
+}
+
+/// Locks both tables and copies the rows from one to the other.
+fn copy_rows(
+    thd: &mut Thd,
+    from: &mut handler::Table,
+    to: &mut handler::Table,
+    alter_info: &AlterInfo,
+    name: &str,
+    in_place: bool,
+) -> Result<u64, Reported> {
+    let locked = lock_for_copy(thd, from, ExternalLock::Read);
+    let locked = locked.and_then(|()| lock_for_copy(thd, to, ExternalLock::Write));
+    let copied = locked.and_then(|()| copy_data_between_tables(thd, from, to, alter_info, name, in_place));
+    // `mysql_trans_commit_alter_copy_data`: the rows are a transaction of their own.
+    let end = if copied.is_ok() { ha_commit_low } else { ha_rollback_low };
+    let ended = end(thd, false).and_then(|()| end(thd, true));
+    for table in [from, to] {
+        let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
+    }
+    close_fk_tables(thd);
+    copied.and_then(|copied| ended.map(|()| copied))
 }
 
 /// `alter_table_manage_keys`, and the dictionary learns of it. An engine that always keeps its keys says so in a note.

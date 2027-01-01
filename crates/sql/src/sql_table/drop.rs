@@ -7,7 +7,7 @@ use super::{FN_IS_TMP, build_table_filename};
 use crate::dd_sql_view::mark_referencing_views_invalid;
 use crate::handler::{cannot_drop, ha_delete_table, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_table_names};
-use crate::sql_base::{LogTable, TemporaryTables, find_temporary_table, log_table};
+use crate::sql_base::{LogTable, TemporaryTable, TemporaryTables, find_temporary_table, log_table};
 use crate::table::{TableName, same_name, table_name};
 use dd::{AbstractTable, DictionaryClient, Kind, Table, TableHidden};
 use errors::*;
@@ -230,7 +230,12 @@ pub(super) fn drop_temporary_table(thd: &mut Thd, table: &TableName) {
     let Some(place) = find_temporary_table(thd, &table.db, &table.table_name) else {
         return;
     };
-    let mut temporary = thd.slot::<TemporaryTables>().tables.remove(place);
+    let temporary = thd.slot::<TemporaryTables>().tables.remove(place);
+    delete_temporary_table(thd, temporary);
+}
+
+/// `close_temporary_table` of one that is in no list, with `delete_table`
+pub(super) fn delete_temporary_table(thd: &mut Thd, mut temporary: TemporaryTable) {
     if let Some(open) = &mut temporary.table {
         let _ = open.close();
     }

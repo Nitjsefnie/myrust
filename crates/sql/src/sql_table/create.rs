@@ -507,7 +507,7 @@ pub fn mysql_create_table(
 }
 
 /// The part of `mysql_create_table_no_lock` about ENCRYPTION.
-fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &mut CreateInfo) -> Result<(), Reported> {
+pub(super) fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &mut CreateInfo) -> Result<(), Reported> {
     let has_clause = !create_info.info.encrypt_type.is_empty();
     if create_info.is_temporary() {
         let code = match () {
@@ -661,9 +661,7 @@ pub(super) fn create_from_definition(
     def: Table,
 ) -> Result<(), Reported> {
     if def.is_temporary {
-        let number = thd.slot::<TemporaryTables>().number;
-        thd.slot::<TemporaryTables>().number += 1;
-        let path = build_tmptable_filename(thd.shared.thread_id, number);
+        let path = temporary_path(thd);
         let made = create_temporary_table(thd, table, &path, create_info, hton, def)?;
         thd.slot::<TemporaryTables>().tables.insert(0, made);
         return Ok(());
@@ -691,6 +689,13 @@ pub(super) fn create_from_definition(
         }
     }
     Ok(())
+}
+
+/// Where the next temporary table of the session has its file.
+pub(super) fn temporary_path(thd: &mut Thd) -> String {
+    let number = thd.slot::<TemporaryTables>().number;
+    thd.slot::<TemporaryTables>().number += 1;
+    build_tmptable_filename(thd.shared.thread_id, number)
 }
 
 /// A temporary table lies in no dictionary, and is open until it is dropped.
