@@ -6,12 +6,15 @@
 //!
 //! The small functions write no redo: the operation they belong to is logged as a whole.
 
+use std::sync::atomic::Ordering::Relaxed;
+
 use crate::dict0mem::*;
 use crate::fil0types::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
 use crate::page0cur::*;
+use crate::page0zip::*;
 use crate::rem0rec::*;
 use crate::univ::*;
 
@@ -60,7 +63,7 @@ pub const PAGE_EMPTY_DIR_START: usize = PAGE_DIR + 2 * PAGE_DIR_SLOT_SIZE;
 pub const PAGE_DIR_SLOT_MAX_N_OWNED: usize = 8;
 pub const PAGE_DIR_SLOT_MIN_N_OWNED: usize = 4;
 
-const infimum_supremum_compact: [u8; 26] = *b"\x01\x00\x02\x00\x0dinfimum\x00\x01\x00\x0b\x00\x00supremum";
+pub(crate) const infimum_supremum_compact: [u8; 26] = *b"\x01\x00\x02\x00\x0dinfimum\x00\x01\x00\x0b\x00\x00supremum";
 const infimum_supremum_redundant: [u8; 31] =
     *b"\x08\x01\x00\x00\x03\x00\x74infimum\x00\x09\x01\x00\x08\x03\x00\x00supremum\x00";
 
@@ -473,6 +476,10 @@ pub fn page_dir_balance_slot(page: &mut [u8], slot_no: usize) {
 
 /// `page_set_max_trx_id`
 pub fn page_set_max_trx_id(page: &mut [u8], trx_id: trx_id_t, log: &mut mlog_t) {
+    if let Some(zip) = log.zip.clone() {
+        mach_write_to_8(page, PAGE_HEADER + PAGE_MAX_TRX_ID, trx_id);
+        return page_zip_write_header(&mut zip.lock(), page, PAGE_HEADER + PAGE_MAX_TRX_ID, 8, log);
+    }
     mlog_write_ull(page, PAGE_HEADER + PAGE_MAX_TRX_ID, trx_id, log);
 }
 
@@ -497,6 +504,23 @@ pub fn page_create(page: &mut [u8], comp: bool, page_type: page_type_t, log: &mu
     page_create_low(page, comp, page_type);
 }
 
+/// `page_create_zip`: makes an empty index page and compresses it.
+pub fn page_create_zip(
+    page: &mut [u8],
+    zip: &mut page_zip_des_t,
+    index: &dict_index_t,
+    level: usize,
+    max_trx_id: trx_id_t,
+    page_type: page_type_t,
+    log: &mut mlog_t,
+) {
+    page_create_low(page, true, page_type);
+    mach_write_to_2(page, PAGE_HEADER + PAGE_LEVEL, level);
+    mach_write_to_8(page, PAGE_HEADER + PAGE_MAX_TRX_ID, max_trx_id);
+    let ok = page_zip_compress(zip, page, index, page_zip_level.load(Relaxed) as u32, log);
+    assert!(ok, "an empty page cannot be compressed");
+}
+
 /// `page_create_empty`: throws away all records.
 pub fn page_create_empty(page: &mut [u8], index: &dict_index_t, log: &mut mlog_t) {
     let max_trx_id = if index.is_sec_or_ibuf() && !index.table.is_temporary() && page_is_leaf(page) {
@@ -505,6 +529,10 @@ pub fn page_create_empty(page: &mut [u8], index: &dict_index_t, log: &mut mlog_t
         0
     };
     let (comp, typ) = (page_is_comp(page), fil_page_get_type(page));
+    if let Some(zip) = log.zip.clone() {
+        let level = page_get_level(page);
+        return page_create_zip(page, &mut zip.lock(), index, level, max_trx_id, typ, log);
+    }
     page_create(page, comp, typ, log);
     if max_trx_id != 0 {
         page_update_max_trx_id(page, max_trx_id, log);
@@ -530,6 +558,14 @@ pub fn page_delete_rec_list_end(page: &mut [u8], rec: usize, index: &dict_index_
     }
     page_header_set_field(page, PAGE_LAST_INSERT, 0);
     page_delete_rec_list_write_log(page, rec, index, MLOG_LIST_END_DELETE, log);
+    if log.zip.is_some() {
+        let (mut r, mut offsets, mut silent) = (rec, Offsets::new(), log.silent());
+        while r != supremum {
+            rec_get_offsets(page, r, index, &mut offsets, ULINT_UNDEFINED);
+            r = page_cur_delete_rec(page, r, index, &offsets, recovery, &mut silent);
+        }
+        return;
+    }
     let comp = page_is_comp(page);
     let prev_rec = page_rec_get_prev(page, rec);
     let last_rec = page_rec_get_prev(page, supremum);
@@ -571,14 +607,14 @@ pub fn page_delete_rec_list_start(page: &mut [u8], rec: usize, index: &dict_inde
         return page_create_empty(page, index, log);
     }
     page_delete_rec_list_write_log(page, rec, index, MLOG_LIST_START_DELETE, log);
-    let mut offsets = Offsets::new();
+    let (mut offsets, mut silent) = (Offsets::new(), log.silent());
     loop {
         let r = page_rec_get_next(page, page_get_infimum_offset(page));
         if r == rec {
             break;
         }
         rec_get_offsets(page, r, index, &mut offsets, ULINT_UNDEFINED);
-        page_cur_delete_rec(page, r, index, &offsets, recovery, &mut mlog_t::none());
+        page_cur_delete_rec(page, r, index, &offsets, recovery, &mut silent);
     }
 }
 
@@ -608,8 +644,32 @@ pub fn page_copy_rec_list_end_no_locks(
     true
 }
 
-/// `page_copy_rec_list_end`: the same, by way of one record if the new page is empty
-pub fn page_copy_rec_list_end(new_page: &mut [u8], page: &[u8], rec: usize, index: &dict_index_t, log: &mut mlog_t) {
+/// The page has got records: compresses it, if it has a compressed form. False if it does not fit; then it is as it was before.
+fn page_compress_copied(page: &mut [u8], index: &dict_index_t, log: &mut mlog_t) -> bool {
+    let Some(zip) = log.zip.clone() else { return true };
+    let mut zip = zip.lock();
+    if page_zip_compress(&mut zip, page, index, page_zip_level.load(Relaxed) as u32, log)
+        || page_zip_reorganize(&mut zip, page, index, log)
+    {
+        return true;
+    }
+    assert!(page_zip_decompress(&mut zip, page, false), "a page cannot be restored");
+    false
+}
+
+/// `page_copy_rec_list_end`: the same, by way of one record if the new page is empty. False if it cannot be compressed.
+pub fn page_copy_rec_list_end(
+    new_page: &mut [u8],
+    page: &[u8],
+    rec: usize,
+    index: &dict_index_t,
+    log: &mut mlog_t,
+) -> bool {
+    if log.zip.is_some() {
+        let mut none = mlog_t::none();
+        page_copy_rec_list_end(new_page, page, rec, index, &mut none);
+        return page_compress_copied(new_page, index, log);
+    }
     if page_dir_get_n_heap(new_page) == PAGE_HEAP_NO_USER_LOW {
         page_copy_rec_list_end_to_created_page(new_page, page, rec, index, log);
     } else {
@@ -619,12 +679,24 @@ pub fn page_copy_rec_list_end(new_page: &mut [u8], page: &[u8], rec: usize, inde
     if index.is_sec_or_ibuf() && page_is_leaf(page) && !index.table.is_temporary() {
         page_update_max_trx_id(new_page, page_get_max_trx_id(page), log);
     }
+    true
 }
 
-/// `page_copy_rec_list_start`: copies the records before `rec` to the end of page `new_page`.
-pub fn page_copy_rec_list_start(new_page: &mut [u8], page: &[u8], rec: usize, index: &dict_index_t, log: &mut mlog_t) {
+/// `page_copy_rec_list_start`: copies the records before `rec` to the end of page `new_page`. False if it cannot be compressed.
+pub fn page_copy_rec_list_start(
+    new_page: &mut [u8],
+    page: &[u8],
+    rec: usize,
+    index: &dict_index_t,
+    log: &mut mlog_t,
+) -> bool {
     if page_rec_is_infimum(rec) {
-        return;
+        return true;
+    }
+    if log.zip.is_some() {
+        let mut none = mlog_t::none();
+        page_copy_rec_list_start(new_page, page, rec, index, &mut none);
+        return page_compress_copied(new_page, index, log);
     }
     let mut cur1 = page_rec_get_next(page, page_get_infimum_offset(page));
     let mut cur2 = page_rec_get_prev(new_page, page_get_supremum_offset(new_page));
@@ -638,6 +710,7 @@ pub fn page_copy_rec_list_start(new_page: &mut [u8], page: &[u8], rec: usize, in
     if index.is_sec_or_ibuf() && page_is_leaf(page) && !index.table.is_temporary() {
         page_update_max_trx_id(new_page, page_get_max_trx_id(page), log);
     }
+    true
 }
 
 /// `page_simple_validate_old`, `page_simple_validate_new`: list, directory, free list and header agree with each

@@ -833,6 +833,13 @@ fn rec_get_converted_size_comp_prefix_low(
     (extra, data)
 }
 
+/// `rec_get_converted_size_comp_prefix`
+pub fn rec_get_converted_size_comp_prefix(index: &dict_index_t, tuple: &dtuple_t, n_fields: usize) -> usize {
+    let version = index.table.current_row_version;
+    let (extra, data) = rec_get_converted_size_comp_prefix_low(index, tuple, n_fields, None, false, version);
+    extra + data
+}
+
 fn rec_get_converted_size_comp(index: &dict_index_t, tuple: &dtuple_t) -> (usize, usize) {
     let status = tuple.info_bits & REC_NEW_STATUS_MASK;
     let (n, add) = match status {

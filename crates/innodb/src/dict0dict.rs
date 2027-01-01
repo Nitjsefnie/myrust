@@ -5,6 +5,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
+
 use parking_lot::RwLock;
 
 use crate::data0data::*;
@@ -536,4 +539,55 @@ impl dict_sys_t {
         let Some(t) = loaded else { return Ok(None) };
         Ok(Some(self.tables.write().entry(id).or_insert(t).clone()))
     }
+}
+
+const ZIP_PAD_ROUND_LEN: u32 = 128;
+const ZIP_PAD_SUCCESSFUL_ROUND_LIMIT: u32 = 5;
+const ZIP_PAD_INCR: u64 = 128;
+/// `innodb_compression_failure_threshold_pct`, `innodb_compression_pad_pct_max`
+pub static zip_failure_threshold_pct: AtomicU64 = AtomicU64::new(5);
+pub static zip_pad_max: AtomicU64 = AtomicU64::new(50);
+
+/// `dict_index_zip_success`, `dict_index_zip_failure`, `dict_index_zip_pad_update`
+pub fn dict_index_zip_done(index: &dict_index_t, ok: bool) {
+    let threshold = zip_failure_threshold_pct.load(Relaxed);
+    if threshold == 0 {
+        return;
+    }
+    let info = &index.state.zip_pad;
+    let mut counts = info.counts.lock();
+    if ok {
+        counts.0 += 1;
+    } else {
+        counts.1 += 1;
+    }
+    let total = counts.0 + counts.1;
+    if total < ZIP_PAD_ROUND_LEN {
+        return;
+    }
+    let fail_pct = u64::from(counts.1 * 100 / total);
+    (counts.0, counts.1) = (0, 0);
+    let pad = info.pad.load(Relaxed);
+    if fail_pct > threshold {
+        if pad + ZIP_PAD_INCR < srv_page_size() as u64 * zip_pad_max.load(Relaxed) / 100 {
+            info.pad.store(pad + ZIP_PAD_INCR, Relaxed);
+        }
+        counts.2 = 0;
+    } else {
+        counts.2 += 1;
+        if counts.2 >= ZIP_PAD_SUCCESSFUL_ROUND_LIMIT && pad > 0 {
+            info.pad.store(pad - ZIP_PAD_INCR, Relaxed);
+            counts.2 = 0;
+        }
+    }
+}
+
+/// `dict_index_zip_pad_optimal_page_size`
+pub fn dict_index_zip_pad_optimal_page_size(index: &dict_index_t) -> usize {
+    let size = srv_page_size();
+    if zip_failure_threshold_pct.load(Relaxed) == 0 {
+        return size;
+    }
+    let least = size * (100 - zip_pad_max.load(Relaxed) as usize) / 100;
+    (size - index.state.zip_pad.pad.load(Relaxed) as usize).max(least)
 }

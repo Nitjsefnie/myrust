@@ -20,6 +20,7 @@ use crate::log0log::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
+use crate::page0zip::zip_ref;
 use crate::sync0rw::*;
 use crate::sync0types::*;
 use crate::univ::*;
@@ -292,11 +293,32 @@ impl mtr_t {
         self.guard(b).data()
     }
 
+    /// What [`mtr_t::unchanged_since`] wants: whether the page was changed before, and how long the log is
+    pub fn change_mark(&self, b: block_t) -> (bool, usize) {
+        (self.guard(b).is_modified(), self.log.len())
+    }
+
+    /// A change of the page that was taken back and not logged is none.
+    pub fn unchanged_since(&mut self, b: block_t, mark: (bool, usize)) {
+        if self.log.len() == mark.1 && !mark.0 {
+            self.guard_mut(b).set_unmodified();
+        }
+    }
+
+    /// `buf_block_get_page_zip`
+    #[inline]
+    pub fn zip(&self, b: block_t) -> Option<zip_ref> {
+        self.guard(b).zip()
+    }
+
     /// The page to be changed, and the log to say so to
     #[inline]
     pub fn page_mut(&mut self, b: block_t) -> (&mut [u8], &mut mlog_t) {
         match &mut self.memo[b.0 as usize] {
-            Page { guard, .. } => (guard.data_mut(), &mut self.log),
+            Page { guard, .. } => {
+                self.log.zip = guard.zip();
+                (guard.data_mut(), &mut self.log)
+            }
             _ => panic!("a page used after its release"),
         }
     }
@@ -305,7 +327,10 @@ impl mtr_t {
     pub fn pages(&mut self, from: block_t, to: block_t) -> (&[u8], &mut [u8], &mut mlog_t) {
         let slots = self.memo.get_disjoint_mut([from.0 as usize, to.0 as usize]);
         match slots {
-            Ok([Page { guard: f, .. }, Page { guard: t, .. }]) => (f.data(), t.data_mut(), &mut self.log),
+            Ok([Page { guard: f, .. }, Page { guard: t, .. }]) => {
+                self.log.zip = t.zip();
+                (f.data(), t.data_mut(), &mut self.log)
+            }
             _ => panic!("the same page twice, or a released one"),
         }
     }
@@ -406,6 +431,7 @@ impl mtr_t {
             return;
         }
         self.active = false;
+        self.log.zip = None;
         let modified = |s: &mtr_memo_slot_t| matches!(s, Page { guard, .. } if guard.is_modified());
         if self.log.is_empty() {
             debug_assert!(

@@ -11,6 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
@@ -22,6 +23,7 @@ use miniz_oxide::inflate::core::inflate_flags::*;
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 use parking_lot::Mutex;
 
+use crate::data0data::*;
 use crate::data0type::*;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
@@ -30,9 +32,11 @@ use crate::lob0lob::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
+use crate::page0cur::*;
 use crate::page0page::*;
 use crate::rem0rec::*;
 use crate::univ::*;
+use crate::ut0mem::aligned_copy;
 
 /// Start of the zlib stream of records: behind the infimum and the supremum
 pub const PAGE_ZIP_START: usize = PAGE_NEW_SUPREMUM_END;
@@ -46,6 +50,9 @@ pub const PAGE_ZIP_CLUST_LEAF_SLOT_SIZE: usize = PAGE_ZIP_DIR_SLOT_SIZE + TRX_RO
 pub const PAGE_ZIP_SSIZE_MAX: usize = 5;
 const EXTERN: usize = BTR_EXTERN_FIELD_REF_SIZE;
 
+/// The compressed page that belongs to a block. Who may change the page has it alone: the mutex is there for the borrow checker.
+pub type zip_ref = Arc<Mutex<page_zip_des_t>>;
+
 /// A compressed page
 #[derive(Clone, Debug, Default)]
 pub struct page_zip_des_t {
@@ -56,6 +63,8 @@ pub struct page_zip_des_t {
     pub n_blobs: usize,
     /// The modification log has something.
     pub m_nonempty: bool,
+    /// The page before and after it was reorganized, each time, until the caller has moved the locks
+    pub reorganized: Vec<[Vec<u8>; 2]>,
 }
 
 /// `page_zip_stat_t`
@@ -79,7 +88,8 @@ pub static page_zip_stat: Mutex<[page_zip_stat_t; PAGE_ZIP_SSIZE_MAX]> = Mutex::
         decompress_time: 0,
     }; PAGE_ZIP_SSIZE_MAX],
 );
-pub static page_zip_stat_per_index: Mutex<BTreeMap<(space_id_t, index_id_t), page_zip_stat_t>> = Mutex::new(BTreeMap::new());
+pub static page_zip_stat_per_index: Mutex<BTreeMap<(space_id_t, index_id_t), page_zip_stat_t>> =
+    Mutex::new(BTreeMap::new());
 /// `innodb_cmp_per_index_enabled`, `innodb_compression_level`
 pub static srv_cmp_per_index_enabled: AtomicU64 = AtomicU64::new(0);
 pub static page_zip_level: AtomicU64 = AtomicU64::new(6);
@@ -203,9 +213,14 @@ pub fn page_zip_rec_needs_ext(rec_size: usize, comp: bool, n_fields: usize, zip_
 }
 
 /// `page_zip_is_too_big`: two node pointers with the key of this record would not fit a page.
-pub fn page_zip_is_too_big(index: &dict_index_t, key_size: usize, zip_size: usize) -> bool {
+pub fn page_zip_is_too_big(index: &dict_index_t, entry: &dtuple_t, zip_size: usize) -> bool {
     let free = page_zip_empty_size(index.n_fields, zip_size);
-    free == 0 || REC_NODE_PTR_SIZE + key_size - (REC_N_NEW_EXTRA_BYTES - 2) > (free - 1) / 2
+    let n = index.n_unique_in_tree_nonleaf();
+    if free == 0 || entry.fields.len() < n {
+        return free == 0;
+    }
+    let key_size = rec_get_converted_size_comp_prefix(index, entry, n);
+    REC_NODE_PTR_SIZE + key_size - (REC_N_NEW_EXTRA_BYTES - 2) > (free - 1) / 2
 }
 
 /// `page_zip_fixed_field_encode`
@@ -257,7 +272,11 @@ fn page_zip_fields_encode(n: usize, index: &dict_index_t, trx_id_pos: Option<usi
     if fixed_sum != 0 {
         push_number(&mut buf, fixed_sum << 1 | 1);
     }
-    let last = if trx_id_pos.is_some() { trx_id_col } else { index.n_nullable };
+    let last = if trx_id_pos.is_some() {
+        trx_id_col
+    } else {
+        index.n_nullable
+    };
     if last >= 128 {
         buf.push((0x80 | last >> 8) as u8);
     }
@@ -349,11 +368,7 @@ pub fn page_zip_compress(
         s.compressed_ok += u64::from(done);
     });
     if page_is_leaf(page) {
-        if done {
-            dict_index_zip_success(index);
-        } else {
-            dict_index_zip_failure(index);
-        }
+        dict_index_zip_done(index, done);
     }
     if done {
         page_zip_compress_write_log(zip, page, index, log);
@@ -575,7 +590,7 @@ fn page_zip_fields_decode(buf: &[u8], is_leaf: bool, is_spatial: bool) -> Option
         return None;
     }
     let index = dict_index_build_for_recovery(cols, vec![None; n], n, n, 0, true, false)?;
-    let mut index = std::sync::Arc::into_inner(index)?;
+    let mut index = Arc::into_inner(index)?;
     let mut trx_id_col = None;
     index.typ = 0;
     if !is_leaf {
@@ -755,7 +770,7 @@ fn page_zip_decompress_low(zip: &mut page_zip_des_t, page: &mut [u8], all: bool)
         page[header.clone()].copy_from_slice(&zip.data[header]);
     }
     let recs = page_zip_dir_decode(zip, page, n_dense)?;
-    page_create_infimum_supremum(page);
+    page[PAGE_DATA..PAGE_NEW_SUPREMUM_END].copy_from_slice(&infimum_supremum_compact);
     let (is_leaf, is_spatial) = (page_is_leaf(page), fil_page_get_type(page) == FIL_PAGE_RTREE);
     let mut out = Vec::new();
     let (n_fields_bytes, taken) = inflate(&zip.data[PAGE_DATA..size - 1], &mut out)?;
@@ -787,7 +802,12 @@ fn page_zip_decompress_low(zip: &mut page_zip_des_t, page: &mut [u8], all: bool)
         }
         rec_get_offsets(page, rec, &index, &mut offsets, ULINT_UNDEFINED);
         let end = rec + offsets.data_size();
-        let mut to = |end: usize, skip: usize| stream.fill(page, end)?.then_some(()).and_then(|()| stream.skip(page, skip));
+        let mut to = |end: usize, skip: usize| {
+            stream
+                .fill(page, end)?
+                .then_some(())
+                .and_then(|()| stream.skip(page, skip))
+        };
         let Some(trx_id_col) = trx_id_col else {
             to(end - REC_NODE_PTR_SIZE, REC_NODE_PTR_SIZE)?;
             continue;
@@ -969,7 +989,15 @@ pub fn page_zip_write_blob_ptr(
     write_stored(zip, page, field, to, EXTERN, MLOG_ZIP_WRITE_BLOB_PTR, log);
 }
 
-fn write_stored(zip: &mut page_zip_des_t, page: &[u8], from: usize, to: usize, len: usize, typ: mlog_id_t, log: &mut mlog_t) {
+fn write_stored(
+    zip: &mut page_zip_des_t,
+    page: &[u8],
+    from: usize,
+    to: usize,
+    len: usize,
+    typ: mlog_id_t,
+    log: &mut mlog_t,
+) {
     zip.data[to..to + len].copy_from_slice(&page[from..from + len]);
     if let Some(b) = mlog_open(log, page, typ) {
         b.extend_from_slice(&(from as u16).to_be_bytes());
@@ -1046,10 +1074,15 @@ pub fn page_zip_dir_insert(zip: &mut page_zip_des_t, prev_rec: usize, free_rec: 
             .expect("the record before is in the directory")
     };
     let slot_free = match free_rec {
-        Some(free) => zip.dir_find_low(zip.dir_start(), size, free).expect("it is in the directory") + PAGE_ZIP_DIR_SLOT_SIZE,
+        Some(free) => {
+            zip.dir_find_low(zip.dir_start(), size, free)
+                .expect("it is in the directory")
+                + PAGE_ZIP_DIR_SLOT_SIZE
+        }
         None => size - PAGE_ZIP_DIR_SLOT_SIZE * (zip.n_dense() - 1),
     };
-    zip.data.copy_within(slot_free..slot_rec, slot_free - PAGE_ZIP_DIR_SLOT_SIZE);
+    zip.data
+        .copy_within(slot_free..slot_rec, slot_free - PAGE_ZIP_DIR_SLOT_SIZE);
     mach_write_to_2(&mut zip.data, slot_rec - PAGE_ZIP_DIR_SLOT_SIZE, rec);
 }
 
@@ -1071,7 +1104,8 @@ pub fn page_zip_dir_delete(
         _ => zip.dir_find_free(free).expect("it is on the free list") + PAGE_ZIP_DIR_SLOT_SIZE,
     };
     if slot_rec > slot_free {
-        zip.data.copy_within(slot_free..slot_rec, slot_free + PAGE_ZIP_DIR_SLOT_SIZE);
+        zip.data
+            .copy_within(slot_free..slot_rec, slot_free + PAGE_ZIP_DIR_SLOT_SIZE);
     }
     mach_write_to_2(&mut zip.data, slot_free, rec);
     if page_is_leaf(page) && index.is_clustered() && offsets.any_extern() {
@@ -1119,7 +1153,8 @@ pub fn page_zip_dir_add_slot(zip: &mut page_zip_des_t, is_clustered: bool) {
     } else if is_clustered {
         let stored = dir - n_dense * TRX_ROLL_LEN;
         let externs = stored - zip.n_blobs * EXTERN;
-        zip.data.copy_within(externs..stored, externs - PAGE_ZIP_CLUST_LEAF_SLOT_SIZE);
+        zip.data
+            .copy_within(externs..stored, externs - PAGE_ZIP_CLUST_LEAF_SLOT_SIZE);
         stored
     } else {
         dir
@@ -1131,6 +1166,26 @@ pub fn page_zip_dir_add_slot(zip: &mut page_zip_des_t, is_clustered: bool) {
 pub fn page_zip_header_set_field(zip: &mut page_zip_des_t, page: &mut [u8], field: usize, val: usize) {
     page_header_set_field(page, field, val);
     page_header_set_field(&mut zip.data, field, val);
+}
+
+/// What the header says of the records, and which of them own a slot of the directory: as the page has it
+pub fn page_zip_sync_header(zip: &mut page_zip_des_t, page: &[u8]) {
+    let header = PAGE_HEADER..PAGE_HEADER + PAGE_HEADER_PRIV_END;
+    zip.data[header.clone()].copy_from_slice(&page[header]);
+}
+
+pub fn page_zip_sync_owned(zip: &mut page_zip_des_t, page: &[u8]) {
+    for slot in zip.dir_user()..zip.size() {
+        if (zip.size() - slot).is_multiple_of(PAGE_ZIP_DIR_SLOT_SIZE) {
+            let rec = mach_read_from_2(&zip.data, slot) & PAGE_ZIP_DIR_SLOT_MASK;
+            set_bit(
+                zip,
+                slot,
+                PAGE_ZIP_DIR_SLOT_OWNED,
+                rec_get_n_owned(page, rec, true) != 0,
+            );
+        }
+    }
 }
 
 /// `page_zip_write_header`: takes bytes of the header over from the page, and logs them for both.
@@ -1154,6 +1209,25 @@ pub fn page_zip_parse_write_header(r: &mut Reader<'_>, page: Option<(&mut [u8], 
         zip.data[at..at + len].copy_from_slice(bytes);
     }
     Some(())
+}
+
+/// `page_zip_reorganize`: writes the records anew and compresses the page. The caller moves the locks, by the page as it was, which
+/// is left in `zip.reorganized`. False if it does not fit; the page is then the new one, and the compressed one the old.
+pub fn page_zip_reorganize(zip: &mut page_zip_des_t, page: &mut [u8], index: &dict_index_t, log: &mut mlog_t) -> bool {
+    let old = aligned_copy(page);
+    page_create_low(page, true, fil_page_get_type(&old));
+    let infimum = page_get_infimum_offset(&old);
+    let ok = page_copy_rec_list_end_no_locks(page, &old, infimum, index, &mut mlog_t::none());
+    assert!(ok, "page {} does not fit itself", page_get_page_id(&old));
+    if !index.is_clustered() && page_is_leaf(page) {
+        mach_write_to_8(page, PAGE_HEADER + PAGE_MAX_TRX_ID, page_get_max_trx_id(&old));
+    }
+    let level = page_zip_level.load(Relaxed) as u32;
+    if !page_zip_compress(zip, page, index, level, log) {
+        return false;
+    }
+    zip.reorganized.push([old.to_vec(), page.to_vec()]);
+    true
 }
 
 /// `page_zip_copy_recs`: the page gets all records of another one, and what its header says of them.

@@ -518,8 +518,13 @@ const SUP: usize = PAGE_HEAP_NO_SUPREMUM;
 
 /// The page was reorganized; `old` is what it was before.
 pub fn lock_move_reorganize_page(mtr: &mtr_t, b: block_t, old: &[u8]) {
+    lock_move_reorganized(mtr, b, old, mtr.page(b));
+}
+
+/// The same with the page as it was after the reorganization
+pub fn lock_move_reorganized(mtr: &mtr_t, b: block_t, old: &[u8], page: &[u8]) {
     with_locks(mtr, &[b], |l| {
-        let (page, id) = (mtr.page(b), mtr.id(b));
+        let id = mtr.id(b);
         let map: HashMap<usize, usize> = heap_nos(old, page_get_infimum_offset(old))
             .zip(heap_nos(page, page_get_infimum_offset(page)))
             .collect();

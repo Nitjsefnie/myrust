@@ -4,13 +4,18 @@
 //! Finding, inserting and deleting records in an index page. A place in a page is the offset of a record.
 
 use std::cmp::Ordering;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::data0data::*;
+use crate::data0type::*;
+use crate::dict0dict::*;
 use crate::dict0mem::*;
+use crate::fil0types::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
 use crate::page0page::*;
+use crate::page0zip::*;
 use crate::rem0cmp::*;
 use crate::rem0rec::*;
 use crate::univ::*;
@@ -221,6 +226,7 @@ pub fn page_cur_parse_insert_rec(
     r: &mut Reader<'_>,
     page: Option<&mut [u8]>,
     index: &dict_index_t,
+    zip: Option<zip_ref>,
 ) -> Option<()> {
     let mut cursor_rec = if is_short { 0 } else { r.u16()? };
     let end_seg_len = r.compressed()? as usize;
@@ -261,7 +267,12 @@ pub fn page_cur_parse_insert_rec(
         rec_set_info_bits(&mut buf, origin, false, bits & REC_INFO_BITS_MASK);
     }
     rec_get_offsets(&buf, origin, index, &mut offsets, ULINT_UNDEFINED);
-    page_cur_insert_rec_low(page, cursor_rec, index, &buf, origin, &offsets, &mut mlog_t::none()).map(|_| ())
+    let mut log = mlog_t::none();
+    if zip.is_some() {
+        log.zip = zip;
+        return page_cur_insert_rec_zip(page, cursor_rec, index, &buf, origin, &offsets, true, &mut log).map(|_| ());
+    }
+    page_cur_insert_rec_low(page, cursor_rec, index, &buf, origin, &offsets, &mut log).map(|_| ())
 }
 
 /// `page_cur_insert_rec_low`: inserts a copy of the record `rec` of `from` after `current_rec`; returns where it is.
@@ -275,6 +286,9 @@ pub fn page_cur_insert_rec_low(
     offsets: &Offsets,
     log: &mut mlog_t,
 ) -> Option<usize> {
+    if log.zip.is_some() {
+        return page_cur_insert_rec_zip(page, current_rec, index, from, rec, offsets, false, log);
+    }
     let size = offsets.size();
     let comp = page_is_comp(page);
     let mut place = None;
@@ -293,6 +307,25 @@ pub fn page_cur_insert_rec_low(
         Some(p) => p,
         None => page_mem_alloc_heap(page, size)?,
     };
+    let insert_rec = insert_rec_at(page, current_rec, index, from, rec, offsets, start, heap_no);
+    page_cur_insert_rec_write_log(page, insert_rec, offsets, current_rec, index, log);
+    Some(insert_rec)
+}
+
+/// Copies the record to `start` and puts it into the list, the directory and the header.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn insert_rec_at(
+    page: &mut [u8],
+    current_rec: usize,
+    index: &dict_index_t,
+    from: &[u8],
+    rec: usize,
+    offsets: &Offsets,
+    start: usize,
+    heap_no: usize,
+) -> usize {
+    let (size, comp) = (offsets.size(), page_is_comp(page));
     let from_start = rec - offsets.extra_size();
     page[start..start + size].copy_from_slice(&from[from_start..from_start + size]);
     let insert_rec = start + offsets.extra_size();
@@ -330,6 +363,109 @@ pub fn page_cur_insert_rec_low(
         let slot = page_dir_find_owner_slot(page, owner);
         page_dir_split_slot(page, slot);
     }
+    insert_rec
+}
+
+/// `page_cur_insert_rec_zip`: the same on a page that has a compressed form: the record goes into its modification log, or the page is
+/// compressed anew. `None` if it does not fit; the page is as it was. Records may have moved: see `zip.reorganized`.
+#[allow(clippy::too_many_arguments)]
+fn page_cur_insert_rec_zip(
+    page: &mut [u8],
+    current_rec: usize,
+    index: &dict_index_t,
+    from: &[u8],
+    rec: usize,
+    offsets: &Offsets,
+    recovery: bool,
+    log: &mut mlog_t,
+) -> Option<usize> {
+    let shared = log.zip.clone()?;
+    let mut lock = shared.lock();
+    let zip = &mut *lock;
+    let (size, is_clust) = (offsets.size(), index.is_clustered());
+    let level = page_zip_level.load(Relaxed) as u32;
+    let mut current_rec = current_rec;
+    let mut use_heap = false;
+    let reorg_before_insert = page_has_garbage(page)
+        && size > page_get_max_insert_size(page, 1)
+        && size <= page_get_max_insert_size_after_reorganize(page, 1);
+    if !page_zip_available(zip, is_clust, size, true) || reorg_before_insert {
+        if !recovery && page_is_empty(page) {
+            let (at, typ) = (page_get_level(page), fil_page_get_type(page));
+            page_create_zip(page, zip, index, at, 0, typ, log);
+            if !page_zip_available(zip, is_clust, size, true) {
+                return None;
+            }
+            use_heap = true;
+        } else if !recovery && reorg_before_insert {
+            let pos = page_rec_get_n_recs_before(page, current_rec);
+            if !page_zip_reorganize(zip, page, index, log) {
+                assert!(page_zip_decompress(zip, page, false), "a page cannot be restored");
+                return None;
+            }
+            current_rec = page_rec_get_nth(page, pos);
+            use_heap = page_zip_available(zip, is_clust, size, true);
+        }
+        if !use_heap {
+            let none = &mut mlog_t::none();
+            let insert_rec = page_cur_insert_rec_low(page, current_rec, index, from, rec, offsets, none)?;
+            if recovery {
+                // The next record of the log has the compressed page.
+                return Some(insert_rec);
+            }
+            let pos = page_rec_get_n_recs_before(page, insert_rec);
+            if page_zip_reorganize(zip, page, index, log) {
+                return Some(page_rec_get_nth(page, pos));
+            }
+            assert!(page_zip_decompress(zip, page, false), "a page cannot be restored");
+            return None;
+        }
+    }
+    let free_rec = match page_header_get_field(page, PAGE_FREE) {
+        0 => None,
+        _ if use_heap => None,
+        free => Some(free),
+    };
+    let mut place = None;
+    if let Some(free_rec) = free_rec {
+        let mut foffsets = Offsets::new();
+        rec_get_offsets(page, free_rec, index, &mut foffsets, ULINT_UNDEFINED);
+        // The header of the free record has to stay where it is: its place is in the directory.
+        if foffsets.size() >= size && foffsets.extra_size() == offsets.extra_size() {
+            let heap_no = rec_get_heap_no(page, free_rec, true);
+            let next = rec_get_next_offs(page, free_rec, true);
+            page_mem_alloc_free(page, next, size);
+            // What lies uncompressed must be zero where the new record does not write over it.
+            if !page_is_leaf(page) {
+                let end = free_rec + foffsets.data_size();
+                if foffsets.size() > size {
+                    page[end - REC_NODE_PTR_SIZE..end].fill(0);
+                }
+            } else if is_clust {
+                let len = DATA_TRX_ID_LEN + DATA_ROLL_PTR_LEN;
+                let at = foffsets.nth(index, index.get_sys_col_pos(DATA_TRX_ID)).0;
+                if len + at + foffsets.extra_size() > size {
+                    page[free_rec + at..free_rec + at + len].fill(0);
+                }
+            }
+            place = Some((free_rec - foffsets.extra_size(), heap_no));
+        }
+    }
+    let free_rec = free_rec.filter(|_| place.is_some());
+    let (start, heap_no) = match place {
+        Some(p) => p,
+        None => {
+            let p = page_mem_alloc_heap(page, size)?;
+            page_zip_sync_header(zip, page);
+            page_zip_dir_add_slot(zip, is_clust);
+            p
+        }
+    };
+    let insert_rec = insert_rec_at(page, current_rec, index, from, rec, offsets, start, heap_no);
+    page_zip_sync_header(zip, page);
+    page_zip_dir_insert(zip, current_rec, free_rec, insert_rec);
+    page_zip_sync_owned(zip, page);
+    page_zip_write_rec(zip, page, insert_rec, index, offsets, true);
     page_cur_insert_rec_write_log(page, insert_rec, offsets, current_rec, index, log);
     Some(insert_rec)
 }
@@ -442,7 +578,7 @@ pub fn page_parse_copy_rec_list_to_created_page(
     let Some(page) = page else { return Some(()) };
     let mut r = Reader::new(body);
     while r.left() > 0 {
-        page_cur_parse_insert_rec(true, &mut r, Some(page), index)?;
+        page_cur_parse_insert_rec(true, &mut r, Some(page), index, None)?;
     }
     page_header_set_field(page, PAGE_LAST_INSERT, 0);
     if !index.is_spatial() {
@@ -483,9 +619,24 @@ pub fn page_cur_delete_rec(
         page_dir_slot_set_rec(page, slot, prev_rec);
     }
     page_dir_slot_set_n_owned(page, slot, n_owned - 1);
-    page_mem_free(page, current_rec, offsets);
+    let zip = log.zip.clone();
+    if let Some(zip) = &zip {
+        let free = page_header_get_field(page, PAGE_FREE);
+        page_rec_set_next(page, current_rec, free);
+        page_header_set_field(page, PAGE_FREE, current_rec);
+        let garbage = page_header_get_field(page, PAGE_GARBAGE);
+        page_header_set_field(page, PAGE_GARBAGE, garbage + offsets.size());
+        page_zip_dir_delete(&mut zip.lock(), page, current_rec, index, offsets, free);
+    } else {
+        page_mem_free(page, current_rec, offsets);
+    }
     if n_owned <= PAGE_DIR_SLOT_MIN_N_OWNED {
         page_dir_balance_slot(page, slot);
+    }
+    if let Some(zip) = &zip {
+        let mut zip = zip.lock();
+        page_zip_sync_header(&mut zip, page);
+        page_zip_sync_owned(&mut zip, page);
     }
     next_rec
 }

@@ -29,6 +29,7 @@ use crate::mtr0mtr::*;
 use crate::mtr0types::*;
 use crate::page0cur::*;
 use crate::page0page::*;
+use crate::page0zip::*;
 use crate::rem0cmp::*;
 use crate::rem0rec::*;
 use crate::row0row::*;
@@ -72,36 +73,58 @@ pub fn btr_cur_parse_del_mark_set_clust_rec(
     r: &mut Reader<'_>,
     page: Option<&mut [u8]>,
     index: &dict_index_t,
+    zip: Option<&zip_ref>,
 ) -> Option<()> {
     let (flags, val) = (r.u8()? as u32, r.u8()?);
     let (pos, trx_id, roll_ptr) = row_upd_parse_sys_vals(r)?;
     let rec = parse_offset(r)?;
     if let Some(p) = page {
-        rec_set_deleted_flag(p, rec, index.table.is_comp(), val != 0);
+        btr_rec_set_deleted_flag(p, rec, index.table.is_comp(), val != 0, zip);
         if flags & BTR_KEEP_SYS_FLAG == 0 {
             let mut offsets = Offsets::new();
             rec_get_offsets(p, rec, index, &mut offsets, ULINT_UNDEFINED);
             row_upd_rec_sys_fields_in_recovery(p, rec, &offsets, pos, trx_id, roll_ptr);
+            write_sys_fields_zip(p, rec, index, &offsets, zip);
         }
     }
     Some(())
 }
 
+/// `btr_rec_set_deleted_flag`
+fn btr_rec_set_deleted_flag(page: &mut [u8], rec: usize, comp: bool, val: bool, zip: Option<&zip_ref>) {
+    rec_set_deleted_flag(page, rec, comp, val);
+    if let Some(zip) = zip {
+        page_zip_rec_set_deleted(&mut zip.lock(), rec, val);
+    }
+}
+
+/// `DB_TRX_ID` and `DB_ROLL_PTR` of the page go into its compressed form.
+fn write_sys_fields_zip(page: &[u8], rec: usize, index: &dict_index_t, offsets: &Offsets, zip: Option<&zip_ref>) {
+    if let Some(zip) = zip {
+        let at = offsets.nth(index, index.get_sys_col_pos(DATA_TRX_ID)).0;
+        page_zip_write_trx_id_and_roll_ptr(&mut zip.lock(), page, rec, at);
+    }
+}
+
 /// `btr_rec_set_deleted_flag` with `btr_cur_del_mark_set_sec_rec_log`
 pub fn btr_cur_del_mark_set_sec_rec_low(page: &mut [u8], rec: usize, val: bool, log: &mut mlog_t) {
     let comp = crate::page0page::page_is_comp(page);
-    rec_set_deleted_flag(page, rec, comp, val);
+    btr_rec_set_deleted_flag(page, rec, comp, val, log.zip.as_ref());
     if let Some(b) = mlog_open(log, page, MLOG_REC_SEC_DELETE_MARK) {
         b.push(val as u8);
         b.extend_from_slice(&(rec as u16).to_be_bytes());
     }
 }
 
-pub fn btr_cur_parse_del_mark_set_sec_rec(r: &mut Reader<'_>, page: Option<&mut [u8]>) -> Option<()> {
+pub fn btr_cur_parse_del_mark_set_sec_rec(
+    r: &mut Reader<'_>,
+    page: Option<&mut [u8]>,
+    zip: Option<&zip_ref>,
+) -> Option<()> {
     let val = r.u8()? != 0;
     let rec = parse_offset(r)?;
     if let Some(p) = page {
-        btr_cur_del_mark_set_sec_rec_low(p, rec, val, &mut mlog_t::none());
+        btr_rec_set_deleted_flag(p, rec, page_is_comp(p), val, zip);
     }
     Some(())
 }
@@ -132,7 +155,12 @@ pub fn btr_cur_update_in_place_log(
     row_upd_index_write_log(b, update);
 }
 
-pub fn btr_cur_parse_update_in_place(r: &mut Reader<'_>, page: Option<&mut [u8]>, index: &dict_index_t) -> Option<()> {
+pub fn btr_cur_parse_update_in_place(
+    r: &mut Reader<'_>,
+    page: Option<&mut [u8]>,
+    index: &dict_index_t,
+    zip: Option<&zip_ref>,
+) -> Option<()> {
     let flags = r.u8()? as u32;
     let (pos, trx_id, roll_ptr) = row_upd_parse_sys_vals(r)?;
     let rec = parse_offset(r)?;
@@ -142,8 +170,12 @@ pub fn btr_cur_parse_update_in_place(r: &mut Reader<'_>, page: Option<&mut [u8]>
         rec_get_offsets(p, rec, index, &mut offsets, ULINT_UNDEFINED);
         if flags & BTR_KEEP_SYS_FLAG == 0 {
             row_upd_rec_sys_fields_in_recovery(p, rec, &offsets, pos, trx_id, roll_ptr);
+            write_sys_fields_zip(p, rec, index, &offsets, zip);
         }
         row_upd_rec_in_place(p, rec, index, &offsets, &update);
+        if let Some(zip) = zip {
+            page_zip_write_rec(&mut zip.lock(), p, rec, index, &offsets, false);
+        }
     }
     Some(())
 }
@@ -595,6 +627,14 @@ impl Descent<'_, '_> {
             }
         }
         if intention != DELETE {
+            let zip_size = self.index.table.zip_size();
+            if zip_size != 0 {
+                let used = page_get_data_size(page) + page_dir_calc_reserved_space(page_get_n_recs(page) + 2) + 1;
+                if page_zip_empty_size(self.index.n_fields, zip_size) < rec_size.saturating_mul(2).saturating_add(used)
+                {
+                    return true;
+                }
+            }
             // The node pointers of a split and those that follow from it
             let max_size = page_get_max_insert_size_after_reorganize(page, 2);
             if max_size < rec_size.saturating_add(BTR_CUR_PAGE_REORGANIZE_LIMIT())
@@ -733,21 +773,13 @@ fn btr_cur_insert_if_possible(
     tuple: &dtuple_t,
     offsets: &mut Offsets,
 ) -> Option<usize> {
-    let mut buf = Vec::new();
+    let (b, buf) = (cursor.block, &mut Vec::new());
     // Nothing is changed, and nothing logged, if it does not fit.
-    let mut insert = |mtr: &mut mtr_t, rec| {
-        let size = rec_get_converted_size(index, tuple);
-        if !page_has_room(mtr.page(cursor.block), index, size) {
-            return None;
-        }
-        let (page, log) = mtr.page_mut(cursor.block);
-        page_cur_tuple_insert(page, rec, index, tuple, &mut buf, offsets, log)
-    };
-    if let Some(r) = insert(mtr, cursor.rec) {
-        return Some(r);
+    let r = btr_page_cur_tuple_insert(mtr, b, &mut cursor.rec, index, tuple, buf, offsets);
+    if r.is_some() || index.table.zip_ssize() != 0 || !btr_page_reorganize(mtr, b, &mut cursor.rec, index) {
+        return r;
     }
-    btr_page_reorganize(mtr, cursor.block, &mut cursor.rec, index);
-    insert(mtr, cursor.rec)
+    btr_page_cur_tuple_insert(mtr, b, &mut cursor.rec, index, tuple, buf, offsets)
 }
 
 /// Whether [`page_cur_insert_rec_low`] will find `size` bytes: on the free list or at the top of the heap
@@ -807,10 +839,20 @@ pub fn btr_cur_optimistic_insert(
     let b = cursor.block;
     let mut big_rec = None;
     let mut rec_size = rec_get_converted_size(index, entry);
-    if page_rec_needs_ext(rec_size, index.table.is_comp()) {
+    let zip_size = index.table.zip_size();
+    if page_zip_rec_needs_ext(rec_size, index.table.is_comp(), entry.fields.len(), zip_size) {
         let vec = dtuple_convert_big_rec(index, entry, |_| None).ok_or(dberr_t::DB_TOO_BIG_RECORD)?;
         big_rec = Some(vec);
         rec_size = rec_get_converted_size(index, entry);
+    }
+    let undo = |entry: &mut dtuple_t, big_rec| {
+        if let Some(v) = big_rec {
+            dtuple_convert_back_big_rec(entry, v);
+        }
+    };
+    if zip_size != 0 && page_zip_is_too_big(index, entry, zip_size) {
+        undo(entry, big_rec);
+        return Err(dberr_t::DB_TOO_BIG_RECORD);
     }
     let page = mtr.page(b);
     let leaf = page_is_leaf(page);
@@ -825,17 +867,15 @@ pub fn btr_cur_optimistic_insert(
     };
     // Records that come in order leave a share of the page free, for later updates.
     let keep_free = leaf
+        && zip_size == 0
         && index.is_clustered()
         && page_get_n_recs(page) >= 2
         && srv_page_size() / 16 + rec_size > max_size
         && (btr_page_get_split_rec_to_right(page, cursor.rec).is_some()
             || btr_page_get_split_rec_to_left(page, cursor.rec).is_some());
-    let undo = |entry: &mut dtuple_t, big_rec| {
-        if let Some(v) = big_rec {
-            dtuple_convert_back_big_rec(entry, v);
-        }
-    };
-    if no_room || keep_free {
+    let would_not_compress =
+        leaf && zip_size != 0 && page_get_data_size(page) + rec_size >= dict_index_zip_pad_optimal_page_size(index);
+    if no_room || keep_free || would_not_compress {
         undo(entry, big_rec);
         return Err(dberr_t::DB_FAIL);
     }
@@ -846,7 +886,15 @@ pub fn btr_cur_optimistic_insert(
             return Err(e);
         }
     };
-    let Some(rec) = btr_cur_insert_if_possible(mtr, index, cursor, entry, offsets) else {
+    let inserted = btr_cur_insert_if_possible(mtr, index, cursor, entry, offsets);
+    if inserted.is_none() && zip_size != 0 {
+        if leaf && !index.is_clustered() {
+            ibuf_reset_free_bits(mtr.id(b))?;
+        }
+        undo(entry, big_rec);
+        return Err(dberr_t::DB_FAIL);
+    }
+    let Some(rec) = inserted else {
         panic!(
             "a record of {rec_size} bytes does not fit {}, which has room for {max_size}",
             mtr.id(b)
@@ -856,7 +904,11 @@ pub fn btr_cur_optimistic_insert(
         lock_update_insert(mtr, b, rec);
     }
     if leaf && !index.is_clustered() && !index.table.is_temporary() {
-        ibuf_update_free_bits_if_full(mtr, b, max_size, rec_size + PAGE_DIR_SLOT_SIZE)?;
+        if zip_size != 0 {
+            ibuf_update_free_bits_zip(mtr, b)?;
+        } else {
+            ibuf_update_free_bits_if_full(mtr, b, max_size, rec_size + PAGE_DIR_SLOT_SIZE)?;
+        }
     }
     Ok((rec, big_rec))
 }
@@ -908,7 +960,8 @@ fn btr_cur_pessimistic_insert_low(
     entry: &mut dtuple_t,
 ) -> DbResult<(usize, Option<big_rec_t>)> {
     let mut big_rec = None;
-    if page_rec_needs_ext(rec_get_converted_size(index, entry), index.table.is_comp()) {
+    let (size, comp) = (rec_get_converted_size(index, entry), index.table.is_comp());
+    if page_zip_rec_needs_ext(size, comp, entry.fields.len(), index.table.zip_size()) {
         big_rec = Some(dtuple_convert_big_rec(index, entry, |_| None).ok_or(dberr_t::DB_TOO_BIG_RECORD)?);
     }
     let rec = if mtr.id(cursor.block).page_no == index.page {
@@ -957,6 +1010,39 @@ fn btr_cur_upd_lock_and_undo(
     trx_undo_report_row_operation(trx, index, op)
 }
 
+/// `btr_cur_update_alloc_zip`: sees to it that the modification log of a compressed page has room for a record of `length` bytes.
+/// The cursor goes with its record. False if it cannot be had.
+fn btr_cur_update_alloc_zip(
+    mtr: &mut mtr_t,
+    index: &dict_index_t,
+    cursor: &mut btr_cur_t,
+    length: usize,
+    create: bool,
+) -> DbResult<bool> {
+    let b = cursor.block;
+    let Some(zip) = mtr.zip(b) else { return Ok(true) };
+    let has_room = || page_zip_available(&zip.lock(), index.is_clustered(), length, create);
+    if has_room() {
+        return Ok(true);
+    }
+    let page = mtr.page(b);
+    if !zip.lock().m_nonempty && !page_has_garbage(page) {
+        // It was compressed just now.
+        return Ok(false);
+    }
+    let leaf = page_is_leaf(page);
+    if create && leaf && length + page_get_data_size(page) >= dict_index_zip_pad_optimal_page_size(index) {
+        return Ok(false);
+    }
+    if btr_page_reorganize(mtr, b, &mut cursor.rec, index) && has_room() {
+        return Ok(true);
+    }
+    if !index.is_clustered() && !index.table.is_temporary() && leaf {
+        ibuf_reset_free_bits(mtr.id(b))?;
+    }
+    Ok(false)
+}
+
 /// `btr_cur_update_in_place`: all new values are as long as the old ones, and none is external.
 #[allow(clippy::too_many_arguments)]
 pub fn btr_cur_update_in_place(
@@ -970,18 +1056,29 @@ pub fn btr_cur_update_in_place(
     trx: Option<&mut trx_t>,
     trx_id: trx_id_t,
 ) -> DbResult<()> {
+    if !btr_cur_update_alloc_zip(mtr, index, cursor, offsets.size(), false)? {
+        return Err(dberr_t::DB_ZIP_OVERFLOW);
+    }
     let (b, rec) = (cursor.block, cursor.rec);
     let roll_ptr = btr_cur_upd_lock_and_undo(mtr, flags, index, cursor, offsets, update, cmpl_info, trx)?;
     let comp = offsets.comp();
     let (page, log) = mtr.page_mut(b);
     if flags & BTR_KEEP_SYS_FLAG == 0 && index.is_clustered() && !index.table.is_intrinsic() {
         row_upd_rec_sys_fields(page, rec, index, offsets, trx_id, roll_ptr);
+        write_sys_fields_zip(page, rec, index, offsets, log.zip.as_ref());
     }
     let was_delete_marked = rec_get_deleted_flag(page, rec, comp);
     row_upd_rec_in_place(page, rec, index, offsets, update);
+    if let Some(zip) = &log.zip {
+        page_zip_write_rec(&mut zip.lock(), page, rec, index, offsets, false);
+    }
     btr_cur_update_in_place_log(flags, page, rec, index, update, trx_id, roll_ptr, log);
     if was_delete_marked && !rec_get_deleted_flag(page, rec, comp) {
         btr_cur_unmark_extern_fields(page, rec, index, offsets, log);
+    }
+    let leaf = page_is_leaf(page);
+    if index.table.zip_ssize() != 0 && flags & BTR_KEEP_IBUF_BITMAP == 0 && !index.is_clustered() && leaf {
+        ibuf_update_free_bits_zip(mtr, b)?;
     }
     Ok(())
 }
@@ -1034,8 +1131,15 @@ pub fn btr_cur_optimistic_update(
     let mut entry = btr_cur_updated_entry(page, cursor.rec, index, offsets, update);
     let old_rec_size = offsets.size();
     let new_rec_size = rec_get_converted_size(index, &entry);
+    if !btr_cur_update_alloc_zip(mtr, index, cursor, new_rec_size, true)? {
+        return Err(dberr_t::DB_ZIP_OVERFLOW);
+    }
+    let page = mtr.page(b);
     let max_ins_size = page_get_max_insert_size_after_reorganize(page, 1);
-    let max_size = old_rec_size + max_ins_size;
+    let max_size = match index.table.zip_ssize() {
+        0 => old_rec_size + max_ins_size,
+        _ => page_get_max_insert_size(page, 1),
+    };
     let fits = if new_rec_size >= REC_MAX_DATA_SIZE
         || new_rec_size >= page_get_free_space_of_empty(page.len(), page_is_comp(page)) / 2
     {
@@ -1120,7 +1224,7 @@ pub fn btr_cur_pessimistic_update(
         trx_id,
     ) {
         Ok(()) => return Ok(None),
-        Err(e @ (dberr_t::DB_UNDERFLOW | dberr_t::DB_OVERFLOW)) => e,
+        Err(e @ (dberr_t::DB_UNDERFLOW | dberr_t::DB_OVERFLOW | dberr_t::DB_ZIP_OVERFLOW)) => e,
         Err(e) => return Err(e),
     };
     let intrinsic = index.table.is_intrinsic();
@@ -1129,7 +1233,8 @@ pub fn btr_cur_pessimistic_update(
     let page = mtr.page(cursor.block);
     let mut entry = btr_cur_updated_entry(page, cursor.rec, index, offsets, update);
     let mut big_rec = None;
-    if page_rec_needs_ext(rec_get_converted_size(index, &entry), offsets.comp()) {
+    let (size, n_fields) = (rec_get_converted_size(index, &entry), index.n_fields);
+    if page_zip_rec_needs_ext(size, offsets.comp(), n_fields, index.table.zip_size()) {
         // A new value that is stored externally keeps the reference of the old one until its own is written.
         let (rec, offs) = (cursor.rec, &*offsets);
         let old_ref = |n: usize| {
@@ -1289,12 +1394,13 @@ pub fn btr_cur_del_mark_set_clust_rec(
         roll_ptr = trx_undo_report_row_operation(trx, index, op)?;
     }
     let (page, log) = mtr.page_mut(b);
-    rec_set_deleted_flag(page, rec, offsets.comp(), true);
+    btr_rec_set_deleted_flag(page, rec, offsets.comp(), true, log.zip.as_ref());
     if index.table.is_intrinsic() {
         // No undo and no redo: nothing to say to the log.
         return Ok(());
     }
     row_upd_rec_sys_fields(page, rec, index, offsets, trx.id, roll_ptr);
+    write_sys_fields_zip(page, rec, index, offsets, log.zip.as_ref());
     btr_cur_del_mark_set_clust_rec_log(page, rec, index, trx.id, roll_ptr, log);
     Ok(())
 }

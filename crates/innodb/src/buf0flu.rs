@@ -209,14 +209,25 @@ impl buf_pool_t {
         let n_dblwr = order.len();
         order.extend(temp);
         for ((g, b), copy) in order.iter().zip(seg.buf.chunks_exact_mut(page_size)) {
+            if let Some(zip) = g.zip() {
+                let (frame, zip) = (g.data(), zip.lock());
+                let data = &mut copy[..zip.size()];
+                // What is not an index page is not compressed: only the front of it is used.
+                let is_index = fil_page_index_page_check(frame);
+                data.copy_from_slice(if is_index { &zip.data } else { &frame[..zip.size()] });
+                buf_flush_init_zip_for_writing(data, newest(b));
+                copy[zip.size()..].fill(0);
+                continue;
+            }
             copy.copy_from_slice(g.data());
             let skip = fsp_is_system_temporary(b.id().space);
             buf_flush_init_for_writing(copy, newest(b), srv_checksum_algorithm_t::CRC32, skip);
         }
         self.dblwr.write_pages(&seg, n_dblwr * page_size);
         let mut spaces: Vec<space_id_t> = Vec::new();
-        for ((_, b), copy) in order.iter().zip(seg.buf.chunks_exact(page_size)) {
-            match fil_io_write(b.id(), copy) {
+        for ((g, b), copy) in order.iter().zip(seg.buf.chunks_exact(page_size)) {
+            let size = g.zip().map_or(page_size, |zip| zip.lock().size());
+            match fil_io_write(b.id(), &copy[..size]) {
                 Ok(()) => spaces.push(b.id().space),
                 // The tablespace was dropped meanwhile.
                 Err(dberr_t::DB_TABLESPACE_DELETED) => (),
