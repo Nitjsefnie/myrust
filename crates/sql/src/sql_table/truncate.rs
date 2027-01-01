@@ -3,6 +3,7 @@
 
 //! TRUNCATE TABLE.
 
+use super::alter::options_of_table;
 use super::build_table_filename;
 use super::create::create_temporary_table;
 use super::drop::drop_temporary_table;
@@ -52,16 +53,17 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
     let mut new = Table::clone(&def);
     let result = if hton.flags() & HTON_CAN_RECREATE != 0 {
         // The table is made again; its number stays.
+        let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
+        let mut info = options_of_table(thd, &share, &def)?;
+        if hton.has_tablespaces() && info.tablespace.is_none() {
+            // Where it lies does not depend on the settings of today.
+            let space = dd::dd_table::implicit_tablespace(thd, &def)?;
+            let of_system = space.filter(|s| s.name == "innodb_system").map(|s| s.name.clone());
+            info.tablespace = of_system.or_else(|| Some("innodb_file_per_table".into()));
+        }
         let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, true);
         without_engine_data(&mut new);
         new.id = def.id;
-        let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
-        let is_explicit = def.options.get_bool("explicit_tablespace").unwrap_or(false);
-        let info = HaCreateInfo {
-            db_type: Some(hton.clone()),
-            tablespace: share.tablespace.filter(|_| is_explicit),
-            ..HaCreateInfo::default()
-        };
         match deleted {
             Err(e) => Err(cannot_drop(thd, e, &name.text())),
             Ok(()) => ha_create_table(thd, &path, &name.db, &info, &hton, &mut new),

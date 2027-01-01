@@ -37,9 +37,14 @@ pub(crate) struct create_table_info_t<'a> {
     pub remote_path: Option<String>,
 }
 
+/// `is_shared_tablespace`
+pub(crate) fn is_shared_tablespace(name: Option<&str>) -> bool {
+    !matches!(name, None | Some("" | FILE_PER_TABLE_NAME))
+}
+
 /// `tablespace_is_shared_space`
 pub(crate) fn tablespace_is_shared_space(info: &HaCreateInfo) -> bool {
-    !matches!(info.tablespace.as_deref(), None | Some("" | FILE_PER_TABLE_NAME))
+    is_shared_tablespace(info.tablespace.as_deref())
 }
 
 /// `tablespace_is_general_space`

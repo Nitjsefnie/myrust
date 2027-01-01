@@ -45,7 +45,7 @@ use innodb::univ::*;
 use parking_lot::Mutex;
 use session::sql_command::Sqlcom;
 use session::sys_vars_hooks::{register_update, text_of};
-use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThdShared, ThreadType};
+use session::{GLOBAL, KilledState, Severity, Slot, Sqlcom, Thd, ThdShared, ThreadType};
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -314,6 +314,18 @@ impl InnobaseHton {
         }
         let temporary = share.tmp_table != TmpTableType::NoTmpTable;
         let space_name = fil_path_to_space_name(name);
+        let truncated;
+        let info = match thd.sql_command {
+            // `innobase_truncate`: the flags of the table stay, whatever the default is today.
+            Sqlcom::Truncate => {
+                truncated = HaCreateInfo {
+                    row_type: real_row_type(t.row_format),
+                    ..info.clone()
+                };
+                &truncated
+            }
+            _ => info,
+        };
         let mut options = create_table_info_t::new(thd, info, &space_name, false);
         options.prepare_create_table()?;
         let (table_flags, own_file, shared) = (options.flags, options.use_file_per_table, options.use_shared_space);
@@ -616,6 +628,16 @@ pub(crate) fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
 }
 
 /// The number of the tablespace that is the table's own, if it has one
+/// `dict_tf_to_row_format_string`, backwards
+pub(crate) fn real_row_type(format: EnumRowFormat) -> RowType {
+    match format {
+        EnumRowFormat::Redundant => RowType::Redundant,
+        EnumRowFormat::Compact => RowType::Compact,
+        EnumRowFormat::Compressed => RowType::Compressed,
+        _ => RowType::Dynamic,
+    }
+}
+
 fn implicit_tablespace(t: &DdTable) -> Option<dd::ObjectId> {
     let id = t.indexes.first()?.tablespace_id.0;
     let is_own = id != dd::INVALID_OBJECT_ID && t.tablespace_id.0 == dd::INVALID_OBJECT_ID;

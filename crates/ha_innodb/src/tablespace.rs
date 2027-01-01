@@ -279,7 +279,10 @@ pub(crate) fn innobase_alter_tablespace(
             _ => ER_ALTER_FILEGROUP_FAILED,
         };
         let subject = match info.command {
-            C::LogfileGroup => return done,
+            C::LogfileGroup => {
+                let _ = thd.my_error(ER_FEATURE_UNSUPPORTED, &["LOGFILE GROUP".into(), "by InnoDB".into()]);
+                return done;
+            }
             C::CreateUndoTablespace
             | C::AlterUndoTablespaceSetActive
             | C::AlterUndoTablespaceSetInactive

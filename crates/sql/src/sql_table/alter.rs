@@ -407,6 +407,15 @@ fn init_create_options(create_info: &mut CreateInfo, share: &TableShare, old: &T
     }
 }
 
+/// What a table that is made anew from another has of its options, its tablespace included.
+pub(super) fn options_of_table(thd: &mut Thd, share: &TableShare, old: &Table) -> Result<HaCreateInfo, Reported> {
+    let mut create_info = CreateInfo::default();
+    init_create_options(&mut create_info, share, old);
+    keep_tablespace_options(thd, &mut create_info, old)?;
+    create_info.info.db_type = Some(share.db_type.clone());
+    Ok(create_info.info)
+}
+
 /// What `prepare_fields_and_keys` works with.
 struct Alter<'a> {
     old: &'a Table,

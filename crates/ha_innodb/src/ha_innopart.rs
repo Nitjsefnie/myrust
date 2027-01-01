@@ -3,10 +3,11 @@
 
 //! Tables with partitions. InnoDB has a table of its own for each of them (`t#p#p0.ibd`), and `HaInnopart` a `HaInnobase` for each of these.
 
+use crate::create_table_info::{is_shared_tablespace, printf_error, tablespace_is_shared_space};
 use crate::ha_innodb::{HaInnobase, autoinc_max, convert_error};
-use crate::hton::{InnobaseHton, dd_set_autoinc, open_dict_table};
+use crate::hton::{InnobaseHton, dd_set_autoinc, open_dict_table, real_row_type};
 use dd::{Partition, PartitionIndex, Table as DdTable};
-use errors::HaError;
+use errors::{ER_ILLEGAL_HA_CREATE_OPTION, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0dict::dict_sys;
@@ -124,6 +125,18 @@ pub(crate) fn open_table_or_partition(t: &DdTable, id: table_id_t) -> DbResult<A
     }
 }
 
+/// `PARTITION_IN_SHARED_TABLESPACE`, for the table and for each partition
+fn refuse_shared_tablespace(thd: &mut Thd, info: &HaCreateInfo, parts: Option<&PartitionInfo>) -> HaResult<()> {
+    let is_shared = |e: &PartitionElement| is_shared_tablespace(e.tablespace_name.as_deref());
+    let mut parts = parts.iter().flat_map(|p| &p.partitions);
+    if tablespace_is_shared_space(info) || parts.any(|p| is_shared(p) || p.subpartitions.iter().any(is_shared)) {
+        let text = "InnoDB : A partitioned table is not allowed in a shared tablespace.";
+        printf_error(thd, ER_ILLEGAL_HA_CREATE_OPTION, text);
+        return Err(HaError::INTERNAL_ERROR);
+    }
+    Ok(())
+}
+
 impl InnobaseHton {
     /// `ha_innopart::create`
     pub(crate) fn create_partitioned(
@@ -133,6 +146,7 @@ impl InnobaseHton {
         info: &HaCreateInfo,
         t: &mut DdTable,
     ) -> HaResult<()> {
+        refuse_shared_tablespace(thd, info, share.part_info.as_deref())?;
         if t.columns.iter().any(|c| c.is_auto_increment) {
             dd_set_autoinc(&mut t.se_private_data, info.auto_increment_value);
         }
@@ -152,8 +166,15 @@ impl InnobaseHton {
         for &number in numbers {
             let leaf = leaf_partitions(t)[number as usize];
             let path = name.to_owned() + &partition_suffix(leaf);
+            let own = |name: &str| leaf.1.unwrap_or(leaf.0).options.get_str(name).map(Vec::from);
+            let mut info = info.clone();
+            if let Some(directory) = own("data_file_name") {
+                info.data_file_name = Some(directory);
+                info.tablespace = None;
+            }
+            info.index_file_name = own("index_file_name").or(info.index_file_name);
             let mut table = partition_table(t, leaf);
-            Self::create(thd, &path, share, info, &mut table)?;
+            Self::create(thd, &path, share, &info, &mut table)?;
             t.row_format = table.row_format;
             store_partition(t, number as usize, &table);
         }
@@ -212,11 +233,7 @@ impl InnobaseHton {
         if new.columns.iter().any(|c| c.is_auto_increment) {
             dd_set_autoinc(&mut new.se_private_data, info.auto_increment_value);
         }
-        info.row_type = match new.row_format {
-            dd::EnumRowFormat::Redundant => RowType::Redundant,
-            dd::EnumRowFormat::Compact => RowType::Compact,
-            _ => RowType::Default,
-        };
+        info.row_type = real_row_type(new.row_format);
         Self::create_leaves(thd, name, share, &info, new, create)
     }
 

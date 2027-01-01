@@ -3,16 +3,18 @@
 
 //! CREATE TABLE … LIKE.
 
+use super::alter::options_of_table;
+use super::build_table_filename;
 use super::create::{create_from_definition, end_statement, table_exists, warn_on_deprecated_type};
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
-use crate::handler::table_storage_engine;
+use crate::handler::{open_as, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_new_table_name, table_lock};
 use crate::lock_tables::check_is_locked;
 use crate::mdl::{MdlContext, MdlDuration, MdlType};
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::table::{TableName, table_name};
-use dd::dd_table_share::dd_get_old_field_type;
+use dd::dd_table_share::{dd_get_old_field_type, open_table_def};
 use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, INVALID_OBJECT_ID, Properties, Table, TablespaceId};
 use errors::*;
@@ -88,7 +90,7 @@ pub(super) fn create_like_table(
         let (read, transaction) = (MdlType::SharedRead, MdlDuration::Transaction);
         MdlContext::acquire_lock(thd, &table_lock(&source.db, &source.table_name, read, transaction))?;
     }
-    let mut def = source_definition(thd, &source)?;
+    let def = Arc::new(source_definition(thd, &source)?);
     let hton = table_storage_engine(thd, &def)?;
     if is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0 {
         let args = [hton.name().into(), "TEMPORARY".into()];
@@ -108,6 +110,13 @@ pub(super) fn create_like_table(
         thd.push_warning(Severity::Note, ER_TABLE_EXISTS_ERROR, &[(&name.table_name).into()]);
         return end_statement(thd, Ok(()));
     }
+    let path = build_table_filename(&source.db, &source.table_name, "", 0);
+    let share = open_table_def(thd, &def, &open_as(&source.db, &def.name, &path), hton.clone())?;
+    let info = HaCreateInfo {
+        data_file_name: None,
+        ..options_of_table(thd, &share, &def)?
+    };
+    let mut def = Arc::unwrap_or_clone(def);
     without_engine_data(&mut def);
     // A column that is made from a field has the field's character set.
     for column in &mut def.columns {
@@ -133,10 +142,6 @@ pub(super) fn create_like_table(
     }
     let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     (def.created, def.last_altered) = (now, now);
-    let info = HaCreateInfo {
-        db_type: Some(hton.clone()),
-        ..HaCreateInfo::default()
-    };
     let created = create_from_definition(thd, name, &info, &hton, def)
         .and_then(|()| match may_be_parent {
             true => match DictionaryClient::acquire_table(thd, &name.db, &name.table_name)? {
