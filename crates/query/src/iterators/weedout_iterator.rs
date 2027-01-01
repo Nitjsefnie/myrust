@@ -1,18 +1,17 @@
 // Copyright (c) 2018, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/iterators/composite_iterators.h (WeedoutIterator), sql/sql_executor.cc (do_sj_dups_weedout).
 
-//! Semijoins joined as if they were inner joins: of the rows that differ only in the inner tables the first one stays.
+//! Of rows that differ only in the inner tables of a semijoin the first stays.
 
 use super::RowIterator;
 use item::{EvalContext, TableId};
 use session::Reported;
 use std::collections::HashSet;
 
-/// `WeedoutIterator`
-/// shortcut: the positions seen lie in memory, MySQL has them in a temporary table that can go to disk.
+/// shortcut: positions stay in memory, port the temporary table for large ones.
 pub struct WeedoutIterator {
     pub source: Box<dyn RowIterator>,
-    /// The tables whose row positions tell rows apart, and whether each has to be asked for its position here.
+    /// Each with whether it is asked for its position here.
     pub tables: Vec<(TableId, bool)>,
     pub seen: HashSet<Vec<u8>>,
 }

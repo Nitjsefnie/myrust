@@ -211,8 +211,7 @@ pub struct ItemSubselect {
     pub assigned: Cell<bool>,
     /// `was_null`: a NULL stood among the rows compared.
     pub was_null: Cell<bool>,
-    /// Of IN, ANY and ALL: the comparison of the left operand with each column of the query. Of a row (`Item_singlerow_subselect::m_row`): a
-    /// cache for the value of each column.
+    /// Of IN, ANY and ALL: the comparison of the left operand with each column of the query.
     pub comparisons: Vec<ItemId>,
 }
 

@@ -152,7 +152,7 @@ pub struct NestedJoin {
     pub sjm: SemijoinMatOptimize,
     pub nj_counter: u32,
     pub nj_total: u32,
-    /// `query_block_id`: the number of the subquery that a semijoin was.
+    /// `query_block_id`
     pub query_block_number: u32,
     /// `first_nested`: the place in the plan of the first of its tables.
     pub first_nested: usize,
@@ -346,7 +346,7 @@ pub struct QueryExpression {
     /// `m_with_clause`: the common table expressions it defines, by their place in `Lex::with_clauses`.
     pub with_clause: Option<u32>,
     pub root_access_path: Option<AccessPath>,
-    /// `subselect_hash_sj_engine::root_access_path`: looks the left operand of IN up among the rows of the query.
+    /// `subselect_hash_sj_engine::root_access_path`
     pub materialized_path: Option<Box<AccessPath>>,
     /// `Query_result::estimated_rowcount`, `estimated_cost`
     pub estimated_rowcount: u64,
@@ -666,9 +666,8 @@ pub struct Lex {
     pub derived_tables_processing: bool,
     pub ignore: bool,
     pub is_explain: bool,
-    /// EXPLAIN ANALYZE: the statement runs, and each iterator counts its rows and time.
     pub is_explain_analyze: bool,
-    /// For EXPLAIN: the values of the columns of constant tables, as they are printed.
+    /// What EXPLAIN prints for columns of constant tables.
     pub const_values: HashMap<(TableId, u16), Option<Vec<u8>>>,
     pub safe_to_cache_query: bool,
     pub sql_command: Sqlcom,
