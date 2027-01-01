@@ -82,6 +82,17 @@ impl buf_pool_t {
         block.oldest_modification.store(0, Release);
     }
 
+    /// Gives up the changes of a block that no writer has claimed: asked under the mutex under which they claim one.
+    pub(crate) fn flush_list_discard(&self, block: &buf_block_t) -> bool {
+        let mut fl = self.flush_list.enter();
+        let unused = block.buf_fix_count.load(Acquire) == 0 && block.io_fix.load(Acquire) == BUF_IO_NONE;
+        if unused && block.is_dirty() {
+            fl.list.remove(self, links, block);
+            block.oldest_modification.store(0, Release);
+        }
+        unused
+    }
+
     /// `buf_pool_get_oldest_modification`: where the log is needed from, `None` if every page is written
     pub fn oldest_modification(&self) -> Option<lsn_t> {
         let fl = self.flush_list.enter();

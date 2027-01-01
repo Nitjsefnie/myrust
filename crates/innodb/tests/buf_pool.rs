@@ -5,7 +5,7 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 
 use innodb::buf0buf::*;
 use innodb::buf0checksum::*;
@@ -101,6 +101,29 @@ fn worker(pool: &'static buf_pool_t, seed: u64, lsn: &Mutex<lsn_t>, model: &[Ato
             );
         }
     }
+}
+
+/// The pages of a tablespace are given up again and again while another thread writes them.
+fn drop_while_flushing(pool: &'static buf_pool_t) {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Relaxed) {
+                pool.flush_lists(usize::MAX, lsn_t::MAX);
+            }
+        });
+        for round in 0..1500 {
+            for n in 10..40 {
+                let mut g = pool.page_get(id(n), RW_X_LATCH).unwrap();
+                g.data_mut()[200] ^= 1;
+                let lsn = (1 << 41) + round * 100 + n as u64;
+                g.note_modification(lsn, lsn + 1);
+            }
+            pool.LRU_remove_pages(SPACE);
+        }
+        done.store(true, Relaxed);
+    });
+    assert_eq!((pool.n_dirty(), pool.LRU_validate()), (0, 0));
 }
 
 fn rss() -> usize {
@@ -203,6 +226,8 @@ fn many_threads_and_torn_pages() {
     });
     // A new page in the frame of an old one
     drop(pool.page_create(page_id_t::new(6, 0)).unwrap());
+    pool.LRU_remove_pages(6);
+    drop_while_flushing(pool);
     stop();
 
     // A large pool costs what is in it.

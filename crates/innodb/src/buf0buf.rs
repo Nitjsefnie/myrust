@@ -315,10 +315,7 @@ impl buf_pool_t {
         let dirty = block.is_dirty();
         ok = ok && unused();
         if ok && dirty {
-            ok = discard;
-            if discard {
-                self.flush_list_remove(block);
-            }
+            ok = discard && self.flush_list_discard(block);
         }
         if ok {
             self.hash_remove(block);
