@@ -183,6 +183,8 @@ pub(super) fn mysql_rename_table(
         let args = [(&from_path).into(), (&to_path).into(), e.0.into(), (&why).into()];
         return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
     }
+    // The new one is known when it is opened.
+    psi::drop_table_share(flags & FN_IS_TMP != 0, &from.db, &from.table_name);
     adjust_fk_children_after_parent_rename(thd, from, to, &new.engine)?;
     let new = Arc::new(new);
     DictionaryClient::update(thd, new.clone());

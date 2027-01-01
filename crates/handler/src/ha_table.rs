@@ -12,6 +12,7 @@ use error_log::{ERROR_LEVEL, log_err};
 use errors::HaError;
 use session::{MODE_NO_AUTO_VALUE_ON_ZERO, Reported, Thd};
 use std::cmp::Ordering;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// One way to go to a row of the active index.
 #[derive(Clone, Copy, Debug)]
@@ -400,8 +401,19 @@ impl Table {
 
     pub fn ha_external_lock(&mut self, thd: &mut Thd, lock: ExternalLock) -> HaResult<()> {
         thd.shared.status.ha_external_lock_count.add(1);
+        let handle = self.psi.handle().cloned();
         let (file, mut cx, _) = self.parts(thd);
-        file.external_lock(&mut cx, lock)?;
+        match (handle, lock) {
+            (Some(handle), ExternalLock::Unlock) => {
+                handle.external_lock.store(psi::NO_LOCK, Relaxed);
+                file.external_lock(&mut cx, lock)?;
+            }
+            (Some(handle), _) => {
+                let kind = if lock == ExternalLock::Read { 4 } else { 9 };
+                handle.lock_wait(kind, || file.external_lock(&mut cx, lock))?;
+            }
+            (None, _) => file.external_lock(&mut cx, lock)?,
+        }
         self.state.lock_type = lock;
         self.state.trx_read_write = false;
         self.state.cached_table_flags = self.file.table_flags(thd);

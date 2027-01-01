@@ -3,6 +3,7 @@
 
 //! The storage engines of the server, and what is asked of one for a table that is not open.
 
+use crate::sql_table::TMP_FILE_PREFIX;
 use crate::table_generators::set_base_columns;
 use dd::dd_table_share::{OpenAs, open_table_def};
 use errors::{ER_ENGINE_CANT_DROP_TABLE, ER_UNKNOWN_STORAGE_ENGINE, HaError};
@@ -138,9 +139,12 @@ pub fn ha_create_table(
     } else {
         share
     });
+    let is_temporary = path.contains(TMP_FILE_PREFIX);
+    TablePsi::known(&share, is_temporary);
     match hton.create_table(thd, path, &share, create_info, table_def) {
         Ok(()) => Ok(()),
         Err(e) => {
+            psi::drop_table_share(is_temporary, db, &share.table_name);
             let reported = Table::new(share).print_error(thd, e);
             thd.check_error().and(Err(reported))
         }
@@ -171,6 +175,7 @@ pub fn ha_delete_table(
     generate_warning: bool,
 ) -> HaResult<()> {
     let Err(error) = hton.delete_table(thd, path, table_def) else {
+        psi::drop_table_share(path.contains(TMP_FILE_PREFIX), db, alias);
         return Ok(());
     };
     if generate_warning {

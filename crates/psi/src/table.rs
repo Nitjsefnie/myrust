@@ -38,6 +38,9 @@ pub const TABLE_LOCKS: [&str; 11] = [
     "",
 ];
 
+/// `PFS_TL_NONE`, in place of an index of [`TABLE_LOCKS`]
+pub const NO_LOCK: u32 = u32::MAX;
+
 /// The sums of a table: for each of its indexes, without an index, and for each kind of lock
 #[derive(Clone, Debug, Default)]
 pub struct TableStat {
@@ -76,7 +79,9 @@ pub struct TableShareStat {
     pub is_temporary: bool,
     pub schema: Arc<[u8]>,
     pub name: Arc<[u8]>,
-    pub index_names: Vec<Arc<str>>,
+    pub index_names: Mutex<Vec<Arc<str>>>,
+    /// Something was done without an index: only then is there a row for it.
+    pub uses_no_index: AtomicBool,
     /// Of the handles that were closed
     pub stat: Mutex<TableStat>,
     enabled: AtomicBool,
@@ -93,7 +98,7 @@ pub struct TableHandle {
     pub instance: u64,
     pub owner: Mutex<Option<(u64, u64)>>,
     pub stat: Mutex<TableStat>,
-    /// The locks that it has: as an index of `TABLE_LOCKS`, or 255
+    /// The locks that it has: as an index of `TABLE_LOCKS`, or [`NO_LOCK`]
     pub internal_lock: AtomicU32,
     pub external_lock: AtomicU32,
 }
@@ -110,13 +115,13 @@ pub static TABLE_HANDLE_LOST: AtomicU64 = AtomicU64::new(0);
 static TABLE_IO: Key = Key::new("wait/io/table/sql/handler");
 static TABLE_LOCK: Key = Key::new("wait/lock/table/sql/handler");
 
-/// `get_table_share`, `open_table`. `None`: nobody measures tables.
-pub fn open_table(
+/// `get_table_share`: a table is known from when it is made or opened first. `None`: nobody measures tables.
+pub fn get_table_share(
     is_temporary: bool,
     schema: &str,
     name: &str,
     index_names: impl Iterator<Item = Arc<str>>,
-) -> Option<Arc<TableHandle>> {
+) -> Option<Arc<TableShareStat>> {
     let is_on = [&TABLE_IO, &TABLE_LOCK]
         .iter()
         .any(|key| key.class().is_some_and(|class| class.is_enabled()));
@@ -125,8 +130,12 @@ pub fn open_table(
     }
     let key: (bool, Arc<[u8]>, Arc<[u8]>) = (is_temporary, schema.as_bytes().into(), name.as_bytes().into());
     let mut shares = SHARES.lock();
-    let share = match shares.get(&key) {
-        Some(share) => share.clone(),
+    Some(match shares.get(&key) {
+        Some(share) => {
+            // `set_keys`
+            *share.index_names.lock() = index_names.collect();
+            share.clone()
+        }
         None if shares.len() >= MAX_TABLE_SHARES.load(Relaxed) => {
             TABLE_SHARE_LOST.fetch_add(1, Relaxed);
             return None;
@@ -136,7 +145,8 @@ pub fn open_table(
                 is_temporary,
                 schema: key.1.clone(),
                 name: key.2.clone(),
-                index_names: index_names.collect(),
+                index_names: Mutex::new(index_names.collect()),
+                uses_no_index: AtomicBool::new(false),
                 stat: Mutex::default(),
                 enabled: AtomicBool::new(false),
                 timed: AtomicBool::new(false),
@@ -145,8 +155,17 @@ pub fn open_table(
             shares.insert(key, share.clone());
             share
         }
-    };
-    drop(shares);
+    })
+}
+
+/// `open_table`
+pub fn open_table(
+    is_temporary: bool,
+    schema: &str,
+    name: &str,
+    index_names: impl Iterator<Item = Arc<str>>,
+) -> Option<Arc<TableHandle>> {
+    let share = get_table_share(is_temporary, schema, name, index_names)?;
     let mut handles = HANDLES.lock();
     if handles.len() >= MAX_TABLE_HANDLES.load(Relaxed) {
         TABLE_HANDLE_LOST.fetch_add(1, Relaxed);
@@ -157,8 +176,8 @@ pub fn open_table(
         instance: NEXT_INSTANCE.fetch_add(1, Relaxed),
         owner: Mutex::new(None),
         stat: Mutex::default(),
-        internal_lock: AtomicU32::new(255),
-        external_lock: AtomicU32::new(255),
+        internal_lock: AtomicU32::new(NO_LOCK),
+        external_lock: AtomicU32::new(NO_LOCK),
     });
     handles.insert(handle.instance, Arc::downgrade(&handle));
     drop(handles);
@@ -236,7 +255,7 @@ impl TableHandle {
             object_type: Some(self.share.object_type()),
             schema: Some(self.share.schema.clone()),
             name: Some(self.share.name.clone()),
-            index_name: self.share.index_names.get(index).cloned(),
+            index_name: self.share.index_names.lock().get(index).cloned(),
             instance: self.instance,
         }
     }
@@ -276,7 +295,10 @@ impl TableHandle {
         let time = time.filter(|_| self.share.timed.load(Relaxed));
         let mut stat = self.stat.lock();
         let stat = match index {
-            NO_INDEX => &mut stat.no_index,
+            NO_INDEX => {
+                self.share.uses_no_index.store(true, Relaxed);
+                &mut stat.no_index
+            }
             index => {
                 if stat.indexes.len() <= index {
                     stat.indexes.resize(index + 1, TableIoStat::default());
@@ -293,9 +315,15 @@ impl TableHandle {
         stat.add(rows, time);
     }
 
-    /// `start_table_lock_wait`, `end_table_lock_wait`. `lock` is an index of `TABLE_LOCKS`.
+    /// `start_table_lock_wait`, `end_table_lock_wait`. `lock` is an index of `TABLE_LOCKS`, of an external lock or of one that `thr_lock` gives.
     #[track_caller]
     pub fn lock_wait<R>(&self, lock: usize, wait: impl FnOnce() -> R) -> R {
+        let held = if matches!(TABLE_LOCKS[lock], "read external" | "write external") {
+            &self.external_lock
+        } else {
+            &self.internal_lock
+        };
+        held.store(lock as u32, Relaxed);
         let locker = match self.share.is_enabled() {
             true => start_wait(TABLE_LOCK.class(), TABLE_LOCKS[lock], || self.object(NO_INDEX)),
             false => None,
