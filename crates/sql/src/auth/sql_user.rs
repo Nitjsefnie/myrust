@@ -573,21 +573,22 @@ pub fn drop_user(thd: &mut Thd, users: &[LexUser], if_exists: bool, is_role: boo
         }
         let mut wrong = Vec::new();
         for id in &ids {
-            let Some(user) = acl.find_user(id) else {
-                if if_exists {
-                    let mut name = Vec::new();
-                    log_user(thd, &mut name, id, None);
-                    thd.push_warning(Severity::Note, ER_USER_DOES_NOT_EXIST, &[(&name).into()]);
-                } else {
-                    log_user(thd, &mut wrong, id, Some("User account does not exist"));
-                }
-                continue;
-            };
-            if only_locked && !user.account_locked {
+            let user = acl.find_user(id);
+            if only_locked && user.is_some_and(|user| !user.account_locked) {
                 return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["CREATE USER".into()]));
             }
-            let id = user.id();
-            tables.move_account(thd, &id, None)?;
+            // Of a user that is none there may still be privileges.
+            let id = user.map_or_else(|| id.clone(), |user| user.id());
+            if !tables.move_account(thd, &id, None)? {
+                if if_exists {
+                    let mut name = Vec::new();
+                    log_user(thd, &mut name, &id, None);
+                    thd.push_warning(Severity::Note, ER_USER_DOES_NOT_EXIST, &[(&name).into()]);
+                } else {
+                    log_user(thd, &mut wrong, &id, Some("User account does not exist"));
+                }
+                continue;
+            }
             tables.refresh(thd, acl, std::slice::from_ref(&id))?;
         }
         if !wrong.is_empty() {

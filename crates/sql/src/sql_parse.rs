@@ -17,7 +17,7 @@ use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gti
 use binlog_event::gtid::GtidSpecification;
 use errors::{
     ER_CANT_DO_IMPLICIT_COMMIT_IN_TRX_WHEN_GTID_NEXT_IS_SET, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION,
-    ER_NOT_SUPPORTED_YET,
+    ER_MUST_CHANGE_PASSWORD, ER_NOT_SUPPORTED_YET,
 };
 use item::UserLocks;
 use item::item_func_var::UserVars;
@@ -157,13 +157,29 @@ pub fn wants_digest(thd: &mut Thd) -> Option<usize> {
     wanted.then(|| session::GLOBAL.max_digest_length.get() as usize)
 }
 
+/// The digest of the statement before: most often the next one has the same.
+#[derive(Default)]
+struct LastDigest(Option<Arc<psi::Digest>>);
+
+impl session::Slot for LastDigest {}
+
 /// `compute_digest_hash`
-pub fn digest_of(thd: &Thd, parsed: &Parsed) -> Option<Arc<psi::Digest>> {
+pub fn digest_of(thd: &mut Thd, parsed: &Parsed) -> Option<Arc<psi::Digest>> {
     use sha2::Digest;
     let cs = thd.variables.character_set_client.0.into();
-    let tokens = parsed.digest.as_ref()?.bytes().to_vec();
-    let hash = sha2::Sha256::digest(&tokens).into();
-    Some(Arc::new(psi::Digest { hash, tokens, cs }))
+    let tokens = parsed.digest.as_ref()?.bytes();
+    let last = &mut thd.slot::<LastDigest>().0;
+    if let Some(last) = last
+        && last.tokens == tokens
+        && last.cs == cs
+    {
+        return Some(last.clone());
+    }
+    let hash = sha2::Sha256::digest(tokens).into();
+    let tokens = tokens.to_vec();
+    let digest = Arc::new(psi::Digest { hash, tokens, cs });
+    *last = Some(digest.clone());
+    Some(digest)
 }
 
 /// `mysql_digest_end`
@@ -171,6 +187,15 @@ pub fn set_digest(thd: &mut Thd, parsed: &Parsed) -> Option<Arc<psi::Digest>> {
     let digest = digest_of(thd, parsed)?;
     thd.statement_psi_locker()?.set_digest(digest.clone());
     Some(digest)
+}
+
+/// What an account with an expired password may still do
+fn changes_password(statement: &Statement) -> bool {
+    match statement {
+        Statement::AlterUser(_) => true,
+        Statement::Set(set) => matches!(set.list, parser::PtStartOptionValueList::Password(_)),
+        _ => false,
+    }
 }
 
 /// `mysql_execute_command`
@@ -182,6 +207,15 @@ pub fn mysql_execute_command(
     keep_conditions: bool,
     params: Vec<ParamValue>,
 ) -> Result<(), Reported> {
+    if !thd.security_ctx.active_roles.is_empty()
+        && let Some(acl) = ::auth::acl_read()
+    {
+        // What was granted to a role since counts from now on.
+        ::auth::checkout_access_maps(&acl, &mut thd.security_ctx);
+    }
+    if thd.security_ctx.password_expired && !changes_password(&parsed.statement) {
+        return Err(thd.my_error(ER_MUST_CHANGE_PASSWORD, &[]));
+    }
     // `CREATE` of a stored program keeps the text with its comments, too.
     let cpp: Arc<[u8]> = parsed.cpp.text(text).into();
     if let Statement::CreateRoutine(_) | Statement::CreateTrigger(_) | Statement::Event(_) = &parsed.statement {

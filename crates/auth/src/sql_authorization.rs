@@ -141,7 +141,7 @@ fn find_access(
     }
     let name = if let CheckDb::Name(name) = db { name } else { b"" };
     if let CheckDb::Name(name) = db {
-        match check_internal_schema(name, want, !dont_check_global_grants) {
+        match check_internal_schema(name, want, want & GRANT_ACL != 0 || !dont_check_global_grants) {
             Internal::Granted(acl) => return Ok(acl),
             Internal::Denied => return Err(Denied::Database(name.to_vec())),
             Internal::CheckGrant(acl) => {

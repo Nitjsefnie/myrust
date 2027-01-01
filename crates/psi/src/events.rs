@@ -16,7 +16,7 @@ use std::panic::Location;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `enum_event_type`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +71,7 @@ pub struct StatementEvent {
     pub event: Event,
     pub nesting_level: u32,
     pub statement_id: u64,
-    pub sql_text: Option<Vec<u8>>,
+    pub sql_text: Option<Arc<[u8]>>,
     /// The number of its collation
     pub sql_text_cs: u32,
     pub digest: Option<Arc<Digest>>,
@@ -176,12 +176,11 @@ pub struct ThreadEvents {
     pub stats: Stats,
 }
 
-static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-
 /// Nanoseconds since the start of the server
 #[inline]
 pub fn timer() -> u64 {
-    START.elapsed().as_nanos() as u64
+    static START: LazyLock<u64> = LazyLock::new(crate::clock::monotonic);
+    crate::clock::monotonic().saturating_sub(*START)
 }
 
 /// Microseconds since 1970
@@ -416,7 +415,10 @@ impl StatementLocker {
         self.text = Some(text.clone());
         self.text_cs = cs;
         self.change(|event| {
-            event.sql_text = Some(text[..text.len().min(max)].to_vec());
+            event.sql_text = Some(match text.get(..max) {
+                Some(start) if start.len() < text.len() => start.into(),
+                _ => text.clone(),
+            });
             event.sql_text_cs = cs;
             event.statement_id = query_id;
         });
@@ -451,7 +453,7 @@ impl StatementLocker {
     }
 
     /// `end_statement`
-    pub fn end(self: Box<StatementLocker>, outcome: Outcome, counters: StatementCounters) {
+    pub fn end(self, outcome: Outcome, counters: StatementCounters) {
         if self.is_off {
             return;
         }
@@ -679,7 +681,7 @@ impl TransactionLocker {
     }
 
     /// `end_transaction`
-    pub fn end(mut self: Box<TransactionLocker>, commit: bool) {
+    pub fn end(mut self, commit: bool) {
         let timer_end = self.timer_start.map(|_| timer());
         let time = self.timer_start.zip(timer_end).map(|(start, end)| end - start);
         match self.is_read_only {

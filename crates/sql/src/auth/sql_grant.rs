@@ -544,6 +544,11 @@ fn check_columns(thd: &mut Thd, name: &TableName, columns: &[(Vec<u8>, u64)], ow
     Ok(())
 }
 
+/// `compatibility_mode`: a source of an older version has let rights be revoked that were not there.
+fn is_before_8_3(thd: &Thd) -> bool {
+    thd.variables.original_server_version < 80300
+}
+
 /// `replace_table_table` and `replace_column_table`
 fn replace_table_grant(
     thd: &mut Thd,
@@ -608,7 +613,7 @@ fn replace_table_grant(
     after.retain(|_, had| *had != 0);
     let col_rights = after.values().fold(0, |all, r| all | r);
     let old_all = old.map_or(0, |o| o.privs | o.cols);
-    if is_revoke && missing_column | (!all_privileges && old_all & rights != rights) {
+    if is_revoke && !is_before_8_3(thd) && missing_column | (!all_privileges && old_all & rights != rights) {
         nonexisting(thd)?;
     }
     let old_privs = old.map_or(0, |o| o.privs);
@@ -733,7 +738,7 @@ fn replace_routine_table(
         };
         let store = get_rights_for_procedure(rights);
         if let Some(options) = revoke
-            && (!exists || !all_privileges && old | store != old)
+            && (!exists || !all_privileges && old | store != old && !is_before_8_3(thd))
         {
             missing_grant(thd, options, true, id, Some(name), ER_NONEXISTING_PROC_GRANT)?;
             if !exists {

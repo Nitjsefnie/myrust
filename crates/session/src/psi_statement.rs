@@ -163,7 +163,7 @@ impl Thd {
                 outcome.sqlstate = Some(e.sqlstate);
             }
         }
-        locker.end(outcome, counters);
+        (*locker).end(outcome, counters);
     }
 
     /// Runs something that has statements of its own.

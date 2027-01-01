@@ -44,24 +44,34 @@ impl TablePsi {
         self.handle.as_ref()
     }
 
+    /// Before a change
     #[inline]
-    pub(crate) fn start(&mut self, operation: TableIo, index: u32) -> Option<WaitLocker> {
-        let handle = self.handle.as_ref()?;
-        if operation == TableIo::Fetch && !Consumer::EventsWaitsCurrent.is_on() {
-            if self.start == 0 {
-                (self.start, self.index) = (psi::timer(), index);
-            }
-            return None;
-        }
-        handle.start_io(operation, place(index))
+    pub(crate) fn start(&self, operation: TableIo, index: u32) -> Option<WaitLocker> {
+        self.handle.as_ref()?.start_io(operation, place(index))
     }
 
-    #[inline]
+    /// Before a row is read. It runs for every row of every table, so only the first one of a scan goes further.
+    #[inline(always)]
+    pub(crate) fn start_fetch(&mut self, index: u32) -> Option<WaitLocker> {
+        if self.handle.is_none() || self.start != 0 && !Consumer::EventsWaitsCurrent.is_on() {
+            return None;
+        }
+        self.start_scan(index)
+    }
+
+    fn start_scan(&mut self, index: u32) -> Option<WaitLocker> {
+        if Consumer::EventsWaitsCurrent.is_on() {
+            return self.start(TableIo::Fetch, index);
+        }
+        (self.start, self.index) = (psi::timer(), index);
+        None
+    }
+
+    #[inline(always)]
     pub(crate) fn end_fetch(&mut self, wait: Option<WaitLocker>, index: u32, is_found: bool, thd: &mut Thd) {
         thd.examined_row_count += u64::from(is_found);
-        let Some(handle) = &self.handle else { return };
         match wait {
-            Some(wait) => handle.end_io(wait, TableIo::Fetch, place(index), 1),
+            Some(_) => self.end(wait, TableIo::Fetch, index),
             None => self.rows += u64::from(is_found),
         }
     }

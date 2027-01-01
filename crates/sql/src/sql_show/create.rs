@@ -138,10 +138,8 @@ fn view_store_create_info(thd: &Thd, items: &Items, lex: &Lex, view: &View) -> V
         });
         out.text("DEFINER=");
         append_identifier(thd, &mut out, view.definer_user.as_bytes());
-        if !view.definer_host.is_empty() {
-            out.push(b'@');
-            append_identifier(thd, &mut out, view.definer_host.as_bytes());
-        }
+        out.push(b'@');
+        append_identifier(thd, &mut out, view.definer_host.as_bytes());
         out.text(match view.security_type {
             EnumSecurityType::Invoker => " SQL SECURITY INVOKER ",
             EnumSecurityType::Default | EnumSecurityType::Definer => " SQL SECURITY DEFINER ",

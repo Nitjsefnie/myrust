@@ -365,8 +365,9 @@ impl GrantTables {
         Ok(())
     }
 
-    /// `handle_grant_table`: the rows of an account are deleted, or with `to` become those of another.
-    pub fn move_account(&mut self, thd: &mut Thd, id: &AuthId, to: Option<&AuthId>) -> Result<(), Reported> {
+    /// `handle_grant_table`: the rows of an account are deleted, or with `to` become those of another. Returns whether there were any.
+    pub fn move_account(&mut self, thd: &mut Thd, id: &AuthId, to: Option<&AuthId>) -> Result<bool, Reported> {
+        let mut is_found = false;
         for (which, ..) in ACL_TABLES {
             let columns: &[[usize; 2]] = match which {
                 RoleEdges | DefaultRoles => &[[0, 1], [2, 3]],
@@ -387,11 +388,12 @@ impl GrantTables {
                 }
                 Ok(())
             })?;
+            is_found |= !found.is_empty();
             let result = move_rows(thd, table, &found, columns, id, to);
             let _ = table.ha_index_or_rnd_end();
             result.map_err(|error| acl_print_ha_error(thd, error))?;
         }
-        Ok(())
+        Ok(is_found)
     }
 }
 

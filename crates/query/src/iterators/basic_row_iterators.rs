@@ -20,8 +20,7 @@ impl RowIterator for FakeSingleRowIterator {
         self.has_row = true;
         Ok(())
     }
-    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        cx.thd.examined_row_count += u64::from(self.has_row);
+    fn read(&mut self, _: &mut EvalContext) -> Result<bool, Reported> {
         Ok(std::mem::take(&mut self.has_row))
     }
     fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}

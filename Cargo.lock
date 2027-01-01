@@ -256,6 +256,7 @@ dependencies = [
 name = "item"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "binlog",
  "binlog_event",
  "errors",
@@ -421,6 +422,7 @@ dependencies = [
 name = "psi"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "parking_lot",
 ]
 

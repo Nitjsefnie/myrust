@@ -324,7 +324,8 @@ pub fn show_create(thd: &mut Thd, ident: &TableIdent, only_view: bool) -> Result
         return Ok(());
     }
     let may = match only_view {
-        true => may_access_table(thd, SELECT_ACL, db, table, false).is_some(),
+        // Its own error comes first.
+        true => check_table_access(thd, SELECT_ACL, db, table, false).is_ok(),
         false => {
             let all = fill_effective_table_privileges(&thd.security_ctx, db, table);
             check_some_access(thd, TABLE_OP_ACLS, db, table) && all.privilege & TABLE_OP_ACLS != 0

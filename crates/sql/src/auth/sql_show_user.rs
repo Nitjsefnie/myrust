@@ -128,13 +128,12 @@ pub fn show_privileges(command: Command) -> Result<(), Reported> {
 pub fn show_grants(command: Command, user: Option<&LexUser>, using: &[LexUser]) -> Result<(), Reported> {
     let thd = &mut *command.thd;
     let id = user.map_or_else(|| thd.security_ctx.priv_id(), |u| account_of(thd, u));
-    let is_own = is_priv_user(&thd.security_ctx, &id);
     let is_named = id.user == thd.security_ctx.priv_user;
     if !is_named && may_access_table(thd, SELECT_ACL, b"mysql", b"user", false).is_none() {
         return Err(table_access_denied(thd, SELECT_ACL, b"user"));
     }
     let mut roles: Vec<_> = using.iter().map(|role| account_of(thd, role)).collect();
-    if using.is_empty() && is_own {
+    if using.is_empty() && user.is_none_or(|user| user.is_current_user()) {
         roles.clone_from(&thd.security_ctx.active_roles);
     }
     let Some(acl) = acl_read() else {
@@ -149,7 +148,7 @@ pub fn show_grants(command: Command, user: Option<&LexUser>, using: &[LexUser]) 
         return Err(thd.my_error(ER_ROLE_NOT_GRANTED, &args));
     }
     let quote = |out: &mut Vec<u8>, name: &[u8]| append_identifier(thd, out, name);
-    let Some(rows) = ::auth::show_grants(&acl, &id, &roles, true, &quote) else {
+    let Some(rows) = ::auth::show_grants(&acl, &id, &roles, user.is_none(), &quote) else {
         return Err(thd.my_error(ER_NONEXISTING_GRANT, &[(&id.user).into(), (&id.host).into()]));
     };
     drop(acl);

@@ -116,7 +116,7 @@ impl Table {
 
     #[inline]
     pub fn ha_rnd_next(&mut self, thd: &mut Thd) -> HaResult<()> {
-        let wait = self.psi.start(TableIo::Fetch, MAX_KEY);
+        let wait = self.psi.start_fetch(MAX_KEY);
         let (file, mut cx, record) = self.parts(thd);
         let read = file.rnd_next(&mut cx, &mut record[0]);
         self.psi.end_fetch(wait, MAX_KEY, read.is_ok(), thd);
@@ -125,7 +125,7 @@ impl Table {
 
     /// Reads the row at `pos` into `record[record]`.
     pub fn ha_rnd_pos(&mut self, thd: &mut Thd, record: usize, pos: &[u8]) -> HaResult<()> {
-        let wait = self.psi.start(TableIo::Fetch, MAX_KEY);
+        let wait = self.psi.start_fetch(MAX_KEY);
         let (file, mut cx, records) = self.parts(thd);
         let read = file.rnd_pos(&mut cx, &mut records[record], pos);
         self.psi.end_fetch(wait, MAX_KEY, read.is_ok(), thd);
@@ -167,7 +167,7 @@ impl Table {
     #[inline]
     pub fn ha_index(&mut self, thd: &mut Thd, how: IndexRead, cond: Option<&mut IndexCondition>) -> HaResult<()> {
         let idx = self.state.active_index;
-        let wait = self.psi.start(TableIo::Fetch, idx);
+        let wait = self.psi.start_fetch(idx);
         // Looking for a key counts, whether it is there or not.
         let is_search = matches!(how, IndexRead::Key(_) | IndexRead::Last(_));
         let (file, mut cx, records) = self.parts(thd);

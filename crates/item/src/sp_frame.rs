@@ -5,6 +5,7 @@
 
 use crate::{EvalContext, INNER_TABLE_BIT, ItemId, ItemKind, Items, Place, Saving};
 use handler::{Field, Record, TableShare, TypeConversionStatus};
+use session::auth_acls::SELECT_ACL;
 use session::{CheckFields, Reported, SqlCondition, Thd};
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
@@ -93,6 +94,7 @@ pub(crate) fn fix_sp_variable(thd: &mut Thd, items: &mut Items, id: ItemId) -> R
             };
             *field_index = place as u16;
             item.base.set_field_properties(&fields[place]);
+            check_trigger_column(thd, SELECT_ACL, &frame.trigger().0, &fields[place])?;
         }
         kind => {
             let (field, _) = frame.column(kind);
@@ -103,6 +105,16 @@ pub(crate) fn fix_sp_variable(thd: &mut Thd, items: &mut Items, id: ItemId) -> R
     item.base.used_tables = INNER_TABLE_BIT;
     item.base.fixed = true;
     Ok(())
+}
+
+/// `Item_trigger_field::check_column_privileges`: the definer of a trigger needs them each time that it runs.
+pub fn check_trigger_column(thd: &mut Thd, want: u64, table: &TableShare, column: &Field) -> Result<(), Reported> {
+    if thd.security_ctx.skip_grants || thd.security_ctx.check_access(want) {
+        return Ok(());
+    }
+    let (db, name) = (table.db.as_bytes(), table.table_name.as_bytes());
+    let grant = auth::fill_effective_table_privileges(&thd.security_ctx, db, name);
+    auth::check_grant_column(thd, want, grant, (db, name, column.field_name.as_bytes()))
 }
 
 fn unknown_trigger_field(thd: &mut Thd, new_row: bool, name: &[u8]) -> Reported {

@@ -15,10 +15,12 @@ use crate::sql_select::execute_into;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use crate::transaction::statement_ends;
 use errors::*;
+use item::sp_frame::check_trigger_column;
 use item::{EvalContext, Functype, Item, ItemBase, ItemId, ItemKind, Items, NoServices, OpenTables, Walk};
 use parser::{SpExpr, SpInstrKind, SpPcontextId, SpQuery, Statement, SymbolLocation};
 use protocol::Protocol;
 use query::{Lex, ParseContext, Resolver};
+use session::auth_acls::UPDATE_ACL;
 use session::{DiagnosticsStatus, Reported, Sqlcom, Thd, next_query_id};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -128,6 +130,7 @@ impl SpHead {
                     let args = [name.as_bytes().into(), "NEW".into()];
                     return Err(thd.my_error(ER_BAD_FIELD_ERROR, &args));
                 };
+                check_trigger_column(thd, UPDATE_ACL, share, field)?;
                 self.evaluate(thd, ip, value, None, |cx, item| cx.set_trigger_field(item, field, rows))?;
             }
             SpInstrKind::Jump { dest } => return Ok(Next::Instr(*dest)),
