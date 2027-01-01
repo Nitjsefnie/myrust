@@ -35,6 +35,11 @@ jobs:
           exclude: |
             crates/session/src/locale_tables.rs
             crates/session/src/sys_vars_def.rs
+            crates/sql/src/scripts/fill_help_tables.sql
+            crates/sql/src/scripts/mysql_system_tables.sql
+            crates/sql/src/scripts/mysql_system_tables_data.sql
+            crates/sql/src/scripts/mysql_system_users.sql
+            crates/sql/src/scripts/sys_schema.sql
             crates/strings/src/charset_list.rs
           mode: 'auto'
           base-ref: ${{ github.event.pull_request.base.sha }}
