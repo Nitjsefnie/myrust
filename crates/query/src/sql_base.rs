@@ -564,8 +564,11 @@ impl Resolver<'_> {
         self.check_column_grant(table, column)
     }
 
+    /// A temporary table of the user: the one that holds the rows of a view is none.
     fn is_temporary(&self, table: TableId) -> bool {
-        self.has_table(table) && self.table(table).share.tmp_table != handler::TmpTableType::NoTmpTable
+        !self.lex[table].is_view
+            && self.has_table(table)
+            && self.table(table).share.tmp_table != handler::TmpTableType::NoTmpTable
     }
 
     /// Runs a check as the account that the view of the table runs as.

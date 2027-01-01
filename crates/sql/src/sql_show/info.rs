@@ -146,7 +146,7 @@ impl ShowQuery<'_> {
     }
 }
 
-/// The database that the statement names, or the current one. It must be there.
+/// The database that the statement names, or the current one. It must be there, which is told to everybody.
 fn database(thd: &mut Thd, name: Option<&LexString>) -> Result<String, Reported> {
     let db = match (name, thd.db().cloned()) {
         (Some(name), _) => check_and_convert_db_name(thd, name)?,
@@ -160,6 +160,13 @@ fn database(thd: &mut Thd, name: Option<&LexString>) -> Result<String, Reported>
     if DictionaryClient::acquire_schema(thd, &db)?.is_none() {
         return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&db).into()]));
     }
+    Ok(db)
+}
+
+/// The database of a statement about all that is in it: who asks has some privilege there.
+fn visible_database(thd: &mut Thd, name: Option<&LexString>) -> Result<String, Reported> {
+    let db = database(thd, name)?;
+    crate::auth::precheck::show_schema(thd, &db)?;
     Ok(db)
 }
 
@@ -268,7 +275,7 @@ pub fn show_tables(
     db: Option<&LexString>,
     mut filter: WildOrWhere,
 ) -> Result<(), Reported> {
-    let db = database(command.thd, db)?;
+    let db = visible_database(command.thd, db)?;
     let alias = match how {
         None => "Name".to_owned(),
         Some(_) => with_pattern(format!("Tables_in_{db}"), filter.wild.as_ref()),
@@ -395,7 +402,7 @@ const CREATION_CONTEXT: [(&str, &str); 3] = [
 
 /// SHOW TRIGGERS
 pub fn show_triggers(command: Command, db: Option<&LexString>, filter: WildOrWhere) -> Result<(), Reported> {
-    let db = database(command.thd, db)?;
+    let db = visible_database(command.thd, db)?;
     let mut names = columns(&[
         ("TRIGGER_NAME", "Trigger"),
         ("EVENT_MANIPULATION", "Event"),
@@ -472,7 +479,7 @@ pub fn show_libraries(command: Command, filter: WildOrWhere) -> Result<(), Repor
 
 /// SHOW EVENTS
 pub fn show_events(command: Command, db: Option<&LexString>, filter: WildOrWhere) -> Result<(), Reported> {
-    let db = database(command.thd, db)?;
+    let db = visible_database(command.thd, db)?;
     crate::auth::precheck::show_events(command.thd, &db)?;
     let mut names = columns(&[
         ("EVENT_SCHEMA", "Db"),

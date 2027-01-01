@@ -16,7 +16,7 @@ pub use sql_grant::{sp_grant_privileges, sp_revoke_privileges};
 pub use sql_role::set_role;
 pub use sql_show_user::{privilege_rows, show_create_user, show_grants, show_privileges};
 pub use sql_user::{change_password, send_password_result_set};
-pub(crate) use sql_user_table::{get_field, put_field, put_number};
+pub(crate) use sql_user_table::{get_field, get_number, put_field, put_number};
 
 use crate::mdl::MdlContext;
 use crate::transaction::*;
@@ -38,6 +38,20 @@ pub fn init() {
     session::sys_vars_hooks::register_check("sysvar_check_authid_string", |thd, set| {
         session::sys_vars_hooks::sysvar_check_authid_string(thd, set)?;
         check_authorization_id_string(thd, set.save.as_bytes().unwrap_or_default())
+    });
+    // `update_mandatory_roles`: the sessions that are there have other roles from their next statement on.
+    session::sys_vars_hooks::register_update("sysvar_update_mandatory_roles", |_, _, _| {
+        ::auth::increase_version();
+        Ok(())
+    });
+    session::sys_vars_hooks::register_check("check_partial_revokes", |thd, set| {
+        // `is_partial_revoke_exists`
+        if set.save.as_u64() == 0 && acl_read().is_some_and(|acl| acl.restrictions.values().any(|r| !r.is_empty())) {
+            return Err(thd
+                .my_error(ER_PARTIAL_REVOKES_EXIST, &["partial_revokes".into()])
+                .into());
+        }
+        Ok(())
     });
 }
 

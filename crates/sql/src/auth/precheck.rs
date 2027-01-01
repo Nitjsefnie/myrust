@@ -630,6 +630,17 @@ pub fn show_create_database(thd: &mut Thd, db: &str) -> Result<(), Reported> {
     Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &[(&user).into(), (&host).into(), db.into()]))
 }
 
+/// `Sql_cmd_show_schema_base::check_privileges`
+pub fn show_schema(thd: &mut Thd, db: &str) -> Result<(), Reported> {
+    let found = check_access(thd, SELECT_ACL, CheckDb::Name(db.as_bytes()), false)?;
+    let ctx = &thd.security_ctx;
+    if found & DB_OP_ACLS != 0 || check_grant_db(ctx, db.as_bytes()) {
+        return Ok(());
+    }
+    let (user, host) = (ctx.priv_user.clone(), ctx.priv_host.clone());
+    Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &[(&user).into(), (&host).into(), db.into()]))
+}
+
 /// What `mysql_execute_command` asks before a statement that changes definitions.
 pub fn check_ddl(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
     if thd.security_ctx.skip_grants {
