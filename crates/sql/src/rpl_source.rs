@@ -48,7 +48,8 @@ pub fn init_gtid_state(initialize: bool) -> Result<(), Logged> {
     open_at_start(log_names())
 }
 
-/// What the log knows of the transactions that a crash has interrupted, for the engines, which start after it
+/// What the log knows of the transactions that a crash has interrupted, for
+/// `InnobaseHton::dict_recover`
 pub fn recover_log() {
     if GLOBAL.log_bin.get() {
         let _ = handler::COMMITTED_XIDS.set(recover(&log_names()));

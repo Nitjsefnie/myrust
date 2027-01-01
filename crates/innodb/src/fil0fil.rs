@@ -51,8 +51,12 @@ pub struct Datafile {
 impl Datafile {
     /// `Datafile::open_read_only`, `validate_first_page`
     pub fn open_read_only(path: &Path) -> io::Result<Datafile> {
-        let file = File::open(path)?;
-        let mut head = [0; UNIV_PAGE_SIZE_MIN];
+        Self::new(File::open(path)?, path)
+    }
+
+    /// Of a file that is open already, with direct I/O or without
+    pub fn new(file: File, path: &Path) -> io::Result<Datafile> {
+        let mut head = aligned_buf_t::new(UNIV_PAGE_SIZE_MIN);
         file.read_exact_at(&mut head, 0)?;
         let flags = fsp_header_get_flags(&head);
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {what}", path.display()));
@@ -72,6 +76,10 @@ impl Datafile {
             page_size,
             size,
         })
+    }
+
+    pub(crate) fn into_file(self) -> File {
+        self.file
     }
 
     /// Reads a page as it is in the file.
@@ -128,6 +136,9 @@ pub struct fil_node_t {
     /// Pages
     size: AtomicU32,
     handle: Mutex<Option<Arc<File>>>,
+    /// `space_belongs_in_LRU`: may be closed when too many files are open. The lock of the data directory is that of the
+    /// system tablespace.
+    belongs_in_lru: bool,
     /// Writes to the file, and how many of them the last fsync covered
     modification_counter: AtomicU64,
     flush_counter: Mutex<u64>,
@@ -260,6 +271,9 @@ impl fil_system_t {
         let f = Arc::new(os_file_create(&path, false, OS_DATA_FILE, false).map_err(|e| os_file_error(&e))?);
         *h = Some(f.clone());
         drop(h);
+        if !node.belongs_in_lru {
+            return Ok(f);
+        }
         let mut open = self.open.lock();
         open.push_back(node.clone());
         let mut left = open.len();
@@ -382,10 +396,16 @@ pub fn fil_space_create(name: &str, id: space_id_t, flags: u32, purpose: fil_typ
 
 /// `fil_node_create`
 pub fn fil_node_create(space: &fil_space_t, name: &str, size: page_no_t) {
+    fil_node_create_open(space, name, size, None);
+}
+
+/// `fil_node_create` with the file, if it is open already
+pub(crate) fn fil_node_create_open(space: &fil_space_t, name: &str, size: page_no_t, file: Option<File>) {
     space.files.write().push(Arc::new(fil_node_t {
         name: Mutex::new(name.to_owned()),
         size: AtomicU32::new(size),
-        handle: Mutex::new(None),
+        handle: Mutex::new(file.map(Arc::new)),
+        belongs_in_lru: !fsp_is_undo_tablespace(space.id),
         modification_counter: AtomicU64::new(0),
         flush_counter: Mutex::new(0),
         is_being_extended: Mutex::new(()),
@@ -538,10 +558,13 @@ pub fn fil_ibd_open(space_id: space_id_t, name: &str, path: &str) -> DbResult<Ar
     if file.page_size.logical != srv_page_size() {
         return Err(dberr_t::DB_ERROR);
     }
-    let Some(space) = fil_space_create(name, space_id, file.flags, FIL_TYPE_TABLESPACE) else {
+    let (flags, size) = (file.flags, file.size);
+    // To close it later would give back the lock that comes with the handle for writing.
+    drop(file);
+    let Some(space) = fil_space_create(name, space_id, flags, FIL_TYPE_TABLESPACE) else {
         return fil_space_get(space_id).ok_or(dberr_t::DB_ERROR);
     };
-    fil_node_create(&space, path, file.size);
+    fil_node_create(&space, path, size);
     fil_space_read_header(&space)?;
     Ok(space)
 }

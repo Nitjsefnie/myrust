@@ -10,6 +10,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
+use std::time::Duration;
+
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, LogLevel, log_message};
+use errors::*;
 
 use crate::db0err::*;
 
@@ -68,8 +72,82 @@ pub fn os_file_error(e: &io::Error) -> dberr_t {
     }
 }
 
-/// `os_file_create`. Direct I/O is given up silently where the file system has none.
+pub(crate) fn ib_log(level: LogLevel, code: u32, text: &str) {
+    log_message(level, code, "InnoDB", &[text.into()]);
+}
+
+/// Of `os_file_get_last_error_low`: what it says of an error of the system
+pub(crate) fn os_file_log_error(e: &io::Error) {
+    let n = e.raw_os_error().unwrap_or(0);
+    let text = format!("Operating system error number {n} in a file operation.");
+    ib_log(ERROR_LEVEL, ER_IB_MSG_767, &text);
+    match n {
+        libc::ENOENT => {
+            let text = "The error means the system cannot find the path specified.";
+            ib_log(ERROR_LEVEL, ER_IB_MSG_768, text);
+        }
+        libc::EACCES => {
+            let text = "The error means mysqld does not have the access rights to the directory.";
+            ib_log(ERROR_LEVEL, ER_IB_MSG_770, text);
+        }
+        _ => {
+            let text = format!("Error number {n} means '{}'", error_log::my_strerror(e));
+            ib_log(ERROR_LEVEL, ER_IB_MSG_771, &text);
+        }
+    }
+}
+
+/// `os_file_lock`: no other server may write the file. The lock is the process's and ends as soon as it closes the file,
+/// also where it had opened it a second time.
+fn os_file_lock(f: &File, path: &Path) -> io::Result<()> {
+    // SAFETY: a structure of numbers, for which 0 is a value.
+    let mut lk: libc::flock = unsafe { std::mem::zeroed() };
+    lk.l_type = libc::F_WRLCK as libc::c_short;
+    lk.l_whence = libc::SEEK_SET as libc::c_short;
+    // SAFETY: a system call on an open file with a valid argument.
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &raw const lk) } != -1 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    let errno = e.raw_os_error().unwrap_or(0);
+    let text = format!("Unable to lock {} error: {errno}", path.display());
+    ib_log(ERROR_LEVEL, ER_IB_MSG_749, &text);
+    if matches!(errno, libc::EAGAIN | libc::EACCES) {
+        let text = "Check that you do not already have another mysqld process using the same InnoDB data or log files.";
+        ib_log(INFORMATION_LEVEL, ER_IB_MSG_750, text);
+    }
+    Err(e)
+}
+
+/// `os_file_create` with `OS_FILE_OPEN_RETRY`: waits 100 seconds for a server that is still ending.
+pub fn os_file_open_retry(path: &Path, typ: os_file_type) -> io::Result<File> {
+    let f = os_file_open(path, false, typ, false)?;
+    let Err(mut e) = os_file_lock(&f, path) else {
+        return Ok(f);
+    };
+    ib_log(INFORMATION_LEVEL, ER_IB_MSG_780, "Retrying to lock the first data file");
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_secs(1));
+        match os_file_lock(&f, path) {
+            Ok(()) => return Ok(f),
+            Err(again) => e = again,
+        }
+    }
+    ib_log(INFORMATION_LEVEL, ER_IB_MSG_781, "Unable to open the first data file");
+    Err(e)
+}
+
+/// `os_file_create`: a file that is opened for writing is locked.
 pub fn os_file_create(path: &Path, create: bool, typ: os_file_type, read_only: bool) -> io::Result<File> {
+    let f = os_file_open(path, create, typ, read_only)?;
+    if !read_only {
+        os_file_lock(&f, path)?;
+    }
+    Ok(f)
+}
+
+/// Direct I/O is given up silently where the file system has none.
+fn os_file_open(path: &Path, create: bool, typ: os_file_type, read_only: bool) -> io::Result<File> {
     use srv_unix_flush_t::*;
     let method = srv_unix_file_flush_method();
     let mut o = OpenOptions::new();

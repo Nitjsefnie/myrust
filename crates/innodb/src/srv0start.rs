@@ -4,6 +4,9 @@
 
 use std::path::PathBuf;
 
+use error_log::{ERROR_LEVEL, log_message};
+use errors::{ER_IB_MSG_390, ER_IB_MSG_1105, ER_IB_MSG_1134};
+
 use crate::btr0btr::*;
 use crate::buf0buf::*;
 use crate::buf0checksum::*;
@@ -260,21 +263,32 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     let io = |e: std::io::Error| os_file_error(&e);
     let mut space = None;
     for name in &cfg.data_files {
-        let len = std::fs::metadata(cfg.datadir.join(name)).map_err(io)?.len();
-        let s = match &space {
-            Some(s) => s,
+        let path = cfg.datadir.join(name);
+        let (s, file) = match &space {
+            Some(s) => (s, os_file_create(&path, false, OS_DATA_FILE, false).map_err(io)?),
             None => {
-                let d = Datafile::open_read_only(&cfg.datadir.join(name)).map_err(|_| dberr_t::DB_CORRUPTION)?;
+                // Nothing of the directory is read before this lock is there, and the file stays open: to close it would
+                // give the lock back.
+                let file = os_file_open_retry(&path, OS_DATA_FILE).map_err(|e| {
+                    os_file_log_error(&e);
+                    let text = format!("Cannot open datafile '{}'", path.display());
+                    ib_log(ERROR_LEVEL, ER_IB_MSG_390, &text);
+                    log_message(ERROR_LEVEL, ER_IB_MSG_1134, "InnoDB", &[]);
+                    let why = ["".into(), "Cannot open a file".into()];
+                    log_message(ERROR_LEVEL, ER_IB_MSG_1105, "InnoDB", &why);
+                    dberr_t::DB_CANNOT_OPEN_FILE
+                })?;
+                let d = Datafile::new(file, &path).map_err(|_| dberr_t::DB_CORRUPTION)?;
                 if d.space_id != TRX_SYS_SPACE || d.page_size.logical != srv_page_size() {
                     return Err(dberr_t::DB_ERROR);
                 }
-                space.insert(
-                    fil_space_create("innodb_system", TRX_SYS_SPACE, d.flags, FIL_TYPE_TABLESPACE)
-                        .ok_or(dberr_t::DB_ERROR)?,
-                )
+                let s = fil_space_create("innodb_system", TRX_SYS_SPACE, d.flags, FIL_TYPE_TABLESPACE)
+                    .ok_or(dberr_t::DB_ERROR)?;
+                (&*space.insert(s), d.into_file())
             }
         };
-        fil_node_create(s, name, (len / srv_page_size() as u64) as page_no_t);
+        let pages = file.metadata().map_err(io)?.len() / srv_page_size() as u64;
+        fil_node_create_open(s, name, pages as page_no_t, Some(file));
     }
     let copies = if cfg.doublewrite {
         Pages::load(&cfg.datadir)?

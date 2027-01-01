@@ -2,7 +2,10 @@
 // Ported from MySQL 9.7.4, sql/main.cc.
 
 use error_log::{ERROR_LEVEL, Logged, SYSTEM_LEVEL, log_err};
-use errors::{ER_IB_MSG_INNODB_END_INITIALIZE, ER_IB_MSG_INNODB_START_INITIALIZE, ER_LOG_PRINTF_MSG};
+use errors::{
+    ER_DD_INIT_FAILED, ER_DD_SE_INIT_FAILED, ER_IB_MSG_INNODB_END_INITIALIZE, ER_IB_MSG_INNODB_START_INITIALIZE,
+    ER_LOG_PRINTF_MSG,
+};
 use ha_innodb::InnobaseHton;
 
 use mysqld::sql_initialize::SystemScript;
@@ -50,9 +53,18 @@ impl ServerHooks for Hooks {
         ha_innodb::charsets_init();
         ha_innodb::srv0mon::init();
         ha_innodb::i_s::init();
-        sql::rpl_source::recover_log();
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_START_INITIALIZE);
-        let hton = InnobaseHton::start(&cfg).map_err(innodb_failed)?;
+        let hton = InnobaseHton::start(&cfg).map_err(|e| {
+            // InnoDB has told the reason of this one.
+            if e != innodb::db0err::dberr_t::DB_CANNOT_OPEN_FILE {
+                innodb_failed(e);
+            }
+            log_err!(ERROR_LEVEL, ER_DD_SE_INIT_FAILED);
+            log_err!(ERROR_LEVEL, ER_DD_INIT_FAILED);
+            Logged
+        })?;
+        // It cuts the log: not before InnoDB has the data directory for itself.
+        sql::rpl_source::recover_log();
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_END_INITIALIZE);
         ha_initialize_handlerton(hton.clone());
         let hton = self.innodb.get_or_init(|| hton);

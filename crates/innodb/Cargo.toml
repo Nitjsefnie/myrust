@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+error_log.workspace = true
+errors.workspace = true
 libc.workspace = true
 miniz_oxide.workspace = true
 parking_lot.workspace = true

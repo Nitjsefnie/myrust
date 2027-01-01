@@ -84,7 +84,11 @@ impl dblwr_t {
         let page_size = srv_page_size();
         let open = |id: usize| -> DbResult<File> {
             let path = dir.join(file_name(page_size, id));
-            let f = os_file_create(&path, !path.exists(), OS_DBLWR_FILE, false).map_err(|e| os_file_error(&e))?;
+            let f = match path.exists() {
+                true => os_file_open_retry(&path, OS_DBLWR_FILE),
+                false => os_file_create(&path, true, OS_DBLWR_FILE, false),
+            };
+            let f = f.map_err(|e| os_file_error(&e))?;
             let pages = SEGMENTS_PER_FILE * DBLWR_N_PAGES + id * SYNC_PAGE_FLUSH_SLOTS;
             let (want, len) = (
                 (pages * page_size) as u64,

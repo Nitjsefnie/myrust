@@ -359,3 +359,43 @@ fn rows_and_log_agree_after_a_kill() {
         assert_eq!(client.run("SELECT COUNT(*) FROM mysql.t"), format!("('{logged}')"));
     }
 }
+
+/// Two servers on one directory would write over each other. The second one changes nothing and waits.
+#[test]
+fn a_second_server_waits_for_the_first() {
+    let mut server = Server::start("second");
+    let mut client = Client::connect(&server.base.join("s"), "root");
+    assert!(client.run("CREATE TABLE mysql.t (a INT PRIMARY KEY)").starts_with("OK"));
+    let (socket, log) = (server.base.join("s2"), server.base.join("log2.err"));
+    let mut second = server.command();
+    second.arg(format!("--socket={}", socket.display()));
+    second.arg(format!("--log-error={}", log.display()));
+    let mut second = second.spawn().unwrap();
+    let refused = (0..600).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::read_to_string(&log)
+            .is_ok_and(|t| t.contains("[MY-012574] [InnoDB] Unable to lock ./ibdata1 error: 11"))
+    });
+    let inserted = client.run("INSERT INTO mysql.t VALUES (1)");
+    let logs = client.run("SHOW BINARY LOGS");
+    let log_name = logs.rsplit("('").next().unwrap().split('\'').next().unwrap();
+    let show = format!("SHOW BINLOG EVENTS IN '{log_name}'");
+    let events = client.run(&show);
+    drop(client);
+    let stopped = server.stop();
+    if !refused || !stopped {
+        second.kill().unwrap();
+    }
+    assert!(refused && stopped);
+    server.child = Some(second);
+    let mut client = Client::connect(&socket, "root");
+    assert_eq!(inserted, "OK 1 0 0 ''");
+    assert_eq!(client.run("SELECT COUNT(*) FROM mysql.t"), "('1')");
+    let all = client.run(&show);
+    assert!(
+        events.contains("'Write_rows'") && all.starts_with(&events),
+        "{events}\n{all}"
+    );
+    client.run("SHUTDOWN");
+    assert!(server.child.take().unwrap().wait().unwrap().success());
+}
