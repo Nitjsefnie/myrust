@@ -7,10 +7,11 @@
 use crate::binlog::{ToCommit, is_open, max_committed_timestamp, next_file_id, ordered_commit};
 use crate::binlog_cache::{CacheData, CacheError, Limits, PendingRows, Position};
 use crate::rpl_filter::db_ok;
-use crate::rpl_gtid_state::update_on_end;
+use crate::rpl_gtid_state::{ends_in_log, save_owned_gtid, update_on_end};
 use crate::table_map::{FieldImage, TableMapCache};
 use crate::write_set::{Dependencies, WriteSet};
 use binlog_event::control_events::{XaPrepareEvent, Xid};
+use binlog_event::gtid::OwnedGtid;
 use binlog_event::rows_event::*;
 use binlog_event::statement_events::*;
 use binlog_event::*;
@@ -780,9 +781,7 @@ pub fn commit_xa(
     flush_pending(thd, true)?;
     put_query(thd, true, &end, LOG_EVENT_SUPPRESS_USE_F)?;
     finalize(thd, true, Some(End::Xa(XaPrepareEvent { one_phase, xid })))?;
-    let done = write_out(thd, true, in_engines);
-    update_on_end(thd, done.is_ok());
-    done
+    write_out(thd, true, in_engines)
 }
 
 /// XA COMMIT and XA ROLLBACK of a prepared transaction
@@ -900,7 +899,28 @@ fn write_out(
     } else {
         log.trx.prev_position = None;
     }
+    update_on_end(thd, result.is_ok());
     result
+}
+
+/// `gtid_end_transaction`: a statement that ends a transaction has had nothing for the log. A GTID that was given for it stands there all the same.
+pub fn gtid_end_transaction(thd: &mut Thd) -> Result<(), Reported> {
+    if !matches!(thd.owned_gtid, OwnedGtid::Gtid(_)) {
+        update_on_end(thd, true);
+        return Ok(());
+    }
+    if !ends_in_log(thd) {
+        let saved = save_owned_gtid(thd);
+        update_on_end(thd, saved.is_ok());
+        return saved;
+    }
+    if !logs(thd) {
+        return Ok(());
+    }
+    let begin = query_event(thd, b"BEGIN", 0);
+    put_query(thd, true, &begin, LOG_EVENT_SUPPRESS_USE_F)?;
+    finalize(thd, true, Some(End::Query(b"COMMIT")))?;
+    write_out(thd, true, |_| Ok(()))
 }
 
 /// `Binlog_cache_use` and its kind
@@ -965,12 +985,7 @@ pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     }
     log_maps_gone(thd);
     match logged {
-        true => {
-            // It stands in the log, and so its GTID is used up.
-            let done = write_out(thd, with_trx, |_| Ok(()));
-            update_on_end(thd, done.is_ok());
-            done
-        }
+        true => write_out(thd, with_trx, |_| Ok(())),
         false => Ok(()),
     }
 }

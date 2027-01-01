@@ -6,12 +6,12 @@
 //! MySQL has a lock for each source and a read-write lock for their table. Every change here is a few steps in memory, so one lock guards all of it, and who
 //! waits for a transaction waits on one condition.
 
-use crate::gtid_mode;
+use crate::{gtid_mode, opt_bin_log};
 use binlog_event::gtid::{Gtid, GtidSet, GtidSetText, GtidSpecification, Interval, Malformed, OwnedGtid, Tsid, Uuid};
 use error_log::{WARNING_LEVEL, log_err};
 use errors::*;
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use session::{Reported, Thd, stages};
+use session::{Reported, Thd, ThreadType, stages};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -308,6 +308,12 @@ pub fn update_on_end(thd: &mut Thd, is_commit: bool) {
     }
 }
 
+/// Whether the GTID of a transaction ends with its place in the log. Otherwise it goes into the table, and ends with the commit.
+pub fn ends_in_log(thd: &Thd) -> bool {
+    let is_applier = matches!(thd.system_thread, ThreadType::SlaveSql | ThreadType::SlaveWorker);
+    opt_bin_log() && (!is_applier || session::GLOBAL.log_replica_updates.get())
+}
+
 /// `commit_owned_gtids` without a binary log: an assigned GTID goes into the table with the transaction.
 pub fn save_owned_gtid(thd: &mut Thd) -> Result<(), Reported> {
     match &thd.owned_gtid {
@@ -404,13 +410,6 @@ pub fn gtid_pre_statement_checks(thd: &mut Thd) -> Result<GtidStatementStatus, R
         GtidSpecification::Assigned(_) if thd.owned_gtid == OwnedGtid::None => Ok(GtidStatementStatus::Skip),
         _ => Ok(GtidStatementStatus::Execute),
     }
-}
-
-/// `gtid_end_transaction` without a log: the statement is the transaction that the GTID was for, and has changed nothing that is committed.
-pub fn gtid_end_transaction(thd: &mut Thd) -> Result<(), Reported> {
-    let saved = save_owned_gtid(thd);
-    update_on_end(thd, saved.is_ok());
-    saved
 }
 
 /// `gtid_reacquire_ownership_if_anonymous`
