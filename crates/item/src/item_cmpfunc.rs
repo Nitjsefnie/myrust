@@ -1422,6 +1422,8 @@ impl FuncImpl for ItemFuncCoalesce {
 pub struct ItemFuncIn {
     pub negated: bool,
     pred_level: bool,
+    /// `left_result_type`: of the left operand when it was resolved. What is put in its place later may have another.
+    left_type: ItemResult,
     cmp_items: [Option<CmpItem>; 5],
     /// `m_const_array`: the list sorted, when it is constant and of one type. It is filled on the first use if its values are known
     /// only in the execution.
@@ -1432,9 +1434,15 @@ pub struct ItemFuncIn {
 
 impl Clone for ItemFuncIn {
     fn clone(&self) -> ItemFuncIn {
+        // A copy stays resolved; only the sorted list is made again on the first use.
         ItemFuncIn {
+            negated: self.negated,
             pred_level: self.pred_level,
-            ..ItemFuncIn::new(self.negated)
+            left_type: self.left_type,
+            cmp_items: self.cmp_items.clone(),
+            bisect: self.bisect,
+            filled: RefCell::new(None),
+            dep_subq_in_list: self.dep_subq_in_list.clone(),
         }
     }
 }
@@ -1561,6 +1569,7 @@ impl ItemFuncIn {
         ItemFuncIn {
             negated,
             pred_level: false,
+            left_type: ItemResult::String,
             cmp_items: Default::default(),
             bisect: None,
             filled: RefCell::new(None),
@@ -1608,6 +1617,11 @@ impl FuncImpl for ItemFuncIn {
         me.max_length = 1;
         cx.param_type_uses_non_param(args, FieldType::Varchar)?;
         let left_type = cx.result_type(args[0]);
+        *self = ItemFuncIn {
+            pred_level: self.pred_level,
+            left_type,
+            ..ItemFuncIn::new(self.negated)
+        };
         // `collect_cmp_types`
         let mut types: Vec<ItemResult> = Vec::new();
         for &arg in &args[1..] {
@@ -1757,7 +1771,7 @@ impl FuncImpl for ItemFuncIn {
         if is_null(cx, args[0]) {
             return Ok(None);
         }
-        let left_type = cx.items[args[0]].result_type();
+        let left_type = self.left_type;
         let mut have_null = false;
         let mut stored: [Option<Stored>; 5] = Default::default();
         for &arg in &args[1..] {

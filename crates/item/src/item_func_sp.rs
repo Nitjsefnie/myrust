@@ -9,6 +9,7 @@ use handler::{Field, FieldType, Record, TableShare};
 use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Thd};
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
+use strings::my_charset_bin;
 
 /// What a stored function is to an expression.
 pub struct FunctionDefinition {
@@ -234,6 +235,21 @@ impl FuncImpl for ItemFuncSp {
         }
         self.field().val_str_into(cx.thd, &self.row.borrow(), out)?;
         Ok(Some(()))
+    }
+    fn val_json<'b>(
+        &self,
+        cx: &mut EvalContext,
+        _: &ItemBase,
+        args: &[ItemId],
+        buf: &'b mut SqlString,
+    ) -> Val<json::JsonWrapper<'b>> {
+        if !self.execute(cx, args)? {
+            return Ok(None);
+        }
+        let (field, row) = (self.field(), &*self.row.borrow());
+        field.val_json(cx.thd, row)?;
+        buf.copy_from(field.blob_data(row), my_charset_bin);
+        Ok(Some(json::parse_binary(buf.as_bytes()).into()))
     }
 
     fn print(&self, p: &mut Printer, _: &ItemBase, args: &[ItemId]) {
