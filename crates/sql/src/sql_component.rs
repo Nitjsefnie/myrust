@@ -18,7 +18,7 @@ use errors::*;
 use handler::Table;
 use parser::{InstallComponentSetElement, LexString};
 use session::auth_acls::{DELETE_ACL, INSERT_ACL};
-use session::{Reported, Severity, Thd};
+use session::{DiagnosticsArea, Reported, Severity, Thd};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -108,8 +108,10 @@ pub fn install_component(
         None => set_var::set_installed_values(thd, values),
     };
     if done.is_err() {
-        // The error of the statement is the one that is there.
+        // The error of the statement is the one that is there; while it stands, no table can be read.
+        thd.push_diagnostics_area(DiagnosticsArea::default());
         let _ = forget_components(thd, &urns);
+        thd.pop_diagnostics_area();
         return done;
     }
     thd.my_ok(0, 0, b"");
@@ -170,7 +172,9 @@ pub fn install_plugin(thd: &mut Thd, name: &[u8], soname: &[u8]) -> Result<(), R
         table.ha_write_row(thd).map_err(|error| table.print_error(thd, error))
     });
     if let Err(reported) = written {
+        thd.push_diagnostics_area(DiagnosticsArea::default());
         let _ = plugins::uninstall(thd, &text(name));
+        thd.pop_diagnostics_area();
         return Err(reported);
     }
     thd.my_ok(0, 0, b"");

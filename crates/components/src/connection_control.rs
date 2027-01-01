@@ -103,6 +103,12 @@ pub static COMPONENT: Component = Component {
                 Value::Int(USAGE.load(Relaxed))
             }),
         ],
+        instruments: &[
+            "wait/synch/mutex/conn_delay/connection_delay_mutex",
+            "wait/synch/rwlock/conn_delay/connection_event_delay_lock",
+            "wait/synch/cond/conn_delay/connection_delay_wait_condition",
+            "memory/connection_control/component",
+        ],
         init: |_| {
             CONNECTION_EVENTS.register("component_connection_control", |thd, status| {
                 if OF_COMPONENT.notify_event(thd, status) {
@@ -130,6 +136,12 @@ pub static PLUGIN: Parts = Parts {
         ("Connection_control_exempted_unknown_users", || {
             Value::Int(OF_PLUGIN.exempted_users.load(Relaxed))
         }),
+    ],
+    instruments: &[
+        "wait/synch/mutex/conn_delay/connection_delay_mutex",
+        "wait/synch/rwlock/conn_delay/connection_event_delay_lock",
+        "wait/synch/cond/conn_delay/connection_delay_wait_condition",
+        "stage/conn_delay/Waiting in connection_control plugin",
     ],
     init: |_| {
         let args = [
@@ -165,6 +177,7 @@ pub static PLUGIN_OF_TABLE: Parts = Parts {
     owner: PLUGIN_TABLE.name,
     system_variables: &[],
     status_variables: &[],
+    instruments: &[],
     init: |_| {
         add_table(&PLUGIN_TABLE);
         Ok(())

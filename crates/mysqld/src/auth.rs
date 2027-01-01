@@ -85,8 +85,15 @@ fn acl_authenticate_inner(
     thd.security_ctx.user = user;
     let account = match account {
         Ok(account) => account,
-        Err(Failed::Reported(r)) => return Err(r),
-        Err(Failed::Denied { password_used }) => return Err(login_failed_error(thd, password_used)),
+        Err(failed) => {
+            // `server_mpvio_update_thd`: others see who it was while the login is delayed.
+            thd.publish_security_ctx();
+            set_thread_account(thd);
+            return Err(match failed {
+                Failed::Reported(r) => r,
+                Failed::Denied { password_used } => login_failed_error(thd, password_used),
+            });
+        }
     };
     enter_account(thd, protocol, account.as_ref())?;
     // check_restrictions_for_com_connect_command
@@ -348,6 +355,11 @@ impl Handshake<'_> {
         }
         let ctx = &self.thd.security_ctx;
         let account = acl_read().and_then(|acl| acl.find_user_for(&self.user, &ctx.host, &ctx.ip).cloned());
+        // `assign_priv_user_host`: who listens to failed logins wants to know the account.
+        if let Some(account) = &account {
+            let id = account.id();
+            (self.thd.security_ctx.priv_user, self.thd.security_ctx.priv_host) = (id.user, id.host);
+        }
         let proved = self.prove_password(account.as_ref(), &reply, &scramble);
         if let Err(Failed::Reported(r)) = proved {
             return Err(Failed::Reported(r));

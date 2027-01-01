@@ -234,6 +234,7 @@ wait/synch/mutex/mysqlx/socket_acceptors_sync	NO	NO		\N	0	\N
 wait/synch/mutex/sql/tz_LOCK	NO	NO	singleton	\N	0	\N
 wait/synch/mutex/p_dyn_loader/key_component_id_by_urn_mutex	NO	NO		\N	0	\N
 wait/synch/mutex/sql/LOCK_acl_cache_flush	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/conn_delay/connection_delay_mutex	NO	NO		\N	0	\N	loadable
 wait/synch/rwlock/pfs/LOCK_pfs_tls_channels	NO	NO	singleton	\N	0	This lock protects list of instrumented TLS channels.
 wait/synch/rwlock/pfs/LOCK_pfs_metrics	NO	NO	singleton	\N	0	This lock protects list of instrumented metrics.
 wait/synch/rwlock/pfs/LOCK_pfs_meter_notify	NO	NO	singleton	\N	0	This lock protects meter change notification callback.
@@ -284,6 +285,9 @@ wait/synch/rwlock/mysqlx/sha256_password_cache	NO	NO		\N	0	\N
 wait/synch/rwlock/mysqlx/xpl_server_instance	NO	NO		\N	0	\N
 wait/synch/rwlock/sql/LOCK_thd_store_data	NO	NO	singleton	\N	0	RW Lock protecting structure required for THD store service
 wait/synch/rwlock/sql/THR_LOCK_servers	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/validate_pwd/LOCK_dict_file	NO	NO		\N	0	\N	loadable
+wait/synch/rwlock/conn_delay/connection_event_delay_lock	NO	NO	singleton	\N	0	\N	loadable
+wait/synch/rwlock/validate/LOCK_dict_file	NO	NO		\N	0	\N	loadable
 wait/synch/cond/sql/PAGE::cond	NO	NO		\N	0	\N
 wait/synch/cond/sql/TC_LOG_MMAP::COND_active	NO	NO		\N	0	\N
 wait/synch/cond/sql/TC_LOG_MMAP::COND_pool	NO	NO		\N	0	\N
@@ -340,6 +344,7 @@ wait/synch/cond/mysqlx/listener_unix_socket_sync	NO	NO		\N	0	\N
 wait/synch/cond/mysqlx/broker_context_sync	NO	NO		\N	0	\N
 wait/synch/cond/mysqlx/server_state_sync	NO	NO		\N	0	\N
 wait/synch/cond/mysqlx/socket_acceptors_sync	NO	NO		\N	0	\N
+wait/synch/cond/conn_delay/connection_delay_wait_condition	NO	NO		\N	0	\N	loadable
 wait/io/file/sql/binlog	YES	YES		\N	0	\N
 wait/io/file/sql/binlog_cache	YES	YES		\N	0	\N
 wait/io/file/sql/binlog_index	YES	YES		\N	0	\N
@@ -535,6 +540,7 @@ stage/innodb/buffer pool load	YES	YES	progress	\N	0	\N
 stage/innodb/clone (file copy)	YES	YES	progress	\N	0	\N
 stage/innodb/clone (redo copy)	YES	YES	progress	\N	0	\N
 stage/innodb/clone (page copy)	YES	YES	progress	\N	0	\N
+stage/conn_delay/Waiting in connection_control plugin	NO	NO		\N	0	\N	loadable
 statement/sql/select	YES	YES		\N	0	\N
 statement/sql/create_table	YES	YES		\N	0	\N
 statement/sql/create_index	YES	YES		\N	0	\N
@@ -1274,4 +1280,5 @@ memory/sql/tz_storage	YES	\N	global_statistics		0	Shared time zone data.
 memory/component_sys_vars/component_system_variables	YES	\N			0	\N
 memory/sql/servers_cache	YES	\N	global_statistics		0	Cache infrastructure and mem root for servers cache.
 memory/sql/Relay_log_info::mta_coor	YES	\N			0	\N
+memory/connection_control/component	YES	\N			0	Memory allocated by connection_control component.	loadable
 error	YES	\N		\N	0	\N

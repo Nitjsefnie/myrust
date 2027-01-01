@@ -11,6 +11,7 @@ use session::GLOBAL;
 use sql::handler::ha_initialize_handlerton;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock};
 
 /// The engines, then the dictionary.
@@ -99,6 +100,7 @@ impl ServerHooks for Hooks {
         if !no_acl {
             sql::init_components(&mysqld::options::collected("plugin_load"));
         }
+        components::SERVER_STARTED.store(true, Relaxed);
         // What went wrong is in the log; the server starts without events then.
         let _ = sql::events::init(no_acl);
         Ok(())

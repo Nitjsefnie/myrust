@@ -130,6 +130,7 @@ pub static COMPONENT: Component = Component {
                 OF_COMPONENT.words_count()
             }),
         ],
+        instruments: &["wait/synch/rwlock/validate_pwd/LOCK_dict_file"],
         init: |_| {
             OF_COMPONENT.init();
             PASSWORD_VALIDATION.register(
@@ -160,6 +161,7 @@ pub static PLUGIN: Parts = Parts {
             OF_PLUGIN.words_count()
         }),
     ],
+    instruments: &["wait/synch/rwlock/validate/LOCK_dict_file"],
     init: |thd| {
         warn_of_plugin(thd);
         OF_PLUGIN.init();

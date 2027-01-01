@@ -19,6 +19,7 @@ use session::sys_vars::{SysVar, Value};
 use session::system_variables::{VarState, add_loadable, set_installed, variables_of};
 use session::{GLOBAL, Reported, Thd};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// What INSTALL brings and UNINSTALL takes away: of a component, or of a plugin.
 #[derive(Clone, Copy)]
@@ -27,6 +28,8 @@ pub struct Parts {
     pub owner: &'static str,
     pub system_variables: &'static [SysVar],
     pub status_variables: &'static [LoadableStatus],
+    /// What the performance schema measures of it; the names stay when it goes.
+    pub instruments: &'static [&'static str],
     /// With the variables in place. `Err`: it is not installed.
     pub init: fn(&mut Thd) -> Result<(), Reported>,
     pub deinit: fn(&mut Thd),
@@ -64,6 +67,9 @@ static LOADED: RwLock<Vec<&'static Component>> = RwLock::new(Vec::new());
 /// The state that the variables of an owner had before it was there: what the command line gave them
 static STARTED: RwLock<Vec<(&'static str, Vec<(Value, VarState)>)>> = RwLock::new(Vec::new());
 
+/// What was installed is there again. Until then the server has not read the variables of `mysqld-auto.cnf`, and does so for all at once.
+pub static SERVER_STARTED: AtomicBool = AtomicBool::new(false);
+
 /// Before the options are read.
 pub fn register(component: &'static Component) {
     add_loadable(component.parts.system_variables);
@@ -86,8 +92,11 @@ fn start(thd: &mut Thd, parts: &Parts, given: &mut Given) -> Result<(), StartErr
         .collect();
     STARTED.write().push((parts.owner, state));
     set_installed(parts.owner, true);
+    psi::classes().register(parts.instruments);
     set_loadable_status(parts.owner, parts.status_variables);
-    session::persisted_variable::set_persisted_options_of(thd, parts.owner);
+    if SERVER_STARTED.load(Relaxed) {
+        session::persisted_variable::set_persisted_options_of(thd, parts.owner);
+    }
     let started = give(parts, given)
         .map_err(StartError::Variable)
         .and_then(|()| (parts.init)(thd).map_err(StartError::Init));

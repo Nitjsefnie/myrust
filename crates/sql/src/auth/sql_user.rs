@@ -22,6 +22,13 @@ enum Doing {
     Create,
     Alter,
     SetPassword,
+    CreateRole,
+}
+
+impl Doing {
+    fn name(self) -> &'static str {
+        ["CREATE USER", "ALTER USER", "SET PASSWORD", "CREATE ROLE"][self as usize]
+    }
 }
 
 /// `Pod_user_what_to_update` with the values
@@ -150,7 +157,7 @@ fn validate_attributes(
         change.retain_password |= user.retain_current_password;
     }
     let mut text = given;
-    if by_password || !gives_auth && old.is_none() || text.is_empty() && old.is_none() {
+    if doing != Doing::CreateRole && (by_password || !gives_auth && old.is_none() || text.is_empty() && old.is_none()) {
         let mut password = std::mem::take(&mut text);
         if auth.has_password_generator {
             password = generate_random_password(thd);
@@ -159,16 +166,16 @@ fn validate_attributes(
         let failed = |thd: &mut Thd, reason: Option<&str>| {
             let mut name = Vec::new();
             log_user(thd, &mut name, id, reason);
-            let what = ["CREATE USER", "ALTER USER", "SET PASSWORD"][doing as usize];
-            thd.my_error(ER_CANNOT_USER, &[what.into(), (&name).into()])
+            thd.my_error(ER_CANNOT_USER, &[doing.name().into(), (&name).into()])
         };
         if !(plugin.is_password)(&password) {
             return Err(failed(thd, None));
         }
+        text = (plugin.generate_authentication_string)(thd, &password)?;
+        // After the plugin, which may have something to say of itself in the log.
         if !auth.has_password_generator {
             validate_password_policy(thd, &password)?;
         }
-        text = (plugin.generate_authentication_string)(thd, &password)?;
         if let Some(old) = old {
             validate_password_require_current(thd, id, user, old, plugin, is_privileged, Some(&password))?;
         }
@@ -434,7 +441,7 @@ fn cannot_user(thd: &mut Thd, what: &str, wrong: &[u8]) -> Reported {
 /// `mysql_create_user`
 pub fn create_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported> {
     may_change_accounts(thd, INSERT_ACL)?;
-    create(thd, stmt, "CREATE USER")
+    create(thd, stmt, Doing::Create)
 }
 
 /// `Sql_cmd_create_role::execute`: a role is an account that nobody can use, until it gets a password.
@@ -450,12 +457,12 @@ pub fn create_role(thd: &mut Thd, roles: Vec<LexUser>, if_not_exists: bool) -> R
         },
         ..UserStatement::default()
     };
-    create(thd, stmt, "CREATE ROLE")
+    create(thd, stmt, Doing::CreateRole)
 }
 
-fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Reported> {
+fn create(thd: &mut Thd, stmt: UserStatement, doing: Doing) -> Result<MadeUp, Reported> {
     let ids: Vec<_> = stmt.users.iter().map(|u| account_of(thd, u)).collect();
-    check_orphaned_definers(thd, &ids, what)?;
+    check_orphaned_definers(thd, &ids, doing.name())?;
     let default_roles: Vec<_> = stmt.default_roles.iter().map(|role| account_of(thd, role)).collect();
     let may_grant = sql_role::has_grant_role_privilege(thd, &default_roles);
     with_grant_tables(thd, |thd, tables, acl| {
@@ -485,17 +492,7 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
                 attribute: stmt.attribute.clone(),
                 ..UserChange::default()
             };
-            validate_attributes(
-                thd,
-                tables,
-                id,
-                user,
-                None,
-                Doing::Create,
-                true,
-                &mut change,
-                &mut made_up,
-            )?;
+            validate_attributes(thd, tables, id, user, None, doing, true, &mut change, &mut made_up)?;
             // An error of the statement does not depend on whether a login would fail, so NULL stands for what was not said.
             replace_user_table(thd, tables, id, &change)?;
             tables.refresh(thd, acl, std::slice::from_ref(id))?;
@@ -504,10 +501,10 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
             }
         }
         if is_anonymous_user {
-            return Err(cannot_user(thd, what, b"anonymous user"));
+            return Err(cannot_user(thd, doing.name(), b"anonymous user"));
         }
         if !wrong.is_empty() {
-            return Err(cannot_user(thd, what, &wrong));
+            return Err(cannot_user(thd, doing.name(), &wrong));
         }
         Ok(made_up)
     })
