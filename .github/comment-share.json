@@ -83,10 +83,6 @@
     1813,
     2304
   ],
-  "crates/mysqld/src/rnd.rs": [
-    133,
-    299
-  ],
   "crates/mysqld/src/sys.rs": [
     668,
     1548
@@ -94,10 +90,6 @@
   "crates/mysys/src/int2str.rs": [
     448,
     1432
-  ],
-  "crates/mysys/src/lib.rs": [
-    201,
-    405
   ],
   "crates/mysys/src/my_systime.rs": [
     509,
