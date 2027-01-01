@@ -598,7 +598,7 @@ impl StorageAdapter for Arc<DictionaryTables> {
         })
     }
 
-    fn commit(&self, changes: &[Change]) -> Result<(), StorageError> {
+    fn commit(&self, changes: &[Change], of: u32) -> Result<(), StorageError> {
         if let Some(core) = &mut *self.core.lock() {
             for change in changes {
                 let target = change.target();
@@ -636,7 +636,9 @@ impl StorageAdapter for Arc<DictionaryTables> {
             changes.iter().try_for_each(|change| match change {
                 Change::Store(object) => self.store_sdi(o, object),
                 Change::Drop(..) => Ok(()),
-            })
+            })?;
+            let engine = self.engine.ddl_commits(o.thd, of);
+            engine.map_err(|e| o.thd.my_error(errors::ER_GET_ERRNO, &[e.0.into(), (&e.text()).into()]))
         })?;
         changes.iter().for_each(|c| self.note(c));
         Ok(())

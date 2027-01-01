@@ -119,11 +119,14 @@ fn init_dictionary(
         let done = share.map(|share| shares.push(share));
         reported(thd, done)?;
     }
+    let recovered = ddse.engine.recover_dictionary();
+    let recovered = recovered.map_err(|e| thd.my_error(errors::ER_GET_ERRNO, &[e.0.into(), (&e.text()).into()]));
+    reported(thd, recovered)?;
     let core = storage.tables_are_there(shares);
     if initialize {
         // `flush_meta_data`
         let changes: Vec<Change> = core.into_iter().map(Change::Store).collect();
-        storage.commit(&changes).map_err(storage_failed)?;
+        storage.commit(&changes, 0).map_err(storage_failed)?;
         let mut properties = version_properties();
         properties.set("SYSTEM_TABLES", system_tables(&changes).raw_string());
         dictionary().reload().map_err(storage_failed)?;

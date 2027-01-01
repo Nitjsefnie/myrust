@@ -7,8 +7,13 @@ use crate::sql_data_change::{
     CheckOption, CopyInfo, Duplicates, OperationType, check_constraints, compare_records, is_fixed_length, print_error,
     records_are_comparable, store_default, update_generated_write_fields, view_check_option,
 };
+use crate::sql_foreign_key_constraint::{
+    FkDmlType, check_all_child_fk_ref, check_all_parent_fk_ref, is_referenced_by_foreign_key,
+};
 use crate::sql_select::SqlCmdDml;
-use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
+use crate::sql_trigger::{
+    check_field_nulls, enable_fields_temporary_nullability, has_triggers, mark_fields, process_triggers,
+};
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
@@ -942,12 +947,16 @@ impl InsertTarget {
     }
 
     pub fn check_and_write(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
-        if view_check_option(cx, self.check_option.as_ref())?
-            && check_constraints(cx.thd, &mut cx.tables[self.id], false)?
+        if !view_check_option(cx, self.check_option.as_ref())?
+            || !check_constraints(cx.thd, &mut cx.tables[self.id], false)?
         {
-            self.write_record(cx)?;
+            return Ok(());
         }
-        Ok(())
+        if check_all_parent_fk_ref(cx.thd, &mut cx.tables[self.id], FkDmlType::Insert).is_err() {
+            // With IGNORE the row is left out.
+            return cx.thd.check_error();
+        }
+        self.write_record(cx)
     }
 
     /// `Query_result_insert::send_data`: a row of the query.
@@ -996,6 +1005,28 @@ impl InsertTarget {
             OperationType::Insert => (&self.info, values),
             OperationType::Update => (&self.update, &self.update.update_values[..]),
         };
+        let event = match optype {
+            OperationType::Insert => EnumEventType::Insert,
+            OperationType::Update => EnumEventType::Update,
+        };
+        let has_triggers = has_triggers(&self.share, event);
+        if has_triggers {
+            enable_fields_temporary_nullability(&mut cx.tables[self.id]);
+        }
+        let filled = self.fill_and_invoke(cx, (optype, event), info, values);
+        if has_triggers {
+            check_field_nulls(cx.thd, &mut cx.tables[self.id], optype == OperationType::Insert)?;
+        }
+        filled
+    }
+
+    fn fill_and_invoke(
+        &self,
+        cx: &mut EvalContext,
+        (optype, event): (OperationType, EnumEventType),
+        info: &CopyInfo,
+        values: &[ItemId],
+    ) -> Result<bool, Reported> {
         fill_record(cx, self.id, &self.share, &info.changed_columns, values, true)?;
         let table = &cx.tables[self.id];
         let changed = optype == OperationType::Insert
@@ -1004,14 +1035,25 @@ impl InsertTarget {
         if changed && info.function_defaults_apply_on_columns(&table.write_set) {
             info.set_function_defaults(cx, self.id)?;
         }
-        let event = match optype {
-            OperationType::Insert => EnumEventType::Insert,
-            OperationType::Update => EnumEventType::Update,
-        };
         if !has_triggers(&self.share, event) {
             return Ok(changed);
         }
         let table = &mut cx.tables[self.id];
+        if optype == OperationType::Insert {
+            // `call_before_insert_triggers`: a column without a value or a default is NULL for them.
+            let is_given = |f: &Field| {
+                let given = table.fields_set_during_insert.as_ref();
+                given.is_none_or(|set| set.is_set(f.field_index.into()))
+            };
+            let unset = self
+                .share
+                .fields
+                .iter()
+                .filter(|f| f.flags & NO_DEFAULT_VALUE_FLAG != 0);
+            for field in unset.filter(|f| !f.is_nullable() && !is_given(f)).collect::<Vec<_>>() {
+                field.set_null(cx.thd, &mut table.record[0]);
+            }
+        }
         process_triggers(cx.thd, table, event, EnumActionTiming::Before, true)?;
         Ok(optype == OperationType::Insert
             || !records_are_comparable(table)
@@ -1021,7 +1063,14 @@ impl InsertTarget {
     /// Of `fill_record_n_invoke_before_triggers`, for a row whose columns have their values.
     pub fn invoke_before_insert_triggers(&self, cx: &mut EvalContext) -> Result<(), Reported> {
         let (event, before) = (EnumEventType::Insert, EnumActionTiming::Before);
-        process_triggers(cx.thd, &mut cx.tables[self.id], event, before, true)
+        let table = &mut cx.tables[self.id];
+        if !has_triggers(&self.share, event) {
+            return Ok(());
+        }
+        enable_fields_temporary_nullability(table);
+        let done = process_triggers(cx.thd, table, event, before, true);
+        check_field_nulls(cx.thd, table, true)?;
+        done
     }
 
     /// `write_record`
@@ -1116,7 +1165,10 @@ impl InsertTarget {
                 return self.update_duplicate(cx, prev_insert_id, insert_id_for_cur_row);
             }
             let deletes = EnumEventType::Delete;
-            if last_uniq_key(table, key_nr) && !has_triggers(&self.share, deletes) {
+            if last_uniq_key(table, key_nr)
+                && !is_referenced_by_foreign_key(&self.share)
+                && !has_triggers(&self.share, deletes)
+            {
                 match table.ha_update_row(cx.thd) {
                     Ok(()) => self.info.stats.deleted += 1,
                     Err(HaError::RECORD_IS_THE_SAME) => {}
@@ -1125,6 +1177,9 @@ impl InsertTarget {
                 return self.row_is_written(cx);
             }
             process_triggers(cx.thd, table, deletes, EnumActionTiming::Before, true)?;
+            if check_all_child_fk_ref(cx.thd, table, FkDmlType::DeleteReplace).is_err() {
+                return cx.thd.check_error();
+            }
             if let Err(error) = table.ha_delete_row(cx.thd, 1) {
                 return Err(table.print_error(cx.thd, error));
             }
@@ -1215,6 +1270,14 @@ impl InsertTarget {
             return Ok(());
         }
         let table = &mut cx.tables[self.id];
+        let update = FkDmlType::Update;
+        let kept = check_all_child_fk_ref(cx.thd, table, update);
+        if kept
+            .and_then(|()| check_all_parent_fk_ref(cx.thd, table, update))
+            .is_err()
+        {
+            return cx.thd.check_error();
+        }
         match table.ha_update_row(cx.thd) {
             Ok(()) => self.info.stats.updated += 1,
             Err(HaError::RECORD_IS_THE_SAME) => {}

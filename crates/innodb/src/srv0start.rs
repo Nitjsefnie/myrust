@@ -14,6 +14,7 @@ use crate::dict0boot::*;
 use crate::dict0crea::btr_sdi_create_index;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
+use crate::dict0stats::dict_stats_thread;
 use crate::fil0fil::*;
 use crate::fil0types::{FIL_PAGE_TYPE, FIL_PAGE_TYPE_LEGACY_DBLWR};
 use crate::fsp0fsp::*;
@@ -72,6 +73,7 @@ pub struct srv_t {
     cleaner: Option<buf_flush_page_cleaner>,
     checkpointer: Option<log_checkpointer>,
     purge: Option<srv_purge_thread>,
+    stats: Option<dict_stats_thread>,
     pub recovery: recv_result_t,
     /// Transactions that a crash interrupted, for [`Self::rollback_recovered`]
     recovered: Vec<trx_t>,
@@ -294,6 +296,7 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
         cleaner: Some(buf_flush_page_cleaner::start(pool).map_err(io)?),
         checkpointer: Some(log_checkpointer::start().map_err(io)?),
         purge: None,
+        stats: None,
         recovery,
         recovered: Vec::new(),
     };
@@ -323,6 +326,11 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
 }
 
 impl srv_t {
+    /// What a crash interrupted in the dictionary, once `dict_sys` has its tables
+    pub fn rollback_dictionary(&mut self) -> DbResult<()> {
+        trx_rollback_dictionary(&mut self.recovered)
+    }
+
     /// Rolls back what a crash interrupted, and begins to purge. Before it `dict_sys` has to be able to find tables. Returns
     /// the transactions that were prepared: their fate is the binary log's or a coordinator's.
     pub fn rollback_recovered(&mut self, cfg: &srv_config_t) -> DbResult<Vec<trx_t>> {
@@ -330,6 +338,7 @@ impl srv_t {
         if cfg.purge {
             let thread = srv_purge_thread::start().map_err(|e| os_file_error(&e))?;
             self.purge = Some(thread);
+            self.stats = Some(dict_stats_thread::start().map_err(|e| os_file_error(&e))?);
         }
         Ok(prepared)
     }
@@ -352,6 +361,7 @@ impl srv_t {
     /// `srv_shutdown`: everything goes to its place, so that the next start has nothing to do. Transactions have to have
     /// ended, but for those found at the start and prepared ones.
     pub fn shutdown(mut self) -> DbResult<()> {
+        self.stats = None;
         self.purge = None;
         crate::dict0persist::dict_persist_to_dd_table_buffer();
         self.close();
@@ -370,6 +380,7 @@ impl srv_t {
 
     /// Stops the background threads. From then on pages are written only where frames run out.
     pub fn stop_threads(&mut self) {
+        self.stats = None;
         self.purge = None;
         self.checkpointer = None;
         self.cleaner = None;

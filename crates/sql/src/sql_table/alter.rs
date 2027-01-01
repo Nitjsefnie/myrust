@@ -6,6 +6,7 @@
 
 use super::create::{check_constraint_names, check_engine, end_statement, prepare_check_constraints, table_definition};
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
+use super::inplace::{Algorithm, alter_inplace};
 use super::prepare::Prepare;
 use super::rename::mysql_rename_table;
 use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
@@ -15,6 +16,7 @@ use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_alter::*;
 use crate::sql_base::{OpenedTable, close_table, find_temporary_table, open_table};
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
+use crate::sql_foreign_key_constraint::{FkDmlType, check_all_parent_fk_ref, close_fk_tables, fill_foreign_keys};
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
@@ -737,9 +739,8 @@ fn is_description_only(old: &Table, new: &Table) -> bool {
 }
 
 /// `mysql_alter_table`: the number of rows that were copied; `None` if the table only got another name.
-///
-/// shortcut: every change of rows or keys copies the table; an engine is not asked whether it can do it in place, so ADD INDEX on
-/// InnoDB answers with the number of its rows where MySQL answers 0. Until InnoDB has `inplace_alter_table`.
+/// Engines without transactions are not asked what they can do in place: their tables are copied where more than the description
+/// changes.
 fn mysql_alter_table(
     thd: &mut Thd,
     table: &TableName,
@@ -875,6 +876,37 @@ fn mysql_alter_table(
     )?;
     (new.id, new.created) = (old.id, old.created);
     new.triggers.clone_from(&old.triggers);
+    let asks_engine = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0 && hton.name() == old_hton.name();
+    if asks_engine {
+        if create_info.uses(HA_CREATE_USED_ENGINE) {
+            alter_info.flags |= ALTER_RECREATE;
+        }
+        // `is_inplace_alter_impossible`
+        let impossible = alter_info.flags & (ALTER_ORDER | ALTER_KEYS_ONOFF) != 0
+            || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced);
+        let how = alter_inplace(
+            thd,
+            &create_info,
+            &alter_info,
+            &flags,
+            &share,
+            &old,
+            &mut new,
+            impossible,
+        )?;
+        let mut copied = 0;
+        if !matches!(how, Algorithm::Inplace) {
+            copied = copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?;
+            if matches!(how, Algorithm::Rebuild) {
+                copied = 0;
+            }
+        } else if is_renamed {
+            return rename_altered(thd, table, &target, &old, new, &schema);
+        }
+        DictionaryClient::update(thd, Arc::new(new));
+        adjust_fk_children_after_parent_def_change(thd, &target)?;
+        return Ok(Some(copied));
+    }
     let copies = flags.algo == Some(AlterTableAlgorithm::Copy)
         || alter_info.flags & ALTER_RECREATE != 0
         || create_info.uses(HA_CREATE_USED_ENGINE)
@@ -897,15 +929,7 @@ fn mysql_alter_table(
     } else {
         keep_engine_data(&old, &mut new);
         if is_renamed {
-            DictionaryClient::update(
-                thd,
-                Arc::new(Table {
-                    name: old.name.clone(),
-                    ..new.clone()
-                }),
-            );
-            mysql_rename_table(thd, table, &target, &new, &schema, 0)?;
-            return Ok(Some(0));
+            return rename_altered(thd, table, &target, &old, new, &schema);
         }
         0
     };
@@ -914,6 +938,26 @@ fn mysql_alter_table(
         adjust_fk_children_after_parent_def_change(thd, &target)?;
     }
     Ok(Some(copied))
+}
+
+/// The table that has been changed where it is gets its new name.
+fn rename_altered(
+    thd: &mut Thd,
+    table: &TableName,
+    target: &TableName,
+    old: &Table,
+    new: Table,
+    schema: &dd::Schema,
+) -> Result<Option<u64>, Reported> {
+    let under_old_name = Table {
+        name: old.name.clone(),
+        schema_id: old.schema_id,
+        schema_ref: old.schema_ref.clone(),
+        ..new.clone()
+    };
+    DictionaryClient::update(thd, Arc::new(under_old_name));
+    mysql_rename_table(thd, table, target, &new, schema, 0)?;
+    Ok(Some(0))
 }
 
 /// `get_viable_handlerton_for_alter`
@@ -983,7 +1027,8 @@ fn copy_table(
     let opened = open_table_def(thd, &whole, &open_as(&target.db, &tmp_name, &tmp_path), hton.clone());
     let copied = opened.and_then(|new_share| {
         let mut from = handler::Table::open(thd, share.clone(), 0)?;
-        let new_share = set_base_columns(thd, new_share)?;
+        let mut new_share = set_base_columns(thd, new_share)?;
+        fill_foreign_keys(thd, &mut new_share, Some(old))?;
         let mut to = handler::Table::open(thd, Arc::new(new_share), 0)?;
         open_generators(thd, &mut from)?;
         open_generators(thd, &mut to)?;
@@ -997,6 +1042,7 @@ fn copy_table(
             let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
             let _ = table.close();
         }
+        close_fk_tables(thd);
         copied.and_then(|copied| ended.map(|()| copied))
     });
     let old_hton = table_storage_engine(thd, old)?;
@@ -1134,6 +1180,7 @@ fn copy_data_between_tables(
             }
             update_generated_write_fields(thd, to, None)?;
             check_constraints(thd, to, false)?;
+            check_all_parent_fk_ref(thd, to, FkDmlType::Insert)?;
             to.autoinc_field_has_explicit_non_null_value.set(old_number);
             thd.check_error()?;
             if let Err(e) = to.ha_write_row(thd) {

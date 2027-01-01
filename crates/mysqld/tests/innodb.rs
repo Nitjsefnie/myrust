@@ -1,0 +1,272 @@
+// Copyright (c) 2026, the myrust contributors.
+
+//! The server as a program, with InnoDB: the steps of innodb.tsv, taken by several sessions, have to end as on MySQL 9.7.4
+//! (tools/session_cases.py).
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::Duration;
+
+/// A connection, and what of an answer has come already
+struct Client(UnixStream, Vec<u8>);
+
+impl Client {
+    fn connect(socket: &Path) -> Client {
+        let mut client = (0..600)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                UnixStream::connect(socket).ok().map(|s| Client(s, Vec::new()))
+            })
+            .expect("the server listens");
+        client.read();
+        // LONG_PASSWORD, LONG_FLAG, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION, PLUGIN_AUTH
+        let flags: u32 = 1 | 4 | 0x200 | 0x2000 | 0x8000 | 0x80000;
+        let mut hello = [flags.to_le_bytes(), (1u32 << 30).to_le_bytes()].concat();
+        hello.push(255);
+        hello.extend_from_slice(&[0; 23]);
+        hello.extend_from_slice(b"root\0\0caching_sha2_password\0");
+        client.write(1, &hello);
+        while !matches!(client.read().first(), Some(0 | 255) | None) {}
+        client
+    }
+
+    fn read(&mut self) -> Vec<u8> {
+        let mut head = [0; 4];
+        let ahead = std::mem::take(&mut self.1);
+        head[..ahead.len()].copy_from_slice(&ahead);
+        // Nothing: the connection has ended, or the answer does not come.
+        if self.0.read_exact(&mut head[ahead.len()..]).is_err() {
+            return Vec::new();
+        }
+        let mut body = vec![0; u32::from_le_bytes([head[0], head[1], head[2], 0]) as usize];
+        self.0.read_exact(&mut body).unwrap();
+        body
+    }
+
+    fn write(&mut self, number: u8, body: &[u8]) {
+        let mut packet = (body.len() as u32).to_le_bytes().to_vec();
+        packet[3] = number;
+        packet.extend_from_slice(body);
+        self.0.write_all(&packet).unwrap();
+    }
+
+    /// Whether nothing comes for a while
+    fn waits(&mut self) -> bool {
+        let mut first = [0];
+        self.0.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
+        let read = self.0.read(&mut first);
+        self.0.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        self.1.extend_from_slice(&first[..read.as_ref().map_or(0, |n| *n)]);
+        read.is_err()
+    }
+
+    fn rows(&mut self) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        loop {
+            let packet = self.read();
+            if packet[0] == 254 && packet.len() < 9 {
+                return all;
+            }
+            let failed = packet[0] == 255;
+            all.push(packet);
+            if failed {
+                return all;
+            }
+        }
+    }
+
+    /// The answer as the file has it
+    fn answer(&mut self) -> String {
+        let first = self.read();
+        if first.is_empty() {
+            return "gone".into();
+        }
+        if first[0] == 255 {
+            return error(&first);
+        }
+        if first[0] == 0 {
+            let (changed, at) = length_encoded(&first, 1);
+            let (insert_id, at) = length_encoded(&first, at);
+            let warnings = u16::from_le_bytes([first[at + 2], first[at + 3]]);
+            let text = text_values(&first[at + 4..])
+                .first()
+                .copied()
+                .flatten()
+                .unwrap_or_default();
+            let (changed, insert_id) = (changed.unwrap(), insert_id.unwrap());
+            return format!("OK {changed} {insert_id} {warnings} {}", escaped(Some(text)));
+        }
+        self.rows();
+        let mut all = String::new();
+        for row in self.rows() {
+            if row[0] == 255 {
+                return error(&row);
+            }
+            let values: Vec<String> = text_values(&row).into_iter().map(escaped).collect();
+            all += &format!("({})", values.join(","));
+        }
+        if all.is_empty() { "no rows".into() } else { all }
+    }
+
+    fn run(&mut self, sql: &str) -> String {
+        self.write(0, format!("\x03{sql}").as_bytes());
+        self.answer()
+    }
+}
+
+/// A length and where it ends; `None` is NULL.
+fn length_encoded(packet: &[u8], at: usize) -> (Option<usize>, usize) {
+    let size = match packet[at] {
+        251 => return (None, at + 1),
+        252 => 2,
+        253 => 3,
+        254 => 8,
+        first => return (Some(first.into()), at + 1),
+    };
+    let bytes = &packet[at + 1..at + 1 + size];
+    let length = bytes.iter().rev().fold(0, |n, &b| n << 8 | usize::from(b));
+    (Some(length), at + 1 + size)
+}
+
+fn text_values(packet: &[u8]) -> Vec<Option<&[u8]>> {
+    let (mut at, mut values) = (0, Vec::new());
+    while at < packet.len() {
+        let (size, start) = length_encoded(packet, at);
+        at = start + size.unwrap_or(0);
+        values.push(size.map(|size| &packet[start..start + size]));
+    }
+    values
+}
+
+fn escaped(value: Option<&[u8]>) -> String {
+    let Some(value) = value else { return "NULL".into() };
+    let text = String::from_utf8_lossy(value);
+    let text = text.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+    format!("'{text}'")
+}
+
+fn error(packet: &[u8]) -> String {
+    let code = u16::from_le_bytes([packet[1], packet[2]]);
+    format!("{code} {}", escaped(Some(&packet[9..])))
+}
+
+/// The server on a data directory of its own, which goes with it
+struct Server {
+    base: PathBuf,
+    child: Option<Child>,
+}
+
+impl Server {
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mysqld"));
+        command.args(["--no-defaults", "--user=root", "--skip-networking"]);
+        command.arg(format!("--datadir={}/data", self.base.display()));
+        command.arg(format!("--socket={}/s", self.base.display()));
+        command.arg(format!("--log-error={}/log", self.base.display()));
+        command
+    }
+
+    fn start() -> Server {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("innodb");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        let mut server = Server { base, child: None };
+        assert!(
+            server
+                .command()
+                .arg("--initialize-insecure")
+                .status()
+                .unwrap()
+                .success()
+        );
+        server.child = Some(server.command().spawn().unwrap());
+        server
+    }
+
+    /// Ends it in order.
+    fn stop(&mut self) -> bool {
+        let Some(mut child) = self.child.take() else {
+            return true;
+        };
+        Client::connect(&self.base.join("s")).run("SHUTDOWN");
+        child.wait().unwrap().success()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// The sessions of a case by their numbers, with those of their connections
+struct Sessions<'a> {
+    socket: &'a Path,
+    open: HashMap<u8, (Client, String)>,
+}
+
+impl Sessions<'_> {
+    fn get(&mut self, name: u8) -> &mut (Client, String) {
+        self.open.entry(name).or_insert_with(|| {
+            let mut client = Client::connect(self.socket);
+            let id = client.run("SELECT CONNECTION_ID()");
+            client.run("USE innodb_s");
+            client.run("SET SESSION default_storage_engine = InnoDB");
+            client.0.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            (client, id.trim_matches(['(', ')', '\'']).into())
+        })
+    }
+
+    fn step(&mut self, line: &str, expected: &str) -> String {
+        let (name, kind) = (line.as_bytes()[0], line.as_bytes()[1]);
+        let mut sql = line[2..].trim().to_string();
+        while let Some(at) = sql.find('$') {
+            let id = self.get(sql.as_bytes()[at + 1]).1.clone();
+            sql.replace_range(at..at + 2, &id);
+        }
+        let client = &mut self.get(name).0;
+        if matches!(kind, b':' | b'>') {
+            client.write(0, format!("\x03{sql}").as_bytes());
+        }
+        if matches!(kind, b'>' | b'?') && expected == "waits" && client.waits() {
+            return expected.into();
+        }
+        client.answer()
+    }
+}
+
+#[test]
+fn sessions_end_as_on_mysql() {
+    let mut server = Server::start();
+    let socket = server.base.join("s");
+    Client::connect(&socket).run("CREATE DATABASE innodb_s");
+    let new = || Sessions {
+        socket: &socket,
+        open: HashMap::new(),
+    };
+    let (mut sessions, mut case, mut wrong) = (new(), "", Vec::new());
+    for line in include_str!("innodb.tsv").lines() {
+        let Some((step, expected)) = line.split_once('\t') else {
+            (sessions, case) = (new(), line);
+            continue;
+        };
+        let ours = sessions.step(step, expected);
+        if ours != expected {
+            wrong.push(format!(
+                "{case}: {step}\n  ours:  {ours:.300}\n  MySQL: {expected:.300}"
+            ));
+        }
+    }
+    drop(sessions);
+    assert!(
+        wrong.is_empty(),
+        "{} differ:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+    assert!(server.stop(), "the server ends well");
+}

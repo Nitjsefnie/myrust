@@ -90,6 +90,15 @@ pub struct trx_named_savept_t {
     pub mysql_binlog_cache_pos: i64,
 }
 
+/// The session whose transaction it is
+pub trait trx_owner_t: Send + Sync {
+    /// `thd_killed`
+    fn is_killed(&self) -> bool;
+    /// A wait for a lock begins: until [`trx_owner_t::wait_ends`] a kill calls `lock_trx_kill`.
+    fn wait_begins(&self);
+    fn wait_ends(&self);
+}
+
 pub struct trx_t {
     pub shared: Arc<trx_shared_t>,
     /// 0 until the transaction changes something
@@ -112,9 +121,8 @@ pub struct trx_t {
     pub error_index: Option<index_id_t>,
     /// End of the redo of the last commit
     pub commit_lsn: lsn_t,
-    /// Called with `true` when a wait for a lock begins, and with `false` at its end: the owner sees to it that a kill
-    /// calls `lock_trx_kill` meanwhile.
-    pub wait_hook: Option<Box<dyn Fn(bool) + Send + Sync>>,
+    /// `mysql_thd`
+    pub owner: Option<Box<dyn trx_owner_t>>,
 }
 
 impl Default for trx_t {
@@ -143,7 +151,7 @@ impl trx_t {
             undo_buf: Vec::new(),
             read_view: None,
             isolation_level: REPEATABLE_READ,
-            wait_hook: None,
+            owner: None,
             is_recovered: false,
             allow_duplicates: false,
             lock_wait_timeout: Duration::from_secs(50),
@@ -207,7 +215,7 @@ impl trx_t {
 
     /// `trx_is_interrupted`
     pub fn is_interrupted(&self) -> bool {
-        self.shared.killed.load(Relaxed)
+        self.owner.as_ref().is_some_and(|o| o.is_killed())
     }
 
     /// `trx_assign_read_view`

@@ -3,6 +3,8 @@
 //! Rolling back: a whole transaction, a statement, what came after a savepoint, or what a crash interrupted.
 
 use crate::db0err::*;
+use crate::dict0dict::*;
+use crate::dict0sdi::DICT_SDI_TABLE_ID_BASE;
 use crate::row0undo::*;
 use crate::trx0rec::*;
 use crate::trx0sys::*;
@@ -11,6 +13,27 @@ use crate::trx0undo::*;
 use crate::univ::*;
 
 impl trx_t {
+    /// The table of the last undo record
+    fn top_table_id(&self) -> DbResult<Option<table_id_t>> {
+        let p = &self.rsegs[M_REDO];
+        let logs = [(&p.insert_undo, true), (&p.update_undo, false)];
+        let tops = logs.into_iter().filter_map(|(u, is_insert)| {
+            let u = u.as_ref()?;
+            u.top.map(|t| (t, is_insert, u.space))
+        });
+        let Some(((page_no, offset, _), is_insert, space)) = tops.max_by_key(|(t, ..)| t.2) else {
+            return Ok(None);
+        };
+        let roll_ptr = trx_undo_build_roll_ptr(RollPtr {
+            is_insert,
+            undo_space_num: undo_id2num(space),
+            page_no,
+            offset,
+        });
+        let rec = trx_undo_get_undo_rec_low(roll_ptr, false)?;
+        Ok(Some(trx_undo_rec_get_pars(&rec)?.table_id))
+    }
+
     /// `trx_roll_pop_top_rec_of_trx`: the last undo record of the transaction, unless its number is below `limit`, and the
     /// roll pointer to it. The logs end before it from then on; on the disk that is noted a page at a time.
     fn pop_top_rec(&mut self, which: usize, limit: undo_no_t) -> DbResult<Option<(Vec<u8>, roll_ptr_t)>> {
@@ -133,6 +156,22 @@ impl trx_t {
         self.trx_savepoints.remove(i);
         Ok(())
     }
+}
+
+/// Rolls back what a crash interrupted in the dictionary's own tables and in the documents beside the tables: before anybody reads the
+/// dictionary to write it again. The others stay in `found`, since their tables are known only then.
+pub fn trx_rollback_dictionary(found: &mut Vec<trx_t>) -> DbResult<()> {
+    let mut i = 0;
+    while i < found.len() {
+        let table = found[i].top_table_id()?;
+        let is_dictionary = table.is_some_and(|id| id >= DICT_SDI_TABLE_ID_BASE || dict_sys().get(id).is_some());
+        if is_dictionary && found[i].state() != TRX_STATE_PREPARED {
+            found.remove(i).rollback()?;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
 }
 
 /// `trx_rollback_or_clean_recovered`: rolls back what a crash interrupted. Tables come from `dict_sys`, whose loader has to

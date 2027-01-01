@@ -6,10 +6,12 @@
 use crate::lock_tables;
 use crate::prelocking::{self, Prelocked};
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
+use crate::sql_foreign_key_constraint::close_fk_tables;
 use crate::sql_trigger::{TRG_DELETE, TRG_INSERT, TRG_UPDATE};
 use crate::sql_view::open_view;
 use crate::system_tables;
 use crate::table::TableName;
+use crate::xa::check_xa_idle;
 use errors::{
     ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK,
     ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_UPDATE_TABLE_USED,
@@ -52,6 +54,7 @@ fn open_table_of_view(
 
 /// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
 pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
+    check_xa_idle(resolver.thd)?;
     let mut next = 0;
     // A view puts its tables behind it.
     while let Some(&t) = resolver.lex.query_tables.get(next) {
@@ -116,7 +119,8 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
         resolver.tables.tables[place] = Some(table);
         return Ok(());
     }
-    if resolver.lex[t].belong_to_view.is_none() && is_temporary_in_use(resolver.thd, &name) {
+    let is_base_only = resolver.lex[t].belong_to_view.is_some() || resolver.lex[t].open_for_fk_name.is_some();
+    if !is_base_only && is_temporary_in_use(resolver.thd, &name) {
         let open = &resolver.tables.tables;
         let is_same = |&&o: &&TableId| {
             let (o, t) = (&resolver.lex[o], &resolver.lex[t]);
@@ -131,9 +135,17 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
         let alias = resolver.lex[user].alias.clone();
         return Err(resolver.thd.my_error(ER_CANT_REOPEN_TABLE, &[(&alias[..]).into()]));
     }
-    let opened = match resolver.lex[t].belong_to_view {
-        Some(view) => open_table_of_view(resolver, view, &name, mdl_type),
-        None => open_table(resolver.thd, &name, mdl_type),
+    let opened = match &resolver.lex[t] {
+        // `OT_BASE_ONLY`
+        TableRef {
+            open_for_fk_name: Some(_),
+            ..
+        } => open_base_table(resolver.thd, &name, mdl_type),
+        TableRef {
+            belong_to_view: Some(view),
+            ..
+        } => open_table_of_view(resolver, *view, &name, mdl_type),
+        _ => open_table(resolver.thd, &name, mdl_type),
     };
     match opened? {
         OpenedTable::Table(table) => resolver.tables.tables[t.0 as usize] = Some(table),
@@ -159,18 +171,23 @@ pub fn forget_used_tables(thd: &mut Thd) {
     thd.slot::<UsedTables>().0.clear();
 }
 
-/// `ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG`: a function or trigger does not change a table that a statement around it uses.
-fn note_used_table(thd: &mut Thd, table: &TableRef, changes: bool) -> Result<(), Reported> {
+/// Whether a statement around this one uses the table.
+pub fn is_used_outside(thd: &mut Thd, db: &[u8], table_name: &[u8]) -> bool {
+    let level = thd.in_sub_stmt;
+    let used = &thd.slot::<UsedTables>().0;
+    used.iter()
+        .any(|(of, d, t)| *of < level && **d == *db && **t == *table_name)
+}
+
+pub fn note_used_table(thd: &mut Thd, db: &[u8], table_name: &[u8]) {
     let level = thd.in_sub_stmt;
     let used = &mut thd.slot::<UsedTables>().0;
-    let is_used =
-        |(of, db, name): &(u32, Box<[u8]>, Box<[u8]>)| *of < level && *db == table.db && *name == table.table_name;
-    if changes && used.iter().any(is_used) {
-        let args = [(&table.table_name[..]).into()];
-        return Err(thd.my_error(ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, &args));
+    if !used
+        .iter()
+        .any(|(of, d, t)| *of == level && **d == *db && **t == *table_name)
+    {
+        used.push((level, db.into(), table_name.into()));
     }
-    used.push((level, table.db.clone(), table.table_name.clone()));
-    Ok(())
 }
 
 /// What `open_tables` makes of the lock that the statement asks for.
@@ -196,7 +213,12 @@ fn lock_external(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(
         };
         // Without prelocking no function or trigger runs in the statement.
         if !is_temporary && (thd.prelocked || thd.in_sub_stmt != 0) {
-            note_used_table(thd, &resolver.lex[t], lock_type >= ThrLockType::WriteAllowWrite)?;
+            let TableRef { db, table_name, .. } = &resolver.lex[t];
+            // A function or trigger does not change a table that a statement around it uses.
+            if lock_type >= ThrLockType::WriteAllowWrite && is_used_outside(thd, db, table_name) {
+                return Err(thd.my_error(ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, &[table_name[..].into()]));
+            }
+            note_used_table(thd, db, table_name);
         }
         let table = &mut resolver.tables[t];
         let is_locked = lock_tables::is_locked(thd, table);
@@ -290,6 +312,7 @@ pub fn close_thread_tables(thd: &mut Thd, tables: &mut OpenTables) {
         let level = thd.in_sub_stmt;
         thd.slot::<UsedTables>().0.retain(|(of, ..)| *of < level);
     }
+    close_fk_tables(thd);
     query::close_tmp_tables(thd, tables);
     for table in tables.tables.drain(..).flatten() {
         let table = prelocking::give_back(thd, table).and_then(|table| lock_tables::give_back(thd, table));

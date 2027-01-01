@@ -40,6 +40,8 @@ pub struct TransactionCtx {
     level_start: usize,
     /// An engine has rolled back the whole transaction, or wants it: `THD::transaction_rollback_request`.
     pub rollback_request: bool,
+    /// An engine has to be told how a statement of DDL ends.
+    ddl: bool,
 }
 
 impl Slot for TransactionCtx {}
@@ -71,6 +73,56 @@ pub fn mark_trx_read_write(thd: &mut Thd, hton: &Arc<dyn Handlerton>) {
     let mut list = thd.slot::<TransactionCtx>().stmt.iter_mut();
     if let Some(h) = list.find(|h| Arc::ptr_eq(&h.ht, hton)) {
         h.read_write = true;
+    }
+}
+
+/// `XID`, as an application names a transaction
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct XaXid {
+    pub format_id: i32,
+    pub gtrid: Vec<u8>,
+    pub bqual: Vec<u8>,
+}
+
+/// `set_prepared_in_tc_in_engines`: the transaction can be committed from now on, whatever happens.
+pub fn ha_prepare_xa(thd: &mut Thd, xid: &XaXid) -> Result<(), Reported> {
+    let engines = thd.slot::<TransactionCtx>().session.clone();
+    each(thd, &engines, ER_ERROR_DURING_COMMIT, |thd, h| h.prepare_xa(thd, xid))
+}
+
+/// `detach_native_trx_one_ht`: the engines keep the transaction, and the session is rid of it.
+pub fn ha_detach_xa(thd: &mut Thd, xid: &XaXid) {
+    let t = thd.slot::<TransactionCtx>();
+    t.stmt.clear();
+    for h in std::mem::take(&mut t.session) {
+        h.ht.detach_xa(thd, xid);
+    }
+}
+
+/// `commit_by_xid`, `rollback_by_xid`. `None`: no engine knows the transaction.
+pub fn ha_second_phase_xa(xid: &XaXid, commits: bool) -> Option<HaResult<()>> {
+    installed_engines()
+        .iter()
+        .filter_map(|h| h.second_phase_xa(xid, commits))
+        .reduce(|a, b| a.and(b))
+}
+
+/// `recover`: the transactions that are prepared
+pub fn ha_recover_xa() -> Vec<XaXid> {
+    let mut all: Vec<XaXid> = installed_engines().iter().flat_map(|h| h.recover_xa()).collect();
+    all.dedup();
+    all
+}
+
+/// The engine wants `Handlerton::post_ddl` at the end of the statement.
+pub fn register_ddl(thd: &mut Thd) {
+    thd.slot::<TransactionCtx>().ddl = true;
+}
+
+/// `handlerton::post_ddl` of each engine, if one has asked for it. `committed`: the dictionary has the changes.
+pub fn ha_post_ddl(thd: &mut Thd, committed: bool) {
+    if std::mem::take(&mut thd.slot::<TransactionCtx>().ddl) {
+        installed_engines().iter().for_each(|h| h.post_ddl(thd, committed));
     }
 }
 

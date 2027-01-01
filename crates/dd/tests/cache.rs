@@ -110,7 +110,7 @@ fn objects_are_kept() {
 
     // A crash after the list is written, and one before.
     restarted
-        .commit(&[Change::Store(Object::Table(Arc::new(renamed)))])
+        .commit(&[Change::Store(Object::Table(Arc::new(renamed)))], 0)
         .unwrap();
     let files = dir.join("#dd");
     let file = files.join(format!("table_{id}.sdi"));

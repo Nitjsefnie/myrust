@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 auth.workspace = true
 dd.workspace = true
+error_log.workspace = true
 errors.workspace = true
 handler.workspace = true
 innodb.workspace = true

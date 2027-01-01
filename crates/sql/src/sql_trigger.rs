@@ -172,6 +172,32 @@ pub fn process_triggers(
     Ok(())
 }
 
+/// `enable_fields_temporary_nullability`: while values are set and BEFORE triggers run, a NOT NULL column may be NULL.
+pub fn enable_fields_temporary_nullability(table: &mut Table) {
+    for field in table.share.fields.iter().filter(|f| !f.is_nullable()) {
+        field.set_tmp_nullable(&mut table.record[0]);
+        field.set_notnull(&mut table.record[0]);
+    }
+}
+
+/// `disable_fields_temporary_nullability`, `check_record` (for a new row `check_inserting_record`), `reset_field_nulls`: a NULL that
+/// is left is an error now.
+pub fn check_field_nulls(thd: &mut Thd, table: &mut Table, is_insert: bool) -> Result<(), Reported> {
+    let share = table.share.clone();
+    let not_null = || share.fields.iter().filter(|f| !f.is_nullable());
+    for field in not_null() {
+        let given = table.fields_set_during_insert.as_ref().filter(|_| is_insert);
+        if given.is_none_or(|set| set.is_set(field.field_index.into())) && thd.check_error().is_ok() {
+            let _ = field.check_constraints(thd, &mut table.record[0], ER_BAD_NULL_ERROR);
+        }
+    }
+    for field in not_null() {
+        field.set_notnull(&mut table.record[0]);
+        field.reset_tmp_nullable(&mut table.record[0]);
+    }
+    thd.check_error()
+}
+
 /// `mark_fields`: a trigger may read and change every column.
 /// shortcut: all columns are read and written, port mark_used_trigger_fields for engines that read only what is asked for.
 pub fn mark_fields(table: &mut Table, event: EnumEventType) {

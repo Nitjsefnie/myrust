@@ -8,9 +8,12 @@ use crate::sql_data_change::{
     print_error, records_are_comparable, rows_at, take_plan_apart, view_check_option,
 };
 use crate::sql_delete::note_modified;
+use crate::sql_foreign_key_constraint::{FkDmlType, check_all_child_fk_ref, check_all_parent_fk_ref};
 use crate::sql_insert::{column_numbers, end_scans, fill_record, validate_gc_assignment};
 use crate::sql_select::SqlCmdDml;
-use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
+use crate::sql_trigger::{
+    check_field_nulls, enable_fields_temporary_nullability, has_triggers, mark_fields, process_triggers,
+};
 use crate::thread_tables::{unique_table, update_non_unique_table_error};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
@@ -372,39 +375,43 @@ impl TableUpdate {
     /// Changes the row that was read: `record[1]` keeps it, `record[0]` gets the new values.
     fn update_row(&self, cx: &mut EvalContext, counts: &mut Counts) -> Result<(), Reported> {
         cx.tables[self.table].store_record();
-        fill_record(
-            cx,
-            self.table,
-            &self.share,
-            &self.info.changed_columns,
-            &self.info.update_values,
-            false,
-        )?;
         counts.found += 1;
-        self.write_row(cx, counts)
+        self.write_row(cx, &self.info.update_values, counts)
     }
 
-    /// Writes the new values, if they are others.
-    fn write_row(&self, cx: &mut EvalContext, counts: &mut Counts) -> Result<(), Reported> {
+    /// `fill_record_n_invoke_before_triggers`. Returns whether the row is another now.
+    fn fill_and_invoke(&self, cx: &mut EvalContext, values: &[ItemId]) -> Result<bool, Reported> {
+        let columns = &self.info.changed_columns;
+        fill_record(cx, self.table, &self.share, columns, values, false)?;
         let is_changed = |cx: &EvalContext| {
             let table = &cx.tables[self.table];
             !records_are_comparable(table) || compare_records(table, self.fixed_length)
         };
-        let event = EnumEventType::Update;
-        let mut changed = is_changed(cx);
+        let changed = is_changed(cx);
         if changed {
             self.info.set_function_defaults(cx, self.table)?;
         }
-        if has_triggers(&self.share, event) {
-            process_triggers(
-                cx.thd,
-                &mut cx.tables[self.table],
-                event,
-                EnumActionTiming::Before,
-                true,
-            )?;
-            changed = is_changed(cx);
+        let event = EnumEventType::Update;
+        if !has_triggers(&self.share, event) {
+            return Ok(changed);
         }
+        let table = &mut cx.tables[self.table];
+        process_triggers(cx.thd, table, event, EnumActionTiming::Before, true)?;
+        Ok(is_changed(cx))
+    }
+
+    /// Writes the new values, if they are others.
+    fn write_row(&self, cx: &mut EvalContext, values: &[ItemId], counts: &mut Counts) -> Result<(), Reported> {
+        let event = EnumEventType::Update;
+        let has_triggers = has_triggers(&self.share, event);
+        if has_triggers {
+            enable_fields_temporary_nullability(&mut cx.tables[self.table]);
+        }
+        let changed = self.fill_and_invoke(cx, values);
+        if has_triggers {
+            check_field_nulls(cx.thd, &mut cx.tables[self.table], false)?;
+        }
+        let changed = changed?;
         if changed && !self.write_changed_row(cx, counts)? {
             return Ok(());
         }
@@ -419,6 +426,15 @@ impl TableUpdate {
         }
         let table = &mut cx.tables[self.table];
         if !check_constraints(cx.thd, table, true)? {
+            return Ok(false);
+        }
+        let update = FkDmlType::Update;
+        let kept = check_all_child_fk_ref(cx.thd, table, update);
+        if kept
+            .and_then(|()| check_all_parent_fk_ref(cx.thd, table, update))
+            .is_err()
+        {
+            cx.thd.check_error()?;
             return Ok(false);
         }
         match table.ha_update_row(cx.thd) {
@@ -475,9 +491,11 @@ impl SqlCmdUpdate {
         };
         let buffered = key_is_modified || plan.is_sorted || r.lex[block].is_ordered();
         r.thd.check_for_truncated_fields = CheckFields::Warn;
+        r.tables[update.table].file.try_semi_consistent_read(!plan.is_sorted);
         let done = for_each_row(r, update.table, &plan, buffered, &mut |cx| {
             update.update_row(cx, counts)
         });
+        r.tables[update.table].file.try_semi_consistent_read(false);
         note_modified(r.thd, &r.tables[update.table], counts.updated);
         done
     }
@@ -620,9 +638,7 @@ impl Delayed<'_> {
         let done = rows_at(cx, update.table, &self.positions, &mut |cx, i| {
             cx.tables[self.values].record[0].copy_from(&self.rows[i]);
             cx.tables[update.table].store_record();
-            let columns = &update.info.changed_columns;
-            fill_record(cx, update.table, &update.share, columns, &self.columns, false)?;
-            update.write_row(cx, counts)
+            update.write_row(cx, &self.columns, counts)
         });
         note_modified(cx.thd, &cx.tables[update.table], counts.updated - before);
         done

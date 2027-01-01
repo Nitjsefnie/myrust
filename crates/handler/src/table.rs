@@ -125,6 +125,8 @@ pub struct TableShare {
     pub ha_share: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     /// `se_private_id`, `se_private_data` and the like: the dictionary's object, which only the `dd` crate and the engine read.
     pub dd_table: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// `foreign_key`, `foreign_key_parent`: what the checks need, in the form of the crate that makes them.
+    pub foreign_keys: Option<Arc<dyn std::any::Any + Send + Sync>>,
     /// The engine or the server itself keeps a second equal row out of a temporary table.
     pub is_distinct: bool,
     /// How many have a temporary table of the server open; the last one drops it.
@@ -194,6 +196,7 @@ impl TableShare {
             mysql_version: 0,
             ha_share: std::sync::OnceLock::new(),
             dd_table: None,
+            foreign_keys: None,
             is_distinct: false,
             tmp_open_count: Arc::default(),
         }

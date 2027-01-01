@@ -1,0 +1,562 @@
+// Copyright (c) 2005, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, storage/innobase/handler/handler0alter.cc, storage/innobase/dict/dict0inst.cc,
+// storage/innobase/dict/dict0dd.cc (dd_copy_private, dd_copy_table_columns, dd_drop_instant_columns, dd_add_instant_columns).
+
+//! ALTER TABLE without a copy of the rows: what only the dictionary has to know (INSTANT), and indexes that come and go. Where
+//! C++ rebuilds the table in place, the server copies it (`AlterInplaceInfo::rebuilds`).
+
+use crate::ddl;
+use crate::dict0dd::*;
+use crate::ha_innodb::*;
+use crate::hton::*;
+use dd::{Column, ColumnHidden, EnumIndexType, Table as DdTable};
+use errors::*;
+use handler::alter_flags::*;
+use handler::*;
+use innodb::data0data::dtuple_t;
+use innodb::db0err::*;
+use innodb::ddl0ddl::ddl_build_index;
+use innodb::dict0boot::*;
+use innodb::dict0crea::*;
+use innodb::dict0dict::*;
+use innodb::dict0mem::*;
+use innodb::fsp0types::DICT_SPACE_ID;
+use innodb::row0row::row_init;
+use innodb::univ::*;
+use session::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES, Reported, Thd};
+
+const INNOBASE_ONLINE_CREATE: u64 = ADD_INDEX | ADD_UNIQUE_INDEX | ADD_SPATIAL_INDEX;
+const INNOBASE_ALTER_REBUILD: u64 = ADD_PK_INDEX
+    | DROP_PK_INDEX
+    | CHANGE_CREATE_OPTION
+    | ALTER_COLUMN_NULLABLE
+    | ALTER_COLUMN_NOT_NULLABLE
+    | ALTER_STORED_COLUMN_ORDER
+    | DROP_STORED_COLUMN
+    | ADD_STORED_BASE_COLUMN
+    | RECREATE_TABLE;
+const INNOBASE_INPLACE_IGNORE: u64 = ALTER_COLUMN_DEFAULT
+    | ALTER_RENAME
+    | CHANGE_INDEX_OPTION
+    | ADD_CHECK_CONSTRAINT
+    | DROP_CHECK_CONSTRAINT
+    | SUSPEND_CHECK_CONSTRAINT
+    | ALTER_COLUMN_VISIBILITY;
+const INNOBASE_INSTANT_ALLOWED: u64 = ALTER_COLUMN_NAME
+    | ADD_VIRTUAL_COLUMN
+    | DROP_VIRTUAL_COLUMN
+    | ALTER_VIRTUAL_COLUMN_ORDER
+    | ADD_STORED_BASE_COLUMN
+    | ALTER_STORED_COLUMN_ORDER
+    | DROP_STORED_COLUMN;
+const INNOBASE_ALTER_NOREBUILD: u64 = INNOBASE_ONLINE_CREATE
+    | DROP_FOREIGN_KEY
+    | ADD_FOREIGN_KEY
+    | DROP_INDEX
+    | DROP_UNIQUE_INDEX
+    | RENAME_INDEX
+    | ALTER_COLUMN_NAME
+    | ALTER_COLUMN_EQUAL_PACK_LENGTH
+    | ADD_VIRTUAL_COLUMN
+    | DROP_VIRTUAL_COLUMN
+    | ALTER_VIRTUAL_COLUMN_ORDER
+    | ALTER_COLUMN_INDEX_LENGTH;
+/// `MAX_ROW_VERSION`
+const MAX_ROW_VERSION: row_version_t = 255;
+const REC_MAX_N_USER_FIELDS: usize = 1017;
+/// `INSTANT_DROP_PREFIX_8_0_32`
+const INSTANT_DROP_PREFIX: &str = "!hidden!_dropped_";
+
+/// `Instant_Type`
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstantType {
+    Impossible,
+    /// The dictionary alone: names, defaults, virtual columns
+    NoChange,
+    AddDropColumn,
+}
+
+/// `innobase_need_rebuild`
+fn innobase_need_rebuild(info: &AlterInplaceInfo) -> bool {
+    let flags = info.handler_flags & !INNOBASE_INPLACE_IGNORE;
+    if flags == CHANGE_CREATE_OPTION && !info.names_storage {
+        return false;
+    }
+    flags & INNOBASE_ALTER_REBUILD != 0
+}
+
+/// `check_v_col_in_order`: virtual columns that stay do so in their order, and new ones come behind them.
+fn check_v_col_in_order(info: &AlterInplaceInfo) -> bool {
+    let fields = &info.old_share.fields;
+    let is_virtual = |f: &&CreateField| f.gcol_info.as_ref().is_some_and(|g| !g.stored);
+    let new: Vec<Option<u16>> = info.create_list.iter().filter(is_virtual).map(|f| f.field).collect();
+    let old = |c: &&Option<u16>| c.is_some();
+    let kept: Vec<u16> = new.iter().take_while(old).flatten().copied().collect();
+    kept.len() == new.iter().filter(old).count()
+        && kept.is_sorted()
+        && kept.iter().all(|&c| fields[c as usize].is_gcol())
+}
+
+/// `innobase_support_instant`
+fn innobase_support_instant(info: &AlterInplaceInfo, table: &dict_table_t) -> InstantType {
+    let flags = info.handler_flags & !INNOBASE_INPLACE_IGNORE;
+    if flags == 0 {
+        return InstantType::NoChange;
+    }
+    if flags & !INNOBASE_INSTANT_ALLOWED != 0 {
+        return InstantType::Impossible;
+    }
+    let virtual_only = ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN;
+    if flags & !ALTER_COLUMN_NAME == 0 {
+        return InstantType::NoChange;
+    }
+    if flags & !virtual_only == 0 && check_v_col_in_order(info) {
+        return InstantType::NoChange;
+    }
+    let adds = flags & ADD_STORED_BASE_COLUMN != 0 && flags & DROP_VIRTUAL_COLUMN == 0;
+    let drops = flags & DROP_STORED_COLUMN != 0 && check_v_col_in_order(info);
+    // `support_instant_add_drop`
+    let may = !table.is_temporary() && table.space != DICT_SPACE_ID && !table.indexes.iter().any(|i| i.is_spatial());
+    if (adds || drops) && may {
+        return InstantType::AddDropColumn;
+    }
+    InstantType::Impossible
+}
+
+/// Whether the clustered index has no record: `btr_is_index_empty`
+fn is_empty(table: &dict_table_t) -> bool {
+    let mut empty = true;
+    let scanned = innodb::row0sel::row_scan_index(&innodb::buf0buf::buf_pool(), table.first_index(), |_, _, _| {
+        empty = false;
+        Ok(false)
+    });
+    scanned.is_ok() && empty
+}
+
+/// `is_instant_add_drop_possible`: the longest row still fits into a page.
+fn fits_in_page(table: &dict_table_t, info: &AlterInplaceInfo) -> bool {
+    let added = info
+        .create_list
+        .iter()
+        .filter(|f| f.field.is_none() && f.gcol_info.is_none());
+    let size = |f: &CreateField| f.pack_length(false).min(40 * 2 + 20);
+    let all = table.cols.iter().map(|c| (c.typ.len as usize).min(40 * 2 + 20));
+    let comp = table.is_comp();
+    let most = innodb::page0page::page_get_free_space_of_empty(srv_page_size(), comp) / 2;
+    all.sum::<usize>() + added.map(size).sum::<usize>() <= most
+}
+
+/// What is done for the change, by the same rules both times it is asked for
+fn instant_type(thd: &mut Thd, info: &AlterInplaceInfo, table: &dict_table_t) -> Result<InstantType, Reported> {
+    let kind = innobase_support_instant(info, table);
+    if kind != InstantType::AddDropColumn {
+        return Ok(kind);
+    }
+    let wanted = info.requested_algorithm == RequestedAlgorithm::Instant;
+    if info.requested_algorithm == RequestedAlgorithm::Inplace {
+        return Ok(InstantType::Impossible);
+    }
+    // No row: a new table keeps the number of versions low.
+    if !wanted && is_empty(table) {
+        return Ok(InstantType::Impossible);
+    }
+    let mut refused = |code, args: &[Arg]| {
+        if wanted {
+            return Err(thd.my_error(code, args));
+        }
+        Ok(InstantType::Impossible)
+    };
+    let added = info.create_list.iter().filter(|f| f.field.is_none()).count();
+    if table.total_col_count + added > REC_MAX_N_USER_FIELDS {
+        return refused(ER_INNODB_INSTANT_ADD_NOT_SUPPORTED_MAX_FIELDS, &[(&table.name).into()]);
+    }
+    if table.current_row_version + 1 > MAX_ROW_VERSION {
+        return refused(ER_INNODB_MAX_ROW_VERSION, &[(&table.name).into()]);
+    }
+    if !fits_in_page(table, info) {
+        return refused(ER_INNODB_INSTANT_ADD_DROP_NOT_SUPPORTED_MAX_SIZE, &[]);
+    }
+    Ok(kind)
+}
+
+fn unless(info: &mut AlterInplaceInfo, reason: u32) -> AlterInplaceResult {
+    info.unsupported_reason = Some(reason);
+    AlterInplaceResult::NotSupported
+}
+
+/// `check_if_supported_inplace_alter`
+pub fn check_if_supported_inplace_alter(
+    thd: &mut Thd,
+    info: &mut AlterInplaceInfo,
+    old: &DdTable,
+    new: &DdTable,
+) -> AlterInplaceResult {
+    use AlterInplaceResult::*;
+    let Ok(table) = open_dict_table(old) else {
+        return NotSupported;
+    };
+    if table.is_temporary() {
+        return NotSupported;
+    }
+    let flags = info.handler_flags;
+    if flags & !(INNOBASE_INPLACE_IGNORE | INNOBASE_ALTER_NOREBUILD | INNOBASE_ALTER_REBUILD) != 0 {
+        if info.any(ALTER_STORED_COLUMN_TYPE) {
+            let instant = info.requested_algorithm == RequestedAlgorithm::Instant;
+            info.unsupported_reason = Some(if instant {
+                ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_COLUMN_TYPE_INSTANT
+            } else {
+                ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_COLUMN_TYPE
+            });
+        }
+        return NotSupported;
+    }
+    let check_foreigns = thd.variables.option_bits & session::query_options::OPTION_NO_FOREIGN_KEY_CHECKS == 0;
+    if flags & ADD_FOREIGN_KEY != 0 && check_foreigns {
+        return unless(info, ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FK_CHECK);
+    }
+    match instant_type(thd, info, &table) {
+        Err(_) => return Error,
+        Ok(InstantType::Impossible) => {}
+        Ok(_) => return Instant,
+    }
+    let strict = thd.variables.sql_mode & (MODE_STRICT_ALL_TABLES | MODE_STRICT_TRANS_TABLES) != 0;
+    if flags & ALTER_COLUMN_NOT_NULLABLE != 0 && !strict {
+        return unless(info, ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_NOT_NULL);
+    }
+    if flags & (ADD_PK_INDEX | DROP_PK_INDEX) == DROP_PK_INDEX {
+        return unless(info, ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_NOPK);
+    }
+    let no_primary = !new.indexes.first().is_some_and(|i| i.type_ == EnumIndexType::Primary);
+    if flags & ALTER_COLUMN_NULLABLE != 0 && no_primary && table.first_index().is_unique() {
+        return unless(info, ER_PRIMARY_CANT_HAVE_NULL);
+    }
+    let virtual_columns = ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN | ALTER_VIRTUAL_COLUMN_ORDER;
+    let mut adds_virtual = false;
+    if flags & virtual_columns != 0 {
+        if flags & !(virtual_columns | ADD_INDEX | DROP_INDEX) != 0 || !check_v_col_in_order(info) {
+            return unless(info, ER_UNSUPPORTED_ALTER_INPLACE_ON_VIRTUAL_COLUMN);
+        }
+        adds_virtual = flags & ADD_VIRTUAL_COLUMN != 0;
+    }
+    // The key parts that are new columns
+    let mut online = true;
+    for e in new.indexes.iter().flat_map(|i| &i.elements) {
+        let Some(c) = info
+            .create_list
+            .get(e.column_opx as usize)
+            .filter(|c| c.field.is_none())
+        else {
+            continue;
+        };
+        if new.columns[e.column_opx as usize].is_auto_increment {
+            info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_AUTOINC);
+            online = false;
+        }
+        if c.gcol_info.as_ref().is_some_and(|g| !g.stored) {
+            info.unsupported_reason = Some(if flags & DROP_VIRTUAL_COLUMN != 0 {
+                ER_UNSUPPORTED_ALTER_INPLACE_ON_VIRTUAL_COLUMN
+            } else {
+                ER_UNSUPPORTED_ALTER_ONLINE_ON_VIRTUAL_COLUMN
+            });
+            if flags & DROP_VIRTUAL_COLUMN != 0 {
+                return NotSupported;
+            }
+            online = false;
+        }
+    }
+    let of_virtual = |i: &dd::Index| i.elements.iter().any(|e| new.columns[e.column_opx as usize].is_virtual);
+    let adds_index_on_virtual = flags & INNOBASE_ONLINE_CREATE != 0
+        && new
+            .indexes
+            .iter()
+            .zip(&info.indexes)
+            .any(|(i, old)| old.is_none() && of_virtual(i));
+    info.rebuilds = innobase_need_rebuild(info) || adds_index_on_virtual || adds_virtual && flags & ADD_INDEX != 0;
+    if online {
+        NoLockAfterPrepare
+    } else {
+        SharedLockAfterPrepare
+    }
+}
+
+/// `dd_copy_private`, `dd_copy_table_columns`: what the engine knows of the columns, indexes and the table itself goes over to the new
+/// object, and the columns that only the engine sees.
+fn copy_private(old: &DdTable, new: &mut DdTable, info: &AlterInplaceInfo) {
+    get_extra_columns_and_keys(new);
+    let n = info.create_list.len();
+    for (c, to) in new.columns.iter_mut().enumerate() {
+        let from = if c < n {
+            info.create_list[c].field.and_then(|f| old.columns.get(f as usize))
+        } else {
+            old.columns.iter().find(|o| o.is_se_hidden() && o.name == to.name)
+        };
+        if let Some(from) = from {
+            to.se_private_data.clone_from(&from.se_private_data);
+        }
+    }
+    // `copy_dropped_columns`
+    let dropped = old
+        .columns
+        .iter()
+        .filter(|c| c.se_private_data.exists("version_dropped"));
+    for c in dropped {
+        let ordinal_position = new.columns.len() as u32 + 1;
+        new.columns.push(Column {
+            ordinal_position,
+            ..c.clone()
+        });
+    }
+    new.se_private_id = old.se_private_id;
+    new.se_private_data.clone_from(&old.se_private_data);
+    new.tablespace_id = old.tablespace_id;
+    new.row_format = old.row_format;
+    for (to, from) in index_pairs(old, new, info) {
+        if let Some(from) = from {
+            new.indexes[to]
+                .se_private_data
+                .clone_from(&old.indexes[from].se_private_data);
+        }
+        new.indexes[to].tablespace_id = old.indexes[0].tablespace_id;
+    }
+    for c in new.columns.iter_mut().filter(|c| !c.se_private_data.exists("table_id")) {
+        c.se_private_data.set("table_id", old.se_private_id);
+    }
+}
+
+/// For each index of the new table, with the hidden clustered one, the old one that it is
+fn index_pairs(old: &DdTable, new: &DdTable, info: &AlterInplaceInfo) -> Vec<(usize, Option<usize>)> {
+    let seen = |t: &DdTable| -> Vec<usize> { (0..t.indexes.len()).filter(|&i| !t.indexes[i].hidden).collect() };
+    let (old_seen, new_seen) = (seen(old), seen(new));
+    let mut pairs: Vec<(usize, Option<usize>)> = (0..new.indexes.len())
+        .filter(|&i| new.indexes[i].hidden)
+        .map(|i| {
+            (
+                i,
+                old.indexes
+                    .iter()
+                    .position(|o| o.hidden && o.name == new.indexes[i].name),
+            )
+        })
+        .collect();
+    let kept = new_seen.into_iter().zip(&info.indexes);
+    pairs.extend(kept.map(|(i, from)| (i, from.and_then(|f| old_seen.get(f).copied()))));
+    pairs
+}
+
+/// `dict_col_t::get_phy_pos`: where the column is in a record of the clustered index, and before it in the upper half where its prefix is
+fn phy_pos(table: &dict_table_t, col: usize) -> Option<u32> {
+    if let Some(p) = table.cols[col].phy_pos {
+        return Some(p);
+    }
+    let index = table.first_index();
+    let mut pos = None;
+    for (i, f) in index
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.col.ind as usize == col)
+    {
+        pos = Some(if f.prefix_len != 0 {
+            (i as u32) << 16 | 0x8000
+        } else {
+            pos.unwrap_or(0) | i as u32
+        });
+    }
+    pos
+}
+
+/// `DD_instant_col_val_coder::encode`
+fn hex(v: &[u8]) -> String {
+    v.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `commit_instant_drop_col`, `commit_instant_add_col`
+fn instant_add_drop(
+    thd: &mut Thd,
+    table: &dict_table_t,
+    old: &DdTable,
+    new: &mut DdTable,
+    info: &AlterInplaceInfo,
+) -> Result<(), dberr_t> {
+    let version = table.current_row_version + 1;
+    // The number in InnoDB of each column of the server's that is stored
+    let share = &info.old_share;
+    let stored = |c: usize| share.fields[..c].iter().filter(|f| f.stored_in_db()).count();
+    if version == 1 {
+        for c in 0..new.columns.len() {
+            let n = match info.create_list.get(c) {
+                Some(f) if f.field.is_none() || new.columns[c].is_virtual => continue,
+                Some(f) => stored(f.field.unwrap_or(0) as usize),
+                None => match table.cols.iter().position(|o| *o.name == *new.columns[c].name) {
+                    Some(n) => n,
+                    None => continue,
+                },
+            };
+            if let Some(p) = phy_pos(table, n) {
+                new.columns[c].se_private_data.set("physical_pos", p);
+            }
+        }
+    }
+    for &c in &info.dropped_columns {
+        let from = &old.columns[c as usize];
+        if from.is_virtual {
+            continue;
+        }
+        let pos = phy_pos(table, stored(c as usize)).ok_or(dberr_t::DB_CORRUPTION)?;
+        let mut name = format!("{INSTANT_DROP_PREFIX}v{version}_p{pos}_{}", from.name);
+        while name.len() > 64 {
+            name.pop();
+        }
+        let mut col = Column {
+            name,
+            type_: from.type_,
+            is_nullable: from.is_nullable,
+            is_unsigned: from.is_unsigned,
+            hidden: ColumnHidden::HiddenSe,
+            ordinal_position: new.columns.len() as u32 + 1,
+            char_length: from.char_length,
+            numeric_scale: from.numeric_scale,
+            numeric_scale_null: false,
+            numeric_precision: from.numeric_precision,
+            datetime_precision: from.datetime_precision,
+            collation_id: from.collation_id,
+            elements: from.elements.clone(),
+            ..Default::default()
+        };
+        if let Some(v) = from.se_private_data.get::<u32>("version_added") {
+            col.se_private_data.set("version_added", v);
+        }
+        col.se_private_data.set("version_dropped", version);
+        col.se_private_data.set("physical_pos", pos);
+        new.columns.push(col);
+    }
+    // A column that has its prefix in the key is there twice.
+    let places = (0..table.cols.len()).filter_map(|c| phy_pos(table, c));
+    let next = places.map(|p| if p & 0x8000 != 0 { 2 } else { 1 }).sum::<u32>();
+    let added: Vec<usize> = (0..info.create_list.len())
+        .filter(|&c| info.create_list[c].field.is_none() && !new.columns[c].is_virtual)
+        .collect();
+    for (&c, pos) in added.iter().zip(next..) {
+        let p = &mut new.columns[c].se_private_data;
+        p.set("version_added", version);
+        p.set("physical_pos", pos);
+    }
+    if !added.is_empty() {
+        // The default values, as InnoDB stores them
+        let mut row = info.new_share.default_values.clone();
+        for &c in &added {
+            let f = &info.new_share.fields[c];
+            if f.has_insert_default_datetime_value_expression() {
+                f.store_now(thd, &mut row);
+            }
+        }
+        let def = dd_fill_dict_table(new)?;
+        let mut tuple = dtuple_t::default();
+        row_init(&mut tuple, &def);
+        let columns = HaInnobase::describe_columns(&info.new_share, &def).map_err(|_| dberr_t::DB_CORRUPTION)?;
+        HaInnobase::row_to_tuple(&columns, def.is_comp(), &row, &mut tuple);
+        let new_stored = |c: usize| info.new_share.fields[..c].iter().filter(|f| f.stored_in_db()).count();
+        for &c in &added {
+            let p = &mut new.columns[c].se_private_data;
+            match tuple.field(new_stored(c)) {
+                None => p.set("default_null", 1),
+                Some(v) => p.set("default", hex(v).as_str()),
+            }
+        }
+    }
+    // Who has an older view of the table does not understand its rows any more.
+    let trx_id = ddl::new_trx_id()?;
+    new.indexes
+        .iter_mut()
+        .for_each(|i| i.se_private_data.set("trx_id", trx_id));
+    Ok(())
+}
+
+/// Makes the new indexes and fills them.
+fn add_indexes(
+    thd: &mut Thd,
+    table: &dict_table_t,
+    new: &mut DdTable,
+    pairs: &[(usize, Option<usize>)],
+) -> Result<(), (dberr_t, Option<(dtuple_t, usize)>)> {
+    let added: Vec<usize> = pairs
+        .iter()
+        .filter(|(_, from)| from.is_none())
+        .map(|(to, _)| *to)
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let failed = |e| (e, None);
+    let trx_id = ddl::new_trx_id().map_err(failed)?;
+    for &i in &added {
+        let id = dict_hdr_get_new_index_id().map_err(failed)?;
+        let root = dict_create_index_tree(table.space, 0, id, table.is_comp()).map_err(failed)?;
+        ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
+        let p = &mut new.indexes[i].se_private_data;
+        p.set("id", id);
+        p.set("space_id", table.space);
+        p.set("table_id", table.id);
+        p.set("root", root);
+        p.set("trx_id", trx_id);
+    }
+    let def = dd_fill_dict_table(new).map_err(failed)?;
+    let shared = thd.shared.clone();
+    let is_killed = move || shared.killed() != session::KilledState::NotKilled;
+    for i in added {
+        let n = def.indexes.iter().position(|d| d.name == new.indexes[i].name);
+        let n = n.ok_or(failed(dberr_t::DB_CORRUPTION))?;
+        ddl_build_index(&def, n, &is_killed).map_err(|(e, entry)| (e, entry.map(|t| (t, i))))?;
+    }
+    innodb::log0log::log_sys().flush_to_disk();
+    Ok(())
+}
+
+/// `innobase_rec_to_mysql`, `print_keydup_error`: the value that is there twice
+fn report_duplicate(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable, entry: &dtuple_t, index: usize) -> Reported {
+    let share = &info.new_share;
+    let name = &new.indexes[index].name;
+    let mut table = handler::Table::new(share.clone());
+    let key = share.keys.iter().find(|k| k.name == *name);
+    for (part, n) in key.iter().flat_map(|k| k.user_parts()).zip(0..) {
+        let f = &share.fields[part.field_index as usize];
+        store_entry_field(f, &mut table.record[0], entry, n);
+    }
+    table.print_keydup_error(thd, key, None)
+}
+
+/// `inplace_alter_table` with `prepare_…` and `commit_…`
+pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable, new: &mut DdTable) -> HaResult<()> {
+    if info.any(ADD_FOREIGN_KEY) && has_fk_on_s_base_col(new, &info.new_share) {
+        let _ = thd.my_error(ER_CANNOT_ADD_FOREIGN_BASE_COL_STORED, &[]);
+        return Err(HaError::GENERIC);
+    }
+    let table = open_dict_table(old).map_err(convert_error)?;
+    let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
+    copy_private(old, new, info);
+    let flags = table.flags;
+    let pairs = index_pairs(old, new, info);
+    if kind == InstantType::AddDropColumn {
+        instant_add_drop(thd, &table, old, new, info).map_err(|e| convert_error_code_to_mysql(e, flags, thd))?;
+    }
+    if let Err((e, entry)) = add_indexes(thd, &table, new, &pairs) {
+        if let Some((entry, i)) = entry.filter(|_| e == dberr_t::DB_DUPLICATE_KEY) {
+            report_duplicate(thd, info, new, &entry, i);
+            return Err(HaError::GENERIC);
+        }
+        return Err(convert_error_code_to_mysql(e, flags, thd));
+    }
+    // What is dropped goes when the dictionary has forgotten it.
+    for (i, ix) in old.indexes.iter().enumerate() {
+        if !pairs.iter().any(|(_, from)| *from == Some(i)) {
+            let p = &ix.se_private_data;
+            let (Some(root), Some(id)) = (p.get("root"), p.get("id")) else {
+                continue;
+            };
+            ddl::drop_tree_log(thd, table.space, root, id);
+        }
+    }
+    dict_sys().remove(table.id);
+    ddl::write_remove_cache_log(thd, table.id);
+    Ok(())
+}

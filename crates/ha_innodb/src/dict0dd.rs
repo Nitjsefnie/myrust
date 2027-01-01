@@ -13,6 +13,7 @@ use innodb::db0err::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
 use innodb::univ::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// `get_innobase_type_from_mysql_type`, and the length and precise type that go with it
 fn column_type(c: &Column) -> DbResult<dtype_t> {
@@ -139,6 +140,13 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         } else {
             DICT_TF2_USE_FILE_PER_TABLE
         },
+        stats_persistent: t.options.get::<i32>("stats_persistent").map(|v| v != 0),
+        stats_auto_recalc: t
+            .options
+            .get::<i32>("stats_auto_recalc")
+            .filter(|v| *v != 0)
+            .map(|v| v == 1),
+        stats_sample_pages: t.options.get("stats_sample_pages").unwrap_or(0),
         ..Default::default()
     };
     let mut dropped = Vec::new();
@@ -238,7 +246,15 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     if specs.is_empty() {
         return Err(bad);
     }
-    Ok(dict_table_build(def, &specs))
+    let table = dict_table_build(def, &specs);
+    for ix in &t.indexes {
+        let p = &ix.se_private_data;
+        let id = p.get::<index_id_t>("id");
+        if let (Some(trx_id), Some(i)) = (p.get("trx_id"), table.indexes.iter().find(|i| Some(i.id) == id)) {
+            i.state.trx_id.store(trx_id, Relaxed);
+        }
+    }
+    Ok(table)
 }
 
 fn hidden_column(t: &mut Table, name: &str, len: u32, typ: T) -> u32 {

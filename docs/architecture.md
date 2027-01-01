@@ -122,7 +122,17 @@ Page latches are ours (shared, shared-exclusive, exclusive, as InnoDB's `rw_lock
 The server checks them, not InnoDB: `check_all_parent_fk_ref` and `check_all_child_fk_ref` of `sql/sql_foreign_key_constraint.cc`, which `write_record`
 (`sql/sql_insert.cc`), `Sql_cmd_update` (`sql/sql_update.cc`) and `sql/sql_delete.cc` call for each row, with the cascades as reads and changes through the
 handler. `innodb_native_foreign_keys`, OFF by default, gives the work back to InnoDB: `is_sql_fk_checks_enabled` (`sql/sql_class.h`) is the switch,
-and `row0ins.cc` and `row0upd.cc` do nothing of it while it is on the server's side. So `innodb` has no foreign keys, and the server's file is ported.
+and `row0ins.cc` and `row0upd.cc` do nothing of it while it is on the server's side. So `innodb` has no foreign keys, and the server's file is ported
+(`sql::sql_foreign_key_constraint`); the switch changes nothing here.
+
+## DDL and crashes
+
+The dictionary commits in a transaction of its own when a statement ends. InnoDB's DDL log (`mysql.innodb_ddl_log`) makes the files follow it: a record
+that a new or renamed file goes back is written before the file is touched and taken back in the dictionary's transaction (`Handlerton::ddl_commits`); what is
+to be deleted is written in that transaction. What the log still has is done after the statement (`Handlerton::post_ddl`) or at the next start.
+
+`ALTER TABLE` asks the engine (`Handlerton::check_if_supported_inplace_alter`). INSTANT changes the dictionary alone, INPLACE makes and drops indexes; what
+MySQL rebuilds in place the server copies, under the exclusive lock on the name. *Not yet:* other sessions that write meanwhile (`row0log.cc`).
 
 ## Data dictionary
 

@@ -3,6 +3,7 @@
 
 //! The storage engines of the server, and what is asked of one for a table that is not open.
 
+use crate::table_generators::set_base_columns;
 use dd::dd_table_share::{OpenAs, open_table_def};
 use errors::{ER_ENGINE_CANT_DROP_TABLE, ER_UNKNOWN_STORAGE_ENGINE, HaError};
 use handler::*;
@@ -132,7 +133,11 @@ pub fn ha_create_table(
 ) -> Result<(), Reported> {
     let whole = Arc::new(table_def.clone());
     let share = open_table_def(thd, &whole, &open_as(db, &table_def.name, path), hton.clone())?;
-    let share = Arc::new(share);
+    let share = Arc::new(if share.vfields > 0 {
+        set_base_columns(thd, share)?
+    } else {
+        share
+    });
     match hton.create_table(thd, path, &share, create_info, table_def) {
         Ok(()) => Ok(()),
         Err(e) => {

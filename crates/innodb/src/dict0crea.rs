@@ -15,6 +15,7 @@ use crate::dict0sdi::{DICT_SDI_INDEX_ID, DICT_SDI_TABLE_ID_BASE};
 use crate::fil0fil::*;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
+use crate::log0ddl::*;
 use crate::mtr0mtr::*;
 use crate::sync0rw::*;
 use crate::univ::*;
@@ -59,7 +60,37 @@ pub fn dict_create_index_tree(space: space_id_t, typ: u32, id: index_id_t, comp:
     btr_create(&mut mtr, typ, space, id, comp)
 }
 
-/// `row_drop_table_for_mysql`: the table goes from the cache and from the disk.
+/// `row_drop_table_for_mysql`: what is to be done once the dictionary has forgotten the table
+pub fn dict_drop_table_log(table: &dict_table_t) -> Vec<DDL_Record> {
+    let mut all = vec![DDL_Record {
+        typ: DROP_LOG,
+        table_id: Some(table.id),
+        ..Default::default()
+    }];
+    all.push(DDL_Record {
+        typ: REMOVE_CACHE_LOG,
+        ..all[0].clone()
+    });
+    if let Some(space) = fil_space_get(table.space).filter(|_| !fsp_is_shared(table.space)) {
+        all.push(DDL_Record {
+            typ: DELETE_SPACE_LOG,
+            space_id: Some(table.space),
+            old_file_path: Some(space.path()),
+            ..Default::default()
+        });
+        return all;
+    }
+    all.extend(table.indexes.iter().map(|i| DDL_Record {
+        typ: FREE_TREE_LOG,
+        space_id: Some(i.space),
+        page_no: Some(i.page),
+        index_id: Some(i.id),
+        ..Default::default()
+    }));
+    all
+}
+
+/// The same at once: for a temporary table, and where the dictionary has not heard of the table.
 pub fn dict_drop_table(table: &dict_table_t) -> DbResult<()> {
     let _no_purge = dict_sys().operation_lock.write();
     dict_sys().remove(table.id);

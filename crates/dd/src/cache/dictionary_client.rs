@@ -12,6 +12,7 @@ use super::storage_adapter::*;
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::types::*;
 use errors::*;
+use handler::ha_post_ddl;
 use session::{Reported, Slot, Thd};
 use std::sync::Arc;
 
@@ -207,15 +208,18 @@ impl DictionaryClient {
     /// sessions see the changes, and they outlast a crash.
     pub fn commit_modified_objects(thd: &mut Thd) -> Result<(), Reported> {
         let changes = std::mem::take(&mut thd.slot::<DictionaryClient>().uncommitted);
-        if changes.is_empty() {
-            return Ok(());
+        if !changes.is_empty() {
+            let of = thd.shared.thread_id;
+            dictionary().commit(changes, of).map_err(|e| report(thd, e))?;
         }
-        dictionary().commit(changes).map_err(|e| report(thd, e))
+        ha_post_ddl(thd, true);
+        Ok(())
     }
 
     /// `rollback_modified_objects`
     pub fn rollback_modified_objects(thd: &mut Thd) {
         thd.slot::<DictionaryClient>().uncommitted.clear();
+        ha_post_ddl(thd, false);
     }
 
     pub fn has_modified_objects(thd: &mut Thd) -> bool {

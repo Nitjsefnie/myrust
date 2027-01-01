@@ -1,18 +1,19 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4: sql/sql_base.cc (DML_prelocking_strategy, open_and_process_routine), sql/sp_head.cc (merge_table_list,
+// Ported from MySQL 9.7.4: sql/sql_base.cc (DML_prelocking_strategy, process_table_fks, open_and_process_routine), sql/sp_head.cc (merge_table_list,
 // add_used_tables_to_table_list), sql/sp.cc (sp_add_used_routine), sql/trigger.cc (add_tables_and_routines).
 
-//! Prelocking: the tables that the functions and triggers of a statement use, and those of the functions and triggers below them, are opened
+//! Prelocking: the tables that the functions, triggers and foreign keys of a statement use, and those of the functions and triggers below them, are opened
 //! and locked with the tables of the statement, before it runs. A statement of a function or trigger takes its tables from there.
 
 use crate::lock_tables;
 use crate::sp::sp_find_routine;
 use crate::sp_head::SpHead;
+use crate::sql_foreign_key_constraint::{FkTableRef, skip_foreign_key_checks, tables_of_foreign_keys};
 use crate::sql_parse::command_of;
-use crate::sql_trigger::triggers_of_events;
-use crate::table::TableName;
+use crate::sql_trigger::{TRG_DELETE, TRG_UPDATE, has_triggers_of, triggers_of_events};
+use crate::table::{TableName, same_ident};
 use crate::thread_tables::{close_table_of_statement, is_wanted, open_one, statement_events};
-use ::handler::{MdlType, Table, ThrLockType};
+use ::handler::{MdlType, Table, ThrLockType, TmpTableType};
 use errors::{ER_NO_SUCH_TABLE, ER_WRONG_MRG_TABLE};
 use item::{Items, OpenTables, TableId};
 use parser::{CreateTableDefinition, EnumSpType, SpInstrKind, Statement, TableType};
@@ -207,7 +208,8 @@ struct PrelockedTable {
     name: TableName,
     alias: Box<[u8]>,
     lock_type: ThrLockType,
-    /// `None` while a statement has it: the address is that of the table.
+    fk_name: Option<Box<str>>,
+    /// `None` while a statement or a foreign key has it: the address is that of the table.
     table: Option<Box<Table>>,
     address: usize,
 }
@@ -247,6 +249,7 @@ struct PrelockingSet<'a, 'b> {
     routines: Vec<Sroutine>,
     /// The triggers whose tables were added, by table and event.
     triggers: Vec<(u64, u8)>,
+    foreign_keys: Vec<FkTableRef>,
 }
 
 impl PrelockingSet<'_, '_> {
@@ -279,7 +282,54 @@ impl PrelockingSet<'_, '_> {
         }
     }
 
-    /// `handle_table`: the triggers that run when the table is changed.
+    /// `handle_table`. With `checks_fks` the tables that its foreign keys lead to as well.
+    fn handle_table(&mut self, table: &Table, trg_event_map: u8, checks_fks: bool) -> Result<(), Reported> {
+        self.add_triggers(table, trg_event_map)?;
+        if checks_fks && table.share.tmp_table == TmpTableType::NoTmpTable {
+            self.add_foreign_keys(table, trg_event_map)?;
+        }
+        Ok(())
+    }
+
+    /// `process_table_fks`, `add_fk_tables_to_table_list`
+    fn add_foreign_keys(&mut self, table: &Table, trg_event_map: u8) -> Result<(), Reported> {
+        let is_lock_tables = self.r.lex.sql_command == Sqlcom::LockTables;
+        let block = self.r.lex.current();
+        for t in tables_of_foreign_keys(&table.share, trg_event_map) {
+            if t.is_self {
+                // ON DELETE SET NULL runs its triggers for UPDATE.
+                if trg_event_map & TRG_DELETE != 0 && t.trg_event_map & TRG_UPDATE != 0 {
+                    self.add_triggers(table, TRG_UPDATE)?;
+                }
+                continue;
+            }
+            if self.foreign_keys.contains(&t) {
+                continue;
+            }
+            let (lock_type, mdl_type) = match (t.trg_event_map != 0, is_lock_tables) {
+                (true, true) => (ThrLockType::Write, MdlType::SharedNoReadWrite),
+                (true, false) => (ThrLockType::Write, MdlType::SharedWrite),
+                (false, true) => (ThrLockType::ReadWithSharedLocks, MdlType::SharedReadOnly),
+                (false, false) => (ThrLockType::ReadWithSharedLocks, MdlType::SharedRead),
+            };
+            let id = self.r.lex.add_table_ref(TableRef {
+                db: t.name.db.as_bytes().into(),
+                table_name: t.name.table_name.as_bytes().into(),
+                alias: t.name.table_name.as_bytes().into(),
+                query_block: Some(block),
+                lock_type,
+                mdl_type,
+                trg_event_map: t.trg_event_map,
+                open_for_fk_name: Some(t.fk_name.as_str().into()),
+                ..TableRef::default()
+            });
+            self.r.lex.query_tables.push(id);
+            self.foreign_keys.push(t);
+        }
+        Ok(())
+    }
+
+    /// The triggers that run when the table is changed.
     fn add_triggers(&mut self, table: &Table, trg_event_map: u8) -> Result<(), Reported> {
         let key = (table.share.table_map_id, trg_event_map);
         if trg_event_map == 0 || self.triggers.contains(&key) {
@@ -341,7 +391,7 @@ impl PrelockingSet<'_, '_> {
             events => events,
         };
         if let Some(table) = self.r.tables.tables.get_mut(t.0 as usize).and_then(Option::take) {
-            let added = self.add_triggers(&table, events);
+            let added = self.handle_table(&table, events, true);
             self.r.tables.tables[t.0 as usize] = Some(table);
             added?;
         }
@@ -356,10 +406,16 @@ pub fn prelock(r: &mut Resolver) -> Result<(), Reported> {
         return Ok(());
     }
     let events = statement_events(r.lex);
+    // What a function or trigger sets is not known yet.
+    let checks_fks = !skip_foreign_key_checks(r.thd) || r.lex.sql_command == Sqlcom::LockTables;
     let changes = |t: &&TableId| {
         let is_changed = r.lex[**t].lock_type >= ThrLockType::WriteAllowWrite && is_wanted(r.lex, **t);
         let table = r.tables.tables[t.0 as usize].as_ref();
-        is_changed && table.is_some_and(|t| crate::sql_trigger::has_triggers_of(&t.share, events))
+        is_changed
+            && table.is_some_and(|t| {
+                has_triggers_of(&t.share, events)
+                    || checks_fks && tables_of_foreign_keys(&t.share, events).next().is_some()
+            })
     };
     let changed: Vec<TableId> = r.lex.query_tables.iter().filter(changes).copied().collect();
     if r.lex.sroutines.is_empty() && changed.is_empty() {
@@ -381,10 +437,11 @@ pub fn prelock(r: &mut Resolver) -> Result<(), Reported> {
         r: &mut own,
         routines: r.lex.sroutines.clone(),
         triggers: Vec::new(),
+        foreign_keys: Vec::new(),
     };
     let mut done = Ok(());
     for t in changed {
-        done = done.and_then(|()| set.add_triggers(&r.tables[t], events));
+        done = done.and_then(|()| set.handle_table(&r.tables[t], events, checks_fks));
     }
     let done = done.and_then(|()| set.extend());
     own.thd.prelocked = true;
@@ -400,6 +457,7 @@ pub fn prelock(r: &mut Resolver) -> Result<(), Reported> {
             },
             alias: t.alias.clone(),
             lock_type: t.lock_type,
+            fk_name: t.open_for_fk_name.clone(),
             address: address_of(&table),
             table: Some(table),
         });
@@ -434,7 +492,30 @@ pub fn take(thd: &mut Thd, name: &TableName, alias: &[u8], lock_type: ThrLockTyp
         let distance = t.lock_type as i32 - lock_type as i32;
         (distance < 0, distance.abs())
     })?;
-    nearest.table.take()
+    let mut table = nearest.table.take()?;
+    if nearest.fk_name.is_some() {
+        // The foreign key left its columns.
+        let _ = table.ha_reset();
+        table.reset();
+    }
+    Some(table)
+}
+
+/// `find_fk_table_from_open_tables`: the table, and its place for `give_back_fk`.
+pub fn take_fk(thd: &mut Thd, name: &TableName, fk_name: &str, is_write: bool) -> Option<(usize, Box<Table>)> {
+    let fits = |t: &PrelockedTable| {
+        t.table.is_some()
+            && (t.lock_type == ThrLockType::Write || !is_write)
+            && t.fk_name.as_ref().is_some_and(|k| same_ident(k, fk_name))
+            && name.is(&t.name.db, &t.name.table_name)
+    };
+    let tables = &mut thd.slot::<Prelocked>().tables;
+    let place = tables.iter().position(fits)?;
+    Some((place, tables[place].table.take()?))
+}
+
+pub fn give_back_fk(thd: &mut Thd, place: usize, table: Box<Table>) {
+    thd.slot::<Prelocked>().tables[place].table = Some(table);
 }
 
 pub fn is_taken(thd: &mut Thd, table: &Table) -> bool {

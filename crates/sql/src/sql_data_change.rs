@@ -324,15 +324,17 @@ impl QueryResult for RowPositions<'_> {
     }
 }
 
-/// Whether the row read is one that is to be changed.
+/// Whether the row read is one that is to be changed. One that was read without its lock is read again, with it.
 pub fn holds(cx: &mut EvalContext, table: TableId, condition: Option<ItemId>) -> Result<bool, Reported> {
-    let Some(condition) = condition else { return Ok(true) };
+    let Some(condition) = condition else {
+        return Ok(!cx.tables[table].file.was_semi_consistent_read());
+    };
     let holds = cx.val_int(condition)?.unwrap_or(0) != 0;
     cx.thd.check_error()?;
     if !holds {
         cx.tables[table].file.unlock_row();
     }
-    Ok(holds)
+    Ok(holds && !cx.tables[table].file.was_semi_consistent_read())
 }
 
 /// Runs the query of the statement and gives `row` each row of the table that it finds. With `buffered` it finds all of them first.

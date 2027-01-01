@@ -4,6 +4,7 @@
 //! DELETE from one table and from several.
 
 use crate::sql_data_change::{check_sql_safe_update, for_each_row, print_error, rows_at, take_plan_apart};
+use crate::sql_foreign_key_constraint::{FkDmlType, check_all_child_fk_ref};
 use crate::sql_insert::end_scans;
 use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{mark_fields, process_triggers};
@@ -257,6 +258,10 @@ fn delete_current_row(cx: &mut EvalContext, table: TableId, deleted_rows: &mut u
     let table = &mut cx.tables[table];
     let event = EnumEventType::Delete;
     process_triggers(cx.thd, table, event, EnumActionTiming::Before, false)?;
+    if check_all_child_fk_ref(cx.thd, table, FkDmlType::Delete).is_err() {
+        // With IGNORE the row stays.
+        return cx.thd.check_error();
+    }
     let result = table.ha_delete_row(cx.thd, 0);
     if result.is_err() {
         return print_error(cx.thd, table, result);

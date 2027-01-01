@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering::*;
+use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::time::{Duration, Instant};
 
 use crate::db0err::*;
@@ -144,6 +144,9 @@ static LOCKS: std::sync::LazyLock<ib_mutex_t<Locks>> =
 fn key(trx: &Arc<trx_shared_t>) -> usize {
     Arc::as_ptr(trx) as usize
 }
+
+/// `innodb_deadlock_detect`
+pub static innobase_deadlock_detect: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Conflict {
@@ -291,6 +294,9 @@ impl Locks {
     /// (`lock_wait_choose_victim`). True if it is `trx`.
     fn wait_for(&mut self, trx: &Arc<trx_shared_t>, blocking: Arc<trx_shared_t>) -> bool {
         self.of(trx).blocking = Some(blocking);
+        if !innobase_deadlock_detect.load(Relaxed) {
+            return false;
+        }
         let mut cycle = vec![trx.clone()];
         loop {
             let next = self.trx.get(&key(cycle.last().unwrap()));
@@ -925,10 +931,9 @@ pub fn lock_unlock_table_autoinc(trx: &trx_t) {
 /// again what he had begun. Errors: `DB_DEADLOCK` (the transaction has to be rolled back), `DB_LOCK_WAIT_TIMEOUT`,
 /// `DB_INTERRUPTED`.
 pub fn lock_wait_suspend_thread(trx: &trx_t, timeout: Duration) -> DbResult<()> {
-    let tell = |begins| trx.wait_hook.as_ref().inspect(|h| h(begins));
-    tell(true);
+    trx.owner.as_ref().inspect(|o| o.wait_begins());
     let waited = lock_wait(trx, timeout);
-    tell(false);
+    trx.owner.as_ref().inspect(|o| o.wait_ends());
     waited
 }
 

@@ -9,6 +9,7 @@ mod create;
 mod drop;
 mod filename;
 mod foreign_key;
+mod inplace;
 mod like;
 mod prepare;
 mod rename;

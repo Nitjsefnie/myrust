@@ -99,6 +99,7 @@ impl Dispatcher for Sql {
         sql_table::close_temporary_tables(thd);
         // `THD::cleanup`, `ha_close_connection`
         let _ = transaction::trans_rollback_implicit(thd);
+        crate::xa::close(thd);
         handler::ha_close_connection(thd);
         // The locks are given back when the context goes.
         thd.take_slot::<MdlContext>();
@@ -285,6 +286,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::Rollback { tx_chain, tx_release } => {
             transaction::commit_or_rollback(command.thd, true, tx_chain, tx_release)
         }
+        Statement::Xa(xa) => crate::xa::execute(command, xa),
         Statement::Savepoint(name) => savepoint(command.thd, &name, transaction::trans_savepoint),
         Statement::RollbackToSavepoint(name) => savepoint(command.thd, &name, transaction::trans_rollback_to_savepoint),
         Statement::ReleaseSavepoint(name) => savepoint(command.thd, &name, transaction::trans_release_savepoint),

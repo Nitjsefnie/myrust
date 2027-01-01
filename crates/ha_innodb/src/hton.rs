@@ -3,13 +3,17 @@
 
 //! The engine as a whole: start and end, tables made and dropped, statements and transactions of sessions.
 
+use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
+use crate::handler0alter;
 use dd::cache::Object;
 use dd::{
-    DictionaryClient, EnumIndexType, EnumRowFormat, Kind, Properties, Table as DdTable, Tablespace, TablespaceFile,
+    DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
+    TablespaceFile,
 };
-use errors::HaError;
+use error_log::{ERROR_LEVEL, log_err};
+use errors::{ER_LOG_PRINTF_MSG, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -18,19 +22,23 @@ use innodb::dict0dict::*;
 use innodb::dict0mem::*;
 use innodb::dict0persist::dict_persist_load;
 use innodb::dict0sdi::dict_sdi_set;
+use innodb::dict0stats::*;
 use innodb::fil0fil::*;
 use innodb::fsp0fsp::fsp_seg_inodes_per_page;
 use innodb::fsp0types::*;
 use innodb::lock0lock::*;
+use innodb::row0mysql::row_rollback_on_timeout;
 use innodb::srv0start::*;
 use innodb::trx0purge::purge_sys;
 use innodb::trx0trx::*;
 use innodb::trx0undo::Xid;
 use innodb::univ::*;
 use parking_lot::Mutex;
-use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThreadType};
+use session::sys_vars_hooks::register_update;
+use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThdShared, ThreadType};
 use std::any::Any;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 pub(crate) const ENGINE_NAME: &str = "InnoDB";
 
@@ -41,6 +49,12 @@ pub fn innodb_init_params() -> srv_config_t {
     cfg.redo_log_capacity = GLOBAL.innodb_redo_log_capacity.get();
     // OFF and `DETECT_ONLY` write no copies.
     cfg.doublewrite = matches!(GLOBAL.innodb_doublewrite.get(), 1 | 3 | 5);
+    row_rollback_on_timeout.store(GLOBAL.innodb_rollback_on_timeout.get(), Relaxed);
+    innobase_deadlock_detect.store(GLOBAL.innodb_deadlock_detect.get(), Relaxed);
+    register_update("innobase_deadlock_detect_update", |_, _, _| {
+        innobase_deadlock_detect.store(GLOBAL.innodb_deadlock_detect.get(), Relaxed);
+        Ok(())
+    });
     cfg.rollback_segments = GLOBAL.innodb_rollback_segments.get() as usize;
     cfg
 }
@@ -60,19 +74,35 @@ pub(crate) fn thd_to_trx(thd: &mut Thd) -> &mut trx_t {
     let shared = thd.shared.clone();
     thd.slot::<innodb_session_t>().trx.get_or_insert_with(|| {
         let mut trx = Box::new(trx_t::default());
-        let me = trx.shared.clone();
-        trx.wait_hook = Some(Box::new(move |begins| {
-            if !begins {
-                return shared.exit_cond();
-            }
-            let mine = me.clone();
-            shared.enter_cond(move || lock_trx_kill(&mine));
-            if shared.killed() != KilledState::NotKilled {
-                lock_trx_kill(&me);
-            }
-        }));
+        let of = trx.shared.clone();
+        trx.owner = Some(Box::new(Owner { thd: shared, trx: of }));
         trx
     })
+}
+
+struct Owner {
+    thd: Arc<ThdShared>,
+    trx: Arc<trx_shared_t>,
+}
+
+impl trx_owner_t for Owner {
+    fn is_killed(&self) -> bool {
+        self.thd.killed() != KilledState::NotKilled
+    }
+
+    fn wait_begins(&self) {
+        let trx = self.trx.clone();
+        // An older kill was that of another statement.
+        trx.killed.store(false, Relaxed);
+        self.thd.enter_cond(move || lock_trx_kill(&trx));
+        if self.is_killed() {
+            lock_trx_kill(&self.trx);
+        }
+    }
+
+    fn wait_ends(&self) {
+        self.thd.exit_cond();
+    }
 }
 
 /// `thd_get_trx_isolation`
@@ -127,8 +157,31 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
     dict_sys().get(t.se_private_id).ok_or(dberr_t::DB_TABLE_NOT_FOUND)
 }
 
+/// `MYSQL_XID_PREFIX`: the server has named the transaction itself.
+const MYSQL_XID_PREFIX: &[u8] = b"MySQLXid";
+
+fn to_xid(x: &XaXid) -> Xid {
+    Xid {
+        format_id: x.format_id,
+        gtrid_length: x.gtrid.len(),
+        bqual_length: x.bqual.len(),
+        data: [&x.gtrid[..], &x.bqual[..]].concat(),
+    }
+}
+
+fn from_xid(x: &Xid) -> XaXid {
+    let (gtrid, rest) = x.data.split_at(x.gtrid_length.min(x.data.len()));
+    XaXid {
+        format_id: x.format_id,
+        gtrid: gtrid.to_vec(),
+        bqual: rest[..x.bqual_length.min(rest.len())].to_vec(),
+    }
+}
+
 pub struct InnobaseHton {
     srv: Mutex<Option<srv_t>>,
+    /// Transactions of XA that wait for their second phase
+    prepared: Mutex<Vec<(XaXid, Box<trx_t>)>>,
 }
 
 impl std::fmt::Debug for InnobaseHton {
@@ -143,6 +196,7 @@ impl InnobaseHton {
         let srv = srv_start(cfg)?;
         Ok(Arc::new(InnobaseHton {
             srv: Mutex::new(Some(srv)),
+            prepared: Mutex::default(),
         }))
     }
 
@@ -160,14 +214,23 @@ impl InnobaseHton {
         let Some(srv) = &mut *srv else { return Ok(()) };
         dict_persist_load(&srv.recovery.metadata)?;
         for mut trx in srv.rollback_recovered(cfg)? {
-            // shortcut: no binary log and no XA yet that could know better: what was only prepared is rolled back.
-            trx.rollback()?;
+            match trx
+                .xid()
+                .filter(|x| !x.data.starts_with(MYSQL_XID_PREFIX))
+                .map(from_xid)
+            {
+                Some(xid) => self.prepared.lock().push((xid, Box::new(trx))),
+                // shortcut: no binary log yet that could know better: what the server itself has prepared is rolled back.
+                None => trx.rollback()?,
+            }
         }
-        Ok(())
+        innodb::log0ddl::recover()
     }
 
     /// `innodb_shutdown`
     pub fn shutdown(&self) -> DbResult<()> {
+        // They are there again after the next start.
+        self.prepared.lock().iter_mut().for_each(|(_, trx)| trx.forget());
         let Some(srv) = self.srv.lock().take() else {
             return Ok(());
         };
@@ -188,6 +251,9 @@ impl InnobaseHton {
             });
         if unsupported {
             return Err(HaError::UNSUPPORTED);
+        }
+        if has_fk_on_s_base_col(t, share) {
+            return Err(convert_error(dberr_t::DB_NO_FK_ON_S_BASE_COL));
         }
         if is_dd_table(thd, info) {
             return Self::create_dd_table(thd, t).map_err(convert_error);
@@ -217,17 +283,15 @@ impl InnobaseHton {
             space = dict_hdr_get_new_space_id(used).map_err(convert_error)?;
             let path = format!("{name}.ibd");
             let space_name = fil_path_to_space_name(&path);
+            ddl::make_way(thd, &path).map_err(convert_error)?;
+            ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
             dict_build_tablespace_for_table(space, &space_name, &path, table_flags).map_err(convert_error)?;
         }
         let made = Self::create_trees(t, table_id, space, comp).and_then(|()| dd_fill_dict_table(t));
         let table = match made {
             Ok(table) => table,
-            Err(e) => {
-                if !temporary && !shared {
-                    let _ = fil_delete_tablespace(space);
-                }
-                return Err(convert_error(e));
-            }
+            // The file goes as the log says.
+            Err(e) => return Err(convert_error(e)),
         };
         *table.state.autoinc.enter() = info.auto_increment_value;
         if t.columns.iter().any(|c| c.is_auto_increment) {
@@ -237,6 +301,10 @@ impl InnobaseHton {
             Self::create_implicit_tablespace(thd, name, space, table_flags, t).map_err(|_| HaError::GENERIC)?;
         }
         dict_sys().add(Arc::new(table));
+        if !temporary && let Some(table) = dict_sys().get(table_id) {
+            // Nobody misses them: whoever opens the table can make them.
+            let _ = dict_stats_empty_table(&table);
+        }
         Ok(())
     }
 
@@ -340,8 +408,21 @@ impl InnobaseHton {
         let whole_transaction = all || !thd.in_multi_stmt_transaction_mode();
         let trx = thd_to_trx(thd);
         lock_unlock_table_autoinc(trx);
+        srv_flush_log_at_trx_commit.store(GLOBAL.innodb_flush_log_at_trx_commit.get() as u8, Relaxed);
         if whole_transaction { whole(trx) } else { statement(trx) }.map_err(convert_error)
     }
+}
+
+/// `innobase_check_fk_base_col`: a cascade would have to compute a stored column anew.
+pub(crate) fn has_fk_on_s_base_col(t: &DdTable, share: &TableShare) -> bool {
+    let cascades = |rule| matches!(rule, EnumRule::Cascade | EnumRule::SetNull);
+    let columns = |fk: &dd::ForeignKey| fk.elements.iter().map(|e| e.column_opx).collect::<Vec<_>>();
+    let fks = t.foreign_keys.iter();
+    let of_cascades = fks.filter(|k| cascades(k.update_rule) || cascades(k.delete_rule));
+    let of_cascades: Vec<u32> = of_cascades.flat_map(columns).collect();
+    let stored = share.fields.iter().filter(|f| f.stored_in_db());
+    let mut stored = stored.filter_map(|f| f.gcol_info.as_ref());
+    !of_cascades.is_empty() && stored.any(|g| of_cascades.iter().any(|&c| g.base_columns.is_set(c)))
 }
 
 /// `predefine_tablespace`, `dd_create_implicit_tablespace`: what the dictionary keeps of a tablespace
@@ -486,7 +567,12 @@ impl Handlerton for InnobaseHton {
             DictionaryClient::drop(thd, Kind::Tablespace, id);
         }
         match open_dict_table(t) {
-            Ok(table) => dict_drop_table(&table).map_err(convert_error),
+            Ok(table) if table.is_temporary() => dict_drop_table(&table).map_err(convert_error),
+            Ok(table) => {
+                ddl::write_drop_log(thd, &table);
+                let _ = dict_stats_rename_table(&table.name, None);
+                Ok(())
+            }
             // A file that is gone already needs no dropping.
             Err(dberr_t::DB_TABLESPACE_NOT_FOUND | dberr_t::DB_NOT_FOUND) => Ok(()),
             Err(e) => Err(convert_error(e)),
@@ -505,7 +591,14 @@ impl Handlerton for InnobaseHton {
         let table = open_dict_table(t).map_err(convert_error)?;
         let path = format!("{to}.ibd");
         let name = fil_path_to_space_name(&path);
+        if !table.is_temporary() && !fsp_is_shared(table.space) {
+            ddl::make_way(thd, &path).map_err(convert_error)?;
+            ddl::write_rename_log(thd, &table, &path).map_err(convert_error)?;
+        }
         dict_rename_table(&table, &name, &path).map_err(convert_error)?;
+        if !table.is_temporary() {
+            let _ = dict_stats_rename_table(&table.name, Some(&name));
+        }
         // `dd_tablespace_rename`
         if let Some(id) = implicit_tablespace(t)
             && let Ok(Some(Object::Tablespace(mut space))) = DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id)
@@ -548,6 +641,33 @@ impl Handlerton for InnobaseHton {
             data,
         };
         thd_to_trx(thd).prepare(&xid).map_err(convert_error)
+    }
+
+    fn prepare_xa(&self, thd: &mut Thd, xid: &XaXid) -> HaResult<()> {
+        thd_to_trx(thd).prepare(&to_xid(xid)).map_err(convert_error)
+    }
+
+    fn detach_xa(&self, thd: &mut Thd, xid: &XaXid) {
+        let session = thd.slot::<innodb_session_t>();
+        // What has changed nothing is over.
+        if let Some(mut trx) = session.trx.take_if(|t| t.is_rseg_updated()) {
+            trx.owner = None;
+            self.prepared.lock().push((xid.clone(), trx));
+        }
+    }
+
+    /// `innobase_commit_by_xid`, `innobase_rollback_by_xid`
+    fn second_phase_xa(&self, xid: &XaXid, commits: bool) -> Option<HaResult<()>> {
+        let mut prepared = self.prepared.lock();
+        let at = prepared.iter().position(|(x, _)| x == xid)?;
+        let (_, mut trx) = prepared.remove(at);
+        drop(prepared);
+        let done = if commits { trx.commit() } else { trx.rollback() };
+        Some(done.map_err(convert_error))
+    }
+
+    fn recover_xa(&self) -> Vec<XaXid> {
+        self.prepared.lock().iter().map(|(x, _)| x.clone()).collect()
     }
 
     fn savepoint_set(&self, thd: &mut Thd, name: &str) -> HaResult<()> {
@@ -599,6 +719,48 @@ impl Handlerton for InnobaseHton {
         // The session is over: there is nobody to tell.
         if let Some(mut trx) = thd.take_slot::<innodb_session_t>().trx {
             let _ = trx.rollback();
+        }
+    }
+
+    fn check_if_supported_inplace_alter(
+        &self,
+        thd: &mut Thd,
+        info: &mut AlterInplaceInfo,
+        old: &dyn Any,
+        new: &dyn Any,
+    ) -> AlterInplaceResult {
+        match (old.downcast_ref(), new.downcast_ref()) {
+            (Some(old), Some(new)) => handler0alter::check_if_supported_inplace_alter(thd, info, old, new),
+            _ => AlterInplaceResult::NotSupported,
+        }
+    }
+
+    fn inplace_alter_table(
+        &self,
+        thd: &mut Thd,
+        info: &AlterInplaceInfo,
+        old: &dyn Any,
+        new: &mut dyn Any,
+    ) -> HaResult<()> {
+        let old = old.downcast_ref().ok_or(HaError::INTERNAL_ERROR)?;
+        handler0alter::inplace_alter_table(thd, info, old, dd_table_mut(new)?)
+    }
+
+    fn recover_dictionary(&self) -> HaResult<()> {
+        let mut srv = self.srv.lock();
+        srv.as_mut()
+            .map_or(Ok(()), srv_t::rollback_dictionary)
+            .map_err(convert_error)
+    }
+
+    fn ddl_commits(&self, dd_thd: &mut Thd, of: u32) -> HaResult<()> {
+        ddl::write_pending(thd_to_trx(dd_thd), of.into()).map_err(convert_error)
+    }
+
+    /// `innobase_post_ddl`
+    fn post_ddl(&self, thd: &mut Thd, committed: bool) {
+        if let Err(e) = ddl::post_ddl(thd.shared.thread_id.into(), committed) {
+            log_err!(ERROR_LEVEL, ER_LOG_PRINTF_MSG, &format!("InnoDB: DDL log: {e}"));
         }
     }
 

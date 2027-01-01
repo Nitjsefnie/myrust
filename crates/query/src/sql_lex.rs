@@ -232,6 +232,8 @@ pub struct TableRef {
     pub referencing_view: Option<TableId>,
     /// Of a table of a stored program, bit by `EnumEventType`.
     pub trg_event_map: u8,
+    /// The foreign key whose other end the table is.
+    pub open_for_fk_name: Option<Box<str>>,
     pub derived_where_cond: Option<ItemId>,
     pub effective_algorithm: ViewAlgorithm,
     /// The inner table of an outer join.

@@ -65,7 +65,9 @@ fn define(statement: &str) -> Option<Arc<dd::Table>> {
 
 /// `Dictionary::is_dd_table_name`
 pub fn is_dd_table(db: &str, table_name: &str) -> bool {
-    db == MYSQL_SCHEMA_NAME && dd::tables::find_table(table_name).is_some()
+    // `DDSE_PROTECTED`: everybody may read and change InnoDB's statistics.
+    let is_open = matches!(table_name, "innodb_table_stats" | "innodb_index_stats");
+    db == MYSQL_SCHEMA_NAME && !is_open && dd::tables::find_table(table_name).is_some()
 }
 
 /// The statements of a file of definitions, with the names' collation for `lower_case_table_names`.

@@ -9,6 +9,7 @@ use super::{FN_IS_TMP, build_table_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::{lock_fk_tables, lock_table_names};
+use crate::sql_alter::check_ident_length;
 use crate::table::{TableName, table_name};
 use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Schema, Table, TableHidden, View};
@@ -162,6 +163,7 @@ pub(super) fn mysql_rename_table(
     }
     for fk in &mut new.foreign_keys {
         if let Some(name) = renamed_constraint(&fk.name, "_ibfk_", &from.table_name, &to.table_name) {
+            check_ident_length(thd, &name)?;
             fk.name = name;
         }
         if from.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
@@ -171,6 +173,7 @@ pub(super) fn mysql_rename_table(
     }
     for check in &mut new.check_constraints {
         if let Some(name) = renamed_constraint(&check.name, "_chk_", &from.table_name, &to.table_name) {
+            check_ident_length(thd, &name)?;
             check.name = name;
         }
     }

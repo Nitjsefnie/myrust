@@ -635,6 +635,19 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     fn prepare(&self, _thd: &mut Thd, _all: bool) -> HaResult<()> {
         Ok(())
     }
+    /// `prepare` of an XA transaction
+    fn prepare_xa(&self, _thd: &mut Thd, _xid: &XaXid) -> HaResult<()> {
+        Ok(())
+    }
+    /// `replace_native_transaction_in_thd`
+    fn detach_xa(&self, _thd: &mut Thd, _xid: &XaXid) {}
+    /// `commit_by_xid`, `rollback_by_xid`; `None` for one that the engine does not have
+    fn second_phase_xa(&self, _xid: &XaXid, _commits: bool) -> Option<HaResult<()>> {
+        None
+    }
+    fn recover_xa(&self) -> Vec<XaXid> {
+        Vec::new()
+    }
     fn savepoint_set(&self, _thd: &mut Thd, _name: &str) -> HaResult<()> {
         Err(HaError::UNSUPPORTED)
     }
@@ -665,6 +678,39 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
         Ok(())
     }
     fn drop_database(&self, _path: &str) {}
+    /// `handler::check_if_supported_inplace_alter`. `old` and `new` are the dictionary's objects.
+    fn check_if_supported_inplace_alter(
+        &self,
+        _thd: &mut Thd,
+        _info: &mut AlterInplaceInfo,
+        _old: &dyn std::any::Any,
+        _new: &dyn std::any::Any,
+    ) -> AlterInplaceResult {
+        AlterInplaceResult::NotSupported
+    }
+    /// `prepare_inplace_alter_table` to `commit_inplace_alter_table`, where the engine makes no new table (`rebuilds`): writes its
+    /// private data into `new`.
+    fn inplace_alter_table(
+        &self,
+        _thd: &mut Thd,
+        _info: &AlterInplaceInfo,
+        _old: &dyn std::any::Any,
+        _new: &mut dyn std::any::Any,
+    ) -> HaResult<()> {
+        Err(HaError::UNSUPPORTED)
+    }
+    /// `dict_recover`, the first part: the tables of the dictionary are known to the engine, and nobody has read them yet. What a crash
+    /// interrupted there is undone.
+    fn recover_dictionary(&self) -> HaResult<()> {
+        Ok(())
+    }
+    /// The dictionary writes what the session with this number has changed, and commits with `dd_thd` next: what the engine has to
+    /// remember of it goes along (`trx_t` of the DDL).
+    fn ddl_commits(&self, _dd_thd: &mut Thd, _of: u32) -> HaResult<()> {
+        Ok(())
+    }
+    /// `handlerton::post_ddl`: the statement has ended, and the dictionary has its changes or has not.
+    fn post_ddl(&self, _thd: &mut Thd, _committed: bool) {}
     fn flush_logs(&self) -> HaResult<()> {
         Ok(())
     }

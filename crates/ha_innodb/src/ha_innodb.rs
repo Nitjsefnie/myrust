@@ -17,6 +17,7 @@ use innodb::dict0stats::*;
 use innodb::lob0lob::btr_copy_externally_stored_field;
 use innodb::lock0lock::*;
 use innodb::page0cur::*;
+use innodb::page0page::page_get_free_space_of_empty;
 use innodb::rem0rec::*;
 use innodb::row0ins::*;
 use innodb::row0mysql::*;
@@ -24,13 +25,14 @@ use innodb::row0row::row_init;
 use innodb::row0sel::*;
 use innodb::row0upd::*;
 use innodb::trx0trx::*;
-use session::{Sqlcom, Thd};
+use session::{GLOBAL, Sqlcom, Thd};
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// `mysql_row_templ_t`: a column of the server's row and where it is in a record
 #[derive(Clone, Copy)]
-struct Column {
+pub(crate) struct Column {
     /// Number of the field in the share, and of the column in InnoDB's table
     field: usize,
     col: usize,
@@ -60,6 +62,8 @@ pub struct HaInnobase {
     old_row: dtuple_t,
     row_id: [u8; DATA_ROW_ID_LEN],
     trx: Option<Arc<trx_shared_t>>,
+    /// `trx_t::allow_semi_consistent`
+    allow_semi_consistent: bool,
     /// `m_stored_select_lock_type`: what `store_lock` was told
     stored_select_lock_type: u32,
     last_match_mode: row_sel_match_mode_t,
@@ -86,6 +90,7 @@ impl Default for HaInnobase {
             old_row: dtuple_t::default(),
             row_id: [0; DATA_ROW_ID_LEN],
             trx: None,
+            allow_semi_consistent: false,
             stored_select_lock_type: LOCK_NONE,
             last_match_mode: ROW_SEL_ANY,
             start_of_scan: false,
@@ -97,35 +102,97 @@ impl Default for HaInnobase {
     }
 }
 
-/// `convert_error_code_to_mysql`
+/// `convert_error_code_to_mysql`, where there is no session to tell more
 pub(crate) fn convert_error(e: dberr_t) -> HaError {
     use dberr_t::*;
     match e {
+        DB_FOREIGN_EXCEED_MAX_CASCADE => HaError::FK_DEPTH_EXCEEDED,
+        DB_CANT_CREATE_GEOMETRY_OBJECT => HaError::NULL_IN_SPATIAL,
         DB_DUPLICATE_KEY => HaError::FOUND_DUPP_KEY,
-        DB_INTERRUPTED => HaError::QUERY_INTERRUPTED,
         DB_READ_ONLY => HaError::TABLE_READONLY,
-        DB_DEADLOCK => HaError::LOCK_DEADLOCK,
+        DB_FOREIGN_DUPLICATE_KEY => HaError::FOREIGN_DUPLICATE_KEY,
+        DB_MISSING_HISTORY => HaError::TABLE_DEF_CHANGED,
+        DB_RECORD_NOT_FOUND => HaError::NO_ACTIVE_RECORD,
+        DB_FORCED_ABORT | DB_DEADLOCK => HaError::LOCK_DEADLOCK,
         DB_LOCK_WAIT_TIMEOUT => HaError::LOCK_WAIT_TIMEOUT,
-        DB_SKIP_LOCKED | DB_LOCK_NOWAIT => HaError::NO_WAIT_LOCK,
         DB_NO_REFERENCED_ROW => HaError::NO_REFERENCED_ROW,
-        DB_ROW_IS_REFERENCED => HaError::ROW_IS_REFERENCED,
-        DB_CANNOT_ADD_CONSTRAINT | DB_CHILD_NO_INDEX | DB_PARENT_NO_INDEX => HaError::CANNOT_ADD_FOREIGN,
-        DB_CORRUPTION | DB_INDEX_CORRUPT | DB_TABLE_CORRUPT => HaError::CRASHED,
-        DB_OUT_OF_FILE_SPACE | DB_OUT_OF_DISK_SPACE => HaError::RECORD_FILE_FULL,
-        DB_TABLE_NOT_FOUND | DB_TABLESPACE_DELETED | DB_TABLESPACE_NOT_FOUND => HaError::NO_SUCH_TABLE,
+        DB_ROW_IS_REFERENCED | DB_CANNOT_DROP_CONSTRAINT => HaError::ROW_IS_REFERENCED,
+        DB_NO_FK_ON_S_BASE_COL | DB_CANNOT_ADD_CONSTRAINT | DB_CHILD_NO_INDEX | DB_PARENT_NO_INDEX => {
+            HaError::CANNOT_ADD_FOREIGN
+        }
+        DB_CORRUPTION => HaError::CRASHED,
+        DB_OUT_OF_FILE_SPACE => HaError::RECORD_FILE_FULL,
+        DB_OUT_OF_DISK_SPACE => HaError::DISK_FULL_NOWAIT,
+        DB_TEMP_FILE_WRITE_FAIL => HaError::TEMP_FILE_WRITE_FAILURE,
+        DB_TABLE_IN_FK_CHECK => HaError::TABLE_IN_FK_CHECK,
+        DB_TABLE_IS_BEING_USED => HaError::WRONG_COMMAND,
+        DB_TABLE_NOT_FOUND => HaError::NO_SUCH_TABLE,
+        DB_TABLESPACE_NOT_FOUND | DB_TABLESPACE_DELETED => HaError::TABLESPACE_MISSING,
         DB_TOO_BIG_RECORD => HaError::TOO_BIG_ROW,
         DB_TOO_BIG_INDEX_COL => HaError::INDEX_COL_TOO_LONG,
         DB_NO_SAVEPOINT => HaError::NO_SAVEPOINT,
         DB_LOCK_TABLE_FULL => HaError::LOCK_TABLE_FULL,
-        DB_TABLESPACE_EXISTS => HaError::TABLESPACE_EXISTS,
+        DB_FTS_EXCEED_RESULT_CACHE_LIMIT => HaError::FTS_EXCEED_RESULT_CACHE_LIMIT,
         DB_TOO_MANY_CONCURRENT_TRXS => HaError::TOO_MANY_CONCURRENT_TRXS,
-        DB_UNSUPPORTED => HaError::UNSUPPORTED,
+        DB_UNSUPPORTED | DB_IO_NO_PUNCH_HOLE | DB_IO_NO_PUNCH_HOLE_FS | DB_IO_NO_PUNCH_HOLE_TABLESPACE => {
+            HaError::UNSUPPORTED
+        }
+        DB_INDEX_CORRUPT => HaError::INDEX_CORRUPT,
         DB_UNDO_RECORD_TOO_BIG => HaError::UNDO_REC_TOO_BIG,
-        DB_RECORD_NOT_FOUND => HaError::KEY_NOT_FOUND,
-        DB_MISSING_HISTORY => HaError::TABLE_DEF_CHANGED,
+        DB_OUT_OF_MEMORY => HaError::OUT_OF_MEM,
+        DB_TABLESPACE_EXISTS => HaError::TABLESPACE_EXISTS,
+        DB_IDENTIFIER_TOO_LONG | DB_BTREE_LEVEL_LIMIT_EXCEEDED => HaError::INTERNAL_ERROR,
+        DB_TOO_LONG_PATH => HaError::TOO_LONG_PATH,
+        DB_TABLE_CORRUPT => HaError::TABLE_CORRUPT,
+        DB_FTS_TOO_MANY_WORDS_IN_PHRASE => HaError::FTS_TOO_MANY_WORDS_IN_PHRASE,
+        DB_WRONG_FILE_NAME => HaError::WRONG_FILE_NAME,
         DB_COMPUTE_VALUE_FAILED => HaError::COMPUTE_FAILED,
+        DB_LOCK_NOWAIT => HaError::NO_WAIT_LOCK,
+        DB_NO_SESSION_TEMP => HaError::NO_SESSION_TEMP,
+        DB_FTS_TOO_MANY_NESTED_EXP => HaError::FTS_TOO_MANY_NESTED_EXP,
         _ => HaError::GENERIC,
     }
+}
+
+/// `convert_error_code_to_mysql`. `flags` are those of the table.
+pub(crate) fn convert_error_code_to_mysql(e: dberr_t, flags: u32, thd: &mut Thd) -> HaError {
+    use dberr_t::*;
+    match e {
+        // `thd_set_kill_status`
+        DB_INTERRUPTED => drop(thd.check_killed()),
+        DB_FORCED_ABORT | DB_DEADLOCK | DB_LOCK_TABLE_FULL => mark_transaction_to_rollback(thd, true),
+        DB_LOCK_WAIT_TIMEOUT => mark_transaction_to_rollback(thd, row_rollback_on_timeout.load(Relaxed)),
+        DB_LOCK_NOWAIT => _ = thd.my_error(errors::ER_LOCK_NOWAIT, &[]),
+        DB_TOO_BIG_INDEX_COL => {
+            let most: u32 = if flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 != 0 {
+                3072
+            } else {
+                767
+            };
+            _ = thd.my_error(errors::ER_INDEX_COLUMN_TOO_LONG, &[most.into()]);
+        }
+        DB_TOO_BIG_RECORD => {
+            let prefix = flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 == 0;
+            let page_size = innodb::univ::srv_page_size();
+            let most = if page_size == 0x10000 {
+                REC_MAX_DATA_SIZE - 1
+            } else {
+                page_get_free_space_of_empty(page_size, flags & DICT_TF_COMPACT != 0) / 2
+            };
+            let (how, bytes) = if prefix {
+                ("or using ROW_FORMAT=DYNAMIC or ROW_FORMAT=COMPRESSED ", 768)
+            } else {
+                ("", 0)
+            };
+            let text = format!(
+                "Row size too large (> {most}). Changing some columns to TEXT or BLOB {how}may help. In current row format, \
+                 BLOB prefix of {bytes} bytes is stored inline."
+            );
+            _ = thd.my_message(errors::ER_TOO_BIG_ROWSIZE, text.into_bytes());
+        }
+        _ => (),
+    }
+    convert_error(e)
 }
 
 /// Where rows that are read go: the server's record
@@ -276,13 +343,45 @@ struct Fetch {
     direction: row_sel_direction_t,
 }
 
+fn templ_of(f: &Field, typ: &dtype_t) -> mysql_row_templ_t {
+    mysql_row_templ_t {
+        mysql_col_offset: f.offset as usize,
+        mysql_col_len: f.pack_length() as usize,
+        mysql_null_byte_offset: f.null_offset as usize,
+        mysql_null_bit_mask: f.null_bit,
+        typ: typ.mtype,
+        mysql_type: typ.prtype & DATA_MYSQL_TYPE_MASK,
+        mysql_length_bytes: f.length_bytes(),
+        mbminlen: typ.mbminlen,
+        mbmaxlen: typ.mbmaxlen,
+        is_unsigned: typ.prtype & DATA_UNSIGNED != 0,
+        is_virtual: false,
+    }
+}
+
+/// `row_sel_field_store_in_mysql_format` for field `n` of an entry of an index
+pub(crate) fn store_entry_field(f: &Field, row: &mut Record, entry: &dtuple_t, n: usize) {
+    let t = templ_of(f, &entry.fields[n].typ);
+    let at = t.mysql_col_offset..t.mysql_col_offset + t.mysql_col_len;
+    let Some(v) = entry.field(n) else {
+        row.buf[t.mysql_null_byte_offset] |= t.mysql_null_bit_mask;
+        return;
+    };
+    row.buf[t.mysql_null_byte_offset] &= !t.mysql_null_bit_mask;
+    if !row_sel_field_store_in_mysql_format(&mut row.buf[at], &t, v) {
+        let blob = &mut row.blobs[f.blob_index as usize];
+        blob.clear();
+        blob.extend_from_slice(v);
+    }
+}
+
 impl HaInnobase {
     fn table(&self) -> HaResult<&Arc<dict_table_t>> {
         self.table.as_ref().ok_or(HaError::NO_SUCH_TABLE)
     }
 
     /// All columns that InnoDB stores, for `build_template`
-    fn describe_columns(share: &TableShare, table: &dict_table_t) -> HaResult<Vec<Column>> {
+    pub(crate) fn describe_columns(share: &TableShare, table: &dict_table_t) -> HaResult<Vec<Column>> {
         let clust = table.first_index();
         let mut out = Vec::new();
         let stored = share.fields.iter().enumerate().filter(|(_, f)| f.stored_in_db());
@@ -290,21 +389,7 @@ impl HaInnobase {
             let c = &table.cols[..table.n_user_cols()]
                 .get(col)
                 .ok_or(HaError::TABLE_DEF_CHANGED)?;
-            let typ = &c.typ;
-            let mysql_type = typ.prtype & DATA_MYSQL_TYPE_MASK;
-            let templ = mysql_row_templ_t {
-                mysql_col_offset: f.offset as usize,
-                mysql_col_len: f.pack_length() as usize,
-                mysql_null_byte_offset: f.null_offset as usize,
-                mysql_null_bit_mask: f.null_bit,
-                typ: typ.mtype,
-                mysql_type,
-                mysql_length_bytes: f.length_bytes(),
-                mbminlen: typ.mbminlen,
-                mbmaxlen: typ.mbmaxlen,
-                is_unsigned: typ.prtype & DATA_UNSIGNED != 0,
-                is_virtual: false,
-            };
+            let templ = templ_of(f, &c.typ);
             out.push(Column {
                 field: n,
                 col,
@@ -354,12 +439,20 @@ impl HaInnobase {
         let active = cx.state.active_index as usize;
         let end_range = cx.state.end_range.as_ref().zip(cx.share.keys.get(active));
         let timeout = cx.thd.variables.innodb_lock_wait_timeout;
-        let killed = cx.thd.shared.killed() != session::KilledState::NotKilled;
         thd_to_trx(cx.thd);
         let mut own = cx.thd.slot::<innodb_session_t>().trx.take().expect("just made");
         let trx = &mut *own;
+        // `row_merge_is_index_usable`
+        let made_by = table.indexes[self.prebuilt.index].state.trx_id.load(Relaxed);
+        if trx
+            .read_view
+            .as_ref()
+            .is_some_and(|v| made_by != 0 && !trx.sees(v, made_by))
+        {
+            cx.thd.slot::<innodb_session_t>().trx = Some(own);
+            return Err(dberr_t::DB_MISSING_HISTORY);
+        }
         trx.lock_wait_timeout = std::time::Duration::from_secs(timeout);
-        trx.shared.killed.store(killed, std::sync::atomic::Ordering::Relaxed);
         let mut sink = ToRecord {
             thd: cx.thd,
             buf,
@@ -403,16 +496,13 @@ impl HaInnobase {
         }
     }
 
-    /// What an error of InnoDB means for the server, beside its number
     fn failed(&mut self, thd: &mut Thd, e: dberr_t) -> HaError {
-        if e == dberr_t::DB_DEADLOCK {
-            mark_transaction_to_rollback(thd, true);
-        }
-        convert_error(e)
+        let flags = self.table.as_ref().map_or(0, |t| t.flags);
+        convert_error_code_to_mysql(e, flags, thd)
     }
 
     /// The row in the form of InnoDB, column by column
-    fn row_to_tuple(columns: &[Column], comp: bool, record: &Record, row: &mut dtuple_t) {
+    pub(crate) fn row_to_tuple(columns: &[Column], comp: bool, record: &Record, row: &mut dtuple_t) {
         for c in columns {
             let t = &c.templ;
             if t.mysql_null_bit_mask != 0 && record.buf[t.mysql_null_byte_offset] & t.mysql_null_bit_mask != 0 {
@@ -529,6 +619,7 @@ fn innobase_next_autoinc(current: u64, need: u64, step: u64, offset: u64, max_va
 }
 
 const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
+    | HA_CAN_GEOMETRY
     | HA_CAN_INDEX_BLOBS
     | HA_CAN_SQL_HANDLER
     | HA_PRIMARY_KEY_REQUIRED_FOR_POSITION
@@ -644,6 +735,7 @@ impl Handler for HaInnobase {
         cx.thd.slot::<innodb_session_t>().n_mysql_tables_in_use += 1;
         let trx = thd_to_trx(cx.thd);
         self.trx = Some(trx.shared.clone());
+        self.allow_semi_consistent = trx.isolation_level <= READ_COMMITTED;
         self.prebuilt.sql_stat_start = true;
         if lock == ExternalLock::Write {
             self.stored_select_lock_type = LOCK_X;
@@ -672,6 +764,7 @@ impl Handler for HaInnobase {
             _ if consistent => LOCK_NONE,
             _ => self.stored_select_lock_type,
         };
+        self.allow_semi_consistent = level <= READ_COMMITTED;
         register_trx(cx.thd, &cx.share.db_type);
         Ok(())
     }
@@ -984,8 +1077,7 @@ impl Handler for HaInnobase {
     }
 
     fn try_semi_consistent_read(&mut self, yes: bool) {
-        let read_committed = |t: &Arc<trx_shared_t>| t.skip_gap_locks.load(std::sync::atomic::Ordering::Relaxed);
-        self.prebuilt.row_read_type = if yes && self.trx.as_ref().is_some_and(read_committed) {
+        self.prebuilt.row_read_type = if yes && self.allow_semi_consistent {
             ROW_READ_TRY_SEMI_CONSISTENT
         } else {
             ROW_READ_WITH_LOCKS
@@ -999,6 +1091,10 @@ impl Handler for HaInnobase {
     fn info(&mut self, cx: &mut HaContext, flag: u32) -> HaResult<()> {
         let table = self.table()?.clone();
         if flag & (HA_STATUS_VARIABLE | HA_STATUS_CONST) != 0 {
+            srv_stats_persistent.store(GLOBAL.innodb_stats_persistent.get(), Relaxed);
+            srv_stats_auto_recalc.store(GLOBAL.innodb_stats_auto_recalc.get(), Relaxed);
+            srv_stats_persistent_sample_pages.store(GLOBAL.innodb_stats_persistent_sample_pages.get(), Relaxed);
+            srv_stats_transient_sample_pages.store(GLOBAL.innodb_stats_transient_sample_pages.get(), Relaxed);
             dict_stats_update_if_needed(&table).map_err(convert_error)?;
             let s = table.state.stats.read();
             let page = innodb::univ::srv_page_size() as u64;
@@ -1033,9 +1129,12 @@ impl Handler for HaInnobase {
     }
 
     fn analyze(&mut self, _: &mut HaContext, _: u32) -> HaAdmin {
-        match self.table().map(|table| dict_stats_update(table)) {
-            Ok(Ok(())) => HaAdmin::Ok,
-            _ => HaAdmin::Failed,
+        let Ok(table) = self.table() else {
+            return HaAdmin::Failed;
+        };
+        match dict_stats_update(table) {
+            Ok(()) => HaAdmin::Ok,
+            Err(_) => HaAdmin::Failed,
         }
     }
 

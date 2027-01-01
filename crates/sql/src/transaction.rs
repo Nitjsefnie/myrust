@@ -8,6 +8,7 @@
 use crate::lock::check_readonly;
 use crate::lock_tables::unlock_locked_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
+use crate::xa::{check_in_xa, note_rollback};
 use dd::DictionaryClient;
 use errors::{ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, ER_SP_DOES_NOT_EXIST, ER_WARNING_NOT_COMPLETE_ROLLBACK};
 use handler::*;
@@ -40,7 +41,15 @@ fn trans_check_state(thd: &mut Thd) -> Result<(), Reported> {
     if thd.in_sub_stmt != 0 {
         return Err(thd.my_error(ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, &[]));
     }
-    Ok(())
+    check_in_xa(thd)
+}
+
+/// The end of an XA transaction, or of what is left of one: as COMMIT or ROLLBACK end others
+pub(crate) fn commit_or_rollback_of_xa(thd: &mut Thd, commits: bool) -> Result<(), Reported> {
+    if commits {
+        return trans_commit(thd);
+    }
+    trans_rollback_implicit(thd)
 }
 
 fn leave_transaction(thd: &mut Thd) {
@@ -338,6 +347,7 @@ pub fn after_statement(
     }
     let mut result = result;
     if thd.slot::<TransactionCtx>().rollback_request {
+        note_rollback(thd);
         let _ = trans_rollback_implicit(thd);
         MdlContext::release_transactional_locks(thd);
     } else if causes_implicit_commit {

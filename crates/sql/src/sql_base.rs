@@ -7,6 +7,7 @@
 use crate::handler::table_storage_engine;
 use crate::lock::{lock_table_names, table_lock};
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
+use crate::sql_foreign_key_constraint::fill_foreign_keys;
 use crate::sql_table::build_table_filename;
 use crate::system_tables;
 use crate::table::{TableName, same_name};
@@ -250,7 +251,9 @@ fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableSh
         table_map_id: number,
     };
     let share = open_table_def(thd, &def, &how, hton)?;
-    let share = Arc::new(set_base_columns(thd, share)?);
+    let mut share = set_base_columns(thd, share)?;
+    fill_foreign_keys(thd, &mut share, None)?;
+    let share = Arc::new(share);
     let mut shares = SHARES.lock();
     if shares.len() >= GLOBAL.table_definition_cache.get() as usize {
         // The one that nobody has used for the longest time.

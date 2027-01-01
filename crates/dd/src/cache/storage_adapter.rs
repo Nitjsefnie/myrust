@@ -189,6 +189,6 @@ pub trait StorageAdapter: Send + Sync {
     fn entries(&self) -> Result<Vec<(Kind, Entry)>, StorageError>;
     /// `get`: one object, which `entries` has named or `commit` has stored.
     fn read(&self, kind: Kind, id: ObjectId) -> Result<Object, StorageError>;
-    /// All of the changes or, after a crash or an error, none.
-    fn commit(&self, changes: &[Change]) -> Result<(), StorageError>;
+    /// All of the changes of a session, whose number is `of`, or, after a crash or an error, none.
+    fn commit(&self, changes: &[Change], of: u32) -> Result<(), StorageError>;
 }

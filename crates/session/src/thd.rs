@@ -676,6 +676,10 @@ impl Thd {
 
     /// `Err` once the session or its statement is killed: asked for in every loop that can be long.
     pub fn check_killed(&mut self) -> Result<(), Reported> {
+        // `send_kill_message`: the first error stays the only one.
+        if self.shared.killed() != KilledState::NotKilled && self.da().error().is_some() {
+            return Err(Reported(()));
+        }
         match self.shared.killed() {
             KilledState::NotKilled => Ok(()),
             KilledState::KillConnection => Err(self.my_error(errors::ER_SERVER_SHUTDOWN, &[])),

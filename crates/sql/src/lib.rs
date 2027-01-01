@@ -38,6 +38,7 @@ mod sql_cursor;
 mod sql_data_change;
 mod sql_delete;
 mod sql_error;
+mod sql_foreign_key_constraint;
 mod sql_get_diagnostics;
 mod sql_insert;
 mod sql_load;
@@ -59,6 +60,7 @@ mod table_generators;
 mod thread_tables;
 pub mod transaction;
 pub mod value_generator;
+mod xa;
 
 /// Tells the lower crates what they ask of this one. Called once, at the start of the server.
 pub fn init() {

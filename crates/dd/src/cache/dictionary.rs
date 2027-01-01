@@ -181,8 +181,8 @@ impl Dictionary {
     }
 
     /// Stores the changes of a session, then shows them to all.
-    pub(crate) fn commit(&self, changes: Vec<Change>) -> Result<(), StorageError> {
-        self.storage.commit(&changes)?;
+    pub(crate) fn commit(&self, changes: Vec<Change>, of: u32) -> Result<(), StorageError> {
+        self.storage.commit(&changes, of)?;
         let mut names = self.names.write();
         VERSION.fetch_add(1, Relaxed);
         for change in changes {

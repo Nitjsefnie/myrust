@@ -480,9 +480,12 @@ impl dict_sys_t {
         if id >= DICT_SDI_TABLE_ID_BASE {
             return dict_sdi_get_table(id as space_id_t);
         }
-        let Some(t) = self.loader.read().as_ref().map_or(Ok(None), |l| l(id))? else {
-            return Ok(None);
+        let loaded = match self.loader.read().as_ref().map_or(Ok(None), |l| l(id)) {
+            // `ibd_file_missing`: it is being dropped.
+            Err(dberr_t::DB_CANNOT_OPEN_FILE) => None,
+            loaded => loaded?,
         };
+        let Some(t) = loaded else { return Ok(None) };
         Ok(Some(self.tables.write().entry(id).or_insert(t).clone()))
     }
 }

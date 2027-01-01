@@ -150,6 +150,8 @@ pub struct dict_index_stats_t {
     pub n_leaf_pages: page_no_t,
     /// `stat_n_diff_key_vals`: different values of the first 1, 2, … fields
     pub n_diff: Vec<u64>,
+    /// `stat_n_sample_sizes`: how many leaf pages each of these comes from
+    pub n_sample_sizes: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,6 +229,11 @@ pub struct dict_table_def {
     pub current_col_count: usize,
     pub total_col_count: usize,
     pub m_upgraded_instant: bool,
+    /// `STATS_PERSISTENT`, `STATS_AUTO_RECALC`; `None`: as the server has it
+    pub stats_persistent: Option<bool>,
+    pub stats_auto_recalc: Option<bool>,
+    /// `STATS_SAMPLE_PAGES`, 0: as the server has it
+    pub stats_sample_pages: u32,
 }
 
 impl dict_table_def {
@@ -305,6 +312,8 @@ pub struct dict_index_state {
     /// Headers of the segments of the leaves and of the other pages, as the root page has them: so nobody needs the
     /// root for a page to be given out.
     pub segs: OnceLock<[fseg_header_t; 2]>,
+    /// The transaction that made the index, or the last one that changed the columns at once: older views cannot use it.
+    pub trx_id: AtomicU64,
 }
 
 impl Default for dict_index_state {
@@ -312,6 +321,7 @@ impl Default for dict_index_state {
         dict_index_state {
             lock: rw_lock_t::new(SYNC_INDEX_TREE),
             segs: OnceLock::new(),
+            trx_id: AtomicU64::new(0),
         }
     }
 }
