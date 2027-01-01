@@ -77,7 +77,7 @@ pub struct IndexRangeScan {
 }
 
 /// The two ends of an interval, as the key is ordered.
-fn ends(arg: &SelArg, ascending: bool) -> (&[u8], u32, &[u8], u32) {
+pub fn get_ends(arg: &SelArg, ascending: bool) -> (&[u8], u32, &[u8], u32) {
     if ascending {
         return (&arg.min_value, arg.min_flag, &arg.max_value, arg.max_flag);
     }
@@ -132,7 +132,7 @@ impl Sequence<'_> {
     /// `sel_arg_range_seq_next`, for all intervals of a part.
     fn walk(&mut self, root: &SelRoot, before: &Partial) {
         for arg in root.in_key_order() {
-            let (min, min_flag, max, max_flag) = ends(arg, root.is_ascending);
+            let (min, min_flag, max, max_flag) = get_ends(arg, root.is_ascending);
             let mut range = before.clone();
             range.push_min(min, min_flag);
             range.push_max(max, max_flag);
@@ -151,7 +151,7 @@ impl Sequence<'_> {
                 let (mut root, mut at) = (next, part);
                 while range.min_flag & (NO_MIN_RANGE | NEAR_MIN) == 0 {
                     let first = root.in_key_order().next().expect("there is an interval");
-                    let (min, flag, ..) = ends(first, root.is_ascending);
+                    let (min, flag, ..) = get_ends(first, root.is_ascending);
                     range.push_min(min, flag);
                     at = root.part;
                     match first.following(root.part) {
@@ -163,7 +163,7 @@ impl Sequence<'_> {
                 root = next;
                 while range.max_flag & (NO_MAX_RANGE | NEAR_MAX) == 0 {
                     let last = root.in_key_order().last().expect("there is an interval");
-                    let (.., max, flag) = ends(last, root.is_ascending);
+                    let (.., max, flag) = get_ends(last, root.is_ascending);
                     range.push_max(max, flag);
                     match last.following(root.part) {
                         Some(next) => root = next,

@@ -192,7 +192,7 @@ pub struct TableStatistics {
     pub sql_command: Sqlcom,
     pub extended_show: bool,
     query_id: u64,
-    key: Option<(String, String)>,
+    key: Option<(String, String, Option<String>)>,
     stats: Option<HaStatistics>,
     /// The keys by name, with the rows for each value of their parts.
     keys: Vec<(String, Vec<f32>)>,
@@ -202,14 +202,18 @@ pub struct TableStatistics {
 impl Slot for TableStatistics {}
 
 /// Fills the slot with the statistics of a table. `read_stat_by_open_table`
-fn read_stat(thd: &mut Thd, db: &str, table_name: &str) {
+fn read_stat(thd: &mut Thd, db: &str, table_name: &str, partition: Option<&str>) {
     let query_id = thd.query_id;
     let slot = thd.slot::<TableStatistics>();
-    let is_this = |(d, t): &(String, String)| d == db && t == table_name;
+    let is_this =
+        |(d, t, p): &(String, String, Option<String>)| d == db && t == table_name && p.as_deref() == partition;
     if slot.query_id == query_id && slot.key.as_ref().is_some_and(is_this) {
         return;
     }
-    (slot.query_id, slot.key) = (query_id, Some((db.into(), table_name.into())));
+    (slot.query_id, slot.key) = (
+        query_id,
+        Some((db.into(), table_name.into(), partition.map(Into::into))),
+    );
     (slot.stats, slot.keys) = (None, Vec::new());
     slot.error.clear();
     let name = TableName {
@@ -222,6 +226,10 @@ fn read_stat(thd: &mut Thd, db: &str, table_name: &str) {
             return Ok(());
         };
         let flags = HA_STATUS_VARIABLE | HA_STATUS_TIME | HA_STATUS_VARIABLE_EXTRA | HA_STATUS_AUTO | HA_STATUS_CONST;
+        // `get_dynamic_partition_info`
+        if let (Some(part_info), Some(name)) = (&mut table.part_info, partition) {
+            let _ = part_info.set_read_partitions(&[name.to_owned()]);
+        }
         let read = match table.info(thd, flags) {
             Ok(()) => Ok(()),
             Err(error) => Err(table.print_error(thd, error)),
@@ -258,7 +266,11 @@ fn statistic<R>(cx: &mut EvalContext, args: Args, f: impl FnOnce(&HaStatistics) 
     if db.eq_ignore_ascii_case("information_schema") {
         return Ok(Some(None));
     }
-    read_stat(cx.thd, &db, &table);
+    let partition = match args.get(8) {
+        Some(&partition) => text(cx, partition)?,
+        None => None,
+    };
+    read_stat(cx.thd, &db, &table, partition.as_deref());
     Ok(Some(cx.thd.slot::<TableStatistics>().stats.as_ref().map(f)))
 }
 
@@ -317,7 +329,7 @@ fn index_column_cardinality(cx: &mut EvalContext, args: Args) -> Val<i64> {
     let (Some(part), Some(0)) = (part, is_hidden) else {
         return Ok(None);
     };
-    read_stat(cx.thd, &db, &table);
+    read_stat(cx.thd, &db, &table, None);
     let slot = cx.thd.slot::<TableStatistics>();
     let key = slot.keys.iter().find(|(name, _)| name.eq_ignore_ascii_case(&index));
     let rows = key

@@ -541,18 +541,51 @@ impl HaInnobase {
     }
 
     /// The largest value of the AUTO_INCREMENT column: `get_int_col_max_value`
-    fn autoinc_max(f: &Field) -> u64 {
-        let bits = 8 * f.pack_length();
-        match (f.real_type(), f.is_unsigned()) {
-            (FieldType::Float, _) => 0x100_0000,
-            (FieldType::Double, _) => 0x20_0000_0000_0000,
-            (_, true) => u64::MAX >> (64 - bits),
-            (_, false) => (u64::MAX >> (64 - bits)) >> 1,
+    /// The rest of `open`: the same for a table and a partition
+    pub(crate) fn open_dict(&mut self, cx: &mut HaContext, table: Arc<dict_table_t>) -> HaResult<()> {
+        self.clust_index_was_generated = !table.first_index().is_unique();
+        self.columns = Self::describe_columns(cx.share, &table)?;
+        let find = |k: &Key| table.indexes.iter().position(|i| i.name.eq_ignore_ascii_case(&k.name));
+        self.key_map = cx.share.keys.iter().map(|k| find(k).unwrap_or(usize::MAX)).collect();
+        self.share = Some(cx.share.clone());
+        self.table = Some(table);
+        self.stats.block_size = innodb::univ::srv_page_size() as u32;
+        self.initialize_autoinc(cx)?;
+        // Who looks an object of the dictionary up plans nothing; a query asks for what it needs itself.
+        if cx.share.category == TableCategory::Dictionary {
+            return Ok(());
+        }
+        self.info(cx, HA_STATUS_VARIABLE | HA_STATUS_CONST | HA_STATUS_NO_LOCK)
+    }
+
+    /// `read_time` of a table of that size
+    pub(crate) fn read_time_of(&self, idx: u32, ranges: u32, rows: u64, data_file_length: u64) -> f64 {
+        if self.key_map.get(idx as usize) != Some(&0) {
+            return (ranges as u64 + rows) as f64;
+        }
+        if rows <= 2 {
+            return rows as f64;
+        }
+        let scan = (data_file_length / innodb::univ::srv_page_size() as u64).max(1) as f64;
+        // `estimate_rows_upper_bound`
+        let total = 2 * data_file_length / 26;
+        if total < rows {
+            scan
+        } else {
+            ranges as f64 + rows as f64 / total as f64 * scan
         }
     }
 
+    pub(crate) fn autoinc(&self) -> Option<u64> {
+        self.table.as_ref().map(|t| *t.state.autoinc.enter())
+    }
+
+    fn autoinc_max(f: &Field) -> u64 {
+        autoinc_max(f)
+    }
+
     /// `innobase_set_max_autoinc`: the next number comes after `value`.
-    fn set_max_autoinc(&self, thd: &Thd, value: u64, max: u64) -> HaResult<()> {
+    pub(crate) fn set_max_autoinc(&self, thd: &Thd, value: u64, max: u64) -> HaResult<()> {
         let v = &thd.variables;
         let next = innobase_next_autoinc(value, 1, v.auto_increment_increment, v.auto_increment_offset, max);
         let mut autoinc = self.table()?.state.autoinc.enter();
@@ -584,6 +617,17 @@ impl HaInnobase {
             .unwrap_or(0);
         *autoinc = max.max(dict_table_autoinc_loaded(&table, said)).saturating_add(1);
         Ok(())
+    }
+}
+
+/// `ulonglong Field::get_max_int_value()`: the greatest number of a column
+pub(crate) fn autoinc_max(f: &Field) -> u64 {
+    let bits = 8 * f.pack_length();
+    match (f.real_type(), f.is_unsigned()) {
+        (FieldType::Float, _) => 0x100_0000,
+        (FieldType::Double, _) => 0x20_0000_0000_0000,
+        (_, true) => u64::MAX >> (64 - bits),
+        (_, false) => (u64::MAX >> (64 - bits)) >> 1,
     }
 }
 
@@ -705,19 +749,7 @@ impl Handler for HaInnobase {
     fn open(&mut self, cx: &mut HaContext, _name: &str, _flags: u32) -> HaResult<()> {
         let dd = cx.share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
         let table = open_dict_table(dd.ok_or(HaError::NO_SUCH_TABLE)?).map_err(convert_error)?;
-        self.clust_index_was_generated = !table.first_index().is_unique();
-        self.columns = Self::describe_columns(cx.share, &table)?;
-        let find = |k: &Key| table.indexes.iter().position(|i| i.name.eq_ignore_ascii_case(&k.name));
-        self.key_map = cx.share.keys.iter().map(|k| find(k).unwrap_or(usize::MAX)).collect();
-        self.share = Some(cx.share.clone());
-        self.table = Some(table);
-        self.stats.block_size = innodb::univ::srv_page_size() as u32;
-        self.initialize_autoinc(cx)?;
-        // Who looks an object of the dictionary up plans nothing; a query asks for what it needs itself.
-        if cx.share.category == TableCategory::Dictionary {
-            return Ok(());
-        }
-        self.info(cx, HA_STATUS_VARIABLE | HA_STATUS_CONST | HA_STATUS_NO_LOCK)
+        self.open_dict(cx, table)
     }
 
     fn close(&mut self) -> HaResult<()> {
@@ -1184,20 +1216,7 @@ impl Handler for HaInnobase {
     }
 
     fn read_time(&self, idx: u32, ranges: u32, rows: u64) -> f64 {
-        if self.key_map.get(idx as usize) != Some(&0) {
-            return (ranges as u64 + rows) as f64;
-        }
-        if rows <= 2 {
-            return rows as f64;
-        }
-        let scan = self.scan_time();
-        // `estimate_rows_upper_bound`
-        let total = 2 * self.stats.data_file_length / 26;
-        if total < rows {
-            scan
-        } else {
-            ranges as f64 + rows as f64 / total as f64 * scan
-        }
+        self.read_time_of(idx, ranges, rows, self.stats.data_file_length)
     }
 
     fn get_memory_buffer_size(&self) -> Option<u64> {

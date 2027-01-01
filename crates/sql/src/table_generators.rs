@@ -4,6 +4,7 @@
 
 //! The expressions of an opened table: its generated columns, defaults and CHECK constraints, made from their texts and computed for a row.
 
+use crate::sql_partition::{open_partitioning, set_part_info};
 use crate::table::same_ident;
 use errors::*;
 use handler::*;
@@ -50,7 +51,7 @@ fn enforced_checks(share: &TableShare) -> impl Iterator<Item = (&str, &[u8])> {
 /// Finds out which columns the expressions of a new description read (`base_columns_map`).
 pub fn set_base_columns(thd: &mut Thd, share: TableShare) -> Result<TableShare, Reported> {
     if share.vfields == 0 && share.gen_def_field_count == 0 {
-        return Ok(share);
+        return set_part_info(thd, share);
     }
     let shared = Arc::new(share);
     let expressions = Expressions::new(thd, &shared)?;
@@ -71,7 +72,7 @@ pub fn set_base_columns(thd: &mut Thd, share: TableShare) -> Result<TableShare, 
             generator.base_columns = base_columns.clone();
         }
     }
-    Ok(share)
+    set_part_info(thd, share)
 }
 
 /// Gives a table that was opened what its expressions are computed with.
@@ -79,7 +80,7 @@ pub fn open_generators(thd: &mut Thd, table: &mut Table) -> Result<(), Reported>
     if has_expressions(&table.share) {
         table.generators = Some(Box::new(Expressions::new(thd, &table.share)?));
     }
-    Ok(())
+    open_partitioning(thd, table)
 }
 
 impl Expressions {

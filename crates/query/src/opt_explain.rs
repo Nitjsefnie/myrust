@@ -16,6 +16,7 @@ pub struct ExplainRow {
     pub id: Option<u64>,
     pub select_type: &'static str,
     pub table: Option<String>,
+    pub partitions: Option<String>,
     pub join_type: Option<&'static str>,
     pub possible_keys: Option<String>,
     pub key: Option<String>,
@@ -182,6 +183,11 @@ impl Explain<'_> {
                 format!("<derived{}>", self.lex[first].select_number)
             }
             None => text(&t.alias),
+        });
+        // `make_used_partitions_str`
+        row.partitions = self.tables[id].part_info.as_ref().and_then(|p| {
+            let names: Vec<_> = p.read_partitions.iter().map(|i| p.info.leaf_name(i)).collect();
+            (!names.is_empty()).then(|| names.join(","))
         });
         let is_const = matches!(tab.join_type, JoinType::Const | JoinType::System);
         row.join_type = Some(join_type_text(tab.join_type));

@@ -347,6 +347,13 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             };
             committed.and_then(|()| lock_tables::unlock(command))
         }
+        Statement::AlterTable(stmt) if matches!(&stmt.actions, parser::AlterTableActions::Standalone(a) if sql_admin::is_partition_admin(a)) =>
+        {
+            let parser::AlterTableActions::Standalone(action) = stmt.actions else {
+                unreachable!("just seen")
+            };
+            sql_admin::execute_on_partitions(command, stmt.table_name, *action)
+        }
         ddl if sql_cmd_ddl::sql_command(&ddl).is_some() => {
             lock_tables::before_ddl(command.thd, &ddl).and_then(|closed| {
                 let renamed = match &ddl {

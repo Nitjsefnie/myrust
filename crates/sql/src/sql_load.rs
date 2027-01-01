@@ -46,7 +46,6 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
         (tree.is_local_file, "LOAD DATA LOCAL"),
         (tree.source_type != LoadSourceType::File, "LOAD DATA from a URL"),
         (tree.is_bulk_operation, "LOAD DATA ... ALGORITHM = BULK"),
-        (tree.opt_partitions.is_some(), "PARTITION (...)"),
     ];
     if let Some((_, what)) = unsupported.iter().find(|u| u.0) {
         return Err(r.not_supported(what));
@@ -68,6 +67,7 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
         ..Default::default()
     };
     let table = r.add_table_to_list(block, new)?;
+    r.lex[table].partition_names = crate::thread_tables::partition_names(tree.opt_partitions.clone());
     let mut places = Vec::new();
     for expr in std::mem::take(&mut tree.fields_or_vars) {
         if let PtExprKind::UserVarAsOutParam { name } = &expr.kind {

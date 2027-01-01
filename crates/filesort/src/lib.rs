@@ -6,7 +6,7 @@
 
 mod filesort;
 mod filesort_utils;
-mod priority_queue;
+
 mod sort_param;
 mod sorted_rows;
 pub mod stl;
@@ -14,7 +14,7 @@ mod uniques;
 
 pub use filesort::*;
 pub use filesort_utils::{FilesortBuffer, SortAlgorithm};
-pub use priority_queue::PriorityQueue;
+pub use handler::PriorityQueue;
 pub use sort_param::*;
 pub use sorted_rows::SortedRows;
 pub use uniques::*;

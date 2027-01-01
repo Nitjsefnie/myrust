@@ -42,6 +42,7 @@ impl Table {
             next_number_field: self.next_number_field,
             autoinc_is_explicit: self.autoinc_field_has_explicit_non_null_value.get(),
             index_cond: None,
+            part_info: self.part_info.as_deref_mut(),
         };
         (&mut *self.file, cx, &mut self.record)
     }
@@ -72,11 +73,37 @@ impl Table {
     }
 
     pub fn ha_rnd_init(&mut self, thd: &mut Thd, scan: bool) -> HaResult<()> {
+        self.set_partition_read_set();
         self.state.end_range = None;
         let (file, mut cx, _) = self.parts(thd);
         let result = file.rnd_init(&mut cx, scan);
         self.state.inited = if result.is_ok() { Inited::Rnd } else { Inited::None };
         result
+    }
+
+    /// `set_partition_read_set`: who changes rows has to know which partition they are in.
+    fn set_partition_read_set(&mut self) {
+        let Some(part_info) = self
+            .part_info
+            .as_ref()
+            .filter(|_| self.state.lock_type == ExternalLock::Write)
+        else {
+            return;
+        };
+        let fields = &part_info.info.full_part_field_set;
+        if fields.overlaps(&self.write_set) {
+            self.read_set.set_all();
+        } else if fields.is_subset(&self.read_set) {
+            return;
+        } else {
+            self.read_set.union(fields);
+            for field in fields.iter().map(|f| &self.share.fields[f as usize]) {
+                if let Some(generator) = field.gcol_info.as_ref().filter(|_| field.is_virtual_gcol()) {
+                    self.read_set.union(&generator.base_columns);
+                }
+            }
+        }
+        self.file.column_bitmaps_signal();
     }
 
     pub fn ha_rnd_end(&mut self) -> HaResult<()> {
@@ -105,6 +132,7 @@ impl Table {
     }
 
     pub fn ha_index_init(&mut self, thd: &mut Thd, idx: u32, sorted: bool) -> HaResult<()> {
+        self.set_partition_read_set();
         self.state.end_range = None;
         self.state.active_index = idx;
         let (file, mut cx, _) = self.parts(thd);
@@ -559,6 +587,7 @@ impl HaContext<'_> {
             next_number_field: None,
             autoinc_is_explicit: false,
             index_cond: None,
+            part_info: None,
         };
         let _ = file.extra(HaExtra::Keyread);
         let active = std::mem::replace(&mut cx.state.active_index, idx);
@@ -644,6 +673,11 @@ impl Table {
         let share = self.share.clone();
         let name = || Arg::from(&share.table_name);
         let db_and_name = [Arg::from(&share.db), name()];
+        if error == HaError::NO_PARTITION_FOUND
+            && let Some(part_info) = self.part_info.as_deref()
+        {
+            return part_info.print_no_partition_found(thd);
+        }
         let code = match error {
             HaError(libc::EACCES) => ER_OPEN_AS_READONLY,
             HaError(libc::EAGAIN) => ER_FILE_USED,

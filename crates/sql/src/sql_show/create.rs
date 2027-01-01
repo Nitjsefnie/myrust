@@ -565,6 +565,9 @@ pub fn store_create_info(
     out.text("\n)");
     if thd.variables.sql_mode & MODE_ANSI == 0 {
         append_table_options(thd, &mut out, table, def, skip_gipk)?;
+        if let Some(info) = &share.part_info {
+            out.extend(crate::sql_partition::show_partitioning(thd, info));
+        }
     }
     Ok(out)
 }

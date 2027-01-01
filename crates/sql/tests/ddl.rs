@@ -110,6 +110,9 @@ impl Handlerton for Innodb {
     fn comment(&self) -> &'static str {
         ""
     }
+    fn can_partition(&self) -> bool {
+        true
+    }
     fn db_type(&self) -> u8 {
         12
     }

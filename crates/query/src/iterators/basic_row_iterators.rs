@@ -6,7 +6,7 @@
 use super::RowIterator;
 use errors::HaError;
 use handler::{HaResult, Inited, SetOperation};
-use item::{CachedValue, EvalContext, ItemId, ItemKind, SlotId, TableId};
+use item::{CachedValue, EvalContext, ItemId, ItemKind, SlotId, Sumfunctype, TableId};
 use session::Reported;
 
 /// `FakeSingleRowIterator`: one row, which reads no table.
@@ -173,7 +173,10 @@ impl RowIterator for UnqualifiedCountIterator {
             }
         }
         for &field in &self.fields {
-            if let ItemKind::Sum(sum) = &cx.items[field].kind {
+            // MIN() and MAX() beside it have their values already.
+            if let ItemKind::Sum(sum) = &cx.items[field].kind
+                && sum.functype == Sumfunctype::Count
+            {
                 sum.hold(Some(CachedValue::Int(count as i64)));
             }
         }

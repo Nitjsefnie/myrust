@@ -14,7 +14,7 @@ use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{
     check_field_nulls, enable_fields_temporary_nullability, has_triggers, mark_fields, process_triggers,
 };
-use crate::thread_tables::{unique_table, update_non_unique_table_error};
+use crate::thread_tables::{partition_names, unique_table, update_non_unique_table_error};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
@@ -115,9 +115,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
             ..Default::default()
         },
     )?;
-    if tree.opt_use_partition.is_some() {
-        return Err(r.not_supported("PARTITION (...)"));
-    }
+    r.lex[table].partition_names = partition_names(tree.opt_use_partition);
     r.lex
         .set_lock_for_table(table, lock_type(tree.lock_option), ThrLockedRowAction::Default);
     let insert_field_list = r.itemize_all(&mut pc, tree.column_list)?;

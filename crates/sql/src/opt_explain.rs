@@ -202,7 +202,7 @@ fn send(r: &mut Resolver, protocol: &mut Protocol, rows: &[ExplainRow]) -> Resul
         count(protocol, row.id);
         string(protocol, Some(row.select_type));
         string(protocol, row.table.as_deref());
-        protocol.store_null();
+        string(protocol, row.partitions.as_deref());
         string(protocol, row.join_type);
         for value in [&row.possible_keys, &row.key, &row.key_len, &row.reference] {
             string(protocol, value.as_deref());

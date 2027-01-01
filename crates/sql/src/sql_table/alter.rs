@@ -17,6 +17,7 @@ use crate::sql_alter::*;
 use crate::sql_base::{OpenedTable, close_table, find_temporary_table, open_table};
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_parent_fk_ref, close_fk_tables, fill_foreign_keys};
+use crate::sql_partition_alter::*;
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
@@ -27,8 +28,8 @@ use errors::*;
 use handler::*;
 use item::{Saving, field_conv};
 use parser::{
-    AlterFlags, AlterTableActions, AlterTableAlgorithm, KeyType, PtAlterTableStmt, PtCreateIndexStmt, PtDdlTableOption,
-    PtDropIndexStmt,
+    AlterFlags, AlterTableActions, AlterTableAlgorithm, KeyType, PtAlterTableStandaloneAction, PtAlterTableStmt,
+    PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt,
 };
 use session::query_options::OPTION_NO_FOREIGN_KEY_CHECKS;
 use session::sql_mode::MODE_NO_AUTO_VALUE_ON_ZERO;
@@ -74,8 +75,12 @@ fn utf8(s: &[u8]) -> String {
 pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result<(), Reported> {
     let name = table_name(thd, &stmt.table_name)?;
     let not_supported = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
-    let AlterTableActions::List(actions) = stmt.actions else {
-        return not_supported(thd, "this ALTER TABLE");
+    let (actions, mut partition_change) = match stmt.actions {
+        AlterTableActions::List(actions) => (actions, None),
+        AlterTableActions::Standalone(action) => match change_of(thd, text, *action)? {
+            Ok(change) => (Vec::new(), Some(change)),
+            Err(other) => return alter_partitions(thd, &name, *other),
+        },
     };
     let (mut items, mut info) = (StatementItems::new(text), AlterInfo::default());
     let mut create_info = CreateInfo::default();
@@ -170,7 +175,8 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             A::Force => info.flags |= ALTER_RECREATE,
             A::Option(option) => create_info.add_option(thd, &mut info, option)?,
             A::Order(_) => return not_supported(thd, "ALTER TABLE ... ORDER BY"),
-            A::PartitionBy(_) | A::RemovePartitioning => return not_supported(thd, "partitioned tables"),
+            A::PartitionBy(tree) => partition_change = Some(partition_by(thd, text, *tree)?),
+            A::RemovePartitioning => partition_change = Some(PartitionChange::Remove),
         }
     }
     // `is_view_metadata_update_needed`
@@ -183,6 +189,7 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             | ALTER_CHANGE_COLUMN_DEFAULT)
         != 0;
     let to = new_name.clone();
+    create_info.partition_change = partition_change;
     let altered = mysql_alter_table(thd, &name, new_name, create_info, info, items, stmt.flags).and_then(|copied| {
         if changes_views {
             update_referencing_views_metadata(thd, &name, to.as_ref(), Change::Update)?;
@@ -190,6 +197,25 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
         Ok(copied)
     });
     end_alter(thd, altered)
+}
+
+/// What ALTER TABLE does with partitions alone that leaves the table's description as it is.
+fn alter_partitions(thd: &mut Thd, name: &TableName, action: PtAlterTableStandaloneAction) -> Result<(), Reported> {
+    use PtAlterTableStandaloneAction as A;
+    let done = match action {
+        A::TruncatePartition { names } => truncate_partition(thd, name, names),
+        A::ExchangePartition {
+            partition_name,
+            table_name: swap,
+            validation,
+        } => {
+            let swap = table_name(thd, &swap)?;
+            let validates = !matches!(validation, parser::WithValidation::Without);
+            exchange_partition(thd, name, &swap, &utf8(&partition_name), validates)
+        }
+        _ => return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["this ALTER TABLE".into()])),
+    };
+    end_statement(thd, done)
 }
 
 /// The answer: how many rows were copied; nothing of it for a new name alone.
@@ -779,16 +805,22 @@ fn mysql_alter_table(
         }
         None => return Err(thd.my_error(ER_NO_SUCH_TABLE, &db_and_name)),
     };
-    if old.partition_type != dd::EnumPartitionType::None {
-        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partitioned tables".into()]));
-    }
     if is_renamed && DictionaryClient::acquire_abstract_table(thd, &target.db, &target.table_name)?.is_some() {
         return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&target.table_name).into()]));
     }
     super::rename::check_trigger_schema(thd, &old, table, &target)?;
     let schema = DictionaryClient::acquire_schema(thd, &target.db)?.expect("its name is locked, and it was there");
     let old_hton = table_storage_engine(thd, &old)?;
-    if alter_info.flags & !ALTER_RENAME == 0 && create_info.info.used_fields == 0 && alter_info.alter_list.is_empty() {
+    let partition_change = create_info.partition_change.take();
+    // ADD, DROP and the like answer as what an engine does in place.
+    let of_partitions = partition_change
+        .as_ref()
+        .is_some_and(|c| !matches!(c, PartitionChange::By(_) | PartitionChange::Remove));
+    if partition_change.is_none()
+        && alter_info.flags & !ALTER_RENAME == 0
+        && create_info.info.used_fields == 0
+        && alter_info.alter_list.is_empty()
+    {
         if is_renamed {
             mysql_rename_table(thd, table, &target, &old, &schema, 0)?;
         }
@@ -810,7 +842,7 @@ fn mysql_alter_table(
         &open_as(&table.db, &table.table_name, &old_path),
         old_hton.clone(),
     )?;
-    let share = Arc::new(share);
+    let share = Arc::new(set_base_columns(thd, share)?);
     init_create_options(&mut create_info, &share, &old);
     if create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET)
         && !create_info.uses(HA_CREATE_USED_DEFAULT_COLLATE)
@@ -823,6 +855,15 @@ fn mysql_alter_table(
         }
     }
     check_engine(thd, &create_info)?;
+    let engine_is_set = create_info.uses(HA_CREATE_USED_ENGINE);
+    let partitioning = prep_alter_part_table(thd, &share, &hton, engine_is_set, partition_change)?;
+    create_info.part_info = partitioning.info;
+    alter_info.drops_lost_rows = of_partitions;
+    if create_info.part_info.is_some()
+        && !DictionaryClient::fetch_foreign_key_parents(thd, &table.db, &table.table_name)?.is_empty()
+    {
+        return Err(thd.my_error(ER_FOREIGN_KEY_ON_PARTITIONED, &[]));
+    }
     let mut alter = Alter {
         old: &old,
         share: &share,
@@ -846,7 +887,7 @@ fn mysql_alter_table(
     let fk_number = highest(&mut old.foreign_keys.iter().map(|f| &f.name), "_ibfk_");
     let check_number = highest(&mut old.check_constraints.iter().map(|c| &c.name), "_chk_");
     prepare_check_constraints(thd, &target, &mut alter_info, &items, check_number)?;
-    let file = hton.create_handler(false);
+    let file = hton.create_handler(create_info.part_info.is_some());
     let mut prepare = Prepare {
         db: &target.db,
         table_name: &target.table_name,
@@ -876,7 +917,10 @@ fn mysql_alter_table(
     )?;
     (new.id, new.created) = (old.id, old.created);
     new.triggers.clone_from(&old.triggers);
-    let asks_engine = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0 && hton.name() == old_hton.name();
+    let asks_engine = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0 && hton.name() == old_hton.name()
+        // shortcut: partitions of a table are not altered in place but for ADD, DROP and the like; the table is copied.
+        && old.partitions.is_empty()
+        && new.partitions.is_empty();
     if asks_engine {
         if create_info.uses(HA_CREATE_USED_ENGINE) {
             alter_info.flags |= ALTER_RECREATE;
@@ -907,13 +951,16 @@ fn mysql_alter_table(
         adjust_fk_children_after_parent_def_change(thd, &target)?;
         return Ok(Some(copied));
     }
-    let copies = flags.algo == Some(AlterTableAlgorithm::Copy)
+    let copies = partitioning.moves_rows
+        || flags.algo == Some(AlterTableAlgorithm::Copy)
         || alter_info.flags & ALTER_RECREATE != 0
         || create_info.uses(HA_CREATE_USED_ENGINE)
         || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced)
         || !is_description_only(&old, &new);
     let copied = if copies {
-        if let Some(algorithm @ (AlterTableAlgorithm::Instant | AlterTableAlgorithm::Inplace)) = flags.algo {
+        if let Some(algorithm @ (AlterTableAlgorithm::Instant | AlterTableAlgorithm::Inplace)) = flags.algo
+            && !(of_partitions && algorithm == AlterTableAlgorithm::Inplace)
+        {
             let name = if algorithm == AlterTableAlgorithm::Instant {
                 "INSTANT"
             } else {
@@ -925,9 +972,25 @@ fn mysql_alter_table(
                 &[(&args[0]).into(), (&args[1]).into()],
             ));
         }
-        copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?
+        let copied = copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?;
+        if of_partitions { 0 } else { copied }
     } else {
         keep_engine_data(&old, &mut new);
+        let (drop, create) = keep_partitions(&old, &mut new);
+        if !(drop.is_empty() && create.is_empty())
+            && let Err(e) = hton.change_partitions(
+                thd,
+                &old_path,
+                &share,
+                &create_info.info,
+                &*old,
+                &mut new,
+                &drop,
+                &create,
+            )
+        {
+            return Err(handler::Table::new(share).print_error(thd, e));
+        }
         if is_renamed {
             return rename_altered(thd, table, &target, &old, new, &schema);
         }
@@ -1184,6 +1247,9 @@ fn copy_data_between_tables(
             to.autoinc_field_has_explicit_non_null_value.set(old_number);
             thd.check_error()?;
             if let Err(e) = to.ha_write_row(thd) {
+                if e == HaError::NO_PARTITION_FOUND && alter_info.drops_lost_rows {
+                    continue;
+                }
                 if e == HaError::FOUND_DUPP_KEY
                     && let Some(key) = to.get_dup_key(thd, e)
                     && let Some(key) = share.keys.get(key as usize)

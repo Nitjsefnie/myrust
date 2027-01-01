@@ -118,6 +118,7 @@ pub struct HaContext<'a> {
     pub autoinc_is_explicit: bool,
     /// The condition that `idx_cond_push` took, with every read of that index: only rows on which it holds are given.
     pub index_cond: Option<&'a mut IndexCondition<'a>>,
+    pub part_info: Option<&'a mut TablePartitions>,
 }
 
 /// `ICP_RESULT`
@@ -604,6 +605,38 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     /// `file_extensions`: of the keys, then of the rows.
     fn file_extensions(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// `partition_flags() & HA_CAN_PARTITION`: it has tables with partitions.
+    fn can_partition(&self) -> bool {
+        false
+    }
+    /// The partitions of a table that are made and dropped while the others stay (`truncate_partition_low`, `alter_parts`): drops those of
+    /// the numbers `drop` in `old`, then makes those of the numbers `create` in `new`. Both are tables of the dictionary.
+    #[allow(clippy::too_many_arguments)]
+    fn change_partitions(
+        &self,
+        _thd: &mut Thd,
+        _name: &str,
+        _share: &Arc<TableShare>,
+        _info: &HaCreateInfo,
+        _old: &dyn std::any::Any,
+        _new: &mut dyn std::any::Any,
+        _drop: &[u32],
+        _create: &[u32],
+    ) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    /// `exchange_partition_low`: partition `part_id` of a table and another table take each other's place.
+    fn exchange_partition(
+        &self,
+        _thd: &mut Thd,
+        _name: &str,
+        _swap_name: &str,
+        _part_id: u32,
+        _part_table: &mut dyn std::any::Any,
+        _swap_table: &mut dyn std::any::Any,
+    ) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
     }
     /// `create`: a handler that has not opened a table yet; `partitioned`: for a table with partitions.
     fn create_handler(&self, partitioned: bool) -> Box<dyn Handler>;

@@ -2,9 +2,9 @@
 // Ported from MySQL 9.7.4, sql/filesort.cc, sql/sql_sort.h, sql/merge_many_buff.h, sql/bounded_queue.h.
 
 use crate::filesort_utils::{FilesortBuffer, RecordPointer, SortAlgorithm};
-use crate::priority_queue::PriorityQueue;
 use crate::sort_param::*;
 use handler::HA_POS_ERROR;
+use handler::PriorityQueue;
 use session::io_cache::{DISK_BUFFER_SIZE, IoCache, READ_RECORD_BUFFER};
 use session::{Reported, Thd};
 use std::ops::Range;

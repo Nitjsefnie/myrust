@@ -6,6 +6,7 @@
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
+use crate::ha_innopart::{HaInnopart, open_table_or_partition, two_tables};
 use crate::handler0alter;
 use dd::cache::Object;
 use dd::{
@@ -208,7 +209,7 @@ impl InnobaseHton {
         find: impl Fn(table_id_t) -> Option<Arc<DdTable>> + Send + Sync + 'static,
     ) -> DbResult<()> {
         dict_sys().set_loader(Some(Box::new(move |id| {
-            find(id).map(|t| open_dict_table(&t)).transpose()
+            find(id).map(|t| open_table_or_partition(&t, id)).transpose()
         })));
         let mut srv = self.srv.lock();
         let Some(srv) = &mut *srv else { return Ok(()) };
@@ -240,7 +241,13 @@ impl InnobaseHton {
         srv.shutdown()
     }
 
-    fn create(thd: &mut Thd, name: &str, share: &TableShare, info: &HaCreateInfo, t: &mut DdTable) -> HaResult<()> {
+    pub(crate) fn create(
+        thd: &mut Thd,
+        name: &str,
+        share: &TableShare,
+        info: &HaCreateInfo,
+        t: &mut DdTable,
+    ) -> HaResult<()> {
         let unsupported = info.row_type == RowType::Compressed
             || info.key_block_size != 0
             || !info.compress.is_empty()
@@ -486,7 +493,7 @@ pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Table
 }
 
 /// `dd_set_autoinc`: the number before the next one. The version tells an older one in `innodb_dynamic_metadata` from it.
-fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
+pub(crate) fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
     let version = if p.exists("autoinc") {
         p.get("version").unwrap_or(0) + 1
     } else {
@@ -546,7 +553,42 @@ impl Handlerton for InnobaseHton {
             | HTON_SUPPORTS_BULK_LOAD
     }
 
-    fn create_handler(&self, _partitioned: bool) -> Box<dyn Handler> {
+    fn can_partition(&self) -> bool {
+        true
+    }
+
+    fn change_partitions(
+        &self,
+        thd: &mut Thd,
+        name: &str,
+        share: &Arc<TableShare>,
+        info: &HaCreateInfo,
+        old: &dyn Any,
+        new: &mut dyn Any,
+        drop: &[u32],
+        create: &[u32],
+    ) -> HaResult<()> {
+        let old = old.downcast_ref::<DdTable>().ok_or(HaError::INTERNAL_ERROR)?;
+        self.change_leaves(thd, name, share, info, old, dd_table_mut(new)?, drop, create)
+    }
+
+    fn exchange_partition(
+        &self,
+        thd: &mut Thd,
+        name: &str,
+        swap_name: &str,
+        part_id: u32,
+        part_table: &mut dyn Any,
+        swap_table: &mut dyn Any,
+    ) -> HaResult<()> {
+        let (part, swap) = two_tables(part_table, swap_table)?;
+        self.exchange_leaf(thd, name, swap_name, part_id, part, swap)
+    }
+
+    fn create_handler(&self, partitioned: bool) -> Box<dyn Handler> {
+        if partitioned {
+            return Box::new(HaInnopart::default());
+        }
         Box::new(HaInnobase::default())
     }
 
@@ -558,11 +600,18 @@ impl Handlerton for InnobaseHton {
         info: &HaCreateInfo,
         dd_table: &mut dyn Any,
     ) -> HaResult<()> {
-        Self::create(thd, name, share, info, dd_table_mut(dd_table)?)
+        let t = dd_table_mut(dd_table)?;
+        if !t.partitions.is_empty() {
+            return Self::create_partitioned(thd, name, share, info, t);
+        }
+        Self::create(thd, name, share, info, t)
     }
 
-    fn delete_table(&self, thd: &mut Thd, _name: &str, dd_table: &dyn Any) -> HaResult<()> {
+    fn delete_table(&self, thd: &mut Thd, name: &str, dd_table: &dyn Any) -> HaResult<()> {
         let t = dd_table.downcast_ref::<DdTable>().ok_or(HaError::INTERNAL_ERROR)?;
+        if !t.partitions.is_empty() {
+            return Self::for_each_partition(t, |suffix, t| self.delete_table(thd, &(name.to_owned() + suffix), t));
+        }
         if let Some(id) = implicit_tablespace(t) {
             DictionaryClient::drop(thd, Kind::Tablespace, id);
         }
@@ -582,12 +631,23 @@ impl Handlerton for InnobaseHton {
     fn rename_table(
         &self,
         thd: &mut Thd,
-        _from: &str,
+        from: &str,
         to: &str,
         dd_from: &dyn Any,
-        _dd_to: &mut dyn Any,
+        dd_to: &mut dyn Any,
     ) -> HaResult<()> {
         let t = dd_from.downcast_ref::<DdTable>().ok_or(HaError::INTERNAL_ERROR)?;
+        if !t.partitions.is_empty() {
+            return Self::for_each_partition(t, |suffix, t| {
+                self.rename_table(
+                    thd,
+                    &(from.to_owned() + suffix),
+                    &(to.to_owned() + suffix),
+                    t,
+                    &mut *dd_to,
+                )
+            });
+        }
         let table = open_dict_table(t).map_err(convert_error)?;
         let path = format!("{to}.ibd");
         let name = fil_path_to_space_name(&path);
