@@ -6,11 +6,12 @@
 
 use crate::lock::table_lock;
 use crate::mdl::{MdlContext, MdlDuration, MdlKey};
+use crate::prelocking::{self, address_of};
 use crate::sql_base::{close_table, find_temporary_table, get_table_category};
 use crate::sql_insert::lock_type;
 use crate::sql_parse::Command;
 use crate::table::{TableName, table_name};
-use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
+use crate::thread_tables::{close_thread_tables, forget_used_tables, lock_tables, open_tables};
 use errors::*;
 use handler::{ExternalLock, MdlType, Table, TableCategory, ThrLockType};
 use item::{Items, OpenTables};
@@ -27,7 +28,7 @@ struct LockedTable {
     option: LockOption,
     key: MdlKey,
     is_write: bool,
-    /// `None` while a statement has it: the one that it is at this place of its tables.
+    /// While a statement has it, its address.
     table: Result<Box<Table>, usize>,
 }
 
@@ -35,6 +36,8 @@ struct LockedTable {
 #[derive(Default)]
 pub struct LockedTables {
     tables: Vec<LockedTable>,
+    /// The names of views, whose tables are in the list.
+    views: Vec<MdlKey>,
     /// More tables are being locked: these are opened as without the mode.
     in_lock_tables: bool,
 }
@@ -43,18 +46,13 @@ impl Slot for LockedTables {}
 
 /// `locked_tables_mode == LTM_LOCK_TABLES`
 pub fn is_under_lock_tables(thd: &mut Thd) -> bool {
-    !thd.slot::<LockedTables>().tables.is_empty()
+    let locked = thd.slot::<LockedTables>();
+    !(locked.tables.is_empty() && locked.views.is_empty())
 }
 
-/// `open_table` under LOCK TABLES: the table that was locked under this alias, for the place `user` among those of the statement. `None`:
+/// `open_table` under LOCK TABLES: the table that was locked under this alias. `None`:
 /// there is no such mode, or it does not matter for this table.
-pub fn take(
-    thd: &mut Thd,
-    name: &TableName,
-    alias: &[u8],
-    is_write: bool,
-    user: usize,
-) -> Result<Option<Box<Table>>, Reported> {
+pub fn take(thd: &mut Thd, name: &TableName, alias: &[u8], is_write: bool) -> Result<Option<Box<Table>>, Reported> {
     let in_lock_tables = thd.slot::<LockedTables>().in_lock_tables;
     if !is_under_lock_tables(thd) || in_lock_tables || find_temporary_table(thd, &name.db, &name.table_name).is_some() {
         return Ok(None);
@@ -72,13 +70,17 @@ pub fn take(
     let mut fitting: Vec<_> = tables.iter_mut().filter(fits).collect();
     fitting.sort_by_key(|t| t.is_write != is_write);
     match fitting.first_mut() {
-        Some(t) => Ok(std::mem::replace(&mut t.table, Err(user)).ok()),
+        Some(t) => {
+            let user = t.table.as_ref().map_or(0, |table| address_of(table));
+            Ok(std::mem::replace(&mut t.table, Err(user)).ok())
+        }
         None => Err(thd.my_error(ER_TABLE_NOT_LOCKED, &[alias.into()])),
     }
 }
 
 /// `check_lock_and_start_stmt`: a table that the statement changes has to be locked for that.
-pub fn check_lock(thd: &mut Thd, user: usize, alias: &[u8]) -> Result<(), Reported> {
+pub fn check_lock(thd: &mut Thd, table: &Table, alias: &[u8]) -> Result<(), Reported> {
+    let user = address_of(table);
     let tables = &thd.slot::<LockedTables>().tables;
     let is_it = |t: &&LockedTable| matches!(t.table, Err(taken) if taken == user);
     match tables.iter().find(is_it) {
@@ -88,13 +90,21 @@ pub fn check_lock(thd: &mut Thd, user: usize, alias: &[u8]) -> Result<(), Report
 }
 
 /// Whether a table of the statement is one that LOCK TABLES has locked already.
-pub fn is_locked(thd: &mut Thd, user: usize) -> bool {
+pub fn is_locked(thd: &mut Thd, table: &Table) -> bool {
+    if !thd.under_lock_tables {
+        return false;
+    }
+    let user = address_of(table);
     let tables = &thd.slot::<LockedTables>().tables;
     tables.iter().any(|t| matches!(t.table, Err(taken) if taken == user))
 }
 
 /// The statement is done with the table. Gives it back if it is none of the list.
-pub fn give_back(thd: &mut Thd, user: usize, mut table: Box<Table>) -> Option<Box<Table>> {
+pub fn give_back(thd: &mut Thd, mut table: Box<Table>) -> Option<Box<Table>> {
+    if !thd.under_lock_tables {
+        return Some(table);
+    }
+    let user = address_of(&table);
     let tables = &mut thd.slot::<LockedTables>().tables;
     let Some(locked) = tables
         .iter_mut()
@@ -125,6 +135,10 @@ pub fn unlock_locked_tables(thd: &mut Thd) {
     for table in std::mem::take(&mut thd.slot::<LockedTables>().tables) {
         close(thd, table);
     }
+    for view in std::mem::take(&mut thd.slot::<LockedTables>().views) {
+        MdlContext::release_explicit_lock(thd, &view);
+    }
+    thd.under_lock_tables = false;
     thd.variables.option_bits &= !OPTION_TABLE_LOCK;
 }
 
@@ -199,19 +213,66 @@ fn lock(thd: &mut Thd, tables: Vec<TableLock>, unlocks: bool) -> Result<(), Repo
         }
         return done;
     }
-    let open: Vec<_> = r.tables.tables.drain(..).flatten().collect();
-    let list = &mut thd.slot::<LockedTables>().tables;
-    for (((name, alias, lock, is_write), table), key) in wanted.into_iter().zip(open).zip(keys) {
-        list.push(LockedTable {
+    // The tables that were named, those of the views among them, and what the triggers and functions of all of them use.
+    let mut open = Vec::new();
+    for &t in &r.lex.query_tables {
+        let Some(table) = r.tables.tables[t.0 as usize].take() else {
+            continue;
+        };
+        let t = &r.lex[t];
+        let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+        let name = TableName {
+            db: text(&t.db),
+            table_name: text(&t.table_name),
+        };
+        open.push((
+            name,
+            t.alias.clone(),
+            t.lock_type >= ThrLockType::WriteAllowWrite,
+            table,
+        ));
+    }
+    forget_used_tables(r.thd);
+    open.extend(prelocking::take_all(r.thd));
+    let mut keys: Vec<_> = wanted.iter().zip(keys).collect();
+    for (name, alias, is_write, table) in open {
+        let same = |((of, as_, ..), _): &(&Wanted, MdlKey)| {
+            (&of.db, &of.table_name, as_) == (&name.db, &name.table_name, &alias)
+        };
+        let (option, key) = match keys.iter().position(same) {
+            Some(i) => {
+                let ((.., lock, _), key) = keys.remove(i);
+                (lock.lock_option, key)
+            }
+            None => {
+                let option = match is_write {
+                    true => LockOption::WriteDefault,
+                    false => LockOption::Read,
+                };
+                let type_ = mdl_type(option);
+                let request = table_lock(&name.db, &name.table_name, type_, MdlDuration::Explicit);
+                // The statement holds the name already.
+                MdlContext::acquire_lock(r.thd, &request)?;
+                (option, request.key.clone())
+            }
+        };
+        let ident = TableIdent {
+            db: Some(name.db.as_str().into()),
+            table: name.table_name.as_str().into(),
+        };
+        r.thd.slot::<LockedTables>().tables.push(LockedTable {
             name,
             alias,
-            ident: lock.table_ident,
-            option: lock.lock_option,
+            ident,
+            option,
             key,
             is_write,
             table: Ok(table),
         });
     }
+    r.thd.under_lock_tables = true;
+    let views = keys.into_iter().map(|(_, key)| key);
+    r.thd.slot::<LockedTables>().views.extend(views);
     Ok(())
 }
 
@@ -258,9 +319,18 @@ pub fn before_ddl(thd: &mut Thd, statement: &Statement) -> Result<Vec<TableLock>
     if matches!(statement, Statement::DropDatabase { .. }) {
         return Err(thd.my_error(ER_LOCK_OR_ACTIVE_TRANSACTION, &[]));
     }
+    let tables = tables_of_ddl(statement);
+    let names: Result<Vec<_>, _> = tables.iter().map(|ident| table_name(thd, ident)).collect();
+    close_for_ddl(thd, names?)
+}
+
+/// `find_table_for_mdl_upgrade` and `close_all_tables_for_name`, for the tables that DDL changes.
+pub fn close_for_ddl(thd: &mut Thd, tables: Vec<TableName>) -> Result<Vec<TableLock>, Reported> {
+    if !is_under_lock_tables(thd) {
+        return Ok(Vec::new());
+    }
     let mut names = Vec::new();
-    for ident in tables_of_ddl(statement) {
-        let name = table_name(thd, &ident)?;
+    for name in tables {
         if find_temporary_table(thd, &name.db, &name.table_name).is_some() {
             continue;
         }

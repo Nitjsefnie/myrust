@@ -11,6 +11,7 @@ use crate::parse_tree_ddl::{ViewAlgorithm, ViewCreateMode, ViewSuid};
 use crate::parse_tree_replication::{LexReplicaConnection, LexSourceInfo};
 use crate::parse_tree_server::ServerOptions;
 use crate::sp_head::SpHead;
+use crate::sql_digest::SqlDigestStorage;
 use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
 use crate::statement::Statement;
@@ -76,6 +77,8 @@ pub struct ParserOptions<'a> {
     pub bootstrap_system_thread: bool,
     /// `find_native_function_builder`: whether the server has a function of its own of this name.
     pub is_native_function: fn(&[u8]) -> bool,
+    /// Makes the digest of the statement, at most so many bytes long (`max_digest_length`).
+    pub digest: Option<usize>,
 }
 
 impl Default for ParserOptions<'_> {
@@ -94,6 +97,7 @@ impl Default for ParserOptions<'_> {
             parsing_json_duality_view: false,
             bootstrap_system_thread: false,
             is_native_function: |_| false,
+            digest: None,
         }
     }
 }
@@ -137,6 +141,8 @@ pub(crate) struct Parser<'a> {
     pub param_list: Vec<u32>,
     /// `LEX::sphead`: the stored program that is being parsed.
     pub sphead: Option<Box<SpHead>>,
+    /// `set_current_stmt_start_ptr`: where the statement of a stored program begins.
+    pub stmt_start: u32,
     /// `is_native_function`, for those that are called by name.
     pub is_native_function: fn(&[u8]) -> bool,
     pub statement: Statement,
@@ -157,6 +163,7 @@ pub struct Parsed {
     pub cpp: CppText,
     /// Bytes that MySQL changes in the text (offset, new byte), so that nobody runs a comment for a later version.
     pub patches: Vec<(u32, u8)>,
+    pub digest: Option<SqlDigestStorage>,
 }
 
 /// Parses one statement.
@@ -181,6 +188,7 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         deferred: None,
         param_list: Vec::new(),
         sphead: None,
+        stmt_start: 0,
         is_native_function: options.is_native_function,
         statement: Statement::Empty,
     };
@@ -204,6 +212,7 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
                 next_statement: parser.lip.found_semicolon.map(|at| at as usize),
                 cpp,
                 patches,
+                digest: parser.lip.digest.map(|digest| digest.digest_storage),
             })
         }
         Err(stop) => Err(ParseError {

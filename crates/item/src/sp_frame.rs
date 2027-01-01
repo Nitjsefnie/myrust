@@ -19,6 +19,8 @@ pub struct SpFrame {
     pub case_exprs: RefCell<Vec<Option<(crate::ItemBase, crate::CachedValue)>>>,
     /// Of a trigger: its table, and the row after the change and the one before it.
     pub trigger: Option<(Arc<TableShare>, RefCell<[Record; 2]>)>,
+    /// `Item_trigger_field::read_only`: the row is written already, or there is none.
+    pub new_is_read_only: bool,
     /// The columns of `NEW` that the trigger has set (`TABLE::fields_set_during_insert`).
     pub columns_set: RefCell<Vec<u16>>,
     /// `m_return_value_fld`: the only column of its table.

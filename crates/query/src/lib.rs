@@ -56,7 +56,7 @@ pub use sql_optimizer::*;
 pub use sql_select::{RefSlices, SortClause, SortProperty};
 pub use sql_tmp_table::*;
 pub use sql_union::Executor;
-pub use view::{ViewErrorHandler, ViewRef};
+pub use view::{ViewRef, view_error_handler};
 
 use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId, ResolveContext, SlotId, Walk};
 use session::{Reported, Thd};

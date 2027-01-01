@@ -52,6 +52,7 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
         return Err(r.not_supported(what));
     }
     r.lex.ignore = tree.on_duplicate == OnDuplicate::IgnoreDup;
+    r.lex.replaces = tree.on_duplicate == OnDuplicate::ReplaceDup;
     let block = r.lex.current();
     let mut pc = ParseContext::new(block);
     let lock_type = match tree.lock_type {
@@ -301,6 +302,7 @@ impl SqlCmdLoadTable {
                 }
             }
             fill_record(cx, table, &share, set_columns, &self.set_exprs, true)?;
+            target.invoke_before_insert_triggers(cx)?;
             for column in nulls.into_iter().filter(|c| !set_columns.contains(c)) {
                 share.fields[column as usize].set_warning(cx.thd, Severity::Warning, ER_WARN_NULL_TO_NOTNULL, 1);
             }

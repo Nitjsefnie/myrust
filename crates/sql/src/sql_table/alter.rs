@@ -784,6 +784,7 @@ fn mysql_alter_table(
     if is_renamed && DictionaryClient::acquire_abstract_table(thd, &target.db, &target.table_name)?.is_some() {
         return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&target.table_name).into()]));
     }
+    super::rename::check_trigger_schema(thd, &old, table, &target)?;
     let schema = DictionaryClient::acquire_schema(thd, &target.db)?.expect("its name is locked, and it was there");
     let old_hton = table_storage_engine(thd, &old)?;
     if alter_info.flags & !ALTER_RENAME == 0 && create_info.info.used_fields == 0 && alter_info.alter_list.is_empty() {
@@ -938,17 +939,23 @@ fn keep_engine_data(old: &Table, new: &mut Table) {
         to.se_private_data.clone_from(&from.se_private_data);
     }
     new.columns.extend(hidden);
-    for index in &mut new.indexes {
-        let same = |i: &&dd::Index| i.ordinal_position == index.ordinal_position;
-        if let Some(from) = old.indexes.iter().filter(|i| !i.hidden).find(same) {
-            index.se_private_data.clone_from(&from.se_private_data);
-            index.tablespace_id = from.tablespace_id;
-            index
-                .elements
-                .extend(from.elements.iter().filter(|e| e.hidden).cloned());
+    // InnoDB's own index for the rows stands before the others.
+    let mut given = std::mem::take(&mut new.indexes).into_iter();
+    for from in &old.indexes {
+        if from.hidden {
+            new.indexes.push(from.clone());
+            continue;
         }
+        let Some(mut index) = given.next() else { break };
+        index.ordinal_position = from.ordinal_position;
+        index.se_private_data.clone_from(&from.se_private_data);
+        index.tablespace_id = from.tablespace_id;
+        index
+            .elements
+            .extend(from.elements.iter().filter(|e| e.hidden).cloned());
+        new.indexes.push(index);
     }
-    new.indexes.extend(old.indexes.iter().filter(|i| i.hidden).cloned());
+    new.indexes.extend(given);
     new.se_private_id = old.se_private_id;
     new.se_private_data.clone_from(&old.se_private_data);
     new.tablespace_id = old.tablespace_id;

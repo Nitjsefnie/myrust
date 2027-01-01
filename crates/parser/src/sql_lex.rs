@@ -11,6 +11,7 @@ use crate::client_charset::{ClientCharset, LexState, StateMaps};
 use crate::error::{ErrorArg, Level, Message, Reported, Warning};
 use crate::lex_string::LexString;
 use crate::parse_location::{Pos, SymbolLocation};
+use crate::sql_digest::SqlDigestState;
 use crate::sql_lex_hash::{Group, sql_keyword, sql_keyword_or_func};
 use crate::sql_yacc::{self as y, Value};
 use crate::{ParserOptions, sql_mode};
@@ -130,6 +131,10 @@ pub struct LexInputStream<'a> {
     /// The text has a comment: an empty statement is no error then.
     pub has_comment: bool,
     pub warnings: Vec<Warning>,
+    /// `m_digest`: the digest of the statement, if somebody wants it.
+    pub digest: Option<Box<SqlDigestState>>,
+    /// The token was put into the digest before its hints were read.
+    skip_digest: bool,
 }
 
 /// What `get_charset_by_csname(name, MY_CS_PRIMARY)` finds: `utf8` is `utf8mb3`.
@@ -181,6 +186,8 @@ impl<'a> LexInputStream<'a> {
             is_partial_parser: options.selector.token().is_some(),
             has_comment: false,
             warnings: Vec::new(),
+            digest: options.digest.map(|length| Box::new(SqlDigestState::new(length))),
+            skip_digest: false,
         }
     }
 
@@ -671,6 +678,10 @@ impl<'a> LexInputStream<'a> {
             return Some((y::OR2_SYM, Value::None));
         }
         if symbol.group == Group::HintableKeywords {
+            self.skip_digest = true;
+            if let Some(digest) = &mut self.digest {
+                digest.add_token(symbol.tok, b"");
+            }
             return Some(match self.consume_optimizer_hints() {
                 Ok(hints) => (symbol.tok, Value::VOptionBoxPtHintList(hints)),
                 Err(()) => (y::ABORT_SYM, Value::None),
@@ -733,6 +744,16 @@ impl<'a> LexInputStream<'a> {
     pub fn lex(&mut self) -> (u32, Value, Pos) {
         let token = self.next_token();
         self.yylloc = token.2;
+        if let Some(digest) = &mut self.digest
+            && !self.skip_digest
+        {
+            let name: &[u8] = match &token.1 {
+                Value::VLexString(name) => name,
+                _ => b"",
+            };
+            digest.add_token(token.0, name);
+        }
+        self.skip_digest = false;
         token
     }
 

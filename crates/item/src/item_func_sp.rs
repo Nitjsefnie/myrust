@@ -4,8 +4,9 @@
 //! The call of a stored function. The program itself belongs to a crate above, which tells how to find and to run one.
 
 use crate::*;
+use errors::*;
 use handler::{Field, FieldType, Record, TableShare};
-use session::{Reported, Thd};
+use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Thd};
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
@@ -14,12 +15,57 @@ pub struct FunctionDefinition {
     /// Its value is the only column (`sp_head::create_result_field`).
     pub result: Arc<TableShare>,
     pub is_deterministic: bool,
+    /// How many arguments it takes.
+    pub param_count: u32,
+    pub qname: String,
+}
+
+/// `View_error_handler`: the error of something in the query of a view tells only that the view is invalid.
+pub struct ViewErrorHandler(SqlCondition);
+
+impl ViewErrorHandler {
+    /// `db` and `name` are those of the topmost view.
+    pub fn of(thd: &Thd, db: &[u8], name: &[u8]) -> Box<ViewErrorHandler> {
+        let text = session::message(ER_VIEW_INVALID, thd.message_language, &[db.into(), name.into()]);
+        Box::new(ViewErrorHandler(SqlCondition::new(
+            ER_VIEW_INVALID,
+            Severity::Error,
+            text,
+        )))
+    }
+}
+
+impl InternalErrorHandler for ViewErrorHandler {
+    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
+        if matches!(
+            condition.mysql_errno,
+            ER_BAD_FIELD_ERROR
+                | ER_SP_DOES_NOT_EXIST
+                | ER_PROCACCESS_DENIED_ERROR
+                | ER_COLUMNACCESS_DENIED_ERROR
+                | ER_TABLEACCESS_DENIED_ERROR
+                | ER_NO_SUCH_TABLE
+        ) {
+            *condition = self.0.clone();
+        }
+        false
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
 }
 
 /// `sp_find_routine`, `sp_head::execute_function`
 pub trait StoredFunctions: Sync {
     /// The error is reported if there is none, or if the session may not call it.
-    fn find(&self, thd: &mut Thd, db: &[u8], name: &[u8]) -> Result<FunctionDefinition, Reported>;
+    /// `item_name` is what warnings call its value.
+    fn find(
+        &self,
+        thd: &mut Thd,
+        db: &[u8],
+        name: &[u8],
+        item_name: Option<&[u8]>,
+    ) -> Result<FunctionDefinition, Reported>;
     /// Leaves its value in `result`.
     fn execute(
         &self,
@@ -47,21 +93,38 @@ fn stored_functions() -> &'static dyn StoredFunctions {
 pub struct ItemFuncSp {
     db: Box<[u8]>,
     name: Box<[u8]>,
+    /// `m_explicit_name`: the database was written.
+    is_explicit: bool,
     /// `sp_result_field`, and the row it lies in.
     result: Option<Arc<TableShare>>,
     row: RefCell<Record>,
     is_deterministic: bool,
+    /// `m_name_resolution_ctx->view_error_handler_arg`: the topmost view that it stands in.
+    view: Option<(Box<[u8]>, Box<[u8]>)>,
 }
 
 impl ItemFuncSp {
-    pub fn new(db: &[u8], name: &[u8]) -> ItemFuncSp {
+    pub fn new(db: &[u8], name: &[u8], is_explicit: bool, view: Option<(Box<[u8]>, Box<[u8]>)>) -> ItemFuncSp {
         ItemFuncSp {
             db: db.into(),
             name: name.into(),
+            is_explicit,
             result: None,
             row: RefCell::default(),
             is_deterministic: false,
+            view,
         }
+    }
+
+    /// Runs `f` with the error handler of the view.
+    fn in_view<R>(&self, cx: &mut Thd, f: impl FnOnce(&mut Thd) -> R) -> R {
+        let Some((db, name)) = &self.view else {
+            return f(cx);
+        };
+        cx.push_internal_handler(ViewErrorHandler::of(cx, db, name));
+        let result = f(cx);
+        cx.pop_internal_handler();
+        result
     }
 
     fn field(&self) -> &Field {
@@ -71,7 +134,15 @@ impl ItemFuncSp {
     /// `execute`: `Ok(false)` is NULL.
     fn execute(&self, cx: &mut EvalContext, args: &[ItemId]) -> Result<bool, Reported> {
         let field = self.field();
-        stored_functions().execute(cx, &self.db, &self.name, args, (field, &self.row))?;
+        if let Some((db, name)) = &self.view {
+            let handler = ViewErrorHandler::of(cx.thd, db, name);
+            cx.thd.push_internal_handler(handler);
+        }
+        let done = stored_functions().execute(cx, &self.db, &self.name, args, (field, &self.row));
+        if self.view.is_some() {
+            cx.thd.pop_internal_handler();
+        }
+        done?;
         Ok(!field.is_null(&self.row.borrow()))
     }
 }
@@ -121,8 +192,21 @@ impl FuncImpl for ItemFuncSp {
         me: &mut ItemBase,
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
+        let item_name = me.item_name.name.as_deref();
+        let definition = self.in_view(cx.thd, |thd| {
+            stored_functions().find(thd, &self.db, &self.name, item_name)
+        })?;
+        if args.len() as u32 != definition.param_count {
+            let count = args.len() as u32;
+            let args = [
+                "FUNCTION".into(),
+                (&definition.qname).into(),
+                definition.param_count.into(),
+                count.into(),
+            ];
+            return Err(cx.thd.my_error(ER_SP_WRONG_NO_OF_ARGS, &args));
+        }
         cx.param_type_uses_non_param(args, FieldType::Varchar)?;
-        let definition = stored_functions().find(cx.thd, &self.db, &self.name)?;
         let field = &definition.result.fields[0];
         me.set_field_properties(field);
         me.nullable = true;
@@ -153,8 +237,10 @@ impl FuncImpl for ItemFuncSp {
     }
 
     fn print(&self, p: &mut Printer, _: &ItemBase, args: &[ItemId]) {
-        p.identifier(&self.db);
-        p.text(".");
+        if self.is_explicit {
+            p.identifier(&self.db);
+            p.text(".");
+        }
         p.identifier(&self.name);
         p.text("(");
         p.args(args);

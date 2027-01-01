@@ -230,6 +230,8 @@ pub struct TableRef {
     pub merge_underlying_list: Vec<TableId>,
     pub belong_to_view: Option<TableId>,
     pub referencing_view: Option<TableId>,
+    /// Of a table of a stored program, bit by `EnumEventType`.
+    pub trg_event_map: u8,
     pub derived_where_cond: Option<ItemId>,
     pub effective_algorithm: ViewAlgorithm,
     /// The inner table of an outer join.
@@ -694,6 +696,7 @@ pub struct Lex {
     pub parsing_options: ParsingOptions,
     /// `THD::parsing_system_view`: it may call the functions that are not for users.
     pub parsing_system_view: bool,
+    pub parsing_view: Option<TableId>,
     /// `keep_diagnostics == DA_KEEP_COUNTS`: it reads `@@warning_count`, so the last statement's conditions stay.
     pub keep_diagnostics: bool,
     /// The text `Pos::cpp` counts in.
@@ -706,6 +709,9 @@ pub struct Lex {
     pub needs_row_ids: bool,
     /// `sroutines`: the stored programs that the statement calls itself, each once.
     pub sroutines: Vec<Sroutine>,
+    /// `duplicates`
+    pub on_duplicate_update: bool,
+    pub replaces: bool,
 }
 
 /// What EXECUTE gives a parameter.

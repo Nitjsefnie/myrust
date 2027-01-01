@@ -16,7 +16,7 @@ use handler::{FieldType, ItemResult};
 use item::item_func_var::UserVars;
 use item::{CachedValue, ItemBase, ItemId};
 use mysys::my_time::{MysqlTime, TimestampType};
-use parser::{Parsed, ParserOptions, PrepareSrc, PtShow, Statement};
+use parser::{Parsed, ParserOptions, PrepareSrc, PtShow, Statement, ViewCreateMode};
 use protocol::{Protocol, PsParam, SEND_EOF, StmtExecute, StmtParam};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
 use session::{GLOBAL, Reported, Slot, Thd};
@@ -111,7 +111,20 @@ fn is_preparable(statement: &Statement) -> bool {
         | Statement::PurgeTo { .. }
         | Statement::PurgeBefore(_)
         | Statement::BinlogBase64Event { .. }
-        | Statement::ResetPersist { .. } => false,
+        | Statement::ResetPersist { .. }
+        | Statement::Signal(_)
+        | Statement::GetDiagnostics(_)
+        | Statement::CreateRoutine(_)
+        | Statement::AlterRoutine(_)
+        | Statement::DropRoutine { .. }
+        | Statement::CreateTrigger(_)
+        | Statement::DropTrigger { .. }
+        | Statement::CheckTable { .. }
+        | Statement::AlterDatabase { .. }
+        | Statement::CreateServer(_)
+        | Statement::AlterServer(_)
+        | Statement::DropServer { .. } => false,
+        Statement::CreateView(view) => view.mode != ViewCreateMode::Alter,
         _ => true,
     }
 }

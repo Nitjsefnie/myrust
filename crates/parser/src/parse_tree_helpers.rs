@@ -581,6 +581,16 @@ pub(crate) fn c_str(s: &[u8]) -> &[u8] {
 }
 
 impl Parser<'_> {
+    /// `ORDER BY 1`: the number is a column, which the digest tells from a value.
+    pub fn adjust_digest_by_numeric_column(&mut self, expr: &Expr) {
+        if let Some(digest) = &mut self.lip.digest
+            && let PtExprKind::Int { num } | PtExprKind::Uint { num } = &expr.kind
+            && let Some(value) = std::str::from_utf8(num).ok().and_then(|num| num.parse().ok())
+        {
+            digest.adjust_by_numeric_column_token(value);
+        }
+    }
+
     /// `push_warning(thd, SL_WARNING, code, ER_THD(thd, text))`
     pub(crate) fn warn(&mut self, code: u32, text: u32) {
         self.lip.push_warning(Message {

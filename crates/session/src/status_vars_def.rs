@@ -89,7 +89,7 @@ status_vars! {
         tc_log_page_size: Global, "Tc_log_page_size", false;
         tc_log_page_waits: Global, "Tc_log_page_waits", true;
         blocked_pthread_count: Global, "Threads_cached", false;
-        connection_count: Global, "Threads_connected", true;
+        connection_count: Global, "Threads_connected", false;
         option_tracker_binary_log: Global, "option_tracker_usage:Binary Log", true;
         option_tracker_replication_replica: Global, "option_tracker_usage:Replication Replica", true;
         option_tracker_traditional_optimizer: Global, "option_tracker_usage:Traditional Optimizer", true;

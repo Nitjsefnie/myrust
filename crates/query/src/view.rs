@@ -9,9 +9,10 @@ use crate::sql_lex::*;
 use crate::{ParseContext, Resolver, same_name};
 use errors::*;
 use handler::{MdlType, ThrLockType};
+use item::item_func_sp::ViewErrorHandler;
 use item::{QueryBlockId, QueryExpressionId, TableId};
 use parser::{PtSelectStmt, ViewCheck};
-use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Sqlcom, Thd};
+use session::{Reported, Sqlcom, Thd};
 use std::sync::Arc;
 
 /// What a `Table_ref` knows of the view that it names.
@@ -72,8 +73,10 @@ impl Resolver<'_> {
         let saved_locks = (self.lex.yacc_lock_type, self.lex.yacc_mdl_type);
         (self.lex.yacc_lock_type, self.lex.yacc_mdl_type) = (ThrLockType::ReadDefault, MdlType::SharedRead);
         let saved_system = std::mem::replace(&mut self.lex.parsing_system_view, view.is_system_view);
+        let saved_view = self.lex.parsing_view.replace(table);
         let result = self.contextualize_alone(select);
         self.lex.parsing_system_view = saved_system;
+        self.lex.parsing_view = saved_view;
         (self.lex.yacc_lock_type, self.lex.yacc_mdl_type) = saved_locks;
         self.lex.sql_command = saved_command;
         self.lex.param_positions = saved_params;
@@ -148,39 +151,8 @@ impl Lex {
     }
 }
 
-/// `View_error_handler`: what is wrong in a view is told as this error, without the names in it.
-pub struct ViewErrorHandler(SqlCondition);
-
-impl ViewErrorHandler {
-    /// For what stands in the query of `view`; the topmost view is told.
-    pub fn new(thd: &Thd, lex: &Lex, view: TableId) -> Box<ViewErrorHandler> {
-        let top = &lex[lex.top_table(view)];
-        let args = [(&top.db[..]).into(), (&top.table_name[..]).into()];
-        let text = session::message(ER_VIEW_INVALID, thd.message_language, &args);
-        Box::new(ViewErrorHandler(SqlCondition::new(
-            ER_VIEW_INVALID,
-            Severity::Error,
-            text,
-        )))
-    }
-}
-
-impl InternalErrorHandler for ViewErrorHandler {
-    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
-        if matches!(
-            condition.mysql_errno,
-            ER_BAD_FIELD_ERROR
-                | ER_SP_DOES_NOT_EXIST
-                | ER_PROCACCESS_DENIED_ERROR
-                | ER_COLUMNACCESS_DENIED_ERROR
-                | ER_TABLEACCESS_DENIED_ERROR
-                | ER_NO_SUCH_TABLE
-        ) {
-            *condition = self.0.clone();
-        }
-        false
-    }
-    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
-        self
-    }
+/// `View_error_handler` for what stands in the query of `view`; the topmost view is told.
+pub fn view_error_handler(thd: &Thd, lex: &Lex, view: TableId) -> Box<ViewErrorHandler> {
+    let top = &lex[lex.top_table(view)];
+    ViewErrorHandler::of(thd, &top.db, &top.table_name)
 }

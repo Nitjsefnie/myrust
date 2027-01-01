@@ -21,6 +21,8 @@ struct HaTrxInfo {
 
 struct Savepoint {
     name: String,
+    /// What the engines know it by.
+    engine_name: String,
     /// How many engines took part then
     engines: usize,
     /// How many locks on names the session had: `mdl_savepoint`, of the owner of those.
@@ -34,6 +36,8 @@ pub struct TransactionCtx {
     session: Vec<HaTrxInfo>,
     /// The oldest first
     savepoints: Vec<Savepoint>,
+    /// Where those of the function or trigger that runs begin: it does not see the others (`reset_sub_statement_state`).
+    level_start: usize,
     /// An engine has rolled back the whole transaction, or wants it: `THD::transaction_rollback_request`.
     pub rollback_request: bool,
 }
@@ -103,7 +107,14 @@ impl TransactionCtx {
     }
 
     fn find_savepoint(&self, name: &str) -> Option<usize> {
-        self.savepoints.iter().rposition(|s| same_name(&s.name, name))
+        let own = &self.savepoints[self.level_start.min(self.savepoints.len())..];
+        let place = own.iter().rposition(|s| same_name(&s.name, name))?;
+        Some(self.level_start + place)
+    }
+
+    /// `reset_sub_statement_state`: gives what `leave_savepoint_level` wants.
+    pub fn enter_savepoint_level(&mut self) -> usize {
+        std::mem::replace(&mut self.level_start, self.savepoints.len())
     }
 
     /// Whether there is a savepoint of that name
@@ -166,10 +177,15 @@ pub fn ha_savepoint(thd: &mut Thd, name: &str, mdl: (usize, usize)) -> Result<()
         release(thd, i)?;
         thd.slot::<TransactionCtx>().savepoints.remove(i);
     }
-    let engines = thd.slot::<TransactionCtx>().session.clone();
+    let t = thd.slot::<TransactionCtx>();
+    let engines = t.session.clone();
+    let engine_name = match t.level_start {
+        0 => name.to_owned(),
+        level => format!("{name}\0{level}"),
+    };
     let mut result = Ok(());
     for h in &engines {
-        match h.ht.savepoint_set(thd, name) {
+        match h.ht.savepoint_set(thd, &engine_name) {
             Ok(()) => {}
             Err(HaError::UNSUPPORTED) => return Err(thd.my_error(ER_CHECK_NOT_IMPLEMENTED, &["SAVEPOINT".into()])),
             Err(e) => result = Err(failed(thd, ER_GET_ERRNO, e)),
@@ -179,6 +195,7 @@ pub fn ha_savepoint(thd: &mut Thd, name: &str, mdl: (usize, usize)) -> Result<()
     result?;
     thd.slot::<TransactionCtx>().savepoints.push(Savepoint {
         name: name.to_owned(),
+        engine_name,
         engines: engines.len(),
         mdl,
     });
@@ -191,7 +208,7 @@ pub fn ha_rollback_to_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reporte
     let i = t.find_savepoint(name).expect("the caller has looked");
     t.savepoints.truncate(i + 1);
     let engines = t.session.clone();
-    let (n, name) = (t.savepoints[i].engines, t.savepoints[i].name.clone());
+    let (n, name) = (t.savepoints[i].engines, t.savepoints[i].engine_name.clone());
     t.session.truncate(n);
     let result = each(thd, &engines[..n], ER_ERROR_DURING_ROLLBACK, |thd, h| {
         thd.shared.status.ha_savepoint_rollback_count.add(1);
@@ -210,10 +227,20 @@ pub fn ha_rollback_to_savepoint_can_release_mdl(thd: &mut Thd) -> bool {
     engines.iter().all(|h| h.ht.savepoint_rollback_can_release_mdl(thd))
 }
 
+/// `restore_sub_statement_state`: the savepoints that the function or trigger leaves behind are gone.
+pub fn leave_savepoint_level(thd: &mut Thd, outer: usize) {
+    let t = thd.slot::<TransactionCtx>();
+    let start = std::mem::replace(&mut t.level_start, outer);
+    if start < t.savepoints.len() {
+        let _ = release(thd, start);
+        thd.slot::<TransactionCtx>().savepoints.truncate(start);
+    }
+}
+
 /// Tells the engines that a savepoint goes.
 fn release(thd: &mut Thd, i: usize) -> Result<(), Reported> {
     let t = thd.slot::<TransactionCtx>();
-    let (n, name) = (t.savepoints[i].engines, t.savepoints[i].name.clone());
+    let (n, name) = (t.savepoints[i].engines, t.savepoints[i].engine_name.clone());
     let engines = t.session[..n].to_vec();
     each(thd, &engines, ER_GET_ERRNO, |thd, h| h.savepoint_release(thd, &name))
 }

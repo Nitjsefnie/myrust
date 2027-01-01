@@ -68,6 +68,19 @@ fn renamed_constraint(name: &str, middle: &str, from: &str, to: &str) -> Option<
 }
 
 /// `do_rename`; whether the engine can take it back with the transaction.
+/// `check_table_triggers_are_not_in_the_same_schema`: triggers stay in their schema.
+pub fn check_trigger_schema(
+    thd: &mut Thd,
+    table: &dd::Table,
+    from: &TableName,
+    to: &TableName,
+) -> Result<(), Reported> {
+    match table.triggers.is_empty() || from.db == to.db {
+        true => Ok(()),
+        false => Err(thd.my_error(ER_TRG_IN_WRONG_SCHEMA, &[])),
+    }
+}
+
 fn do_rename(thd: &mut Thd, from: &TableName, to: &TableName) -> Result<bool, Reported> {
     let from_schema = DictionaryClient::acquire_schema(thd, &from.db)?;
     let to_schema = DictionaryClient::acquire_schema(thd, &to.db)?;
@@ -94,6 +107,7 @@ fn do_rename(thd: &mut Thd, from: &TableName, to: &TableName) -> Result<bool, Re
             Ok(true)
         }
         Some(AbstractTable::Table(def)) => {
+            check_trigger_schema(thd, &def, from, to)?;
             check_new_schema(thd, &def, from_schema, to_schema)?;
             mysql_rename_table(thd, from, to, &def, to_schema, 0)
         }

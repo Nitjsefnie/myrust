@@ -25,6 +25,11 @@ pub struct Symbol {
 
 include!(concat!(env!("OUT_DIR"), "/keywords.rs"));
 
+/// All of them, in the order of `sql/lex.h`.
+pub fn symbols() -> &'static [Symbol] {
+    &SYMBOLS
+}
+
 /// The same function as `hash` in `build/keywords.rs`.
 fn hash(hint: bool, name: &[u8]) -> usize {
     let start = name.len() as u32 * 2 + hint as u32;

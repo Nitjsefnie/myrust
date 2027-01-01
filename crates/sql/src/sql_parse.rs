@@ -11,7 +11,7 @@ use crate::{
     Sql, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load, sql_prepare,
     sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
 };
-use crate::{sp, sql_get_diagnostics, sql_signal, sql_trigger};
+use crate::{events, sp, sql_get_diagnostics, sql_signal, sql_trigger};
 use errors::{ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_NOT_SUPPORTED_YET};
 use item::UserLocks;
 use item::item_func_var::UserVars;
@@ -143,7 +143,7 @@ pub fn mysql_execute_command(
 ) -> Result<(), Reported> {
     // `CREATE` of a stored program keeps the text with its comments, too.
     let cpp: Arc<[u8]> = parsed.cpp.text(text).into();
-    if let Statement::CreateRoutine(_) | Statement::CreateTrigger(_) = &parsed.statement {
+    if let Statement::CreateRoutine(_) | Statement::CreateTrigger(_) | Statement::Event(_) = &parsed.statement {
         return create_program(thd, text, cpp, parsed.statement, keep_conditions);
     }
     let command = Command {
@@ -168,6 +168,7 @@ fn create_program(
     let result = match statement {
         Statement::CreateRoutine(create) => sp::create_routine(thd, raw, text, *create),
         Statement::CreateTrigger(create) => sql_trigger::create_trigger(thd, raw, text, *create),
+        Statement::Event(event) => events::create_or_alter_event(thd, raw, text, *event),
         _ => unreachable!("the caller looked"),
     };
     let result = transaction::statement_ends(thd, result);
@@ -327,6 +328,11 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::DropTrigger { drop_if_exists, name } => {
             sql_trigger::drop_trigger(command.thd, drop_if_exists, &name)
         }
+        Statement::DropEvent { drop_if_exists, name } => events::drop_event(command.thd, drop_if_exists, &name),
+        Statement::Event(event) => {
+            let text = command.text;
+            events::create_or_alter_event(command.thd, &text.clone(), text, *event)
+        }
         Statement::Signal(signal) => sql_signal::execute(command, *signal),
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
@@ -406,6 +412,9 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         },
         Statement::CreateTrigger(_) => Sqlcom::CreateTrigger,
         Statement::DropTrigger { .. } => Sqlcom::DropTrigger,
+        Statement::Event(event) if event.is_alter => Sqlcom::AlterEvent,
+        Statement::Event(_) => Sqlcom::CreateEvent,
+        Statement::DropEvent { .. } => Sqlcom::DropEvent,
         Statement::Signal(signal) if signal.is_resignal => Sqlcom::Resignal,
         Statement::Signal(_) => Sqlcom::Signal,
         Statement::GetDiagnostics(_) => Sqlcom::GetDiagnostics,

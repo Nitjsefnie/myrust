@@ -7,17 +7,23 @@
 use crate::sp_head::SpHead;
 use errors::ER_NOT_SUPPORTED_YET;
 use item::{Items, OpenTables};
-use parser::{Expr, OptionValueKind, PtSelectStmt, PtStartOptionValueList, SpInstrKind, Statement};
-use query::{Lex, ParseContext, Resolver};
+use parser::{Expr, OptionValueKind, PtSelectStmt, PtSet, PtStartOptionValueList, SpInstrKind, Statement};
+use query::{Lex, ParseContext, ParsingOptions, Resolver};
 use session::{DiagnosticsArea, Reported, Sqlcom, Thd};
 use std::sync::Arc;
 
 pub fn check_program(thd: &mut Thd, sp: &SpHead) -> Result<(), Reported> {
     // The first one says what is wrong with the program; warnings are those of the parser.
-    sp.program
+    // Names without a database are of that of the program (`LEX::copy_db_to`).
+    let caller_db = thd.db().cloned();
+    thd.set_db(Some(sp.db.as_bytes().into()));
+    let checked = sp
+        .program
         .instructions
         .iter()
-        .try_for_each(|instr| check_instr(thd, &sp.text, &instr.kind))
+        .try_for_each(|instr| check_instr(thd, &sp.text, &instr.kind));
+    thd.set_db(caller_db);
+    checked
 }
 
 fn check_instr(thd: &mut Thd, text: &Arc<[u8]>, kind: &SpInstrKind) -> Result<(), Reported> {
@@ -45,10 +51,35 @@ fn check_instr(thd: &mut Thd, text: &Arc<[u8]>, kind: &SpInstrKind) -> Result<()
             Statement::Call { opt_expr_list, .. } => {
                 opt_expr_list.iter().try_for_each(|expr| check_expr(thd, text, expr))
             }
+            Statement::CreateView(view) => check(thd, text, |r| {
+                r.lex.sql_command = Sqlcom::CreateView;
+                r.lex.parsing_options = ParsingOptions {
+                    allows_variable: false,
+                    allows_select_into: false,
+                    ..ParsingOptions::default()
+                };
+                let block = r.new_top_level_query()?;
+                r.contextualize_query(&mut ParseContext::new(block), view.query_expression.clone())
+            }),
             _ => Ok(()),
         },
         _ => Ok(()),
     }
+}
+
+/// The expressions of SET.
+pub fn values_of_set(set: &PtSet) -> Vec<Expr> {
+    let PtStartOptionValueList::Values(values) = &set.list else {
+        return Vec::new();
+    };
+    let value = |value: &OptionValueKind| match value {
+        OptionValueKind::ScopedSystemVariable { opt_expr, .. }
+        | OptionValueKind::Variable { opt_expr, .. }
+        | OptionValueKind::SystemVariable { opt_expr, .. } => opt_expr.clone(),
+        OptionValueKind::UserVar { expr, .. } => Some(expr.clone()),
+        _ => None,
+    };
+    values.iter().filter_map(|v| value(&v.value)).collect()
 }
 
 fn check_set_value(thd: &mut Thd, text: &Arc<[u8]>, value: &OptionValueKind) -> Result<(), Reported> {

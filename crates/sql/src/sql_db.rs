@@ -7,13 +7,16 @@ use crate::lock::{lock_fk_tables, lock_schema_name, lock_table_names, mdl_lock_s
 use crate::mdl::MdlDuration;
 use crate::sql_table::{DropTables, build_table_filename, mysql_rm_table_no_locks};
 use crate::table::{TableName, check_and_convert_db_name, lower_case, same_name};
+use auth::{acl_read, check_grant_db};
 use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, PERFORMANCE_SCHEMA_DB_NAME, is_dd_schema_name};
 use dd::dd_schema::{create_schema, get_default_db_collation};
 use dd::{DictionaryClient, EnumEncryptionType, Kind, Schema};
 use error_log::{WARNING_LEVEL, log_err, my_strerror};
 use errors::*;
 use parser::{DatabaseOptions, LexString};
+use session::auth_acls::DB_OP_ACLS;
 use session::charset::CollationId;
+use session::security_ctx::SecurityContext;
 use session::{GLOBAL, Reported, SERVER_STATUS_DB_DROPPED, Severity, Thd};
 use std::fs;
 use std::io::ErrorKind;
@@ -221,6 +224,7 @@ pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result
             let tables = find_db_tables(thd, &schema, &db);
             lock_table_names(thd, &tables, false, false)?;
             lock_fk_tables(thd, &tables, Vec::new())?;
+            crate::sp::lock_schema_programs(thd, schema.id, &db)?;
             deleted_tables = tables.len() as u64;
             thd.check_killed()?;
             let dropped = drop_schema_objects(thd, &schema, &tables)
@@ -261,6 +265,7 @@ fn drop_schema_objects(thd: &mut Thd, schema: &Schema, tables: &[TableName]) -> 
         }
     }
     crate::sp::sp_cache_invalidate();
+    crate::events::drop_schema_events(&schema.name);
     DictionaryClient::drop(thd, Kind::Schema, schema.id);
     Ok(())
 }
@@ -319,8 +324,23 @@ fn rm_dir(thd: &mut Thd, path: &str) {
 
 /// `mysql_change_db_impl`
 fn mysql_change_db_impl(thd: &mut Thd, db: Option<&str>, collation: CollationId) {
+    let ctx = &thd.security_ctx;
+    let access = db.map_or(0, |db| match acl_read() {
+        Some(acl) if !ctx.skip_grants => acl.db_access(ctx, db.as_bytes(), false),
+        _ => 0,
+    });
+    thd.security_ctx.current_db_access = access;
     thd.set_db(db.map(|db| db.as_bytes().into()));
     thd.variables.collation_database = collation;
+}
+
+/// The session has a privilege on the database, or on something in it.
+fn may_enter(ctx: &SecurityContext, db: &str) -> bool {
+    if ctx.skip_grants || ctx.master_access_on(db.as_bytes()) & DB_OP_ACLS != 0 {
+        return true;
+    }
+    let access = acl_read().map_or(DB_OP_ACLS, |acl| acl.db_access(ctx, db.as_bytes(), false));
+    access & DB_OP_ACLS != 0 || check_grant_db(ctx, db.as_bytes())
 }
 
 /// `mysql_change_db`: USE. With `force_switch`, for a stored program, a database that is gone leaves none.
@@ -346,6 +366,12 @@ pub fn mysql_change_db(thd: &mut Thd, name: &[u8], force_switch: bool) -> Result
         let _ = none(thd);
     }
     let db = db?;
+    if !force_switch && !may_enter(&thd.security_ctx, &db) {
+        let ctx = &thd.security_ctx;
+        let (user, host) = (ctx.priv_user.clone(), ctx.priv_host.clone());
+        let args = [(&user).into(), (&host).into(), (&db).into()];
+        return Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &args));
+    }
     mdl_lock_schema(thd, &db, MdlDuration::Statement)?;
     let Some(schema) = DictionaryClient::acquire_schema(thd, &db)? else {
         if force_switch {

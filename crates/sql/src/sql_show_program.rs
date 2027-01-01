@@ -29,7 +29,7 @@ pub fn show_create(
     (what, title): (&str, &str),
     name: &[u8],
     sql_mode: u64,
-    (source, client): (&[u8], Option<&'static CharsetInfo>),
+    (source, client): (Option<&[u8]>, Option<&'static CharsetInfo>),
     collations: [ObjectId; 3],
     created: Option<u64>,
 ) -> Result<(), Reported> {
@@ -42,7 +42,7 @@ pub fn show_create(
     let mut fields = vec![
         empty_string(&mut items, what, NAME_CHAR_LEN, cs),
         empty_string(&mut items, "sql_mode", mode.len() as u32, cs),
-        empty_string(&mut items, title, (source.len() as u32).max(1024), cs),
+        empty_string(&mut items, title, (source.map_or(0, <[u8]>::len) as u32).max(1024), cs),
         empty_string(&mut items, "character_set_client", MY_CS_NAME_SIZE, cs),
         empty_string(&mut items, "collation_connection", MY_CS_NAME_SIZE, cs),
         empty_string(&mut items, "Database Collation", MY_CS_NAME_SIZE, cs),
@@ -57,7 +57,11 @@ pub fn show_create(
     protocol.start_row();
     protocol.store_string(name, cs);
     protocol.store_string(mode.as_bytes(), cs);
-    protocol.store_string(source, client.unwrap_or(cs));
+    match source {
+        Some(source) => protocol.store_string(source, client.unwrap_or(cs)),
+        // Who may only run the program does not see it.
+        None => protocol.store_null(),
+    }
     protocol.store_string(names[0].map_or("", |cs| cs.csname).as_bytes(), cs);
     protocol.store_string(names[1].map_or("", |cs| cs.m_coll_name).as_bytes(), cs);
     protocol.store_string(names[2].map_or("", |cs| cs.m_coll_name).as_bytes(), cs);
@@ -66,6 +70,23 @@ pub fn show_create(
         let mut time = zone.gmt_sec_to_TIME((created / 1_000_000) as i64);
         time.second_part = (created % 1_000_000) as _;
         protocol.store_datetime(&time, 2);
+    }
+    protocol.end_row(thd)?;
+    thd.my_eof();
+    Ok(())
+}
+
+/// A column of text: its title, its width in characters, its value and the character set of that.
+pub type ShownColumn<'a> = (&'a str, usize, &'a [u8], &'static CharsetInfo);
+
+pub fn show_row(thd: &mut Thd, protocol: &mut Protocol, row: &[ShownColumn]) -> Result<(), Reported> {
+    let mut items = Items::default();
+    let field = |(name, length, ..): &ShownColumn| empty_string(&mut items, name, *length as u32, system_charset_info);
+    let fields: Vec<ItemId> = row.iter().map(field).collect();
+    items.send_result_metadata(thd, protocol, &fields, SEND_NUM_ROWS | SEND_EOF)?;
+    protocol.start_row();
+    for (_, _, value, cs) in row {
+        protocol.store_string(value, cs);
     }
     protocol.end_row(thd)?;
     thd.my_eof();

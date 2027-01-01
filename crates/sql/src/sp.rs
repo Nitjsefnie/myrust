@@ -4,15 +4,21 @@
 
 //! Procedures and functions in the dictionary and in the cache of a session, and their calls.
 
+use crate::lock_tables::is_under_lock_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sp_check::check_program;
 use crate::sp_head::{Argument, CreationCtx, SpHead, release_locks};
 use crate::sp_rcontext::SpRcontext;
 use crate::sql_parse::Command;
 use crate::sql_table::prepare_sp_create_field;
-use crate::table::check_and_convert_db_name;
+use crate::table::{TableName, check_and_convert_db_name};
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
-use ::handler::{CreateField, Field, Record};
+use ::handler::{CreateField, Field, Record, TransactionCtx, leave_savepoint_level};
+use auth::{
+    CheckDb, RoutineType, acl_read, can_operate_with, check_access, check_routine_access, check_valid_definer,
+    has_full_view_routine_access, has_partial_view_routine_access, may_access_routine,
+};
+use dd::cache::Object;
 use dd::{
     Column, DictionaryClient, EnumParameterMode, EnumRoutineType, EnumSecurityType, EnumSqlDataAccess, Kind, Parameter,
     Routine,
@@ -22,13 +28,18 @@ use item::item_func_sp::{FunctionDefinition, StoredFunctions};
 use item::{EvalContext, ItemId, Items, OpenTables, Printer};
 use parser::{
     AlterRoutine, CreateRoutine, EnumSpType, GrammarSelector, LexUser, PtExprKind, SpChistics, SpCode, SpDataAccess,
-    SpName, SpType, SpVariableMode, Statement,
+    SpName, SpType, SpVariableMode, Statement, TriggerEvent,
 };
 use protocol::{Net, Protocol};
 use query::{Lex, ParseContext, Resolver, parse_sql, parser_options};
+use session::auth_acls::*;
 use session::charset::CollationId;
-use session::{CheckFields, GLOBAL, Reported, SERVER_MORE_RESULTS_EXISTS, Severity, Slot, Sqlcom, Thd};
-use std::cell::{Cell, RefCell};
+use session::security_ctx::AuthId;
+use session::{
+    CheckFields, GLOBAL, InternalErrorHandler, Reported, SERVER_MORE_RESULTS_EXISTS, Severity, Slot, SqlCondition,
+    Sqlcom, Thd,
+};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +66,27 @@ fn routine_type(type_: EnumSpType) -> (EnumRoutineType, Namespace) {
     }
 }
 
+/// The same for the privileges.
+fn acl_type(type_: EnumSpType) -> RoutineType {
+    match type_ {
+        EnumSpType::Function => RoutineType::Function,
+        _ => RoutineType::Procedure,
+    }
+}
+
+/// `check_routine_access`
+fn check_access_to(thd: &mut Thd, want: u64, type_: EnumSpType, db: &str, name: &str) -> Result<(), Reported> {
+    check_routine_access(thd, want, db.as_bytes(), name.as_bytes(), acl_type(type_))
+}
+
+/// `can_operate_with(definer, SYSTEM_USER)`: the objects of such an account are only for those who are one.
+pub fn check_operates_with(thd: &mut Thd, user: &str, host: &str) -> Result<(), Reported> {
+    match acl_read() {
+        Some(acl) => can_operate_with(thd, &acl, &AuthId::new(user, host), "SYSTEM_USER", true),
+        None => Ok(()),
+    }
+}
+
 /// Routines are found without regard to case.
 fn lock_name(name: &str) -> String {
     let mut name = name.as_bytes().to_vec();
@@ -64,6 +96,9 @@ fn lock_name(name: &str) -> String {
 
 /// `lock_object_name`
 fn lock_object_name(thd: &mut Thd, type_: EnumSpType, db: &str, name: &str) -> Result<(), Reported> {
+    if is_under_lock_tables(thd) {
+        return Err(thd.my_error(ER_LOCK_OR_ACTIVE_TRANSACTION, &[]));
+    }
     crate::lock::mdl_lock_schema(thd, db, MdlDuration::Transaction)?;
     let space = routine_type(type_).1;
     let request = MdlRequest::new(
@@ -74,6 +109,26 @@ fn lock_object_name(thd: &mut Thd, type_: EnumSpType, db: &str, name: &str) -> R
         MdlDuration::Transaction,
     );
     MdlContext::acquire_lock(thd, &request)
+}
+
+/// `lock_db_routines`, `Events::lock_schema_events`: DROP DATABASE waits for those who use the programs in it.
+pub fn lock_schema_programs(thd: &mut Thd, schema_id: dd::ObjectId, db: &str) -> Result<(), Reported> {
+    let mut requests = Vec::new();
+    for kind in [Kind::Routine, Kind::Event] {
+        for object in DictionaryClient::fetch_schema_components(thd, schema_id, kind)? {
+            let (space, name) = match &object {
+                Object::Routine(routine) if routine.routine_type == EnumRoutineType::Function => {
+                    (Namespace::Function, &routine.name)
+                }
+                Object::Routine(routine) => (Namespace::Procedure, &routine.name),
+                Object::Event(event) => (Namespace::Event, &event.name),
+                _ => continue,
+            };
+            let (x, transaction) = (MdlType::Exclusive, MdlDuration::Transaction);
+            requests.push(MdlRequest::new(space, db, &lock_name(name), x, transaction));
+        }
+    }
+    MdlContext::acquire_locks(thd, requests)
 }
 
 /// The database of a name, which is the current one where none is given (`LEX::copy_db_to`).
@@ -172,6 +227,22 @@ pub fn sp_compile(
     sp
 }
 
+/// It warned when the program was made.
+struct SilenceDeprecatedWarning;
+
+impl InternalErrorHandler for SilenceDeprecatedWarning {
+    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
+        condition.severity == Severity::Warning
+            && matches!(
+                condition.mysql_errno,
+                ER_WARN_DEPRECATED_SYNTAX | ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT
+            )
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 fn compile(
     thd: &mut Thd,
     db: &str,
@@ -183,17 +254,23 @@ fn compile(
         selector: GrammarSelector::Statement,
         ..parser_options(thd)?
     };
-    // `Silence_deprecated_warning`: it warned when it was made.
+    // What the parser has to say comes beside what the statement has said already.
     let conditions = std::mem::take(&mut thd.da().conditions);
     let counts = thd.da().counts;
+    thd.push_internal_handler(Box::new(SilenceDeprecatedWarning));
     let parsed = parse_sql(thd, source, &options);
-    if parsed.is_ok() {
-        thd.da().conditions = conditions;
-        thd.da().counts = counts;
+    thd.pop_internal_handler();
+    if let Ok((_, has_conditions)) = &parsed {
+        let da = thd.da();
+        da.conditions.splice(0..0, conditions);
+        if *has_conditions {
+            da.counts.iter_mut().zip(counts).for_each(|(new, old)| *new += old);
+        }
     }
     let parsed = parsed?.0;
     let cpp: Arc<[u8]> = parsed.cpp.text(source).into();
     let raw: Arc<[u8]> = source.into();
+    let mut new_is_read_only = false;
     let (type_, name, chistics, body, returns) = match parsed.statement {
         Statement::CreateRoutine(routine) => {
             let routine = *routine;
@@ -207,6 +284,7 @@ fn compile(
         }
         Statement::CreateTrigger(trigger) => {
             let trigger = *trigger;
+            new_is_read_only = !trigger.is_before || trigger.event == TriggerEvent::Delete;
             (
                 EnumSpType::Trigger,
                 trigger.name,
@@ -231,6 +309,7 @@ fn compile(
         texts,
         creation_ctx,
         definer,
+        new_is_read_only,
     )
 }
 
@@ -246,7 +325,9 @@ fn new_sp_head(
     (raw_text, text): (Arc<[u8]>, Arc<[u8]>),
     creation_ctx: CreationCtx,
     definer: (String, String),
+    new_is_read_only: bool,
 ) -> Result<SpHead, Reported> {
+    let flags = body.flags;
     let SpCode::Sql(program) = body.code else {
         return Err(thd.my_error(ER_LANGUAGE_COMPONENT_NOT_AVAILABLE, &[]));
     };
@@ -276,9 +357,13 @@ fn new_sp_head(
         raw_text,
         text,
         variables,
-        result,
+        result: RefCell::new(result),
+        returns: returns.cloned(),
         states,
         invoked: Cell::new(0),
+        flags,
+        new_is_read_only,
+        used: OnceCell::new(),
     })
 }
 
@@ -291,9 +376,48 @@ pub fn new_trigger(
     texts: (Arc<[u8]>, Arc<[u8]>),
     creation_ctx: CreationCtx,
     definer: (String, String),
+    new_is_read_only: bool,
 ) -> Result<SpHead, Reported> {
     let (type_, chistics) = (EnumSpType::Trigger, SpChistics::default());
-    new_sp_head(thd, type_, db, name, chistics, body, None, texts, creation_ctx, definer)
+    new_sp_head(
+        thd,
+        type_,
+        db,
+        name,
+        chistics,
+        body,
+        None,
+        texts,
+        creation_ctx,
+        definer,
+        new_is_read_only,
+    )
+}
+
+/// The program of `CREATE EVENT`.
+pub fn new_event(
+    thd: &mut Thd,
+    db: &str,
+    name: &str,
+    body: parser::SpBody,
+    texts: (Arc<[u8]>, Arc<[u8]>),
+    creation_ctx: CreationCtx,
+    definer: (String, String),
+) -> Result<SpHead, Reported> {
+    let (type_, chistics) = (EnumSpType::Event, SpChistics::default());
+    new_sp_head(
+        thd,
+        type_,
+        db,
+        name,
+        chistics,
+        body,
+        None,
+        texts,
+        creation_ctx,
+        definer,
+        false,
+    )
 }
 
 /// `Create_field::init` and `prepare_sp_create_field` of a variable, a parameter, or the value of a function.
@@ -326,7 +450,8 @@ pub fn definer_of(thd: &Thd, definer: Option<&LexUser>) -> (String, String) {
 /// `is_invalid_string`: the first wrong bytes of a text that is no `utf8mb3`, for a message.
 pub fn invalid_part(value: &[u8]) -> Option<Vec<u8>> {
     let (good, wrong) = system_charset_info.well_formed_len(value, usize::MAX);
-    (wrong || good < value.len()).then(|| strings::convert_to_printable(64, &value[good..], strings::my_charset_bin, 6))
+    (wrong || good < value.len())
+        .then(|| strings::convert_to_printable(64, &value[good..value.len().min(good + 3)], strings::my_charset_bin, 6))
 }
 
 fn check_comment(thd: &mut Thd, what: &str, qname: &str, comment: &[u8]) -> Result<(), Reported> {
@@ -347,7 +472,9 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
     let type_ = create.type_;
     let db = database_of(thd, &create.name)?;
     let name = text(&create.name.name);
+    check_access(thd, CREATE_PROC_ACL, CheckDb::Name(db.as_bytes()), false)?;
     let definer = definer_of(thd, create.definer.as_deref());
+    check_valid_definer(thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
     let params_text = cpp[create.params_text.range()].to_vec();
     let is_sql = matches!(create.body.code, SpCode::Sql(_));
     let (body, body_utf8) = (create.body.body.clone(), create.body.body_utf8.clone());
@@ -370,6 +497,7 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         texts,
         ctx,
         definer.clone(),
+        false,
     )?;
     check_program(thd, &sp)?;
     if chistics.imported_libraries.as_ref().is_some_and(|l| !l.is_empty()) {
@@ -462,9 +590,21 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         schema_id: schema.id,
         ..Routine::default()
     };
+    let name = routine.name.clone();
     DictionaryClient::store(thd, Arc::new(routine))?;
     DictionaryClient::commit_modified_objects(thd)?;
     sp_cache_invalidate();
+    let kind = acl_type(type_);
+    let id = TableName { db, table_name: name };
+    let (db, name) = (id.db.as_bytes(), id.table_name.as_bytes());
+    if GLOBAL.automatic_sp_privileges.get()
+        && !thd.security_ctx.skip_grants
+        && !may_access_routine(thd, DEFAULT_CREATE_PROC_ACLS, db, name, kind)
+        && crate::auth::sp_grant_privileges(thd, &id, kind).is_err()
+    {
+        thd.push_warning(Severity::Warning, ER_PROC_AUTO_GRANT_FAIL, &[]);
+        thd.da().reset_status();
+    }
     thd.my_ok(0, 0, b"");
     Ok(())
 }
@@ -519,6 +659,7 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
     let db = database_of(thd, &alter.name)?;
     let name = text(&alter.name.name);
     let what = type_name(type_);
+    check_access_to(thd, ALTER_PROC_ACL, type_, &db, &name)?;
     if lock_object_name(thd, type_, &db, &name).is_err() {
         return Err(thd.my_error(ER_SP_CANT_ALTER, &[what.into(), (&name).into()]));
     }
@@ -529,6 +670,7 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
     if let Some(comment) = &chistics.comment {
         check_comment(thd, what, &qname, comment)?;
     }
+    check_operates_with(thd, &routine.definer_user, &routine.definer_host)?;
     let mut routine = (*routine).clone();
     routine.last_altered = dd::utils::my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     if let Some(is_definer) = chistics.suid {
@@ -568,6 +710,7 @@ pub fn drop_routine(thd: &mut Thd, type_: EnumSpType, if_exists: bool, name: &Sp
     }
     let db = database_of(thd, name)?;
     let name = text(&name.name);
+    check_access_to(thd, ALTER_PROC_ACL, type_, &db, &name)?;
     lock_object_name(thd, type_, &db, &name)?;
     let Some(routine) = DictionaryClient::acquire_routine(thd, &db, routine_type(type_).0, &name)? else {
         let qname = format!("{db}.{name}");
@@ -579,9 +722,18 @@ pub fn drop_routine(thd: &mut Thd, type_: EnumSpType, if_exists: bool, name: &Sp
         }
         return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &args));
     };
+    check_operates_with(thd, &routine.definer_user, &routine.definer_host)?;
     DictionaryClient::drop(thd, Kind::Routine, routine.id);
     DictionaryClient::commit_modified_objects(thd)?;
     sp_cache_invalidate();
+    let id = TableName { db, table_name: name };
+    if GLOBAL.automatic_sp_privileges.get()
+        && !thd.security_ctx.skip_grants
+        && crate::auth::sp_revoke_privileges(thd, &id, acl_type(type_)).is_err()
+    {
+        thd.push_warning(Severity::Warning, ER_PROC_AUTO_REVOKE_FAIL, &[]);
+        thd.da().reset_status();
+    }
     thd.my_ok(0, 0, b"");
     Ok(())
 }
@@ -615,7 +767,7 @@ pub fn append_definer(p: &mut Printer, definer: (&str, &str)) {
 }
 
 /// `append_unescaped`
-fn append_unescaped(out: &mut Vec<u8>, value: &[u8]) {
+pub fn append_unescaped(out: &mut Vec<u8>, value: &[u8]) {
     out.push(b'\'');
     for &c in value {
         match c {
@@ -715,7 +867,13 @@ pub fn show_create_routine(command: Command, type_: EnumSpType, name: &SpName) -
     let Some(routine) = DictionaryClient::acquire_routine(thd, &db, routine_type(type_).0, &name)? else {
         return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &[type_name(type_).into(), (&name).into()]));
     };
+    let definer = AuthId::new(routine.definer_user.as_str(), routine.definer_host.as_str());
+    let full_access = has_full_view_routine_access(&thd.security_ctx, db.as_bytes(), &definer);
+    if !full_access && !has_partial_view_routine_access(thd, db.as_bytes(), name.as_bytes(), acl_type(type_)) {
+        return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &[type_name(type_).into(), (&name).into()]));
+    }
     let source = create_string(thd, type_, &routine, &chistics_of(&routine));
+    let source = full_access.then_some(source);
     let client = CollationId(routine.client_collation_id as u16).get();
     crate::sql_show_program::show_create(
         thd,
@@ -723,7 +881,7 @@ pub fn show_create_routine(command: Command, type_: EnumSpType, name: &SpName) -
         (what, title),
         routine.name.as_bytes(),
         routine.sql_mode,
-        (&source, client),
+        (source.as_deref(), client),
         [
             routine.client_collation_id,
             routine.connection_collation_id,
@@ -761,6 +919,7 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
     } = command;
     let db = database_of(thd, name)?;
     let routine_name = self::text(&name.name);
+    check_access_to(thd, EXECUTE_ACL, EnumSpType::Procedure, &db, &routine_name)?;
     let Some(sp) = sp_find_routine(thd, EnumSpType::Procedure, &db, &routine_name)? else {
         let qname = format!("{db}.{routine_name}");
         return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &["PROCEDURE".into(), (&qname).into()]));
@@ -777,11 +936,14 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
         return Err(thd.my_error(ER_SP_WRONG_NO_OF_ARGS, &args));
     }
     let mut targets = Vec::new();
+    let new_is_read_only = item::SpFrame::of(thd).is_some_and(|frame| frame.new_is_read_only);
     for (i, arg) in args.iter().enumerate() {
         let target = match &arg.kind {
             PtExprKind::SpLocal { offset, .. } => Argument::SpVariable(*offset),
             PtExprKind::UserVariable { name } => Argument::UserVariable(name.as_bytes().into()),
-            PtExprKind::TriggerField { new_row: true, name } => Argument::TriggerField(name.as_bytes().into()),
+            PtExprKind::TriggerField { new_row: true, name } if !new_is_read_only => {
+                Argument::TriggerField(name.as_bytes().into())
+            }
             _ => Argument::Expression,
         };
         if root.variable(i).mode != SpVariableMode::In && matches!(target, Argument::Expression) {
@@ -791,6 +953,16 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
         targets.push(target);
     }
     recursion_check(thd, &sp)?;
+    if thd.in_sub_stmt != 0 {
+        let place = match thd.in_sub_stmt & SUB_STMT_TRIGGER {
+            0 => "function",
+            _ => "trigger",
+        };
+        if let Some((code, arg)) = parser::not_allowed_in_function(sp.flags, place) {
+            let arg: Vec<errors::Arg> = arg.map(Into::into).into_iter().collect();
+            return Err(thd.my_error(code, &arg));
+        }
+    }
     let rctx = SpRcontext::new(thd, &sp, None);
     if !targets.is_empty() {
         let (mut items, mut tables) = (Items::default(), OpenTables::default());
@@ -871,12 +1043,19 @@ pub struct SubStatementState {
     unsafe_rollback: bool,
     row_count: i64,
     start_time: u64,
+    in_sub_stmt: u32,
+    result_set_started: bool,
+    savepoint_level: usize,
 }
+
+/// A trigger is among the programs that are running; below this bit `in_sub_stmt` counts them.
+const SUB_STMT_TRIGGER: u32 = 1 << 16;
 
 impl SubStatementState {
     /// `reset_sub_statement_state`
-    pub fn reset(thd: &mut Thd) -> SubStatementState {
-        thd.in_sub_stmt += 1;
+    pub fn reset(thd: &mut Thd, is_trigger: bool) -> SubStatementState {
+        let in_sub_stmt = thd.in_sub_stmt;
+        thd.in_sub_stmt = (in_sub_stmt + 1) | if is_trigger { SUB_STMT_TRIGGER } else { 0 };
         SubStatementState {
             option_bits: thd.variables.option_bits,
             check: std::mem::take(&mut thd.check_for_truncated_fields),
@@ -892,12 +1071,17 @@ impl SubStatementState {
             unsafe_rollback: std::mem::take(&mut thd.cannot_safely_rollback_stmt),
             row_count: thd.row_count_func,
             start_time: thd.start_time,
+            in_sub_stmt,
+            result_set_started: std::mem::take(&mut thd.result_set_started),
+            savepoint_level: thd.slot::<TransactionCtx>().enter_savepoint_level(),
         }
     }
 
     /// `restore_sub_statement_state`
     pub fn restore(self, thd: &mut Thd) {
-        thd.in_sub_stmt -= 1;
+        leave_savepoint_level(thd, self.savepoint_level);
+        thd.in_sub_stmt = self.in_sub_stmt;
+        thd.result_set_started = self.result_set_started;
         thd.variables.option_bits = self.option_bits;
         thd.check_for_truncated_fields = self.check;
         thd.strict_error_handler = self.strict;
@@ -910,6 +1094,19 @@ impl SubStatementState {
         thd.row_count_func = self.row_count;
         thd.start_time = self.start_time;
     }
+}
+
+/// `create_result_field`: a column of the type of the function's value with the name of the item.
+fn result_named(thd: &mut Thd, sp: &SpHead, name: Option<&[u8]>) -> Result<Arc<::handler::TableShare>, Reported> {
+    let mut result = sp.result.borrow_mut();
+    let result = result.as_mut().expect("it is a function");
+    let name = name.map_or_else(|| sp.name.clone(), text);
+    if result.fields[0].field_name != name {
+        let returns = sp.returns.as_ref().expect("it is a function");
+        let field = create_field(thd, &name, returns)?;
+        *result = query::share_of_columns(thd, &[field])?;
+    }
+    Ok(result.clone())
 }
 
 fn function(thd: &mut Thd, db: &[u8], name: &[u8]) -> Result<Rc<SpHead>, Reported> {
@@ -928,11 +1125,20 @@ fn function(thd: &mut Thd, db: &[u8], name: &[u8]) -> Result<Rc<SpHead>, Reporte
 }
 
 impl StoredFunctions for Functions {
-    fn find(&self, thd: &mut Thd, db: &[u8], name: &[u8]) -> Result<FunctionDefinition, Reported> {
+    fn find(
+        &self,
+        thd: &mut Thd,
+        db: &[u8],
+        name: &[u8],
+        item_name: Option<&[u8]>,
+    ) -> Result<FunctionDefinition, Reported> {
+        check_routine_access(thd, EXECUTE_ACL, db, name, RoutineType::Function)?;
         let sp = function(thd, db, name)?;
         Ok(FunctionDefinition {
-            result: sp.result.clone().expect("it is a function"),
+            result: result_named(thd, &sp, item_name)?,
             is_deterministic: sp.chistics.detistic == Some(true),
+            param_count: sp.program.contexts.root().context_var_count(),
+            qname: sp.qname(),
         })
     }
 
@@ -948,7 +1154,7 @@ impl StoredFunctions for Functions {
         recursion_check(cx.thd, &sp)?;
         let rctx = SpRcontext::new(cx.thd, &sp, None);
         sp.eval_function_arguments(cx, &rctx, args)?;
-        let state = SubStatementState::reset(cx.thd);
+        let state = SubStatementState::reset(cx.thd, false);
         let done = sp.execute_function(cx.thd, rctx, result);
         state.restore(cx.thd);
         done

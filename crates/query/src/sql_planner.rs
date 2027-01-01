@@ -380,7 +380,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                 continue;
             }
             let n = self.o.r.lex[nest].nested_join.as_mut().unwrap();
-            n.nj_counter += 1;
+            n.nj_counter = n.nj_counter.wrapping_add(1);
             self.cur_embedding_map |= n.nj_map;
             if n.nj_total != n.nj_counter {
                 break;
@@ -404,7 +404,8 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             let n = self.o.r.lex[nest].nested_join.as_mut().unwrap();
             self.cur_embedding_map |= n.nj_map;
             let was_complete = n.nj_counter == n.nj_total;
-            n.nj_counter -= 1;
+            // The first table of a plan was not counted.
+            n.nj_counter = n.nj_counter.wrapping_sub(1);
             if n.nj_counter == 0 {
                 self.cur_embedding_map &= !n.nj_map;
             }

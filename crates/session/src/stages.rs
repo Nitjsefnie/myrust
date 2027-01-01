@@ -29,6 +29,8 @@ impl Stage {
 }
 
 stages! {
+    stage_waiting_on_empty_queue "Waiting on empty queue"
+    stage_waiting_for_next_activation "Waiting for next activation"
     stage_after_create "After create"
     stage_alter_inplace_prepare "preparing for alter table"
     stage_alter_inplace "altering table"

@@ -83,7 +83,11 @@ fn rm_table_sort_into_groups(thd: &mut Thd, tables: &[TableName], how: DropTable
     for table in tables {
         thd.check_killed()?;
         if !how.drop_database {
-            if find_temporary_table(thd, &table.db, &table.table_name).is_some() {
+            if let Some(place) = find_temporary_table(thd, &table.db, &table.table_name) {
+                // A statement around this one uses it.
+                if thd.slot::<TemporaryTables>().tables[place].table.is_none() {
+                    return Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&table.table_name).into()]));
+                }
                 ctx.temporary.push(table.clone());
                 continue;
             }

@@ -31,6 +31,7 @@ use crate::reported;
 use crate::sp_head::{EventBody, SpDecls, SpHead, check_function_type, sp_expr, sqlstate};
 use crate::sp_name::SpName;
 use crate::sp_pcontext::*;
+use crate::sql_digest::TOK_GENERIC_VALUE;
 use crate::sql_mode::*;
 use crate::sql_parse::Parser;
 use crate::statement::*;
@@ -8105,7 +8106,13 @@ signed_literal_or_null:
         ;
 
 null_as_literal:
-          NULL_SYM { $$ = expr(@$, PtExprKind::Null); }
+          NULL_SYM
+          {
+            if let Some(digest) = &mut p.lip.digest {
+                digest.reduce_token(TOK_GENERIC_VALUE, NULL_SYM);
+            }
+            $$ = expr(@$, PtExprKind::Null);
+          }
         ;
 
 literal:
@@ -8163,11 +8170,11 @@ table_wild:
         ;
 
 order_expr:
-          expr opt_ordering_direction { $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: $2 }); }
+          expr opt_ordering_direction { p.adjust_digest_by_numeric_column(&$1); $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: $2 }); }
         ;
 
 grouping_expr:
-          expr { $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: EnumOrder::NotRelevant }); }
+          expr { p.adjust_digest_by_numeric_column(&$1); $$ = Box::new(PtOrderExpr { pos: @$, item: $1, direction: EnumOrder::NotRelevant }); }
         ;
 
 simple_ident:

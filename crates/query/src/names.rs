@@ -41,7 +41,7 @@ impl NameResolver for Lex {
                 let Some(view) = r.lex[ContextId(field.ident.context)].view_error_handler_arg else {
                     return r.fix_field(item);
                 };
-                let handler = crate::ViewErrorHandler::new(r.thd, r.lex, view);
+                let handler = crate::view_error_handler(r.thd, r.lex, view);
                 r.thd.push_internal_handler(handler);
                 let result = r.fix_field(item);
                 r.thd.pop_internal_handler();

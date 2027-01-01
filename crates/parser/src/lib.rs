@@ -45,6 +45,7 @@ mod parse_tree_window;
 mod sp_head;
 mod sp_name;
 mod sp_pcontext;
+pub mod sql_digest;
 mod sql_lex;
 mod sql_lex_hash;
 mod sql_lex_hints;

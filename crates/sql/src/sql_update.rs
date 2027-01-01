@@ -412,7 +412,7 @@ impl TableUpdate {
         process_triggers(cx.thd, &mut cx.tables[self.table], event, EnumActionTiming::After, true)
     }
 
-    /// `false`: a constraint keeps the row from being written, and IGNORE goes on.
+    /// `false`: a constraint or a key keeps the row from being written, and IGNORE goes on.
     fn write_changed_row(&self, cx: &mut EvalContext, counts: &mut Counts) -> Result<bool, Reported> {
         if !view_check_option(cx, self.check_option.as_ref())? {
             return Ok(false);
@@ -424,7 +424,11 @@ impl TableUpdate {
         match table.ha_update_row(cx.thd) {
             Ok(()) => counts.updated += 1,
             Err(HaError::RECORD_IS_THE_SAME) => {}
-            Err(error) => print_error(cx.thd, table, Err(error))?,
+            Err(error) => {
+                print_error(cx.thd, table, Err(error))?;
+                cx.thd.check_error()?;
+                return Ok(false);
+            }
         }
         cx.thd.check_error()?;
         Ok(true)

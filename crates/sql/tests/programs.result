@@ -288,3 +288,135 @@ row_count()
 ERROR 1347 (HY000) at line 178: 'programs.v' is not BASE TABLE
 ERROR 1054 (42S22) at line 179: Unknown column 'into_nothing' in 'field list'
 ERROR 1360 (HY000) at line 180: Trigger does not exist
+count(*)	max(a)	max(b)
+5	5	20
+a
+5
+1
+a	b
+1	1
+2	20
+3	10
+4	20
+5	5
+11	10
+12	17
+13	19
+14	21
+15	23
+count(*)
+7
+ERROR 1100 (HY000) at line 206: Table 'u' was not locked with LOCK TABLES
+ERROR 1099 (HY000) at line 207: Table 't' was locked with a READ lock and can't be updated
+oftmp()
+0
+ERROR 1137 (HY000) at line 213: Can't reopen table: 'tmp'
+ERROR 1137 (HY000) at line 215: Can't reopen table: 'tmp'
+View	Create View	character_set_client	collation_connection
+v	CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `v` AS select `maxa`() AS `m`,`t`.`a` AS `a` from `t`	utf8mb4	utf8mb4_0900_ai_ci
+m	a
+20	1
+ERROR 1356 (HY000) at line 220: View 'programs.v' references invalid table(s) or column(s) or function(s) or definer/invoker of view lack rights to use them
+ERROR 1305 (42000) at line 221: FUNCTION programs.maxa does not exist
+x
+127
+Level	Code	Message
+Warning	1264	Out of range value for column 'x' at row 1
+ERROR 1264 (22003) at line 227: Out of range value for column 'narrow(1000)' at row 1
+ERROR 1415 (0A000) at line 232: Not allowed to return a result set from a function
+ERROR 1422 (HY000) at line 233: Explicit or implicit commit is not allowed in stored function or trigger.
+ERROR 1414 (42000) at line 238: OUT or INOUT argument 1 for routine programs.sets is not a variable or NEW pseudo-variable in BEFORE trigger
+a	b
+40	7
+40	7
+ERROR 1049 (42000) at line 242: Unknown database 'other'
+ERROR 1049 (42000) at line 243: Unknown database 'other'
+ERROR 1351 (HY000) at line 245: View's SELECT contains a variable or parameter
+ERROR 1351 (HY000) at line 246: View's SELECT contains a variable or parameter
+ERROR 1295 (HY000) at line 247: This command is not supported in the prepared statement protocol yet
+ERROR 1295 (HY000) at line 248: This command is not supported in the prepared statement protocol yet
+ERROR 1318 (42000) at line 249: Incorrect number of arguments for FUNCTION programs.narrow; expected 1, got 0
+ERROR 1318 (42000) at line 250: Incorrect number of arguments for FUNCTION programs.narrow; expected 1, got 2
+statement_digest('SELECT 1')	statement_digest_text('SELECT 1')
+d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+statement_digest('SELECT 1, 2, -3, NULL, ''a'' FROM t')	statement_digest_text('SELECT 1, 2, -3, NULL, ''a'' FROM t')
+6d5abfa9693a459ccc455d1ce8c919b57d7d2aa466a3cd4d02503e46557e6f3c	SELECT ?, ... FROM `t`
+statement_digest('SELECT a-1, -1, - -1, a + -1.5, (-1), (a-1) FROM t1 ORDER BY 1, b, 2 DESC')	statement_digest_text('SELECT a-1, -1, - -1, a + -1.5, (-1), (a-1) FROM t1 ORDER BY 1, b, 2 DESC')
+cbd9b16e4aed5f9415b32a9d4f585a0888413e929483bc7f21072e9dc6708459	SELECT `a` - ?, ... , `a` + ? , (?) , ( `a` - ? ) FROM `t1` ORDER BY 1 , `b` , 2 DESC
+statement_digest('SELECT a FROM t1 WHERE a IN (1, 2, 3) AND b IN (4) AND (a,b) IN ((1,2),(3,4)) GROUP BY 1 WITH ROLLUP')	statement_digest_text('SELECT a FROM t1 WHERE a IN (1, 2, 3) AND b IN (4) AND (a,b) IN ((1,2),(3,4)) GROUP BY 1 WITH ROLLUP')
+8d477f2151ea76ba9d6dc5395acfdbb502b44201a87fd784d35aa3e87a51e170	SELECT `a` FROM `t1` WHERE `a` IN (...) AND `b` IN (...) AND ( `a` , `b` ) IN ( (...) /* , ... */ ) GROUP BY 1 WITH ROLLUP
+statement_digest('SELECT a FROM t GROUP BY ROLLUP(1)')	statement_digest_text('SELECT a FROM t GROUP BY ROLLUP(1)')
+ad08fffd6484fd6bf22a5bd994b34a056be464d770bec95bf6d4df972f10c6da	SELECT `a` FROM `t` GROUP BY ROLLUP ( 1 )
+statement_digest('INSERT INTO t1 VALUES (1), (2), (3)')	statement_digest_text('INSERT INTO t1 VALUES (1), (2), (3)')
+09c41a6d6775695a1cc75b4c47560944db5cacbdaf1d9718c564c3181817d959	INSERT INTO `t1` VALUES (?) /* , ... */
+statement_digest('INSERT INTO t1 VALUES (1,2), (3,4), (5,6)')	statement_digest_text('INSERT INTO t1 VALUES (1,2), (3,4), (5,6)')
+86753161d3b85933caf2d7f038458c903165e6114b26ee4812a817f617c79296	INSERT INTO `t1` VALUES (...) /* , ... */
+statement_digest('INSERT INTO t1 VALUES (1,a), (3,4)')	statement_digest_text('INSERT INTO t1 VALUES (1,a), (3,4)')
+719a26d87ed339342473c4c7eeb31b98f25151b4598a4a466c7574cea9f6fac4	INSERT INTO `t1` VALUES ( ? , `a` ) , (...)
+statement_digest('SELECT /*+ NO_BKA(t1@qb) MAX_EXECUTION_TIME(100) SET_VAR(sort_buffer_size = 16M) QB_NAME(`a b`) */ * FROM t1')	statement_digest_text('SELECT /*+ NO_BKA(t1@qb) MAX_EXECUTION_TIME(100) SET_VAR(sort_buffer_size = 16M) QB_NAME(`a b`) */ * FROM t1')
+12040d8687907bfb62b063ca0b5136aef9f0c220f3b03a34e85e003dc8ab245e	SELECT /*+ NO_BKA ( `t1`@`qb` ) MAX_EXECUTION_TIME (?) SET_VAR ( `sort_buffer_size` = ? ) QB_NAME ( `a b` ) */ * FROM `t1`
+statement_digest('SELECT /*+ */ 1')	statement_digest_text('SELECT /*+ */ 1')
+d1b44b0c19af710b5a679907e284acd2ddc285201794bc69a2389d77baedddae	SELECT ?
+statement_digest('SELECT `a``b`, "x", @v, @@global.max_connections, 0x12, b''1'', 1.5e3, 12345678901234567890')	statement_digest_text('SELECT `a``b`, "x", @v, @@global.max_connections, 0x12, b''1'', 1.5e3, 12345678901234567890')
+f8c40d35e751ca4429f88a7c9f913338a4710e3f2a134fd23db39b2ab8a48769	SELECT `a`b` , ? , @? , @@GLOBAL . `max_connections` , ?, ...
+statement_digest('CREATE USER u@localhost IDENTIFIED BY ''x''')	statement_digest_text('CREATE USER u@localhost IDENTIFIED BY ''x''')
+2ae88fbf461038f55ff5033ddd817664bff5a2e84b6c386e38ac036183fb5258	CREATE SYSTEM_USER `u` @? IDENTIFIED BY ?
+statement_digest('SELECT !a || b && c <> d != e FROM t')	statement_digest_text('SELECT !a || b && c <> d != e FROM t')
+f3daf56007a6066052e9f1b62d5aa9b14c6dbed6c773a30124c719b2babef532	SELECT ! `a` || `b` && `c` != `d` != `e` FROM `t`
+statement_digest('SELECT CASE a WHEN 1 THEN -1 ELSE +2 END, INTERVAL(1,2,3) FROM t;')	statement_digest_text('SELECT CASE a WHEN 1 THEN -1 ELSE +2 END, INTERVAL(1,2,3) FROM t;')
+cd8d035ba96f9824a3408b9ed86ece15604e0d9c4893a1e1fb4a4167a7222ac4	SELECT CASE `a` WHEN ? THEN ? ELSE ? END , INTERVAL (...) FROM `t`
+ERROR 3676 (HY000) at line 265: Could not parse argument to digest function: "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ', 20' at line 1".
+statement_digest('SELECT a -> ''$.x'', a ->> ''$.y'' FROM t')	statement_digest_text('SELECT a -> ''$.x'', a ->> ''$.y'' FROM t')
+41d843f332778d89c477d6694500734cf633e13ec94f1934a004e2f5c83abd34	SELECT `a` -> ? , `a` ->> ? FROM `t`
+ERROR 3676 (HY000) at line 267: Could not parse argument to digest function: "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '? FROM t' at line 1".
+statement_digest('CREATE PROCEDURE p() BEGIN DECLARE x INT DEFAULT -1; SET x := 1; END')	statement_digest_text('CREATE PROCEDURE p() BEGIN DECLARE x INT DEFAULT -1; SET x := 1; END')
+bfe2d6f4917670557cd795fae8ed6e290cbce822834280e847cdd589e6fc97e9	CREATE PROCEDURE `p` ( ) BEGIN DECLARE `x` INTEGER DEFAULT ? ; SET `x` := ? ; END
+statement_digest('WITH c AS (SELECT 1) SELECT * FROM c')	statement_digest_text('WITH c AS (SELECT 1) SELECT * FROM c')
+f91ee66be6ca1d41a3ca43ac1bd9b1828adf740750d460097f7c25d1af5da086	WITH `c` AS ( SELECT ? ) SELECT * FROM `c`
+statement_digest('SELECT sum(a) OVER (PARTITION BY 1 ORDER BY 2) FROM t')	statement_digest_text('SELECT sum(a) OVER (PARTITION BY 1 ORDER BY 2) FROM t')
+76dc8a9c43cf52e18dd5d9e04853e22720cea8a5b666e11dbfb9ed04cefdd883	SELECT SUM ( `a` ) OVER ( PARTITION BY 1 ORDER BY 2 ) FROM `t`
+statement_digest('SELECT a FROM t ORDER BY 99999999999')	statement_digest_text('SELECT a FROM t ORDER BY 99999999999')
+967b189a2a5cc121c4d3d0a7b286480799e1a87ab3c396d72344b2939332faf9	SELECT `a` FROM `t` ORDER BY ?
+statement_digest('SELECT äöü, `日本` FROM t')	statement_digest_text('SELECT äöü, `日本` FROM t')
+85ea8c2f0d1223b8fb0d0b5fa4cdb391f0833a3b94d4517fe69d09177ca083a5	SELECT `äöü` , `日本` FROM `t`
+ERROR 3676 (HY000) at line 273: Could not parse argument to digest function: "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'selec 1' at line 1".
+ERROR 3677 (HY000) at line 274: Could not parse argument to digest function.
+statement_digest(null)
+NULL
+ERROR 3676 (HY000) at line 276: Could not parse argument to digest function: "Query was empty".
+ERROR 3987 (HY000) at line 277: The function statement_digest_text does not support the character set 'binary'.
+ERROR 1582 (42000) at line 278: Incorrect parameter count in the call to native function 'statement_digest'
+Event	sql_mode	time_zone	Create Event	character_set_client	collation_connection	Database Collation
+e1	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	SYSTEM	CREATE DEFINER=`root`@`%` EVENT `e1` ON SCHEDULE EVERY '1:30' HOUR_MINUTE STARTS '2037-01-01 00:00:00' ENDS '2037-06-01 12:00:00' ON COMPLETION NOT PRESERVE ENABLE COMMENT 'it''s' DO set @a = 1	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci
+ERROR 1537 (HY000) at line 284: Event 'e1' already exists
+Level	Code	Message
+Note	1537	Event 'e1' already exists
+Event	sql_mode	time_zone	Create Event	character_set_client	collation_connection	Database Collation
+e2	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	SYSTEM	CREATE DEFINER=`root`@`%` EVENT `e2` ON SCHEDULE EVERY '1:30' HOUR_MINUTE STARTS '2037-01-01 00:00:00' ENDS '2037-06-01 12:00:00' ON COMPLETION PRESERVE DISABLE COMMENT 'it''s' DO set @a = 1	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci
+Event	sql_mode	time_zone	Create Event	character_set_client	collation_connection	Database Collation
+e2	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	SYSTEM	CREATE DEFINER=`root`@`%` EVENT `e2` ON SCHEDULE AT '2037-02-03 04:05:06' ON COMPLETION PRESERVE DISABLE COMMENT 'it''s' DO begin select 1; select 2; end	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci
+ERROR 1551 (HY000) at line 291: Same old and new event name
+ERROR 1049 (42000) at line 292: Unknown database 'nosuchdb'
+ERROR 1539 (HY000) at line 293: Unknown event 'e9'
+ERROR 1543 (HY000) at line 294: ENDS is either invalid or before STARTS
+Event	sql_mode	time_zone	Create Event	character_set_client	collation_connection	Database Collation
+e2	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	SYSTEM	CREATE DEFINER=`root`@`%` EVENT `e2` ON SCHEDULE EVERY 2 QUARTER STARTS '2037-01-01 00:00:00' ON COMPLETION PRESERVE ENABLE DO begin select 1; select 2; end	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci
+Level	Code	Message
+Note	1588	Event execution time is in the past and ON COMPLETION NOT PRESERVE is set. The event was dropped immediately after creation.
+ERROR 1539 (HY000) at line 299: Unknown event 'past'
+Level	Code	Message
+Note	1544	Event execution time is in the past. Event has been disabled
+Event	sql_mode	time_zone	Create Event	character_set_client	collation_connection	Database Collation
+past	ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION	SYSTEM	CREATE DEFINER=`root`@`%` EVENT `past` ON SCHEDULE AT '2001-01-01 00:00:00' ON COMPLETION PRESERVE DISABLE DO set @a = 1	utf8mb4	utf8mb4_0900_ai_ci	utf8mb4_0900_ai_ci
+ERROR 1235 (42000) at line 303: This version of MySQL doesn't yet support 'MICROSECOND'
+ERROR 1542 (HY000) at line 304: INTERVAL is either not positive or too big
+ERROR 1542 (HY000) at line 305: INTERVAL is either not positive or too big
+ERROR 1525 (HY000) at line 306: Incorrect AT value: 'NULL'
+ERROR 1525 (HY000) at line 307: Incorrect AT value: 'never'
+ERROR 1235 (42000) at line 309: This version of MySQL doesn't yet support 'Event schedule expressions which contain subqueries or stored function calls'
+ERROR 1543 (HY000) at line 311: ENDS is either invalid or before STARTS
+ERROR 1064 (42000) at line 312: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+ERROR 1192 (HY000) at line 315: Can't execute the given command because you have active locked tables or an active transaction
+Level	Code	Message
+Note	1305	Event bad does not exist
+ERROR 1539 (HY000) at line 320: Unknown event 'bad'

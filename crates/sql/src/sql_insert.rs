@@ -94,6 +94,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
     let mut duplicates = Duplicates::Error;
     if tree.is_replace {
         duplicates = Duplicates::Replace;
+        r.lex.replaces = true;
     } else {
         r.lex.ignore = tree.ignore;
     }
@@ -149,6 +150,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
     let (mut update_field_list, mut update_value_list) = (Vec::new(), Vec::new());
     if let Some(update) = tree.opt_on_duplicate {
         duplicates = Duplicates::Update;
+        r.lex.on_duplicate_update = true;
         let t = &mut r.lex[table];
         if t.lock_type == ThrLockType::WriteConcurrentDefault {
             t.lock_type = ThrLockType::WriteDefault;
@@ -1014,6 +1016,12 @@ impl InsertTarget {
         Ok(optype == OperationType::Insert
             || !records_are_comparable(table)
             || compare_records(table, self.fixed_length))
+    }
+
+    /// Of `fill_record_n_invoke_before_triggers`, for a row whose columns have their values.
+    pub fn invoke_before_insert_triggers(&self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let (event, before) = (EnumEventType::Insert, EnumActionTiming::Before);
+        process_triggers(cx.thd, &mut cx.tables[self.id], event, before, true)
     }
 
     /// `write_record`

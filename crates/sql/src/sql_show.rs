@@ -81,6 +81,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::CreateView(table) => show_create(command, &table, true),
         PtShow::CreateProcedure(name) => sp::show_create_routine(command, EnumSpType::Procedure, &name),
         PtShow::CreateFunction(name) => sp::show_create_routine(command, EnumSpType::Function, &name),
+        PtShow::CreateEvent(name) => crate::events::show_create_event(command, &name),
         PtShow::CreateTrigger(name) => sql_trigger::show_create_trigger(command, &name),
         PtShow::CreateDatabase { if_not_exists, name } => show_create_database(command, &name, if_not_exists),
         PtShow::CreateUser(user) => crate::auth::show_create_user(command, &user),
@@ -160,12 +161,11 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         }
         PtShow::OpenTables { opt_db, wild_or_where } => {
             let names = [
-                ("`Table`", "Table"),
                 ("`Database`", "Database"),
+                ("`Table`", "Table"),
                 ("In_use", "In_use"),
                 ("Name_locked", "Name_locked"),
             ];
-            let names = [names[0], names[1], names[2], names[3]];
             let db = opt_db.map(|db| format!("`Database` = '{}'", String::from_utf8_lossy(&db).replace('\'', "''")));
             let conditions = db.into_iter().collect();
             info::show_state(

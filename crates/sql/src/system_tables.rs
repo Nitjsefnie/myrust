@@ -84,9 +84,13 @@ fn statements(text: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// `create_native` asks here for a function that `item` does not have.
+pub(crate) fn make_function(name: &str) -> Option<Box<dyn item::FuncImpl>> {
+    crate::statement_digest::make(name).or_else(|| functions::make(name))
+}
+
 /// With `initialize` the tables and views are made, which stay in the dictionary.
 pub fn init(initialize: bool) {
-    let _ = item::item_create::INTERNAL_FUNCTIONS.set(functions::make);
     handler::ha_install_engine(Arc::new(perfschema::INFORMATION_SCHEMA));
     perfschema::init();
     state::init();

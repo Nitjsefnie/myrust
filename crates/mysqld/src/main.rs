@@ -88,7 +88,14 @@ impl ServerHooks for Hooks {
     }
 
     fn init_grant_tables(&self, no_acl: bool) -> Result<(), Logged> {
-        sql::auth::acl_init(no_acl)
+        sql::auth::acl_init(no_acl)?;
+        // What went wrong is in the log; the server starts without events then.
+        let _ = sql::events::init(no_acl);
+        Ok(())
+    }
+
+    fn end_background_sessions(&self) {
+        sql::events::deinit();
     }
 
     fn script(&self, script: SystemScript) -> &'static [u8] {

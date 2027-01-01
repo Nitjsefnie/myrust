@@ -479,6 +479,13 @@ pub fn check_routine_access(
     Err(thd.my_error(ER_PROCACCESS_DENIED_ERROR, &args))
 }
 
+/// `check_routine_access` with `no_errors`
+pub fn may_access_routine(thd: &Thd, want: u64, db: &[u8], name: &[u8], kind: RoutineType) -> bool {
+    let ctx = &thd.security_ctx;
+    let found = may_access(thd, want, CheckDb::Name(db), false).unwrap_or(0);
+    want & !ctx.master_access_on(db) & !found & !routine_grant(ctx, db, name, kind) == 0
+}
+
 /// `has_full_view_routine_access`: may see its text.
 pub fn has_full_view_routine_access(ctx: &SecurityContext, db: &[u8], definer: &AuthId) -> bool {
     ctx.check_access_on(SELECT_ACL, db) || ctx.has_global_grant("SHOW_ROUTINE") || is_priv_user(ctx, definer)

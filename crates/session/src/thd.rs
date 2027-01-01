@@ -286,6 +286,9 @@ pub struct Thd {
     pub is_insert: bool,
     /// `thd_in_lock_tables`: LOCK TABLES is running.
     pub in_lock_tables: bool,
+    /// `locked_tables_mode`: LTM_LOCK_TABLES, LTM_PRELOCKED
+    pub under_lock_tables: bool,
+    pub prelocked: bool,
     /// `get_transaction()->cannot_safely_rollback(STMT)`: the statement has changed a table without transactions.
     pub cannot_safely_rollback_stmt: bool,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
@@ -391,6 +394,8 @@ impl Thd {
             is_ignore: false,
             is_insert: false,
             in_lock_tables: false,
+            under_lock_tables: false,
+            prelocked: false,
             cannot_safely_rollback_stmt: false,
             strict_error_handler: false,
             client_capabilities: 0,

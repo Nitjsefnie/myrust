@@ -16,7 +16,7 @@ use crate::value_generator::StatementItems;
 use dd::DictionaryClient;
 use errors::*;
 use handler::*;
-use item::{ItemId, ItemKind, Items, OpenTables, Sumfunctype, TableId};
+use item::{ItemId, ItemKind, Items, OpenTables, SpFrame, Sumfunctype, TableId};
 use mysys::my_decimal::{my_decimal_length_to_precision, my_decimal_precision_to_length};
 use parser::{OnDuplicate, QueryExpressionBody};
 use query::{Lex, ParseContext, Resolver, TableRef};
@@ -427,6 +427,12 @@ fn generate_create_field(r: &mut Resolver, item: ItemId) -> Result<CreateField, 
             } else {
                 from_item(r, item)
             }
+        }
+        ItemKind::TriggerField { field_index, .. } => {
+            let frame = SpFrame::of(r.thd).expect("a trigger runs");
+            let (share, _) = frame.trigger.as_ref().expect("a trigger runs");
+            of_column = Some((share.clone(), *field_index));
+            from_field(r.thd, &share.fields[*field_index as usize], &name, base.nullable)?
         }
         ItemKind::Func(_) if !is_direct && r.items[item].result_type() == ItemResult::String => {
             from_field_type(r, item, false)

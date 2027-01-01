@@ -25,6 +25,8 @@ pub struct HintScanner<'l, 'a> {
     text: &'a [u8],
     ptr: usize,
     prev_token: u32,
+    /// A hint was read in this comment.
+    has_hints: bool,
     /// `raw_yytext`: where the token begins, its quote included.
     raw_yytext: usize,
     /// `yytext`, `yyleng`
@@ -52,6 +54,7 @@ pub(crate) fn parse_hints(lip: &mut LexInputStream<'_>, start: usize) -> Option<
         text: lip.text(),
         ptr: start + 3,
         prev_token: 0,
+        has_hints: false,
         raw_yytext: start + 3,
         yytext: start + 3,
         yyleng: 0,
@@ -83,6 +86,7 @@ impl HintScanner<'_, '_> {
     fn lex(&mut self) -> Result<(u32, Value, Pos), Reported> {
         self.converted = None;
         self.prev_token = self.scan();
+        self.add_hint_token_digest();
         let value = match self.prev_token {
             y::HINT_ARG_IDENT
             | y::HINT_ARG_NUMBER
@@ -97,6 +101,17 @@ impl HintScanner<'_, '_> {
             _ => Value::None,
         };
         Ok((self.prev_token, value, Pos::default()))
+    }
+
+    fn add_hint_token_digest(&mut self) {
+        let is_before_at = self.peek_class() == HintChar::At;
+        let Some(mut digest) = self.lip.digest.take() else {
+            return;
+        };
+        let name = self.converted.as_deref().unwrap_or_else(|| self.token());
+        digest.add_hint_token(self.prev_token, name, !self.has_hints, is_before_at);
+        self.has_hints |= !matches!(self.prev_token, 0 | y::HINT_ERROR | y::HINT_CLOSE);
+        self.lip.digest = Some(digest);
     }
 
     fn token(&self) -> &[u8] {

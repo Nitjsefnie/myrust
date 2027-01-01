@@ -180,3 +180,144 @@ create view v2 as select into_nothing from t$$
 show create trigger nosuch$$
 drop table t, u$$
 drop database programs$$
+create database programs$$
+use programs$$
+create table t (a int, b int) engine=memory$$
+create table u (a tinyint) engine=memory$$
+insert into t values (1, 10), (2, 20)$$
+create function maxa() returns int reads sql data return (select max(a) from t)$$
+create function addu(n int) returns int deterministic modifies sql data begin insert into u values (n); return n; end$$
+create function narrow(n int) returns tinyint deterministic return n$$
+insert into t select a + maxa(), b from t$$
+insert into t values (maxa() + 1, addu(5))$$
+update t set b = addu(a) where a = 1$$
+select count(*), max(a), max(b) from t$$
+select * from u$$
+create trigger tbi before insert on t for each row set new.b = (select count(*) from t) + maxa()$$
+insert into t (a) select a + 10 from t$$
+select * from t order by a$$
+create trigger tad after delete on t for each row insert into u values (old.a)$$
+lock tables t write$$
+delete from t where a > 10$$
+select count(*) from u$$
+insert into t values (20, 1)$$
+unlock tables$$
+lock tables t read$$
+select a from u$$
+drop trigger tad$$
+unlock tables$$
+drop trigger tad$$
+create temporary table tmp (a int) engine=memory$$
+create function oftmp() returns int reads sql data return (select count(*) from tmp)$$
+select oftmp()$$
+select oftmp() from tmp$$
+create function dropstmp() returns int deterministic modifies sql data begin drop temporary table tmp; return 1; end$$
+insert into tmp values (dropstmp())$$
+create view v as select maxa() m, a from t$$
+show create view v$$
+select * from v where a = 1$$
+drop function maxa$$
+select * from v$$
+insert into t values (30, 30)$$
+set sql_mode = ''$$
+create function narrow2(n int) returns tinyint deterministic return n$$
+select narrow2(1000) as x$$
+show warnings$$
+set sql_mode = default$$
+select narrow(1000)$$
+create procedure prows() select 1$$
+create procedure ddl() create table w (a int)$$
+create function frow() returns int reads sql data begin call prows(); return 1; end$$
+create function fddl() returns int deterministic modifies sql data begin call ddl(); return 1; end$$
+select frow()$$
+select fddl()$$
+create procedure sets(out x int) set x = 7$$
+drop trigger tbi$$
+create trigger tbi before insert on t for each row call sets(new.b)$$
+create trigger tai after insert on t for each row call sets(new.b)$$
+insert into t values (40, 40)$$
+drop trigger tai$$
+insert into t values (40, 40)$$
+select * from t where a = 40$$
+create trigger other.x before insert on t for each row set @a = 1$$
+show create trigger other.x$$
+drop trigger if exists other.x$$
+create procedure badview() create view w as select @a$$
+create procedure badview(x int) create view w as select x$$
+prepare s from 'create procedure p() select 1'$$
+prepare s from 'signal sqlstate "45000"'$$
+select narrow(), 1$$
+select narrow(1, 2)$$
+select statement_digest('SELECT 1'), statement_digest_text('SELECT 1')$$
+select statement_digest('SELECT 1, 2, -3, NULL, ''a'' FROM t'), statement_digest_text('SELECT 1, 2, -3, NULL, ''a'' FROM t')$$
+select statement_digest('SELECT a-1, -1, - -1, a + -1.5, (-1), (a-1) FROM t1 ORDER BY 1, b, 2 DESC'), statement_digest_text('SELECT a-1, -1, - -1, a + -1.5, (-1), (a-1) FROM t1 ORDER BY 1, b, 2 DESC')$$
+select statement_digest('SELECT a FROM t1 WHERE a IN (1, 2, 3) AND b IN (4) AND (a,b) IN ((1,2),(3,4)) GROUP BY 1 WITH ROLLUP'), statement_digest_text('SELECT a FROM t1 WHERE a IN (1, 2, 3) AND b IN (4) AND (a,b) IN ((1,2),(3,4)) GROUP BY 1 WITH ROLLUP')$$
+select statement_digest('SELECT a FROM t GROUP BY ROLLUP(1)'), statement_digest_text('SELECT a FROM t GROUP BY ROLLUP(1)')$$
+select statement_digest('INSERT INTO t1 VALUES (1), (2), (3)'), statement_digest_text('INSERT INTO t1 VALUES (1), (2), (3)')$$
+select statement_digest('INSERT INTO t1 VALUES (1,2), (3,4), (5,6)'), statement_digest_text('INSERT INTO t1 VALUES (1,2), (3,4), (5,6)')$$
+select statement_digest('INSERT INTO t1 VALUES (1,a), (3,4)'), statement_digest_text('INSERT INTO t1 VALUES (1,a), (3,4)')$$
+select statement_digest('SELECT /*+ NO_BKA(t1@qb) MAX_EXECUTION_TIME(100) SET_VAR(sort_buffer_size = 16M) QB_NAME(`a b`) */ * FROM t1'), statement_digest_text('SELECT /*+ NO_BKA(t1@qb) MAX_EXECUTION_TIME(100) SET_VAR(sort_buffer_size = 16M) QB_NAME(`a b`) */ * FROM t1')$$
+select statement_digest('SELECT /*+ */ 1'), statement_digest_text('SELECT /*+ */ 1')$$
+select statement_digest('SELECT `a``b`, "x", @v, @@global.max_connections, 0x12, b''1'', 1.5e3, 12345678901234567890'), statement_digest_text('SELECT `a``b`, "x", @v, @@global.max_connections, 0x12, b''1'', 1.5e3, 12345678901234567890')$$
+select statement_digest('CREATE USER u@localhost IDENTIFIED BY ''x'''), statement_digest_text('CREATE USER u@localhost IDENTIFIED BY ''x''')$$
+select statement_digest('SELECT !a || b && c <> d != e FROM t'), statement_digest_text('SELECT !a || b && c <> d != e FROM t')$$
+select statement_digest('SELECT CASE a WHEN 1 THEN -1 ELSE +2 END, INTERVAL(1,2,3) FROM t;'), statement_digest_text('SELECT CASE a WHEN 1 THEN -1 ELSE +2 END, INTERVAL(1,2,3) FROM t;')$$
+select statement_digest('UPDATE t SET a = NULL, b = 1 WHERE c IS NULL LIMIT 10, 20'), statement_digest_text('UPDATE t SET a = NULL, b = 1 WHERE c IS NULL LIMIT 10, 20')$$
+select statement_digest('SELECT a -> ''$.x'', a ->> ''$.y'' FROM t'), statement_digest_text('SELECT a -> ''$.x'', a ->> ''$.y'' FROM t')$$
+select statement_digest('SELECT date''2000-01-01'', _latin1''a'', N''b'', ? FROM t'), statement_digest_text('SELECT date''2000-01-01'', _latin1''a'', N''b'', ? FROM t')$$
+select statement_digest('CREATE PROCEDURE p() BEGIN DECLARE x INT DEFAULT -1; SET x := 1; END'), statement_digest_text('CREATE PROCEDURE p() BEGIN DECLARE x INT DEFAULT -1; SET x := 1; END')$$
+select statement_digest('WITH c AS (SELECT 1) SELECT * FROM c'), statement_digest_text('WITH c AS (SELECT 1) SELECT * FROM c')$$
+select statement_digest('SELECT sum(a) OVER (PARTITION BY 1 ORDER BY 2) FROM t'), statement_digest_text('SELECT sum(a) OVER (PARTITION BY 1 ORDER BY 2) FROM t')$$
+select statement_digest('SELECT a FROM t ORDER BY 99999999999'), statement_digest_text('SELECT a FROM t ORDER BY 99999999999')$$
+select statement_digest('SELECT äöü, `日本` FROM t'), statement_digest_text('SELECT äöü, `日本` FROM t')$$
+select statement_digest('selec 1')$$
+select statement_digest_text(concat('selec', ' 1'))$$
+select statement_digest(null)$$
+select statement_digest('')$$
+select statement_digest_text(_binary'select 1')$$
+select statement_digest()$$
+drop database programs$$
+create database programs$$
+use programs$$
+create event e1 on schedule every '1:30' hour_minute starts '2037-01-01 00:00:00' ends '2037-06-01 12:00:00' comment 'it''s' do set @a = 1$$
+show create event e1$$
+create event e1 on schedule every 1 day do set @a = 1$$
+create event if not exists e1 on schedule every 1 day do set @a = 1$$
+show warnings$$
+alter event e1 on completion preserve rename to e2 disable$$
+show create event e2$$
+alter event e2 on schedule at '2037-02-03 04:05:06' do begin select 1; select 2; end$$
+show create event e2$$
+alter event e2 rename to E2$$
+alter event e2 rename to nosuchdb.e2$$
+alter event e9 disable$$
+alter event e2 on schedule every 2 week starts '2037-01-01' ends '2036-01-01'$$
+alter event e2 on schedule every 2 quarter starts '2037-01-01' enable comment ''$$
+show create event e2$$
+create event past on schedule at '2001-01-01 00:00:00' do set @a = 1$$
+show warnings$$
+show create event past$$
+create event past on schedule at '2001-01-01 00:00:00' on completion preserve do set @a = 1$$
+show warnings$$
+show create event past$$
+create event bad on schedule every 5 microsecond do set @a = 1$$
+create event bad on schedule every -5 minute do set @a = 1$$
+create event bad on schedule every 0 minute do set @a = 1$$
+create event bad on schedule at null do set @a = 1$$
+create event bad on schedule at 'never' do set @a = 1$$
+create event sub on schedule every (select 1) minute do set @a = 1$$
+create event bad on schedule every (select max(a) from nosuch) minute do set @a = 1$$
+drop event sub$$
+create event bad on schedule every 1 day starts '2037-01-01' ends '2037-01-01' do set @a = 1$$
+create event bad on schedule every 1 day do select nosuch(1, 2$$
+create table t (a int) engine=memory$$
+lock tables t read$$
+create event bad on schedule every 1 day do set @a = 1$$
+unlock tables$$
+drop event if exists bad$$
+drop event if exists bad$$
+show warnings$$
+drop event bad$$
+drop event e2$$
+drop event past$$
+drop database programs$$

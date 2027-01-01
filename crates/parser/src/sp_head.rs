@@ -155,16 +155,11 @@ impl SpHead {
 
     /// `is_not_allowed_in_function`
     fn check_allowed_in_function(&self, place: &str) -> Result<()> {
-        let has = |flag| self.flags & flag != 0;
-        Err(match () {
-            _ if has(SP_CONTAINS_DYNAMIC_SQL) => reported!(ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, "Dynamic SQL"),
-            _ if has(SP_MULTI_RESULTS) => reported!(ER_SP_NO_RETSET, place),
-            _ if has(SP_HAS_SET_AUTOCOMMIT_STMT) => reported!(ER_SP_CANT_SET_AUTOCOMMIT),
-            _ if has(SP_HAS_COMMIT_OR_ROLLBACK) => reported!(ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG),
-            _ if has(SP_HAS_SQLCOM_RESET) => reported!(ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, "RESET"),
-            _ if has(SP_HAS_SQLCOM_FLUSH) => reported!(ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, "FLUSH"),
-            _ => return Ok(()),
-        })
+        match not_allowed_in_function(self.flags, place) {
+            None => Ok(()),
+            Some((code, None)) => Err(reported!(code)),
+            Some((code, Some(what))) => Err(reported!(code, what)),
+        }
     }
 }
 
@@ -559,6 +554,7 @@ impl Parser<'_> {
         self.replica_connection = Default::default();
         self.server_options = Default::default();
         self.has_query_tables = false;
+        self.stmt_start = self.lip.yylloc.raw.start;
     }
 
     /// The error of `make_cmd()` or `itemize()` that waited for the end of the statement or expression.
@@ -567,8 +563,10 @@ impl Parser<'_> {
     }
 
     /// `sp_proc_stmt_statement`
-    pub(crate) fn sp_statement(&mut self, pos: Pos, statement: Box<Statement>) -> Result<()> {
+    pub(crate) fn sp_statement(&mut self, mut pos: Pos, statement: Box<Statement>) -> Result<()> {
         self.raise_deferred()?;
+        // An empty rule at its front would count the space before it.
+        pos.raw.start = self.stmt_start;
         let sp = self.sp();
         sp.flags |= sp_get_flags_for_command(&statement);
         match *statement {

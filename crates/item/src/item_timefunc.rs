@@ -669,13 +669,13 @@ fn get_interval_info(text: &[u8], is_negative: &mut bool, count: usize, microsec
 }
 
 /// Why there is no interval.
-enum NoInterval {
+pub enum NoInterval {
     Null,
     Overflow,
 }
 
 /// `get_interval_value`
-fn get_interval_value(
+pub fn get_interval_value(
     cx: &mut EvalContext,
     arg: ItemId,
     int_type: IntervalType,

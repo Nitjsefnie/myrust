@@ -16,6 +16,7 @@ use crate::parse_tree_nodes::{PtSelectStmt, TableIdent};
 use crate::sp_name::SpName;
 use crate::sp_pcontext::{SpConditionValue, SpHandlerId, SpPcontextId, SpPcontexts};
 use crate::statement::Statement;
+use errors::*;
 use mysys::my_time::IntervalType;
 use strings::CharsetInfo;
 
@@ -418,4 +419,18 @@ pub enum DiagnosticsTarget {
     SpVar(u32),
     /// `@a`
     UserVar(LexString),
+}
+
+/// `is_not_allowed_in_function`: what a program with these `flags` may not do where no result set can be sent; the error and its argument.
+pub fn not_allowed_in_function(flags: u32, place: &str) -> Option<(u32, Option<&str>)> {
+    let has = |flag| flags & flag != 0;
+    Some(match () {
+        _ if has(SP_CONTAINS_DYNAMIC_SQL) => (ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, Some("Dynamic SQL")),
+        _ if has(SP_MULTI_RESULTS) => (ER_SP_NO_RETSET, Some(place)),
+        _ if has(SP_HAS_SET_AUTOCOMMIT_STMT) => (ER_SP_CANT_SET_AUTOCOMMIT, None),
+        _ if has(SP_HAS_COMMIT_OR_ROLLBACK) => (ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, None),
+        _ if has(SP_HAS_SQLCOM_RESET) => (ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, Some("RESET")),
+        _ if has(SP_HAS_SQLCOM_FLUSH) => (ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, Some("FLUSH")),
+        _ => return None,
+    })
 }

@@ -486,6 +486,7 @@ dependencies = [
  "protocol",
  "query",
  "session",
+ "sha2",
  "strings",
  "temptable",
 ]

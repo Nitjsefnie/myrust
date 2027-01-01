@@ -4,6 +4,7 @@
 //! Triggers: in the dictionary they are a part of their table; a session parses those of a table when a statement first needs them.
 
 use crate::lock::{lock_table_names, mdl_lock_schema};
+use crate::lock_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sp::{SubStatementState, append_definer, definer_of, invalid_part, new_trigger, sp_compile};
 use crate::sp_check::check_program;
@@ -13,12 +14,15 @@ use crate::sql_base::find_temporary_table;
 use crate::sql_parse::Command;
 use crate::table::{TableName, check_and_convert_db_name, table_name};
 use ::handler::{Table, TableShare};
+use auth::{check_table_access, check_valid_definer, may_access_table};
 use dd::{DictionaryClient, EnumActionTiming, EnumEventType, Trigger};
 use errors::*;
 use item::Printer;
-use parser::{CreateTrigger, SpName, TriggerEvent};
+use parser::{CreateTrigger, SpName, TableLock, TriggerEvent};
+use session::auth_acls::TRIGGER_ACL;
 use session::charset::CollationId;
-use session::{Reported, Severity, Slot, Thd};
+use session::security_ctx::AuthId;
+use session::{DiagnosticsArea, Reported, Severity, Slot, Thd};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -42,6 +46,31 @@ fn definitions(share: &TableShare) -> &[Trigger] {
 /// `has_triggers`
 pub fn has_triggers(share: &TableShare, event: EnumEventType) -> bool {
     definitions(share).iter().any(|trigger| trigger.event_type == event)
+}
+
+fn bit(event: EnumEventType) -> u8 {
+    1 << event as u8
+}
+
+/// The bit of an event in `trg_event_map`.
+pub const TRG_INSERT: u8 = 1 << EnumEventType::Insert as u8;
+pub const TRG_UPDATE: u8 = 1 << EnumEventType::Update as u8;
+pub const TRG_DELETE: u8 = 1 << EnumEventType::Delete as u8;
+
+pub fn has_triggers_of(share: &TableShare, trg_event_map: u8) -> bool {
+    definitions(share)
+        .iter()
+        .any(|trigger| bit(trigger.event_type) & trg_event_map != 0)
+}
+
+/// `add_tables_and_routines_for_triggers`: the programs that these events run.
+pub fn triggers_of_events(thd: &mut Thd, share: &TableShare, trg_event_map: u8) -> Result<Vec<Rc<SpHead>>, Reported> {
+    if !has_triggers_of(share, trg_event_map) {
+        return Ok(Vec::new());
+    }
+    let triggers = table_triggers(thd, share)?;
+    let wanted = triggers.iter().filter(|(event, ..)| bit(*event) & trg_event_map != 0);
+    Ok(wanted.map(|(_, _, sp)| sp.clone()).collect())
 }
 
 /// `create_full_trigger_definition`
@@ -88,7 +117,16 @@ fn table_triggers(thd: &mut Thd, share: &TableShare) -> Result<Rc<TableTriggers>
         let source = full_definition(thd, &share.table_name, trigger);
         let definer = (trigger.definer_user.clone(), trigger.definer_host.clone());
         let ctx = creation_ctx(trigger);
-        let sp = sp_compile(thd, &share.db, &source, trigger.sql_mode, ctx, definer)?;
+        thd.push_diagnostics_area(DiagnosticsArea::default());
+        let sp = sp_compile(thd, &share.db, &source, trigger.sql_mode, ctx, definer);
+        let da = thd.pop_diagnostics_area();
+        let Ok(sp) = sp else {
+            // `check_for_broken_triggers`
+            let why = da.error().map_or(&b""[..], |error| &error.message_text);
+            let args = [(&trigger.name).into(), why.into()];
+            let text = session::message(ER_ERROR_IN_TRIGGER_BODY, thd.message_language, &args);
+            return Err(thd.my_message(ER_PARSE_ERROR, text));
+        };
         list.push((trigger.event_type, trigger.action_timing, Rc::new(sp)));
     }
     let list = Rc::new(list);
@@ -121,7 +159,7 @@ pub fn process_triggers(
         } else {
             [second, first]
         };
-        let state = SubStatementState::reset(thd);
+        let state = SubStatementState::reset(thd, true);
         let ((_, rows), columns_set, done) = sp.execute_trigger(thd, (table.share.clone(), RefCell::new(rows)));
         state.restore(thd);
         let [new, old] = rows.into_inner();
@@ -168,16 +206,38 @@ fn same_name(a: &str, b: &[u8]) -> bool {
     system_charset_info.strnncoll(a.as_bytes(), b, false) == 0
 }
 
+/// Under LOCK TABLES the table has to be locked for writing; it is opened again after the change.
+fn with_closed_table<T>(
+    thd: &mut Thd,
+    change: impl FnOnce(&mut Thd, &mut Vec<TableLock>) -> Result<T, Reported>,
+) -> Result<T, Reported> {
+    let mut closed = Vec::new();
+    let done = change(thd, &mut closed);
+    lock_tables::reopen(thd, closed, &[]);
+    done
+}
+
+pub fn create_trigger(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, tree: CreateTrigger) -> Result<(), Reported> {
+    with_closed_table(thd, |thd, closed| create(thd, raw, cpp, tree, closed))
+}
+
+pub fn drop_trigger(thd: &mut Thd, if_exists: bool, name: &SpName) -> Result<(), Reported> {
+    with_closed_table(thd, |thd, closed| drop(thd, if_exists, name, closed))
+}
+
 /// `Sql_cmd_create_trigger::execute`, `Table_trigger_dispatcher::create_trigger`
-pub fn create_trigger(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateTrigger) -> Result<(), Reported> {
-    let db = match &create.name.db {
-        Some(_) => database_of(thd, &create.name)?,
-        None => match &create.table_ident.db {
-            Some(db) if thd.db().is_none() => text(db),
-            _ => database_of(thd, &create.name)?,
-        },
-    };
-    let table = table_name(thd, &create.table_ident)?;
+fn create(
+    thd: &mut Thd,
+    raw: &[u8],
+    cpp: Arc<[u8]>,
+    create: CreateTrigger,
+    closed: &mut Vec<TableLock>,
+) -> Result<(), Reported> {
+    let db = database_of(thd, &create.name)?;
+    // `LEX::copy_db_to`: a table without a database is of that of the trigger.
+    let mut table = create.table_ident.clone();
+    table.db.get_or_insert_with(|| db.as_str().into());
+    let table = table_name(thd, &table)?;
     let name = text(&create.name.name);
     if same_name("mysql", table.db.as_bytes()) {
         return Err(thd.my_error(ER_NO_TRIGGERS_ON_SYSTEM_SCHEMA, &[]));
@@ -185,8 +245,18 @@ pub fn create_trigger(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateT
     if find_temporary_table(thd, &table.db, &table.table_name).is_some() {
         return Err(thd.my_error(ER_TRG_ON_VIEW_OR_TEMP_TABLE, &[(&table.table_name).into()]));
     }
+    check_table_access(
+        thd,
+        TRIGGER_ACL,
+        table.db.as_bytes(),
+        table.table_name.as_bytes(),
+        false,
+    )?;
+    let definer = definer_of(thd, create.definer.as_deref());
+    check_valid_definer(thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
     mdl_lock_schema(thd, &table.db, MdlDuration::Transaction)?;
     let share = subject_table(thd, &table)?;
+    *closed = lock_tables::close_for_ddl(thd, vec![table.clone()])?;
     lock_table_names(thd, std::slice::from_ref(&table), true, false)?;
     lock_trigger(thd, &db, &name)?;
     if !table.db.eq_ignore_ascii_case(&db) {
@@ -208,7 +278,6 @@ pub fn create_trigger(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateT
         thd.my_ok(0, 0, b"");
         return Ok(());
     }
-    let definer = definer_of(thd, create.definer.as_deref());
     let (body, body_utf8) = (create.body.body.clone(), create.body.body_utf8.clone());
     let ctx = CreationCtx::of(thd);
     let sp = new_trigger(
@@ -219,6 +288,7 @@ pub fn create_trigger(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateT
         (Arc::from(raw), cpp),
         ctx,
         definer.clone(),
+        !create.is_before || create.event == TriggerEvent::Delete,
     )?;
     // The names of columns are looked for in the table.
     let empty = [share.new_record(), share.new_record()];
@@ -333,25 +403,45 @@ fn number_triggers(list: &mut [Trigger]) {
     }
 }
 
+/// `get_table_for_trigger`. `None`: there is no such trigger, which IF EXISTS allows.
+fn table_for_trigger(thd: &mut Thd, db: &str, name: &str, if_exists: bool) -> Result<Option<String>, Reported> {
+    let (code, of) = match DictionaryClient::acquire_schema(thd, db)? {
+        None => (ER_BAD_DB_ERROR, None),
+        Some(schema) => {
+            let of = DictionaryClient::get_table_name_by_trigger_name(thd, schema.id, name)?;
+            (ER_TRG_DOES_NOT_EXIST, of)
+        }
+    };
+    if of.is_none() {
+        let args = [db.into()];
+        let args = if code == ER_BAD_DB_ERROR { &args[..] } else { &[] };
+        if !if_exists {
+            return Err(thd.my_error(code, args));
+        }
+        thd.push_warning(Severity::Note, code, args);
+    }
+    Ok(of)
+}
+
 /// `Sql_cmd_drop_trigger::execute`
-pub fn drop_trigger(thd: &mut Thd, if_exists: bool, name: &SpName) -> Result<(), Reported> {
+fn drop(thd: &mut Thd, if_exists: bool, name: &SpName, closed: &mut Vec<TableLock>) -> Result<(), Reported> {
     let db = database_of(thd, name)?;
     let name = text(&name.name);
     mdl_lock_schema(thd, &db, MdlDuration::Transaction)?;
     lock_trigger(thd, &db, &name)?;
-    let of = match DictionaryClient::acquire_schema(thd, &db)? {
-        None => return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&db).into()])),
-        Some(schema) => DictionaryClient::get_table_name_by_trigger_name(thd, schema.id, &name)?,
-    };
-    let Some(table_name) = of else {
-        if if_exists {
-            thd.push_warning(Severity::Note, ER_TRG_DOES_NOT_EXIST, &[]);
-            thd.my_ok(0, 0, b"");
-            return Ok(());
-        }
-        return Err(thd.my_error(ER_TRG_DOES_NOT_EXIST, &[]));
+    let Some(table_name) = table_for_trigger(thd, &db, &name, if_exists)? else {
+        thd.my_ok(0, 0, b"");
+        return Ok(());
     };
     let table = TableName { db, table_name };
+    check_table_access(
+        thd,
+        TRIGGER_ACL,
+        table.db.as_bytes(),
+        table.table_name.as_bytes(),
+        false,
+    )?;
+    *closed = lock_tables::close_for_ddl(thd, vec![table.clone()])?;
     lock_table_names(thd, std::slice::from_ref(&table), true, false)?;
     let Some(old) = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)? else {
         return Err(thd.my_error(ER_TRG_DOES_NOT_EXIST, &[]));
@@ -370,11 +460,7 @@ pub fn show_create_trigger(command: Command, name: &SpName) -> Result<(), Report
     let Command { thd, protocol, .. } = command;
     let db = database_of(thd, name)?;
     let name = text(&name.name);
-    let of = match DictionaryClient::acquire_schema(thd, &db)? {
-        None => None,
-        Some(schema) => DictionaryClient::get_table_name_by_trigger_name(thd, schema.id, &name)?,
-    };
-    let table = match of {
+    let table = match table_for_trigger(thd, &db, &name, false)? {
         Some(of) => DictionaryClient::acquire_table(thd, &db, &of)?,
         None => None,
     };
@@ -385,6 +471,9 @@ pub fn show_create_trigger(command: Command, name: &SpName) -> Result<(), Report
     let Some((table, trigger)) = trigger else {
         return Err(thd.my_error(ER_TRG_DOES_NOT_EXIST, &[]));
     };
+    if may_access_table(thd, TRIGGER_ACL, db.as_bytes(), table.as_bytes(), false).is_none() {
+        return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["TRIGGER".into()]));
+    }
     let source = full_definition(thd, &table, &trigger);
     let client = CollationId(trigger.client_collation_id as u16).get();
     crate::sql_show_program::show_create(
@@ -393,7 +482,7 @@ pub fn show_create_trigger(command: Command, name: &SpName) -> Result<(), Report
         ("Trigger", "SQL Original Statement"),
         trigger.name.as_bytes(),
         trigger.sql_mode,
-        (&source, client),
+        (Some(&source), client),
         [
             trigger.client_collation_id,
             trigger.connection_collation_id,

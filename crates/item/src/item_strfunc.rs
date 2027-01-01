@@ -28,7 +28,7 @@ impl ItemBase {
     }
 
     /// `set_data_type_string(max_l, cs)`: how strong the collation is stays.
-    pub(crate) fn set_string_in(&mut self, max_chars: u32, cs: &'static CharsetInfo) {
+    pub fn set_string_in(&mut self, max_chars: u32, cs: &'static CharsetInfo) {
         self.collation.collation = cs;
         self.set_data_type_string_32(max_chars);
     }
@@ -60,7 +60,7 @@ impl ResolveContext<'_> {
         Ok(())
     }
 
-    fn reject_vector(&mut self, name: &'static str, args: &[ItemId]) -> Result<(), Reported> {
+    pub fn reject_vector(&mut self, name: &'static str, args: &[ItemId]) -> Result<(), Reported> {
         self.reject_args(name, args, FieldType::Vector)
     }
 }
@@ -88,7 +88,7 @@ impl EvalContext<'_> {
     }
 
     /// Text of ASCII letters (`val_str_ascii`), in the collation of the item (`val_str_from_val_str_ascii`).
-    pub(crate) fn ascii_result(&self, me: &ItemBase, out: &mut SqlString) {
+    pub fn ascii_result(&self, me: &ItemBase, out: &mut SqlString) {
         let cs = me.collation.collation;
         if cs.is_ascii_based() {
             out.set_charset(cs);

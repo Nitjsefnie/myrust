@@ -238,6 +238,9 @@ impl Resolver<'_> {
                     || b.parsing_place == Qualify && b.in_window_expr == 0;
                 return Ok(self.new_name(pc, [Option::None; 2], &ident, is_ref));
             }
+            PtExprKind::SpLocal { .. } if !self.lex.parsing_options.allows_variable => {
+                return Err(self.thd.my_error(ER_VIEW_SELECT_VARIABLE, &[]));
+            }
             PtExprKind::SpLocal { name, offset } => Item {
                 base: ItemBase {
                     used_tables: INNER_TABLE_BIT,
@@ -249,6 +252,11 @@ impl Resolver<'_> {
                     offset,
                 },
             },
+            PtExprKind::SystemString { str } => Item::string(
+                str.to_vec(),
+                strings::my_charset_utf8mb3_general_ci,
+                Derivation::Coercible,
+            ),
             PtExprKind::TriggerField { new_row, name } => {
                 SpFrame::check_trigger_field(self.thd, new_row, &name)?;
                 let mut base = ItemBase {
@@ -685,11 +693,9 @@ impl Resolver<'_> {
                 self.sp_check_name(&ident)?;
                 let Some(builder) = find_native_function_builder(&ident) else {
                     let Some(db) = self.thd.db().cloned() else {
-                        return Err(self
-                            .thd
-                            .my_error(ER_SP_DOES_NOT_EXIST, &["FUNCTION".into(), ident.as_bytes().into()]));
+                        return Err(self.thd.my_error(ER_NO_DB_ERROR, &[]));
                     };
-                    return self.stored_function(pc, &db, &ident, opt_udf_expr_list);
+                    return self.stored_function(pc, &db, &ident, false, opt_udf_expr_list);
                 };
                 let args = self.itemize_args(pc, opt_udf_expr_list, builder.name)?;
                 self.lex.note_function(pc.select, builder.name);
@@ -705,7 +711,7 @@ impl Resolver<'_> {
             } => {
                 let db = self.check_and_convert_db_name(&db)?;
                 self.sp_check_name(&func)?;
-                return self.stored_function(pc, &db, &func, opt_expr_list);
+                return self.stored_function(pc, &db, &func, true, opt_expr_list);
             }
             PtExprKind::UdfExpr {
                 expr,
@@ -809,6 +815,7 @@ impl Resolver<'_> {
         pc: &mut ParseContext,
         db: &[u8],
         name: &[u8],
+        is_explicit: bool,
         args: parser::Args,
     ) -> Result<ItemId, Reported> {
         let name_text = String::from_utf8_lossy(name).into_owned();
@@ -817,7 +824,11 @@ impl Resolver<'_> {
         self.lex.safe_to_cache_query = false;
         self.lex.set_uncacheable(pc.select, UNCACHEABLE_SIDEEFFECT);
         self.lex.add_sroutine(RoutineType::Function, db, name);
-        let function = item_func_sp::ItemFuncSp::new(db, name);
+        let view = self.lex.parsing_view.map(|view| {
+            let top = &self.lex[self.lex.top_table(view)];
+            (top.db.clone(), top.table_name.clone())
+        });
+        let function = item_func_sp::ItemFuncSp::new(db, name, is_explicit, view);
         Ok(self.items.add(Item::func(Box::new(function), args)))
     }
 

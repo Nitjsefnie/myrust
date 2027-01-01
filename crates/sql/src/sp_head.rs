@@ -3,18 +3,23 @@
 
 //! A stored program and how it is run.
 
+use crate::prelocking::UsedByProgram;
 use crate::sp_instr::{Next, SpInstrState};
 use crate::sp_rcontext::{SpRcontext, SpTriggerRows, constant_like, set_sp_variable};
 use crate::sql_db::mysql_change_db;
+use auth::{RoutineType, change_security_context, check_routine_access, check_table_access};
 use errors::*;
 use item::item_func_var::ItemFuncSetUserVar;
 use item::{EvalContext, Item, ItemId, ItemKind, Items, NoServices, OpenTables, SpFrame};
-use parser::{EnumSpType, SpChistics, SpProgram, SpVariableMode};
+use parser::{EnumSpType, SpChistics, SpProgram, SpType, SpVariableMode};
 use protocol::Protocol;
+use session::auth_acls::{EXECUTE_ACL, TRIGGER_ACL};
 use session::charset::CollationId;
 use session::query_options::OPTION_LOG_OFF;
+use session::security_ctx::AuthId;
 use session::{DiagnosticsArea, KilledState, Reported, SecurityContext, Thd};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// `Stored_program_creation_ctx`: the character sets that the program was made with.
@@ -53,6 +58,10 @@ pub struct SpHead {
     pub creation_ctx: CreationCtx,
     pub chistics: SpChistics,
     pub definer: (String, String),
+    /// A trigger that runs after the change, or of DELETE.
+    pub new_is_read_only: bool,
+    /// `m_flags`: bits `SP_*`.
+    pub flags: u32,
     pub program: SpProgram,
     /// The text of `CREATE` with and without comments, in which the places of the trees count.
     pub raw_text: Arc<[u8]>,
@@ -60,11 +69,14 @@ pub struct SpHead {
     /// The variables of all scopes as columns (`m_var_table`).
     pub variables: Arc<::handler::TableShare>,
     /// `m_return_field_def`: the value of a function as a column.
-    pub result: Option<Arc<::handler::TableShare>>,
+    pub result: RefCell<Option<Arc<::handler::TableShare>>>,
+    pub returns: Option<SpType>,
     /// What the instructions keep from one execution to the next.
     pub states: Vec<RefCell<SpInstrState>>,
     /// `IS_INVOKED`, `m_recursion_level`: how many executions are running.
     pub invoked: Cell<u32>,
+    /// What its statements use, once somebody asked.
+    pub used: OnceCell<Rc<UsedByProgram>>,
 }
 
 /// Everything of the session that running a program changes and gives back.
@@ -190,16 +202,54 @@ impl SpHead {
         Err(error)
     }
 
-    /// `set_security_ctx`: gives the caller's, if the program runs as its definer.
-    fn set_security_ctx(&self, thd: &mut Thd) -> Option<SecurityContext> {
-        // shortcut: privileges are the caller's, port change_security_context and check_routine_access with crate `auth`.
+    /// Whose program it is.
+    pub fn definer_id(&self) -> AuthId {
+        AuthId::new(self.definer.0.as_str(), self.definer.1.as_str())
+    }
+
+    /// `set_security_ctx`: gives the caller's, if the program runs as its definer, who has to be allowed to run it, too.
+    fn set_security_ctx(&self, thd: &mut Thd) -> Result<Option<SecurityContext>, Reported> {
         if self.chistics.suid == Some(false) || self.definer.0.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let saved = thd.security_ctx.clone();
-        thd.security_ctx.priv_user = self.definer.0.clone().into_bytes();
-        thd.security_ctx.priv_host = self.definer.1.clone().into_bytes();
-        Some(saved)
+        let definer = self.definer_id();
+        if thd.security_ctx.skip_grants {
+            let saved = thd.security_ctx.clone();
+            thd.security_ctx.priv_user = definer.user;
+            thd.security_ctx.priv_host = definer.host;
+            return Ok(Some(saved));
+        }
+        let db = self.db.as_bytes();
+        let Some(saved) = change_security_context(thd, &definer, Some(db))? else {
+            return Ok(None);
+        };
+        let allowed = match self.type_ {
+            EnumSpType::Function => {
+                check_routine_access(thd, EXECUTE_ACL, db, self.name.as_bytes(), RoutineType::Function)
+            }
+            EnumSpType::Procedure => {
+                check_routine_access(thd, EXECUTE_ACL, db, self.name.as_bytes(), RoutineType::Procedure)
+            }
+            EnumSpType::Trigger | EnumSpType::Event => Ok(()),
+        };
+        if let Err(reported) = allowed {
+            thd.security_ctx = saved;
+            return Err(reported);
+        }
+        Ok(Some(saved))
+    }
+
+    /// `execute_trigger`: the definer needs the privilege TRIGGER on the table.
+    fn set_security_ctx_of_trigger(&self, thd: &mut Thd, table: &str) -> Result<Option<SecurityContext>, Reported> {
+        let saved = self.set_security_ctx(thd)?;
+        let (db, table) = (self.db.as_bytes(), table.as_bytes());
+        if let Err(reported) = check_table_access(thd, TRIGGER_ACL, db, table, false) {
+            if let Some(saved) = saved {
+                thd.security_ctx = saved;
+            }
+            return Err(reported);
+        }
+        Ok(saved)
     }
 
     /// The second half of `execute_procedure`: the parameters have their values, OUT and INOUT ones go to `args`.
@@ -214,7 +264,14 @@ impl SpHead {
         let saved = rctx.enter(thd);
         let option_bits = thd.variables.option_bits;
         thd.variables.option_bits |= OPTION_LOG_OFF;
-        let security_ctx = self.set_security_ctx(thd);
+        let security_ctx = match self.set_security_ctx(thd) {
+            Ok(security_ctx) => security_ctx,
+            Err(reported) => {
+                thd.variables.option_bits = option_bits;
+                thd.sp_runtime_ctx = saved;
+                return Err(reported);
+            }
+        };
         let mut result = self.execute(thd, protocol, &mut rctx, true);
         if option_bits & OPTION_LOG_OFF == 0 {
             thd.variables.option_bits &= !OPTION_LOG_OFF;
@@ -286,12 +343,14 @@ impl SpHead {
         (field, row): (&::handler::Field, &RefCell<::handler::Record>),
     ) -> Result<(), Reported> {
         let saved = rctx.enter(thd);
-        let security_ctx = self.set_security_ctx(thd);
         let mut protocol = crate::sp::protocol_of_nobody(thd);
-        let mut done = self.execute(thd, &mut protocol, &mut rctx, true);
-        if let Some(saved) = security_ctx {
-            thd.security_ctx = saved;
-        }
+        let mut done = self.set_security_ctx(thd).and_then(|security_ctx| {
+            let done = self.execute(thd, &mut protocol, &mut rctx, true);
+            if let Some(saved) = security_ctx {
+                thd.security_ctx = saved;
+            }
+            done
+        });
         thd.sp_runtime_ctx = saved;
         if done.is_ok() && !rctx.return_value_set {
             done = Err(thd.my_error(ER_SP_NORETURNEND, &[(&self.name).into()]));
@@ -314,12 +373,22 @@ impl SpHead {
     ) -> (SpTriggerRows, Vec<u16>, Result<(), Reported>) {
         let mut rctx = SpRcontext::new(thd, self, Some(rows));
         let saved = rctx.enter(thd);
-        let security_ctx = self.set_security_ctx(thd);
         let mut protocol = crate::sp::protocol_of_nobody(thd);
-        let result = self.execute(thd, &mut protocol, &mut rctx, false);
-        if let Some(saved) = security_ctx {
-            thd.security_ctx = saved;
-        }
+        let table = rctx
+            .frame
+            .trigger
+            .as_ref()
+            .expect("it is a trigger")
+            .0
+            .table_name
+            .clone();
+        let result = self.set_security_ctx_of_trigger(thd, &table).and_then(|security_ctx| {
+            let result = self.execute(thd, &mut protocol, &mut rctx, false);
+            if let Some(saved) = security_ctx {
+                thd.security_ctx = saved;
+            }
+            result
+        });
         thd.sp_runtime_ctx = saved;
         let frame = std::rc::Rc::into_inner(rctx.frame).expect("the program has ended");
         let rows = frame.trigger.expect("it is a trigger");

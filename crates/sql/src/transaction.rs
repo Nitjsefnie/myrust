@@ -294,6 +294,8 @@ pub fn is_disallowed_in_ro_trans(statement: &Statement) -> bool {
     match statement {
         Statement::ChangeDb { .. } => false,
         Statement::CreateRoutine(_)
+        | Statement::Event(_)
+        | Statement::DropEvent { .. }
         | Statement::AlterRoutine(_)
         | Statement::DropRoutine { .. }
         | Statement::CreateTrigger(_)

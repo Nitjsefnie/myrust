@@ -47,7 +47,8 @@ impl SpRcontext {
                 variables: RefCell::new(variables),
                 case_exprs: RefCell::new(vec![None; root.num_case_exprs() as usize]),
                 trigger: frame_of_trigger,
-                result: sp.result.clone().map(|share| {
+                new_is_read_only: sp.new_is_read_only,
+                result: sp.result.borrow().clone().map(|share| {
                     let row = RefCell::new(share.new_record());
                     (share, row)
                 }),
