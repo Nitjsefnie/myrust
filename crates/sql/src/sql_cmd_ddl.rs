@@ -131,17 +131,10 @@ fn create_library(thd: &mut Thd, library: CreateLibrary) -> Result<(), Reported>
             thd.push_warning_text(Severity::Warning, ER_INVALID_CHARACTER_STRING, text);
         }
     }
-    if sp::is_there_already(thd, type_, &db, &name, library.if_not_exists)? {
-        return Ok(());
-    }
     let comment = library.comment.as_deref().unwrap_or_default();
-    sp::check_comment(thd, "stored routine", &format!("{db}.{name}"), comment)?;
-    let Some(schema) = DictionaryClient::acquire_schema(thd, &db)? else {
-        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&db).into()]));
-    };
     let now = dd::utils::my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     let definer = thd.security_ctx.priv_id();
-    let routine = Routine {
+    let mut routine = Routine {
         name,
         schema_ref: db.clone(),
         routine_type: EnumRoutineType::Library,
@@ -155,13 +148,21 @@ fn create_library(thd: &mut Thd, library: CreateLibrary) -> Result<(), Reported>
         definer_user: text(definer.user.as_ref()),
         definer_host: text(definer.host.as_ref()),
         comment: text(comment),
-        external_language: text(&library.language.to_ascii_uppercase()),
+        external_language: text(&library.language),
         client_collation_id: collation.number.into(),
-        schema_id: schema.id,
         ..Routine::default()
     };
     let before_name = (library.if_not_exists, library.name.db.is_some());
-    sp::store_routine(thd, type_, db, routine, before_name)
+    sp::set_log_text(thd, type_, &routine, before_name);
+    if sp::is_there_already(thd, type_, &db, &routine.name, library.if_not_exists)? {
+        return Ok(());
+    }
+    sp::check_comment(thd, "stored routine", &format!("{db}.{}", routine.name), comment)?;
+    let Some(schema) = DictionaryClient::acquire_schema(thd, &db)? else {
+        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&db).into()]));
+    };
+    routine.schema_id = schema.id;
+    sp::store_routine(thd, type_, db, routine)
 }
 
 fn text(bytes: &[u8]) -> String {
