@@ -73,6 +73,13 @@ python3 benchmarks/instructions.py check counts.json
 Given MySQL's own `mysqld` instead, `measure` says what MySQL spends. When a change has to cost more, raise the number and name it
 in the message of the commit that does, on a line of its own: `Budget-Raise: join 100 -> 120`.
 
+## A release
+
+A new `version` in `Cargo.toml` on `main` is the whole of it: once the other workflows pass on that commit, `release` tags it and
+publishes `mysqld` for x86-64 Linux with glibc 2.28 or later, its checksum and a build attestation
+(`gh attestation verify FILE -R Nitjsefnie/myrust`). Started by hand, it builds and tries the same package without publishing a
+version that has its tag already.
+
 ## Commit messages
 
 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope)!: summary`.

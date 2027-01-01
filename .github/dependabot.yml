@@ -36,7 +36,7 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: docker
-    directory: /score/image
+    directories: [/score/image, /.github/release-image]
     schedule:
       interval: weekly
       day: wednesday
