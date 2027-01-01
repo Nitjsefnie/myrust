@@ -5,7 +5,7 @@
 //! (sql/table_cache.h), and the temporary tables of each session.
 
 use crate::handler::table_storage_engine;
-use crate::lock::table_lock;
+use crate::lock::{lock_table_names, table_lock};
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_table::build_table_filename;
 use crate::system_tables;
@@ -14,10 +14,11 @@ use crate::table_generators::{open_generators, set_base_columns};
 use dd::cache::name_for_key;
 use dd::dd_table_share::{OpenAs, open_table_def};
 use dd::{AbstractTable, DictionaryClient, Kind, TableHidden, View};
+use error_log::{ERROR_LEVEL, log_err};
 use errors::{
     ER_BAD_DB_ERROR, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE,
 };
-use handler::{Table, TableCategory, TableShare, TmpTableType};
+use handler::{HA_OPEN_FOR_REPAIR, Table, TableCategory, TableShare, TmpTableType};
 use parking_lot::Mutex;
 use session::{GLOBAL, Reported, Slot, Thd};
 use std::collections::HashMap;
@@ -164,9 +165,50 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
         },
     };
     thd.shared.status.table_open_cache_misses.add(1);
-    let mut table = Table::open(thd, share, flags)?;
+    let mut crashed = false;
+    let opened = Table::open_or_crashed(thd, share.clone(), flags, &mut crashed);
+    let mut table = match opened {
+        Err(_) if crashed => {
+            drop(share);
+            auto_repair_table(thd, name)?;
+            return open_base_table_with(thd, name, type_, flags);
+        }
+        opened => opened?,
+    };
     open_generators(thd, &mut table)?;
     Ok(OpenedTable::Table(Box::new(table)))
+}
+
+/// `recover_from_failed_open` (`OT_REPAIR`), `auto_repair_table`: the engine repairs the table while nobody else has it.
+fn auto_repair_table(thd: &mut Thd, name: &TableName) -> Result<(), Reported> {
+    thd.da().reset_status();
+    let savepoint = MdlContext::mdl_savepoint(thd);
+    let repaired = lock_table_names(thd, std::slice::from_ref(name), false, true).and_then(|()| {
+        let Ok(share) = get_table_share(thd, name)? else {
+            unreachable!("it is a table")
+        };
+        let opened = Table::open(thd, share, HA_OPEN_FOR_REPAIR);
+        let is_good = opened.is_ok_and(|mut table| {
+            let (file, mut cx, _) = table.parts(thd);
+            let is_good = !file.is_crashed() || file.check_and_repair(&mut cx);
+            let _ = table.close();
+            is_good
+        });
+        thd.da().reset_status();
+        tdc_remove_table(&name.db, &name.table_name);
+        if is_good {
+            return Ok(());
+        }
+        log_err!(
+            ERROR_LEVEL,
+            errors::ER_FAILED_TO_REPAIR_TABLE,
+            &name.db[..],
+            &name.table_name[..]
+        );
+        Err(thd.my_error(errors::ER_NOT_KEYFILE, &[(&name.table_name).into()]))
+    });
+    MdlContext::rollback_to_savepoint(thd, savepoint);
+    repaired
 }
 
 fn next_number() -> u64 {

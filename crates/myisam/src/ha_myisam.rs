@@ -3,6 +3,7 @@
 
 //! Tables as files of rows (`.MYD`) and of B-trees (`.MYI`), byte for byte as MySQL writes them.
 
+use crate::mf_keycache::key_cache_of;
 use crate::mi_check::*;
 use crate::mi_create::*;
 use crate::mi_open::*;
@@ -15,7 +16,10 @@ use session::{GLOBAL, Thd};
 use std::any::Any;
 use std::sync::Arc;
 
-/// `HA_RECOVER_OFF`
+// `HA_RECOVER_…`: the bits of `myisam_recover_options`.
+const HA_RECOVER_BACKUP: u64 = 2;
+const HA_RECOVER_FORCE: u64 = 4;
+const HA_RECOVER_QUICK: u64 = 8;
 const HA_RECOVER_OFF: u64 = 16;
 
 /// `MyISAM`, the engine.
@@ -248,6 +252,9 @@ impl Handlerton for MyisamHton {
     }
     fn flags(&self) -> u32 {
         HTON_CAN_RECREATE | HTON_SUPPORT_LOG_TABLES | HTON_SUPPORTS_PACKED_KEYS
+    }
+    fn file_extensions(&self) -> &'static [&'static str] {
+        &[".MYI", ".MYD"]
     }
     fn create_handler(&self, _: bool) -> Box<dyn Handler> {
         Box::new(HaMyisam::default())
@@ -987,6 +994,60 @@ impl Handler for HaMyisam {
             return self.run_repair(cx, &mut param, true);
         }
         result
+    }
+
+    fn assign_to_keycache(&mut self, cx: &mut HaContext, keys: Option<&[Vec<u8>]>, key_cache: &str) -> HaAdmin {
+        if keys_by_name(cx, keys).is_err() {
+            return HaAdmin::Failed;
+        }
+        match self.file().mi_assign_to_key_cache(&key_cache_of(key_cache)) {
+            Ok(()) => HaAdmin::Ok,
+            Err(e) => {
+                let text = format!("Failed to flush to index file (errno: {})", e.0);
+                cx.state.admin_messages.push(("error", text));
+                HaAdmin::Corrupt
+            }
+        }
+    }
+
+    fn preload_keys(&mut self, cx: &mut HaContext, keys: Option<&[Vec<u8>]>, ignore_leaves: bool) -> HaAdmin {
+        let Ok(map) = keys_by_name(cx, keys) else {
+            return HaAdmin::Failed;
+        };
+        let size = cx.thd.variables.preload_buffer_size as usize;
+        let text = match self.file().mi_preload(map, ignore_leaves, size) {
+            Ok(()) => return HaAdmin::Ok,
+            Err(HaError::NON_UNIQUE_BLOCK_SIZE) => "Indexes use different block sizes".into(),
+            Err(e) => format!("Failed to read from index file (errno: {})", e.0),
+        };
+        cx.state.admin_messages.push(("error", text));
+        HaAdmin::Failed
+    }
+
+    fn check_and_repair(&mut self, cx: &mut HaContext) -> bool {
+        let options = GLOBAL.myisam_recover_options.get();
+        let given = |option, flag| if options & option != 0 { flag } else { 0 };
+        let mut flags = T_MEDIUM | T_AUTO_REPAIR;
+        // Not quick if there are deleted rows.
+        if self.file().state.del.get() == 0 {
+            flags |= given(HA_RECOVER_QUICK, T_QUICK);
+        }
+        let path = cx.share.normalized_path.clone();
+        log_err!(WARNING_LEVEL, errors::ER_CHECKING_TABLE, &path);
+        let marked_crashed = self.file().s.is_crashed();
+        if !marked_crashed && self.check(cx, flags) == HaAdmin::Ok {
+            return true;
+        }
+        log_err!(WARNING_LEVEL, errors::ER_RECOVERING_TABLE, &path);
+        let flags = T_AUTO_REPAIR
+            | given(HA_RECOVER_BACKUP, T_BACKUP_DATA)
+            | if marked_crashed { 0 } else { T_QUICK }
+            | if options & HA_RECOVER_FORCE != 0 {
+                0
+            } else {
+                T_SAFE_REPAIR
+            };
+        self.repair(cx, flags) == HaAdmin::Ok
     }
 
     fn is_crashed(&self) -> bool {

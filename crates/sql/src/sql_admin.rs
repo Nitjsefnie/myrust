@@ -3,9 +3,11 @@
 
 //! ANALYZE, CHECK, OPTIMIZE and REPAIR TABLE: each table gives one or more rows, and what is wrong with one is a row, no error.
 //!
-//! Left out: histograms, partitions, USE_FRM, CACHE INDEX and LOAD INDEX.
+//! Left out: histograms, partitions.
 
+use crate::handler::{open_as, table_storage_engine};
 use crate::lock::lock_table_names;
+use crate::lock_tables;
 use crate::locked_tables::{LockedTables, close_locked_tables, open_and_lock_tables_with};
 use crate::sql_base::{find_temporary_table, tdc_remove_table};
 use crate::sql_parse::{Command, command_of};
@@ -15,12 +17,16 @@ use crate::transaction::*;
 use crate::{sql_cmd_ddl, sql_select};
 use ::auth::check_table_access;
 use dd::DictionaryClient;
+use dd::sdi::MYSQL_VERSION_ID;
 use errors::*;
-use handler::{HA_OPEN_FOR_REPAIR, HaAdmin, HaContext, Handler, TmpTableType};
-use parser::{Histogram, Statement, TT_USEFRM, TableIdent};
+use handler::{HA_OPEN_FOR_REPAIR, HaAdmin, HaContext, HaCreateInfo, Handler, Table, TmpTableType};
+use parser::{
+    AdmPartition, Histogram, IndexHint, KeycacheTable, MiFlags, Statement, TT_FOR_UPGRADE, TT_USEFRM, TableIdent,
+};
 use protocol::{Net, Protocol, SEND_EOF, SEND_NUM_ROWS, SendField};
-use session::auth_acls::{INSERT_ACL, SELECT_ACL, TABLE_ACLS};
+use session::auth_acls::{INDEX_ACL, INSERT_ACL, SELECT_ACL};
 use session::{Reported, Severity, Sqlcom, Thd};
+use std::sync::Arc;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 /// `SQL_ADMIN_MSG_TEXT_SIZE`
@@ -32,6 +38,8 @@ enum Operation {
     Check,
     Optimize,
     Repair,
+    AssignToKeycache,
+    PreloadKeys,
 }
 use Operation::*;
 
@@ -42,17 +50,39 @@ impl Operation {
             Check => "check",
             Optimize => "optimize",
             Repair => "repair",
+            AssignToKeycache => "assign_to_keycache",
+            PreloadKeys => "preload_keys",
         }
     }
 
-    fn run(self, file: &mut dyn Handler, cx: &mut HaContext, flags: u32) -> HaAdmin {
+    fn run(self, file: &mut dyn Handler, cx: &mut HaContext, how: &How) -> HaAdmin {
+        let flags = how.options.flags;
         match self {
             Analyze => file.analyze(cx, flags),
+            // `ha_check`: a table of this version needs no more.
+            Check if how.options.sql_flags & TT_FOR_UPGRADE != 0 => HaAdmin::Ok,
             Check => file.check(cx, flags),
             Optimize => file.optimize(cx, flags),
             Repair => file.repair(cx, flags),
+            AssignToKeycache => file.assign_to_keycache(cx, how.keys.as_deref(), &how.key_cache),
+            PreloadKeys => file.preload_keys(cx, how.keys.as_deref(), how.ignore_leaves),
         }
     }
+
+    /// The lock is `TL_WRITE`.
+    fn writes(self) -> bool {
+        matches!(self, Optimize | Repair)
+    }
+}
+
+/// What the statement says of a table beside its name.
+#[derive(Clone, Default)]
+struct How {
+    options: MiFlags,
+    /// `(INDEX|KEY) (...)`: the names of keys.
+    keys: Option<Vec<Vec<u8>>>,
+    key_cache: String,
+    ignore_leaves: bool,
 }
 
 /// `lex->sql_command` of a statement that [`execute`] runs
@@ -62,52 +92,77 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::CheckTable { .. } => Sqlcom::Check,
         Statement::OptimizeTable { .. } => Sqlcom::Optimize,
         Statement::RepairTable { .. } => Sqlcom::Repair,
+        Statement::CacheIndex { .. } => Sqlcom::AssignToKeycache,
+        Statement::LoadIndex { .. } => Sqlcom::PreloadKeys,
         _ => return None,
     })
 }
 
 pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
-    let (operation, tables, flags) = match statement {
+    let all = |tables: Vec<TableIdent>, options: MiFlags| {
+        let how = How {
+            options,
+            ..How::default()
+        };
+        tables.into_iter().map(|t| (t, how.clone())).collect()
+    };
+    let (operation, tables) = match statement {
         Statement::AnalyzeTable { tables, histogram, .. } => {
             if !matches!(*histogram, Histogram::None) {
                 return Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["histograms".into()]));
             }
-            (Analyze, tables, 0)
+            (Analyze, all(tables, MiFlags::default()))
         }
-        Statement::CheckTable { tables, options } => (Check, tables, options.flags),
-        Statement::OptimizeTable { tables, .. } => (Optimize, tables, 0),
-        Statement::RepairTable { tables, options, .. } => {
-            if options.sql_flags & TT_USEFRM != 0 {
-                return Err(command
-                    .thd
-                    .my_error(ER_NOT_SUPPORTED_YET, &["REPAIR TABLE ... USE_FRM".into()]));
-            }
-            (Repair, tables, options.flags)
+        Statement::CheckTable { tables, options } => (Check, all(tables, options)),
+        Statement::OptimizeTable { tables, .. } => (Optimize, all(tables, MiFlags::default())),
+        Statement::RepairTable { tables, options, .. } => (Repair, all(tables, options)),
+        Statement::CacheIndex { tables, key_cache_name } => {
+            let key_cache = String::from_utf8_lossy(&key_cache_name).into_owned();
+            (AssignToKeycache, of_keycache(command.thd, tables, &key_cache)?)
         }
+        Statement::LoadIndex { tables } => (PreloadKeys, of_keycache(command.thd, tables, "")?),
         _ => unreachable!("`sql_command` knows only the ones above"),
     };
-    mysql_admin_table(command, &tables, operation, flags)
+    mysql_admin_table(command, &tables, operation)
 }
 
-fn mysql_admin_table(
-    command: Command,
-    tables: &[TableIdent],
-    operation: Operation,
-    flags: u32,
-) -> Result<(), Reported> {
+fn of_keycache(thd: &mut Thd, tables: Vec<KeycacheTable>, key_cache: &str) -> Result<Vec<(TableIdent, How)>, Reported> {
+    if tables.iter().any(|t| !matches!(t.partition, AdmPartition::None)) {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partitioned tables".into()]));
+    }
+    let one = |t: KeycacheTable| {
+        let names = |hints: Vec<IndexHint>| hints.into_iter().filter_map(|h| h.key_name).map(|n| n.to_vec());
+        let how = How {
+            keys: t.opt_cache_key_list.map(|hints| names(hints).collect()),
+            key_cache: key_cache.into(),
+            ignore_leaves: t.ignore_leaves,
+            ..How::default()
+        };
+        (t.table, how)
+    };
+    Ok(tables.into_iter().map(one).collect())
+}
+
+fn mysql_admin_table(command: Command, tables: &[(TableIdent, How)], operation: Operation) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
     let names = tables
         .iter()
-        .map(|t| table_name(thd, t))
+        .map(|(t, _)| table_name(thd, t))
         .collect::<Result<Vec<_>, _>>()?;
     for name in &names {
         let (db, table) = (name.db.as_bytes(), name.table_name.as_bytes());
-        let want = if operation == Check {
-            TABLE_ACLS
-        } else {
-            SELECT_ACL | INSERT_ACL
+        let want = match operation {
+            Check => SELECT_ACL,
+            AssignToKeycache | PreloadKeys => INDEX_ACL,
+            _ => SELECT_ACL | INSERT_ACL,
         };
-        check_table_access(thd, want, db, table, operation == Check)?;
+        check_table_access(thd, want, db, table, !matches!(operation, Analyze | Optimize | Repair))?;
+    }
+    if operation == AssignToKeycache {
+        let key_cache = &tables[0].1.key_cache;
+        if !session::keycaches::is_key_cache(key_cache) {
+            return Err(thd.my_error(ER_UNKNOWN_KEY_CACHE, &[(&key_cache[..]).into()]));
+        }
     }
     let text = |name, chars| {
         let (field, cs) = empty_string(name, chars);
@@ -120,15 +175,16 @@ fn mysql_admin_table(
         text(b"Msg_text", MSG_TEXT_SIZE),
     ];
     protocol.send_result_metadata(thd, columns.into_iter(), SEND_NUM_ROWS | SEND_EOF)?;
-    for name in names {
+    for (name, (_, how)) in names.iter().zip(tables) {
         let mut admin = Admin {
             thd: &mut *thd,
             protocol: &mut *protocol,
             table: name.text(),
             operation,
             messages: Vec::new(),
+            is_told: false,
         };
-        admin.one_table(&name, flags)?;
+        admin.one_table(name, how)?;
     }
     thd.my_eof();
     Ok(())
@@ -143,6 +199,8 @@ struct Admin<'a> {
     operation: Operation,
     /// What the engine has to say: a kind and a text.
     messages: Vec<(&'static str, String)>,
+    /// `send_check_errmsg`: there is no row for the result.
+    is_told: bool,
 }
 
 /// `table_not_corrupt_error`
@@ -189,16 +247,24 @@ impl Admin<'_> {
         Ok(())
     }
 
-    fn one_table(&mut self, name: &TableName, flags: u32) -> Result<(), Reported> {
-        let result = self.run(name, flags);
+    fn one_table(&mut self, name: &TableName, how: &How) -> Result<(), Reported> {
+        let result = self.run(name, how);
         // What the engine did stays.
         let good = !self.thd.da().is_error();
         self.end_transaction(good);
+        if self.is_told {
+            // `send_check_errmsg` has the name alone.
+            self.table.clone_from(&name.table_name);
+        }
         for (kind, text) in std::mem::take(&mut self.messages) {
             self.row(kind, text.as_bytes())?;
         }
         // The error of a table is no error of the statement.
         self.thd.da().reset_status();
+        if self.is_told {
+            self.thd.da().reset_conditions();
+            return Ok(());
+        }
         self.send_errors()?;
         self.result(name, result)
     }
@@ -220,7 +286,7 @@ impl Admin<'_> {
     }
 
     fn open(&mut self, name: &TableName) -> Result<LockedTables, HaAdmin> {
-        let write = matches!(self.operation, Optimize | Repair);
+        let write = self.operation.writes();
         let is_temporary = find_temporary_table(self.thd, &name.db, &name.table_name).is_some();
         let names = std::slice::from_ref(name);
         // The engine may put other files in place: nobody else has the table open then.
@@ -228,16 +294,54 @@ impl Admin<'_> {
             true => lock_table_names(self.thd, names, false, true),
             false => Ok(()),
         };
-        let opened = alone.and_then(|()| open_and_lock_tables_with(self.thd, names, write, HA_OPEN_FOR_REPAIR));
+        let flags = if matches!(self.operation, Check | Repair | Optimize) {
+            HA_OPEN_FOR_REPAIR
+        } else {
+            0
+        };
+        let opened = alone.and_then(|()| open_and_lock_tables_with(self.thd, names, write, flags));
         opened.map_err(|_| match self.thd.da().error() {
             Some(e) if !table_not_corrupt_error(e.mysql_errno) => HaAdmin::Corrupt,
             _ => HaAdmin::Failed,
         })
     }
 
-    fn run(&mut self, name: &TableName, flags: u32) -> HaAdmin {
+    fn run(&mut self, name: &TableName, how: &How) -> HaAdmin {
         if self.operation == Check && self.is_view(name) {
             return self.check_view(name);
+        }
+        if !self.thd.under_lock_tables || find_temporary_table(self.thd, &name.db, &name.table_name).is_some() {
+            return self.run_alone(name, how);
+        }
+        if !self.operation.writes() {
+            return match lock_tables::take(self.thd, name, name.table_name.as_bytes(), false) {
+                Ok(Some(mut table)) => {
+                    let result = self.run_opened(&mut table, how);
+                    lock_tables::give_back(self.thd, table);
+                    result
+                }
+                Ok(None) => self.run_alone(name, how),
+                Err(_) => HaAdmin::Failed,
+            };
+        }
+        // The table that is locked makes room, and is there again afterwards.
+        let Ok(closed) = lock_tables::close_for_ddl(self.thd, vec![name.clone()]) else {
+            return HaAdmin::Failed;
+        };
+        let result = self.run_alone(name, how);
+        let good = !self.thd.da().is_error();
+        self.end_transaction(good);
+        lock_tables::reopen(self.thd, closed, &[]);
+        result
+    }
+
+    fn run_alone(&mut self, name: &TableName, how: &How) -> HaAdmin {
+        if how.options.sql_flags & TT_USEFRM != 0 && self.prepare_for_repair(name).is_err() {
+            return HaAdmin::Failed;
+        }
+        let for_upgrade = self.operation == Check && how.options.sql_flags & TT_FOR_UPGRADE != 0;
+        if for_upgrade && self.is_checked_for_upgrade(name) {
+            return HaAdmin::AlreadyDone;
         }
         let mut open = match self.open(name) {
             Ok(open) => open,
@@ -245,15 +349,86 @@ impl Admin<'_> {
         };
         let table = &mut open[0];
         let is_temporary = table.share.tmp_table != TmpTableType::NoTmpTable;
-        let (file, mut cx, _) = table.parts(self.thd);
-        let result = self.operation.run(&mut *file, &mut cx, flags);
-        self.messages = std::mem::take(&mut table.state.admin_messages);
+        let result = self.run_opened(table, how);
         close_locked_tables(self.thd, open);
-        if (self.operation != Check || result == HaAdmin::Corrupt) && !is_temporary {
+        if (self.operation.writes() || self.operation == Analyze || result == HaAdmin::Corrupt) && !is_temporary {
             // The next one that opens it learns what has changed.
             tdc_remove_table(&name.db, &name.table_name);
         }
+        if for_upgrade && matches!(result, HaAdmin::Ok | HaAdmin::AlreadyDone) && !is_temporary {
+            self.mark_as_checked_for_upgrade(name);
+        }
         result
+    }
+
+    fn run_opened(&mut self, table: &mut Table, how: &How) -> HaAdmin {
+        let (file, mut cx, _) = table.parts(self.thd);
+        let result = self.operation.run(&mut *file, &mut cx, how);
+        self.messages = std::mem::take(&mut table.state.admin_messages);
+        result
+    }
+
+    /// `is_checked_for_upgrade`
+    fn is_checked_for_upgrade(&mut self, name: &TableName) -> bool {
+        let def = DictionaryClient::acquire_table(self.thd, &name.db, &name.table_name);
+        def.is_ok_and(|def| def.is_some_and(|def| def.last_checked_for_upgrade_version_id == MYSQL_VERSION_ID))
+    }
+
+    fn mark_as_checked_for_upgrade(&mut self, name: &TableName) {
+        if lock_table_names(self.thd, std::slice::from_ref(name), false, true).is_ok()
+            && let Ok(Some(def)) = DictionaryClient::acquire_table(self.thd, &name.db, &name.table_name)
+        {
+            let mut new = dd::Table::clone(&def);
+            new.last_checked_for_upgrade_version_id = MYSQL_VERSION_ID;
+            DictionaryClient::update(self.thd, Arc::new(new));
+        }
+    }
+
+    /// `prepare_for_repair`, for `USE_FRM`: the file of keys is made again, and the rows that are there get into the new table.
+    fn prepare_for_repair(&mut self, name: &TableName) -> Result<(), Reported> {
+        let say = |this: &mut Self, text: &str| {
+            this.messages.push(("error", text.into()));
+            this.is_told = true;
+            this.thd.my_error(ER_UNKNOWN_ERROR, &[])
+        };
+        if find_temporary_table(self.thd, &name.db, &name.table_name).is_some() {
+            return Err(say(self, "Cannot repair temporary table from .frm file"));
+        }
+        lock_table_names(self.thd, std::slice::from_ref(name), false, true)?;
+        let Some(def) = DictionaryClient::acquire_table(self.thd, &name.db, &name.table_name)? else {
+            return Ok(());
+        };
+        let hton = table_storage_engine(self.thd, &def)?;
+        let [_, data, ..] = hton.file_extensions() else {
+            return Ok(());
+        };
+        let path = crate::sql_table::build_table_filename(&name.db, &name.table_name, "", 0);
+        let from = format!("{path}{data}");
+        if !std::fs::exists(&from).unwrap_or(false) {
+            return Ok(());
+        }
+        let tmp = format!("{from}-{:x}_{:x}", std::process::id(), self.thd.shared.thread_id);
+        if std::fs::rename(&from, &tmp).is_err() {
+            return Err(say(self, "Failed renaming data file"));
+        }
+        // `dd::recreate_table`
+        let share =
+            dd::dd_table_share::open_table_def(self.thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
+        let mut new = dd::Table::clone(&def);
+        let _ = hton.delete_table(self.thd, &path, &*def);
+        let info = HaCreateInfo {
+            db_type: Some(hton.clone()),
+            ..HaCreateInfo::default()
+        };
+        if let Err(e) = hton.create_table(self.thd, &path, &Arc::new(share), &info, &mut new) {
+            let _ = std::fs::rename(&tmp, &from);
+            let _ = self.thd.my_error(ER_GET_ERRNO, &[e.0.into(), (&e.text()).into()]);
+            return Err(say(self, "Failed generating table from .frm file"));
+        }
+        if std::fs::rename(&tmp, &from).is_err() {
+            return Err(say(self, "Failed restoring .MYD file"));
+        }
+        Ok(())
     }
 
     /// A view is fine when its query can be resolved.
@@ -323,7 +498,7 @@ impl Admin<'_> {
         let mut done = self.mysql_recreate_table(name).is_ok();
         if done {
             let operation = std::mem::replace(&mut self.operation, Analyze);
-            let result = self.run(name, 0);
+            let result = self.run(name, &How::default());
             self.operation = operation;
             done = matches!(result, HaAdmin::Ok | HaAdmin::AlreadyDone);
             self.end_transaction(done);

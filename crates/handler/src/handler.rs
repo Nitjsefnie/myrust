@@ -476,11 +476,23 @@ pub trait Handler: Send {
     fn optimize(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
         HaAdmin::NotImplemented
     }
+    /// `assign_to_keycache`: CACHE INDEX, for the keys of these names, or for all of them.
+    fn assign_to_keycache(&mut self, _cx: &mut HaContext, _keys: Option<&[Vec<u8>]>, _key_cache: &str) -> HaAdmin {
+        HaAdmin::NotImplemented
+    }
+    /// `preload_keys`: LOAD INDEX INTO CACHE.
+    fn preload_keys(&mut self, _cx: &mut HaContext, _keys: Option<&[Vec<u8>]>, _ignore_leaves: bool) -> HaAdmin {
+        HaAdmin::NotImplemented
+    }
     /// The table was left in the middle of a change; the server repairs it when it opens it, if `auto_repair` says so.
     fn is_crashed(&self) -> bool {
         false
     }
     fn auto_repair(&self) -> bool {
+        false
+    }
+    /// `check_and_repair`, before the table is used.
+    fn check_and_repair(&mut self, _cx: &mut HaContext) -> bool {
         false
     }
 
@@ -588,6 +600,10 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     /// `HTON_…`
     fn flags(&self) -> u32 {
         0
+    }
+    /// `file_extensions`: of the keys, then of the rows.
+    fn file_extensions(&self) -> &'static [&'static str] {
+        &[]
     }
     /// `create`: a handler that has not opened a table yet; `partitioned`: for a table with partitions.
     fn create_handler(&self, partitioned: bool) -> Box<dyn Handler>;

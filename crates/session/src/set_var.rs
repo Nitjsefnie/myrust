@@ -5,7 +5,7 @@
 //! `SET`: checks a value against its variable and stores it, with MySQL's errors and warnings.
 
 use crate::charset::CollationId;
-use crate::keycaches::KEY_CACHE_VARIABLES;
+use crate::keycaches::{DEFAULT_KEY_CACHE, KEY_CACHE_VARIABLES};
 use crate::persisted_variable::persist_variable;
 use crate::sql_error::{Reported, Severity, SqlCondition};
 use crate::sql_mode::MODE_STRICT_ALL_TABLES;
@@ -370,8 +370,7 @@ impl SetVar {
             self.check_value(thd)?;
         }
         hooks::pre_update(thd, self)?;
-        if !self.keycache_name.is_empty() {
-            hooks::update_named_keycache(thd, self);
+        if hooks::update_named_keycache(thd, self) {
         } else if self.on_global() {
             // Two threads that set variables wait for each other, so that a check hook sees no half-done change.
             let _one = hooks::LOCK_GLOBAL_SYSTEM_VARIABLES
@@ -498,7 +497,9 @@ impl SystemVariableRef {
             let (cache, name) = (&self.keycache_name, self.var.name);
             let text = format!("@@global.{cache}.{name} syntax is deprecated and will be removed in a future release");
             thd.push_warning_text(Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, text.into_bytes());
-            return Value::Uint(crate::keycaches::key_cache_parameter(cache, name));
+            if cache != DEFAULT_KEY_CACHE {
+                return Value::Uint(crate::keycaches::key_cache_parameter(cache, name));
+            }
         }
         let raw = if self.global {
             self.var.global_value(thd)

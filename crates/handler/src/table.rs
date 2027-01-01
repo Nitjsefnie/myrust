@@ -344,6 +344,16 @@ impl Table {
     /// `open_table_from_share`: opens the table in its engine; the error is reported. `flags` are `HA_OPEN_…`. A table with generated columns,
     /// defaults that are expressions or CHECK constraints gets its `generators` from the caller.
     pub fn open(thd: &mut Thd, share: Arc<TableShare>, flags: u32) -> Result<Table, Reported> {
+        Table::open_or_crashed(thd, share, flags, &mut false)
+    }
+
+    /// The same. `crashed`: the table is marked as crashed, and the engine can repair it (`TABLE_SHARE::crashed`).
+    pub fn open_or_crashed(
+        thd: &mut Thd,
+        share: Arc<TableShare>,
+        flags: u32,
+        crashed: &mut bool,
+    ) -> Result<Table, Reported> {
         let mut table = Table::new(share.clone());
         let table_flags = table.file.table_flags(thd);
         let unsupported = |thd: &mut Thd, code| Err(thd.my_error(code, &["Specified storage engine".into()]));
@@ -354,6 +364,7 @@ impl Table {
             return unsupported(thd, errors::ER_UNSUPPORTED_ACTION_ON_DEFAULT_VAL_GENERATED);
         }
         if let Err(e) = table.open_engine(thd, flags) {
+            *crashed = e == HaError::CRASHED_ON_USAGE && table.file.auto_repair() && flags & HA_OPEN_FOR_REPAIR == 0;
             return Err(match e {
                 HaError::NO_SUCH_TABLE | HaError::TABLESPACE_MISSING => {
                     let args = [(&share.db).into(), (&share.table_name).into()];

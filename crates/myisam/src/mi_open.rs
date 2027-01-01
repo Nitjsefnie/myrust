@@ -3,7 +3,7 @@
 
 //! Opening a table, and the head of the .MYI: the state, what CREATE TABLE has settled, the keys and the columns.
 
-use crate::mf_keycache::{KeyFile, multi_key_cache_search};
+use crate::mf_keycache::{KeyCache, KeyFile, multi_key_cache_search};
 use crate::mi_dynrec::REC_BUFF_OFFSET;
 use crate::mi_locking::StatusHooks;
 use crate::myisamdef::*;
@@ -32,6 +32,16 @@ pub const MI_COLUMNDEF_SIZE: usize = 2 * 3 + 1;
 
 /// `myisam_open_list`: the tables that are open, by the real path of their .MYI.
 pub static MYISAM_OPEN_LIST: Mutex<Vec<Arc<MyisamShare>>> = Mutex::new(Vec::new());
+
+/// `mi_change_key_cache`
+pub fn change_key_cache(from: &Arc<KeyCache>, to: &Arc<KeyCache>) {
+    for s in MYISAM_OPEN_LIST.lock().iter() {
+        let mut cache = s.key_cache.write();
+        if Arc::ptr_eq(&cache, from) {
+            *cache = to.clone();
+        }
+    }
+}
 
 /// `test_if_reopen`
 pub fn test_if_reopen(unique_file_name: &str) -> bool {

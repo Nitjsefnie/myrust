@@ -533,3 +533,17 @@ pub fn key_rec_cmp(
     }
     Ordering::Equal
 }
+
+/// `process_index_hints` of CACHE INDEX and LOAD INDEX: the keys of these names, or all.
+pub fn keys_by_name(cx: &mut HaContext, names: Option<&[Vec<u8>]>) -> Result<u64, session::Reported> {
+    let mut map = 0;
+    for name in names.unwrap_or_default() {
+        let same = |key: &Key| strings::my_charset_utf8mb3_general_ci.strcasecmp(key.name.as_bytes(), name) == 0;
+        let Some(i) = cx.share.keys.iter().position(same) else {
+            let args = [(&name[..]).into(), (&cx.share.table_name).into()];
+            return Err(cx.thd.my_error(errors::ER_KEY_DOES_NOT_EXITS, &args));
+        };
+        map |= 1 << i;
+    }
+    Ok(if map == 0 { u64::MAX } else { map })
+}

@@ -132,7 +132,7 @@ pub(crate) fn pre_update(thd: &mut Thd, set: &SetVar) -> Result<(), Reported> {
                 _ => Ok(()),
             }
         }
-        "key_buffer_size" if new == 0 && set.keycache_name.is_empty() => {
+        "key_buffer_size" if new == 0 && is_default_keycache(set) => {
             Err(thd.my_error(ER_WARN_CANT_DROP_DEFAULT_KEYCACHE, &[]))
         }
         // What replication channels and transactions say to it is the binary log's to add.
@@ -167,14 +167,25 @@ pub(crate) fn pre_update(thd: &mut Thd, set: &SetVar) -> Result<(), Reported> {
     }
 }
 
-/// `Sys_var_keycache::global_update` for a cache with a name; the caches themselves are MyISAM's.
-pub(crate) fn update_named_keycache(thd: &mut Thd, set: &SetVar) {
+fn is_default_keycache(set: &SetVar) -> bool {
+    set.keycache_name.is_empty() || set.keycache_name == keycaches::DEFAULT_KEY_CACHE
+}
+
+/// `Sys_var_keycache::global_update` for a cache with a name; the caches themselves are MyISAM's. `false`: it is the variable itself.
+pub(crate) fn update_named_keycache(thd: &mut Thd, set: &SetVar) -> bool {
     let (cache, var) = (&set.keycache_name, set.var.name);
+    if cache.is_empty() {
+        return false;
+    }
     let text = format!("{cache}.{var} syntax is deprecated and will be removed in a future release");
     thd.push_warning_text(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX, text.into_bytes());
+    if is_default_keycache(set) {
+        return false;
+    }
     if let Some(place) = keycaches::KEY_CACHE_VARIABLES.iter().position(|v| *v == var) {
         keycaches::set_key_cache_parameter(cache, place, set.save.as_u64());
     }
+    true
 }
 
 pub(crate) fn on_update(thd: &mut Thd, set: &SetVar, var_type: VarType) -> Result<(), Reported> {

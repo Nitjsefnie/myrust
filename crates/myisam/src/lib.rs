@@ -1,10 +1,7 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, storage/myisam.
 
-#![allow(
-    dead_code,
-    reason = "CHECK, REPAIR, CACHE INDEX and full-text search will use the rest"
-)]
+#![allow(dead_code, reason = "full-text search will use the rest")]
 
 mod ft_update;
 mod ha_myisam;
@@ -30,4 +27,4 @@ mod rt_index;
 mod sort;
 
 pub use ha_myisam::{HaMyisam, MyisamHton};
-pub use mf_keycache::{KeyCache, KeyCacheStatus, dflt_key_cache, key_cache};
+pub use mf_keycache::{KeyCache, KeyCacheStatus, dflt_key_cache, init, key_cache};

@@ -6,7 +6,7 @@
 //! shortcut: a block is read and written under the lock of the cache, where MySQL gives the lock back; worth doing when many sessions wait for disks.
 
 use session::GLOBAL;
-use session::keycaches::{KEY_CACHE_VARIABLES, key_cache_parameter};
+use session::keycaches::{DEFAULT_KEY_CACHE, KEY_CACHE_VARIABLES, key_cache_parameter};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
@@ -417,6 +417,10 @@ impl KeyCache {
         self.cache.lock().status
     }
 
+    pub fn is_on(&self) -> bool {
+        self.cache.lock().disk_blocks != 0
+    }
+
     pub fn block_size(&self) -> usize {
         self.cache.lock().block_size
     }
@@ -565,6 +569,51 @@ pub fn key_cache(name: &str) -> Arc<KeyCache> {
     let mut caches = KEY_CACHES.write();
     let caches = caches.get_or_insert_default();
     (caches.entry(name.into()).or_insert_with(|| KeyCache::new(name))).clone()
+}
+
+/// The cache that a statement names.
+pub fn key_cache_of(name: &str) -> Arc<KeyCache> {
+    key_cache(if name == DEFAULT_KEY_CACHE { "" } else { name })
+}
+
+/// Tells the server the numbers of the default cache, and hears what SET does with a cache (`update_buffer_size`, `update_keycache_param`).
+pub fn init() {
+    use session::status_vars::register_status;
+    use session::sys_vars::Value::Uint;
+    register_status("Key_blocks_not_flushed", |_| {
+        Uint(dflt_key_cache().status().global_blocks_changed)
+    });
+    register_status("Key_blocks_unused", |_| Uint(dflt_key_cache().status().blocks_unused));
+    register_status("Key_blocks_used", |_| Uint(dflt_key_cache().status().blocks_used));
+    register_status("Key_read_requests", |_| {
+        Uint(dflt_key_cache().status().global_cache_r_requests)
+    });
+    register_status("Key_reads", |_| Uint(dflt_key_cache().status().global_cache_read));
+    register_status("Key_write_requests", |_| {
+        Uint(dflt_key_cache().status().global_cache_w_requests)
+    });
+    register_status("Key_writes", |_| Uint(dflt_key_cache().status().global_cache_write));
+    for hook in ["update_buffer_size", "update_keycache_param"] {
+        session::sys_vars_hooks::register_update(hook, |_, _, _| {
+            dflt_key_cache().sync();
+            Ok(())
+        });
+    }
+    session::keycaches::on_change(|name| {
+        let cache = key_cache_of(name);
+        cache.sync();
+        if !cache.is_default() && !cache.is_on() {
+            move_files(&cache);
+        }
+    });
+}
+
+/// `ha_change_key_cache`: the files of a cache that is gone use the default one.
+fn move_files(from: &Arc<KeyCache>) {
+    if let Some(hash) = KEY_CACHE_HASH.write().as_mut() {
+        hash.retain(|_, cache| !Arc::ptr_eq(cache, from));
+    }
+    crate::mi_open::change_key_cache(from, &dflt_key_cache());
 }
 
 /// `dflt_key_cache`
