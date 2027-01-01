@@ -510,6 +510,9 @@ fn copy_row(
     let in_memory = part.len().min(chunk.valid_end.saturating_sub(start));
     to.write(thd, &memory[start..start + in_memory])?;
     let mut rest = part.len() - in_memory;
+    if rest == 0 {
+        return Ok(());
+    }
     let mut buf = [0; 4096];
     while rest > 0 {
         let piece = &mut buf[..rest.min(4096)];
