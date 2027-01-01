@@ -524,10 +524,9 @@ pub fn check_unported(thd: &mut Thd, statement: &Statement) -> Result<(), Report
     let system_table =
         |thd: &mut Thd, want, name: &[u8]| check_table_access(thd, want, b"mysql", name, false).map(|_| ());
     match statement {
-        Statement::ChangeReplicationSource { .. }
-        | Statement::ChangeReplicationFilter { .. }
-        | Statement::StartReplica(_)
-        | Statement::StopReplica { .. } => check_any_global(thd, SUPER_ACL, &["REPLICATION_SLAVE_ADMIN"]),
+        Statement::ChangeReplicationSource { .. } | Statement::ChangeReplicationFilter { .. } => {
+            check_any_global(thd, SUPER_ACL, &["REPLICATION_SLAVE_ADMIN"])
+        }
         Statement::StartGroupReplication { .. } | Statement::StopGroupReplication => {
             check_any_global(thd, SUPER_ACL, &["GROUP_REPLICATION_ADMIN"])
         }

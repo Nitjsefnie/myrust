@@ -10,6 +10,7 @@ use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_rewrite::{Consumer, rewrite_query};
 use crate::sql_select::MakeCmd;
+use crate::sql_show::replication;
 use crate::{
     Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
     sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, statement_log, transaction,
@@ -531,6 +532,14 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::Handler(handler) => sql_handler::execute(command, *handler),
         Statement::Signal(signal) => sql_signal::execute(command, *signal),
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
+        Statement::StartReplica(start) => replication::start_replica(command.thd, &start),
+        Statement::StopReplica {
+            thread_options,
+            opt_channel_name,
+        } => {
+            let channel = opt_channel_name.as_ref().map(|name| &name[..]);
+            replication::stop_replica(command.thd, thread_options, channel)
+        }
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
         other => precheck::check_unported(command.thd, &other)

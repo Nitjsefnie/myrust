@@ -1,16 +1,22 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/rpl_replica.cc (show_slave_status, show_slave_status_metadata).
+// Ported from MySQL 9.7.4, sql/rpl_replica.cc (show_slave_status, show_slave_status_metadata, start_slave_cmd, stop_slave_cmd),
+// sql/rpl_source.cc (show_replicas).
 
-//! SHOW REPLICA STATUS: there is no replication yet, so no channel has a source, which is an answer without rows.
+//! SHOW REPLICA STATUS, SHOW REPLICAS, START REPLICA and STOP REPLICA: there is no replication yet, so no channel has a source and no
+//! replica is registered.
 
 use super::empty_string;
+use crate::global_read_lock::is_acquired;
+use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_parse::Command;
-use ::auth::check_global_access;
-use errors::ER_REPLICA_CHANNEL_DOES_NOT_EXIST;
+use ::auth::{check_any_global, check_global_access};
+use errors::*;
 use handler::FieldType;
+use parser::{REPLICA_SQL, StartReplica};
 use protocol::SendField;
-use session::Reported;
 use session::auth_acls::{REPL_CLIENT_ACL, SUPER_ACL};
+use session::mysqld_options::OPT;
+use session::{Reported, Severity, Thd};
 use strings::{CharsetInfo, my_charset_bin};
 
 enum Kind {
@@ -106,14 +112,66 @@ fn column(name: &'static str, length: u32, kind: &Kind) -> (SendField<'static>, 
 pub fn show_replica_status(command: Command, channel: Option<&[u8]>) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
     check_global_access(thd, SUPER_ACL | REPL_CLIENT_ACL)?;
-    // The channel without a name is always there.
-    if let Some(name) = channel.filter(|name| !name.is_empty()) {
-        return Err(thd.my_error(ER_REPLICA_CHANNEL_DOES_NOT_EXIST, &[name.into()]));
-    }
+    check_channel(thd, channel)?;
     let columns = SLAVE_STATUS
         .iter()
         .map(|(name, length, kind)| column(name, *length, kind));
     protocol.send_result_metadata(thd, columns, protocol::SEND_NUM_ROWS | protocol::SEND_EOF)?;
     thd.my_eof();
+    Ok(())
+}
+
+/// The channel without a name is always there, and no other one.
+fn check_channel(thd: &mut Thd, channel: Option<&[u8]>) -> Result<(), Reported> {
+    match channel.filter(|name| !name.is_empty()) {
+        Some(name) => Err(thd.my_error(ER_REPLICA_CHANNEL_DOES_NOT_EXIST, &[name.into()])),
+        None => Ok(()),
+    }
+}
+
+/// `show_replicas`
+pub fn show_replicas(command: Command) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let mut columns = vec![column("Server_Id", 10, &Long), column("Host", 255, &Text)];
+    if OPT.show_replica_auth_info.get() {
+        columns.extend([column("User", 32, &Text), column("Password", 20, &Text)]);
+    }
+    let rest = [("Port", 7, Long), ("Source_Id", 10, Long), ("Replica_UUID", 36, Text)];
+    columns.extend(rest.iter().map(|(name, length, kind)| column(name, *length, kind)));
+    protocol.send_result_metadata(thd, columns.into_iter(), protocol::SEND_NUM_ROWS | protocol::SEND_EOF)?;
+    thd.my_eof();
+    Ok(())
+}
+
+fn check_replica_admin(thd: &mut Thd) -> Result<(), Reported> {
+    check_any_global(thd, SUPER_ACL, &["REPLICATION_SLAVE_ADMIN"])
+}
+
+/// `start_slave_cmd`: the thread that reads from a source has none.
+pub fn start_replica(thd: &mut Thd, start: &StartReplica) -> Result<(), Reported> {
+    check_channel(thd, start.opt_channel_name.as_ref().map(|name| &name[..]))?;
+    check_replica_admin(thd)?;
+    if start.thread_options == REPLICA_SQL {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["START REPLICA SQL_THREAD".into()]));
+    }
+    Err(thd.my_error(ER_BAD_REPLICA, &[]))
+}
+
+/// `stop_slave_cmd`: no thread runs.
+pub fn stop_replica(thd: &mut Thd, thread_options: u32, channel: Option<&[u8]>) -> Result<(), Reported> {
+    if thd.under_lock_tables || is_acquired(thd) {
+        return Err(thd.my_error(ER_LOCK_OR_ACTIVE_TRANSACTION, &[]));
+    }
+    if thread_options == 0 || thread_options & REPLICA_SQL != 0 {
+        let (ix, statement) = (MdlType::IntentionExclusive, MdlDuration::Statement);
+        let request = MdlRequest::new(Namespace::BackupLock, "", "", ix, statement);
+        MdlContext::acquire_lock(thd, &request)
+            .map_err(|_| thd.my_error(ER_RPL_CANT_STOP_REPLICA_WHILE_LOCKED_BACKUP, &[]))?;
+    }
+    check_channel(thd, channel)?;
+    check_replica_admin(thd)?;
+    let name = channel.unwrap_or_default();
+    thd.push_warning(Severity::Note, ER_REPLICA_CHANNEL_WAS_NOT_RUNNING, &[name.into()]);
+    thd.my_ok(0, 0, b"");
     Ok(())
 }

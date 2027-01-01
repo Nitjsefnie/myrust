@@ -7,7 +7,7 @@ mod binlog_events;
 mod create;
 mod engine;
 mod info;
-mod replication;
+pub(crate) mod replication;
 
 pub use create::{ha_row_type, show_create, show_create_database, store_create_info};
 
@@ -190,6 +190,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::ReplicaStatus { opt_channel_name } => {
             replication::show_replica_status(command, opt_channel_name.as_ref().map(|name| &name[..]))
         }
+        PtShow::Replicas => replication::show_replicas(command),
         PtShow::BinaryLogStatus => rpl_source::show_binary_log_status(command),
         PtShow::BinlogEvents {
             opt_log_file_name,
