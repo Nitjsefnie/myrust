@@ -75,6 +75,7 @@ pub fn sql_command(show: &PtShow) -> Sqlcom {
 
 /// `Sql_cmd_show::execute`
 pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
+    crate::auth::precheck::check_show(command.thd, &show)?;
     match show {
         PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
         PtShow::Errors { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, true),
@@ -88,6 +89,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::CreateEvent(name) => crate::events::show_create_event(command, &name),
         PtShow::CreateTrigger(name) => sql_trigger::show_create_trigger(command, &name),
         PtShow::CreateDatabase { if_not_exists, name } => show_create_database(command, &name, if_not_exists),
+        PtShow::Privileges => crate::auth::show_privileges(command),
         PtShow::CreateUser(user) => crate::auth::show_create_user(command, &user),
         PtShow::Grants {
             opt_for_user,
@@ -274,7 +276,6 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
 /// `pfs_show_status`
 fn show_performance_schema_status(command: Command) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
-    ::auth::check_global_access(thd, session::auth_acls::PROCESS_ACL)?;
     let columns = [
         empty_string(b"Type", 10),
         empty_string(b"Name", 512),

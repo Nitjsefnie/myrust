@@ -516,13 +516,15 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         }
         return Err(thd.my_error(ER_SP_ALREADY_EXISTS, &args));
     }
-    if type_ == EnumSpType::Function
-        && GLOBAL.log_bin.get()
-        && !GLOBAL.log_bin_trust_function_creators.get()
-        && chistics.detistic != Some(true)
-        && !matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData))
-    {
-        return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
+    if type_ == EnumSpType::Function {
+        if GLOBAL.log_bin.get()
+            && !GLOBAL.log_bin_trust_function_creators.get()
+            && chistics.detistic != Some(true)
+            && !matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData))
+        {
+            return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
+        }
+        check_trust_function_creators(thd)?;
     }
     if let Some(wrong) = invalid_part(&body_utf8) {
         let csname = system_charset_info.csname;
@@ -764,6 +766,15 @@ pub fn append_definer(p: &mut Printer, definer: (&str, &str)) {
     p.text("@");
     p.identifier(definer.1.as_bytes());
     p.text(" ");
+}
+
+/// What the binary log repeats at the replica is made by who may do anything, unless `log_bin_trust_function_creators` is on.
+pub fn check_trust_function_creators(thd: &mut Thd) -> Result<(), Reported> {
+    let is_trusted = !GLOBAL.log_bin.get() || GLOBAL.log_bin_trust_function_creators.get();
+    if is_trusted || thd.security_ctx.check_access(SUPER_ACL) {
+        return Ok(());
+    }
+    Err(thd.my_error(ER_BINLOG_CREATE_ROUTINE_NEED_SUPER, &[]))
 }
 
 /// `append_unescaped`

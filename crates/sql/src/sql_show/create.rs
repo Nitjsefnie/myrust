@@ -81,6 +81,7 @@ impl InternalErrorHandler for ShowCreateErrorHandler {
 }
 
 fn show_create_view(thd: &mut Thd, protocol: &mut Protocol, name: &TableName, view: &View) -> Result<(), Reported> {
+    precheck::show_create_view(thd, name)?;
     let (mut items, mut tables) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
         sql_command: Sqlcom::ShowCreate,
@@ -745,6 +746,7 @@ fn should_print_encryption_clause(thd: &mut Thd, share: &TableShare) -> Result<b
 pub fn show_create_database(command: Command, name: &LexString, if_not_exists: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
     let db = check_and_convert_db_name(thd, name)?;
+    crate::auth::precheck::show_create_database(thd, &db)?;
     let (mut charset, mut encrypted, mut read_only) = (system_charset_info, false, false);
     if !db.eq_ignore_ascii_case(dd::bootstrapper::INFORMATION_SCHEMA_NAME) {
         crate::lock::mdl_lock_schema(thd, &db, crate::mdl::MdlDuration::Transaction)?;

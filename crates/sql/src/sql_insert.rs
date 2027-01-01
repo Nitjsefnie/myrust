@@ -306,6 +306,7 @@ impl SqlCmdInsert {
         let table = self.table;
         r.lex.insert_table_leaf = Some(table);
         if self.insert_field_list.is_empty() {
+            r.check_grant_all_columns(table, INSERT_ACL)?;
             for i in 0..r.tables[table].share.fields.len() as u16 {
                 if !r.tables[table].share.fields[i as usize].is_hidden() {
                     let column = r.create_column_item(ColumnPos::Table(table, i));

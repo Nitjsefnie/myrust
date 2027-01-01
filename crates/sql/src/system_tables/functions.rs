@@ -140,7 +140,7 @@ fn can_access_database(cx: &mut EvalContext, args: Args) -> Val<i64> {
         || is_infoschema(&db)
         || db.eq_ignore_ascii_case("performance_schema")
         || ctx.master_access_on(name) & (DB_OP_ACLS | SHOW_DB_ACL) != 0
-        || ::auth::db_acl(ctx, name, false) != 0
+        || ::auth::acl_read().is_some_and(|acl| acl.db_access(ctx, name, false) != 0)
         || ::auth::check_grant_db(ctx, name);
     Ok(Some(sees.into()))
 }
@@ -239,10 +239,6 @@ fn can_access_resource_group(cx: &mut EvalContext, args: Args) -> Val<i64> {
     ))
 }
 
-fn zero(_: &mut EvalContext, _: Args) -> Val<i64> {
-    Ok(Some(0))
-}
-
 fn null(_: &mut EvalContext, _: Args) -> Val<i64> {
     Ok(None)
 }
@@ -251,8 +247,50 @@ fn null_text(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
     Ok(None)
 }
 
-fn no_roles(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
-    Ok(Some(b"[]".to_vec()))
+fn roles_json(roles: &[AuthId]) -> Vec<u8> {
+    let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let one = |id: &AuthId| {
+        let (user, host) = (text(&id.user), text(&id.host));
+        format!(r#"{{"ROLE_NAME":"{user}","ROLE_HOST":"{host}"}}"#)
+    };
+    let all: Vec<String> = roles.iter().map(one).collect();
+    format!("[{}]", all.join(",")).into_bytes()
+}
+
+fn enabled_roles_json(cx: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    Ok(Some(roles_json(&cx.thd.security_ctx.active_roles)))
+}
+
+fn mandatory_roles() -> Vec<AuthId> {
+    ::auth::acl_read().map_or(Vec::new(), |acl| acl.mandatory_roles())
+}
+
+fn mandatory_roles_json(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    Ok(Some(roles_json(&mandatory_roles())))
+}
+
+fn roles_graphml(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    Ok(Some(
+        ::auth::acl_read().map_or(Vec::new(), |acl| ::auth::roles_graphml(&acl)),
+    ))
+}
+
+fn is_enabled_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([user, host]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        cx.thd
+            .security_ctx
+            .active_roles
+            .contains(&AuthId::new(user, host))
+            .into(),
+    ))
+}
+
+fn is_mandatory_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let id = names(cx, args)?;
+    Ok(id.map(|[user, host]| mandatory_roles().contains(&AuthId::new(user, host)).into()))
 }
 
 fn can_access_view(cx: &mut EvalContext, args: Args) -> Val<i64> {
@@ -538,14 +576,25 @@ fn use_terminology_previous(cx: &mut EvalContext, _: Args) -> Val<i64> {
     Ok(Some((1..=2).contains(&version).into()))
 }
 
+/// `get_dd_column_privileges`
 fn column_privileges(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
-    let is_own = text(cx, args[0])?.is_some_and(|db| db.eq_ignore_ascii_case("information_schema"));
-    let all: &[u8] = if is_own {
-        b"select"
-    } else {
-        b"select,insert,update,references"
+    let Some([db, table, column]) = names(cx, args)? else {
+        return Ok(Some(Vec::new()));
     };
-    Ok(Some(all.to_vec()))
+    if is_infoschema(&db) {
+        return Ok(Some(b"select".to_vec()));
+    }
+    let (ctx, db, table) = (&cx.thd.security_ctx, db.as_bytes(), table.as_bytes());
+    let grant = ::auth::fill_effective_table_privileges(ctx, db, table);
+    let rights = ::auth::get_column_grant(ctx, grant, db, table, column.as_bytes()) & COL_ACLS;
+    let all = [
+        (SELECT_ACL, "select"),
+        (INSERT_ACL, "insert"),
+        (UPDATE_ACL, "update"),
+        (REFERENCES_ACL, "references"),
+    ];
+    let has = all.iter().filter(|(acl, _)| rights & acl != 0).map(|(_, name)| *name);
+    Ok(Some(has.collect::<Vec<_>>().join(",").into_bytes()))
 }
 
 fn create_options(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
@@ -868,16 +917,16 @@ static FUNCTIONS: &[Function] = &[
     int("internal_dd_char_length", true, dd_char_length),
     string("internal_get_comment_or_error", true, 2048, comment_or_error),
     string("internal_get_dd_column_extra", false, 256, column_extra),
-    string("internal_get_enabled_role_json", true, LONG, no_roles),
+    string("internal_get_enabled_role_json", true, LONG, enabled_roles_json),
     string("internal_get_hostname", true, 256, hostname),
-    string("internal_get_mandatory_roles_json", true, LONG, no_roles),
+    string("internal_get_mandatory_roles_json", true, LONG, mandatory_roles_json),
     string("internal_get_partition_nodegroup", true, 256, partition_nodegroup),
     string("internal_get_username", true, 97, username),
     int("internal_get_view_warning_or_error", true, get_view_warning_or_error),
     int("internal_index_column_cardinality", true, index_column_cardinality),
     int("internal_index_length", true, index_length),
-    int("internal_is_enabled_role", true, zero),
-    int("internal_is_mandatory_role", true, zero),
+    int("internal_is_enabled_role", true, is_enabled_role),
+    int("internal_is_mandatory_role", true, is_mandatory_role),
     int("internal_keys_disabled", false, keys_disabled),
     int("internal_max_data_length", true, max_data_length),
     int("internal_table_rows", true, table_rows),
@@ -898,6 +947,7 @@ static FUNCTIONS: &[Function] = &[
     int("internal_tablespace_version", true, null),
     time("internal_update_time", update_time),
     int("internal_use_terminology_previous", false, use_terminology_previous),
+    string("roles_graphml", true, LONG, roles_graphml),
     int("is_visible_dd_object", true, is_visible_dd_object),
     string("remove_dd_property_key", true, LONG, remove_property_key),
 ];

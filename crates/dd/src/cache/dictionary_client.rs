@@ -348,6 +348,11 @@ impl DictionaryClient {
         Ok(tables.iter().any(|o| matches!(o, Object::Table(t) if has(t))))
     }
 
+    /// `is_user_definer<Event>`, `<View>`, `<Routine>`, `<Trigger>`
+    pub fn is_user_definer(thd: &mut Thd, user: &str, host: &str) -> Result<[bool; 4], Reported> {
+        dictionary().is_user_definer(user, host).map_err(|e| report(thd, e))
+    }
+
     /// `get_table_name_by_trigger_name`
     pub fn get_table_name_by_trigger_name(
         thd: &mut Thd,

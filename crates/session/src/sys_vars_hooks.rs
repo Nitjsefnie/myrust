@@ -260,6 +260,11 @@ fn check_session_admin(thd: &mut Thd, set: &mut SetVar) -> Checked {
     need(thd, may, "SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN")
 }
 
+fn innodb_check_session_admin(thd: &mut Thd, set: &mut SetVar) -> Checked {
+    let may = session_admin(thd, set) || is_super(thd);
+    need(thd, may, "SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN")
+}
+
 fn check_session_admin_no_super(thd: &mut Thd, set: &mut SetVar) -> Checked {
     let may = session_admin(thd, set);
     need(thd, may, "SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN")
@@ -860,14 +865,18 @@ fn check_tls_version(_: &mut Thd, set: &mut SetVar) -> Checked {
     let Some(list) = set.save.as_bytes() else {
         return Err(Refusal::WrongValue);
     };
+    match validate_tls_version(list) {
+        true => Ok(()),
+        false => Err(Refusal::WrongValue),
+    }
+}
+
+/// `validate_tls_version`: `true` when the server knows all of them.
+pub fn validate_tls_version(list: &[u8]) -> bool {
     let known = |v: &[u8]| v.eq_ignore_ascii_case(b"TLSv1.2") || v.eq_ignore_ascii_case(b"TLSv1.3");
     // `getline` gives no token after a last comma.
     let list = list.strip_suffix(b",").unwrap_or(list);
-    if list.is_empty() || list.split(|&c| c == b',').all(known) {
-        Ok(())
-    } else {
-        Err(Refusal::WrongValue)
-    }
+    list.is_empty() || list.split(|&c| c == b',').all(known)
 }
 
 fn with_note(thd: &mut Thd, name: &str, note: &str) {
@@ -992,7 +1001,7 @@ fn builtin_check(name: &str) -> Option<CheckFn> {
         "check_admin_tls_version" => check_tls_version,
         "check_transaction_isolation" => check_tx_characteristics,
         "check_transaction_read_only" => check_tx_characteristics,
-        "innodb_check_session_admin" => check_session_admin,
+        "innodb_check_session_admin" => innodb_check_session_admin,
         "check_require_secure_transport" => nothing_to_check,
     }
 }
@@ -1295,7 +1304,7 @@ fn caching_sha2_enforce_format_check(thd: &mut Thd, set: &mut SetVar) -> Checked
 }
 
 /// What the list says of the roles is the accounts' to check.
-fn sysvar_check_authid_string(thd: &mut Thd, set: &mut SetVar) -> Checked {
+pub fn sysvar_check_authid_string(thd: &mut Thd, set: &mut SetVar) -> Checked {
     let may = has(thd, "ROLE_ADMIN");
     let what = "SYSTEM_VARIABLES_ADMIN or SUPER privileges, as well as the ROLE_ADMIN";
     need(thd, may, what)?;

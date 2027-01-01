@@ -25,13 +25,113 @@ fn send_texts(command: Command, title: &[u8], width: u32, rows: &[Vec<u8>]) -> R
     Ok(())
 }
 
+/// `sys_privileges`
+const SYS_PRIVILEGES: [[&str; 3]; 33] = [
+    ["Alter", "Tables", "To alter the table"],
+    [
+        "Alter routine",
+        "Functions,Procedures",
+        "To alter or drop stored functions/procedures",
+    ],
+    [
+        "Create",
+        "Databases,Tables,Indexes",
+        "To create new databases and tables",
+    ],
+    ["Create routine", "Databases", "To use CREATE FUNCTION/PROCEDURE"],
+    ["Create role", "Server Admin", "To create new roles"],
+    ["Create temporary tables", "Databases", "To use CREATE TEMPORARY TABLE"],
+    ["Create view", "Tables", "To create new views"],
+    ["Create user", "Server Admin", "To create new users"],
+    ["Delete", "Tables", "To delete existing rows"],
+    ["Drop", "Databases,Tables", "To drop databases, tables, and views"],
+    ["Drop role", "Server Admin", "To drop roles"],
+    ["Event", "Server Admin", "To create, alter, drop and execute events"],
+    ["Execute", "Functions,Procedures", "To execute stored routines"],
+    ["File", "File access on server", "To read and write files on the server"],
+    [
+        "Grant option",
+        "Databases,Tables,Functions,Procedures",
+        "To give to other users those privileges you possess",
+    ],
+    ["Index", "Tables", "To create or drop indexes"],
+    ["Insert", "Tables", "To insert data into tables"],
+    [
+        "Lock tables",
+        "Databases",
+        "To use LOCK TABLES (together with SELECT privilege)",
+    ],
+    [
+        "Process",
+        "Server Admin",
+        "To view the plain text of currently executing queries",
+    ],
+    ["Proxy", "Server Admin", "To make proxy user possible"],
+    ["References", "Databases,Tables", "To have references on tables"],
+    [
+        "Reload",
+        "Server Admin",
+        "To reload or refresh tables, logs and privileges",
+    ],
+    [
+        "Replication client",
+        "Server Admin",
+        "To ask where the slave or master servers are",
+    ],
+    [
+        "Replication slave",
+        "Server Admin",
+        "To read binary log events from the master",
+    ],
+    ["Select", "Tables", "To retrieve rows from table"],
+    [
+        "Show databases",
+        "Server Admin",
+        "To see all databases with SHOW DATABASES",
+    ],
+    ["Show view", "Tables", "To see views with SHOW CREATE VIEW"],
+    ["Shutdown", "Server Admin", "To shut down the server"],
+    [
+        "Super",
+        "Server Admin",
+        "To use KILL thread, SET GLOBAL, CHANGE REPLICATION SOURCE, etc.",
+    ],
+    ["Trigger", "Tables", "To use triggers"],
+    ["Create tablespace", "Server Admin", "To create/alter/drop tablespaces"],
+    ["Update", "Tables", "To update existing rows"],
+    ["Usage", "Server Admin", "No privileges - allow connect only"],
+];
+
+/// `mysqld_show_privileges`. MySQL lists the dynamic ones in the order of a hash table.
+pub fn show_privileges(command: Command) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let columns = [
+        empty_string(b"Privilege", 10),
+        empty_string(b"Context", 15),
+        empty_string(b"Comment", 64),
+    ];
+    protocol.send_result_metadata(thd, columns.into_iter(), SEND_NUM_ROWS | SEND_EOF)?;
+    let dynamic = DYNAMIC_PRIVILEGES.read().clone();
+    let dynamic = dynamic.iter().map(|name| [&name[..], "Server Admin", ""]);
+    for row in SYS_PRIVILEGES.into_iter().chain(dynamic) {
+        protocol.start_row();
+        for text in row {
+            protocol.store_string(text.as_bytes(), strings::my_charset_utf8mb3_general_ci);
+        }
+        protocol.end_row(thd)?;
+    }
+    thd.my_eof();
+    Ok(())
+}
+
 /// `mysql_show_grants`
 pub fn show_grants(command: Command, user: Option<&LexUser>, using: &[LexUser]) -> Result<(), Reported> {
     let thd = &mut *command.thd;
     let id = user.map_or_else(|| thd.security_ctx.priv_id(), |u| account_of(thd, u));
     let is_own = is_priv_user(&thd.security_ctx, &id);
-    if !is_own {
-        check_access(thd, SELECT_ACL, CheckDb::Name(b"mysql"), true)?;
+    let is_named = id.user == thd.security_ctx.priv_user;
+    if !is_named && may_access_table(thd, SELECT_ACL, b"mysql", b"user", false).is_none() {
+        return Err(table_access_denied(thd, SELECT_ACL, b"user"));
     }
     let mut roles: Vec<_> = using.iter().map(|role| account_of(thd, role)).collect();
     if using.is_empty() && is_own {
@@ -78,11 +178,7 @@ pub fn show_create_user(command: Command, user: &LexUser) -> Result<(), Reported
         out.push(b'@');
         append_identifier(thd, out, &id.host);
     };
-    let quoted = |out: &mut Vec<u8>, text: &[u8]| {
-        out.push(b'\'');
-        handler::append_unescaped(out, text);
-        out.push(b'\'');
-    };
+    let quoted = handler::append_unescaped;
     account(&mut out, &user.id());
     out.extend(b" IDENTIFIED WITH ");
     quoted(&mut out, &user.plugin);
@@ -158,8 +254,34 @@ pub fn show_create_user(command: Command, user: &LexUser) -> Result<(), Reported
         -1 => out.extend(b" PASSWORD_LOCK_TIME UNBOUNDED"),
         days => out.extend(format!(" PASSWORD_LOCK_TIME {days}").bytes()),
     }
+    if !user.metadata.is_empty() {
+        out.extend(b" ATTRIBUTE '");
+        match thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES != 0 {
+            true => out.extend(&user.metadata),
+            false => print_escaped(&mut out, &user.metadata),
+        }
+        out.push(b'\'');
+    }
     let title = [b"CREATE USER for ", &id.user[..], b"@", &id.host].concat();
     send_texts(command, &title, 256, &[out])
+}
+
+/// `String::print`
+fn print_escaped(out: &mut Vec<u8>, text: &[u8]) {
+    for &c in text {
+        let escape = match c {
+            0 => b'0',
+            b'\n' => b'n',
+            b'\r' => b'r',
+            0x1A => b'Z',
+            b'\\' | b'\'' => c,
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        out.extend([b'\\', escape]);
+    }
 }
 
 /// The rows of `USER_PRIVILEGES`, `SCHEMA_PRIVILEGES`, `TABLE_PRIVILEGES` and `COLUMN_PRIVILEGES`: everybody's for who may read `mysql`,

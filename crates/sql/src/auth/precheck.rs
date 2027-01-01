@@ -11,8 +11,9 @@ use ::auth::*;
 use errors::*;
 use handler::ThrLockType;
 use item::{ItemKind, TableId};
+use parser::TableType;
+use parser::{AlterInstance, CloneStatement, IntoDestinationKind, PtShow, PtTableConstraintDef, Statement, TableIdent};
 use parser::{CreateTableDefinition, PtAlterTableStmt, PtCreateTableStmt, PtDdlTableOption, PtTableElement};
-use parser::{IntoDestinationKind, PtTableConstraintDef, Statement, TableIdent, TableType};
 use parser::{
     REFRESH_FOR_EXPORT, REFRESH_GRANT, REFRESH_OPTIMIZER_COSTS, REFRESH_READ_LOCK, REFRESH_STATUS, REFRESH_TABLES,
     REFRESH_USER_RESOURCES,
@@ -175,6 +176,14 @@ pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
             None => return Err(access_denied_error(r.thd)),
         },
     };
+    if r.lex.is_explain && !r.lex[view].db.eq_ignore_ascii_case(b"information_schema") {
+        // EXPLAIN shows how the view is made and how many rows there are: as who runs it, not as the definer.
+        let shown = below.iter().filter(|&&t| !r.lex[t].is_internal());
+        let may = |t: TableId, want| may_access_table(r.thd, want, &r.lex[t].db, &r.lex[t].table_name, false).is_some();
+        if !may(view, SHOW_VIEW_ACL) || !shown.copied().all(|t| may(t, SELECT_ACL)) {
+            return Err(r.thd.my_error(ER_VIEW_NO_EXPLAIN, &[]));
+        }
+    }
     let describes = matches!(r.lex.sql_command, Sqlcom::ShowCreate | Sqlcom::ShowFields);
     for t in below {
         let want = want_of(r, t);
@@ -323,6 +332,15 @@ pub fn show_create(thd: &mut Thd, ident: &TableIdent, only_view: bool) -> Result
     Err(thd.my_error(ER_TABLEACCESS_DENIED_ERROR, &args))
 }
 
+/// `parse_view_definition`, of the view that SHOW CREATE names
+pub fn show_create_view(thd: &mut Thd, view: &TableName) -> Result<(), Reported> {
+    if view.db.eq_ignore_ascii_case("information_schema") {
+        return Ok(());
+    }
+    let (db, name) = (view.db.as_bytes(), view.table_name.as_bytes());
+    check_table_access(thd, SHOW_VIEW_ACL, db, name, false).map(|_| ())
+}
+
 /// `is_reload_request_denied`
 pub fn check_reload(thd: &mut Thd, op_type: u32) -> Result<(), Reported> {
     if thd.security_ctx.check_access(RELOAD_ACL) {
@@ -391,6 +409,118 @@ fn alter_table(thd: &mut Thd, alter: &PtAlterTableStmt) -> Result<(), Reported> 
         new_name.db = alter.table_name.db.clone();
     }
     check_table(thd, INSERT_ACL | CREATE_ACL, &new_name, false)
+}
+
+/// What a statement asks for that is not ported yet, so that its error is that of MySQL for who may not run it.
+pub fn check_unported(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
+    let in_mysql = |thd: &mut Thd, want| check_access(thd, want, CheckDb::Name(b"mysql"), true).map(|_| ());
+    let system_table =
+        |thd: &mut Thd, want, name: &[u8]| check_table_access(thd, want, b"mysql", name, false).map(|_| ());
+    match statement {
+        Statement::ChangeReplicationSource { .. }
+        | Statement::ChangeReplicationFilter { .. }
+        | Statement::StartReplica(_)
+        | Statement::StopReplica { .. } => check_any_global(thd, SUPER_ACL, &["REPLICATION_SLAVE_ADMIN"]),
+        Statement::StartGroupReplication { .. } | Statement::StopGroupReplication => {
+            check_any_global(thd, SUPER_ACL, &["GROUP_REPLICATION_ADMIN"])
+        }
+        Statement::BinlogBase64Event { .. } => {
+            let ctx = &thd.security_ctx;
+            let may = ["BINLOG_ADMIN", "REPLICATION_APPLIER"]
+                .iter()
+                .any(|p| ctx.has_global_grant(p));
+            if may || ctx.check_access(SUPER_ACL) {
+                return Ok(());
+            }
+            let text = "SUPER, BINLOG_ADMIN or REPLICATION_APPLIER";
+            Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &[text.into()]))
+        }
+        Statement::Tablespace(_) => check_global_access(thd, CREATE_TABLESPACE_ACL),
+        Statement::CreateServer(_) | Statement::AlterServer(_) | Statement::DropServer { .. } => {
+            check_global_access(thd, SUPER_ACL)
+        }
+        Statement::CreateSrs(_) | Statement::DropSrs { .. } => {
+            let ctx = &thd.security_ctx;
+            if ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CREATE_SPATIAL_REFERENCE_SYSTEM") {
+                return Ok(());
+            }
+            let what = match statement {
+                Statement::DropSrs { .. } => "DROP SPATIAL REFERENCE SYSTEM",
+                _ => "CREATE SPATIAL REFERENCE SYSTEM",
+            };
+            Err(thd.my_error(ER_CMD_NEED_SUPER_OR_CREATE_SPATIAL_REFERENCE_SYSTEM, &[what.into()]))
+        }
+        Statement::CreateResourceGroup { .. }
+        | Statement::AlterResourceGroup { .. }
+        | Statement::DropResourceGroup { .. } => check_any_global(thd, 0, &["RESOURCE_GROUP_ADMIN"]),
+        Statement::SetResourceGroup { .. } => {
+            let ctx = &thd.security_ctx;
+            let may = ["RESOURCE_GROUP_ADMIN", "RESOURCE_GROUP_USER"]
+                .iter()
+                .any(|p| ctx.has_global_grant(p));
+            if may {
+                return Ok(());
+            }
+            let text = "RESOURCE_GROUP_ADMIN OR RESOURCE_GROUP_USER";
+            Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &[text.into()]))
+        }
+        Statement::AlterInstance(action) => match action {
+            AlterInstance::RotateInnodbMasterKey => check_any_global(thd, SUPER_ACL, &["ENCRYPTION_KEY_ADMIN"]),
+            AlterInstance::RotateBinlogMasterKey => check_any_global(thd, SUPER_ACL, &["BINLOG_ENCRYPTION_ADMIN"]),
+            AlterInstance::ReloadTls { .. } => check_any_global(thd, 0, &["CONNECTION_ADMIN"]),
+            AlterInstance::EnableInnodbRedo | AlterInstance::DisableInnodbRedo => {
+                check_any_global(thd, 0, &["INNODB_REDO_LOG_ENABLE"])
+            }
+            AlterInstance::ReloadKeyring => check_any_global(thd, 0, &["ENCRYPTION_KEY_ADMIN"]),
+        },
+        Statement::InstallPlugin { .. } => system_table(thd, INSERT_ACL, b"plugin"),
+        Statement::UninstallPlugin { .. } => system_table(thd, DELETE_ACL, b"plugin"),
+        Statement::InstallComponent { .. } => system_table(thd, INSERT_ACL, b"component"),
+        Statement::UninstallComponent { .. } => system_table(thd, DELETE_ACL, b"component"),
+        Statement::CreateUdf(_) => in_mysql(thd, INSERT_ACL),
+        Statement::ImportTable { .. } => check_access(thd, FILE_ACL, CheckDb::None, true).map(|_| ()),
+        Statement::Clone(clone) => {
+            let privilege = match clone {
+                CloneStatement::Local { .. } => "BACKUP_ADMIN",
+                _ => "CLONE_ADMIN",
+            };
+            check_any_global(thd, 0, &[privilege])
+        }
+        Statement::RestartServer => check_global_access(thd, SHUTDOWN_ACL),
+        _ => Ok(()),
+    }
+}
+
+/// `check_privileges` of the SHOW statements that read no table. Those that do ask for SELECT on it when it is opened.
+pub fn check_show(thd: &mut Thd, show: &PtShow) -> Result<(), Reported> {
+    match show {
+        PtShow::BinlogEvents { .. } | PtShow::RelaylogEvents { .. } | PtShow::Replicas => {
+            check_global_access(thd, REPL_SLAVE_ACL)
+        }
+        PtShow::EngineMutex { .. } | PtShow::EngineStatus { .. } => check_global_access(thd, PROCESS_ACL),
+        PtShow::EngineLogs { .. } => check_access(thd, FILE_ACL, CheckDb::Any, false).map(|_| ()),
+        PtShow::Processlist { .. } if thd.security_ctx.priv_user.is_empty() => check_global_access(thd, PROCESS_ACL),
+        _ => Ok(()),
+    }
+}
+
+/// `Sql_cmd_show_events::check_privileges`; the two schemas have no events, and nobody the privilege in them.
+pub fn show_events(thd: &mut Thd, db: &str) -> Result<(), Reported> {
+    if db.eq_ignore_ascii_case("information_schema") || db.eq_ignore_ascii_case("performance_schema") {
+        return Ok(());
+    }
+    check_access(thd, EVENT_ACL, CheckDb::Name(db.as_bytes()), false).map(|_| ())
+}
+
+/// `mysqld_show_create_db`: who may do nothing in a database does not see it either.
+pub fn show_create_database(thd: &mut Thd, db: &str) -> Result<(), Reported> {
+    let (ctx, name) = (&thd.security_ctx, db.as_bytes());
+    let in_db = acl_read().map_or(0, |acl| acl.db_access(ctx, name, false)) | ctx.master_access_on(name);
+    if ctx.skip_grants || in_db & DB_OP_ACLS != 0 || check_grant_db(ctx, name) {
+        return Ok(());
+    }
+    let (user, host) = (ctx.priv_user.clone(), ctx.host_or_ip().to_vec());
+    Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &[(&user).into(), (&host).into(), db.into()]))
 }
 
 /// What `mysql_execute_command` asks before a statement that changes definitions.

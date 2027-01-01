@@ -455,6 +455,7 @@ pub fn show_routines(
 /// SHOW EVENTS
 pub fn show_events(command: Command, db: Option<&LexString>, filter: WildOrWhere) -> Result<(), Reported> {
     let db = database(command.thd, db)?;
+    crate::auth::precheck::show_events(command.thd, &db)?;
     let mut names = columns(&[
         ("EVENT_SCHEMA", "Db"),
         ("EVENT_NAME", "Name"),

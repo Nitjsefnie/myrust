@@ -10,10 +10,11 @@ mod sql_role;
 mod sql_show_user;
 mod sql_user;
 mod sql_user_table;
+mod user_attributes;
 
 pub use sql_grant::{sp_grant_privileges, sp_revoke_privileges};
 pub use sql_role::set_role;
-pub use sql_show_user::{privilege_rows, show_create_user, show_grants};
+pub use sql_show_user::{privilege_rows, show_create_user, show_grants, show_privileges};
 pub use sql_user::{change_password, send_password_result_set};
 pub(crate) use sql_user_table::{get_field, put_field, put_number};
 
@@ -25,8 +26,36 @@ use errors::*;
 use parser::{LexString, LexUser, Statement};
 use session::auth_acls::*;
 use session::security_ctx::AuthId;
+use session::set_var::Refusal;
 use session::{Reported, Severity, Sqlcom, Thd};
 use sql_user_table::GrantTables;
+
+/// Brings what `session` asks of the accounts.
+pub fn init() {
+    session::status_vars::register_status("Acl_cache_items_count", |_| {
+        session::Value::Uint(acl_cache_items_count())
+    });
+    session::sys_vars_hooks::register_check("sysvar_check_authid_string", |thd, set| {
+        session::sys_vars_hooks::sysvar_check_authid_string(thd, set)?;
+        check_authorization_id_string(thd, set.save.as_bytes().unwrap_or_default())
+    });
+}
+
+/// `check_authorization_id_string`: a mandatory role has a name, and not the privilege SYSTEM_USER.
+fn check_authorization_id_string(thd: &mut Thd, list: &[u8]) -> Result<(), Refusal> {
+    if names_nobody(list) {
+        return Err(Refusal::WrongValue);
+    }
+    for id in auth_ids_of_list(list) {
+        let has = acl_read().is_some_and(|acl| acl.dynamic_of(&id).any(|(name, _)| name == "SYSTEM_USER"));
+        if has {
+            let args = [(&id.user).into(), (&id.host).into(), "SYSTEM_USER".into()];
+            let code = ER_DA_AUTH_ID_WITH_SYSTEM_USER_PRIV_IN_MANDATORY_ROLES;
+            return Err(thd.my_error(code, &args).into());
+        }
+    }
+    Ok(())
+}
 
 /// `acl_init`, `grant_init`: with `no_acl` there are no accounts, until FLUSH PRIVILEGES reads them.
 pub fn acl_init(no_acl: bool) -> Result<(), Logged> {
@@ -50,7 +79,7 @@ pub fn acl_init(no_acl: bool) -> Result<(), Logged> {
 /// `reload_acl_caches`: FLUSH PRIVILEGES
 pub fn reload(thd: &mut Thd) -> Result<(), Reported> {
     let mut tables = GrantTables::open(thd, false)?;
-    if !tables.is_intact(thd) {
+    if !tables.check_intact(thd, false)? {
         // The accounts stay as they are in memory.
         tables.close(thd);
         return Ok(());
@@ -143,18 +172,18 @@ fn log_user(thd: &Thd, out: &mut Vec<u8>, id: &AuthId, reason: Option<&str>) {
 /// `'user'@'host'`, as `append_query_string` writes texts
 fn append_account(thd: &Thd, out: &mut Vec<u8>, id: &AuthId) {
     for (i, name) in [&id.user, &id.host].into_iter().enumerate() {
-        out.extend(if i == 0 { &b"'"[..] } else { b"@'" });
+        if i == 1 {
+            out.push(b'@');
+        }
         match thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES != 0 {
-            true => name.iter().for_each(|&c| {
-                out.extend(if c == b'\'' {
-                    &b"''"[..]
-                } else {
-                    std::slice::from_ref(&c)
-                })
-            }),
+            true => {
+                let doubled = name
+                    .iter()
+                    .flat_map(|&c| std::iter::repeat_n(c, if c == b'\'' { 2 } else { 1 }));
+                out.extend(std::iter::once(b'\'').chain(doubled).chain(std::iter::once(b'\'')));
+            }
             false => handler::append_unescaped(out, name),
         }
-        out.push(b'\'');
     }
 }
 

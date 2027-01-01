@@ -75,6 +75,7 @@ pub fn init() {
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
     binlog::sys_vars::init();
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);
+    auth::init();
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);
 }
 

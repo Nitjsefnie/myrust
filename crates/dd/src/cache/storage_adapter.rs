@@ -191,4 +191,8 @@ pub trait StorageAdapter: Send + Sync {
     fn read(&self, kind: Kind, id: ObjectId) -> Result<Object, StorageError>;
     /// All of the changes of a session, whose number is `of`, or, after a crash or an error, none.
     fn commit(&self, changes: &[Change], of: u32) -> Result<(), StorageError>;
+    /// `is_user_definer`: whether `USER@HOST` is the definer of an event, a view, a stored program, a trigger.
+    fn is_user_definer(&self, _definer: &str) -> Result<[bool; 4], StorageError> {
+        Ok([false; 4])
+    }
 }

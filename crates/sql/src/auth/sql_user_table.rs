@@ -6,6 +6,7 @@
 //!
 //! A statement changes rows only; what is in memory is then read again from the rows of the accounts it touched. MySQL changes both.
 
+use super::user_attributes::UserAttributes;
 use crate::locked_tables::{LockedTables, close_locked_tables, open_and_lock_tables};
 use crate::table::TableName;
 use auth::*;
@@ -13,7 +14,7 @@ use error_log::{WARNING_LEVEL, log_err, my_strerror};
 use errors::*;
 use handler::*;
 use session::auth_acls::*;
-use session::security_ctx::AuthId;
+use session::security_ctx::{AuthId, Restrictions};
 use session::{Reported, Severity, SqlMode, Thd, sql_mode::MODE_PAD_CHAR_TO_FULL_LENGTH};
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
@@ -278,15 +279,16 @@ impl GrantTables {
         let sql_mode = thd.variables.sql_mode;
         thd.variables.sql_mode &= !MODE_PAD_CHAR_TO_FULL_LENGTH;
         let mut tables = GrantTables { tables, sql_mode };
-        if write && !tables.is_intact(thd) {
+        if write && let Err(reported) = tables.check_intact(thd, true) {
             tables.close(thd);
-            return Err(thd.my_error(ER_CANNOT_LOAD_FROM_TABLE_V2, &["mysql".into(), "user".into()]));
+            return Err(reported);
         }
         Ok(tables)
     }
 
-    /// `Acl_table_intact::check`: a table that an older server made, or somebody changed, is told of in a warning.
-    pub fn is_intact(&mut self, thd: &mut Thd) -> bool {
+    /// `Acl_table_intact::check`: a table that an older server made, or somebody changed, is told of in a warning; to who wants to
+    /// change it, as an error.
+    pub fn check_intact(&mut self, thd: &mut Thd, write: bool) -> Result<bool, Reported> {
         let mut is_intact = true;
         for (table, name, expected) in ACL_TABLES {
             let found = self.tables[table as usize].share.fields.len();
@@ -297,11 +299,14 @@ impl GrantTables {
                     (expected as u64).into(),
                     (found as u64).into(),
                 ];
+                if write {
+                    return Err(thd.my_error(ER_COL_COUNT_DOESNT_MATCH_CORRUPTED_V2, &args));
+                }
                 thd.push_warning(Severity::Warning, ER_COL_COUNT_DOESNT_MATCH_CORRUPTED_V2, &args);
                 is_intact = false;
             }
         }
-        is_intact
+        Ok(is_intact)
     }
 
     pub fn close(self, thd: &mut Thd) {
@@ -499,7 +504,10 @@ fn add_row(thd: &mut Thd, acl: &mut AclCaches, which: AclTable, table: &mut Tabl
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     match which {
         User => {
-            if let Some(user) = read_user(thd, table, id)? {
+            if let Some((user, restrictions)) = read_user(thd, table, id)? {
+                if !restrictions.is_empty() {
+                    acl.restrictions.insert(user.id(), restrictions);
+                }
                 acl.users.push(user);
             }
         }
@@ -631,7 +639,7 @@ fn add_row(thd: &mut Thd, acl: &mut AclCaches, which: AclTable, table: &mut Tabl
 }
 
 /// `Acl_table_user_reader::read_row`. `None`: the row is no account.
-fn read_user(thd: &mut Thd, table: &Table, id: AuthId) -> Result<Option<AclUser>, Reported> {
+fn read_user(thd: &mut Thd, table: &Table, id: AuthId) -> Result<Option<(AclUser, Restrictions)>, Reported> {
     let name = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let by_name = |thd: &mut Thd, name: &str| get_field(thd, table, column(table, name));
     let is_yes = |value: Vec<u8>| value.first().is_some_and(|c| c.eq_ignore_ascii_case(&b'Y'));
@@ -684,17 +692,38 @@ fn read_user(thd: &mut Thd, table: &Table, id: AuthId) -> Result<Option<AclUser>
         true => None,
         false => Some(is_yes(by_name(thd, "Password_require_current")?)),
     };
-    let has_attributes = !table.share.fields[column(table, "User_attributes")].is_null(&table.record[0]);
-    if has_attributes {
-        // shortcut: a second password, exceptions and locks by failed logins need crate `json`; until it is there they do not count.
-        log_err!(
-            WARNING_LEVEL,
-            ER_WARNING_AUTHCACHE_INVALID_USER_ATTRIBUTES,
-            &name(&id.user),
-            &name(&id.host)
-        );
+    let attributes = (UserAttributes::read(thd, table).ok()).and_then(|attributes| {
+        let second = attributes.second_password().ok()?.to_vec();
+        let (days, attempts) = attributes.password_lock().ok()?;
+        Some((
+            second,
+            PasswordLockedState::new(days, attempts),
+            attributes.restrictions().ok()?,
+            attributes.metadata(),
+        ))
+    });
+    let Some((second_auth_string, password_locked_state, mut restrictions, metadata)) = attributes else {
+        thd.da().reset_status();
+        let code = ER_WARNING_AUTHCACHE_INVALID_USER_ATTRIBUTES;
+        log_err!(WARNING_LEVEL, code, &name(&id.user), &name(&id.host));
+        return Ok(None);
+    };
+    let masks = [
+        (DB_OP_ACLS, ER_WARN_INCORRECT_PRIVILEGE_FOR_DB_RESTRICTIONS),
+        (access, ER_WARN_INVALID_DB_RESTRICTIONS),
+    ];
+    for (allowed, code) in masks {
+        restrictions.retain(|db, mask| {
+            if *mask & !allowed != 0 {
+                let wrong = acl_names(*mask & !allowed).collect::<Vec<_>>().join(", ");
+                let db = if db.is_empty() { b"<invalid_database>" } else { &db[..] };
+                log_err!(WARNING_LEVEL, code, &name(&id.auth_str()), &wrong, &name(db));
+                *mask &= allowed;
+            }
+            *mask != 0
+        });
     }
-    Ok(Some(AclUser {
+    let user = AclUser {
         host: AclHost::new(&id.host),
         access,
         user_resource,
@@ -708,9 +737,13 @@ fn read_user(thd: &mut Thd, table: &Table, id: AuthId) -> Result<Option<AclUser>
         password_history_length: number(thd, "Password_reuse_history")?.map(|n| n as u32),
         password_reuse_interval: number(thd, "Password_reuse_time")?.map(|n| n as u32),
         password_require_current,
+        second_auth_string,
+        password_locked_state,
+        metadata,
+        is_role: false,
         user: id.user,
-        ..AclUser::default()
-    }))
+    };
+    Ok(Some((user, restrictions)))
 }
 
 /// `Acl_table_user_writer::update_privileges`

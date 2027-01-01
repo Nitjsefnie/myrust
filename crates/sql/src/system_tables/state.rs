@@ -3,6 +3,7 @@
 
 //! The tables of `information_schema` whose rows are the state of the server.
 
+use errors::ER_WARN_DEPRECATED_SYNTAX;
 use handler::{HTON_HIDDEN, HTON_TEMPORARY_NOT_SUPPORTED, installed_engines};
 use perfschema::{Row, StateTable, Value, register, text};
 use session::sql_plugin::LoadOption;
@@ -23,7 +24,7 @@ pub fn init() {
             Ok(processlist(thd, false))
         }),
         ("PLUGINS", |_| Ok(plugins())),
-        ("OPEN_TABLES", |_| Ok(open_tables())),
+        ("OPEN_TABLES", |thd| Ok(open_tables(thd))),
     ];
     for (name, rows) in tables {
         register(name, StateTable::readonly(rows));
@@ -34,6 +35,7 @@ fn privileges(thd: &Thd, table: &str) -> Vec<Row> {
     crate::auth::privilege_rows(thd, table).unwrap_or_default()
 }
 
+/// Both ways to the old list are deprecated.
 /// `table_metadata_locks`
 fn metadata_locks() -> Vec<Row> {
     use crate::mdl::{MdlDuration, MdlType as T, Namespace as N, metadata_locks};
@@ -96,9 +98,12 @@ fn metadata_locks() -> Vec<Row> {
 }
 
 /// `fill_open_tables`
-fn open_tables() -> Vec<Row> {
+fn open_tables(thd: &Thd) -> Vec<Row> {
+    use session::auth_acls::SELECT_ACL;
+    let sees = |db: &str, table: &str| ::auth::may_access_table(thd, SELECT_ACL, db.as_bytes(), table.as_bytes(), true);
     let tables = crate::sql_base::list_open_tables().into_iter();
     tables
+        .filter(|(db, table, _)| sees(db, table).is_some())
         .map(|(db, table, used)| vec![text(db), text(table), Value::Uint(used), Value::Uint(0)])
         .collect()
 }

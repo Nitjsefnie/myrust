@@ -240,6 +240,8 @@ pub struct AclUser {
     pub password_reuse_interval: Option<u32>,
     pub password_require_current: Option<bool>,
     pub password_locked_state: PasswordLockedState,
+    /// COMMENT and ATTRIBUTE, as SHOW CREATE USER has them
+    pub metadata: Vec<u8>,
 }
 
 impl AclUser {
@@ -588,6 +590,11 @@ pub fn db_acl(ctx: &SecurityContext, db: &[u8], use_pattern_scan: bool) -> u64 {
     };
     let all = map.db_wild_acls.iter().filter(|(pattern, _)| fits(pattern));
     ctx.filter_access(all.fold(0, |access, (_, a)| access | a), db)
+}
+
+/// `get_global_acl_cache_size`: `Acl_cache_items_count`
+pub fn acl_cache_items_count() -> u64 {
+    ACL_MAPS.read().as_ref().map_or(0, |maps| maps.len() as u64)
 }
 
 /// `checkout_access_maps`: the roles of the session take effect.

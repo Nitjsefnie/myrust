@@ -6,7 +6,8 @@
 use crate::lock::{lock_table_names, mdl_lock_schema};
 use crate::lock_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
-use crate::sp::{SubStatementState, append_definer, definer_of, invalid_part, new_trigger, sp_compile};
+use crate::sp::{SubStatementState, append_definer, check_trust_function_creators, definer_of, invalid_part};
+use crate::sp::{new_trigger, sp_compile};
 use crate::sp_check::check_program;
 use crate::sp_head::{CreationCtx, SpHead};
 use crate::sp_rcontext::SpRcontext;
@@ -268,6 +269,7 @@ fn create(
     if same_name("mysql", table.db.as_bytes()) {
         return Err(thd.my_error(ER_NO_TRIGGERS_ON_SYSTEM_SCHEMA, &[]));
     }
+    check_trust_function_creators(thd)?;
     if find_temporary_table(thd, &table.db, &table.table_name).is_some() {
         return Err(thd.my_error(ER_TRG_ON_VIEW_OR_TEMP_TABLE, &[(&table.table_name).into()]));
     }

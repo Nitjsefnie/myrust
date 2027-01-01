@@ -3,6 +3,7 @@
 
 //! Runs the statements of a COM_QUERY one after the other.
 
+use crate::auth::precheck;
 use crate::mdl::MdlContext;
 use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
@@ -360,6 +361,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
                 Explainable::Statement(inner) => match command_of(*inner) {
                     Ok((sqlcom, make_cmd)) if sqlcom != Sqlcom::Do => {
                         let explained: MakeCmd = Box::new(move |r| {
+                            r.lex.is_explain = true;
                             Ok(Box::new(SqlCmdExplain {
                                 cmd: make_cmd(r)?,
                                 format,
@@ -450,7 +452,8 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
-        _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
+        other => precheck::check_unported(command.thd, &other)
+            .and_then(|()| Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()]))),
     };
     let result = transaction::statement_ends(thd, result);
     thd.cleanup_after_query();

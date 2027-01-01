@@ -14,7 +14,7 @@ use crate::sql_parse::{Command, command_of};
 use crate::sql_show::{append_identifier, empty_string};
 use crate::table::{TableName, table_name};
 use crate::transaction::*;
-use crate::{sql_cmd_ddl, sql_select};
+use crate::{sql_select, sql_table};
 use ::auth::check_table_access;
 use dd::DictionaryClient;
 use dd::sdi::MYSQL_VERSION_ID;
@@ -586,7 +586,11 @@ impl Admin<'_> {
         text.extend(b" FORCE");
         let options = query::parser_options(thd)?;
         let (parsed, _) = query::parse_sql(thd, &text, &options)?;
-        let altered = sql_cmd_ddl::execute(thd, &text, parsed.statement);
+        // Who may OPTIMIZE needs no right to alter the table.
+        let altered = match parsed.statement {
+            Statement::AlterTable(alter) => sql_table::alter_table(thd, &text, *alter),
+            _ => unreachable!("the text is one"),
+        };
         self.end_transaction(altered.is_ok());
         altered?;
         // The answer is this statement's.

@@ -264,6 +264,13 @@ impl Exchange<'_> {
         self.at += columns;
     }
 
+    /// Goes to a column by its name.
+    pub fn seek(&mut self, name: &str) {
+        debug_assert!(!self.store);
+        let fields = &self.table.share.fields;
+        self.at = (fields.iter().position(|f| f.field_name == name)).expect("the dictionary has this column");
+    }
+
     pub fn rest(&mut self) {
         self.skip(self.table.share.fields.len() - self.at);
     }

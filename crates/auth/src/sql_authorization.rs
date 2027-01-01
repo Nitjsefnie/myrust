@@ -404,30 +404,25 @@ pub fn column_access_denied(thd: &mut Thd, what: &str, table: &[u8], column: &[u
     thd.my_error(ER_COLUMNACCESS_DENIED_ERROR, &args)
 }
 
-/// `check_grant_all_columns`: `SELECT *` needs every one of them.
-pub fn check_grant_all_columns<'a>(
+/// One step of `check_grant_all_columns`: `SELECT *` needs every column. The name of one is told only to who has the privilege on none so far.
+pub fn check_grant_of_all(
     thd: &mut Thd,
     want: u64,
     grant: GrantInfo,
-    (db, table): (&[u8], &[u8]),
-    columns: impl Iterator<Item = &'a [u8]>,
+    (db, table, column): (&[u8], &[u8], &[u8]),
+    some: &mut bool,
 ) -> Result<(), Reported> {
     let want = want & !grant.privilege;
     if want == 0 || thd.security_ctx.skip_grants {
         return Ok(());
     }
-    let mut some = false;
-    for column in columns {
-        let has = get_column_grant(&thd.security_ctx, GrantInfo::default(), db, table, column);
-        some |= has != 0;
-        if has & want != want {
-            return Err(match some {
-                true => table_access_denied(thd, want, table),
-                false => column_access_denied(thd, &get_privilege_desc(want), table, column),
-            });
-        }
+    let has = get_column_grant(&thd.security_ctx, GrantInfo::default(), db, table, column);
+    *some |= has != 0;
+    match has & want == want {
+        true => Ok(()),
+        false if *some => Err(table_access_denied(thd, want, table)),
+        false => Err(column_access_denied(thd, &get_privilege_desc(want), table, column)),
     }
-    Ok(())
 }
 
 /// `check_grant_db`: something in the database is granted, so that the session may see and enter it.
