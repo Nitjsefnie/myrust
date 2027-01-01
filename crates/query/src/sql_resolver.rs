@@ -4,16 +4,19 @@
 
 //! Resolving a query: each clause in MySQL's order, since the order decides which error comes first.
 
+mod rollup;
 mod semijoin;
+mod window;
 
 use crate::Resolver;
+use crate::optimizer_switch::{OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER, OptimizerSwitch};
 use crate::sql_base::*;
 use crate::sql_lex::*;
 use errors::*;
 use handler::FieldType;
 use item::*;
 use parser::IndexHintType;
-use session::Reported;
+use session::{Reported, Severity};
 
 pub const DEFAULT_WHERE: &str = "field list";
 
@@ -54,11 +57,9 @@ impl Resolver<'_> {
         if self.lex[block].is_table_value_constructor {
             return self.prepare_values(block);
         }
-        if !self.lex[block].windows.is_empty() {
-            return Err(self.not_supported("window functions"));
-        }
-        if self.lex[block].olap != OlapType::Unspecified {
-            return Err(self.not_supported("GROUP BY ... WITH ROLLUP"));
+        let rollup = self.lex[block].olap == OlapType::Rollup;
+        if !rollup && self.lex[block].olap != OlapType::Unspecified {
+            return Err(self.not_supported("GROUP BY CUBE"));
         }
         let expression = self.lex[block].master.unwrap();
         let nest = self.lex[block].table_nest.clone();
@@ -111,14 +112,38 @@ impl Resolver<'_> {
             self.check_cols(having, 1)?;
             self.lex[block].having_fix_field = false;
             self.lex[block].resolve_place = ResolvePlace::None;
+            self.lex[block].having_cond = Some(having);
+        }
+        if rollup {
+            self.resolve_rollup(block)?;
+        }
+        if let Some(mut having) = self.lex[block].having_cond {
+            if rollup {
+                having = self.resolve_rollup_item(block, having)?;
+            }
             if self.may_simplify(having) {
                 having = self.simplify_const_condition(having)?.0;
             }
             self.lex[block].having_cond = Some(having);
         }
         self.lex.deny_window_func = saved_deny_window_func;
-        if self.lex[block].qualify_cond.is_some() {
-            return Err(self.not_supported("QUALIFY"));
+        if let Some(mut qualify) = self.lex[block].qualify_cond {
+            if !self.thd.optimizer_switch(OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER) {
+                let args = ["QUALIFY clause".into()];
+                return Err(self.thd.my_error(ER_SUPPORTED_ONLY_WITH_HYPERGRAPH, &args));
+            }
+            self.lex.where_ = "qualify clause";
+            self.lex[block].resolve_place = ResolvePlace::Qualify;
+            self.fix_fields(&mut qualify)?;
+            self.check_cols(qualify, 1)?;
+            self.lex[block].resolve_place = ResolvePlace::None;
+            if self.may_simplify(qualify) {
+                qualify = self.simplify_const_condition(qualify)?.0;
+            }
+            self.lex[block].qualify_cond = Some(qualify);
+            if self.lex[block].windows.is_empty() && !self.items[qualify].base.has(PROP_WINDOW_FUNCTION) {
+                return Err(self.thd.my_error(ER_QUALIFY_WITHOUT_WINDOW_FUNCTION, &[]));
+            }
         }
 
         let all_fields_count = self.lex[block].fields.len();
@@ -131,6 +156,14 @@ impl Resolver<'_> {
 
         if self.lex[expression].item.is_some() && !self.lex.is_view_context_analysis() {
             self.remove_redundant_subquery_clauses(block);
+        }
+        let has_windows = !self.lex[block].windows.is_empty();
+        // A function may name a window that is not there.
+        if has_windows || !self.lex.windows.is_empty() {
+            self.resolve_window_references(block)?;
+        }
+        if has_windows {
+            self.setup_windows1(block)?;
         }
         if self.lex[block].is_ordered() {
             self.setup_order_final(block)?;
@@ -148,15 +181,33 @@ impl Resolver<'_> {
             self.lex[block].resolve_place = ResolvePlace::None;
             self.lex[block].having_cond = Some(having);
         }
+        if let Some(mut qualify) = self.lex[block].qualify_cond
+            && self.items[qualify].base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION)
+        {
+            self.split_sum_func2(block, &mut qualify, true)?;
+            self.lex[block].qualify_cond = Some(qualify);
+        }
         for sum in self.lex[block].inner_sum_func_list.clone() {
             // An aggregate of this block that stands in a subquery: it is computed here, and read there through a reference.
             self.split_inner_sum_func(block, sum);
         }
+        if rollup {
+            self.resolve_rollup_sums(block)?;
+        }
         self.lex[block].sj_candidates = None;
         self.flatten_subqueries(block)?;
+        if self.lex[block].is_explicitly_grouped() {
+            self.check_grouping_args(block)?;
+        }
         let transforms = !self.lex.is_view_context_analysis() && !self.lex[block].skip_local_transforms;
         if self.lex.outer_query_block(block).is_none() && transforms {
             self.apply_local_transforms(block)?;
+        }
+        if has_windows {
+            self.eliminate_unused_windows(block);
+        }
+        if rollup {
+            self.resolve_rollup_wfs(block)?;
         }
         Ok(())
     }
@@ -1139,6 +1190,15 @@ impl Resolver<'_> {
             .query_blocks
             .iter()
             .any(|&b| self.guaranteed_one_row(b));
+        if kind == SubselectKind::SingleRow {
+            let simple = !possibly_empty && !self.lex.is_view_context_analysis() && self.lex.is_simple(expression);
+            if let (true, &[field]) = (simple, &columns[..])
+                && !self.items[field].base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION)
+            {
+                *item = self.reduce_subquery(id, expression, field)?;
+                return Ok(());
+            }
+        }
         let mut is_row = false;
         let shown = columns.first().map(|&c| self.items[c].base.clone());
         let Item { base, kind: item_kind } = &mut self.items[id];
@@ -1207,6 +1267,36 @@ impl Resolver<'_> {
             return Ok(());
         }
         Ok(())
+    }
+
+    /// `(SELECT x)` is `x` (the end of `Item_singlerow_subselect::fix_fields`).
+    fn reduce_subquery(
+        &mut self,
+        id: ItemId,
+        expression: QueryExpressionId,
+        field: ItemId,
+    ) -> Result<ItemId, Reported> {
+        let inner = self.lex[expression].query_blocks[0];
+        let outer = self.lex[expression].outer_query_block.expect("it is a subquery");
+        if self.lex.is_explain {
+            let number = self.lex[inner].select_number;
+            self.thd
+                .push_warning(Severity::Note, ER_SELECT_REDUCED, &[number.into()]);
+        }
+        let base = &self.items[id].base;
+        let (name, hidden) = (base.item_name.clone(), base.hidden);
+        if name.name.is_some() {
+            self.items[field].base.item_name = name;
+        }
+        self.items[field].base.hidden = hidden;
+        if let ItemKind::Subselect(s) = &self.items[field].kind {
+            let query = s.query;
+            self.lex[query].explain_marker = self.lex[expression].explain_marker;
+        }
+        self.exclude_level(outer, expression);
+        self.merge_contexts(outer, inner);
+        self.fix_after_pullout(outer, inner);
+        Ok(field)
     }
 
     /// `guaranteed_one_row`: a query without FROM, WHERE and the like.

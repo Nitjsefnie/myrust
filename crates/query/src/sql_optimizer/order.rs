@@ -23,10 +23,10 @@ pub(crate) enum Which {
 }
 
 /// `test_if_order_by_key`: the direction in which the index gives the order (0: it does not) and how many of its parts take part.
-struct KeyOrder {
-    direction: i32,
+pub(crate) struct KeyOrder {
+    pub direction: i32,
     used_key_parts: u32,
-    skip_quick: bool,
+    pub skip_quick: bool,
 }
 
 /// `test_if_cheaper_ordering`
@@ -52,7 +52,7 @@ impl Optimizer<'_, '_> {
     pub(crate) fn optimize_distinct_group_order(&mut self) -> Result<(), Reported> {
         let order = std::mem::take(&mut self.j.order);
         let had_order = !order.is_empty();
-        let (order, simple) = self.remove_const(order, true, false)?;
+        let (order, simple) = self.remove_const(order, !self.j.rollup, false)?;
         (self.j.order, self.j.simple_order) = (order, simple);
         if self.j.order.is_empty() && had_order {
             self.j.skip_sort_order = true;
@@ -69,7 +69,7 @@ impl Optimizer<'_, '_> {
                 fields.map(|i| o.field_pos(i)).collect::<Vec<_>>()
             };
             let group = self.j.group_list.iter().map(|g| self.order_item(g)).collect();
-            if !self.j.group_list.is_empty() && self.contains_unique_index(tab, &of(self, group)) {
+            if !self.j.group_list.is_empty() && !self.j.rollup && self.contains_unique_index(tab, &of(self, group)) {
                 self.j.group_list.clear();
                 self.j.grouped = false;
             }
@@ -79,8 +79,14 @@ impl Optimizer<'_, '_> {
                 self.j.select_distinct = false;
             }
         }
-        if let Some(tab) = tab.filter(|_| self.j.group_list.is_empty() && sums == 0 && self.j.select_distinct && single)
-        {
+        if let Some(tab) = tab.filter(|_| {
+            self.j.group_list.is_empty()
+                && !self.j.rollup
+                && self.r.lex[self.block].windows.is_empty()
+                && sums == 0
+                && self.j.select_distinct
+                && single
+        }) {
             let (mut order_idx, mut group_idx) = (None, None);
             let limit = self.j.select_limit;
             if !self.j.order.is_empty() {
@@ -122,7 +128,7 @@ impl Optimizer<'_, '_> {
         self.j.simple_group = false;
         let had_group = !self.j.group_list.is_empty();
         let group = std::mem::take(&mut self.j.group_list);
-        let (group, simple) = self.remove_const(group, true, true)?;
+        let (group, simple) = self.remove_const(group, !self.j.rollup, true)?;
         (self.j.group_list, self.j.simple_group) = (group, simple);
         if had_group && self.j.group_list.is_empty() {
             self.j.select_distinct = false;
@@ -134,7 +140,9 @@ impl Optimizer<'_, '_> {
             self.j.group_optimized_away = true;
         }
         self.calc_group_buffer();
-        if self.order_is_subpart() || self.j.group_list.is_empty() && self.j.tmp_table_param.sum_func_count > 0 {
+        if !self.j.rollup && !self.j.windows_sort && self.order_is_subpart()
+            || self.j.group_list.is_empty() && self.j.tmp_table_param.sum_func_count > 0
+        {
             self.j.order.clear();
         }
         Ok(())
@@ -201,6 +209,7 @@ impl Optimizer<'_, '_> {
                 used_alias: None,
                 is_explicit: false,
                 depend_map: 0,
+                rollup_item: None,
             });
         }
         (group, all_used)
@@ -217,11 +226,13 @@ impl Optimizer<'_, '_> {
         if self.j.plan_is_const() {
             return Ok((if change { Vec::new() } else { list }, true));
         }
-        let _ = group_by;
         let first_tab = self.j.best_ref[self.j.const_tables];
         let first_table = self.map_of(first_tab);
         let not_const = !self.j.const_table_map;
-        let mut simple = self.join_cond(first_tab).is_none();
+        let mut simple =
+            self.join_cond(first_tab).is_none() && !(group_by && !self.r.lex[self.block].windows.is_empty());
+        // The rows that a rollup adds to those of an outer join.
+        let outer_rollup = self.j.primary_tables > 1 && self.j.rollup && self.r.lex[self.block].outer_join != 0;
         let mut list = list;
         // `update_depend_map`
         for order in &mut list {
@@ -243,7 +254,7 @@ impl Optimizer<'_, '_> {
                 let (a, b) = (self.order_item(o), item);
                 self.r.items.eq(self.r.items.real_item(a), self.r.items.real_item(b))
             };
-            if base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION) {
+            if base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION) || outer_rollup {
                 simple = false;
             } else if used & not_const == 0 && self.evaluate_during_optimization(item) || kept.iter().any(is_same) {
                 continue;
@@ -307,7 +318,7 @@ impl Optimizer<'_, '_> {
     }
 
     /// `test_if_order_by_key`
-    fn test_if_order_by_key(&self, list: &[Order], tab: usize, idx: u32) -> KeyOrder {
+    pub(crate) fn test_if_order_by_key(&self, list: &[Order], tab: usize, idx: u32) -> KeyOrder {
         let none = KeyOrder {
             direction: 0,
             used_key_parts: 0,
@@ -550,6 +561,19 @@ impl Optimizer<'_, '_> {
         Ok((true, best_key.or(ref_key)))
     }
 
+    /// The same for a table that is read alone: the key and its direction.
+    pub(crate) fn cheaper_ordering(
+        &self,
+        tab: usize,
+        which: Which,
+        list: &[Order],
+        usable: u64,
+        limit: u64,
+    ) -> Option<(u32, i32)> {
+        let found = self.test_if_cheaper_ordering(tab, which, list, usable, None, limit)?;
+        Some((found.key, found.direction))
+    }
+
     /// `test_if_cheaper_ordering`: an index that gives the order at less cost than the access method and a sort.
     fn test_if_cheaper_ordering(
         &self,
@@ -687,7 +711,7 @@ impl Optimizer<'_, '_> {
                 self.j.need_tmp_before_win = true;
                 (self.j.simple_order, self.j.simple_group) = (false, false);
             }
-        } else if !self.j.order.is_empty() && (self.j.simple_order || self.j.skip_sort_order) {
+        } else if !self.j.order.is_empty() && (self.j.simple_order || self.j.skip_sort_order) && !self.j.windows_sort {
             let (keys, limit) = (self.r.lex[table].keys_in_use_for_order_by, self.j.select_limit);
             self.j.skip_sort_order = self.test_if_skip_sort_order(tab, Which::Order, limit, false, keys)?.0;
             if self.j.skip_sort_order {

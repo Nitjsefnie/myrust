@@ -283,6 +283,11 @@ impl Items {
                     not_null = 0;
                 }
                 not_null = f.imp.not_null_tables(self, &f.args).unwrap_or(not_null);
+                properties |= match f.imp.functype() {
+                    Functype::Grouping => PROP_GROUPING_FUNC | PROP_HAS_GROUPING_SET_DEP,
+                    Functype::RollupGroupItem => PROP_HAS_GROUPING_SET_DEP,
+                    _ => 0,
+                };
                 used = f
                     .imp
                     .used_tables(self, &item.base, &f.args, used | f.imp.initial_pseudo_tables());

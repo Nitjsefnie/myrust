@@ -9,6 +9,7 @@ use crate::item_buff::{CachedItem, update_item_cache_if_changed};
 use crate::pack_rows::TableCollection;
 use crate::sql_select::RefSlices;
 use errors::ER_SUBQUERY_NO_1_ROW;
+use item::item_rollup::NO_ROLLUP_LEVEL;
 use item::{EvalContext, ItemId, ItemKind, PROP_AGGREGATION, PROP_GROUPING_FUNC, PROP_WINDOW_FUNCTION, TableId};
 use session::Reported;
 use std::sync::Arc;
@@ -172,6 +173,8 @@ impl RowIterator for LimitOffsetIterator {
 enum AggregateState {
     ReadingFirstRow,
     LastRowStartedNewGroup,
+    /// Of the group before: the levels that a new group ends, the lowest first.
+    OutputtingRollupRows,
     DoneOutputtingRows,
 }
 
@@ -195,6 +198,11 @@ pub struct AggregateIterator {
     /// `m_output_slice`: where the result finds the values of the group.
     slices: Arc<RefSlices>,
     output_slice: Option<usize>,
+    /// What has to know the level of the row, if there is a rollup.
+    rollup: Option<Vec<ItemId>>,
+    level: usize,
+    last_unchanged: usize,
+    seen_eof: bool,
 }
 
 impl AggregateIterator {
@@ -207,6 +215,7 @@ impl AggregateIterator {
         leaf_tables: Vec<TableId>,
         tables: TableCollection,
         slices: Arc<RefSlices>,
+        rollup: Option<Vec<ItemId>>,
     ) -> AggregateIterator {
         AggregateIterator {
             source,
@@ -222,19 +231,38 @@ impl AggregateIterator {
             saved_null_flags: Vec::new(),
             slices,
             output_slice: None,
+            rollup,
+            level: NO_ROLLUP_LEVEL,
+            last_unchanged: 0,
+            seen_eof: false,
+        }
+    }
+
+    /// `SetRollupLevel`
+    fn set_level(&mut self, cx: &EvalContext, level: usize) {
+        if let Some(rollup) = self.rollup.as_ref().filter(|_| self.level != level) {
+            rollup.iter().for_each(|&item| cx.items.set_rollup_level(item, level));
+            self.level = level;
         }
     }
 
     fn clear_sums(&self, cx: &EvalContext) {
         for &sum in &self.sum_funcs {
             if let ItemKind::Sum(sum) = &cx.items[sum].kind {
-                sum.imp.clear();
+                sum.clear();
             }
         }
     }
 
-    fn add_row(&self, cx: &mut EvalContext) -> Result<(), Reported> {
-        self.sum_funcs.iter().try_for_each(|&sum| cx.add_row(sum))?;
+    /// With a rollup the levels from `reset` on begin a new group with the row.
+    fn add_row(&self, cx: &mut EvalContext, reset: usize) -> Result<(), Reported> {
+        match self.rollup {
+            Some(_) => self
+                .sum_funcs
+                .iter()
+                .try_for_each(|&sum| cx.add_row_to_levels(sum, reset))?,
+            None => self.sum_funcs.iter().try_for_each(|&sum| cx.add_row(sum))?,
+        }
         cx.thd.check_error()
     }
 
@@ -264,40 +292,66 @@ impl AggregateIterator {
             AggregateState::ReadingFirstRow => {
                 if !self.source.read(cx)? {
                     self.state = AggregateState::DoneOutputtingRows;
-                    if !self.is_implicit {
+                    if !self.is_implicit && self.rollup.is_none() {
                         return Ok(false);
                     }
                     self.fields.iter().for_each(|&f| no_rows_in_result(cx, f));
                     self.clear_fields(cx);
                     self.clear_sums(cx);
+                    self.set_level(cx, 0);
                     return Ok(true);
                 }
                 update_item_cache_if_changed(&mut self.group_fields, cx)?;
                 self.tables.store(cx.tables, &mut self.first_row_next_group);
+                self.last_unchanged = 0;
             }
             AggregateState::LastRowStartedNewGroup => {}
+            AggregateState::OutputtingRollupRows => {
+                self.set_level(cx, self.level - 1);
+                if self.level <= self.last_unchanged {
+                    self.state = match self.seen_eof {
+                        true => AggregateState::DoneOutputtingRows,
+                        false => AggregateState::LastRowStartedNewGroup,
+                    };
+                }
+                return Ok(true);
+            }
             AggregateState::DoneOutputtingRows => {
                 self.restore_fields(cx);
+                self.set_level(cx, NO_ROLLUP_LEVEL);
                 return Ok(false);
             }
         }
+        let parts = self.group_fields.len();
+        self.set_level(cx, parts);
         std::mem::swap(&mut self.first_row_this_group, &mut self.first_row_next_group);
         self.tables.load(cx.thd, cx.tables, &self.first_row_this_group);
-        self.clear_sums(cx);
-        self.add_row(cx)?;
+        if self.rollup.is_none() {
+            self.clear_sums(cx);
+        }
+        self.add_row(cx, self.last_unchanged)?;
         loop {
             if !self.source.read(cx)? {
                 self.tables.load(cx.thd, cx.tables, &self.first_row_this_group);
-                self.state = AggregateState::DoneOutputtingRows;
+                self.seen_eof = true;
+                self.last_unchanged = 0;
+                self.state = match self.rollup.is_some() && parts > 0 {
+                    true => AggregateState::OutputtingRollupRows,
+                    false => AggregateState::DoneOutputtingRows,
+                };
                 return Ok(true);
             }
-            if update_item_cache_if_changed(&mut self.group_fields, cx)?.is_some() {
+            if let Some(changed) = update_item_cache_if_changed(&mut self.group_fields, cx)? {
                 self.tables.store(cx.tables, &mut self.first_row_next_group);
                 self.tables.load(cx.thd, cx.tables, &self.first_row_this_group);
-                self.state = AggregateState::LastRowStartedNewGroup;
+                self.last_unchanged = if self.rollup.is_some() { changed + 1 } else { 0 };
+                self.state = match self.rollup.is_some() && changed + 1 < parts {
+                    true => AggregateState::OutputtingRollupRows,
+                    false => AggregateState::LastRowStartedNewGroup,
+                };
                 return Ok(true);
             }
-            self.add_row(cx)?;
+            self.add_row(cx, usize::MAX)?;
         }
     }
 }
@@ -309,6 +363,7 @@ impl RowIterator for AggregateIterator {
         self.source.init(cx)?;
         self.output_slice = (!self.is_implicit).then(|| self.slices.current());
         self.state = AggregateState::ReadingFirstRow;
+        self.seen_eof = false;
         Ok(())
     }
 

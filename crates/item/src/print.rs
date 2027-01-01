@@ -154,6 +154,11 @@ impl<'a> Printer<'a> {
                 }
                 self.out.push(b')');
             }
+            ItemKind::Sum(s) if s.rollup.is_some() && !self.has(QT_HIDE_ROLLUP_FUNCTIONS) => {
+                self.text("rollup_sum_switcher(");
+                s.imp.print(self, s);
+                self.text(")");
+            }
             ItemKind::Sum(s) => s.imp.print(self, s),
             ItemKind::Ref(r) => self.reference(r, base),
             ItemKind::Literal(_) | ItemKind::HexBin(_) if normalized => self.out.push(b'?'),

@@ -5,7 +5,7 @@
 
 use handler::{Bitmap, FieldType, HaResult, Record, Table, TableShare};
 use item::{EvalContext, ItemId, Items, TableId};
-use query::{AccessPath, AccessPathKind, Executor, Lex, QueryResult, Resolver};
+use query::{AccessPath, AccessPathKind, Executor, Lex, ModificationPlan, QueryResult, Resolver};
 use session::query_options::OPTION_SAFE_UPDATES;
 use session::{Reported, Thd};
 
@@ -245,26 +245,14 @@ pub struct SingleTablePlan {
     pub is_sorted: bool,
 }
 
-/// Leaves of the plan what reads the table.
-pub fn take_plan_apart(lex: &mut Lex) -> SingleTablePlan {
-    let unit = lex.unit.expect("the statement has a query");
-    let mut path = lex[unit].root_access_path.take().expect("it was optimized");
-    let mut plan = SingleTablePlan {
-        condition: None,
-        limit: u64::MAX,
-        is_sorted: false,
-    };
-    if let AccessPathKind::LimitOffset { child, limit, .. } = path.kind {
-        plan.limit = limit;
-        path = *child;
+impl From<&ModificationPlan> for SingleTablePlan {
+    fn from(plan: &ModificationPlan) -> SingleTablePlan {
+        SingleTablePlan {
+            condition: plan.row_condition,
+            limit: plan.limit,
+            is_sorted: plan.need_sort,
+        }
     }
-    if let AccessPathKind::Filter { child, condition } = path.kind {
-        plan.condition = Some(condition);
-        path = *child;
-    }
-    plan.is_sorted = matches!(path.kind, AccessPathKind::Sort { .. });
-    lex[unit].root_access_path = Some(path);
-    plan
 }
 
 /// `CheckSqlSafeUpdate`: with `sql_safe_updates` a table that is changed is not read as a whole.
@@ -288,11 +276,7 @@ pub fn check_sql_safe_update(r: &mut Resolver) -> Result<(), Reported> {
     if !is_safe || r.lex[block].has_limit() || !is_full_scan(r.lex, path) {
         return Ok(());
     }
-    // `get_first_condition_message`
-    let first = r.thd.da().conditions.first();
-    let first = first.map_or(Vec::new(), |c| c.message_text.to_vec());
-    let args = [(&first).into()];
-    Err(r.thd.my_error(errors::ER_UPDATE_WITHOUT_KEY_IN_SAFE_MODE, &args))
+    Err(r.without_key_in_safe_mode())
 }
 
 /// The rows of a query on one table before any of them is changed: their positions.

@@ -4,7 +4,7 @@
 
 //! EXPLAIN FORMAT=TREE and FORMAT=JSON: the tree of access paths as a JSON object, and that object as text.
 
-use crate::cost_model::is_cacheable;
+use crate::cost_model::{MATERIALIZE_ONE_ROW_COST, is_cacheable};
 use crate::iterators::JoinKind;
 use crate::range_optimizer::{NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, QuickRange};
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
@@ -127,11 +127,24 @@ impl Resolver<'_> {
     }
 }
 
+/// What the statement does with the rows of its query.
+pub enum RowsChange {
+    /// The table, and `Insert` or `Replace`.
+    Insert(TableId, &'static str),
+    /// Each table, and whether its rows are changed while the query runs.
+    Update(Vec<(TableId, bool)>),
+    Delete(Vec<(TableId, bool)>),
+}
+
 impl<'a> ExplainPaths<'a> {
     /// `ItemToString`
     fn item(&self, item: ItemId) -> String {
+        self.item_as(item, 0)
+    }
+
+    fn item_as(&self, item: ItemId, flags: u32) -> String {
         let mut out = Vec::new();
-        let query_type = QT_NO_DEFAULT_DB | QT_SUBSELECT_AS_ONLY_SELECT_NUMBER;
+        let query_type = QT_NO_DEFAULT_DB | QT_SUBSELECT_AS_ONLY_SELECT_NUMBER | flags;
         let mut p = Printer::new(self.items, self.thd, &mut out, query_type);
         p.quote_only_if_needed = true;
         self.lex.print_item(&mut p, item);
@@ -825,11 +838,16 @@ impl<'a> ExplainPaths<'a> {
                     what += " with duplicate removal";
                     obj.add(*b"duplicate_removal", JsonDom::Boolean(true));
                 }
+                let of_rollup =
+                    self.lex.query_blocks.iter().any(|b| {
+                        b.olap == OlapType::Rollup && filesort.tables.iter().any(|t| b.leaf_tables.contains(t))
+                    });
                 let field = |f: &SortField| {
                     let item = &self.items[f.item];
                     let mut name = match &item.base.item_name.name {
                         Some(name)
-                            if !matches!(&item.kind, ItemKind::Field(f)
+                            if of_rollup
+                                || !matches!(&item.kind, ItemKind::Field(f)
                                 if f.ident.table_name.as_ref().is_some_and(|t| !t.is_empty())) =>
                         {
                             text(name)
@@ -861,7 +879,7 @@ impl<'a> ExplainPaths<'a> {
                 let sums: Vec<_> = a
                     .sum_funcs
                     .iter()
-                    .map(|&s| self.item(self.items.unwrap_sum(s)))
+                    .map(|&s| self.item_as(s, QT_HIDE_ROLLUP_FUNCTIONS))
                     .collect();
                 let what = if j.grouped || j.group_optimized_away {
                     obj.add(*b"group_by", JsonDom::Boolean(true));
@@ -925,6 +943,32 @@ impl<'a> ExplainPaths<'a> {
                 child.join = s.ref_slice.is_none().then_some(s.block);
                 children.push(child);
                 "Stream results".into()
+            }
+            AccessPathKind::Window(w) => {
+                access(obj, "window");
+                let window = &self.lex.windows[w.window as usize];
+                let mut what = match w.needs_buffering {
+                    false => "Window aggregate: ",
+                    true if self.lex.recomputes_frames(self.items, w.window) => {
+                        obj.add(*b"buffering", JsonDom::Boolean(true));
+                        obj.add(*b"multi_pass", JsonDom::Boolean(true));
+                        "Window multi-pass aggregate with buffering: "
+                    }
+                    true => {
+                        obj.add(*b"buffering", JsonDom::Boolean(true));
+                        "Window aggregate with buffering: "
+                    }
+                }
+                .to_string();
+                let functions: Vec<String> = window.functions.iter().map(|&f| self.item(f)).collect();
+                what += &functions.join(", ");
+                let functions = functions.iter().map(|f| string(f)).collect();
+                obj.add(*b"functions", JsonDom::Array(functions));
+                children.push(Child::new(&w.child));
+                for &(item, _) in &w.items_to_copy {
+                    self.add_subqueries(item, "projection", children);
+                }
+                what
             }
             AccessPathKind::Materialize(m) => {
                 access(obj, "materialize");
@@ -1028,7 +1072,7 @@ impl<'a> ExplainPaths<'a> {
     }
 
     /// `ExplainQueryPlan` of the statement's query: the object `query_plan`. `insert`: the table that INSERT or REPLACE writes, and the word.
-    pub fn query_plan(&mut self, insert: Option<(TableId, &str)>) -> JsonObject {
+    pub fn query_plan(&mut self, change: Option<&RowsChange>) -> JsonObject {
         let unit = self.lex.unit.expect("the statement has a query");
         let is_simple = self.lex.is_simple(unit);
         let join = is_simple.then(|| self.lex[unit].query_blocks[0]);
@@ -1041,18 +1085,49 @@ impl<'a> ExplainPaths<'a> {
                 obj
             }
         };
-        let Some((table, word)) = insert else {
+        let Some(change) = change else {
             return obj;
         };
         let mut dml = JsonObject::default();
-        dml.add(*b"operation", string(&format!("{word} into {}", self.alias(table))));
-        dml.add(*b"inputs", JsonDom::Array(vec![JsonDom::Object(obj)]));
-        self.add_table_info(&mut dml, table);
-        if self.lex[unit].root_access_path.is_none() {
-            let access = format!("{}_values", word.to_lowercase());
-            dml.add(*b"access_type", string(&access));
+        match change {
+            RowsChange::Insert(table, word) => {
+                dml.add(*b"operation", string(&format!("{word} into {}", self.alias(*table))));
+                dml.add(*b"inputs", JsonDom::Array(vec![JsonDom::Object(obj)]));
+                self.add_table_info(&mut dml, *table);
+                if self.lex[unit].root_access_path.is_none() {
+                    let access = format!("{}_values", word.to_lowercase());
+                    dml.add(*b"access_type", string(&access));
+                }
+            }
+            RowsChange::Update(tables) | RowsChange::Delete(tables) => {
+                let is_update = matches!(change, RowsChange::Update(_));
+                let names = tables.iter().map(|&(table, immediate)| {
+                    let how = if immediate { "immediate" } else { "buffered" };
+                    format!("{} ({how})", self.alias(table))
+                });
+                let names = names.collect::<Vec<_>>().join(", ");
+                let word = if is_update { "Update" } else { "Delete from" };
+                dml.add(*b"operation", string(&format!("{word} {names}")));
+                if let Some(path) = self.lex[unit].root_access_path.as_ref().filter(|_| !is_update) {
+                    // `EstimateDeleteRowsCost`
+                    let buffered = tables.iter().filter(|t| !t.1).count() as f64;
+                    let mut path = path.clone();
+                    path.cost += MATERIALIZE_ONE_ROW_COST * buffered * path.num_output_rows;
+                    self.add_costs(&path, None, &mut dml);
+                    dml.add(*b"tables", string(&names));
+                    dml.add(*b"access_type", string("delete_rows"));
+                }
+                dml.add(*b"inputs", JsonDom::Array(vec![JsonDom::Object(obj)]));
+            }
         }
         dml
+    }
+
+    /// What is said of a statement that no iterators run.
+    pub fn not_executable() -> JsonObject {
+        let mut obj = JsonObject::default();
+        obj.add(*b"operation", string("<not executable by iterator executor>"));
+        obj
     }
 
     /// `Explain_format_JSON::ExplainJsonToString` of the whole.

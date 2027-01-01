@@ -15,6 +15,7 @@ use item::item_func_var::*;
 use item::item_json_func::*;
 use item::item_json_value::*;
 use item::item_regexp_func::*;
+use item::item_rollup::ItemFuncGrouping;
 use item::item_strfunc::*;
 use item::item_timefunc::*;
 use item::*;
@@ -104,6 +105,7 @@ fn json_cast(target: CastTarget, cs: Option<&'static CharsetInfo>, length: u32, 
 /// The constructor of a class that takes expressions only. `None`: `item` does not have it yet.
 fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
     Some(match class {
+        FuncClass::ItemFuncGrouping => Box::new(ItemFuncGrouping::default()),
         FuncClass::ItemFuncXor => Box::new(ItemFuncXor),
         FuncClass::ItemFuncNot => Box::new(ItemFuncNot),
         FuncClass::ItemFuncIsnull => Box::new(ItemFuncIsnull::new(false)),
@@ -743,7 +745,6 @@ impl Resolver<'_> {
             }
 
             // Aggregates.
-            PtExprKind::Sum { window: Some(_), .. } => return Err(self.not_supported("aggregates over a window")),
             PtExprKind::Sum {
                 class,
                 distinct,
@@ -777,7 +778,38 @@ impl Resolver<'_> {
                 let imp = ItemFuncGroupConcat::new(fields, &directions, concat.distinct, separator);
                 Item::sum(Box::new(imp), args, concat.distinct, window)
             }
-            PtExprKind::WindowFunc { .. } => return Err(self.not_supported("window functions")),
+            PtExprKind::WindowFunc {
+                class,
+                args,
+                null_treatment,
+                window,
+            } => {
+                use item::item_window::{ItemWindowFunction, NullTreatment, WindowFunctionKind as Kind};
+                use parser::WindowFuncClass as Class;
+                let kind = match class {
+                    Class::RowNumber => Kind::RowNumber,
+                    Class::Rank { dense: false } => Kind::Rank,
+                    Class::Rank { dense: true } => Kind::DenseRank,
+                    Class::CumeDist => Kind::CumeDist,
+                    Class::PercentRank => Kind::PercentRank,
+                    Class::Ntile => Kind::Ntile,
+                    Class::LeadLag { is_lead } => Kind::LeadLag { is_lead },
+                    Class::FirstLastValue { is_first } => Kind::FirstLastValue { is_first },
+                    Class::NthValue { from_last } => Kind::NthValue { from_last },
+                };
+                let null_treatment = match null_treatment {
+                    parser::NullTreatment::None => NullTreatment::None,
+                    parser::NullTreatment::RespectNulls => NullTreatment::Respect,
+                    parser::NullTreatment::IgnoreNulls => NullTreatment::Ignore,
+                };
+                let (args, window) = self.itemize_sum_args(pc, args, Some(window))?;
+                Item::sum(
+                    Box::new(ItemWindowFunction { kind, null_treatment }),
+                    args,
+                    false,
+                    window,
+                )
+            }
             // Each needs a class that `item` does not have yet.
             other => {
                 let text = format!("{other:?}");

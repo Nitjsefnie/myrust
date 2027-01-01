@@ -73,6 +73,8 @@ pub enum AccessPathKind {
     Materialize(Box<MaterializePath>),
     /// Each row is put into the record of a table, but not written.
     Stream(Box<StreamPath>),
+    /// `WINDOW`: the functions over a window.
+    Window(Box<WindowPath>),
     /// The rows of several queries one after the other, each with the block its path belongs to.
     Append {
         children: Vec<(AccessPath, QueryBlockId)>,
@@ -143,6 +145,8 @@ pub struct AggregatePath {
     pub sum_funcs: Vec<ItemId>,
     /// `get_current_fields`
     pub fields: Vec<ItemId>,
+    /// `rollup_group_items`, `rollup_sums`, for GROUP BY ... WITH ROLLUP.
+    pub rollup: Option<Vec<ItemId>>,
 }
 
 #[derive(Clone, Debug)]
@@ -207,6 +211,19 @@ impl MaterializeOperand {
             total_operands: 1,
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowPath {
+    pub child: AccessPath,
+    /// The query block, and the number of the window in `Lex::windows`.
+    pub block: QueryBlockId,
+    pub window: u32,
+    /// Where its rows go; `None`: there is one row at most, which stays where it is.
+    pub table: Option<TableId>,
+    pub items_to_copy: Vec<(ItemId, u16)>,
+    pub output_slice: Option<usize>,
+    pub needs_buffering: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +377,7 @@ impl AccessPath {
             AccessPathKind::Aggregate(a) => Some(&mut a.child),
             AccessPathKind::TemptableAggregate(a) => Some(&mut a.child),
             AccessPathKind::Stream(s) => Some(&mut s.child),
+            AccessPathKind::Window(w) => Some(&mut w.child),
             AccessPathKind::Materialize(m) => m.operands.first_mut().map(|o| &mut o.path),
             _ => None,
         }
@@ -588,7 +606,14 @@ impl AccessPath {
                     lex[block].leaf_tables.clone(),
                     a.child.collect_tables(lex, tables),
                     join.slices.clone(),
+                    a.rollup.clone(),
                 ))
+            }
+            AccessPathKind::Window(w) => {
+                let join = lex[w.block].join.as_ref().expect("the query was optimized");
+                let table = self.collect_tables(lex, tables);
+                let source = make(&w.child);
+                Box::new(WindowIterator::new(source, w, lex, table, join.slices.clone()))
             }
             AccessPathKind::TemptableAggregate(a) => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
@@ -710,6 +735,10 @@ impl AccessPath {
             AccessPathKind::TemptableAggregate(a) => out.push(a.table),
             AccessPathKind::Materialize(m) => m.table_path.used_tables(out),
             AccessPathKind::Stream(s) => out.push(s.table),
+            AccessPathKind::Window(w) => match w.table {
+                Some(table) => out.push(table),
+                None => w.child.used_tables(out),
+            },
             AccessPathKind::MaterializedTableFunction(f) => out.push(f.table),
             AccessPathKind::FollowTail { table, .. } => out.push(*table),
             AccessPathKind::Append { children } => children.iter().for_each(|(c, _)| c.used_tables(out)),

@@ -13,6 +13,21 @@ use item::*;
 use session::{Reported, Severity, Thd};
 
 impl NameResolver for Lex {
+    fn check_grouping(&self, thd: &mut Thd, args: usize) -> Result<TableMap, Reported> {
+        if args > 64 {
+            return Err(thd.my_error(
+                ER_INVALID_NO_OF_ARGS,
+                &["GROUPING".into(), (args as i64).into(), "64".into()],
+            ));
+        }
+        let block = &self[self.current()];
+        let in_condition = matches!(block.resolve_place, ResolvePlace::JoinNest | ResolvePlace::Condition);
+        if !block.is_explicitly_grouped() || in_condition {
+            return Err(thd.my_error(ER_INVALID_GROUP_FUNC_USE, &[]));
+        }
+        Ok(block.all_tables_map())
+    }
+
     fn assigns_variable(&self, items: &Items, name: &[u8]) -> bool {
         self.set_var_list.iter().any(|&id| match &items[id].kind {
             ItemKind::Func(f) => {

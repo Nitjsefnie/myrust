@@ -428,16 +428,7 @@ impl Resolver<'_> {
         self.exclude_level(block, expression);
         self.lex[table].derived = None;
         self.lex[table].was_derived = true;
-        // `merge_contexts`, `repoint_contexts_of_join_nests`
-        let mut contexts = std::mem::take(&mut self.lex[inner].first_context);
-        let own = self.lex[inner].context.expect("every block has one");
-        if !contexts.contains(&own) {
-            contexts.push(own);
-        }
-        for &c in &contexts {
-            self.lex[c].query_block = Some(block);
-        }
-        self.lex[block].first_context.splice(0..0, contexts);
+        self.merge_contexts(block, inner);
         self.repoint_join_nests(block, &nest);
         self.remap_tables(block);
         self.shift_nests(&[table], table_adjust, self.lex[expression].m_lateral_deps);
@@ -498,6 +489,19 @@ impl Resolver<'_> {
             translation.push(FieldTranslator { slot, name });
         }
         self.lex[table].field_translation = Some(translation);
+    }
+
+    /// `merge_contexts`: names in `inner` belong to `outer` from now on.
+    pub(crate) fn merge_contexts(&mut self, outer: QueryBlockId, inner: QueryBlockId) {
+        let mut contexts = std::mem::take(&mut self.lex[inner].first_context);
+        let own = self.lex[inner].context.expect("every block has one");
+        if !contexts.contains(&own) {
+            contexts.push(own);
+        }
+        for &c in &contexts {
+            self.lex[c].query_block = Some(outer);
+        }
+        self.lex[outer].first_context.splice(0..0, contexts);
     }
 
     /// `Query_expression::exclude_level`: the queries in it belong to the block around it now.

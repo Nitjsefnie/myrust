@@ -4,8 +4,8 @@
 //! UPDATE of one table and of several.
 
 use crate::sql_data_change::{
-    CheckOption, CopyInfo, check_constraints, check_sql_safe_update, compare_records, for_each_row, is_fixed_length,
-    print_error, records_are_comparable, rows_at, take_plan_apart, view_check_option,
+    CheckOption, CopyInfo, SingleTablePlan, check_constraints, check_sql_safe_update, compare_records, for_each_row,
+    is_fixed_length, print_error, records_are_comparable, rows_at, view_check_option,
 };
 use crate::sql_delete::note_modified;
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_child_fk_ref, check_all_parent_fk_ref};
@@ -23,8 +23,8 @@ use parser::{PtTableReference, PtUpdate, TableReferenceKind};
 use protocol::Protocol;
 use protocol::mysql_com::CLIENT_FOUND_ROWS;
 use query::{
-    AccessPath, AccessPathKind, Executor, JoinTab, JoinType, MarkColumns, ParseContext, ParsingContext, QueryResult,
-    Resolver, field_for_view_update,
+    DataChange, Executor, JoinTab, JoinType, MarkColumns, ModType, ModificationPlan, ParseContext, ParsingContext,
+    QueryResult, Resolver, field_for_view_update, is_key_used,
 };
 use session::query_options::{OPTION_BUFFER_RESULT, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
 use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
@@ -202,7 +202,7 @@ impl SqlCmdDml for SqlCmdUpdate {
             }
         }
         // A view may be several tables.
-        self.multitable |= r.lex[block].leaf_tables.len() >= 2;
+        self.multitable |= r.lex[block].leaf_tables.len() >= 2 || r.should_switch_to_multi_table_if_subqueries(block);
         if r.lex[block].leaf_tables.len() >= 2 {
             let context = r.lex[block].context.expect("every block has one");
             r.setup_natural_join_row_types(&nest, context)?;
@@ -291,6 +291,9 @@ impl SqlCmdDml for SqlCmdUpdate {
             r.setup_order(block)?;
         }
         self.split_by_table(r);
+        if self.multitable {
+            r.flatten_subqueries(block)?;
+        }
         r.apply_local_transforms(block)?;
         self.mark_columns(r);
         let unit = r.lex.unit.expect("the statement has a query");
@@ -298,10 +301,32 @@ impl SqlCmdDml for SqlCmdUpdate {
         Ok(())
     }
 
+    fn plan(&mut self, r: &mut Resolver) -> Result<Option<ModificationPlan>, Reported> {
+        r.lex.data_change = Some(Box::new(DataChange {
+            update_field_list: self.columns.clone(),
+            update_value_list: self.values.clone(),
+            ..Default::default()
+        }));
+        if self.multitable {
+            let unit = r.lex.unit.expect("the statement has a query");
+            r.optimize_expression(unit)?;
+            return Ok(None);
+        }
+        let plan = r.plan_modification(self.updates[0].table, ModType::Update, false)?;
+        Ok(Some(plan))
+    }
+
+    fn changed_tables(&self, r: &Resolver) -> Option<Vec<(TableId, bool)>> {
+        let immediate = self.immediate_table(r);
+        let tables = self.updates.iter().map(|u| (u.table, Some(u.table) == immediate));
+        Some(tables.collect())
+    }
+
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
-        let unit = r.lex.unit.expect("the statement has a query");
-        r.optimize_expression(unit)?;
-        check_sql_safe_update(r)?;
+        let plan = self.plan(r)?;
+        if plan.is_none() {
+            check_sql_safe_update(r)?;
+        }
         for update in &self.updates {
             if r.lex.ignore {
                 let _ = r.tables[update.table].file.extra(HaExtra::IgnoreDupKey);
@@ -309,10 +334,9 @@ impl SqlCmdDml for SqlCmdUpdate {
         }
         r.thd.num_truncated_fields = 0;
         let mut counts = Counts::default();
-        let done = if self.multitable {
-            self.update_tables(r, &mut counts)
-        } else {
-            self.update_single_table(r, &mut counts)
+        let done = match plan {
+            None => self.update_tables(r, &mut counts),
+            Some(plan) => self.update_single_table(r, &plan, &mut counts),
         };
         let thd = &mut *r.thd;
         thd.check_for_truncated_fields = CheckFields::Ignore;
@@ -358,17 +382,6 @@ fn prepare_partial_update(r: &mut Resolver, columns: &[ItemId], values: &[ItemId
             r.items.mark_for_partial_update(value);
         }
     }
-}
-
-/// `is_key_used`: whether one of the columns is in the key, or in the primary key that the engine keeps with each.
-fn is_key_used(table: &Table, key: u32, columns: &Bitmap) -> bool {
-    let has = |key: u32| {
-        let parts = table.share.keys[key as usize].user_parts();
-        parts.iter().any(|p| columns.is_set(p.field_index.into()))
-    };
-    let share = &table.share;
-    let primary = table.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX != 0 && share.has_primary_key();
-    has(key) || primary && has(share.primary_key)
 }
 
 impl TableUpdate {
@@ -467,29 +480,15 @@ fn columns_in(items: &Items, conditions: &[ItemId], table: TableId, columns: &mu
 
 impl SqlCmdUpdate {
     /// `update_single_table`
-    fn update_single_table(&self, r: &mut Resolver, counts: &mut Counts) -> Result<(), Reported> {
-        let block = r.lex.current();
+    fn update_single_table(
+        &self,
+        r: &mut Resolver,
+        plan: &ModificationPlan,
+        counts: &mut Counts,
+    ) -> Result<(), Reported> {
         let update = &self.updates[0];
-        let plan = take_plan_apart(r.lex);
-        let unit = r.lex.unit.expect("the statement has a query");
-        let path: &AccessPath = r.lex[unit].root_access_path.as_ref().expect("it was optimized");
-        let table = &r.tables[update.table];
-        let key_is_modified = match &path.kind {
-            AccessPathKind::IndexLookup { lookup, .. } => {
-                let key = lookup.key.expect("a lookup has a key");
-                is_key_used(table, key, &table.write_set)
-            }
-            AccessPathKind::IndexScan { idx, .. } => is_key_used(table, *idx, &table.write_set),
-            AccessPathKind::IndexRangeScan(scan) => is_key_used(table, scan.index, &table.write_set),
-            AccessPathKind::TableScan { .. } => {
-                let clustered = table.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX != 0;
-                clustered
-                    && table.share.has_primary_key()
-                    && is_key_used(table, table.share.primary_key, &table.write_set)
-            }
-            _ => false,
-        };
-        let buffered = key_is_modified || plan.is_sorted || r.lex[block].is_ordered();
+        let buffered = plan.buffered;
+        let plan = SingleTablePlan::from(plan);
         r.thd.check_for_truncated_fields = CheckFields::Warn;
         r.tables[update.table].file.try_semi_consistent_read(!plan.is_sorted);
         let done = for_each_row(r, update.table, &plan, buffered, &mut |cx| {

@@ -696,6 +696,11 @@ impl Optimizer<'_, '_> {
         if self.aggregates_at_end() {
             path = self.aggregate_path(path, None);
         }
+        if !self.j.windowing_steps {
+            for w in self.r.lex[self.block].windows.clone() {
+                path = self.window_path(path, w, None);
+            }
+        }
         let join = &self.j;
         Ok(self.r.attach_having_and_limit(self.expression, self.block, join, path))
     }
@@ -720,25 +725,28 @@ impl Optimizer<'_, '_> {
                 group_fields: group_fields.clone(),
                 sum_funcs,
                 fields,
+                rollup: self.j.rollup.then(|| self.r.lex[self.block].rollup_items.clone()),
             })),
             -1.0,
         );
         let implicit = self.r.lex[self.block].is_implicitly_grouped();
         self.r
             .cost_model()
-            .estimate_aggregate(&mut path, &group_fields, implicit, false);
+            .estimate_aggregate(&mut path, &group_fields, implicit, self.j.rollup);
         path
     }
 
     fn materialize_tab(&self, path: AccessPath, i: usize) -> AccessPath {
+        let param = self.j.tmp_tabs[i].tmp_table_param.as_ref().expect("it has a table");
+        self.materialize_rows(path, i, Some(param.items_to_copy.clone()))
+    }
+
+    /// `copy`: what goes into which column; `None`: the rows are in the record of the table already.
+    fn materialize_rows(&self, path: AccessPath, i: usize, copy: Option<Vec<(ItemId, u16)>>) -> AccessPath {
         let tab = &self.j.tmp_tabs[i];
         let param = tab.tmp_table_param.as_ref().expect("it has a table");
         let mut made = AccessPath::materialize(MaterializePath {
-            operands: vec![MaterializeOperand::single(
-                path,
-                self.block,
-                Some(param.items_to_copy.clone()),
-            )],
+            operands: vec![MaterializeOperand::single(path, self.block, copy)],
             table: tab.table(),
             table_path: self.tmp_table_path(tab.table()),
             cte: None,
@@ -788,6 +796,12 @@ impl Optimizer<'_, '_> {
             if let Some(having) = tab.having {
                 path = path.filter(having);
             }
+        } else if tab.op_type == OpType::WindowingFunction {
+            let window = param.window.expect("it is the table of one");
+            path = self.window_path(path, window, Some(&tab));
+            if !(self.r.lex.windows[window as usize].is_last && self.j.window_short_circuit) {
+                path = self.materialize_rows(path, i, None);
+            }
         } else {
             let first_sort = dup_filesort.as_ref().or(filesort.as_deref());
             // `MaterializeIsDoingDeduplication`
@@ -820,6 +834,28 @@ impl Optimizer<'_, '_> {
         }
     }
 
+    /// `NewWindowAccessPath`
+    fn window_path(&self, child: AccessPath, window: u32, tab: Option<&JoinTab>) -> AccessPath {
+        let rows = child.num_output_rows;
+        let param = tab.and_then(|t| t.tmp_table_param.as_ref());
+        let mut path = AccessPath::new(
+            AccessPathKind::Window(Box::new(WindowPath {
+                child,
+                block: self.block,
+                window,
+                table: tab.map(|t| t.table()),
+                items_to_copy: param.map(|p| p.items_to_copy.clone()).unwrap_or_default(),
+                output_slice: tab.and_then(|t| t.ref_item_slice),
+                needs_buffering: self.r.lex.windows[window as usize].needs_buffering,
+            })),
+            rows,
+        );
+        // `EstimateWindowCost`
+        // The old optimizer does not count it.
+        path.cost = if rows >= 0.0 { 0.0 } else { -1.0 };
+        path
+    }
+
     /// The aggregates whose groups are rows of this table, each with an item for its column.
     fn sums_of(&mut self, table: TableId) -> Vec<(ItemId, ItemId)> {
         let mut found = Vec::new();
@@ -844,7 +880,10 @@ impl Optimizer<'_, '_> {
         if desired.is_empty() {
             desired = self.j.filesort_pushed_order.clone();
         }
-        let fields = self.r.lex[self.block].fields.clone();
+        let fields = match self.j.rollup {
+            true => self.j.current_fields.clone(),
+            false => self.r.lex[self.block].fields.clone(),
+        };
         let (order, all_used) = self.order_from_distinct(&desired, &fields, false);
         if order.is_empty() {
             return (None, true);

@@ -11,6 +11,7 @@ mod semijoin;
 
 pub use conditions::CondResult;
 pub(crate) use join_plan::find_shortest_key;
+pub(crate) use order::Which;
 
 use crate::opt_sum::AggregateEvaluated;
 use crate::sql_derived::PLACEHOLDER_TABLE_ROW_ESTIMATE;
@@ -66,8 +67,11 @@ pub struct Join {
     pub best_rowcount: u64,
     pub best_read: f64,
     pub sort_cost: f64,
+    pub windowing_cost: f64,
     pub root_access_path: Option<AccessPath>,
     pub grouped: bool,
+    /// `rollup_state != NONE`
+    pub rollup: bool,
     pub implicit_grouping: bool,
     /// COUNT(*) of whole tables, which the engines count.
     pub select_count: bool,
@@ -94,6 +98,10 @@ pub struct Join {
     pub windowing_steps: bool,
     /// `m_windows_sort`
     pub windows_sort: bool,
+    /// The first window needs its rows sorted.
+    pub windows_sort_first: bool,
+    /// `m_short_circuit` of the last window: its rows are sent as they are computed.
+    pub window_short_circuit: bool,
     /// ORDER BY was taken from GROUP BY (`order.src`).
     pub order_is_group: bool,
     pub having_for_explain: Option<ItemId>,
@@ -326,6 +334,7 @@ impl Resolver<'_> {
             where_cond: b.where_cond,
             having_cond: b.having_cond,
             grouped: b.is_explicitly_grouped(),
+            rollup: b.olap == crate::OlapType::Rollup,
             implicit_grouping: b.is_implicitly_grouped(),
             select_distinct: b.is_distinct(),
             order: b.order_list.clone(),
@@ -335,14 +344,7 @@ impl Resolver<'_> {
             found_const_table_map: item::INNER_TABLE_BIT,
             ..Default::default()
         };
-        let mut optimizer = Optimizer {
-            r: self,
-            block,
-            expression,
-            j: join,
-            result_fields: ResultFields::default(),
-            unhandled_duplicates: Vec::new(),
-        };
+        let mut optimizer = Optimizer::new(self, block, expression, join);
         let path = optimizer.optimize()?;
         let mut join = optimizer.j;
         join.root_access_path = Some(path);
@@ -361,12 +363,31 @@ impl Resolver<'_> {
         if let Some(having) = join.having_cond {
             path = path.filter(having);
         }
+        if let Some(qualify) = self.lex[block]
+            .qualify_cond
+            .filter(|_| !self.lex[block].windows.is_empty())
+        {
+            path = path.filter(qualify);
+        }
         let e = &self.lex[expression];
         let skip_limit = e.contains_except_all && e.item.is_some() && self.lex.global_parameters(expression) != block;
         if e.select_limit_cnt != HA_POS_ERROR && !skip_limit || e.offset_limit_cnt != 0 {
             path = path.limit_offset(e.select_limit_cnt, e.offset_limit_cnt, join.calc_found_rows, false);
         }
         path
+    }
+}
+
+impl<'r, 'a> Optimizer<'r, 'a> {
+    pub fn new(r: &'r mut Resolver<'a>, block: QueryBlockId, expression: QueryExpressionId, j: Join) -> Self {
+        Optimizer {
+            r,
+            block,
+            expression,
+            j,
+            result_fields: ResultFields::default(),
+            unhandled_duplicates: Vec::new(),
+        }
     }
 }
 
@@ -379,7 +400,15 @@ impl Optimizer<'_, '_> {
         };
         let fields = self.j.fields.clone();
         self.count_field_types(&mut param, &fields, false);
+        param.allow_group_via_temp_table &= !self.j.rollup;
         self.j.tmp_table_param = param;
+        if !self.r.lex[self.block].windows.is_empty() {
+            self.r.setup_windows2(self.block)?;
+            let windows = &self.r.lex[self.block].windows;
+            let sorts = |w: &u32| !self.r.lex.windows[*w as usize].sorting_order.is_empty();
+            (self.j.windows_sort, self.j.windows_sort_first) =
+                (windows.iter().any(sorts), windows.first().is_some_and(sorts));
+        }
         let limit = self.r.lex[self.expression].select_limit_cnt;
         let options = self.r.lex[self.block].active_options;
         self.j.select_limit = limit;
@@ -495,13 +524,22 @@ impl Optimizer<'_, '_> {
         if !simple_sort {
             (self.j.simple_order, self.j.simple_group) = (false, false);
         }
+        // The rows that a rollup adds are seen by what comes after it.
+        let has_windows = !self.r.lex[self.block].windows.is_empty();
+        self.j.need_tmp_before_win =
+            self.j.rollup && (self.j.select_distinct || has_windows || !self.j.order.is_empty());
         if !self.j.plan_is_const() {
             let (group, order) = (!self.j.group_list.is_empty(), !self.j.order.is_empty());
-            self.j.need_tmp_before_win = group && !self.j.simple_group
-                || self.j.select_distinct
-                || order && !self.j.simple_order
-                || group && order
-                || options & OPTION_BUFFER_RESULT != 0;
+            self.j.need_tmp_before_win |= group && !self.j.simple_group
+                || !has_windows
+                    && (self.j.select_distinct
+                        || order && !self.j.simple_order
+                        || group && order
+                        || options & OPTION_BUFFER_RESULT != 0)
+                || has_windows
+                    && self.j.primary_tables - self.j.const_tables > 1
+                    && self.j.windows_sort_first
+                    && !self.j.group_optimized_away;
             self.test_skip_sort()?;
             self.finalize_table_conditions()?;
         }

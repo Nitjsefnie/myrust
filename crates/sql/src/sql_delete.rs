@@ -3,11 +3,11 @@
 
 //! DELETE from one table and from several.
 
-use crate::sql_data_change::{check_sql_safe_update, for_each_row, print_error, rows_at, take_plan_apart};
+use crate::sql_data_change::{SingleTablePlan, check_sql_safe_update, for_each_row, print_error, rows_at};
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_child_fk_ref};
 use crate::sql_insert::end_scans;
 use crate::sql_select::SqlCmdDml;
-use crate::sql_trigger::{mark_fields, process_triggers};
+use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
 use crate::thread_tables::{partition_names, unique_table, update_non_unique_table_error};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
@@ -15,7 +15,10 @@ use handler::*;
 use item::{EvalContext, ItemId, Items, TableId};
 use parser::{DELETE_IGNORE, DELETE_LOW_PRIORITY, DELETE_QUICK, DeleteTables, PtDelete, TableIdent};
 use protocol::Protocol;
-use query::{Executor, MarkColumns, NewTable, ParseContext, ParsingContext, QueryResult, Resolver, same_table_name};
+use query::{
+    Executor, MarkColumns, ModType, ModificationPlan, NewTable, ParseContext, ParsingContext, QueryResult, Resolver,
+    same_table_name,
+};
 use session::query_options::{OPTION_BUFFER_RESULT, OPTION_QUICK, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
 use session::{Reported, Sqlcom, Thd};
 use std::collections::BTreeSet;
@@ -172,6 +175,7 @@ impl SqlCmdDml for SqlCmdDelete {
             r.lex[leaf].updating = true;
             deleted.push(leaf);
         }
+        self.multitable |= r.should_switch_to_multi_table_if_subqueries(block);
         let nest = r.lex[block].table_nest.clone();
         let session = r.thd.variables.option_bits;
         if self.multitable {
@@ -201,11 +205,16 @@ impl SqlCmdDml for SqlCmdDelete {
             }
         }
         r.lex[block].exclude_from_table_unique_test = false;
+        if self.multitable {
+            r.flatten_subqueries(block)?;
+        }
         r.apply_local_transforms(block)?;
         for t in r.lex[block].leaf_tables.clone() {
             if r.lex[t].deleted {
-                // Whole rows are read, and what the engine needs to delete them.
-                r.lex[t].covering_keys = 0;
+                // Whole rows are read, and what the engine needs to delete them. The plan of several tables is chosen before that is known.
+                if !self.multitable {
+                    r.lex[t].covering_keys = 0;
+                }
                 r.tables[t].prepare_for_position();
                 r.tables[t].mark_columns_needed_for_delete(false);
                 mark_fields(&mut r.tables[t], EnumEventType::Delete);
@@ -216,23 +225,43 @@ impl SqlCmdDml for SqlCmdDelete {
         Ok(())
     }
 
-    fn execute_inner(&mut self, r: &mut Resolver, _: &mut Protocol) -> Result<(), Reported> {
-        let unit = r.lex.unit.expect("the statement has a query");
-        r.optimize_expression(unit)?;
-        check_sql_safe_update(r)?;
+    fn plan(&mut self, r: &mut Resolver) -> Result<Option<ModificationPlan>, Reported> {
+        r.lex.data_change = Some(Box::default());
         if self.multitable {
-            return delete_from_tables(r);
+            let unit = r.lex.unit.expect("the statement has a query");
+            r.optimize_expression(unit)?;
+            for t in r.lex[r.lex.current()].leaf_tables.clone() {
+                if r.lex[t].deleted {
+                    r.lex[t].covering_keys = 0;
+                    r.tables[t].set_keyread(false);
+                }
+            }
+            return Ok(None);
         }
-        let block = r.lex.current();
-        let leaves = &r.lex[block].leaf_tables;
-        let table = *leaves
-            .iter()
-            .find(|&&t| r.lex[t].deleted)
-            .expect("the statement names it");
+        let leaves = &r.lex[r.lex.current()].leaf_tables;
+        let table = leaves.iter().copied().find(|&t| r.lex[t].deleted);
+        let table = table.expect("the statement names it");
+        let has_triggers = has_triggers(&r.tables[table].share, EnumEventType::Delete);
+        r.plan_modification(table, ModType::Delete, has_triggers).map(Some)
+    }
+
+    fn changed_tables(&self, r: &Resolver) -> Option<Vec<(TableId, bool)>> {
+        let leaves = r.lex[r.lex.current()].leaf_tables.iter().copied();
+        let deleted: Vec<TableId> = leaves.filter(|&t| r.lex[t].deleted).collect();
+        let immediate = immediate_tables(r, &deleted);
+        Some(deleted.into_iter().map(|t| (t, immediate.contains(&t))).collect())
+    }
+
+    fn execute_inner(&mut self, r: &mut Resolver, _: &mut Protocol) -> Result<(), Reported> {
+        let Some(plan) = self.plan(r)? else {
+            check_sql_safe_update(r)?;
+            return delete_from_tables(r);
+        };
+        let table = plan.table;
+        let plan = SingleTablePlan::from(&plan);
         if r.lex.ignore {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
         }
-        let plan = take_plan_apart(r.lex);
         let mut deleted_rows = 0;
         let done = for_each_row(r, table, &plan, plan.is_sorted, &mut |cx| {
             delete_current_row(cx, table, &mut deleted_rows)

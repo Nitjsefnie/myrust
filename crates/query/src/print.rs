@@ -5,6 +5,7 @@
 //! A query written back as text: the definition of a view, and the note of EXPLAIN.
 
 use crate::sql_lex::*;
+use handler::{MdlType, ThrLockType};
 use item::{
     EvalContext, ExprServices, Functype, ItemField, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
     QT_DERIVED_TABLE_ONLY_ALIAS, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB, QT_NORMALIZED_FORMAT,
@@ -14,8 +15,8 @@ use parser::{
     INDEX_HINT_MASK_ALL, INDEX_HINT_MASK_GROUP, INDEX_HINT_MASK_JOIN, INDEX_HINT_MASK_ORDER, IndexHint, IndexHintType,
     WindowBorderType, WindowFrameUnit,
 };
-use session::Reported;
 use session::query_options::*;
+use session::{Reported, Sqlcom};
 use strings::{my_charset_utf8mb3_bin, my_charset_utf8mb3_general_ci as system_charset_info};
 
 /// Puts the texts of subqueries and windows into those of expressions.
@@ -281,9 +282,19 @@ impl Lex {
         p.item(limit);
     }
 
-    /// `Query_block::print`, of a query; `print_update` and the like are not needed yet.
+    /// `Query_block::print`
     fn print_block(&self, p: &mut Printer, block: QueryBlockId) {
         let b = &self[block];
+        if let Some(change) = self.data_change.as_ref().filter(|_| b.select_number == 1) {
+            match self.sql_command {
+                Sqlcom::Update | Sqlcom::UpdateMulti => return self.print_update(p, block, change),
+                Sqlcom::Delete | Sqlcom::DeleteMulti => return self.print_delete(p, block),
+                Sqlcom::Insert | Sqlcom::InsertSelect | Sqlcom::Replace | Sqlcom::ReplaceSelect => {
+                    return self.print_insert(p, block, change);
+                }
+                _ => {}
+            }
+        }
         if let (true, Some(rows)) = (b.is_table_value_constructor, &b.row_value_list) {
             p.text("values ");
             for (i, row) in rows.iter().enumerate() {
@@ -294,6 +305,120 @@ impl Lex {
             return;
         }
         self.print_query_block(p, block);
+    }
+
+    fn lock_type(&self, block: QueryBlockId) -> ThrLockType {
+        let first = self[block].table_list.first();
+        first.map_or(ThrLockType::ReadDefault, |&t| self[t].lock_type)
+    }
+
+    /// The only table of a statement, with what selects its rows.
+    fn print_changed_table(&self, p: &mut Printer, block: QueryBlockId, print_list: impl FnOnce(&mut Printer)) {
+        let b = &self[block];
+        self.print_join(p, &b.table_nest);
+        print_list(p);
+        self.print_where_cond(p, block);
+        if b.is_ordered() {
+            p.text(" order by ");
+            self.print_order(p, &b.order_list);
+        }
+        self.print_limit(p, block);
+    }
+
+    /// `Query_block::print_update`
+    fn print_update(&self, p: &mut Printer, block: QueryBlockId, change: &DataChange) {
+        p.text("update ");
+        let low = self.lock_type(block) == ThrLockType::WriteLowPriority;
+        p.text(if low { "low_priority " } else { "" });
+        p.text(if self.ignore { "ignore " } else { "" });
+        self.print_changed_table(p, block, |p| {
+            p.text(" set ");
+            print_update_list(p, change);
+        });
+    }
+
+    /// `Query_block::print_delete`
+    fn print_delete(&self, p: &mut Printer, block: QueryBlockId) {
+        let b = &self[block];
+        p.text("delete ");
+        let low = b
+            .table_list
+            .first()
+            .is_some_and(|&t| self[t].mdl_type == MdlType::SharedWriteLowPrio);
+        p.text(if low { "low_priority " } else { "" });
+        p.text(if b.active_options & OPTION_QUICK != 0 {
+            "quick "
+        } else {
+            ""
+        });
+        p.text(if self.ignore { "ignore " } else { "" });
+        if self.sql_command == Sqlcom::DeleteMulti {
+            let changed = b.leaf_tables.iter().filter(|&&t| self[t].deleted);
+            for (i, &table) in changed.enumerate() {
+                p.text(if i > 0 { ", " } else { "" });
+                let t = &self[table];
+                if !p.has(QT_NO_DB) && !(p.has(QT_NO_DEFAULT_DB) && p.default_db == Some(&*t.db)) {
+                    p.identifier(&t.db);
+                    p.text(".");
+                }
+                p.identifier(&t.table_name);
+            }
+            p.text(" ");
+        }
+        p.text("from ");
+        self.print_changed_table(p, block, |_| ());
+    }
+
+    /// `Query_block::print_insert`
+    fn print_insert(&self, p: &mut Printer, block: QueryBlockId, change: &DataChange) {
+        p.text(if self.replaces { "replace " } else { "insert " });
+        p.text(match self.insert_table.map(|t| self[t].lock_type) {
+            Some(ThrLockType::WriteLowPriority) => "low_priority ",
+            Some(ThrLockType::Write) => "high_priority ",
+            _ => "",
+        });
+        p.text(if self.ignore { "ignore " } else { "" });
+        p.text("into ");
+        if let Some(table) = self.insert_table_leaf {
+            self.print_table(p, table);
+        }
+        if !change.insert_field_list.is_empty() {
+            p.text(" (");
+            p.args(&change.insert_field_list);
+            p.text(")");
+        }
+        p.text(" ");
+        if matches!(self.sql_command, Sqlcom::Insert | Sqlcom::Replace) {
+            p.text("values ");
+            for (i, row) in change.insert_many_values.iter().enumerate() {
+                p.text(if i > 0 { ",(" } else { "(" });
+                p.args(row);
+                p.text(")");
+            }
+        } else {
+            self.print_query_block(p, block);
+        }
+        if !change.update_field_list.is_empty() {
+            p.text(" on duplicate key update ");
+            print_update_list(p, change);
+        }
+    }
+
+    /// `Query_block::print_where_cond`
+    fn print_where_cond(&self, p: &mut Printer, block: QueryBlockId) {
+        let b = &self[block];
+        // Once the block is optimized the conditions are those of the plan.
+        let where_cond = b.join.as_ref().map_or(b.where_cond, |join| join.where_cond);
+        let cause = b.join.as_ref().and_then(|join| join.zero_result_cause);
+        if cause == Some("Impossible WHERE") {
+            p.text(" where false");
+        } else if let Some(cond) = where_cond {
+            p.text(" where ");
+            p.item(cond);
+        } else if b.where_cond.is_some() {
+            // What was true was taken away.
+            p.text(" where true");
+        }
     }
 
     /// `Query_block::print_query_block`
@@ -312,18 +437,8 @@ impl Lex {
         } else if b.where_cond.is_some() {
             p.text(" from DUAL ");
         }
-        // Once the block is optimized the conditions are those of the plan.
-        let where_cond = b.join.as_ref().map_or(b.where_cond, |join| join.where_cond);
+        self.print_where_cond(p, block);
         let cause = b.join.as_ref().and_then(|join| join.zero_result_cause);
-        if cause == Some("Impossible WHERE") {
-            p.text(" where false");
-        } else if let Some(cond) = where_cond {
-            p.text(" where ");
-            p.item(cond);
-        } else if b.where_cond.is_some() {
-            // What was true was taken away.
-            p.text(" where true");
-        }
         if b.is_explicitly_grouped() {
             p.text(match b.olap {
                 OlapType::Cube => " group by cube (",
@@ -526,4 +641,18 @@ fn print_border(p: &mut Printer, border: &WindowBorder) {
         WindowBorderType::UnboundedPreceding => "UNBOUNDED PRECEDING",
         WindowBorderType::UnboundedFollowing => "UNBOUNDED FOLLOWING",
     });
+}
+
+/// `Query_block::print_update_list`
+fn print_update_list(p: &mut Printer, change: &DataChange) {
+    let pairs = change.update_field_list.iter().zip(&change.update_value_list);
+    for (i, (&column, &value)) in pairs.enumerate() {
+        p.text(if i > 0 { "," } else { "" });
+        p.item(column);
+        p.text(" = ");
+        let query_type = p.query_type;
+        p.query_type &= !QT_NO_DATA_EXPANSION;
+        p.item(value);
+        p.query_type = query_type;
+    }
 }

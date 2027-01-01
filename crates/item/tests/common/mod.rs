@@ -19,6 +19,9 @@ use table::TestTable;
 pub struct NoNames;
 
 impl NameResolver for NoNames {
+    fn check_grouping(&self, _: &mut Thd, _: usize) -> Result<TableMap, Reported> {
+        unreachable!("no query is around it")
+    }
     /// A column of the only table.
     fn resolve_field(
         &mut self,

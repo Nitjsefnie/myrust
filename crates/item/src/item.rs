@@ -195,6 +195,8 @@ pub struct ItemSum {
     /// The value of a group that was put aside, as MySQL has it in a row of a temporary table; it counts before what `imp` has gathered.
     pub held: RefCell<Option<Box<crate::HeldValue>>>,
     pub imp: Box<dyn crate::SumImpl>,
+    /// GROUP BY ... WITH ROLLUP: the aggregates of the levels above.
+    pub rollup: Option<Box<crate::RollupLevels>>,
 }
 
 /// `Item_subselect` and its subclasses. The query itself belongs to the crate above.

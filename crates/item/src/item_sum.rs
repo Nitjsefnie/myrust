@@ -27,7 +27,7 @@ mod field;
 pub use field::{ItemAggrField, SumField};
 
 /// What an aggregate or window function does: `Item_sum_…`. `me` is its base, `sum` the item with its arguments.
-pub trait SumImpl: Send {
+pub trait SumImpl: Send + std::any::Any {
     fn func_name(&self) -> &'static str;
     fn functype(&self) -> Sumfunctype;
     /// `resolve_type`, and what `fix_fields` of the class does beyond that of `Item_sum`.
@@ -89,6 +89,11 @@ pub trait SumImpl: Send {
             }
         }
     }
+    fn boxed_clone(&self) -> Box<dyn SumImpl>;
+    /// `copy_or_same`, `make_unique`: another one with a state of its own.
+    fn make_unique(&self, _cx: &mut ResolveContext, _args: &mut [ItemId]) -> Result<Box<dyn SumImpl>, Reported> {
+        Ok(self.boxed_clone())
+    }
     /// `eq_specific`
     fn eq_specific(&self, _other: &dyn SumImpl) -> bool {
         true
@@ -133,18 +138,23 @@ impl Item {
                 allow_group_via_temp_table: !distinct && imp.in_field().is_some(),
                 held: RefCell::default(),
                 imp,
+                rollup: None,
             }),
         }
     }
 }
 
 /// `Item_aggr_…_field`: the value of an aggregate, read again.
+#[derive(Clone)]
 pub struct HeldValue {
     functype: Sumfunctype,
     value: CachedValue,
 }
 
 impl SumImpl for HeldValue {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn func_name(&self) -> &'static str {
         "held"
     }
@@ -273,7 +283,7 @@ fn distinct_key(cx: &mut EvalContext, me: &ItemBase, value: &CachedValue, key: &
 }
 
 /// `COUNT`
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ItemSumCount {
     pub distinct: bool,
     count: Cell<i64>,
@@ -324,6 +334,9 @@ impl ItemSumCount {
 }
 
 impl SumImpl for ItemSumCount {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn in_field(&self) -> Option<&dyn SumField> {
         Some(self)
     }
@@ -370,6 +383,7 @@ impl SumImpl for ItemSumCount {
 }
 
 /// `Aggregator_distinct` of SUM and AVG: the values in a column of the type of the result.
+#[derive(Clone)]
 struct DistinctValues {
     field: Field,
     row: RefCell<Record>,
@@ -456,7 +470,7 @@ impl DistinctValues {
 }
 
 /// `SUM` and `AVG`
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ItemSumSum {
     is_avg: bool,
     distinct: Option<DistinctValues>,
@@ -509,6 +523,9 @@ impl ItemSumSum {
 }
 
 impl SumImpl for ItemSumSum {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn in_field(&self) -> Option<&dyn SumField> {
         Some(self)
     }
@@ -633,6 +650,7 @@ impl SumImpl for ItemSumSum {
 }
 
 /// `VARIANCE`, `VAR_SAMP`, `STD`, `STDDEV_SAMP`
+#[derive(Clone)]
 pub struct ItemSumVariance {
     is_sample: bool,
     is_std: bool,
@@ -654,6 +672,9 @@ impl ItemSumVariance {
 }
 
 impl SumImpl for ItemSumVariance {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn in_field(&self) -> Option<&dyn SumField> {
         Some(self)
     }
@@ -722,6 +743,7 @@ impl SumImpl for ItemSumVariance {
 }
 
 /// `MIN` and `MAX`: `Item_sum_hybrid`
+#[derive(Clone)]
 pub struct ItemSumHybrid {
     is_min: bool,
     /// `value`, `arg_cache`, and how they compare; `None` until it is resolved. The caches are read in the type of the argument.
@@ -754,6 +776,15 @@ fn cell_of(items: &Items, cache: ItemId) -> &RefCell<Option<CachedValue>> {
 }
 
 impl SumImpl for ItemSumHybrid {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
+    fn make_unique(&self, cx: &mut ResolveContext, args: &mut [ItemId]) -> Result<Box<dyn SumImpl>, Reported> {
+        // Its values lie in items.
+        let mut new = ItemSumHybrid::new(self.is_min);
+        new.resolve_type(cx, &mut ItemBase::default(), args)?;
+        Ok(Box::new(new))
+    }
     fn in_field(&self) -> Option<&dyn SumField> {
         Some(self)
     }
@@ -838,6 +869,7 @@ impl SumImpl for ItemSumHybrid {
 }
 
 /// `BIT_AND`, `BIT_OR`, `BIT_XOR`: `Item_sum_bit`
+#[derive(Clone)]
 pub struct ItemSumBit {
     op: BitOp,
     bits: Cell<u64>,
@@ -881,6 +913,9 @@ impl ItemSumBit {
 }
 
 impl SumImpl for ItemSumBit {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn in_field(&self) -> Option<&dyn SumField> {
         Some(self)
     }
@@ -981,6 +1016,7 @@ impl SumImpl for ItemSumBit {
 }
 
 /// A row that GROUP_CONCAT keeps until the group is complete.
+#[derive(Clone)]
 struct ConcatRow {
     text: Vec<u8>,
     /// What it is sorted by.
@@ -988,6 +1024,7 @@ struct ConcatRow {
 }
 
 /// `GROUP_CONCAT`: the first arguments are joined, those behind them it is ordered by.
+#[derive(Clone)]
 pub struct ItemFuncGroupConcat {
     /// `m_field_arg_count`
     fields: usize,
@@ -1131,6 +1168,9 @@ fn compare_stored(a: &CachedValue, b: &CachedValue) -> Ordering {
 }
 
 impl SumImpl for ItemFuncGroupConcat {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn func_name(&self) -> &'static str {
         "group_concat"
     }
@@ -1284,6 +1324,7 @@ impl SumImpl for ItemFuncGroupConcat {
 }
 
 /// `Item_sum_json_array`, `Item_sum_json_object`: `JSON_ARRAYAGG(value)`, `JSON_OBJECTAGG(key, value)`.
+#[derive(Clone)]
 pub struct ItemSumJson {
     is_object: bool,
     /// `m_wrapper`; `None`: the group has no rows, and the value is NULL.
@@ -1300,6 +1341,9 @@ impl ItemSumJson {
 }
 
 impl SumImpl for ItemSumJson {
+    fn boxed_clone(&self) -> Box<dyn SumImpl> {
+        Box::new(self.clone())
+    }
     fn func_name(&self) -> &'static str {
         if self.is_object {
             "json_objectagg"

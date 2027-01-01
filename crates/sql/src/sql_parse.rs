@@ -4,7 +4,7 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
-use crate::opt_explain::{Format, SqlCmdExplain};
+use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
@@ -251,6 +251,26 @@ fn gtid_allows(thd: &mut Thd, statement: &Statement, causes_implicit_commit: boo
     Ok(true)
 }
 
+/// `EXPLAIN ... FOR DATABASE x`: the names of the statement are those of another database.
+fn explain_in_schema(
+    command: Command,
+    schema: Option<&[u8]>,
+    explain: impl FnOnce(Command) -> Result<(), Reported>,
+) -> Result<(), Reported> {
+    let Some(schema) = schema else {
+        return explain(command);
+    };
+    let thd = command.thd;
+    let saved = thd.db().map(|db| db.to_vec());
+    sql_db::mysql_change_db(thd, schema, false)?;
+    let result = explain(Command {
+        thd: &mut *thd,
+        ..command
+    });
+    let back = sql_db::mysql_change_db(thd, &saved.unwrap_or_default(), true);
+    result.and(back)
+}
+
 /// `mysql_execute_command` of a statement of the client or of a stored program.
 pub(crate) fn execute_command(command: Command, statement: Statement, keep_conditions: bool) -> Result<(), Reported> {
     let thd = command.thd;
@@ -304,18 +324,20 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             let refused = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
             match explain.explainable {
                 Explainable::Statement(inner) => match command_of(*inner) {
-                    Ok((Sqlcom::Select, make_cmd)) => {
+                    Ok((sqlcom, make_cmd)) if sqlcom != Sqlcom::Do => {
                         let explained: MakeCmd = Box::new(move |r| {
                             Ok(Box::new(SqlCmdExplain {
                                 cmd: make_cmd(r)?,
                                 format,
                             }))
                         });
-                        sql_select::execute(command, Sqlcom::Select, explained)
+                        explain_in_schema(command, explain.schema_name_for_explain.as_deref(), |command| {
+                            sql_select::execute(command, sqlcom, explained)
+                        })
                     }
                     _ => refused(command.thd, "EXPLAIN of this statement"),
                 },
-                _ => refused(command.thd, "EXPLAIN FOR CONNECTION"),
+                Explainable::ForConnection { thread_id } => opt_explain::explain_other(command.thd, thread_id),
             }
         }
         Statement::ChecksumTable { tables, flags } => sql_table::checksum_table(command, &tables, flags),

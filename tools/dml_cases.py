@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs files of statements on MySQL and writes how each ended: crates/sql/tests/dml.tsv.
+"""Runs files of statements on MySQL and writes how each ended: crates/sql/tests/dml.tsv, groups.tsv.
 
 Usage: dml_cases.py OUTPUT STATEMENTS...
 The server is that of mysql_connection.py. The statements of a file end with `;` and see a session of their own.

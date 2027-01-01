@@ -8,10 +8,10 @@ use crate::sql_parse::Command;
 use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use crate::transaction::statement_ends;
-use item::{Items, OpenTables};
+use item::{Items, OpenTables, TableId};
 use parser::PtSelectStmt;
 use protocol::Protocol;
-use query::{Executor, Lex, QueryResult, QueryResultDo, QueryResultSend, Resolver};
+use query::{Executor, Lex, ModificationPlan, QueryResult, QueryResultDo, QueryResultSend, Resolver};
 use session::{Reported, Sqlcom};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,6 +26,16 @@ pub trait SqlCmdDml {
     fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported>;
     /// `execute_inner`: runs it, with its tables locked.
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported>;
+    /// What EXPLAIN does instead: the plan, if the statement is no query (`explain_single_table_modification`).
+    fn plan(&mut self, r: &mut Resolver) -> Result<Option<ModificationPlan>, Reported> {
+        let unit = r.lex.unit.expect("the statement has a query");
+        r.optimize_expression(unit)?;
+        Ok(None)
+    }
+    /// The tables that UPDATE or DELETE changes, and whether it does so while it reads (`UPDATE_ROWS`, `DELETE_ROWS`).
+    fn changed_tables(&self, _: &Resolver) -> Option<Vec<(TableId, bool)>> {
+        None
+    }
 }
 
 /// Takes a tree apart.

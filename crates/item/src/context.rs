@@ -1,6 +1,7 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/table.h.
 
+use crate::TableMap;
 use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId};
 use handler::{Record, Table};
 use session::{Reported, Thd};
@@ -124,6 +125,8 @@ pub trait NameResolver {
         tables: &mut OpenTables,
         item: &mut ItemId,
     ) -> Result<(), Reported>;
+    /// `Item_func_grouping::fix_fields`, after the arguments: whether GROUPING() may stand here, and the tables of the query around it.
+    fn check_grouping(&self, thd: &mut Thd, args: usize) -> Result<TableMap, Reported>;
     /// Whether an item is resolved as part of a condition whose operands all have to hold, for the first time (`resolve_place`,
     /// `condition_context`, `first_execution`).
     fn in_and_condition(&self) -> bool {

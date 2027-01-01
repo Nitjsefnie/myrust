@@ -232,8 +232,13 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         } {
             let n = idx + 1;
             self.o.j.best_positions[..n].clone_from_slice(&self.o.j.positions[..n]);
-            self.o.j.best_read = cost - 0.001;
+            // `Window::compute_cost`
+            let windows = &self.o.r.lex[self.o.block].windows;
+            let sorts = |w: &&u32| !self.o.r.lex.windows[**w as usize].sorting_order.is_empty();
+            let windowing_cost = windows.iter().filter(sorts).count() as f64 * self.o.j.positions[idx].prefix_rowcount;
+            self.o.j.best_read = cost + windowing_cost - 0.001;
             self.o.j.best_rowcount = self.o.j.positions[idx].prefix_rowcount as u64;
+            self.o.j.windowing_cost = windowing_cost;
             self.o.j.sort_cost = sort_cost;
             self.found_plan = allowed;
         }

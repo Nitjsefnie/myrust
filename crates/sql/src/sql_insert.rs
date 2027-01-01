@@ -23,10 +23,10 @@ use parser::{InsertSource, LockOption, PtInsert, PtInsertValuesList, QueryExpres
 use protocol::Protocol;
 use protocol::mysql_com::CLIENT_FOUND_ROWS;
 use query::{
-    ColumnPos, ContextId, Executor, FieldTranslator, NewTable, ParseContext, ParsingContext, QueryResult, Resolver,
-    ViewAlgorithm, field_for_view_update, store_row,
+    ColumnPos, ContextId, DataChange, Executor, FieldTranslator, ModType, ModificationPlan, NewTable, ParseContext,
+    ParsingContext, QueryResult, Resolver, ViewAlgorithm, field_for_view_update, store_row,
 };
-use session::query_options::{OPTION_WARNINGS, SELECT_NO_UNLOCK};
+use session::query_options::{OPTION_BUFFER_RESULT, OPTION_WARNINGS, SELECT_NO_UNLOCK};
 use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -606,6 +606,35 @@ impl SqlCmdDml for SqlCmdInsert {
         let unit = r.lex.unit.expect("the statement has a query");
         r.lex[unit].prepared = true;
         Ok(())
+    }
+
+    fn plan(&mut self, r: &mut Resolver) -> Result<Option<ModificationPlan>, Reported> {
+        r.lex.data_change = Some(Box::new(DataChange {
+            insert_field_list: match self.column_count {
+                0 => Vec::new(),
+                _ => self.insert_field_list.clone(),
+            },
+            insert_many_values: self.insert_many_values.clone().unwrap_or_default(),
+            update_field_list: self.update_field_list.clone(),
+            update_value_list: self.update_value_list.clone(),
+        }));
+        if self.insert_many_values.is_none() {
+            if self.buffer.is_some() {
+                let block = r.lex.current();
+                r.lex[block].active_options |= OPTION_BUFFER_RESULT;
+            }
+            let unit = r.lex.unit.expect("the statement has a query");
+            r.optimize_expression(unit)?;
+            return Ok(None);
+        }
+        for inner in r.lex[r.lex.current()].inner_query_expressions.clone() {
+            r.optimize_expression(inner)?;
+        }
+        let mod_type = match self.duplicates {
+            Duplicates::Replace => ModType::Replace,
+            _ => ModType::Insert,
+        };
+        Ok(Some(ModificationPlan::insert_values(self.table, mod_type)))
     }
 
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {

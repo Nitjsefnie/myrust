@@ -107,7 +107,7 @@ impl Optimizer<'_, '_> {
         std::iter::successors(self.r.lex[table].embedding, |&t| self.r.lex[t].embedding).collect()
     }
 
-    fn init_planner_arrays(&mut self) -> Result<(), Reported> {
+    pub(crate) fn init_planner_arrays(&mut self) -> Result<(), Reported> {
         let nest = self.r.lex[self.block].table_nest.clone();
         self.build_bitmap_for_nested_joins(&nest, 0);
         for (i, table) in self.r.lex[self.block].leaf_tables.clone().into_iter().enumerate() {
@@ -573,9 +573,6 @@ impl Optimizer<'_, '_> {
 
     /// `add_loose_index_scan_and_skip_scan_keys`: keys that have all columns of GROUP BY or DISTINCT might give one row for each group.
     fn add_loose_index_scan_keys(&mut self, tab: usize) {
-        if self.j.primary_tables != 1 {
-            return;
-        }
         let roots: Vec<ItemId> = if !self.j.group_list.is_empty() {
             self.j.group_list.iter().map(|g| self.r.items.slot(g.item)).collect()
         } else if self.j.select_distinct {
@@ -585,21 +582,26 @@ impl Optimizer<'_, '_> {
         };
         let table = self.j.tabs[tab].table();
         let share = &self.r.tables[table].share;
-        let mut keys = None;
+        let (mut keys, mut has_fields) = (!0, false);
         for root in roots {
             self.r.items.walk(root, Walk::Postfix, &mut |items, id| {
-                if let ItemKind::Field(f) = &items[id].kind
-                    && f.table == Some(table)
-                {
-                    let own = share.fields[f.field_index as usize].part_of_key;
-                    keys = Some(keys.unwrap_or(!0) & own);
+                if let ItemKind::Field(f) = &items[id].kind {
+                    has_fields = true;
+                    keys &= match f.table == Some(table) && f.ident.depended_from.is_none() {
+                        true => share.fields[f.field_index as usize].part_of_key,
+                        false => 0,
+                    };
                 }
                 false
             });
         }
-        let t = &mut self.j.tabs[tab];
-        t.const_keys |= keys.unwrap_or(0);
-        t.keys |= keys.unwrap_or(0);
+        if has_fields {
+            let usable = &self.r.lex[table];
+            keys &= usable.keys_in_use_for_query | usable.keys_in_use_for_group_by;
+            let t = &mut self.j.tabs[tab];
+            t.const_keys |= keys;
+            t.keys |= keys;
+        }
     }
 
     fn optimize_keyuse(&mut self) {
@@ -1326,8 +1328,18 @@ impl Optimizer<'_, '_> {
                         scan.index_condition = Some(pushed);
                     }
                 }
-                JoinType::All | JoinType::IndexScan if filter != COND_FILTER_STALE_NO_CONST => {
-                    let records = self.stats_records(tab) as f64;
+                _ => {}
+            }
+            // What the access method reads is shown, and the part of the condition that the plan took into account before is moved to the filter.
+            let records = match self.j.tabs[tab].join_type {
+                JoinType::All | JoinType::IndexScan if self.j.tabs[tab].sj_mat_exec.is_none() => {
+                    Some(self.stats_records(tab) as f64)
+                }
+                JoinType::Range => self.j.tabs[tab].range_scan.as_ref().map(|r| r.num_output_rows),
+                _ => None,
+            };
+            match records {
+                Some(records) if filter != COND_FILTER_STALE_NO_CONST => {
                     let p = self.j.tabs[tab].pos_mut();
                     let rows = std::mem::replace(&mut p.rows_fetched, records);
                     if filter != COND_FILTER_STALE {

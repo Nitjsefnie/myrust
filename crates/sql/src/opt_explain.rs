@@ -2,18 +2,26 @@
 // Ported from MySQL 9.7.4, sql/opt_explain.cc (explain_query), sql/opt_explain_traditional.cc (send_headers, flush_entry).
 
 //! EXPLAIN SELECT: the traditional table with a note that has the query as it was understood, or the plan as a tree or JSON.
-//! Not here: statements that change rows, FORMAT=JSON in its version 1.
+//! or the plan of a statement that changes rows.
 
 use crate::sql_select::SqlCmdDml;
-use errors::{ER_EXPLAIN_ANALYZE_JSON_FORMAT_VERSION_NOT_SUPPORTED, ER_NOT_SUPPORTED_YET, ER_YES};
+use errors::{
+    ER_EXPLAIN_ANALYZE_JSON_FORMAT_VERSION_NOT_SUPPORTED, ER_EXPLAIN_NOT_SUPPORTED, ER_NO_SUCH_THREAD,
+    ER_NOT_SUPPORTED_YET, ER_YES,
+};
 use item::item_func_var::ItemFuncSetUserVar;
 use item::{
-    Derivation, EvalContext, Item, Printer, QT_SHOW_SELECT_NUMBER, QT_TO_ARGUMENT_CHARSET, QT_TO_SYSTEM_CHARSET,
+    Derivation, EvalContext, Item, Printer, QT_NO_DATA_EXPANSION, QT_SHOW_SELECT_NUMBER, QT_TO_ARGUMENT_CHARSET,
+    QT_TO_SYSTEM_CHARSET,
 };
 use parser::ExplainFormatType;
 use protocol::{Protocol, SEND_EOF, SEND_NUM_ROWS, SendField};
-use query::{Executor, ExplainPaths, ExplainRow, QueryResultDo, Resolver, explain_traditional};
-use session::{Reported, Severity};
+use query::{
+    Executor, ExplainPaths, Explained, ModType, ModificationPlan, QepRow, QueryResultDo, Resolver, RowsChange,
+};
+use session::thd_manager::THD_MANAGER;
+use session::{Reported, Severity, Sqlcom, Thd};
+use std::sync::atomic::Ordering::Relaxed;
 use strings::{my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
 
 /// `Explain_format` and its options.
@@ -42,7 +50,6 @@ impl SqlCmdDml for SqlCmdExplain {
     }
 
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
-        let unit = r.lex.unit.expect("a query was made");
         let json_version = r.thd.variables.explain_json_format_version;
         let iterator_based = match self.format.kind {
             ExplainFormatType::Traditional => false,
@@ -61,29 +68,69 @@ impl SqlCmdDml for SqlCmdExplain {
             });
         }
         r.lex.is_explain_analyze = self.format.is_analyze;
-        r.optimize_expression(unit)?;
+        let plan = self.cmd.plan(r)?;
         if self.format.is_analyze {
-            Executor::new(r.lex).execute(r.thd, r.items, r.tables, &mut QueryResultDo)?;
+            let is_changed = matches!(
+                r.lex.sql_command,
+                Sqlcom::Update | Sqlcom::UpdateMulti | Sqlcom::Delete | Sqlcom::DeleteMulti
+            );
+            if plan.is_none() && is_changed {
+                return Err(r
+                    .thd
+                    .my_error(ER_NOT_SUPPORTED_YET, &["EXPLAIN ANALYZE on this query".into()]));
+            }
+            if plan.is_none() {
+                Executor::new(r.lex).execute(r.thd, r.items, r.tables, &mut QueryResultDo)?;
+            }
         }
         r.collect_const_values()?;
         if iterator_based {
-            return self.explain_iterator(r, protocol);
+            return self.explain_iterator(r, protocol, plan.as_ref());
         }
-        if self.format.kind == ExplainFormatType::Json {
-            let what = "EXPLAIN FORMAT=JSON with explain_json_format_version=1";
-            return Err(r.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
+        let json = self.format.kind == ExplainFormatType::Json;
+        let explained = match &plan {
+            Some(plan) => r.explain_modification(plan, json),
+            None => r.explain_query(json),
+        };
+        if self.format.into.is_none() {
+            let text = query_text(r, QT_TO_ARGUMENT_CHARSET | QT_SHOW_SELECT_NUMBER);
+            r.thd.push_warning_text(Severity::Note, ER_YES, text);
         }
-        let rows = explain_traditional(r.lex, r.items, r.tables);
-        let text = query_text(r, QT_TO_ARGUMENT_CHARSET | QT_SHOW_SELECT_NUMBER);
-        r.thd.push_warning_text(Severity::Note, ER_YES, text);
-        send(r, protocol, &rows)
+        match explained {
+            Explained::Rows(rows) => send(r, protocol, &rows),
+            Explained::Json(text) => self.send_text(r, protocol, text),
+        }
     }
+}
+
+/// `Sql_cmd_explain_other_thread::execute`. A session that waits for a statement has nothing to explain.
+/// Not here: the plan of a statement that runs, which its own thread would have to tell.
+pub fn explain_other(thd: &mut Thd, thread_id: u32) -> Result<(), Reported> {
+    let Some(other) = THD_MANAGER.find_thd(thread_id) else {
+        return Err(thd.my_error(ER_NO_SUCH_THREAD, &[(i64::from(thread_id)).into()]));
+    };
+    if thread_id == thd.shared.thread_id {
+        return Err(thd.my_error(ER_EXPLAIN_NOT_SUPPORTED, &[]));
+    }
+    if other.server_idle.load(Relaxed) {
+        thd.my_ok(0, 0, b"");
+        return Ok(());
+    }
+    Err(thd.my_error(
+        ER_NOT_SUPPORTED_YET,
+        &["EXPLAIN FOR CONNECTION of a running statement".into()],
+    ))
 }
 
 /// `print_query_for_explain`
 fn query_text(r: &Resolver, query_type: u32) -> Vec<u8> {
     let mut text = Vec::new();
     let unit = r.lex.unit.expect("a query was made");
+    let expansion = match r.lex.sql_command {
+        Sqlcom::Select => 0,
+        _ => QT_NO_DATA_EXPANSION,
+    };
+    let query_type = query_type | expansion;
     let mut p = Printer::new(r.items, r.thd, &mut text, query_type);
     r.lex.print(&mut p, unit);
     text
@@ -91,22 +138,50 @@ fn query_text(r: &Resolver, query_type: u32) -> Vec<u8> {
 
 impl SqlCmdExplain {
     /// `ExplainIterator`
-    fn explain_iterator(&self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
-        let query = query_text(r, QT_TO_SYSTEM_CHARSET | QT_SHOW_SELECT_NUMBER);
+    fn explain_iterator(
+        &self,
+        r: &mut Resolver,
+        protocol: &mut Protocol,
+        plan: Option<&ModificationPlan>,
+    ) -> Result<(), Reported> {
+        let is_insert = matches!(plan, Some(p) if matches!(p.mod_type, ModType::Insert | ModType::Replace));
+        let query = match plan {
+            Some(_) if !is_insert => Vec::new(),
+            _ => query_text(r, QT_TO_SYSTEM_CHARSET | QT_SHOW_SELECT_NUMBER),
+        };
+        let json = self.format.kind == ExplainFormatType::Json;
+        let (query_type, changed) = match r.lex.sql_command {
+            Sqlcom::Insert | Sqlcom::InsertSelect | Sqlcom::Replace | Sqlcom::ReplaceSelect => {
+                let word = if r.lex.replaces { "Replace" } else { "Insert" };
+                let change = r.lex.insert_table_leaf.map(|t| RowsChange::Insert(t, word));
+                (if r.lex.replaces { "replace" } else { "insert" }, change)
+            }
+            Sqlcom::Update | Sqlcom::UpdateMulti => ("update", self.cmd.changed_tables(r).map(RowsChange::Update)),
+            Sqlcom::Delete | Sqlcom::DeleteMulti => ("delete", self.cmd.changed_tables(r).map(RowsChange::Delete)),
+            _ => ("select", None),
+        };
         let mut paths = ExplainPaths {
             lex: r.lex,
             items: r.items,
             tables: r.tables,
             thd: r.thd,
         };
-        let plan = paths.query_plan(None);
-        let text = if self.format.kind == ExplainFormatType::Json {
-            ExplainPaths::json(plan, query, "select")
+        let plan = match plan {
+            Some(_) if !is_insert => ExplainPaths::not_executable(),
+            _ => paths.query_plan(changed.as_ref()),
+        };
+        let text = if json {
+            ExplainPaths::json(plan, query, query_type)
         } else {
             let mut text = String::new();
             ExplainPaths::tree(&plan, 0, &mut text);
             text.into_bytes()
         };
+        self.send_text(r, protocol, text)
+    }
+
+    /// Sends the plan as one value, or puts it into the variable.
+    fn send_text(&self, r: &mut Resolver, protocol: &mut Protocol, text: Vec<u8>) -> Result<(), Reported> {
         if let Some(name) = &self.format.into {
             let cs = my_charset_utf8mb4_0900_ai_ci;
             let value = Item::string(text, cs, Derivation::Implicit);
@@ -143,7 +218,7 @@ impl SqlCmdExplain {
     }
 }
 
-fn send(r: &mut Resolver, protocol: &mut Protocol, rows: &[ExplainRow]) -> Result<(), Reported> {
+fn send(r: &mut Resolver, protocol: &mut Protocol, rows: &[QepRow]) -> Result<(), Reported> {
     use handler::{BINARY_FLAG, FieldType, NOT_NULL_FLAG, UNSIGNED_FLAG};
     let utf8 = my_charset_utf8mb4_0900_ai_ci;
     let column = |name, length, field_type, decimals, flags| SendField {
@@ -199,20 +274,22 @@ fn send(r: &mut Resolver, protocol: &mut Protocol, rows: &[ExplainRow]) -> Resul
             Some(value) => p.store_longlong(value as i64, true, 0),
             None => p.store_null(),
         };
-        count(protocol, row.id);
-        string(protocol, Some(row.select_type));
-        string(protocol, row.table.as_deref());
-        string(protocol, row.partitions.as_deref());
+        count(protocol, row.id.map(u64::from));
+        string(protocol, Some(&row.select_type_text()));
+        string(protocol, row.table_name.as_deref());
+        let list = |list: &[String]| (!list.is_empty()).then(|| list.join(","));
+        string(protocol, list(&row.partitions).as_deref());
         string(protocol, row.join_type);
-        for value in [&row.possible_keys, &row.key, &row.key_len, &row.reference] {
-            string(protocol, value.as_deref());
+        let (possible_keys, reference) = (list(&row.possible_keys), list(&row.reference));
+        for value in [&possible_keys, &row.key, &row.key_len, &reference] {
+            string(protocol, value.as_deref().filter(|v| !v.is_empty()));
         }
         count(protocol, row.rows);
         match row.filtered {
-            Some(value) => protocol.store_double(value, 2, 0),
+            Some(value) => protocol.store_double(value.into(), 2, 0),
             None => protocol.store_null(),
         }
-        string(protocol, row.extra.as_deref());
+        string(protocol, row.extra_text().as_deref());
         protocol.end_row(r.thd)?;
     }
     r.thd.my_eof();

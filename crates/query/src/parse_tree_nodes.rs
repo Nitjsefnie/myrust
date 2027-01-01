@@ -898,6 +898,7 @@ impl Resolver<'_> {
             frame,
             inherit_from: node.inherit_from.as_ref().map(boxed),
             is_reference: node.is_reference,
+            ..Default::default()
         });
         Ok(self.lex.windows.len() as u32 - 1)
     }

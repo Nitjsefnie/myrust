@@ -13,6 +13,7 @@ use crate::sql_tmp_table::{TempTableParam, TmpTableRequest};
 use crate::{Filesort, Order, OrderDirection, SortField};
 use handler::{FieldType, ItemResult};
 use item::item_func_var::ItemFuncSetUserVar;
+use item::item_rollup::ItemRollupGroupItem;
 use item::*;
 use session::Reported;
 use session::query_options::{OPTION_BUFFER_RESULT, SELECT_BIG_RESULT};
@@ -267,7 +268,10 @@ impl Optimizer<'_, '_> {
             let place = self.r.result_field(&self.result_fields, item);
             let new = match place {
                 _ if base.has(PROP_AGGREGATION) && !is_sum => item,
-                None => item,
+                None => {
+                    self.replace_rollup_references(item, fields);
+                    item
+                }
                 Some(place) if sets_variable && (!windowing || base.has(PROP_WINDOW_FUNCTION)) => {
                     let column = self.column_for(item, place);
                     self.replace_set_var_item(item, column)
@@ -284,6 +288,25 @@ impl Optimizer<'_, '_> {
             new_fields.push(new);
         }
         self.add_slice(slice, fields, &new_fields);
+    }
+
+    /// `replace_embedded_rollup_references_with_tmp_fields`: an expression over wrapped ones reads those from their columns.
+    fn replace_rollup_references(&mut self, item: ItemId, fields: &[ItemId]) {
+        if !self.r.items[item].base.has(PROP_HAS_GROUPING_SET_DEP) {
+            return;
+        }
+        for (i, child) in self.r.items.children(item).to_vec().into_iter().enumerate() {
+            if !self.r.items.is_function_of_type(child, Functype::RollupGroupItem) {
+                self.replace_rollup_references(child, fields);
+                continue;
+            }
+            let same = fields.iter().find(|&&f| self.r.items.eq(f, child)).copied();
+            let place = same.and_then(|f| self.r.result_field(&self.result_fields, f));
+            if let Some(place) = place {
+                let column = self.column_for(child, place);
+                self.r.items.set_child(item, i, column);
+            }
+        }
     }
 
     /// `ReplaceSetVarItem`: `@a := x` again, with the value from the column.
@@ -313,6 +336,10 @@ impl Optimizer<'_, '_> {
         let implicit = self.r.lex[self.block].is_implicitly_grouped();
         let mut new_fields = Vec::with_capacity(fields.len());
         for &item in fields {
+            if let Some(new) = self.wrapper_of_column(item) {
+                new_fields.push(new);
+                continue;
+            }
             let used = self.r.items[item].base.used_tables;
             let no_table = used & !(RAND_TABLE_BIT | INNER_TABLE_BIT) == 0;
             let new = if implicit && no_table {
@@ -326,6 +353,31 @@ impl Optimizer<'_, '_> {
         self.add_slice(slice, fields, &new_fields);
     }
 
+    /// `replace_contents_of_rollup_wrappers_with_tmp_fields`: the rows of a rollup are still to be made, so that what may be NULL in them stays
+    /// wrapped.
+    fn wrapper_of_column(&mut self, item: ItemId) -> Option<ItemId> {
+        let min_level = match &self.r.items[item].kind {
+            ItemKind::Func(f) => f.imp.as_any().downcast_ref::<ItemRollupGroupItem>()?.min_level,
+            _ => return None,
+        };
+        let place = self.r.result_field(&self.result_fields, item);
+        let inner = match place {
+            Some(place) => self.column_for(item, place),
+            None => self.r.items.children(item)[0],
+        };
+        let base = self.r.items[item].base.clone();
+        let new = self.r.items.add(Item {
+            base,
+            kind: ItemKind::Func(ItemFunc {
+                args: [inner].into_iter().collect(),
+                imp: Box::new(ItemRollupGroupItem::new(min_level)),
+            }),
+        });
+        self.r.items.update_used_tables(new);
+        self.r.lex[self.block].rollup_items.push(new);
+        Some(new)
+    }
+
     /// `get_tmp_table_item`
     fn get_tmp_table_item(&mut self, item: ItemId) -> ItemId {
         let base = &self.r.items[item].base;
@@ -333,6 +385,15 @@ impl Optimizer<'_, '_> {
             && !(base.const_for_execution() && self.r.evaluate_during_optimization(item, self.block));
         match &self.r.items[item].kind {
             ItemKind::Field(_) | ItemKind::Ref(_) => {}
+            ItemKind::Func(_) | ItemKind::Cond(_) if self.j.rollup && base.has(PROP_HAS_GROUPING_SET_DEP) => {
+                for (i, child) in self.r.items.children(item).to_vec().into_iter().enumerate() {
+                    let new = self
+                        .wrapper_of_column(child)
+                        .unwrap_or_else(|| self.get_tmp_table_item(child));
+                    self.r.items.set_child(item, i, new);
+                }
+                return item;
+            }
             ItemKind::Func(_) | ItemKind::Cond(_) | ItemKind::Subselect(_) if computed_before => {}
             _ => return item,
         }
@@ -464,7 +525,8 @@ impl Optimizer<'_, '_> {
         if matches!(tab.join_type, JoinType::Const | JoinType::EqRef) {
             return;
         }
-        let (slice, table) = (tab.ref_item_slice, tab.table());
+        // A table of the query is read with the items of the first phase.
+        let (slice, table) = (tab.ref_item_slice.or(Some(REF_SLICE_SAVED_BASE)), tab.table());
         self.set_explain_flag(clause, SortProperty::UsingFilesort);
         let changes_rows = self.r.lex.needs_row_ids && Some(self.expression) == self.r.lex.unit;
         let force_sort_rowids = changes_rows || self.weedout_goes_past(idx);
@@ -644,9 +706,10 @@ impl Optimizer<'_, '_> {
             if self.j.streaming_aggregation || exec_has_group {
                 self.j.tmp_table_param.sum_func_count = 0;
             }
-            let regroup =
-                !self.j.group_list.is_empty() && (!self.test_if_subpart() || self.j.select_distinct || windowing_steps);
-            if regroup || self.j.select_distinct && self.j.tmp_table_param.using_outer_summary_function {
+            let regroup = !self.j.group_list.is_empty()
+                && (!self.test_if_subpart() || self.j.select_distinct || windowing_steps || self.j.rollup);
+            let outer_sums = self.j.tmp_table_param.using_outer_summary_function;
+            if regroup || self.j.select_distinct && (outer_sums || self.j.rollup) {
                 self.calc_group_buffer();
                 let mut param = std::mem::take(&mut self.j.tmp_table_param);
                 self.count_field_types(&mut param, &curr_fields, false);
@@ -753,6 +816,10 @@ impl Optimizer<'_, '_> {
         }
         if !self.j.slices.is_null(REF_SLICE_SAVED_BASE) {
             self.refresh_base_slice();
+        } else if self.j.rollup {
+            self.save_base_slice();
+            self.refresh_base_slice();
+            self.slices().current = usize::MAX.into();
         }
         self.j.current_fields = curr_fields;
         self.set_ref_item_slice(REF_SLICE_SAVED_BASE);
@@ -787,8 +854,51 @@ impl Optimizer<'_, '_> {
         self.j.tabs.iter().chain(&self.j.tmp_tabs).any(|t| t.filesort.is_some())
     }
 
-    fn make_window_tables(&mut self, _curr: usize, _fields: Vec<ItemId>) -> Result<Vec<ItemId>, Reported> {
-        Err(self.r.not_supported("window functions"))
+    /// The part of `make_tmp_tables_info` about windows: each has a table for its rows, which the next one reads.
+    fn make_window_tables(&mut self, mut curr: usize, mut fields: Vec<ItemId>) -> Result<Vec<ItemId>, Reported> {
+        let primary = self.j.primary_tables;
+        let has_tables_before = !self.j.tmp_tabs.is_empty();
+        for (i, w) in self.r.lex[self.block].windows.clone().into_iter().enumerate() {
+            if !has_tables_before && i == 0 && self.j.slices.is_null(REF_SLICE_SAVED_BASE) {
+                self.save_base_slice();
+            }
+            self.j.tmp_table_param.window = Some(w);
+            let hidden = fields.iter().filter(|&&f| self.r.items[f].base.hidden).count();
+            self.j.tmp_table_param.hidden_field_count = hidden;
+            let tab = self.create_intermediate_table(&fields, &[], false)?;
+            let before = curr;
+            curr = primary + tab;
+            let slice = REF_SLICE_WIN_1 + i;
+            self.change_to_use_tmp_fields(&fields, slice, true);
+            fields = self.j.tmp_fields[slice].clone();
+            self.j.tmp_tabs[tab].ref_item_slice = Some(slice);
+            self.setup_tmptable_write_func(tab);
+            let sorting = self.r.lex.windows[w as usize].sorting_order.clone();
+            if !sorting.is_empty() {
+                let before = if i == 0 && !has_tables_before {
+                    self.j.const_tables
+                } else {
+                    before
+                };
+                self.add_sorting_to_table(before, &sorting, SortClause::Windowing);
+            }
+            if self.r.lex.windows[w as usize].is_last {
+                if !self.j.order.is_empty() && self.j.ordered_index_usage != OrderedIndexUsage::OrderBy {
+                    let order = self.j.order.clone();
+                    self.add_sorting_to_table(curr, &order, SortClause::OrderBy);
+                }
+                let has_keys = !self.r.tables[self.j.tmp_tabs[tab].table()].share.keys.is_empty();
+                let buffers = self.r.lex[self.block].active_options & OPTION_BUFFER_RESULT != 0;
+                self.j.window_short_circuit = self.j.tmp_tabs[tab].filesort.is_none()
+                    && !has_keys
+                    && (!buffers || self.j.need_tmp_before_win || i >= 1);
+            }
+            if let Some(having) = self.j.having_cond.take() {
+                self.j.tmp_tabs[tab].having = Some(having);
+            }
+        }
+        self.j.tmp_table_param.window = None;
+        Ok(fields)
     }
 
     pub(crate) fn is_sum(&self, item: ItemId) -> bool {

@@ -120,6 +120,8 @@ pub struct Order {
     /// `is_explicit`: the direction was written.
     pub is_explicit: bool,
     pub depend_map: TableMap,
+    /// `rollup_item`: what stands for it in the rows of a rollup.
+    pub rollup_item: Option<ItemId>,
 }
 
 impl Order {
@@ -132,6 +134,7 @@ impl Order {
             used_alias: None,
             is_explicit: false,
             depend_map: 0,
+            rollup_item: None,
         }
     }
 }
@@ -403,6 +406,27 @@ pub struct Window {
     pub is_reference: bool,
     /// It is the last one that is computed.
     pub is_last: bool,
+    /// `m_functions`: what is computed over it.
+    pub functions: Vec<ItemId>,
+    /// `m_ancestor`: the window that `inherit_from` names.
+    pub ancestor: Option<u32>,
+    /// `m_partition_items`, `m_order_by_items`: references to the expressions that stand for a partition, and for the order in it.
+    pub partition_items: Vec<ItemId>,
+    pub order_by_items: Vec<ItemId>,
+    /// `m_sorting_order`; empty: its rows come sorted already, or in any order.
+    pub sorting_order: Vec<Order>,
+    /// `m_comparators`: of the first and of the last row of a RANGE frame, one for each expression of the order.
+    pub comparators: [Vec<WindowComparator>; 2],
+    /// `m_needs_frame_buffering`
+    pub needs_buffering: bool,
+}
+
+/// Compares the row that is read with the end of a frame, which is computed from the value that the current row has in `cache`.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowComparator {
+    pub cache: ItemId,
+    pub less: ItemId,
+    pub greater: ItemId,
 }
 
 /// `PT_frame`
@@ -525,6 +549,8 @@ pub struct QueryBlock {
     pub windows: Vec<u32>,
     pub ftfunc_list: Vec<ItemId>,
     pub olap: OlapType,
+    /// `rollup_group_items`, `rollup_sums`: what has to know the level of the row.
+    pub rollup_items: Vec<ItemId>,
 
     /// `m_base_options`, `m_active_options`: `SELECT_…`, `OPTION_…`.
     pub base_options: u64,
@@ -711,9 +737,20 @@ pub struct Lex {
     pub needs_row_ids: bool,
     /// `sroutines`: the stored programs that the statement calls itself, each once.
     pub sroutines: Vec<Sroutine>,
+    /// What a statement that changes rows is made of, for EXPLAIN to print.
+    pub data_change: Option<Box<DataChange>>,
     /// `duplicates`
     pub on_duplicate_update: bool,
     pub replaces: bool,
+}
+
+/// `Sql_cmd_update`, `Sql_cmd_insert_base`: the columns that get values, and the values.
+#[derive(Clone, Debug, Default)]
+pub struct DataChange {
+    pub insert_field_list: Vec<ItemId>,
+    pub insert_many_values: Vec<Vec<ItemId>>,
+    pub update_field_list: Vec<ItemId>,
+    pub update_value_list: Vec<ItemId>,
 }
 
 /// What EXECUTE gives a parameter.

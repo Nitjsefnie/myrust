@@ -15,6 +15,7 @@ pub const OPTIMIZER_SWITCH_DERIVED_MERGE: u64 = 1 << 18;
 pub const OPTIMIZER_SWITCH_DERIVED_CONDITION_PUSHDOWN: u64 = 1 << 25;
 pub const OPTIMIZER_SWITCH_COND_FANOUT_FILTER: u64 = 1 << 17;
 pub const OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX: u64 = 1 << 23;
+pub const OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER: u64 = 1 << 24;
 
 pub trait OptimizerSwitch {
     /// `optimizer_switch_flag`

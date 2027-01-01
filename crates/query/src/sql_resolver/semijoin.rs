@@ -4,7 +4,7 @@
 
 //! IN and EXISTS in a condition become semijoins, NOT IN and NOT EXISTS antijoins: the tables of the subquery join those of the query around it.
 
-use crate::optimizer_switch::{OPTIMIZER_SWITCH_SEMIJOIN, OptimizerSwitch};
+use crate::optimizer_switch::{OPTIMIZER_SWITCH_MATERIALIZATION, OPTIMIZER_SWITCH_SEMIJOIN, OptimizerSwitch};
 use crate::sql_lex::*;
 use crate::*;
 use item::*;
@@ -21,9 +21,22 @@ struct Candidate {
 }
 
 impl Resolver<'_> {
+    /// `should_switch_to_multi_table_if_subqueries`: UPDATE or DELETE of one table whose condition may become a semijoin is done as one of several.
+    pub fn should_switch_to_multi_table_if_subqueries(&self, block: QueryBlockId) -> bool {
+        let b = &self.lex[block];
+        let wanted = OPTIMIZER_SWITCH_SEMIJOIN | OPTIMIZER_SWITCH_MATERIALIZATION;
+        if b.is_ordered() || b.has_limit() || self.thd.variables.optimizer_switch & wanted == 0 {
+            return false;
+        }
+        b.inner_query_expressions.iter().any(|&inner| {
+            let item = self.lex[inner].item.map(|i| &self.items[i].kind);
+            matches!(item, Some(ItemKind::Subselect(s))
+                if matches!(s.kind, SubselectKind::In { .. } | SubselectKind::Exists { .. }))
+        })
+    }
+
     /// `Query_block::flatten_subqueries`
-    pub(super) fn flatten_subqueries(&mut self, block: QueryBlockId) -> Result<(), Reported> {
-        // shortcut: UPDATE and DELETE of several tables have no semijoins, until they ask for the positions of rows below one.
+    pub fn flatten_subqueries(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         let is_query = matches!(
             self.lex.sql_command,
             Sqlcom::Select
@@ -32,6 +45,10 @@ impl Resolver<'_> {
                 | Sqlcom::SetOption
                 | Sqlcom::Do
                 | Sqlcom::CreateTable
+                | Sqlcom::UpdateMulti
+                | Sqlcom::DeleteMulti
+                | Sqlcom::Update
+                | Sqlcom::Delete
         );
         let b = &self.lex[block];
         let excluded = SELECT_STRAIGHT_JOIN | SELECT_NO_SEMI_JOIN;
