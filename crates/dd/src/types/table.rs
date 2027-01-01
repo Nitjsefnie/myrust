@@ -265,8 +265,8 @@ dd_object!(
 );
 
 impl Index {
-    /// `is_candidate_key`: one that could be the primary key. `columns` are those of its table.
-    pub fn is_candidate_key(&self, columns: &[Column]) -> bool {
+    /// `is_candidate_key`, or a PRIMARY KEY, whose columns may be prefixes: the first such key is the clustered index. `columns` are those of its table.
+    pub fn can_be_primary(&self, columns: &[Column]) -> bool {
         use EnumColumnTypes as T;
         let suits = |e: &IndexElement| {
             let c = &columns[e.column_opx as usize];
@@ -280,8 +280,8 @@ impl Index {
             };
             is_whole && !c.is_nullable && !c.is_virtual
         };
-        matches!(self.type_, EnumIndexType::Primary | EnumIndexType::Unique)
-            && self.elements.iter().filter(|e| !e.hidden).all(suits)
+        self.type_ == EnumIndexType::Primary
+            || self.type_ == EnumIndexType::Unique && self.elements.iter().filter(|e| !e.hidden).all(suits)
     }
 }
 

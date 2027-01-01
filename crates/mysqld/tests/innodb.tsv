@@ -932,3 +932,16 @@
 1: SELECT * FROM rm WHERE a IN (1,2,3,4,5,6) AND b IN (1,2,3,4,5,6) AND c IN (1,2,3,4,5,6) AND d IN (1,2)	('1','1','1','1')('2','2','2','2')
 1: SHOW WARNINGS	no rows
 1: DROP TABLE rm	OK 0 0 0 ''
+== a PRIMARY KEY on the beginning of a column
+1: CREATE TABLE pp (message TEXT NOT NULL, PRIMARY KEY (message(100)))	OK 0 0 0 ''
+1: INSERT INTO pp VALUES ('a'),('b')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO pp VALUES ('a')	1062 'Duplicate entry 'a' for key 'pp.PRIMARY''
+1: SELECT * FROM pp WHERE message = 'b'	('b')
+1: CREATE TABLE pu (a VARCHAR(20) NOT NULL, b INT NOT NULL, PRIMARY KEY (a(3)), UNIQUE (b))	OK 0 0 0 ''
+1: INSERT INTO pu VALUES ('abcd', 1), ('abxd', 2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO pu VALUES ('abce', 3)	1062 'Duplicate entry 'abc' for key 'pu.PRIMARY''
+1: ALTER TABLE pu DROP PRIMARY KEY, ALGORITHM=INPLACE	1846 'ALGORITHM=INPLACE is not supported. Reason: Dropping a primary key is not allowed without also adding a new primary key. Try ALGORITHM=COPY.'
+1: ALTER TABLE pu DROP PRIMARY KEY, ADD PRIMARY KEY (a(4)), ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO pu VALUES ('abce', 3)	OK 1 0 0 ''
+1: SELECT * FROM pu ORDER BY a	('abcd','1')('abce','3')('abxd','2')
+1: DROP TABLE pp, pu	OK 0 0 0 ''

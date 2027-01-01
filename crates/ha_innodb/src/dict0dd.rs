@@ -294,7 +294,7 @@ pub fn get_extra_columns_and_keys(t: &mut Table) {
     if t.columns.iter().any(|c| c.name == "DB_TRX_ID") {
         return;
     }
-    let has_key = t.indexes.first().is_some_and(|i| i.is_candidate_key(&t.columns));
+    let has_key = t.indexes.first().is_some_and(|i| i.can_be_primary(&t.columns));
     if !has_key {
         let row_id = hidden_column(t, "DB_ROW_ID", DATA_ROW_ID_LEN as u32, T::Int24);
         let mut primary = Index {

@@ -235,16 +235,16 @@ fn fill_indexes(info: &mut AlterInplaceInfo, alter_info: &AlterInfo, old: &Table
         }
         info.indexes.push(same);
     }
-    let mut candidates = old_seen.iter().filter(|i| i.is_candidate_key(&old.columns)).count();
+    let mut candidates = old_seen.iter().filter(|i| i.can_be_primary(&old.columns)).count();
     // `primary_key` of the share: without a PRIMARY KEY the first key that could be one is it.
-    let primary = old_seen.iter().position(|i| i.is_candidate_key(&old.columns));
+    let primary = old_seen.iter().position(|i| i.can_be_primary(&old.columns));
     for (n, i) in old_seen.iter().enumerate().filter(|(n, _)| !kept[*n]) {
         out |= match i.type_ {
             _ if primary == Some(n) => DROP_PK_INDEX,
             EnumIndexType::Unique => DROP_UNIQUE_INDEX,
             _ => handler::alter_flags::DROP_INDEX,
         };
-        candidates -= i.is_candidate_key(&old.columns) as usize;
+        candidates -= i.can_be_primary(&old.columns) as usize;
     }
     let all = new.indexes.iter().filter(|i| !i.hidden).zip(&info.indexes);
     for (i, _) in all.filter(|(_, from)| from.is_none()) {
