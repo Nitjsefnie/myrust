@@ -8,7 +8,8 @@
 use crate::{HaResult, Handlerton, installed_engines};
 use errors::{ER_CHECK_NOT_IMPLEMENTED, ER_ERROR_DURING_COMMIT, ER_ERROR_DURING_ROLLBACK, ER_GET_ERRNO, HaError};
 use session::{Reported, SERVER_STATUS_IN_TRANS, SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Thd};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 /// `Ha_trx_info`
@@ -82,6 +83,18 @@ pub struct XaXid {
     pub format_id: i32,
     pub gtrid: Vec<u8>,
     pub bqual: Vec<u8>,
+}
+
+/// `commit_list` of `ha_recover`: the transactions that the binary log has and the engines may have prepared only. Set before the engines start.
+pub static COMMITTED_XIDS: OnceLock<HashSet<u64>> = OnceLock::new();
+
+/// `ha_prepare_low`: each engine can commit from now on, also after a crash.
+pub fn ha_prepare_low(thd: &mut Thd, all: bool) -> Result<(), Reported> {
+    let engines = thd.slot::<TransactionCtx>().list(all).clone();
+    each(thd, &engines, ER_ERROR_DURING_COMMIT, |thd, h| {
+        thd.shared.status.ha_prepare_count.add(1);
+        h.prepare(thd, all)
+    })
 }
 
 /// `set_prepared_in_tc_in_engines`: the transaction can be committed from now on, whatever happens.

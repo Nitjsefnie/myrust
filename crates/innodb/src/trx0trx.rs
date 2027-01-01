@@ -121,6 +121,8 @@ pub struct trx_t {
     pub error_index: Option<index_id_t>,
     /// End of the redo of the last commit
     pub commit_lsn: lsn_t,
+    /// `HA_IGNORE_DURABILITY`: the binary log flushes the redo log itself, and brings the transaction back after a crash.
+    pub ignore_durability: bool,
     /// `mysql_thd`
     pub owner: Option<Box<dyn trx_owner_t>>,
 }
@@ -157,6 +159,7 @@ impl trx_t {
             lock_wait_timeout: Duration::from_secs(50),
             error_index: None,
             commit_lsn: 0,
+            ignore_durability: false,
         }
     }
 
@@ -242,12 +245,13 @@ impl trx_t {
     pub fn commit(&mut self) -> DbResult<()> {
         self.commit_low()?;
         self.flush_log();
+        self.ignore_durability = false;
         Ok(())
     }
 
     /// `trx_flush_log_if_needed`
     pub fn flush_log(&self) {
-        if self.commit_lsn == 0 {
+        if self.commit_lsn == 0 || self.ignore_durability {
             return;
         }
         match srv_flush_log_at_trx_commit.load(Relaxed) {

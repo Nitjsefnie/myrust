@@ -49,6 +49,7 @@ impl ServerHooks for Hooks {
         innodb::univ::srv_page_size_set(GLOBAL.innodb_page_size.get() as usize);
         ha_innodb::charsets_init();
         ha_innodb::srv0mon::init();
+        sql::rpl_source::recover_log();
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_START_INITIALIZE);
         let hton = InnobaseHton::start(&cfg).map_err(innodb_failed)?;
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_END_INITIALIZE);
@@ -76,6 +77,7 @@ impl ServerHooks for Hooks {
     }
 
     fn clean_up(&self) {
+        binlog::binlog::close_at_end();
         let _ = handler::Handlerton::panic(&myisam::MyisamHton);
         if mysqld::options::opt_initialize() {
             self.shutdown_innodb();

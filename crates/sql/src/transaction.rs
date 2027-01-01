@@ -9,7 +9,7 @@ use crate::lock::check_readonly;
 use crate::lock_tables::unlock_locked_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::xa::{check_in_xa, note_rollback};
-use binlog::rpl_gtid_state;
+use binlog::{rpl_gtid_state, session_log};
 use binlog_event::gtid::OwnedGtid;
 use dd::DictionaryClient;
 use errors::{ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, ER_SP_DOES_NOT_EXIST, ER_WARNING_NOT_COMPLETE_ROLLBACK};
@@ -82,10 +82,21 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
             result = check_readonly(thd);
         }
     }
-    if is_real_trans && result.is_ok() {
+    let logs = session_log::logs(thd);
+    if is_real_trans && result.is_ok() && !logs {
         result = rpl_gtid_state::save_owned_gtid(thd);
     }
-    let result = result.and_then(|()| ha_commit_low(thd, all));
+    let result = result.and_then(|()| match logs {
+        true => {
+            // The log and an engine: the number tells after a crash whether the transaction is in the log.
+            let xid = (is_real_trans && thd.slot::<TransactionCtx>().rw_ha_count(all) > 1).then_some(thd.query_id);
+            if xid.is_some() {
+                ha_prepare_low(thd, all)?;
+            }
+            session_log::commit(thd, all, xid, |thd| ha_commit_low(thd, all))
+        }
+        false => ha_commit_low(thd, all),
+    });
     if result.is_err() {
         let _ = ha_rollback_trans(thd, all);
     }
@@ -105,7 +116,7 @@ fn ha_rollback_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
         return if all { trans_check_state(thd) } else { Ok(()) };
     }
     let is_real_trans = all || !thd.slot::<TransactionCtx>().is_active(true);
-    let result = ha_rollback_low(thd, all);
+    let result = ha_rollback_low(thd, all).and(session_log::rollback(thd, all));
     let trx = thd.slot::<TransactionCtx>();
     if is_real_trans {
         trx.cleanup();
@@ -341,7 +352,9 @@ pub fn statement_ends<T>(thd: &mut Thd, result: Result<T, Reported>) -> Result<T
     if thd.in_sub_stmt != 0 {
         return result;
     }
+    let logged = session_log::statement_ends(thd);
     let checked = result.and_then(|value| {
+        logged?;
         thd.check_killed()?;
         thd.check_error()?;
         Ok(value)

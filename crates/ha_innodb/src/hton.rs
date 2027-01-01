@@ -225,8 +225,16 @@ impl InnobaseHton {
                 .map(from_xid)
             {
                 Some(xid) => self.prepared.lock().push((xid, Box::new(trx))),
-                // shortcut: no binary log yet that could know better: what the server itself has prepared is rolled back.
-                None => trx.rollback()?,
+                // What the server itself has prepared is as the binary log has it.
+                None => match trx
+                    .xid()
+                    // After the prefix and the number of the server; the place on the page is longer than the XID.
+                    .and_then(|x| x.data.get(12..)?.first_chunk())
+                    .map(|n| u64::from_le_bytes(*n))
+                {
+                    Some(n) if COMMITTED_XIDS.get().is_some_and(|all| all.contains(&n)) => trx.commit()?,
+                    _ => trx.rollback()?,
+                },
             }
         }
         innodb::log0ddl::recover()
@@ -710,7 +718,9 @@ impl Handlerton for InnobaseHton {
             bqual_length: 0,
             data,
         };
-        thd_to_trx(thd).prepare(&xid).map_err(convert_error)
+        let trx = thd_to_trx(thd);
+        trx.ignore_durability = true;
+        trx.prepare(&xid).map_err(convert_error)
     }
 
     fn prepare_xa(&self, thd: &mut Thd, xid: &XaXid) -> HaResult<()> {

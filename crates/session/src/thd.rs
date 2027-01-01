@@ -294,6 +294,11 @@ pub struct Thd {
     pub cannot_safely_rollback_stmt: bool,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
     pub strict_error_handler: bool,
+    /// The statement has asked for the time zone, and for more of the time than seconds: the binary log tells them to the replica.
+    pub time_zone_used: bool,
+    pub query_start_usec_used: bool,
+    /// The tables that an UPDATE changes, as bits by their place: a replica decides by it what it filters.
+    pub table_map_for_update: u64,
     /// `m_skip_readonly_check`: the server writes its own tables, whatever `read_only` says.
     pub skip_readonly_check: bool,
     /// The `CLIENT_…` flags of the connection; 0 without one.
@@ -405,6 +410,9 @@ impl Thd {
             cannot_safely_rollback_stmt: false,
             strict_error_handler: false,
             skip_readonly_check: false,
+            time_zone_used: false,
+            query_start_usec_used: false,
+            table_map_for_update: 0,
             client_capabilities: 0,
             gtid_next: GtidSpecification::default(),
             owned_gtid: OwnedGtid::None,
@@ -645,6 +653,8 @@ impl Thd {
     /// one stay until the statement proves to be none that shows them (`DiagnosticsArea::reset_conditions`).
     pub fn reset_for_next_command(&mut self) {
         self.is_fatal_error = false;
+        (self.time_zone_used, self.query_start_usec_used) = (false, false);
+        self.table_map_for_update = 0;
         self.server_status &= !SERVER_STATUS_CLEAR_SET;
         let da = self.da();
         da.reset_status();

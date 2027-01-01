@@ -44,11 +44,42 @@ fn main() {
         }
         let h = event.header;
         println!(
-            "{} flags {:x} len {} {:?}",
+            "{} {:x} {} {}",
             h.type_code.name(),
             h.flags,
             h.data_written,
-            event.body
+            short(&format!("{:?}", event.body))
         );
     }
+}
+
+/// Without the fields that say nothing, and with bytes as text where they are one
+fn short(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        out += &rest[..start];
+        rest = &rest[start..];
+        let end = rest.find(']').unwrap_or(rest.len() - 1);
+        let bytes: Option<Vec<u8>> = rest[1..end].split(", ").map(|n| n.parse().ok()).collect();
+        match bytes {
+            Some(bytes) if bytes.iter().all(|b| (b' '..=b'~').contains(b)) => {
+                out += &format!("'{}'", String::from_utf8_lossy(&bytes));
+                rest = &rest[end + 1..];
+            }
+            Some(_) => {
+                out += &rest[..=end];
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('[');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out += rest;
+    let fields = out
+        .split(", ")
+        .filter(|f| !f.ends_with(": None") && !f.ends_with(": 0") && !f.ends_with(": []"));
+    fields.collect::<Vec<_>>().join(", ")
 }

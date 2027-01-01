@@ -280,6 +280,18 @@ pub struct Xid {
     pub bqual: Vec<u8>,
 }
 
+/// `XID::serialize`: `X'…',X'…',n`
+impl std::fmt::Display for Xid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for part in [&self.gtrid, &self.bqual] {
+            f.write_str("X'")?;
+            part.iter().try_for_each(|b| write!(f, "{b:02x}"))?;
+            f.write_str("',")?;
+        }
+        write!(f, "{}", self.format_id)
+    }
+}
+
 /// `XA_prepare_event`, or with `one_phase` an XA COMMIT without it
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XaPrepareEvent {
