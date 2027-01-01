@@ -117,6 +117,12 @@ static TURN_COND: Condvar = Condvar::new();
 /// `ha_flush_logs`: the engines' logs go to the disk before this one tells of what they prepared. Brought at the start.
 pub static FLUSH_ENGINES: OnceLock<fn()> = OnceLock::new();
 
+fn flush_engines() {
+    if let Some(flush) = FLUSH_ENGINES.get() {
+        flush();
+    }
+}
+
 /// `is_open`
 pub fn is_open() -> bool {
     IS_OPEN.load(Acquire)
@@ -219,12 +225,6 @@ impl LogFile {
         let (header, mut event) = (self.header(type_code, flags), Vec::new());
         write_event(&mut event, &header, |out| body.write(out));
         self.append(&event);
-    }
-
-    /// An event of another server, with its checksum, as it is
-    pub(crate) fn append_raw(&mut self, event: &[u8]) {
-        self.buf.extend_from_slice(event);
-        self.pos += event.len() as u64;
     }
 
     pub(crate) fn flush(&mut self) -> io::Result<()> {
@@ -438,6 +438,7 @@ fn new_file(log: &mut Option<LogFile>) -> io::Result<()> {
     let mut turns = TURNS.lock();
     TURN_COND.wait_while(&mut turns, |t| t.prepared > 0);
     drop(turns);
+    flush_engines();
     let _ = save_gtids_of_last_binlog_into_table();
     let name = next_name(&names().base, None)?;
     let ident = name.rsplit('/').next().unwrap_or(&name).as_bytes().to_vec();
@@ -610,6 +611,8 @@ struct EntryState {
     original_commit_timestamp: Option<u64>,
     error: Option<u32>,
     turn: Option<u64>,
+    /// It counts in `Turns::prepared`.
+    prepared: bool,
 }
 
 static FLUSH_QUEUE: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
@@ -672,9 +675,7 @@ fn write_entry(log: &mut LogFile, state: &mut EntryState) -> io::Result<()> {
 /// The flush and the sync stage for all that wait. Gives `LOCK_log` back before it syncs, so that the next ones can be written meanwhile.
 fn lead(mut guard: MutexGuard<'static, Option<LogFile>>) {
     let group = std::mem::take(&mut *FLUSH_QUEUE.lock());
-    if let Some(flush) = FLUSH_ENGINES.get() {
-        flush();
-    }
+    flush_engines();
     let order = GLOBAL.binlog_order_commits.get();
     let mut failed = None;
     for entry in &group {
@@ -685,9 +686,8 @@ fn lead(mut guard: MutexGuard<'static, Option<LogFile>>) {
             break;
         }
         let mut turns = TURNS.lock();
-        if state.caches.iter().any(|c| c.with_xid && c.finalized) {
-            turns.prepared += 1;
-        }
+        state.prepared = state.error.is_none() && state.caches.iter().any(|c| c.with_xid && c.finalized);
+        turns.prepared += u64::from(state.prepared);
         if order {
             state.turn = Some(turns.given);
             turns.given += 1;
@@ -754,6 +754,7 @@ pub fn ordered_commit(
             original_commit_timestamp: take_original_commit_timestamp(thd),
             error: None,
             turn: None,
+            prepared: false,
         }),
         cond: Condvar::new(),
     });
@@ -769,9 +770,8 @@ pub fn ordered_commit(
     entry.cond.wait_while(&mut state, |s| !s.done);
     let mut caches = std::mem::take(&mut state.caches);
     thd.owned_gtid = std::mem::take(&mut state.owned_gtid);
-    let (error, turn) = (state.error, state.turn);
+    let (error, turn, prepared) = (state.error, state.turn, state.prepared);
     drop(state);
-    let prepared = caches.iter().any(|c| c.with_xid && c.finalized);
     caches.iter_mut().for_each(CacheData::reset);
     if let Some(turn) = turn {
         let mut turns = TURNS.lock();
@@ -783,7 +783,7 @@ pub fn ordered_commit(
     };
     let mut turns = TURNS.lock();
     turns.now += u64::from(turn.is_some());
-    turns.prepared -= u64::from(prepared && error.is_none());
+    turns.prepared -= u64::from(prepared);
     TURN_COND.notify_all();
     drop(turns);
     let log = LOCK_LOG.lock();

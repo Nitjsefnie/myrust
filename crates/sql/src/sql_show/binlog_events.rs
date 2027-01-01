@@ -230,6 +230,7 @@ pub fn pack_info(thd: &Thd, event: &LogEvent) -> Vec<u8> {
                 (STMT_END_F, "STMT_END_F"),
                 (NO_FOREIGN_KEY_CHECKS_F, "NO_FOREIGN_KEY_CHECKS_F"),
                 (RELAXED_UNIQUE_CHECKS_F, "RELAXED_UNIQUE_CHECKS_F"),
+                (USE_SQL_FOREIGN_KEY_F, "USE_SQL_FOREIGN_KEY_F"),
                 (COMPLETE_ROWS_F, "COMPLETE_ROWS_F"),
             ] {
                 if e.flags & flag != 0 {

@@ -1,7 +1,7 @@
 // Copyright (c) 2026, the myrust contributors.
 
-//! The server as a program, with InnoDB: the steps of innodb.tsv, taken by several sessions, have to end as on MySQL 9.7.4
-//! (tools/session_cases.py).
+//! The server as a program, with InnoDB: the steps of innodb.tsv and binlog.tsv, taken by several sessions, have to end as on MySQL 9.7.4
+//! (tools/session_cases.py), and after a crash the tables have what the binary log has.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -153,6 +153,22 @@ fn error(packet: &[u8]) -> String {
     format!("{code} {}", escaped(Some(&packet[9..])))
 }
 
+/// The answer without the numbers that no two servers have the same: of transactions, tables and the server itself
+fn plain(text: &str, uuid: &str) -> String {
+    let text = text.replace(uuid, "UUID");
+    let mut text = text.as_str();
+    let mut out = String::new();
+    while let Some(at) = ["xid=", "table_id: "]
+        .iter()
+        .filter_map(|word| Some(text.find(word)? + word.len()))
+        .min()
+    {
+        out += &text[..at];
+        text = text[at..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out + text
+}
+
 /// The server on a data directory of its own, which goes with it
 struct Server {
     base: PathBuf,
@@ -169,8 +185,8 @@ impl Server {
         command
     }
 
-    fn start() -> Server {
-        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("innodb");
+    fn start(name: &str) -> Server {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir(&base).unwrap();
         let mut server = Server { base, child: None };
@@ -239,26 +255,33 @@ impl Sessions<'_> {
     }
 }
 
-#[test]
-fn sessions_end_as_on_mysql() {
-    let mut server = Server::start();
+fn end_as_on_mysql(server: &mut Server, cases: &str) {
     let socket = server.base.join("s");
-    Client::connect(&socket).run("CREATE DATABASE innodb_s");
+    let mut client = Client::connect(&socket);
+    client.run("CREATE DATABASE innodb_s");
+    let uuid = client.run("SELECT @@server_uuid");
+    let uuid = uuid.trim_matches(['(', ')', '\'']);
     let new = || Sessions {
         socket: &socket,
         open: HashMap::new(),
     };
     let (mut sessions, mut case, mut wrong) = (new(), "", Vec::new());
-    for line in include_str!("innodb.tsv").lines() {
+    for line in cases.lines() {
         let Some((step, expected)) = line.split_once('\t') else {
             (sessions, case) = (new(), line);
             continue;
         };
-        let ours = sessions.step(step, expected);
+        let ours = plain(&sessions.step(step, expected), uuid);
         if ours != expected {
-            wrong.push(format!(
-                "{case}: {step}\n  ours:  {ours:.300}\n  MySQL: {expected:.300}"
-            ));
+            let same = ours.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
+            let from = |text: &str| {
+                text.chars()
+                    .skip(same.saturating_sub(150))
+                    .take(300)
+                    .collect::<String>()
+            };
+            let (ours, expected) = (from(&ours), from(expected));
+            wrong.push(format!("{case}: {step}\n  ours:  {ours}\n  MySQL: {expected}"));
         }
     }
     drop(sessions);
@@ -269,4 +292,50 @@ fn sessions_end_as_on_mysql() {
         wrong[..wrong.len().min(20)].join("\n")
     );
     assert!(server.stop(), "the server ends well");
+}
+
+#[test]
+fn sessions_end_as_on_mysql() {
+    end_as_on_mysql(&mut Server::start("innodb"), include_str!("innodb.tsv"));
+}
+
+#[test]
+fn log_is_as_mysqls() {
+    end_as_on_mysql(&mut Server::start("binlog"), include_str!("binlog.tsv"));
+}
+
+/// Three sessions insert until the server is killed: then the table has the rows that the log has, and no others.
+#[test]
+fn rows_and_log_agree_after_a_kill() {
+    let mut server = Server::start("crash");
+    let socket = server.base.join("s");
+    let create = "CREATE TABLE mysql.t (id INT AUTO_INCREMENT PRIMARY KEY, a INT)";
+    assert!(Client::connect(&socket).run(create).starts_with("OK"));
+    for _ in 0..2 {
+        let inserts = |_| {
+            let mut client = Client::connect(&socket);
+            std::thread::spawn(move || while client.run("INSERT INTO mysql.t (a) VALUES (1), (2)").starts_with("OK") {})
+        };
+        let sessions: Vec<_> = (0..3).map(inserts).collect();
+        std::thread::sleep(Duration::from_millis(700));
+        let mut child = server.child.take().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // A session that writes into the broken connection ends with a panic.
+        sessions.into_iter().for_each(|s| drop(s.join()));
+        let _ = std::fs::remove_file(&socket);
+        server.child = Some(server.command().spawn().unwrap());
+        let mut client = Client::connect(&socket);
+        let logs = client.run("SHOW BINARY LOGS");
+        let logged: usize = logs
+            .split("('")
+            .skip(1)
+            .map(|log| {
+                let events = client.run(&format!("SHOW BINLOG EVENTS IN '{}'", log.split('\'').next().unwrap()));
+                2 * events.matches("'Write_rows'").count()
+            })
+            .sum();
+        assert!(logged > 0);
+        assert_eq!(client.run("SELECT COUNT(*) FROM mysql.t"), format!("('{logged}')"));
+    }
 }

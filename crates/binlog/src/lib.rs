@@ -6,7 +6,6 @@ pub mod binlog;
 mod binlog_cache;
 mod binlog_index;
 pub mod binlog_reader;
-pub mod relay_log;
 pub mod rpl_filter;
 pub mod rpl_gtid_state;
 pub mod session_log;

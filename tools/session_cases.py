@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Runs statements of several sessions on MySQL and writes how each ended, in place: crates/mysqld/tests/innodb.tsv.
+"""Runs statements of several sessions on MySQL and writes how each ended, in place: crates/mysqld/tests/innodb.tsv and, from a server
+whose log may be reset, binlog.tsv.
 
 Usage: session_cases.py FILE
 The server is that of mysql_connection.py. A line of FILE has a step and, after a tab, its answer, which is written anew:
@@ -18,6 +19,8 @@ import sys
 from mysql_connection import Connection, length_encoded, text_values
 
 WAITS = "waits"
+NUMBERS = re.compile(r"(?<=xid=)\d+|(?<=table_id: )\d+")
+"""What no two servers have the same; their UUIDs are written `UUID`."""
 
 
 def escaped(value: bytes | None) -> str:
@@ -54,6 +57,7 @@ class Sessions:
 
     def __init__(self) -> None:
         self.open: dict[str, tuple[Connection, str]] = {}
+        self.uuid = (Connection().values("SELECT @@server_uuid")[0][0] or b"").decode()
 
     def get(self, name: str) -> tuple[Connection, str]:
         """A session and the number of its connection."""
@@ -74,7 +78,7 @@ class Sessions:
         patience = 0.5 if kind in ">?" else 60
         if not select.select([connection.socket], [], [], patience)[0]:
             return WAITS
-        return answer(connection)
+        return NUMBERS.sub("", answer(connection)).replace(self.uuid, "UUID")
 
     def close(self) -> None:
         """They all go."""
