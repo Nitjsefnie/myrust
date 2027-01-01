@@ -768,3 +768,19 @@
 1: SELECT * FROM em
 1: ALTER TABLE em MODIFY a INT NOT NULL
 1: DROP TABLE b, np, em
+== a unique index as the new clustered index
+1: DROP TABLE IF EXISTS uq, uc, ud	OK 0 0 3 ''
+1: CREATE TABLE uq (a INT NOT NULL, b INT)	OK 0 0 0 ''
+1: INSERT INTO uq VALUES (3,1),(1,2),(2,3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE uq ADD UNIQUE INDEX (a)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM uq	('1','2')('2','3')('3','1')
+1: INSERT INTO uq VALUES (2,4)	1062 'Duplicate entry '2' for key 'uq.a''
+1: CREATE TABLE uc (a BIGINT UNSIGNED NOT NULL, d DATETIME NOT NULL, b INT)	OK 0 0 0 ''
+1: INSERT INTO uc VALUES (3,'2027-01-01',1),(1,'2027-01-02',2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE uc ADD UNIQUE INDEX (d, a)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT a, b FROM uc ORDER BY a	('1','2')('3','1')
+1: CREATE TABLE ud (a INT NOT NULL, b INT)	OK 0 0 0 ''
+1: INSERT INTO ud VALUES (1,1),(1,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ud ADD UNIQUE INDEX (a)	1062 'Duplicate entry '1' for key 'ud.a''
+1: SELECT COUNT(*) FROM ud	('2')
+1: DROP TABLE uq, uc, ud	OK 0 0 0 ''
