@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Counts the instructions a server spends on each workload below, with callgrind: the same number on every machine.
+Only the threads that serve a client count, and for `start` the main thread: the work of the others depends on the machine's load.
 
     instructions.py measure MYSQLD [--client MYSQL]    print the counts as JSON; any MySQL server can be measured
     instructions.py check COUNTS [BASE]                hold them to budget.json
@@ -64,13 +65,24 @@ WORKLOADS = {
 }
 
 
+def total(threads):
+    """The instructions of the main thread and of those that serve clients; callgrind writes a file for each thread, the main one first.
+
+    >>> total(["fn=(1) main\\ntotals: 7\\n", "fn=(1) purge\\ntotals: 100\\n", "cfn=(9) mysqld::handle_connection\\ntotals: 20\\n"])
+    (7, 20)
+    """
+    first, *others = [(int(re.findall(r"^totals: (\d+)", text, re.M)[-1]), "handle_connection" in text) for text in threads]
+    assert any(serves for _, serves in others), "no thread served a client"
+    return first[0], sum(spent for spent, serves in others if serves)
+
+
 def count(mysqld, client, ready, statements, kept=None):
-    """The instructions of a server that starts on a copy of `ready`, runs the statements for one client and stops."""
+    """The instructions, as `total` gives them, of a server that starts on a copy of `ready`, runs the statements for one client and stops."""
     with tempfile.TemporaryDirectory() as work:
         socket, data = f"{work}/s", f"{work}/data"
         subprocess.run(["cp", "-a", ready, data], check=True)
-        command = ["valgrind", "--tool=callgrind", f"--callgrind-out-file={work}/out", mysqld, "--no-defaults", f"--datadir={data}",
-                   f"--socket={socket}", "--skip-networking", "--skip-mysqlx", f"--log-error={work}/log", "--user=root"]
+        command = ["valgrind", "--tool=callgrind", "--separate-threads=yes", f"--callgrind-out-file={work}/out", mysqld, "--no-defaults",
+                   f"--datadir={data}", f"--socket={socket}", "--skip-networking", "--skip-mysqlx", f"--log-error={work}/log", "--user=root"]
         with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
             try:
                 deadline = time.monotonic() + 300
@@ -82,11 +94,11 @@ def count(mysqld, client, ready, statements, kept=None):
                                stdout=subprocess.DEVNULL, check=True, timeout=600)
             finally:
                 server.terminate()
+        files = sorted(pathlib.Path(work).glob("out-*"))
         if kept:
-            shutil.copy(f"{work}/out", kept)
-        found = re.search(r"^(?:totals|summary): (\d+)", pathlib.Path(work, "out").read_text(encoding="utf-8"), re.M)
-        assert found, "callgrind wrote no total"
-        return int(found[1])
+            for file in files:
+                shutil.copy(file, f"{kept}{file.name.removeprefix('out')}")
+        return total([file.read_text(encoding="utf-8") for file in files])
 
 
 def measure(mysqld, client, keep=None):
@@ -98,8 +110,8 @@ def measure(mysqld, client, keep=None):
         runs = {"start": ["SELECT 1"], "load": LOAD, **{name: LOAD + statements for name, statements in WORKLOADS.items()}}
         waiting = {name: pool.submit(count, mysqld, client, ready, statements, keep and keep / f"callgrind.{name}") for name, statements in runs.items()}
         counts = {name: one.result() for name, one in waiting.items()}
-    return {"start": counts["start"], "load": counts["load"] - counts["start"],
-            **{name: counts[name] - counts["load"] for name in WORKLOADS}}
+    served = {name: serving for name, (_, serving) in counts.items()}
+    return {"start": sum(counts["start"]), "load": served["load"] - served["start"], **{name: served[name] - served["load"] for name in WORKLOADS}}
 
 
 def judge(counts, budgets, tolerance):
