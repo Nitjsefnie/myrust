@@ -283,6 +283,19 @@
 1: DROP PROCEDURE p	OK 0 0 0 ''
 1: DROP VIEW v	OK 0 0 0 ''
 1: DROP TABLE a, b	OK 0 0 0 ''
+== HAVING with an aggregate and a column, grouped through a temporary table
+1: CREATE TABLE g (id INT, k INT, t VARCHAR(20))	OK 0 0 0 ''
+1: INSERT INTO g VALUES (1,1,'a'),(1,2,'a'),(2,3,'b'),(NULL,1,NULL),(3,1,'c'),(4,4,'d')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: SELECT id, COUNT(*) c FROM g GROUP BY id HAVING id=3 AND c>0	('3','1')
+1: SELECT id, COUNT(*) c FROM g GROUP BY id HAVING id IS NULL AND c>0	(NULL,'1')
+1: SELECT t, SUM(k) c FROM g GROUP BY t HAVING t<>'c' AND SUM(k)>2	('a','3')('b','3')('d','4')
+1: SELECT id*2 d, t, SUM(k) c FROM g GROUP BY d, t HAVING d>2 AND t<>'c' AND c>3	('8','d','4')
+1: CREATE TABLE h (id INT, d VARCHAR(10))	OK 0 0 0 ''
+1: INSERT INTO h VALUES (1,'x'),(2,'y'),(5,'z')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT h.id, COUNT(g.id) c FROM h LEFT JOIN g ON g.id=h.id GROUP BY h.id HAVING h.id=5 AND c=0	('5','0')
+1: INSERT INTO h SELECT id, COUNT(*) c FROM g GROUP BY id HAVING id=3 AND c>0	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM h	('1','x')('2','y')('5','z')('3','1')
+1: DROP TABLE g, h	OK 0 0 0 ''
 == snapshot
 1: START TRANSACTION WITH CONSISTENT SNAPSHOT	OK 0 0 0 ''
 2: UPDATE t SET c='later'	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
