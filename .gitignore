@@ -26,6 +26,9 @@ score/*
 !score/passed.txt
 !score/image/
 !score/image/Dockerfile
+!release-image/
+release-image/*
+!release-image/Dockerfile
 !benchmarks/
 benchmarks/*
 !benchmarks/*.py

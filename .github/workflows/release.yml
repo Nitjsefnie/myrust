@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -t build .github/release-image
+      - run: docker build -t build release-image
       - run: docker run --rm -v "$PWD:/src" build cargo build --release --locked -p mysqld
       - name: Make a data directory with it, where it was built
         run: docker run --rm -v "$PWD:/src:ro" build target/release/mysqld --no-defaults --user=root --initialize-insecure --datadir=/tmp/data
