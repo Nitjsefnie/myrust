@@ -11,6 +11,7 @@ use crate::sp_check::check_program;
 use crate::sp_head::{CreationCtx, SpHead};
 use crate::sp_rcontext::SpRcontext;
 use crate::sql_base::find_temporary_table;
+use crate::sql_data_change::update_generated_write_fields;
 use crate::sql_parse::Command;
 use crate::table::{TableName, check_and_convert_db_name, table_name};
 use ::handler::{Table, TableShare};
@@ -152,6 +153,7 @@ pub fn process_triggers(
         return Ok(());
     }
     let triggers = table_triggers(thd, &table.share)?;
+    let mut sets_columns = false;
     for (_, _, sp) in triggers.iter().filter(|(e, t, _)| (*e, *t) == (event, timing)) {
         let [first, second] = std::mem::take(&mut table.record);
         let rows = if old_row_is_record1 {
@@ -164,10 +166,15 @@ pub fn process_triggers(
         state.restore(thd);
         let [new, old] = rows.into_inner();
         table.record = if old_row_is_record1 { [new, old] } else { [old, new] };
+        sets_columns |= !columns_set.is_empty();
         if let Some(given) = &mut table.fields_set_during_insert {
             columns_set.iter().for_each(|&column| given.set(column.into()));
         }
         done?;
+    }
+    // `has_updated_trigger_fields`: generated columns follow the columns that they are made of.
+    if sets_columns && timing == EnumActionTiming::Before && event != EnumEventType::Delete {
+        update_generated_write_fields(thd, table, None)?;
     }
     Ok(())
 }

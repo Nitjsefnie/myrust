@@ -235,6 +235,21 @@ impl FuncImpl for ItemFuncSp {
         self.field().val_str_into(cx.thd, &self.row.borrow(), out)?;
         Ok(Some(()))
     }
+    fn val_json<'b>(
+        &self,
+        cx: &mut EvalContext,
+        _: &ItemBase,
+        args: &[ItemId],
+        buf: &'b mut SqlString,
+    ) -> Val<json::JsonWrapper<'b>> {
+        if !self.execute(cx, args)? {
+            return Ok(None);
+        }
+        let (field, row) = (self.field(), self.row.borrow());
+        field.val_json(cx.thd, &row)?;
+        buf.copy_from(field.blob_data(&row), my_charset_bin);
+        Ok(Some(json::parse_binary(buf.as_bytes()).into()))
+    }
 
     fn print(&self, p: &mut Printer, _: &ItemBase, args: &[ItemId]) {
         if self.is_explicit {

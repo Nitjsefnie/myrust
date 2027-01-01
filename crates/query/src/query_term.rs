@@ -635,7 +635,7 @@ pub fn store_row(cx: &mut EvalContext, table: TableId, fields: &[ItemId]) -> Res
     let first = cx.tables[table].hidden_field_count as usize;
     let share = cx.tables[table].share.clone();
     for (&item, field) in fields.iter().zip(&share.fields[first..]) {
-        let _ = cx.save_in_field_no_warnings(item, field, Place::Table(table, 0), false);
+        let _ = cx.save_in_field(item, field, Place::Table(table, 0), Saving::default());
         cx.thd.check_error()?;
     }
     Ok(())

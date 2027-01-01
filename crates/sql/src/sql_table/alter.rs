@@ -1201,14 +1201,21 @@ fn copy_data_between_tables(
     let (mode, check) = (thd.variables.sql_mode, thd.check_for_truncated_fields);
     // A row keeps the 0 that it has in an AUTO_INCREMENT column.
     let numbered = to.share.found_next_number_field;
-    let old_number = columns
-        .iter()
-        .any(|(i, old)| numbered == Some(*i as u16) && old.is_some());
-    if old_number {
+    let old_number = columns.iter().find(|(i, _)| numbered == Some(*i as u16)).and_then(|c| c.1);
+    if old_number.is_some() && old_number == from.share.found_next_number_field {
         thd.variables.sql_mode |= MODE_NO_AUTO_VALUE_ON_ZERO;
     }
     thd.check_for_truncated_fields = CheckFields::Warn;
     to.next_number_field = numbered;
+    let copies: Vec<(usize, u16, CopyField)> = columns
+        .iter()
+        .filter_map(|&(i, old)| {
+            let (field, old) = (&to.share.fields[i], old?);
+            let from_field = &from.share.fields[usize::from(old)];
+            let is_number = numbered == Some(i as u16);
+            Some((i, old, CopyField::new(thd, field, from_field, from_field.is_nullable(), false, is_number)))
+        })
+        .collect();
     let mut copied = 0;
     let mut run = |thd: &mut Thd| -> Result<(), Reported> {
         if let Err(e) = from.ha_rnd_init(thd, true) {
@@ -1224,27 +1231,20 @@ fn copy_data_between_tables(
             }
             let share = to.share.clone();
             to.record[0].copy_from(&share.default_values);
-            for (i, old) in &columns {
-                if let Some(old) = old {
-                    let from_field = &from.share.fields[usize::from(*old)];
-                    // What does not fit is a warning, or an error that strict mode has made of it.
-                    let _ = field_conv(
-                        thd,
-                        &share.fields[*i],
-                        &mut to.record[0],
-                        from_field,
-                        &from.record[0],
-                        Saving::default(),
-                    );
-                }
+            to.autoinc_field_has_explicit_non_null_value.set(old_number.is_some());
+            for (i, old, copy) in &copies {
+                let from_field = &from.share.fields[usize::from(*old)];
+                let explicit = Some(&to.autoinc_field_has_explicit_non_null_value);
+                let field = &share.fields[*i];
+                copy.copy(thd, field, &mut to.record[0], from_field, &from.record[0], false, explicit);
             }
+            thd.check_error()?;
             for &column in &new_defaults {
                 store_default(thd, to, column)?;
             }
             update_generated_write_fields(thd, to, None)?;
             check_constraints(thd, to, false)?;
             check_all_parent_fk_ref(thd, to, FkDmlType::Insert)?;
-            to.autoinc_field_has_explicit_non_null_value.set(old_number);
             thd.check_error()?;
             if let Err(e) = to.ha_write_row(thd) {
                 if e == HaError::NO_PARTITION_FOUND && alter_info.drops_lost_rows {

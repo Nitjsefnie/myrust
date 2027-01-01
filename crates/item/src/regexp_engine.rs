@@ -7,12 +7,14 @@
 //! properties is due once a query uses others.
 
 use errors::*;
+use std::cell::Cell;
 
 pub const UREGEX_UNIX_LINES: u32 = 1;
 pub const UREGEX_CASE_INSENSITIVE: u32 = 2;
 pub const UREGEX_COMMENTS: u32 = 4;
 pub const UREGEX_MULTILINE: u32 = 8;
 pub const UREGEX_DOTALL: u32 = 32;
+pub const UREGEX_UWORD: u32 = 256;
 
 /// The number of the error in MySQL; line and offset where it is `ER_REGEXP_RULE_SYNTAX`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,7 +480,7 @@ impl Parser<'_> {
                 Some('s') => UREGEX_DOTALL,
                 Some('d') => UREGEX_UNIX_LINES,
                 Some('x') => UREGEX_COMMENTS,
-                Some('w') => 0,
+                Some('w') => UREGEX_UWORD,
                 Some('-') if on => {
                     on = false;
                     continue;
@@ -812,6 +814,24 @@ pub struct Regexp {
     groups: usize,
     counters: usize,
     names: Vec<(String, usize)>,
+    breaks: Breaks,
+}
+
+/// ICU's iterators for `\X` and for `\b` with `(?w)`, made when a match first needs them. That leaves the warning
+/// `U_USING_DEFAULT_WARNING` in `m_error_code`, until the next text is set.
+#[derive(Clone, Debug, Default)]
+struct Breaks {
+    graphemes: Cell<bool>,
+    words: Cell<bool>,
+    warns: Cell<bool>,
+}
+
+impl Breaks {
+    fn need(&self, iterator: &Cell<bool>) {
+        if !iterator.replace(true) {
+            self.warns.set(true);
+        }
+    }
 }
 
 struct Compiler {
@@ -942,6 +962,7 @@ enum Undo {
 
 struct Matcher<'a> {
     code: &'a [Op],
+    breaks: &'a Breaks,
     text: &'a [u32],
     saved: Groups,
     counters: Vec<usize>,
@@ -973,6 +994,10 @@ impl Matcher<'_> {
             '^' => at == 0 || at < text.len() && newline(at - 1) && !in_pair(at),
             '$' if flags & UREGEX_MULTILINE == 0 => at == text.len() || at_last_newline(),
             '$' => at == text.len() || newline(at) && !in_pair(at),
+            'b' | 'B' if flags & UREGEX_UWORD != 0 => {
+                self.breaks.need(&self.breaks.words);
+                ((at > 0 && is_word(at - 1)) != is_word(at)) == (what == 'b')
+            }
             _ => ((at > 0 && is_word(at - 1)) != is_word(at)) == (what == 'b'),
         }
     }
@@ -1009,6 +1034,7 @@ impl Matcher<'_> {
             }
             Node::Grapheme => {
                 c?;
+                self.breaks.need(&self.breaks.graphemes);
                 let marks = self.text[at + 1..].iter().take_while(|&&c| is_mark(c)).count();
                 Some(at + 1 + marks)
             }
@@ -1203,7 +1229,13 @@ impl Regexp {
             groups: parser.groups,
             counters: compiler.counters,
             names: parser.names,
+            breaks: Breaks::default(),
         })
+    }
+
+    /// `check_icu_status(m_error_code)`: whether it tells that the library used its default locale.
+    pub fn used_default_locale(&self) -> bool {
+        self.breaks.warns.get()
     }
 
     /// `uregex_find`: the first match from a place on. `last_end` is where the last one ended (`\G`).
@@ -1212,6 +1244,7 @@ impl Regexp {
         let frame = 8 * (2 + 3 * self.groups + self.counters) as i64;
         let mut matcher = Matcher {
             code: &self.code,
+            breaks: &self.breaks,
             text,
             saved: Vec::new(),
             counters: vec![0; self.counters],
@@ -1242,6 +1275,7 @@ impl Regexp {
 
     /// `Regexp_engine::Matches`: the match with this number, from 1, at or behind a place.
     pub fn find(&self, text: &[u32], start: usize, occurrence: i64, limits: Limits) -> Parsed<Option<Groups>> {
+        self.breaks.warns.set(false);
         let mut found = self.find_from(text, start, start, limits)?;
         for _ in 1..occurrence {
             let Some(groups) = found else { break };
@@ -1274,9 +1308,20 @@ impl Regexp {
         if text.is_empty() {
             return Ok(Vec::new());
         }
-        let mut out = text[..start].to_vec();
         let mut copied = start;
-        let mut found = self.find(text, start, occurrence.max(1), limits)?;
+        let mut found = self.find(text, start, 1, limits)?;
+        for _ in 1..occurrence {
+            let Some(groups) = found else { break };
+            copied = groups[1].unwrap_or(copied);
+            found = self.find_next(text, &groups, limits)?;
+        }
+        if found.is_none() {
+            self.breaks.warns.set(false);
+            return Ok(text.to_vec());
+        }
+        // `AppendHead` copies nothing while there is a warning.
+        let head = if self.used_default_locale() { 0 } else { copied };
+        let mut out = text[..head].to_vec();
         while let Some(groups) = found {
             out.extend_from_slice(&text[copied..groups[0].unwrap_or(copied)]);
             self.append_replacement(text, replacement, &groups, &mut out)?;
@@ -1287,6 +1332,10 @@ impl Regexp {
             found = self.find_next(text, &groups, limits)?;
         }
         out.extend_from_slice(&text[copied..]);
+        // A buffer that is full or had to grow has left another status.
+        if out.len() >= text.len() {
+            self.breaks.warns.set(false);
+        }
         Ok(out)
     }
 

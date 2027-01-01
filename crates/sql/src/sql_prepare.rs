@@ -14,7 +14,7 @@ use crate::sql_select;
 use errors::*;
 use handler::{FieldType, ItemResult};
 use item::item_func_var::UserVars;
-use item::{CachedValue, ItemBase, ItemId};
+use item::{CachedValue, Item, ItemBase, ItemId, ItemKind};
 use mysys::my_time::{MysqlTime, TimestampType};
 use parser::{Parsed, ParserOptions, PrepareSrc, PtShow, Statement, ViewCreateMode};
 use protocol::{Protocol, PsParam, SEND_EOF, StmtExecute, StmtParam};
@@ -293,6 +293,23 @@ fn fits(value: &mut ParamValue, to: &ItemBase) -> bool {
     }
 }
 
+/// `Item_param::convert_value`, before the types are compared: a text for a date may be a date with a time.
+fn convert(thd: &mut Thd, value: &mut ParamValue, to: &ItemBase) -> Result<(), Reported> {
+    if to.result_type() == ItemResult::String && !to.is_temporal() {
+        return Ok(());
+    }
+    let mut item = Item::param(0);
+    item.bind_param(&value.value, value.unsigned);
+    if let ItemKind::Param(param) = &item.kind {
+        param.convert_value(thd, to)?;
+        value.unsigned = param.unsigned_actual.get();
+        if let Some(converted) = param.value.take() {
+            value.value = converted;
+        }
+    }
+    Ok(())
+}
+
 /// What the parser warns of was said by PREPARE.
 struct SilenceParser;
 
@@ -321,6 +338,14 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
         statement.options,
         statement.db.clone(),
     );
+    for (param, to) in params.iter_mut().zip(&types) {
+        if let Err(reported) = convert(thd, param, to) {
+            if let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) {
+                statement.in_use = false;
+            }
+            return Err(reported);
+        }
+    }
     // With one value that does not fit all are taken as they come, which is the statement prepared again.
     let is_null = |p: &ParamValue| matches!(p.value, CachedValue::Null);
     if types.len() == params.len() && params.iter_mut().zip(&types).all(|(p, t)| is_null(p) || fits(p, t)) {

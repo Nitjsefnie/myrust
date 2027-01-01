@@ -6,7 +6,7 @@
 use crate::regexp_engine::*;
 use crate::*;
 use handler::FieldType;
-use session::Reported;
+use session::{Reported, Severity, Thd};
 use std::cell::RefCell;
 use strings::{CharsetInfo, MY_CS_BINSORT, MY_CS_CSSORT, my_charset_latin1};
 
@@ -129,6 +129,13 @@ impl ItemFuncRegexp {
         }
     }
 
+    /// `check_icu_status` of a search that did not fail.
+    fn check_status(thd: &mut Thd, regexp: &Regexp) {
+        if regexp.used_default_locale() {
+            thd.push_warning(Severity::Note, errors::ER_WARN_REGEXP_USING_DEFAULT, &[]);
+        }
+    }
+
     /// `set_pattern`: `None` where the pattern or the match parameter is NULL.
     fn set_pattern(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<()> {
         let is_case_sensitive = me.collation.collation.state & (MY_CS_CSSORT | MY_CS_BINSORT) != 0;
@@ -149,9 +156,13 @@ impl ItemFuncRegexp {
                 }
             }
         }
-        let known = self.compiled.borrow().as_ref().is_some_and(|c| c.0 == flags);
-        if known && cx.items[args[1]].base.const_for_execution() {
-            return Ok(Some(()));
+        let is_const = cx.items[args[1]].base.const_for_execution();
+        if is_const && let Some((known, regexp)) = &*self.compiled.borrow() {
+            // `Regexp_engine::flags` looks at the status that the last search left.
+            ItemFuncRegexp::check_status(cx.thd, regexp);
+            if *known == flags {
+                return Ok(Some(()));
+            }
         }
         *self.compiled.borrow_mut() = None;
         let Some(pattern) = ItemFuncRegexp::characters(cx, args[1], 0)? else {
@@ -275,6 +286,7 @@ impl FuncImpl for ItemFuncRegexp {
         let (_, regexp) = compiled.as_ref().expect("it was just compiled");
         let found = regexp.find(&subject, 0, occurrence, ItemFuncRegexp::limits(cx));
         let found = found.map_err(|e| ItemFuncRegexp::raise(cx, e))?;
+        ItemFuncRegexp::check_status(cx.thd, regexp);
         if self.kind == RegexpKind::Like {
             return Ok(Some(found.is_some() as i64));
         }
@@ -313,11 +325,15 @@ impl FuncImpl for ItemFuncRegexp {
         if is_replace {
             let made = regexp.replace(&subject, &replacement, start, occurrence, limits);
             let made = made.map_err(|e| ItemFuncRegexp::raise(cx, e))?;
+            ItemFuncRegexp::check_status(cx.thd, regexp);
             ItemFuncRegexp::assign(me, &made, out);
             return Ok(Some(()));
         }
         let found = regexp.find(&subject, start, occurrence, limits);
         let found = found.map_err(|e| ItemFuncRegexp::raise(cx, e))?;
+        // `Matches`, then `CheckError`
+        ItemFuncRegexp::check_status(cx.thd, regexp);
+        ItemFuncRegexp::check_status(cx.thd, regexp);
         Ok(found.and_then(|groups| {
             let (start, end) = (groups[0]?, groups[1]?);
             ItemFuncRegexp::assign(me, &subject[start..end], out);

@@ -123,8 +123,6 @@ impl ShowQuery<'_> {
         let slot = thd.slot::<TableStatistics>();
         (slot.sql_command, slot.extended_show) = (self.sql_command, self.extended);
         let sql_command = self.sql_command;
-        // SQL_SELECT_LIMIT is not for SHOW.
-        let limit = std::mem::replace(&mut thd.variables.sql_select_limit, u64::MAX);
         let command = Command {
             thd: &mut *thd,
             protocol,
@@ -142,7 +140,6 @@ impl ShowQuery<'_> {
                 Ok(cmd)
             }),
         );
-        thd.variables.sql_select_limit = limit;
         *thd.slot::<TableStatistics>() = TableStatistics::default();
         result
     }
