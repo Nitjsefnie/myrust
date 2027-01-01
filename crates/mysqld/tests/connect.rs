@@ -38,6 +38,14 @@ fn stored_password() -> Vec<u8> {
         .collect()
 }
 
+/// What a client answers to a scramble
+fn scrambled(password: &[u8], scramble: &[u8]) -> Vec<u8> {
+    let hash = |parts: &[&[u8]]| -> [u8; 32] { Sha256::digest(parts.concat()).into() };
+    let stage1 = hash(&[password]);
+    let mask = hash(&[&hash(&[&stage1]), scramble]);
+    stage1.iter().zip(mask).map(|(a, b)| a ^ b).collect()
+}
+
 struct Client(UnixStream);
 
 impl Client {
@@ -69,12 +77,7 @@ impl Client {
         assert!(greeting.starts_with(b"\x0a9.7.4\0") && greeting.ends_with(b"\0caching_sha2_password\0"));
         let at = 1 + 6 + 4;
         let scramble = [&greeting[at..at + 8], &greeting[at + 8 + 19..at + 8 + 19 + 12]].concat();
-        let hash = |parts: &[&[u8]]| -> [u8; 32] { Sha256::digest(parts.concat()).into() };
-        let reply = password.map_or(Vec::new(), |p| {
-            let stage1 = hash(&[p]);
-            let mask = hash(&[&hash(&[&stage1]), &scramble]);
-            stage1.iter().zip(mask).map(|(a, b)| a ^ b).collect()
-        });
+        let reply = password.map_or(Vec::new(), |p| scrambled(p, &scramble));
         // PROTOCOL_41, PLUGIN_AUTH, PLUGIN_AUTH_LENENC_CLIENT_DATA
         let capabilities: u32 = 512 | 1 << 19 | 1 << 21 | more;
         let mut packet = [capabilities.to_le_bytes(), (1u32 << 24).to_le_bytes()].concat();
@@ -162,6 +165,39 @@ fn packets_are_those_of_mysql() {
     client.write(3, b"other\0");
     let denied = b"\xff\x15\x04#28000Access denied for user 'pw'@'localhost' (using password: YES)";
     assert_eq!(client.read(), (4, denied.to_vec()));
+
+    // COM_CHANGE_USER: the plugin asks again. Who fails is sent away.
+    let (mut client, _) = Client::connect(&socket, "root", None, 0);
+    for (user, last) in [
+        ("root", OK),
+        ("pw", OK),
+        (
+            "nobody",
+            b"\xff\x15\x04#28000Access denied for user 'nobody'@'localhost' (using password: YES)",
+        ),
+    ] {
+        client.write(
+            0,
+            &[b"\x11", user.as_bytes(), b"\0\0\0\xff\0caching_sha2_password\0"].concat(),
+        );
+        let (1, request) = client.read() else {
+            panic!("no request");
+        };
+        let scramble = request.strip_prefix(b"\xfecaching_sha2_password\0").unwrap();
+        let reply = match user {
+            "root" => Vec::new(),
+            _ => scrambled(b"Password1", &scramble[..20]),
+        };
+        client.write(2, &reply);
+        if user == "pw" {
+            assert_eq!(client.read(), (3, vec![1, 3]));
+        } else if user == "nobody" {
+            assert_eq!(client.read(), (3, vec![1, 4]));
+            client.write(4, b"Password1\0");
+        }
+        assert_eq!(client.read().1, last, "{user}");
+    }
+    assert_eq!(client.0.read(&mut [0]).unwrap(), 0);
 
     kill_mysql();
     assert_eq!(server.join().unwrap(), 0);

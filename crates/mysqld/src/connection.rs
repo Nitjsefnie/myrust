@@ -232,7 +232,7 @@ fn check_connection(
             thd.shared.data().peer_port = port;
         }
     }
-    acl_authenticate(thd, protocol, server)
+    acl_authenticate(thd, protocol, server, None)
 }
 
 /// The status variables that tell of the connection: `show_net_compression` and its like

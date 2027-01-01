@@ -4,11 +4,12 @@
 //! Reads commands, answers those that need no statement, and hands the others to the `Dispatcher`.
 
 use crate::Server;
+use crate::auth::acl_authenticate;
 use crate::connection::set_protocol_dependent_variables;
 use errors::*;
 use protocol::mysql_com::*;
 use protocol::{ComData, NetErrorState, Protocol, ProtocolType, StmtExecute, parse_packet};
-use session::security_ctx::SUPER_ACL;
+use session::security_ctx::{SUPER_ACL, SecurityContext};
 use session::status_vars::{GLOBAL_STATUS, com_index};
 use session::thd_manager::THD_MANAGER;
 use session::{
@@ -229,9 +230,21 @@ fn other_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, comman
             }
         }
         Com::ChangeUser => {
-            // The password would have to be checked: a client that goes on must not have the rights of the old user.
-            let _ = thd.my_error(ER_NOT_SUPPORTED_YET, &["COM_CHANGE_USER".into()]);
-            return true;
+            cleanup_connection(thd, protocol, server);
+            let (db, old) = (thd.db.clone(), thd.security_ctx.clone());
+            // `Security_context::logout`
+            thd.security_ctx = SecurityContext {
+                host: old.host.clone(),
+                ip: old.ip.clone(),
+                ..SecurityContext::nobody()
+            };
+            thd.set_db(None);
+            if acl_authenticate(thd, protocol, server, Some(packet)).is_err() {
+                thd.security_ctx = old;
+                thd.publish_security_ctx();
+                thd.set_db(db);
+                return true;
+            }
         }
         Com::BinlogDump | Com::BinlogDumpGtid | Com::RegisterSlave | Com::Clone => {
             return server.dispatcher.other(thd, protocol, command, packet);

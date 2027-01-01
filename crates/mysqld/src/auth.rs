@@ -52,14 +52,15 @@ struct Handshake<'a> {
     compress: Option<CompressContext>,
 }
 
-/// `acl_authenticate(COM_CONNECT)`: the session gets its account and database, or an error. Ends with the compression to
-/// be used from then on; the caller sends the OK packet before.
+/// `acl_authenticate`: the session gets its account and database, or an error. `change_user`: the packet of COM_CHANGE_USER; without it the
+/// client has just connected. Ends with the compression to be used from then on; the caller sends the OK packet before.
 pub fn acl_authenticate(
     thd: &mut Thd,
     protocol: &mut Protocol,
     server: &Server,
+    change_user: Option<&[u8]>,
 ) -> Result<Option<CompressContext>, Reported> {
-    let result = acl_authenticate_inner(thd, protocol, server);
+    let result = acl_authenticate_inner(thd, protocol, server, change_user);
     let status = match result {
         Ok(_) => 0,
         Err(_) => thd.da().error().map_or(ER_ACCESS_DENIED_ERROR, |e| e.mysql_errno),
@@ -72,6 +73,7 @@ fn acl_authenticate_inner(
     thd: &mut Thd,
     protocol: &mut Protocol,
     server: &Server,
+    change_user: Option<&[u8]>,
 ) -> Result<Option<CompressContext>, Reported> {
     let mut handshake = Handshake {
         thd,
@@ -80,7 +82,10 @@ fn acl_authenticate_inner(
         db: Vec::new(),
         compress: None,
     };
-    let account = handshake.authenticate();
+    let account = match change_user {
+        Some(packet) => handshake.change_user(packet),
+        None => handshake.authenticate(),
+    };
     let Handshake { user, db, compress, .. } = handshake;
     thd.security_ctx.user = user;
     let account = match account {
@@ -96,7 +101,18 @@ fn acl_authenticate_inner(
         }
     };
     enter_account(thd, protocol, account.as_ref())?;
-    // check_restrictions_for_com_connect_command
+    if change_user.is_none() {
+        check_restrictions_for_com_connect_command(thd)?;
+    }
+    if !db.is_empty() {
+        server.dispatcher.init_db(thd, &db)?;
+    }
+    thd.da().reset_status();
+    thd.my_ok(0, 0, b"");
+    Ok(compress)
+}
+
+fn check_restrictions_for_com_connect_command(thd: &mut Thd) -> Result<(), Reported> {
     let ctx = &thd.security_ctx;
     let service = ctx.has_global_grant("SERVICE_CONNECTION_ADMIN");
     if thd.is_admin_connection && !service {
@@ -106,12 +122,7 @@ fn acl_authenticate_inner(
     if !admin && GLOBAL_STATUS.connection_count.get() > GLOBAL.max_connections.get() {
         return Err(thd.my_error(ER_CON_COUNT_ERROR, &[]));
     }
-    if !db.is_empty() {
-        server.dispatcher.init_db(thd, &db)?;
-    }
-    thd.da().reset_status();
-    thd.my_ok(0, 0, b"");
-    Ok(compress)
+    Ok(())
 }
 
 /// `login_failed_error`
@@ -252,6 +263,21 @@ fn has_required_ssl(thd: &Thd, require: &auth::Require) -> bool {
     }
 }
 
+type Scramble = [u8; SCRAMBLE_LENGTH];
+
+/// User, database, character set, and what is behind them
+type ChangeUser<'a> = (&'a [u8], &'a [u8], Option<u16>, &'a [u8]);
+
+fn take_change_user_apart(packet: &[u8]) -> Option<ChangeUser<'_>> {
+    let mut p = PacketReader::new(packet);
+    let user = p.c_string()?;
+    let length = p.u8()?;
+    p.bytes(length.into())?;
+    let db = p.c_string()?;
+    let charset = p.u16();
+    Some((user, db, charset, p.left))
+}
+
 impl Handshake<'_> {
     /// The client has asked for TLS with the start of its packet; the whole one comes inside.
     fn start_tls(&mut self, packet: Vec<u8>) -> Result<Vec<u8>, Failed> {
@@ -306,24 +332,9 @@ impl Handshake<'_> {
     }
 
     /// `sha256_password_authenticate`
-    fn prove_sha256_password(&mut self, account: &AclUser, scramble: &[u8]) -> Result<(), Failed> {
+    fn prove_sha256_password(&mut self, account: &AclUser, answer: Vec<u8>, scramble: &[u8]) -> Result<(), Failed> {
         const ASKS_FOR_KEY: u8 = 1;
-        warn_of_sha256_password();
-        let request = [&[254], SHA256_PASSWORD.as_bytes(), b"\0", scramble, b"\0"].concat();
-        self.write(&request)?;
-        let answer = self.read()?;
-        let is_empty = matches!(answer[..], [] | [0]);
-        self.thd.security_ctx.password_used = !is_empty;
-        let denied = Failed::Denied {
-            password_used: !is_empty,
-        };
-        if is_empty {
-            return if account.auth_string.is_empty() {
-                Ok(())
-            } else {
-                Err(denied)
-            };
-        }
+        let denied = Failed::Denied { password_used: true };
         // `my_vio_is_encrypted`: a socket is not, and the client sends the password there as over TCP.
         let is_encrypted = self.transport() == Some(VioType::Ssl);
         let keys = tls::sha256_rsa_keys();
@@ -347,20 +358,95 @@ impl Handshake<'_> {
         self.send_server_handshake_packet(&scramble)?;
         let packet = self.read()?;
         let packet = self.start_tls(packet)?;
-        let reply = self.parse_client_handshake_packet(&packet, &scramble)?;
-        let password_used = !matches!(reply[..], [] | [0]);
-        self.thd.security_ctx.password_used = password_used;
+        let (reply, client_plugin) = self.parse_client_handshake_packet(&packet)?;
         if !auth::is_initialized() {
             return Ok(None);
         }
-        let ctx = &self.thd.security_ctx;
-        let account = acl_read().and_then(|acl| acl.find_user_for(&self.user, &ctx.host, &ctx.ip).cloned());
+        let account = self.find_user();
+        let offered = match account.as_ref().is_some_and(|a| a.plugin != CACHING_SHA2.as_bytes()) {
+            true => None,
+            false if client_plugin.eq_ignore_ascii_case(CACHING_SHA2.as_bytes()) => Some((reply, scramble)),
+            false => Some((self.request_plugin(CACHING_SHA2, &scramble)?, scramble)),
+        };
+        self.log_in(account, offered)
+    }
+
+    /// `find_mpvio_user`; `None` for one that is not known
+    fn find_user(&mut self) -> Option<AclUser> {
+        let ctx = &mut self.thd.security_ctx;
+        let account = acl_read()?.find_user_for(&self.user, &ctx.host, &ctx.ip).cloned()?;
         // `assign_priv_user_host`: who listens to failed logins wants to know the account.
-        if let Some(account) = &account {
-            let id = account.id();
-            (self.thd.security_ctx.priv_user, self.thd.security_ctx.priv_host) = (id.user, id.host);
+        let id = account.id();
+        (ctx.priv_user, ctx.priv_host) = (id.user, id.host);
+        Some(account)
+    }
+
+    /// `parse_com_change_user_packet`, and the login. What the packet has of the password answers the scramble of the last time, and nobody looks at it.
+    fn change_user(&mut self, packet: &[u8]) -> Result<Option<AclUser>, Failed> {
+        let Some((user, db, charset, behind)) = take_change_user_apart(packet) else {
+            return Err(self.thd.my_error(ER_UNKNOWN_COM_ERROR, &[]).into());
+        };
+        if let Some(charset) = charset {
+            self.thd_init_client_charset(charset)?;
         }
-        let proved = self.prove_password(account.as_ref(), &reply, &scramble);
+        (self.user, self.db) = (user.to_vec(), db.to_vec());
+        self.user.truncate(USERNAME_LENGTH);
+        self.db.truncate(NAME_LEN);
+        if !auth::is_initialized() {
+            return Ok(None);
+        }
+        let account = self.find_user();
+        if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
+            return Err(self.thd.my_error(ER_NOT_SUPPORTED_AUTH_MODE, &[]).into());
+        }
+        let mut p = PacketReader::new(behind);
+        let has_attributes = self.protocol.has_client_capability(CLIENT_CONNECT_ATTRS);
+        if p.c_string().is_none() || has_attributes && self.read_client_connect_attrs(&mut p).is_none() {
+            return Err(self.thd.my_error(ER_UNKNOWN_COM_ERROR, &[]).into());
+        }
+        self.log_in(account, None)
+    }
+
+    /// `send_plugin_request_packet`, and the answer
+    fn request_plugin(&mut self, plugin: &str, scramble: &[u8]) -> Result<Vec<u8>, Failed> {
+        let request = [&[254], plugin.as_bytes(), b"\0", scramble, b"\0"].concat();
+        self.write(&request)?;
+        self.read()
+    }
+
+    /// `do_auth_once` with the plugin of the account. `offered`: what the client has answered already, and to which scramble
+    fn log_in(
+        &mut self,
+        account: Option<AclUser>,
+        offered: Option<(Vec<u8>, Scramble)>,
+    ) -> Result<Option<AclUser>, Failed> {
+        let plugin = match account.as_ref().map(|account| &account.plugin[..]) {
+            Some(plugin) if plugin == SHA256_PASSWORD.as_bytes() => SHA256_PASSWORD,
+            Some(plugin) if plugin != CACHING_SHA2.as_bytes() => {
+                return Err(self.thd.my_error(ER_PLUGIN_IS_NOT_LOADED, &[plugin.into()]).into());
+            }
+            _ => CACHING_SHA2,
+        };
+        if plugin == SHA256_PASSWORD {
+            warn_of_sha256_password();
+        }
+        let (reply, scramble) = match offered {
+            Some(offered) => offered,
+            None => {
+                let scramble = generate_user_salt().map_err(|_| self.handshake_error())?;
+                (self.request_plugin(plugin, &scramble)?, scramble)
+            }
+        };
+        let password_used = !matches!(reply[..], [] | [0]);
+        self.thd.security_ctx.password_used = password_used;
+        let proved = match &account {
+            _ if !password_used => {
+                let is_empty = account.as_ref().is_some_and(|a| a.auth_string.is_empty());
+                is_empty.then_some(()).ok_or(Failed::Denied { password_used })
+            }
+            Some(account) if plugin == SHA256_PASSWORD => self.prove_sha256_password(account, reply, &scramble),
+            account => self.prove_password(account.as_ref(), &reply, &scramble),
+        };
         if let Err(Failed::Reported(r)) = proved {
             return Err(Failed::Reported(r));
         }
@@ -417,23 +503,7 @@ impl Handshake<'_> {
 
     /// `caching_sha2_password_authenticate`. An unknown user goes the same way as a known one, so that nobody learns which it is.
     fn prove_password(&mut self, account: Option<&AclUser>, reply: &[u8], scramble: &[u8]) -> Result<(), Failed> {
-        let password_used = self.thd.security_ctx.password_used;
-        let denied = Failed::Denied { password_used };
-        if let Some(account) = account
-            && account.plugin == SHA256_PASSWORD.as_bytes()
-        {
-            return self.prove_sha256_password(account, scramble);
-        }
-        if let Some(account) = account
-            && account.plugin != CACHING_SHA2.as_bytes()
-        {
-            let args = [(&account.plugin).into()];
-            return Err(self.thd.my_error(ER_PLUGIN_IS_NOT_LOADED, &args).into());
-        }
-        if !password_used {
-            let is_empty = account.is_some_and(|a| a.auth_string.is_empty());
-            return if is_empty { Ok(()) } else { Err(denied) };
-        }
+        let denied = Failed::Denied { password_used: true };
         let Ok(reply) = Digest::try_from(reply) else {
             return Err(denied);
         };
@@ -473,7 +543,7 @@ impl Handshake<'_> {
     }
 
     /// `send_server_handshake_packet`
-    fn send_server_handshake_packet(&mut self, scramble: &[u8; SCRAMBLE_LENGTH]) -> Result<(), Failed> {
+    fn send_server_handshake_packet(&mut self, scramble: &Scramble) -> Result<(), Failed> {
         let mut capabilities = CLIENT_BASIC_FLAGS;
         for name in self.server_compression() {
             match name.as_str() {
@@ -512,8 +582,8 @@ impl Handshake<'_> {
         list.split(',').map(|n| n.trim().to_string()).collect()
     }
 
-    /// `parse_client_handshake_packet`: user, database, attributes, compression; returns the plugin's answer.
-    fn parse_client_handshake_packet(&mut self, packet: &[u8], scramble: &[u8]) -> Result<Vec<u8>, Failed> {
+    /// `parse_client_handshake_packet`: user, database, attributes, compression; returns the answer of the client's plugin, and the plugin's name.
+    fn parse_client_handshake_packet(&mut self, packet: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Failed> {
         let Some((charset, reply, plugin, level)) = self.take_apart(packet) else {
             return Err(self.handshake_error());
         };
@@ -522,13 +592,19 @@ impl Handshake<'_> {
         if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
             return Err(self.thd.my_error(ER_NOT_SUPPORTED_AUTH_MODE, &[]).into());
         }
-        if plugin.eq_ignore_ascii_case(CACHING_SHA2.as_bytes()) {
-            return Ok(reply);
+        Ok((reply, plugin))
+    }
+
+    /// `read_client_connect_attrs`
+    fn read_client_connect_attrs(&mut self, p: &mut PacketReader) -> Option<()> {
+        let attributes = p.string().filter(|a| a.len() <= 65535)?;
+        self.thd.connection_attributes = attributes.to_vec();
+        if let Some(thread) = psi::current_thread() {
+            let max = usize::try_from(GLOBAL.performance_schema_session_connect_attrs_size.get()).unwrap_or(512);
+            let attributes = attributes[..attributes.len().min(max)].to_vec();
+            *thread.connect_attrs.lock() = (attributes, self.thd.variables.character_set_client.0.into());
         }
-        // send_plugin_request_packet: the client began with another plugin.
-        let request = [&[254], CACHING_SHA2.as_bytes(), b"\0", scramble, b"\0"].concat();
-        self.write(&request)?;
-        self.read()
+        Some(())
     }
 
     #[allow(clippy::type_complexity)]
@@ -563,13 +639,7 @@ impl Handshake<'_> {
         }
         let plugin = p.c_string().unwrap_or(b"").to_vec();
         if capabilities & CLIENT_CONNECT_ATTRS != 0 {
-            let attributes = p.string().filter(|a| a.len() <= 65535)?;
-            self.thd.connection_attributes = attributes.to_vec();
-            if let Some(thread) = psi::current_thread() {
-                let max = usize::try_from(GLOBAL.performance_schema_session_connect_attrs_size.get()).unwrap_or(512);
-                let attributes = attributes[..attributes.len().min(max)].to_vec();
-                *thread.connect_attrs.lock() = (attributes, self.thd.variables.character_set_client.0.into());
-            }
+            self.read_client_connect_attrs(&mut p)?;
         }
         // The compression that both can.
         let both = capabilities & offered;
