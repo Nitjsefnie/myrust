@@ -6,7 +6,7 @@
 use crate::eval::column;
 use crate::*;
 use ::protocol::{Protocol, SendField, make_send_field};
-use handler::{BINARY_FLAG, FieldType, ItemResult, NOT_NULL_FLAG, UNSIGNED_FLAG};
+use handler::{BINARY_FLAG, BLOB_FLAG, FieldType, ItemResult, NOT_NULL_FLAG, UNSIGNED_FLAG};
 use session::{Reported, Thd};
 use strings::{CharsetInfo, MY_CS_BINSORT};
 
@@ -82,6 +82,27 @@ impl Items {
             return SendField {
                 col_name: base.item_name.as_bytes(),
                 ..make_send_field(f.field())
+            };
+        }
+        if let ItemKind::SpLocal { name, .. } = &item.kind {
+            // As the field that holds it, whose flags tell a number from a binary text
+            let is_text = base.result_type() == ItemResult::String;
+            let is_binary = is_text && item.charset_for_protocol().state & MY_CS_BINSORT != 0;
+            return SendField {
+                db_name: b"",
+                table_name: b"",
+                org_table_name: b"",
+                col_name: base.item_name.as_bytes(),
+                org_col_name: name,
+                length: base.max_length,
+                flags: if is_binary { BINARY_FLAG } else { 0 }
+                    | if base.unsigned_flag { UNSIGNED_FLAG } else { 0 }
+                    | if base.data_type.is_blob() { BLOB_FLAG } else { 0 },
+                decimals: match is_text && !base.is_temporal() {
+                    true => 0,
+                    false => base.decimals.into(),
+                },
+                field_type: base.data_type,
             };
         }
         let mut flags = if base.nullable { 0 } else { NOT_NULL_FLAG };

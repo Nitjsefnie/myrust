@@ -25,13 +25,44 @@ use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Kind, Schema, Table};
 use errors::*;
 use handler::*;
-use parser::{CreateTableDefinition, KeyType, PtCreateTableStmt, Statement, TableType};
+use parser::{
+    CreateTableDefinition, KeyType, PtCreateTableOption, PtCreateTableStmt, PtTableElement, Statement, TableType,
+};
 use session::charset::CollationId;
 use session::sql_mode::{MODE_NO_DIR_IN_CREATE, MODE_NO_ENGINE_SUBSTITUTION};
 use session::stages::stage_creating_table;
 use session::{GLOBAL, Reported, Severity, Thd};
 use std::sync::Arc;
 use strings::my_charset_utf8mb4_0900_ai_ci;
+
+/// `contextualize` of the elements and options
+fn contextualize(
+    thd: &mut Thd,
+    text: &[u8],
+    name: &TableName,
+    elements: Option<Vec<PtTableElement>>,
+    options: Vec<PtCreateTableOption>,
+) -> Result<(StatementItems, AlterInfo, CreateInfo), Reported> {
+    let (mut items, mut alter_info) = (StatementItems::new(text), AlterInfo::default());
+    let mut create_info = CreateInfo::default();
+    for element in elements.unwrap_or_default() {
+        alter_info.add_element(thd, &mut items, name, element)?;
+    }
+    for option in options {
+        create_info.add_option(thd, &mut alter_info, option)?;
+    }
+    Ok((items, alter_info, create_info))
+}
+
+/// What PREPARE refuses already, which MySQL sees while it parses CREATE TABLE
+pub fn check_create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Result<(), Reported> {
+    let CreateTableDefinition::Elements(elements) = stmt.definition else {
+        return Ok(());
+    };
+    let name = table_name(thd, &stmt.table_name)?;
+    let (list, options) = (elements.opt_table_element_list, elements.opt_create_table_options);
+    contextualize(thd, text, &name, list, options).map(|_| ())
+}
 
 /// CREATE TABLE. `text` is the statement, in which the positions of its tree count.
 pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Result<(), Reported> {
@@ -47,17 +78,10 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt) -> Resu
     if let Some((_, what)) = not_yet.iter().find(|n| n.0) {
         return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[(*what).into()]));
     }
-    let mut items = StatementItems::new(text);
-    let mut alter_info = AlterInfo::default();
-    let mut create_info = CreateInfo::default();
+    let (list, options) = (elements.opt_table_element_list, elements.opt_create_table_options);
+    let (mut items, mut alter_info, mut create_info) = contextualize(thd, text, &name, list, options)?;
     if stmt.table_type == TableType::Temporary {
         create_info.info.options |= HA_LEX_CREATE_TMP_TABLE;
-    }
-    for element in elements.opt_table_element_list.unwrap_or_default() {
-        alter_info.add_element(thd, &mut items, &name, element)?;
-    }
-    for option in elements.opt_create_table_options {
-        create_info.add_option(thd, &mut alter_info, option)?;
     }
     alter_info.flags &= !ALTER_OPTIONS;
     choose_engine(thd, &mut create_info, &name)?;

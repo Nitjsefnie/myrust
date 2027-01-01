@@ -393,6 +393,9 @@ impl Prepare<'_> {
         }
         self.items
             .pre_validate(thd, expression, &key_name, Source::GeneratedColumn)?;
+        if self.items.has_default_function(expression) {
+            return Err(thd.my_error(ER_FUNCTIONAL_INDEX_FUNCTION_IS_NOT_ALLOWED, &[(&key_name).into()]));
+        }
         let expr = self.items.print(thd, expression);
         let columns = &self.alter_info.create_list;
         let mut field = self.items.generate_create_field(thd, expression, columns)?;

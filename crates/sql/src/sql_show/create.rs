@@ -5,7 +5,7 @@
 
 use super::{append_identifier, empty_string};
 use crate::auth::precheck;
-use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_table};
+use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
 use crate::sql_parse::Command;
 use crate::sql_view::resolve_view;
 use crate::table::{TableName, check_and_convert_db_name, same_name, table_name};
@@ -36,7 +36,8 @@ pub fn show_create(command: Command, ident: &TableIdent, only_view: bool) -> Res
     let Command { thd, protocol, .. } = command;
     precheck::show_create(thd, ident, only_view)?;
     let name = table_name(thd, ident)?;
-    let mut table = match open_table(thd, &name, MdlType::SharedHighPrio)? {
+    let open = if only_view { open_base_table } else { open_table };
+    let mut table = match open(thd, &name, MdlType::SharedHighPrio)? {
         OpenedTable::Table(table) => table,
         OpenedTable::View(view) => return show_create_view(thd, protocol, &name, &view),
     };

@@ -9,17 +9,21 @@
 //! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
 
 use crate::mdl::MdlContext;
+use crate::sp_head::{Argument, SpHead, set_user_variable, variable_value};
 use crate::sql_parse::{Command, command_of, explain_statement, mysql_execute_command, text_for_display};
 use crate::sql_select;
 use errors::*;
 use handler::{FieldType, ItemResult};
 use item::item_func_var::UserVars;
-use item::{CachedValue, Item, ItemBase, ItemId, ItemKind};
+use item::{CachedValue, Item, ItemBase, ItemId, ItemKind, SpFrame};
 use mysys::my_time::{MysqlTime, TimestampType};
-use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, Statement, ViewCreateMode};
-use protocol::{Protocol, PsParam, SEND_EOF, StmtExecute, StmtParam};
+use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, SpVariableMode, Statement, ViewCreateMode};
+use protocol::mysql_com::CLIENT_PS_MULTI_RESULTS;
+use protocol::{Protocol, PsParam, SEND_EOF, SEND_NUM_ROWS, SendField, StmtExecute, StmtParam, make_send_field};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
-use session::{GLOBAL, InternalErrorHandler, Reported, Severity, Slot, SqlCondition, Thd};
+use session::{GLOBAL, InternalErrorHandler, Reported, SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS};
+use session::{Severity, Slot, SqlCondition, Thd};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use strings::{CharsetInfo, SqlString};
@@ -74,6 +78,77 @@ pub struct PreparedStatements {
     last_id: u32,
     /// Those of the statement that was resolved last.
     types: Vec<ItemBase>,
+    /// Of a CALL that has just ended
+    out_params: Option<OutParams>,
+}
+
+/// `Item_param::m_out_param_info` and the values: what a procedure gives back where the statement has a `?`.
+struct OutParams {
+    frame: Rc<SpFrame>,
+    sp: Rc<SpHead>,
+    /// The number of the `?`, and that of the variable
+    params: Vec<(usize, usize)>,
+}
+
+/// Keeps them until the statement has ended.
+pub fn keep_out_params(thd: &mut Thd, sp: &Rc<SpHead>, frame: Rc<SpFrame>, args: &[Argument]) {
+    let root = sp.program.contexts.root();
+    let params: Vec<(usize, usize)> = args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, arg)| match arg {
+            Argument::Param(index) if root.variable(i).mode != SpVariableMode::In => Some((*index as usize, i)),
+            _ => None,
+        })
+        .collect();
+    if !params.is_empty() {
+        let sp = sp.clone();
+        thd.slot::<PreparedStatements>().out_params = Some(OutParams { frame, sp, params });
+    }
+}
+
+impl OutParams {
+    /// `Protocol_text::send_parameters`: they go to the variables after USING.
+    fn store(self, thd: &mut Thd, names: &[parser::LexString]) -> Result<(), Reported> {
+        for (index, variable) in self.params {
+            let saved = thd.sp_runtime_ctx.replace(self.frame.clone());
+            let value = variable_value(thd, variable as u32);
+            thd.sp_runtime_ctx = saved;
+            set_user_variable(thd, &names[index], value?)?;
+        }
+        Ok(())
+    }
+
+    /// `Protocol_binary::send_parameters`: a result set of one row
+    fn send(self, thd: &mut Thd, protocol: &mut Protocol) -> Result<(), Reported> {
+        if !protocol.has_client_capability(CLIENT_PS_MULTI_RESULTS) {
+            return Ok(());
+        }
+        const FLAGS: u32 = SERVER_PS_OUT_PARAMS | SERVER_MORE_RESULTS_EXISTS;
+        let fields = || self.params.iter().map(|&(_, i)| &self.frame.share.fields[i]);
+        let columns: Vec<_> = fields()
+            .map(|field| {
+                let field_info = SendField {
+                    db_name: self.sp.db.as_bytes(),
+                    table_name: self.sp.name.as_bytes(),
+                    org_table_name: self.sp.name.as_bytes(),
+                    ..make_send_field(field)
+                };
+                (field_info, strings::my_charset_bin)
+            })
+            .collect();
+        thd.server_status |= FLAGS;
+        protocol.send_result_metadata(thd, columns.into_iter(), SEND_NUM_ROWS | SEND_EOF)?;
+        // `Item_param::set_value` takes the bytes of a text without its character set.
+        protocol.convert_nothing();
+        protocol.start_row();
+        for field in fields() {
+            protocol.store_field(thd, field, &self.frame.variables.borrow())?;
+        }
+        protocol.end_row(thd)?;
+        thd.server_status &= !FLAGS;
+        protocol.end_out_params(thd)
+    }
 }
 
 impl Slot for PreparedStatements {}
@@ -222,6 +297,7 @@ fn prepare(
     if matches!(parsed.statement, Statement::Empty) {
         return Err(thd.my_error(ER_EMPTY_QUERY, &[]));
     }
+    check_table_definition(thd, &text, &parsed)?;
     if count > 0 && !are_dynamic_parameters_allowed(&parsed.statement) {
         let error = match parsed.statement {
             Statement::CreateView(_) => ER_VIEW_SELECT_VARIABLE,
@@ -268,6 +344,19 @@ fn prepare(
     Ok(id)
 }
 
+/// What MySQL finds in the definition of a table while it parses
+fn check_table_definition(thd: &mut Thd, text: &[u8], parsed: &Parsed) -> Result<(), Reported> {
+    match &parsed.statement {
+        Statement::CreateTable(create) => {
+            crate::sql_table::check_create_table(thd, &parsed.cpp.text(text), (**create).clone())
+        }
+        Statement::AlterTable(alter) => {
+            crate::sql_table::check_alter_table(thd, &parsed.cpp.text(text), (**alter).clone())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// `prepare_query`: resolves a statement on rows. `answer`: the number that the client gets with the description.
 fn prepare_query(
     thd: &mut Thd,
@@ -287,6 +376,12 @@ fn prepare_query(
     };
     type Prepare = Box<dyn FnOnce(Command) -> Result<(), Reported>>;
     let prepare: Result<Prepare, Box<Statement>> = match parsed.statement {
+        Statement::Call {
+            proc_name,
+            opt_expr_list,
+        } => Ok(Box::new(move |command| {
+            crate::sp::call(command, &proc_name, opt_expr_list)
+        })),
         Statement::Explain(explain) if matches!(explain.explainable, Explainable::Statement(_)) => {
             Ok(Box::new(|command| explain_statement(command, *explain)))
         }
@@ -564,7 +659,11 @@ pub fn sql_execute(command: Command, name: &[u8], names: &[parser::LexString]) -
             }
         }));
     }
-    execute(thd, protocol, place, params)
+    execute(thd, protocol, place, params)?;
+    match thd.slot::<PreparedStatements>().out_params.take() {
+        Some(params) => params.store(thd, names),
+        None => Ok(()),
+    }
 }
 
 /// `mysql_sql_stmt_close`
@@ -641,7 +740,11 @@ pub fn stmt_execute(thd: &mut Thd, protocol: &mut Protocol, how: StmtExecute<'_>
         }
     }
     // Its error is in the diagnostics area.
-    let _ = execute(thd, protocol, place, params);
+    if execute(thd, protocol, place, params).is_ok()
+        && let Some(params) = thd.slot::<PreparedStatements>().out_params.take()
+    {
+        let _ = params.send(thd, protocol);
+    }
 }
 
 /// COM_STMT_SEND_LONG_DATA

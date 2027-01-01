@@ -420,3 +420,24 @@ ERROR 1192 (HY000) at line 315: Can't execute the given command because you have
 Level	Code	Message
 Note	1305	Event bad does not exist
 ERROR 1539 (HY000) at line 320: Unknown event 'bad'
+ERROR 1305 (42000) at line 325: PROCEDURE programs.nope does not exist
+ERROR 1318 (42000) at line 326: Incorrect number of arguments for PROCEDURE programs.pc1; expected 3, got 1
+ERROR 1414 (42000) at line 328: OUT or INOUT argument 2 for routine programs.pc1 is not a variable or NEW pseudo-variable in BEFORE trigger
+a	b	c
+4	8	x4
+@a	@b	@c
+4	8	x4
+a	b	c
+4	8	y4
+@a	@b	@c
+4	8	y4
+ERROR 1265 (01000) at line 338: Data truncated for column 'a' at row 1
+ERROR 1414 (42000) at line 340: OUT or INOUT argument 3 for routine programs.pc1 is not a variable or NEW pseudo-variable in BEFORE trigger
+1
+1
+ERROR 1305 (42000) at line 344: PROCEDURE programs.pc2 does not exist
+ERROR 1318 (42000) at line 346: Incorrect number of arguments for PROCEDURE programs.pc2; expected 1, got 0
+ERROR 1054 (42S22) at line 347: Unknown column 'nosuch' in 'field list'
+ERROR 1241 (21000) at line 348: Operand should contain 1 column(s)
+x
+8

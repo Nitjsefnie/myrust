@@ -320,4 +320,35 @@ show warnings$$
 drop event bad$$
 drop event e2$$
 drop event past$$
+create procedure pc1(a int, out b int, inout c varchar(9)) begin set b = a * 2; set c = concat(c, a); select a, b, c; end$$
+create procedure pc2() select 1$$
+prepare s from 'call nope(1)'$$
+prepare s from 'call pc1(1)'$$
+prepare s from 'call pc1(1, 2, 3)'$$
+execute s$$
+prepare s from 'call pc1(?, @b, @c)'$$
+set @a = 4, @c = 'x'$$
+execute s using @a$$
+select @a, @b, @c$$
+prepare s from 'call pc1(?, ?, ?)'$$
+set @b = null, @c = 'y'$$
+execute s using @a, @b, @c$$
+select @a, @b, @c$$
+set @a = '5z'$$
+execute s using @a, @b, @c$$
+prepare s from 'call pc1(?, ?, concat(?))'$$
+execute s using @b, @b, @c$$
+prepare s from 'call pc2()'$$
+execute s$$
+drop procedure pc2$$
+execute s$$
+create procedure pc2(x int) select x$$
+execute s$$
+prepare s from 'call pc2((select nosuch))'$$
+prepare s from 'call pc2((1, 2))'$$
+prepare s from 'call pc2((select ?))'$$
+execute s using @b$$
+deallocate prepare s$$
+drop procedure pc1$$
+drop procedure pc2$$
 drop database programs$$

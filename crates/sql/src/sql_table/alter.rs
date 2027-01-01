@@ -82,20 +82,26 @@ fn utf8(s: &[u8]) -> String {
     String::from_utf8_lossy(s).into_owned()
 }
 
-/// ALTER TABLE
-pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result<(), Reported> {
-    let name = table_name(thd, &stmt.table_name)?;
+/// What the actions of ALTER TABLE say, each put where it belongs
+struct Changes {
+    items: StatementItems,
+    info: AlterInfo,
+    create_info: CreateInfo,
+    partition_change: Option<PartitionChange>,
+    new_name: Option<TableName>,
+}
+
+/// `PT_alter_table_action::contextualize` of each
+fn contextualize(
+    thd: &mut Thd,
+    text: &[u8],
+    name: &TableName,
+    actions: Vec<PtDdlTableOption>,
+) -> Result<Changes, Reported> {
     let not_supported = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
-    let (actions, mut partition_change) = match stmt.actions {
-        AlterTableActions::List(actions) => (actions, None),
-        AlterTableActions::Standalone(action) => match change_of(thd, text, *action)? {
-            Ok(change) => (Vec::new(), Some(change)),
-            Err(other) => return alter_partitions(thd, &name, *other),
-        },
-    };
     let (mut items, mut info) = (StatementItems::new(text), AlterInfo::default());
     let mut create_info = CreateInfo::default();
-    let mut new_name = None;
+    let (mut partition_change, mut new_name) = (None, None);
     for action in actions {
         use PtDdlTableOption as A;
         let mut drop = |kind, name: &[u8], flag| {
@@ -110,15 +116,15 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             A::DropConstraint(name) => drop(DropType::AnyConstraint, &name, DROP_ANY_CONSTRAINT),
             A::AddColumn(column) => {
                 info.flags |= ALTER_ADD_COLUMN;
-                info.add_column(thd, &mut items, &name, *column)?;
+                info.add_column(thd, &mut items, name, *column)?;
             }
             A::AddColumns(elements) => {
                 info.flags |= ALTER_ADD_COLUMN;
                 for element in elements {
-                    info.add_element(thd, &mut items, &name, element)?;
+                    info.add_element(thd, &mut items, name, element)?;
                 }
             }
-            A::AddConstraint(constraint) => info.add_constraint(thd, &mut items, &name, *constraint)?,
+            A::AddConstraint(constraint) => info.add_constraint(thd, &mut items, name, *constraint)?,
             A::ChangeColumn(change) => {
                 info.flags |= ALTER_CHANGE_COLUMN;
                 let after = match change.opt_place {
@@ -135,6 +141,10 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
                 info.keys_onoff = Some(enable);
             }
             A::SetDefault { name, expr, .. } => {
+                let is_temporal = |e: &parser::Expr| matches!(e.kind, parser::PtExprKind::TemporalLiteral { .. });
+                if expr.as_ref().is_some_and(is_temporal) {
+                    return Err(thd.my_error(ER_INVALID_DEFAULT, &[(&utf8(&name)).into()]));
+                }
                 let change = expr.map_or(AlterColumn::DropDefault, AlterColumn::SetDefault);
                 info.alter_list.push((utf8(&name), change));
                 info.flags |= ALTER_CHANGE_COLUMN_DEFAULT;
@@ -193,6 +203,42 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             A::RemovePartitioning => partition_change = Some(PartitionChange::Remove),
         }
     }
+    Ok(Changes {
+        items,
+        info,
+        create_info,
+        partition_change,
+        new_name,
+    })
+}
+
+/// What PREPARE refuses already, which MySQL sees while it parses ALTER TABLE
+pub fn check_alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result<(), Reported> {
+    let AlterTableActions::List(actions) = stmt.actions else {
+        return Ok(());
+    };
+    let name = table_name(thd, &stmt.table_name)?;
+    contextualize(thd, text, &name, actions).map(|_| ())
+}
+
+/// ALTER TABLE
+pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result<(), Reported> {
+    let name = table_name(thd, &stmt.table_name)?;
+    let (actions, partition_change) = match stmt.actions {
+        AlterTableActions::List(actions) => (actions, None),
+        AlterTableActions::Standalone(action) => match change_of(thd, text, *action)? {
+            Ok(change) => (Vec::new(), Some(change)),
+            Err(other) => return alter_partitions(thd, &name, *other),
+        },
+    };
+    let Changes {
+        items,
+        info,
+        mut create_info,
+        partition_change: with_others,
+        new_name,
+    } = contextualize(thd, text, &name, actions)?;
+    let partition_change = partition_change.or(with_others);
     // `is_view_metadata_update_needed`
     let changes_views = info.flags
         & (ALTER_ADD_COLUMN

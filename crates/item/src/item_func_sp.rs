@@ -117,6 +117,15 @@ impl ItemFuncSp {
         }
     }
 
+    /// `func_name`, as messages have it
+    pub fn quoted_name(&self) -> String {
+        let quoted = |name: &[u8]| format!("`{}`", String::from_utf8_lossy(name).replace('`', "``"));
+        match self.is_explicit {
+            true => format!("{}.{}", quoted(&self.db), quoted(&self.name)),
+            false => quoted(&self.name),
+        }
+    }
+
     /// Runs `f` with the error handler of the view.
     fn in_view<R>(&self, cx: &mut Thd, f: impl FnOnce(&mut Thd) -> R) -> R {
         let Some((db, name)) = &self.view else {

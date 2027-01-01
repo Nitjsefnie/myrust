@@ -172,7 +172,7 @@ fn mdl_type(option: LockOption) -> MdlType {
 /// LOCK TABLES. The caller has committed.
 pub fn execute(command: Command, tables: Vec<TableLock>) -> Result<(), Reported> {
     let thd = command.thd;
-    lock(thd, tables, true)?;
+    lock(thd, tables, true, false)?;
     thd.variables.option_bits |= OPTION_TABLE_LOCK;
     thd.my_ok(0, 0, b"");
     Ok(())
@@ -197,13 +197,13 @@ pub fn flush_and_lock(thd: &mut Thd, tables: &[TableIdent]) -> Result<(), Report
         opt_table_alias: None,
         lock_option: LockOption::ReadNoInsert,
     };
-    lock(thd, tables.iter().map(lock_one).collect(), true)?;
+    lock(thd, tables.iter().map(lock_one).collect(), true, true)?;
     thd.variables.option_bits |= OPTION_TABLE_LOCK;
     Ok(())
 }
 
-/// `lock_tables_open_and_lock_tables`: adds tables to the list.
-fn lock(thd: &mut Thd, tables: Vec<TableLock>, unlocks: bool) -> Result<(), Reported> {
+/// `lock_tables_open_and_lock_tables`: adds tables to the list. `is_base_table`: neither a view nor a temporary table is meant.
+fn lock(thd: &mut Thd, tables: Vec<TableLock>, unlocks: bool, is_base_table: bool) -> Result<(), Reported> {
     let (mut items, mut open) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
         sql_command: Sqlcom::LockTables,
@@ -230,6 +230,7 @@ fn lock(thd: &mut Thd, tables: Vec<TableLock>, unlocks: bool) -> Result<(), Repo
             ..Default::default()
         };
         let id = r.add_table_to_list(block, new)?;
+        r.lex[id].is_base_table = is_base_table;
         let alias = r.lex[id].alias.clone();
         wanted.push((name, alias, lock, is_write));
     }
@@ -451,7 +452,7 @@ pub fn reopen(thd: &mut Thd, closed: Vec<TableLock>, renamed: &[(TableIdent, Tab
             continue;
         };
         if crate::sql_table::table_exists(thd, &name, false).unwrap_or(false) {
-            let _ = lock(thd, vec![lock_], false);
+            let _ = lock(thd, vec![lock_], false, false);
         }
     }
 }

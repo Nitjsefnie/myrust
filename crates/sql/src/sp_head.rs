@@ -293,6 +293,10 @@ impl SpHead {
             if variable.mode == SpVariableMode::In {
                 continue;
             }
+            if matches!(target, Argument::Param(_)) {
+                // `sql_prepare::OutParams` has it.
+                continue;
+            }
             let value = variable_value(thd, variable.offset)?;
             match target {
                 Argument::SpVariable(offset) => {
@@ -304,7 +308,7 @@ impl SpHead {
                     let caller = caller.expect("its row was named");
                     set_trigger_field(thd, caller, name, value)?;
                 }
-                Argument::Expression => unreachable!("checked before the program ran"),
+                Argument::Param(_) | Argument::Expression => unreachable!("checked before the program ran"),
             }
         }
         Ok(())
@@ -403,6 +407,8 @@ pub enum Argument {
     UserVariable(Box<[u8]>),
     /// `NEW.x`
     TriggerField(Box<[u8]>),
+    /// The parameter of a prepared statement with this number
+    Param(u32),
 }
 
 /// The value of a variable of the program that runs, as a constant.

@@ -19,7 +19,7 @@ use crate::xa::check_xa_idle;
 use errors::{
     ER_CANT_LOCK_LOG_TABLE, ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED,
     ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_PARTITION_CLAUSE_ON_NONPARTITIONED,
-    ER_UNKNOWN_PARTITION, ER_UPDATE_TABLE_USED,
+    ER_UNKNOWN_PARTITION, ER_UPDATE_TABLE_USED, ER_WRONG_OBJECT,
 };
 use handler::{ExternalLock, MdlType, Table, TableCategory, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
@@ -207,7 +207,9 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
         resolver.tables.tables[place] = Some(table);
         return Ok(());
     }
-    let is_base_only = resolver.lex[t].belong_to_view.is_some() || resolver.lex[t].open_for_fk_name.is_some();
+    let is_base_table = resolver.lex[t].is_base_table;
+    let is_base_only =
+        is_base_table || resolver.lex[t].belong_to_view.is_some() || resolver.lex[t].open_for_fk_name.is_some();
     if !is_base_only && is_temporary_in_use(resolver.thd, &name) {
         let open = &resolver.tables.tables;
         let is_same = |&&o: &&TableId| {
@@ -231,6 +233,9 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
         TableRef {
             open_for_fk_name: Some(_),
             ..
+        }
+        | TableRef {
+            is_base_table: true, ..
         } => open_base_table(resolver.thd, &name, mdl_type),
         TableRef {
             belong_to_view: Some(view),
@@ -240,6 +245,10 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
     };
     match opened? {
         OpenedTable::Table(table) => resolver.tables.tables[t.0 as usize] = Some(table),
+        OpenedTable::View(_) if is_base_table => {
+            let args = [(&name.db).into(), (&name.table_name).into(), "BASE TABLE".into()];
+            return Err(resolver.thd.my_error(ER_WRONG_OBJECT, &args));
+        }
         OpenedTable::View(view) => {
             open_view(resolver, t, &view)?;
             precheck::check_view(resolver, t)?;

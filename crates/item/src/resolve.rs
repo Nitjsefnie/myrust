@@ -192,8 +192,12 @@ impl ResolveContext<'_> {
             return Err(self.thd.my_error(errors::ER_NO_DEFAULT_FOR_FIELD, &[(&name).into()]));
         };
         if field.flags & handler::NO_DEFAULT_VALUE_FLAG != 0 || field.is_gcol() {
-            let args = [(&field.field_name).into()];
-            return Err(self.thd.my_error(errors::ER_NO_DEFAULT_FOR_FIELD, &args));
+            // The columns of a table that is being made have no names.
+            let name = match &field.field_name[..] {
+                "" => &name[..],
+                own => own.as_bytes(),
+            };
+            return Err(self.thd.my_error(errors::ER_NO_DEFAULT_FOR_FIELD, &[name.into()]));
         }
         if field.has_insert_default_general_value_expression() {
             return Err(self.thd.my_error(errors::ER_DEFAULT_AS_VAL_GENERATED, &[]));

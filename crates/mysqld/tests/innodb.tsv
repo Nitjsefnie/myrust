@@ -1345,3 +1345,18 @@
 3: DROP TABLE hx1	OK 0 0 0 ''
 1: HANDLER hx1 READ a FIRST	1109 'Unknown table 'hx1' in HANDLER'
 1: DROP TABLE hx2	OK 0 0 0 ''
+== FLUSH TABLES ... WITH READ LOCK and SHOW CREATE VIEW want no temporary table, and FLUSH no view
+1: CREATE TABLE fv0 (a INT)	OK 0 0 0 ''
+1: CREATE DEFINER=root@localhost VIEW fv1 AS SELECT * FROM fv0	OK 0 0 0 ''
+1: FLUSH TABLES fv1 WITH READ LOCK	1347 ''innodb_s.fv1' is not BASE TABLE'
+1: CREATE TEMPORARY TABLE fv1 (b INT)	OK 0 0 0 ''
+1: FLUSH TABLES fv0, fv1 WITH READ LOCK	1347 ''innodb_s.fv1' is not BASE TABLE'
+1: SHOW CREATE VIEW fv1	('fv1','CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `fv1` AS select `fv0`.`a` AS `a` from `fv0`','utf8mb4','utf8mb4_0900_ai_ci')
+1: DROP VIEW fv1	OK 0 0 0 ''
+1: FLUSH TABLES fv1 WITH READ LOCK	1146 'Table 'innodb_s.fv1' doesn't exist'
+1: CREATE TABLE fv1 (c INT)	OK 0 0 0 ''
+1: FLUSH TABLES fv1 WITH READ LOCK	OK 0 0 0 ''
+1: SELECT c FROM fv1	1054 'Unknown column 'c' in 'field list''
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: DROP TEMPORARY TABLE fv1	OK 0 0 0 ''
+1: DROP TABLE fv0, fv1	OK 0 0 0 ''

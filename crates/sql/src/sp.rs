@@ -10,6 +10,7 @@ use crate::sp_check::check_program;
 use crate::sp_head::{Argument, CreationCtx, SpHead, release_locks};
 use crate::sp_rcontext::SpRcontext;
 use crate::sql_parse::Command;
+use crate::sql_prepare;
 use crate::sql_table::prepare_sp_create_field;
 use crate::table::{TableName, check_and_convert_db_name};
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
@@ -1126,7 +1127,12 @@ fn recursion_check(thd: &mut Thd, sp: &SpHead) -> Result<(), Reported> {
 /// `Sql_cmd_call`
 pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), Reported> {
     let Command {
-        thd, protocol, text, ..
+        thd,
+        protocol,
+        text,
+        param_list,
+        params,
+        only_prepare,
     } = command;
     let db = database_of(thd, name)?;
     let routine_name = self::text(&name.name);
@@ -1146,39 +1152,26 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
         ];
         return Err(thd.my_error(ER_SP_WRONG_NO_OF_ARGS, &args));
     }
-    let mut targets = Vec::new();
     let new_is_read_only = item::SpFrame::of(thd).is_some_and(|frame| frame.new_is_read_only);
-    for (i, arg) in args.iter().enumerate() {
-        let target = match &arg.kind {
-            PtExprKind::SpLocal { offset, .. } => Argument::SpVariable(*offset),
-            PtExprKind::UserVariable { name } => Argument::UserVariable(name.as_bytes().into()),
-            PtExprKind::TriggerField { new_row: true, name } if !new_is_read_only => {
-                Argument::TriggerField(name.as_bytes().into())
-            }
-            _ => Argument::Expression,
-        };
-        if root.variable(i).mode != SpVariableMode::In && matches!(target, Argument::Expression) {
-            let args = [(i as i32 + 1).into(), (&qname).into()];
-            return Err(thd.my_error(ER_SP_NOT_VAR_ARG, &args));
+    let target = |arg: &parser::Expr| match &arg.kind {
+        PtExprKind::SpLocal { offset, .. } => Argument::SpVariable(*offset),
+        PtExprKind::UserVariable { name } => Argument::UserVariable(name.as_bytes().into()),
+        PtExprKind::TriggerField { new_row: true, name } if !new_is_read_only => {
+            Argument::TriggerField(name.as_bytes().into())
         }
-        targets.push(target);
-    }
-    recursion_check(thd, &sp)?;
-    if thd.in_sub_stmt != 0 {
-        let place = match thd.in_sub_stmt & SUB_STMT_TRIGGER {
-            0 => "function",
-            _ => "trigger",
-        };
-        if let Some((code, arg)) = parser::not_allowed_in_function(sp.flags, place) {
-            let arg: Vec<errors::Arg> = arg.map(Into::into).into_iter().collect();
-            return Err(thd.my_error(code, &arg));
-        }
-    }
-    let rctx = SpRcontext::new(thd, &sp, None);
-    if !targets.is_empty() {
+        PtExprKind::Param { index } => Argument::Param(*index),
+        _ => Argument::Expression,
+    };
+    let targets: Vec<Argument> = args.iter().map(target).collect();
+    let rctx = if targets.is_empty() && only_prepare.is_none() {
+        check_call(thd, &sp)?;
+        SpRcontext::new(thd, &sp, None)
+    } else {
         let (mut items, mut tables) = (Items::default(), OpenTables::default());
         let mut lex = Lex {
             text,
+            param_positions: param_list,
+            param_values: params,
             yacc_lock_type: ::handler::ThrLockType::ReadDefault,
             sql_command: Sqlcom::Call,
             ..Default::default()
@@ -1189,12 +1182,20 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
             tables: &mut tables,
             lex: &mut lex,
         };
-        let done = eval_arguments(&mut r, &sp, &rctx, args);
+        let done = resolve_arguments(&mut r, &sp, args).and_then(|(block, items)| match only_prepare {
+            Some(Some(id)) => sql_prepare::send_statement(&mut r, protocol, id, false).map(|()| None),
+            Some(None) => Ok(None),
+            None => eval_arguments(&mut r, &sp, block, &items, &targets).map(Some),
+        });
         let done = crate::transaction::statement_ends(r.thd, done);
         close_thread_tables(r.thd, r.tables);
         release_locks(thd);
-        done?;
-    }
+        match done? {
+            Some(rctx) => rctx,
+            None => return Ok(()),
+        }
+    };
+    let frame = rctx.frame.clone();
     // More than its own result may come.
     let more_results = thd.server_status & SERVER_MORE_RESULTS_EXISTS;
     thd.server_status |= SERVER_MORE_RESULTS_EXISTS;
@@ -1203,35 +1204,80 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
     thd.variables.sql_select_limit = select_limit;
     thd.server_status = thd.server_status & !SERVER_MORE_RESULTS_EXISTS | more_results;
     result?;
+    sql_prepare::keep_out_params(thd, &sp, frame, &targets);
     let rows = thd.row_count_func.max(0) as u64;
     thd.my_ok(rows, 0, b"");
     Ok(())
 }
 
-/// The first half of `sp_head::execute_procedure`: the arguments become the values of the parameters.
-fn eval_arguments(r: &mut Resolver, sp: &SpHead, rctx: &SpRcontext, args: parser::Args) -> Result<(), Reported> {
+/// Whether it may be called from here
+fn check_call(thd: &mut Thd, sp: &Rc<SpHead>) -> Result<(), Reported> {
+    recursion_check(thd, sp)?;
+    if thd.in_sub_stmt != 0 {
+        let place = match thd.in_sub_stmt & SUB_STMT_TRIGGER {
+            0 => "function",
+            _ => "trigger",
+        };
+        if let Some((code, arg)) = parser::not_allowed_in_function(sp.flags, place) {
+            let arg: Vec<errors::Arg> = arg.map(Into::into).into_iter().collect();
+            return Err(thd.my_error(code, &arg));
+        }
+    }
+    Ok(())
+}
+
+/// `Sql_cmd_call::prepare_inner`: an argument without a type gets that of the parameter.
+fn resolve_arguments(
+    r: &mut Resolver,
+    sp: &SpHead,
+    args: parser::Args,
+) -> Result<(item::QueryBlockId, Vec<ItemId>), Reported> {
     let block = r.new_top_level_query()?;
     let mut items: Vec<ItemId> = r.itemize_all(&mut ParseContext::new(block), args)?;
     open_tables(r)?;
-    for item in &mut items {
+    for (item, field) in items.iter_mut().zip(&sp.variables.fields) {
         r.fix_fields(item)?;
         r.check_cols(*item, 1)?;
         if r.items[*item].base.data_type == ::handler::FieldType::Invalid {
-            r.items_context()
-                .propagate_default_type(*item, ::handler::FieldType::Varchar)?;
+            let mut variable = item::ItemBase::default();
+            variable.set_field_properties(field);
+            r.items_context().propagate_type(*item, (&variable).into())?;
         }
     }
+    if !r.lex.param_list.is_empty() {
+        sql_prepare::keep_types(r);
+    }
+    Ok((block, items))
+}
+
+/// The first half of `sp_head::execute_procedure`: the arguments become the values of the parameters.
+fn eval_arguments(
+    r: &mut Resolver,
+    sp: &Rc<SpHead>,
+    block: item::QueryBlockId,
+    items: &[ItemId],
+    targets: &[Argument],
+) -> Result<SpRcontext, Reported> {
+    check_call(r.thd, sp)?;
     lock_tables(r)?;
     r.optimize_lone_subqueries(block)?;
+    let rctx = SpRcontext::new(r.thd, sp, None);
     let root = sp.program.contexts.root();
     r.eval(|cx| {
-        for (i, &item) in items.iter().enumerate() {
-            if root.variable(i).mode != SpVariableMode::Out {
+        for (i, (&item, target)) in items.iter().zip(targets).enumerate() {
+            let mode = root.variable(i).mode;
+            if mode != SpVariableMode::In && matches!(target, Argument::Expression) {
+                let qname = sp.qname();
+                let args = [(i as i32 + 1).into(), (&qname).into()];
+                return Err(cx.thd.my_error(ER_SP_NOT_VAR_ARG, &args));
+            }
+            if mode != SpVariableMode::Out {
                 cx.sp_eval_expr(item, &rctx.frame.share.fields[i], &rctx.frame.variables)?;
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(rctx)
 }
 
 /// Stored functions, for crate `item`.

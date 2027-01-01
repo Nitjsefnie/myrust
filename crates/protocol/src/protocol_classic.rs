@@ -15,7 +15,8 @@ use mysys::int2str::longlong10_to_str;
 use mysys::my_decimal::DECIMAL_MAX_STR_LENGTH;
 use mysys::my_time::{MAX_DATE_STRING_REP_LENGTH, my_date_to_str, my_datetime_to_str, my_time_to_str};
 use mysys::{MyDecimal, MysqlTime};
-use session::{DiagnosticsStatus, EnumServerCommand, MYSQL_ERRMSG_SIZE, Reported, SERVER_MORE_RESULTS_EXISTS, Thd};
+use session::{DiagnosticsStatus, EnumServerCommand, MYSQL_ERRMSG_SIZE, Reported, Thd};
+use session::{SERVER_MORE_RESULTS_EXISTS, SERVER_PS_OUT_PARAMS};
 use strings::{
     CharsetInfo, MY_CS_ILSEQ, MY_CS_ILUNI, SqlString, copy_and_convert, my_charset_bin, my_charset_same,
     my_charset_utf8mb3_general_ci,
@@ -529,6 +530,23 @@ impl Protocol {
         }
         self.write_eof_packet(thd, warnings)?;
         self.flush(thd)
+    }
+
+    /// The texts of the row that comes now are sent in the character sets that they have.
+    pub fn convert_nothing(&mut self) {
+        self.result_cs = None;
+    }
+
+    /// The end of `send_parameters`: only a client without EOF packets is told that it was the result set of the OUT parameters.
+    pub fn end_out_params(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        if !self.has_client_capability(CLIENT_DEPRECATE_EOF) {
+            return self.send_eof(thd, 0);
+        }
+        let (status, warnings) = (thd.server_status, thd.da().current_statement_cond_count);
+        thd.server_status |= SERVER_PS_OUT_PARAMS | SERVER_MORE_RESULTS_EXISTS;
+        let sent = self.send_ok(thd, warnings, 0, 0, b"", true);
+        thd.server_status = status;
+        sent
     }
 
     fn write_eof_packet(&mut self, thd: &mut Thd, warnings: u32) -> Result<(), Reported> {

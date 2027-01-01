@@ -238,6 +238,7 @@ pub struct TableRef {
     pub trg_event_map: u8,
     /// The foreign key whose other end the table is.
     pub open_for_fk_name: Option<Box<str>>,
+    pub is_base_table: bool,
     pub derived_where_cond: Option<ItemId>,
     pub effective_algorithm: ViewAlgorithm,
     /// The inner table of an outer join.

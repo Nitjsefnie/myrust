@@ -7,6 +7,7 @@
 use crate::table::same_ident;
 use errors::*;
 use handler::*;
+use item::item_func_sp::ItemFuncSp;
 use item::{
     CachedValue, ItemId, ItemKind, Items, OpenTables, QT_FORCE_INTRODUCERS, QT_NO_DB, QT_NO_TABLE, TableId, Walk,
 };
@@ -143,6 +144,17 @@ impl StatementItems {
         with_parse_mode(thd, |thd| self.items.to_text(thd, item, flags))
     }
 
+    /// Whether DEFAULT(column) is in the expression.
+    pub fn has_default_function(&self, item: ItemId) -> bool {
+        let is = |items: &Items, id: ItemId| matches!(items[id].kind, ItemKind::DefaultValue(_));
+        let mut found = false;
+        self.items.walk(item, Walk::Prefix, &mut |items, id| {
+            found |= is(items, id);
+            found
+        });
+        found
+    }
+
     /// The names of all columns in the expression (`collect_item_field_processor`).
     pub fn columns(&self, item: ItemId) -> Vec<String> {
         let mut names = Vec::new();
@@ -188,6 +200,7 @@ impl StatementItems {
                 },
                 ..c.definition()
             },
+            has_no_default: c.flags & NO_DEFAULT_VALUE_FLAG != 0,
             ..ColumnDefinition::default()
         };
         let share = TableShare::new(Arc::new(NoEngine::default()));
@@ -343,11 +356,14 @@ impl StatementItems {
         let mut banned = None;
         self.items.walk(item, Walk::Postfix, &mut |items, id| {
             banned = match &items[id].kind {
-                ItemKind::Func(f) => banned_function(f.imp.func_name(), source).map(|n| (function, n)),
-                ItemKind::Sum(s) => Some((function, s.imp.func_name())),
-                ItemKind::InsertValue(_) => Some((function, "values")),
+                ItemKind::Func(f) => match f.imp.as_any().downcast_ref::<ItemFuncSp>() {
+                    Some(stored) => Some((function, stored.quoted_name())),
+                    None => banned_function(f.imp.func_name(), source).map(|n| (function, n.to_owned())),
+                },
+                ItemKind::Sum(s) => Some((function, s.imp.func_name().to_owned())),
+                ItemKind::InsertValue(_) => Some((function, "values".to_owned())),
                 ItemKind::Subselect(_) | ItemKind::Param(_) | ItemKind::Ref(_) | ItemKind::TriggerField { .. } => {
-                    Some((unnamed, ""))
+                    Some((unnamed, String::new()))
                 }
                 _ => None,
             };
@@ -355,7 +371,7 @@ impl StatementItems {
         });
         match banned {
             None => Ok(()),
-            Some((code, function)) => Err(thd.my_error(code, &[name.into(), function.into()])),
+            Some((code, function)) => Err(thd.my_error(code, &[name.into(), (&function).into()])),
         }
     }
 }
