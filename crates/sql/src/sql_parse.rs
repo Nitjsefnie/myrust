@@ -24,7 +24,9 @@ use errors::{
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::EnumSpType;
-use parser::{AlterInstance, ExplainFormatType, Explainable, Parsed, ParserOptions, PtExplain, PtShow, Statement};
+use parser::{
+    AlterInstance, ExplainFormatType, Explainable, Parsed, ParserOptions, PtExplain, PtShow, Statement, XaCommand,
+};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
@@ -611,6 +613,14 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Savepoint(_) => Sqlcom::Savepoint,
         Statement::RollbackToSavepoint(_) => Sqlcom::RollbackToSavepoint,
         Statement::ReleaseSavepoint(_) => Sqlcom::ReleaseSavepoint,
+        Statement::Xa(xa) => match xa {
+            XaCommand::Start { .. } => Sqlcom::XaStart,
+            XaCommand::End { .. } => Sqlcom::XaEnd,
+            XaCommand::Prepare(_) => Sqlcom::XaPrepare,
+            XaCommand::Commit { .. } => Sqlcom::XaCommit,
+            XaCommand::Rollback(_) => Sqlcom::XaRollback,
+            XaCommand::Recover { .. } => Sqlcom::XaRecover,
+        },
         other => {
             return sql_cmd_ddl::sql_command(other)
                 .or_else(|| crate::auth::sql_command(other))

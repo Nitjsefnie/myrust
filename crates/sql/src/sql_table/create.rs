@@ -765,6 +765,7 @@ pub(super) fn create_temporary_table(
     let share = Arc::new(set_base_columns(thd, share)?);
     let mut open = handler::Table::open(thd, share.clone(), HA_OPEN_TMP_TABLE)?;
     open_generators(thd, &mut open)?;
+    thd.thread_specific_used = true;
     Ok(TemporaryTable {
         share,
         tmp_table_def: def,
