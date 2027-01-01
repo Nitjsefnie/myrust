@@ -10,7 +10,7 @@ use crate::sql_select::RefSlices;
 use crate::sql_tmp_table::{TempTableParam, copy_funcs};
 use errors::{ER_CTE_MAX_RECURSION_DEPTH, ER_INTERSECT_ALL_MAX_DUPLICATES_EXCEEDED, ER_SUBQUERY_NO_1_ROW, HaError};
 use handler::{Key, RkeyFunction, calc_row_hash, check_unique_fields, table_rec_cmp};
-use item::{EvalContext, ItemId, Place, TableId};
+use item::{EvalContext, ItemId, ItemKind, Place, TableId};
 use session::Reported;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -525,6 +525,8 @@ pub struct TemptableAggregateIterator {
     pub table: TableId,
     pub table_iterator: Box<dyn RowIterator>,
     pub param: TempTableParam,
+    /// How many of `items_to_copy` are columns (`CFT_FIELDS`); they stand in front.
+    pub columns_to_copy: usize,
     /// The aggregates, each with an item that reads its column.
     pub sums: Vec<(ItemId, ItemId)>,
     pub slices: Arc<RefSlices>,
@@ -616,7 +618,7 @@ impl TemptableAggregateIterator {
                     table.record[0].buf[at] = self.param.group_key.buffer.buf[null_byte];
                 }
             }
-            copy_funcs(cx, id, &self.param.items_to_copy)?;
+            copy_funcs(cx, id, &self.param.items_to_copy[self.columns_to_copy..])?;
         }
         self.update_sums(cx, true)?;
         match cx.tables[id].ha_write_row(cx.thd) {
@@ -630,6 +632,11 @@ impl RowIterator for TemptableAggregateIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
         let id = self.table;
         self.slices.set(cx.items, crate::sql_select::REF_SLICE_SAVED_BASE);
+        let items = cx.items;
+        let is_column = |item: ItemId| matches!(items[items.real_item(item)].kind, ItemKind::Field(_));
+        let copies = &mut self.param.items_to_copy;
+        copies.sort_by_key(|&(item, _)| !is_column(item));
+        self.columns_to_copy = copies.partition_point(|&(item, _)| is_column(item));
         self.source.init(cx)?;
         if !cx.tables[id].created {
             with_table(cx, id, handler::instantiate_tmp_table)?;
@@ -650,6 +657,10 @@ impl RowIterator for TemptableAggregateIterator {
             if self.find_group(cx)? {
                 self.update_group(cx)?;
             } else {
+                // A column is read from its own table: one that is a reference would read the row that is made.
+                if cx.tables[id].hash_field.is_none() {
+                    copy_funcs(cx, id, &self.param.items_to_copy[..self.columns_to_copy])?;
+                }
                 // Items refer to columns of the new group while its row is made.
                 let before = self.slices.current();
                 self.slices.set(cx.items, self.ref_slice);

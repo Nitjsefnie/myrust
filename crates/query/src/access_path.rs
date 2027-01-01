@@ -646,6 +646,7 @@ impl AccessPath {
                     table: a.table,
                     table_iterator: make(&a.table_path),
                     param: a.param.clone(),
+                    columns_to_copy: 0,
                     sums: a.sums.clone(),
                     slices: join.slices.clone(),
                     ref_slice: a.ref_slice,
