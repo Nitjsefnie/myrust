@@ -3,6 +3,7 @@
 
 //! Runs the statements of a COM_QUERY one after the other.
 
+use crate::decide_logging_format::is_ddl_gtid_compatible;
 use crate::mdl::MdlContext;
 use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
@@ -209,6 +210,7 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
         thd.shared.status.com[place].add(1);
     }
     thd.sql_command = sql_command.unwrap_or_default();
+    is_ddl_gtid_compatible(thd, statement)?;
     let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
     if !thd.gtid_next.is_automatic() && !gtid_allows(thd, statement, causes_implicit_commit)? {
         thd.my_ok(0, 0, b"");

@@ -8,7 +8,9 @@ use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::lock_table_names;
 use crate::lock_tables::check_is_locked;
+use crate::sql_alter::{CreateInfo, HA_CREATE_USED_ENGINE, HA_LEX_CREATE_IF_NOT_EXISTS};
 use crate::sql_base::{TemporaryTables, find_temporary_table};
+use crate::statement_log;
 use crate::table::{TableName, table_name};
 use dd::dd_table_share::dd_get_old_field_type;
 use dd::utils::my_time_t_to_ull_datetime;
@@ -81,6 +83,7 @@ pub(super) fn create_like_table(
     if !is_temporary {
         lock_table_names(thd, std::slice::from_ref(name), true, false)?;
     }
+    let of_temporary = find_temporary_table(thd, &source.db, &source.table_name).is_some();
     let mut def = source_definition(thd, &source)?;
     let hton = table_storage_engine(thd, &def)?;
     if is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0 {
@@ -120,13 +123,23 @@ pub(super) fn create_like_table(
     }
     let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     (def.created, def.last_altered) = (now, now);
-    let info = HaCreateInfo {
-        db_type: Some(hton.clone()),
-        ..HaCreateInfo::default()
+    let info = CreateInfo {
+        info: HaCreateInfo {
+            db_type: Some(hton.clone()),
+            used_fields: HA_CREATE_USED_ENGINE,
+            options: if if_not_exists { HA_LEX_CREATE_IF_NOT_EXISTS } else { 0 },
+            ..HaCreateInfo::default()
+        },
+        ..CreateInfo::default()
     };
-    let created = create_from_definition(thd, name, &info, &hton, def).and_then(|()| match is_temporary {
+    let created = create_from_definition(thd, name, &info.info, &hton, def).and_then(|()| match is_temporary {
         true => Ok(()),
         false => update_referencing_views_metadata(thd, name, None, Change::Update),
+    });
+    // A replica does not have the temporary table.
+    let created = created.and_then(|()| match of_temporary && !is_temporary {
+        true => statement_log::write_as_created(thd, name, &info),
+        false => Ok(()),
     });
     end_statement(thd, created)
 }

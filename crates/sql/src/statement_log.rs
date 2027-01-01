@@ -5,9 +5,14 @@
 
 use crate::decide_logging_format::{forget_unsafe, issue_unsafe_warnings};
 use crate::lock_tables::tables_of_ddl;
+use crate::sql_alter::CreateInfo;
+use crate::sql_base::{OpenedTable, close_table, open_table, tdc_remove_table};
+use crate::sql_show::store_create_info;
+use crate::table::TableName;
 use binlog::session_log::{self, DdlEvent};
+use handler::{HTON_SUPPORTS_ATOMIC_DDL, MdlType, Table};
 use parser::*;
-use session::{Reported, Sqlcom, Thd};
+use session::{Reported, Slot, Sqlcom, Thd};
 
 /// What is known before the statement runs, which takes its tree apart
 pub struct Plan {
@@ -16,6 +21,58 @@ pub struct Plan {
     query: Option<Vec<u8>>,
     /// CREATE USER or ALTER USER, and the accounts: their text is made when the hashes of the passwords are there.
     accounts: Option<(&'static str, Vec<LexUser>)>,
+}
+
+/// What the statement has done for its text while it ran
+#[derive(Default)]
+enum Own {
+    #[default]
+    Nothing,
+    /// Another text says what was done.
+    Text(Vec<u8>),
+    /// It stands in the log already.
+    Written,
+}
+
+impl Slot for Own {}
+
+/// `write_bin_log` of a text that `store_create_info` or another has made, in place of the client's
+pub fn set_text(thd: &mut Thd, text: Vec<u8>) {
+    *thd.slot::<Own>() = Own::Text(text);
+}
+
+/// `binlog_show_create_table`: a new table gets its rows from a query. Where the log has rows, the statement without its query comes before them: in
+/// their transaction, or in one of its own for an engine without atomic DDL.
+pub fn write_create_select(thd: &mut Thd, table: &mut Table, create_info: &CreateInfo) -> Result<(), Reported> {
+    if !session_log::logs_rows(thd) || create_info.is_temporary() {
+        return Ok(());
+    }
+    let text = store_create_info(thd, table, Some(create_info))?;
+    let atomic = create_info.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL != 0;
+    *thd.slot::<Own>() = Own::Written;
+    let event = DdlEvent {
+        atomic,
+        begins: atomic,
+        require_primary_key: true,
+        ..DdlEvent::default()
+    };
+    session_log::write_ddl(thd, &text, &event, 0)
+}
+
+/// The new table is told as it has become, with what the client has not named.
+pub fn write_as_created(thd: &mut Thd, name: &TableName, create_info: &CreateInfo) -> Result<(), Reported> {
+    if !session_log::logs(thd) || create_info.is_temporary() {
+        return Ok(());
+    }
+    let OpenedTable::Table(mut table) = open_table(thd, name, MdlType::SharedWrite)? else {
+        unreachable!("a table was made")
+    };
+    let text = store_create_info(thd, &mut table, Some(create_info));
+    close_table(thd, table);
+    // It is not committed yet.
+    tdc_remove_table(&name.db, &name.table_name);
+    set_text(thd, text?);
+    Ok(())
 }
 
 fn quote(name: &[u8], out: &mut Vec<u8>) {
@@ -67,6 +124,7 @@ pub fn plan(thd: &mut Thd, statement: &Statement) -> Option<Plan> {
     if !session_log::logs(thd) || thd.in_sub_stmt != 0 {
         return None;
     }
+    *thd.slot::<Own>() = Own::Nothing;
     let mut event = DdlEvent {
         atomic: true,
         ..DdlEvent::default()
@@ -167,6 +225,11 @@ pub fn plan(thd: &mut Thd, statement: &Statement) -> Option<Plan> {
 /// The statement has done its work: `write_bin_log`, before it is committed.
 pub fn write(thd: &mut Thd, plan: Option<Plan>) -> Result<(), Reported> {
     let Some(plan) = plan else { return Ok(()) };
+    let own = match std::mem::take(thd.slot::<Own>()) {
+        Own::Nothing => None,
+        Own::Text(text) => Some(text),
+        Own::Written => return Ok(()),
+    };
     let accounts = plan
         .accounts
         .map(|(verb, users)| crate::auth::accounts_for_log(thd, verb, &users));
@@ -175,6 +238,7 @@ pub fn write(thd: &mut Thd, plan: Option<Plan>) -> Result<(), Reported> {
     }
     let Some(query) = accounts
         .flatten()
+        .or(own)
         .or(plan.query)
         .or_else(|| thd.query().map(|q| q.to_vec()))
     else {

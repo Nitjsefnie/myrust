@@ -10,6 +10,7 @@ use crate::sql_base::{OpenedTable, open_table, tdc_remove_table};
 use crate::sql_data_change::{CopyInfo, Duplicates};
 use crate::sql_insert::{InsertTarget, insert_query};
 use crate::sql_table::{self, DropTables, mysql_create_table};
+use crate::statement_log;
 use crate::table::TableName;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use crate::value_generator::StatementItems;
@@ -153,6 +154,7 @@ impl CreateSelect<'_> {
         }
         let columns: Vec<u16> = table_fields[..fields.len()].iter().map(|f| f.field_index).collect();
         lock_tables(r)?;
+        statement_log::write_create_select(r.thd, &mut r.tables[id], self.create_info)?;
         r.optimize_expression(unit)?;
         let duplicates = match self.on_duplicate {
             OnDuplicate::ReplaceDup => Duplicates::Replace,

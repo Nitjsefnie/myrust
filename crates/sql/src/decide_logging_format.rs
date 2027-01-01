@@ -3,12 +3,14 @@
 
 //! Whether the log gets the text of a statement or the rows it changes, and what it may not do because of the log.
 
+use crate::handler::{ha_default_handlerton, ha_resolve_by_name};
 use crate::prelocking::{self, Prelocked};
 use binlog::gtid_mode;
 use binlog::session_log::{self, SessionLog};
 use binlog_event::gtid::GtidSpecification;
 use errors::*;
 use handler::*;
+use parser::{CreateTableDefinition, PtCreateTableOption, Statement, TableType};
 use query::Resolver;
 use session::{GLOBAL, Reported, Severity, Slot, Sqlcom, Thd};
 
@@ -130,7 +132,7 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
             flags |= UNSAFE_INSERT_TWO_KEYS;
         }
         if !tmp {
-            write_tables.push((table.share.clone(), trans));
+            write_tables.push((table.share.clone(), trans || sql_command == Sqlcom::CreateTable));
         }
     }
     let thd = &mut *r.thd;
@@ -190,6 +192,48 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
     log.local_stmt_filter = only_hidden;
     log.accessed_dbs = dbs;
     Ok(())
+}
+
+/// `is_ddl_gtid_compatible`, before the statement commits what it meets
+pub fn is_ddl_gtid_compatible(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
+    if !session_log::logs(thd) {
+        return Ok(());
+    }
+    let temporary = match statement {
+        Statement::CreateTable(create) => {
+            let temporary = create.table_type == TableType::Temporary;
+            if let CreateTableDefinition::Elements(elements) = &create.definition
+                && elements.opt_query_expression.is_some()
+                && !temporary
+                && !makes_tables_atomically(thd, &elements.opt_create_table_options)
+            {
+                let codes = (ER_GTID_UNSAFE_CREATE_SELECT, ER_RPL_GTID_UNSAFE_STMT_CREATE_SELECT);
+                return handle_gtid_consistency_violation(thd, codes);
+            }
+            temporary
+        }
+        Statement::DropTable { drop_temporary, .. } => *drop_temporary,
+        _ => false,
+    };
+    let in_transaction = thd.in_multi_stmt_transaction_mode() || thd.in_sub_stmt != 0;
+    if temporary && thd.variables.binlog_format == BINLOG_FORMAT_STMT && in_transaction {
+        let codes = (
+            ER_CLIENT_GTID_UNSAFE_CREATE_DROP_TEMP_TABLE_IN_TRX_IN_SBR,
+            ER_SERVER_GTID_UNSAFE_CREATE_DROP_TEMP_TABLE_IN_TRX_IN_SBR,
+        );
+        return handle_gtid_consistency_violation(thd, codes);
+    }
+    Ok(())
+}
+
+fn makes_tables_atomically(thd: &Thd, options: &[PtCreateTableOption]) -> bool {
+    let named = options.iter().rev().find_map(|option| match option {
+        PtCreateTableOption::Engine(name) => Some(String::from_utf8_lossy(name)),
+        _ => None,
+    });
+    let hton = named.and_then(|name| ha_resolve_by_name(thd, &name, false));
+    hton.or_else(|| ha_default_handlerton(thd))
+        .is_some_and(|hton| hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0)
 }
 
 /// `handle_gtid_consistency_violation`: what a log with GTIDs cannot tell in one transaction

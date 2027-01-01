@@ -327,6 +327,8 @@ pub struct DdlEvent {
     pub table_encryption: bool,
     pub cascade_triggers: bool,
     pub thread_specific: bool,
+    /// The rows of the new table come behind it, in the same transaction.
+    pub begins: bool,
 }
 
 /// `write_bin_log`, of a statement that is a transaction of its own: it stands in the log without `BEGIN`.
@@ -334,7 +336,8 @@ pub fn write_ddl(thd: &mut Thd, query: &[u8], ddl: &DdlEvent, error_code: u16) -
     if !logs(thd) || !db_ok(ddl.db.as_deref().or(thd.db().map(|db| &db[..]))) {
         return Ok(());
     }
-    start(thd, ddl.atomic, false)?;
+    start(thd, ddl.atomic, ddl.begins)?;
+    let ends_itself = ddl.atomic && !ddl.begins;
     let mut event = query_event(thd, query, error_code);
     if let Some(db) = &ddl.db {
         event.db.clone_from(db);
@@ -345,7 +348,7 @@ pub fn write_ddl(thd: &mut Thd, query: &[u8], ddl: &DdlEvent, error_code: u16) -
     status.sql_require_primary_key = ddl.require_primary_key.then_some(v.sql_require_primary_key);
     status.default_table_encryption = ddl.table_encryption.then_some(v.default_table_encryption);
     status.enable_cascade_triggers = ddl.cascade_triggers.then_some(v.enable_cascade_triggers);
-    status.ddl_xid = ddl.atomic.then_some(thd.query_id);
+    status.ddl_xid = ends_itself.then_some(thd.query_id);
     let log = thd.slot::<SessionLog>();
     let (dbs, context) = (std::mem::take(&mut log.accessed_dbs), std::mem::take(&mut log.context));
     if !dbs.is_empty() {
@@ -359,9 +362,9 @@ pub fn write_ddl(thd: &mut Thd, query: &[u8], ddl: &DdlEvent, error_code: u16) -
         0
     };
     put_query(thd, ddl.atomic, &event, flags)?;
-    if ddl.atomic {
-        thd.slot::<SessionLog>().trx.with_xid = true;
-    }
+    let trx = &mut thd.slot::<SessionLog>().trx;
+    trx.with_xid |= ends_itself;
+    trx.with_sbr |= ddl.begins;
     Ok(())
 }
 
@@ -406,7 +409,8 @@ fn log_row(thd: &mut Thd, table: &Table, before: Option<usize>, after: Option<us
     if !logs(thd) || !thd.slot::<SessionLog>().row_format || !db_ok(Some(table.share.db.as_bytes())) {
         return Ok(());
     }
-    let trx = table.state.cached_table_flags & HA_NO_TRANSACTIONS == 0;
+    // The rows of a new table come after the statement that makes it, which stands in the other cache when its engine has no transactions.
+    let trx = table.state.cached_table_flags & HA_NO_TRANSACTIONS == 0 || thd.sql_command == Sqlcom::CreateTable;
     let mut log = thd.take_slot::<SessionLog>();
     let result = log.log_row(thd, table, trx, before, after);
     thd.put_slot(log);
@@ -745,6 +749,11 @@ pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
         log.trx.prev_position = None;
         return Ok(());
     }
+    if thd.sql_command == Sqlcom::CreateTable {
+        // The table is gone, and the statement that made it stands in the cache of what stays.
+        thd.slot::<SessionLog>().stmt.reset();
+    }
+    let log = thd.slot::<SessionLog>();
     let last_committed = max_committed_timestamp();
     let mut logged = false;
     if !log.stmt.is_empty() {
