@@ -5,18 +5,22 @@
 
 use crate::handler::{ha_default_handlerton, ha_resolve_by_name};
 use crate::prelocking::{self, Prelocked};
+use crate::xa::in_xa;
 use binlog::gtid_mode;
+use binlog::rpl_filter::db_ok;
 use binlog::session_log::{self, SessionLog};
 use binlog_event::gtid::GtidSpecification;
 use errors::*;
 use handler::*;
 use parser::{CreateTableDefinition, PtCreateTableOption, Statement, TableType};
 use query::Resolver;
-use session::{GLOBAL, Reported, Severity, Slot, Sqlcom, Thd};
+use session::{GLOBAL, Reported, Severity, Slot, Sqlcom, Thd, my_micro_time};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// `binlog_format`
 const BINLOG_FORMAT_MIXED: u64 = 0;
 pub(crate) const BINLOG_FORMAT_STMT: u64 = 1;
+const BINLOG_FORMAT_ROW: u64 = 2;
 
 /// `binlog_unsafe_warning_flags`: told when the text is written.
 #[derive(Default)]
@@ -54,13 +58,116 @@ const BINLOG_STMT_UNSAFE_ERRCODE: [u32; 26] = [
     ER_CREATE_SELECT_WITH_GIPK_DISALLOWED_IN_SBR,
 ];
 
-// The bits that the tables of a statement bring, where the parser has not
+// The bits that no parser sets
 const UNSAFE_SYSTEM_TABLE: u32 = 1 << 1;
+const UNSAFE_AUTOINC_COLUMNS: u32 = 1 << 2;
 const UNSAFE_NONTRANS_AFTER_TRANS: u32 = 1 << 6;
 const UNSAFE_MIXED_STATEMENT: u32 = 1 << 8;
+const UNSAFE_INSERT_IGNORE_SELECT: u32 = 1 << 9;
+const UNSAFE_INSERT_SELECT_UPDATE: u32 = 1 << 10;
 const UNSAFE_WRITE_AUTOINC_SELECT: u32 = 1 << 11;
+const UNSAFE_REPLACE_SELECT: u32 = 1 << 12;
+pub(crate) const UNSAFE_CREATE_IGNORE_SELECT: u32 = 1 << 13;
+pub(crate) const UNSAFE_CREATE_REPLACE_SELECT: u32 = 1 << 14;
+pub(crate) const UNSAFE_CREATE_SELECT_AUTOINC: u32 = 1 << 15;
+const UNSAFE_UPDATE_IGNORE: u32 = 1 << 16;
 const UNSAFE_INSERT_TWO_KEYS: u32 = 1 << 17;
 const UNSAFE_AUTOINC_NOT_FIRST: u32 = 1 << 18;
+const UNSAFE_FULLTEXT_PLUGIN: u32 = 1 << 19;
+const UNSAFE_XA: u32 = 1 << 22;
+const UNSAFE_ACL_TABLE_READ: u32 = 1 << 24;
+
+// `enum_stmt_accessed_table`, as bits
+const READS_TRANS: u32 = 1;
+const READS_NON_TRANS: u32 = 1 << 1;
+const READS_TEMP_TRANS: u32 = 1 << 2;
+const READS_TEMP_NON_TRANS: u32 = 1 << 3;
+const WRITES_TRANS: u32 = 1 << 4;
+const WRITES_NON_TRANS: u32 = 1 << 5;
+const WRITES_TEMP_TRANS: u32 = 1 << 6;
+const WRITES_TEMP_NON_TRANS: u32 = 1 << 7;
+
+/// When two kinds of access make a statement unsafe: with `binlog_direct_non_transactional_updates` and without it, and whether only after the
+/// transaction has something in the log. `binlog_unsafe_map_init`
+const UNSAFE_PAIRS: [(u32, u32, [bool; 2], bool); 13] = [
+    (WRITES_TRANS, WRITES_NON_TRANS, [true, true], false),
+    (WRITES_TRANS, READS_NON_TRANS, [true, true], false),
+    (WRITES_NON_TRANS, WRITES_TEMP_TRANS, [true, true], false),
+    (WRITES_TEMP_TRANS, READS_NON_TRANS, [true, true], false),
+    (WRITES_TRANS, WRITES_TEMP_NON_TRANS, [true, false], false),
+    (WRITES_TRANS, READS_TEMP_NON_TRANS, [true, false], false),
+    (WRITES_TEMP_TRANS, WRITES_TEMP_NON_TRANS, [true, false], false),
+    (WRITES_TEMP_TRANS, READS_TEMP_NON_TRANS, [true, false], false),
+    (WRITES_NON_TRANS, READS_TRANS, [true, true], true),
+    (WRITES_NON_TRANS, READS_TEMP_TRANS, [true, true], true),
+    (WRITES_TEMP_NON_TRANS, READS_TRANS, [true, false], true),
+    (WRITES_TEMP_NON_TRANS, READS_TEMP_TRANS, [true, false], true),
+    (WRITES_TEMP_NON_TRANS, READS_NON_TRANS, [false, true], true),
+];
+
+/// `is_mixed_stmt_unsafe`
+fn is_mixed_stmt_unsafe(accessed: u32, multi: bool, direct: bool, trx_cache_used: bool, tx_isolation: u64) -> bool {
+    const ISO_REPEATABLE_READ: u64 = 2;
+    let has = |bits: u32| accessed & bits == bits;
+    let pairs = UNSAFE_PAIRS.iter();
+    multi
+        && pairs
+            .filter(|(a, b, ..)| has(a | b))
+            .any(|&(_, _, with_direct, after_trx)| with_direct[usize::from(!direct)] && (trx_cache_used || !after_trx))
+        || tx_isolation < ISO_REPEATABLE_READ
+            && accessed & (WRITES_NON_TRANS | WRITES_TEMP_NON_TRANS) != 0
+            && has(READS_TRANS)
+}
+
+/// `Engine_combination_tracker`: the first engine that the transaction has written to, with the table, until the warning about a second one
+#[derive(Default)]
+pub(crate) struct KnownEngine(Option<[String; 3]>, bool);
+
+impl Slot for KnownEngine {}
+
+/// `check_and_emit_warning_for_non_composable_engines`
+fn warn_of_non_composable_engines(r: &mut Resolver) {
+    static LAST_WARNING: AtomicU64 = AtomicU64::new(0);
+    const PERIOD: u64 = 120;
+    for &t in &r.lex.query_tables {
+        let Some(table) = r.tables.tables[t.0 as usize].as_deref() else {
+            return;
+        };
+        if table.lock_type < ThrLockType::WriteAllowWrite || r.thd.slot::<KnownEngine>().1 {
+            return;
+        }
+        let engine = table.file.table_type().to_owned();
+        if ["PERFORMANCE_SCHEMA", "TempTable"].contains(&&*engine) {
+            continue;
+        }
+        let here = [engine, table.share.db.clone(), table.share.table_name.clone()];
+        let KnownEngine(known, warned) = r.thd.slot::<KnownEngine>();
+        let Some(first) = known else {
+            *known = Some(here);
+            continue;
+        };
+        let composable = [["MyISAM", "MRG_MYISAM"], ["InnoDB", "BLACKHOLE"]];
+        let together = composable.iter().any(|pair| pair.contains(&&*here[0]) && pair.contains(&&*first[0]));
+        if here[0] == first[0] || together {
+            continue;
+        }
+        *warned = true;
+        let first = first.clone();
+        let args = [&here[0], &first[0], &here[0], &here[1], &here[2], &first[0], &first[1], &first[2]];
+        if r.thd.system_thread == session::ThreadType::NonSystem {
+            let args = args.map(|a| a.into());
+            r.thd
+                .push_warning(Severity::Warning, ER_DEPRECATE_NON_COMPOSABLE_MULTIPLE_ENGINE, &args);
+        }
+        let now = my_micro_time() / 1_000_000;
+        if now.saturating_sub(LAST_WARNING.load(Relaxed)) >= PERIOD {
+            LAST_WARNING.store(now, Relaxed);
+            let [a, b, c, d, e, f, g, h] = args;
+            let code = ER_LOG_DEPRECATE_NON_COMPOSABLE_MULTIPLE_ENGINE;
+            error_log::log_err!(error_log::WARNING_LEVEL, code, a, b, c, d, e, f, g, h);
+        }
+    }
+}
 
 /// What the tables of the statement say
 #[derive(Default)]
@@ -70,30 +177,108 @@ struct Seen {
     writes_trans: bool,
     writes_non_trans: bool,
     non_trans_are_tmp: bool,
-    reads_non_trans: bool,
-    reads_trans: bool,
-    reads_tmp: bool,
+    /// `stmt_accessed_table_flag`
+    accessed: u32,
+    /// `sql_command` is CREATE TABLE, whose new table is not read.
+    creates: bool,
     not_replicated: u32,
     replicated: u32,
 }
 
+impl Seen {
+    /// One table that the log knows; gives what makes the statement unsafe.
+    fn note(&mut self, table: &Table, on_duplicate_update: bool) -> u32 {
+        self.replicated += 1;
+        let mut flags = 0;
+        let engine = table.state.cached_table_flags;
+        let trans = engine & HA_NO_TRANSACTIONS == 0;
+        let tmp = table.share.tmp_table != TmpTableType::NoTmpTable;
+        let kind = |bits: [u32; 4]| bits[usize::from(tmp) * 2 + usize::from(!trans)];
+        let writes = table.lock_type >= ThrLockType::WriteAllowWrite;
+        if writes {
+            self.writes = true;
+            self.accessed |= kind([WRITES_TRANS, WRITES_NON_TRANS, WRITES_TEMP_TRANS, WRITES_TEMP_NON_TRANS]);
+            self.writes_trans |= trans;
+            self.writes_non_trans |= !trans;
+            self.non_trans_are_tmp &= trans || tmp;
+            self.write_all &= engine;
+            // HA_NOSAME
+            let unique = table.share.keys.iter().filter(|k| k.flags & 1 != 0).count();
+            if on_duplicate_update && unique > 1 {
+                flags |= UNSAFE_INSERT_TWO_KEYS;
+            }
+            if table.share.keys.iter().any(|k| k.parser_name.is_some()) {
+                flags |= UNSAFE_FULLTEXT_PLUGIN;
+            }
+        }
+        if !(self.creates && writes) {
+            self.accessed |= kind([READS_TRANS, READS_NON_TRANS, READS_TEMP_TRANS, READS_TEMP_NON_TRANS]);
+        }
+        flags
+    }
+}
+
+/// What makes the statement unsafe by its kind and by the keys of its tables, but for the format ROW
+fn unsafe_by_statement<'a>(
+    lex: &query::Lex,
+    own: impl Iterator<Item = &'a Table> + Clone,
+    others: impl Iterator<Item = &'a Table>,
+) -> u32 {
+    let mut flags = match lex.sql_command {
+        Sqlcom::InsertSelect if lex.ignore => UNSAFE_INSERT_IGNORE_SELECT,
+        Sqlcom::InsertSelect if lex.on_duplicate_update => UNSAFE_INSERT_SELECT_UPDATE,
+        Sqlcom::ReplaceSelect => UNSAFE_REPLACE_SELECT,
+        Sqlcom::Update if lex.ignore => UNSAFE_UPDATE_IGNORE,
+        _ => 0,
+    };
+    let writes = |t: &&Table| t.lock_type >= ThrLockType::WriteAllowWrite;
+    let counts = |t: &Table| t.share.found_next_number_field.is_some();
+    let all = own.clone();
+    if all.clone().any(|t| t.lock_type <= ThrLockType::ReadNoInsert) && all.filter(writes).any(counts) {
+        flags |= UNSAFE_WRITE_AUTOINC_SELECT;
+    }
+    if own.filter(writes).any(|t| counts(t) && t.share.next_number_keypart != 0) {
+        flags |= UNSAFE_AUTOINC_NOT_FIRST;
+    }
+    if others.filter(writes).any(counts) {
+        flags |= UNSAFE_AUTOINC_COLUMNS;
+    }
+    let reads_accounts = lex.query_tables.iter().map(|&t| &lex[t]).any(|t| {
+        t.lock_type == ThrLockType::ReadDefault
+            && *t.db == *b"mysql"
+            && crate::auth::is_acl_table(&String::from_utf8_lossy(&t.table_name))
+    });
+    if reads_accounts {
+        flags |= UNSAFE_ACL_TABLE_READ;
+    }
+    flags
+}
+
 /// `decide_logging_format`, when the tables are locked
 pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Result<(), Reported> {
-    if !session_log::logs(r.thd) {
+    warn_of_non_composable_engines(r);
+    let format = r.thd.variables.binlog_format;
+    if !session_log::logs(r.thd) || format == BINLOG_FORMAT_STMT && !db_ok(r.thd.db().map(|db| &db[..])) {
         return Ok(());
     }
     let sql_command = r.lex.sql_command;
-    let format = r.thd.variables.binlog_format;
-    let has_query = matches!(sql_command, Sqlcom::InsertSelect | Sqlcom::ReplaceSelect);
+    let creates = sql_command == Sqlcom::CreateTable;
+    let on_duplicate_update = sql_command == Sqlcom::Insert && r.lex.on_duplicate_update;
     let mut flags = r.lex.binlog_stmt_flags;
     let mut seen = Seen {
         write_all: HA_BINLOG_ROW_CAPABLE | HA_BINLOG_STMT_CAPABLE,
         non_trans_are_tmp: true,
+        creates,
         ..Seen::default()
     };
-    let mut write_tables = Vec::new();
     let own = r.tables.tables.iter().flatten().map(|t| &**t);
-    for table in own.chain(prelocking::tables_to_lock(prelocked).map(|(_, table)| &**table)) {
+    let others = || prelocking::tables_to_lock(prelocked).map(|(_, table)| &**table);
+    if format != BINLOG_FORMAT_ROW {
+        flags |= unsafe_by_statement(r.lex, own.clone(), others());
+    }
+    let mut write_tables = Vec::new();
+    let mut blackholes: Vec<&str> = Vec::new();
+    for table in own.chain(others()) {
         let writes = table.lock_type >= ThrLockType::WriteAllowWrite;
         if table.no_replicate && table.share.tmp_table == TmpTableType::NoTmpTable {
             flags |= UNSAFE_SYSTEM_TABLE;
@@ -102,58 +287,38 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
                 continue;
             }
         }
-        seen.replicated += 1;
-        let engine = table.state.cached_table_flags;
-        let trans = engine & HA_NO_TRANSACTIONS == 0;
-        let tmp = table.share.tmp_table != TmpTableType::NoTmpTable;
-        if !writes {
-            seen.reads_trans |= trans;
-            seen.reads_non_trans |= !trans;
-            seen.reads_tmp |= tmp;
-            continue;
+        flags |= seen.note(table, on_duplicate_update);
+        if writes && table.share.tmp_table == TmpTableType::NoTmpTable {
+            let trans = table.state.cached_table_flags & HA_NO_TRANSACTIONS == 0;
+            write_tables.push((table.share.clone(), trans || creates));
         }
-        seen.writes = true;
-        seen.writes_trans |= trans;
-        seen.writes_non_trans |= !trans;
-        seen.non_trans_are_tmp &= trans || tmp;
-        seen.write_all &= engine;
-        let auto_increment = table.share.found_next_number_field.is_some();
-        if format != 2 && auto_increment {
-            if has_query {
-                flags |= UNSAFE_WRITE_AUTOINC_SELECT;
-            }
-            if table.share.next_number_keypart != 0 {
-                flags |= UNSAFE_AUTOINC_NOT_FIRST;
-            }
-        }
-        // HA_NOSAME
-        let unique = table.share.keys.iter().filter(|k| k.flags & 1 != 0).count();
-        if sql_command == Sqlcom::Insert && r.lex.on_duplicate_update && unique > 1 {
-            flags |= UNSAFE_INSERT_TWO_KEYS;
-        }
-        if !tmp {
-            write_tables.push((table.share.clone(), trans || sql_command == Sqlcom::CreateTable));
+        if writes && table.file.table_type() == "BLACKHOLE" {
+            blackholes.push(&table.share.table_name);
         }
     }
+    let blackholes = blackholes.join(",") + ".";
+    let in_xa = in_xa(r.thd);
     let thd = &mut *r.thd;
-    let multi = sql_command != Sqlcom::CreateTable && thd.in_multi_stmt_transaction_mode();
-    let trans_table = multi && session_log::has_updated_trans_table(thd);
+    let multi = !creates && thd.in_multi_stmt_transaction_mode();
+    let trans_table = session_log::has_updated_trans_table(thd);
     let direct = thd.variables.binlog_direct_non_transactional_updates;
-    if multi && !direct {
-        // `binlog_unsafe_map`: a table without transactions is read or written beside one with them.
-        let mixed = seen.writes_non_trans && (seen.writes_trans || seen.reads_trans)
-            || seen.writes_trans && seen.reads_non_trans && trans_table;
-        if mixed {
-            flags |= UNSAFE_MIXED_STATEMENT;
-        } else if trans_table && seen.writes_non_trans {
-            flags |= UNSAFE_NONTRANS_AFTER_TRANS;
-        }
+    if is_mixed_stmt_unsafe(seen.accessed, multi, direct, trans_table, thd.tx_isolation) {
+        flags |= UNSAFE_MIXED_STATEMENT;
+    } else if multi && trans_table && !direct && seen.accessed & WRITES_NON_TRANS != 0 {
+        flags |= UNSAFE_NONTRANS_AFTER_TRANS;
+    }
+    if seen.writes && in_xa {
+        flags |= UNSAFE_XA;
     }
     let can_be_statement = seen.write_all & HA_BINLOG_STMT_CAPABLE != 0;
     let can_be_rows = seen.write_all & HA_BINLOG_ROW_CAPABLE != 0;
+    let reads_tmp = seen.accessed & (READS_TEMP_TRANS | READS_TEMP_NON_TRANS) != 0;
     let rows = match format {
         _ if !can_be_rows && !can_be_statement => {
             return Err(thd.my_error(ER_BINLOG_ROW_ENGINE_AND_STMT_ENGINE, &[]));
+        }
+        BINLOG_FORMAT_ROW if !can_be_rows => {
+            return Err(thd.my_error(ER_BINLOG_ROW_MODE_AND_STMT_ENGINE, &[]));
         }
         BINLOG_FORMAT_STMT => {
             if !can_be_statement && seen.writes {
@@ -161,7 +326,7 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
             }
             false
         }
-        BINLOG_FORMAT_MIXED => can_be_rows && (flags != 0 || !can_be_statement || seen.reads_tmp),
+        BINLOG_FORMAT_MIXED => can_be_rows && (flags != 0 || !can_be_statement || reads_tmp),
         _ => true,
     };
     if !rows && seen.writes {
@@ -177,6 +342,16 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
             ER_RPL_GTID_UNSAFE_STMT_ON_NON_TRANS_TABLE,
         );
         handle_gtid_consistency_violation(thd, codes)?;
+    }
+    if format == BINLOG_FORMAT_ROW && blackholes.len() > 1 {
+        let what = match sql_command {
+            Sqlcom::Update | Sqlcom::UpdateMulti => Some("UPDATE"),
+            Sqlcom::Delete | Sqlcom::DeleteMulti => Some("DELETE"),
+            _ => None,
+        };
+        if let Some(what) = what {
+            thd.push_warning(Severity::Warning, WARN_ON_BLOCKHOLE_IN_RBR, &[what.into(), (&blackholes).into()]);
+        }
     }
     let mut dbs: Vec<Vec<u8>> = Vec::new();
     if seen.writes && !rows {
