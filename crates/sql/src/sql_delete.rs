@@ -9,7 +9,7 @@ use crate::sql_insert::end_scans;
 use crate::sql_select::SqlCmdDml;
 use crate::sql_trigger::{has_triggers, mark_fields, process_triggers};
 use crate::thread_tables::{partition_names, unique_table, update_non_unique_table_error};
-use binlog::session_log::mark_row_image;
+use binlog::session_log::{logs_rows, mark_row_image};
 use dd::{EnumActionTiming, EnumEventType};
 use errors::*;
 use handler::*;
@@ -253,8 +253,8 @@ impl SqlCmdDml for SqlCmdDelete {
         let leaves = &r.lex[r.lex.current()].leaf_tables;
         let table = leaves.iter().copied().find(|&t| r.lex[t].deleted);
         let table = table.expect("the statement names it");
-        let has_triggers = has_triggers(&r.tables[table].share, EnumEventType::Delete);
-        r.plan_modification(table, ModType::Delete, has_triggers).map(Some)
+        let row_by_row = has_triggers(&r.tables[table].share, EnumEventType::Delete) || logs_rows(r.thd);
+        r.plan_modification(table, ModType::Delete, row_by_row).map(Some)
     }
 
     fn changed_tables(&self, r: &Resolver) -> Option<Vec<(TableId, bool)>> {
@@ -270,6 +270,11 @@ impl SqlCmdDml for SqlCmdDelete {
             return delete_from_tables(r);
         };
         let table = plan.table;
+        if plan.is_done {
+            note_modified(r.thd, &r.tables[table], plan.examined_rows);
+            r.thd.my_ok(plan.examined_rows, 0, b"");
+            return Ok(());
+        }
         let plan = SingleTablePlan::from(&plan);
         if r.lex.ignore {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);

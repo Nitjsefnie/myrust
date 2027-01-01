@@ -270,19 +270,19 @@ insert into w values (1,1),(1,2),(2,2),(3,3)	OK 4 0 0 'Records: 4  Duplicates: 0
 delete from t	OK 6 0 0 ''
 insert into t(id,a,b) values (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,''),(5,null,'e'),(6,3,'f')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
 update t, u set t.a=u.a+10, u.c='up' where t.id=u.id	OK 5 0 0 'Rows matched: 5  Changed: 5  Warnings: 0'
-select id,a,b from t	('6','3','f')('5',NULL,'e')('4','2','')('3','2','c')('2','12','b')('1','11','a')
+select id,a,b from t	('1','11','a')('2','12','b')('3','2','c')('4','2','')('5',NULL,'e')('6','3','f')
 select * from u	('1','1','up')('2','2','up')('2','3','up')('9','1','n')(NULL,'2','q')
 select row_count()	('-1')
 update t join w on t.id=w.x set t.a=w.y, w.y=t.a	OK 7 0 0 'Rows matched: 7  Changed: 7  Warnings: 0'
-select id,a from t	('6','3')('5',NULL)('4','2')('3','3')('2','2')('1','2')
-select * from w	('3','2')('2','12')('1','11')('1','11')
+select id,a from t	('1','1')('2','2')('3','3')('4','2')('5',NULL)('6','3')
+select * from w	('1','11')('1','11')('2','12')('3','2')
 update t, w set t.a=t.a+1 where t.id=w.x	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
-select id,a from t	('6','3')('5',NULL)('4','2')('3','4')('2','3')('1','3')
+select id,a from t	('1','2')('2','3')('3','4')('4','2')('5',NULL)('6','3')
 update t left join w on t.id=w.x set w.y=100, t.b=ifnull(w.x,'no')	OK 10 0 0 'Rows matched: 10  Changed: 10  Warnings: 0'
-select id,a,b from t	('6','3','no')('5',NULL,'no')('4','2','no')('3','4','3')('2','3','2')('1','3','1')
-select * from w	('3','100')('2','100')('1','100')('1','100')
+select id,a,b from t	('1','2','1')('2','3','2')('3','4','3')('4','2','no')('5',NULL,'no')('6','3','no')
+select * from w	('1','100')('1','100')('2','100')('3','100')
 update w a, w b set a.y=b.y+1, b.y=a.y+1 where a.x=b.x	OK 4 0 0 'Rows matched: 8  Changed: 4  Warnings: 0'
-select * from w	('3','101')('2','101')('1','101')('1','101')
+select * from w	('1','101')('1','101')('2','101')('3','101')
 update t,w set t.a=1 order by 1	1221 'Incorrect usage of UPDATE and ORDER BY'
 update t,w set t.a=1 limit 1	1221 'Incorrect usage of UPDATE and LIMIT'
 update t,w set x=1,a=2 where 0	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
@@ -292,29 +292,29 @@ update t, (select 7 as k) d set d.k=1	1288 'The target table d of the UPDATE is 
 update (select 1 k) d set k=2	1288 'The target table d of the UPDATE is not updatable'
 update t set a=1	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
 update t,u set t.a=2 where t.a=1 and u.id=2	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
-select id,a from t	('6','2')('5','2')('4','2')('3','2')('2','2')('1','2')
+select id,a from t	('1','2')('2','2')('3','2')('4','2')('5','2')('6','2')
 update t,w set t.id=t.id+10 where t.id=w.x	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
-select id from t	('6')('5')('4')('13')('12')('11')
+select id from t	('11')('12')('13')('4')('5')('6')
 update ignore t, w set t.id=12 where t.id>10	OK 0 0 2 'Rows matched: 3  Changed: 0  Warnings: 2'
 show warnings	('Warning','1062','Duplicate entry '12' for key 't.PRIMARY'')('Warning','1062','Duplicate entry '12' for key 't.PRIMARY'')
-select id from t	('6')('5')('4')('13')('12')('11')
+select id from t	('11')('12')('13')('4')('5')('6')
 update t, w set t.id=11 where t.id>1	1062 'Duplicate entry '11' for key 't.PRIMARY''
-select id from t	('6')('5')('4')('13')('12')('11')
+select id from t	('11')('12')('13')('4')('5')('6')
 update t natural join u set t.b='nat'	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
 select * from u	('1','1','up')('2','2','up')('2','3','up')('9','1','n')(NULL,'2','q')
 update t set b='x' where id in (select x from w where y>100)	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
 update low_priority t set b='lp' where b is not null and a=2	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
-select id,a,b from t	('6','2','lp')('5','2','lp')('4','2','lp')('13','2','lp')('12','2','lp')('11','2','lp')
+select id,a,b from t	('11','2','lp')('12','2','lp')('13','2','lp')('4','2','lp')('5','2','lp')('6','2','lp')
 set sql_safe_updates=1	OK 0 0 0 ''
 update t set a=1	1175 'You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. '
 update t set b='s' where id=11	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
-update t set b='s' limit 1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+update t set b='s' limit 1	OK 0 0 0 'Rows matched: 1  Changed: 0  Warnings: 0'
 update t,w set b='q'	1175 'You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. '
 set sql_safe_updates=0	OK 0 0 0 ''
 with q as (select 11 v) update t,q set b='cte' where id=v	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
-select id,b from t	('6','s')('5','lp')('4','lp')('13','lp')('12','lp')('11','cte')
+select id,b from t	('11','cte')('12','lp')('13','lp')('4','lp')('5','lp')('6','lp')
 with q as (select 11 v) update t set b='cte2' where id=(select v from q)	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
-select id,b from t	('6','s')('5','lp')('4','lp')('13','lp')('12','lp')('11','cte2')
+select id,b from t	('11','cte2')('12','lp')('13','lp')('4','lp')('5','lp')('6','lp')
 update t set id=last_insert_id(id+100) where id=11	OK 1 111 0 'Rows matched: 1  Changed: 1  Warnings: 0'
 select last_insert_id()	('111')
 create temporary table tt(a int, b int) engine=memory	OK 0 0 0 ''
@@ -323,7 +323,7 @@ update tt set a=b+1,b=a	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
 select * from tt	('2','2')('3','3')
 update tt x, tt y set x.a=1	1137 'Can't reopen table: 'x''
 update dml.t set dml.t.b='fq' where t.id=111	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
-select id,b from t	('6','s')('5','lp')('4','lp')('13','lp')('12','lp')('111','fq')
+select id,b from t	('111','fq')('12','lp')('13','lp')('4','lp')('5','lp')('6','lp')
 update t as z set z.b='al', b='al2' where z.id=111	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
 update t as z set t.b='al'	1054 'Unknown column 't.b' in 'field list''
 update t set a=1/0	1365 'Division by 0'
