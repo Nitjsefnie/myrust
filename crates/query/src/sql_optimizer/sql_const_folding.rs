@@ -13,8 +13,8 @@ use mysys::my_decimal::*;
 use mysys::my_time::*;
 use mysys::sql_time::{actual_decimals, datetime_with_no_zero_in_date_to_timeval, max_fraction};
 use mysys::tztime::TimeZone;
-use session::Reported;
 use session::sql_time::{convert_time_zone_displacement, datetime_conversion_flags, str_to_datetime};
+use session::{Reported, STACK_MIN_SIZE};
 use std::cmp::Ordering;
 use strings::SqlString;
 
@@ -572,6 +572,7 @@ impl Optimizer<'_, '_> {
         mut cond: ItemId,
         manifest_result: bool,
     ) -> Result<(Option<ItemId>, CondResult), Reported> {
+        self.r.thd.check_stack_overrun(2 * STACK_MIN_SIZE)?;
         let op = match self.kind(cond) {
             ItemKind::Cond(_) => return self.fold_arguments(cond),
             ItemKind::Func(f) => f.imp.functype(),

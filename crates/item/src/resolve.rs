@@ -5,7 +5,7 @@
 
 use crate::*;
 use handler::{FieldKind, FieldType, ItemResult};
-use session::Reported;
+use session::{Reported, STACK_MIN_SIZE};
 use std::sync::Arc;
 use strings::*;
 
@@ -163,6 +163,7 @@ impl ResolveContext<'_> {
 
     /// `Item_row::fix_fields`. Whether a constant row holds a NULL is asked where it matters (`null_inside`).
     fn fix_row(&mut self, id: ItemId) -> Result<(), Reported> {
+        self.thd.check_stack_overrun(4 * STACK_MIN_SIZE)?;
         let mut nullable = false;
         let mut types_assigned = true;
         for (i, mut child) in self.items.children(id).into_iter().enumerate() {
@@ -308,6 +309,7 @@ impl ResolveContext<'_> {
 
     /// `Item_cond::fix_fields`. A condition of the same kind among the operands is taken apart: `(a AND b) AND c` has three.
     fn fix_cond(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        self.thd.check_stack_overrun(STACK_MIN_SIZE)?;
         let ItemKind::Cond(cond) = &mut self.items[*id].kind else {
             unreachable!("the caller looked");
         };
@@ -369,6 +371,7 @@ impl ResolveContext<'_> {
 
     /// `Item_func::fix_fields`
     fn fix_func(&mut self, id: &mut ItemId) -> Result<(), Reported> {
+        self.thd.check_stack_overrun(2 * STACK_MIN_SIZE)?;
         let me_id = *id;
         let replacement = self.with_func(*id, |cx, me, func| {
             for i in func.imp.condition_args() {

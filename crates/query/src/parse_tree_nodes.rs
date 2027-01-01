@@ -19,7 +19,7 @@ use parser::{
     TableReference, TableReferenceKind,
 };
 use session::query_options::*;
-use session::{GLOBAL, Reported, Severity, Sqlcom};
+use session::{GLOBAL, Reported, STACK_MIN_SIZE, Severity, Sqlcom};
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 const MAX_SELECT_NESTING: i32 = 62;
@@ -557,6 +557,7 @@ impl Resolver<'_> {
 
     /// `PT_query_expression_body::contextualize`
     pub fn contextualize_query(&mut self, pc: &mut ParseContext, body: QueryExpressionBody) -> Result<(), Reported> {
+        self.thd.check_stack_overrun(STACK_MIN_SIZE)?;
         let PtQueryExpressionBody { kind, .. } = body.into_inner();
         match kind {
             QueryExpressionBodyKind::QuerySpecification(block) | QueryExpressionBodyKind::ExplicitTable(block) => {
@@ -1172,6 +1173,7 @@ impl Resolver<'_> {
 
     /// `PT_table_reference::contextualize`: gives the table or the join.
     pub fn contextualize_table(&mut self, pc: &mut ParseContext, table: TableReference) -> Result<TableId, Reported> {
+        self.thd.check_stack_overrun(STACK_MIN_SIZE)?;
         let PtTableReference { kind, .. } = table.into_inner();
         match kind {
             TableReferenceKind::TableFactorTableIdent(node) => self.contextualize_table_ident(pc, node),

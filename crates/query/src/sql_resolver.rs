@@ -16,7 +16,7 @@ use errors::*;
 use handler::FieldType;
 use item::*;
 use parser::IndexHintType;
-use session::{Reported, Severity};
+use session::{Reported, STACK_MIN_SIZE, Severity};
 
 pub const DEFAULT_WHERE: &str = "field list";
 
@@ -1176,6 +1176,7 @@ impl Resolver<'_> {
 
     /// `Item_subselect::fix_fields` and that of its subclasses.
     pub(crate) fn fix_subselect(&mut self, item: &mut ItemId) -> Result<(), Reported> {
+        self.thd.check_stack_overrun(STACK_MIN_SIZE)?;
         let id = *item;
         let ItemKind::Subselect(s) = &self.items[id].kind else {
             unreachable!("the caller looked");

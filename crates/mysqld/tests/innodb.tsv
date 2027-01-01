@@ -932,6 +932,23 @@
 1: SELECT * FROM rm WHERE a IN (1,2,3,4,5,6) AND b IN (1,2,3,4,5,6) AND c IN (1,2,3,4,5,6) AND d IN (1,2)	('1','1','1','1')('2','2','2','2')
 1: SHOW WARNINGS	no rows
 1: DROP TABLE rm	OK 0 0 0 ''
+== an expression of many levels
+1: SET @s = CONCAT('SELECT 1', REPEAT('+1', 1999))	OK 0 0 0 ''
+1: PREPARE s FROM @s	OK 0 0 0 'Statement prepared'
+1: EXECUTE s	('2000')
+1: DEALLOCATE PREPARE s	OK 0 0 0 ''
+1: CREATE TABLE deep (a INT PRIMARY KEY, b INT, KEY(b))	OK 0 0 0 ''
+1: INSERT INTO deep VALUES (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SET @s = CONCAT('SELECT * FROM deep WHERE b = a', REPEAT('+1', 700), ' - 700')	OK 0 0 0 ''
+1: PREPARE s FROM @s	OK 0 0 0 'Statement prepared'
+1: EXECUTE s	('1','1')('2','2')
+1: SET @s = CONCAT('SELECT * FROM deep WHERE ', REPEAT('NOT (a = 1 AND ', 500), 'b = 1', REPEAT(')', 500))	OK 0 0 0 ''
+1: PREPARE s FROM @s	OK 0 0 0 'Statement prepared'
+1: EXECUTE s	('1','1')('2','2')
+1: SET @s = CONCAT('SELECT LENGTH(', REPEAT('CONCAT(b,', 1500), '1', REPEAT(')', 1500), ') FROM deep GROUP BY b')	OK 0 0 0 ''
+1: PREPARE s FROM @s	OK 0 0 0 'Statement prepared'
+1: EXECUTE s	('1501')('1501')
+1: DROP TABLE deep	OK 0 0 0 ''
 == a PRIMARY KEY on the beginning of a column
 1: CREATE TABLE pp (message TEXT NOT NULL, PRIMARY KEY (message(100)))	OK 0 0 0 ''
 1: INSERT INTO pp VALUES ('a'),('b')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'

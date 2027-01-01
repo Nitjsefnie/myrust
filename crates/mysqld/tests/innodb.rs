@@ -267,6 +267,14 @@ fn sessions_end_as_on_mysql() {
         }
     }
     drop(sessions);
+    // Its text says how much of the stack was used.
+    let mut client = Client::connect(&socket);
+    client.run("SET @s = CONCAT('SELECT 1', REPEAT('+1', 50000))");
+    assert!(
+        client.run("PREPARE s FROM @s").starts_with("1436 "),
+        "a stack that is too small"
+    );
+    assert_eq!(client.run("SELECT 1"), "('1')");
     assert!(
         wrong.is_empty(),
         "{} differ:\n{}",

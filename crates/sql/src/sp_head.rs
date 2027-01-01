@@ -105,7 +105,7 @@ impl SpHead {
         rctx: &mut SpRcontext,
         merge_da_on_success: bool,
     ) -> Result<(), Reported> {
-        self.check_stack_overrun(thd)?;
+        thd.check_stack_overrun(8 * session::STACK_MIN_SIZE)?;
         let caller_db = thd.db().cloned();
         let changes_db = !self.db.is_empty() && caller_db.as_deref() != Some(self.db.as_bytes());
         if changes_db {
@@ -185,21 +185,6 @@ impl SpHead {
             thd.check_killed()?;
         }
         Ok(())
-    }
-
-    /// `check_stack_overrun`
-    fn check_stack_overrun(&self, thd: &mut Thd) -> Result<(), Reported> {
-        /// `STACK_MIN_SIZE`, eight times.
-        const NEEDED: usize = 8 * 20 * 1024;
-        let Some(used) = session::stack_overrun(NEEDED) else {
-            return Ok(());
-        };
-        let size = session::GLOBAL.thread_stack.get();
-        let args = [(used as u64).into(), size.into(), (NEEDED as u64).into()];
-        let error = thd.my_error(ER_STACK_OVERRUN_NEED_MORE, &args);
-        // No handler of the programs below catches it.
-        thd.is_fatal_error = true;
-        Err(error)
     }
 
     /// Whose program it is.

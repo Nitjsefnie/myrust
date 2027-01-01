@@ -24,7 +24,7 @@ use parser::{
     PtExpr, PtExprKind, PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
 use session::set_var::{SystemVariableRef, VarType};
-use session::{Reported, Sqlcom};
+use session::{Reported, STACK_MIN_SIZE, Sqlcom};
 use strings::{CharsetInfo, SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
 
 impl Lex {
@@ -225,6 +225,7 @@ impl Resolver<'_> {
     /// `Item::itemize`
     pub fn itemize(&mut self, pc: &mut ParseContext, expr: Expr) -> Result<ItemId, Reported> {
         use ParsingContext::*;
+        self.thd.check_stack_overrun(STACK_MIN_SIZE)?;
         let PtExpr { pos, kind } = expr.into_inner();
         if matches!(
             self.lex[pc.select].parsing_place,

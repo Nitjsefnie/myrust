@@ -10,7 +10,7 @@ use super::{CondEqual, Optimizer};
 use handler::{FieldType, ItemResult, ZEROFILL_FLAG};
 use item::item_cmpfunc::{ItemFuncComparison, ItemFuncIn, ItemFuncTrigCond, ItemMultiEq, TrigType};
 use item::*;
-use session::Reported;
+use session::{Reported, STACK_MIN_SIZE};
 
 /// `Item::cond_result`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -367,6 +367,7 @@ impl Optimizer<'_, '_> {
 
     /// `build_equal_items_for_cond`
     fn build_equal_items_for_cond(&mut self, cond: ItemId, mut inherited: Option<usize>) -> Result<ItemId, Reported> {
+        self.r.thd.check_stack_overrun(STACK_MIN_SIZE)?;
         if let Some((is_and, mut list)) = self.cond_list(cond) {
             let level = self.new_level(inherited);
             if is_and {
