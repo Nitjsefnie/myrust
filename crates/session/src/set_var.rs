@@ -309,7 +309,7 @@ impl SetVar {
                 _ => return Err(Refusal::WrongValue),
             },
             Kind::TimeZone() => match &self.value {
-                SetValue::Str(s) => match hooks::my_tz_find(thd, s) {
+                SetValue::Str(s) => match hooks::my_tz_find(s) {
                     Some(name) => Value::Str(name),
                     None => {
                         let text = err_conv_string(s);

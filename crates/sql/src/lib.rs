@@ -68,6 +68,7 @@ pub mod table;
 mod table_generators;
 mod thread_tables;
 pub mod transaction;
+pub mod tztime;
 pub mod value_generator;
 mod xa;
 

@@ -2,12 +2,12 @@
 // Ported from MySQL 9.7.4, sql/tztime.cc, sql/time_zone_common.cc and sql/tzfile.h. The arithmetic of zones in it was in the public domain
 // (ftp://elsie.nci.nih.gov/pub).
 
-//! Time zones, except reading them from the tables `mysql.time_zone…`: who does that gives them to [`add_time_zone`].
+//! Time zones, except reading them from the tables `mysql.time_zone…`, which a [`Loader`] does.
 
 use crate::my_systime::localtime_r;
 use crate::my_time::*;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 const EPOCH_YEAR: i64 = 1970;
 const MON_STARTS: [[i64; 12]; 2] = [
@@ -384,17 +384,15 @@ pub fn str_to_offset(s: &[u8]) -> Option<i64> {
 /// `tz_names`: the zones that have been read from the tables, by their names in small letters.
 static TZ_NAMES: RwLock<Option<HashMap<Vec<u8>, Arc<TimeZone>>>> = RwLock::new(None);
 
-/// Makes a zone of the tables known to [`my_tz_find`].
-pub fn add_time_zone(name: &[u8], info: TimeZoneInfo) -> Arc<TimeZone> {
-    let tz = Arc::new(TimeZone::Db(name.into(), info));
-    let mut names = TZ_NAMES.write().unwrap_or_else(|e| e.into_inner());
-    names
-        .get_or_insert_default()
-        .insert(name.to_ascii_lowercase(), tz.clone());
-    tz
+/// Who reads a zone from the tables.
+pub type Loader = fn(&[u8]) -> Option<TimeZoneInfo>;
+static LOADER: OnceLock<Loader> = OnceLock::new();
+
+pub fn set_loader(loader: Loader) {
+    let _ = LOADER.set(loader);
 }
 
-/// `my_tz_find`: `SYSTEM`, an offset, or a zone that has been read.
+/// `my_tz_find`: `SYSTEM`, an offset, or a zone of the tables.
 pub fn my_tz_find(name: &[u8]) -> Option<Arc<TimeZone>> {
     if let Some(offset) = str_to_offset(name) {
         return Some(Arc::new(TimeZone::Offset(offset)));
@@ -402,6 +400,17 @@ pub fn my_tz_find(name: &[u8]) -> Option<Arc<TimeZone>> {
     if name.eq_ignore_ascii_case(b"SYSTEM") {
         return Some(Arc::new(TimeZone::System));
     }
-    let names = TZ_NAMES.read().unwrap_or_else(|e| e.into_inner());
-    names.as_ref()?.get(&name.to_ascii_lowercase()).cloned()
+    if name.is_empty() {
+        return None;
+    }
+    let key = name.to_ascii_lowercase();
+    let known = TZ_NAMES.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(tz) = known.as_ref().and_then(|names| names.get(&key)) {
+        return Some(tz.clone());
+    }
+    drop(known);
+    let info = LOADER.get()?(name)?;
+    let mut names = TZ_NAMES.write().unwrap_or_else(|e| e.into_inner());
+    let new = || Arc::new(TimeZone::Db(name.into(), info));
+    Some(names.get_or_insert_default().entry(key).or_insert_with(new).clone())
 }

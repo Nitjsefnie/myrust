@@ -32,7 +32,6 @@ pub type CheckFn = fn(&mut Thd, &mut SetVar) -> Checked;
 pub type UpdateFn = fn(&mut Thd, &SetVar, VarType) -> Result<(), Reported>;
 pub type PreUpdateFn = fn(&mut Thd, &SetVar) -> Result<(), Reported>;
 pub type ReadFn = fn(&mut Thd, bool) -> Value;
-pub type TimeZoneFn = fn(&mut Thd, &[u8]) -> Option<Str>;
 
 /// `LOCK_global_system_variables`: held while a global value is set and its update function runs.
 pub static LOCK_GLOBAL_SYSTEM_VARIABLES: Mutex<()> = Mutex::new(());
@@ -48,8 +47,6 @@ struct Hooks {
     read: HashMap<&'static str, ReadFn>,
     /// What comes before the value is stored, and can keep it from being so.
     pre_update: HashMap<&'static str, PreUpdateFn>,
-    /// Named time zones, from the tables in `mysql`: the canonical name, if there is one.
-    time_zones: Option<TimeZoneFn>,
 }
 
 static HOOKS: RwLock<Option<Hooks>> = RwLock::new(None);
@@ -88,10 +85,6 @@ pub fn register_read(name: &'static str, f: ReadFn) {
     with_hooks(|h| {
         h.read.insert(name, f);
     });
-}
-
-pub fn register_time_zones(f: TimeZoneFn) {
-    with_hooks(|h| h.time_zones = Some(f));
 }
 
 /// The functions of `sys_vars.cc` and the plugins that no crate has brought yet.
@@ -1575,34 +1568,7 @@ pub fn resolve_engine(name: &[u8]) -> Option<&'static str> {
     ENGINES.into_iter().find(|&e| is(e) || alias == Some(e))
 }
 
-/// `str_to_offset`: seconds east of UTC, from -13:59 to +14:00.
-pub fn str_to_offset(text: &[u8]) -> Option<i32> {
-    let (sign, rest) = text.split_first()?;
-    let east = match sign {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let colon = rest.iter().position(|&c| c == b':').filter(|_| text.len() >= 4)?;
-    let number = |digits: &[u8]| -> Option<i32> {
-        let all = digits.iter().all(u8::is_ascii_digit);
-        // No digits at all are 0, as in the C++.
-        let digits = if digits.is_empty() { b"0" } else { digits };
-        std::str::from_utf8(digits).ok().filter(|_| all)?.parse().ok()
-    };
-    let (hours, minutes) = (number(&rest[..colon])?, number(&rest[colon + 1..])?);
-    let offset = hours.checked_mul(60)?.checked_add(minutes)?.checked_mul(60 * east)?;
-    (minutes <= 59 && (-13 * 3600 - 59 * 60..=14 * 3600).contains(&offset)).then_some(offset)
-}
-
 /// `my_tz_find`: the name of the time zone as MySQL shows it.
-pub(crate) fn my_tz_find(thd: &mut Thd, name: &[u8]) -> Option<Str> {
-    if name.eq_ignore_ascii_case(b"SYSTEM") {
-        return Some(Str::Static("SYSTEM"));
-    }
-    if let Some(offset) = str_to_offset(name) {
-        let (sign, n) = (if offset < 0 { '-' } else { '+' }, offset.abs() / 60);
-        return Some(format!("{sign}{:02}:{:02}", n / 60, n % 60).as_bytes().into());
-    }
-    hook(|h| h.time_zones)?(thd, name)
+pub(crate) fn my_tz_find(name: &[u8]) -> Option<Str> {
+    mysys::tztime::my_tz_find(name).map(|tz| (&tz.get_name()[..]).into())
 }

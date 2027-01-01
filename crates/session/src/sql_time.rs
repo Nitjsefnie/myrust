@@ -264,7 +264,7 @@ struct TimeZoneSlot(Option<(SysStr, Arc<TimeZone>)>);
 impl Slot for TimeZoneSlot {}
 
 impl Thd {
-    /// `THD::time_zone`. Who lets `SET time_zone` take a name of the tables has given that zone to `add_time_zone`.
+    /// `THD::time_zone`
     pub fn time_zone(&mut self) -> Arc<TimeZone> {
         let name = self.variables.time_zone.clone();
         let slot = self.slot::<TimeZoneSlot>();
