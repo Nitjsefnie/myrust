@@ -401,6 +401,13 @@ pub fn set_write_tables(thd: &mut Thd, tables: Vec<(Arc<TableShare>, bool)>) {
     thd.slot::<SessionLog>().write_tables = tables;
 }
 
+/// A statement that is rows already, as a replica gets it: they come into this server's log as rows.
+pub fn log_rows_of(thd: &mut Thd, tables: Vec<(Arc<TableShare>, bool)>) {
+    let log = thd.slot::<SessionLog>();
+    log.write_tables = tables;
+    (log.row_format, log.local_stmt_filter) = (true, false);
+}
+
 /// `binlog_log_row`: a row was written, changed or deleted. `before` and `after` are places in `table.record`.
 fn log_row(thd: &mut Thd, table: &Table, before: Option<usize>, after: Option<usize>) -> Result<(), Reported> {
     if !logs(thd) || !thd.slot::<SessionLog>().row_format || !db_ok(Some(table.share.db.as_bytes())) {

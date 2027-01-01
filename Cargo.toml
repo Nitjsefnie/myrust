@@ -14,6 +14,7 @@ auth = { path = "crates/auth" }
 binlog = { path = "crates/binlog" }
 binlog_event = { path = "crates/binlog_event" }
 blackhole = { path = "crates/blackhole" }
+client = { path = "crates/client" }
 csv = { path = "crates/csv" }
 dd = { path = "crates/dd" }
 aes = "0.9"
@@ -36,6 +37,7 @@ perfschema = { path = "crates/perfschema" }
 psi = { path = "crates/psi" }
 protocol = { path = "crates/protocol" }
 query = { path = "crates/query" }
+replication = { path = "crates/replication" }
 sql = { path = "crates/sql" }
 ruzstd = "0.9.1"
 sha2 = "0.11"

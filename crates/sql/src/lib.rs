@@ -30,7 +30,9 @@ pub mod sql_cmd_ddl;
 pub mod sql_db;
 
 mod rpl_gtid_persist;
+pub mod rpl_replica;
 pub mod rpl_source;
+pub mod rpl_sys_table_access;
 mod sp;
 mod sp_check;
 mod sp_head;
@@ -83,4 +85,4 @@ pub fn init() {
 /// The statements of all sessions are answered by it.
 pub struct Sql;
 
-pub use sql_parse::execute_query;
+pub use sql_parse::{Command, execute_query, execute_query_bytes};

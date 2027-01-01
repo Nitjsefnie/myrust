@@ -1,16 +1,11 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/rpl_replica.cc (show_slave_status, show_slave_status_metadata).
+// Ported from MySQL 9.7.4, sql/rpl_replica.cc (show_slave_status_metadata).
 
-//! SHOW REPLICA STATUS: there is no replication yet, so no channel has a source, which is an answer without rows.
+//! The columns of SHOW REPLICA STATUS.
 
 use super::empty_string;
-use crate::sql_parse::Command;
-use ::auth::check_global_access;
-use errors::ER_REPLICA_CHANNEL_DOES_NOT_EXIST;
 use handler::FieldType;
 use protocol::SendField;
-use session::Reported;
-use session::auth_acls::{REPL_CLIENT_ACL, SUPER_ACL};
 use strings::{CharsetInfo, my_charset_bin};
 
 enum Kind {
@@ -102,18 +97,14 @@ fn column(name: &'static str, length: u32, kind: &Kind) -> (SendField<'static>, 
     (number, my_charset_bin)
 }
 
-/// `show_slave_status_cmd`
-pub fn show_replica_status(command: Command, channel: Option<&[u8]>) -> Result<(), Reported> {
-    let Command { thd, protocol, .. } = command;
-    check_global_access(thd, SUPER_ACL | REPL_CLIENT_ACL)?;
-    // The channel without a name is always there.
-    if let Some(name) = channel.filter(|name| !name.is_empty()) {
-        return Err(thd.my_error(ER_REPLICA_CHANNEL_DOES_NOT_EXIST, &[name.into()]));
-    }
-    let columns = SLAVE_STATUS
-        .iter()
-        .map(|(name, length, kind)| column(name, *length, kind));
-    protocol.send_result_metadata(thd, columns, protocol::SEND_NUM_ROWS | protocol::SEND_EOF)?;
-    thd.my_eof();
-    Ok(())
+/// `show_slave_status_metadata`. `gtids`: how long the sets of GTIDs are, the retrieved ones and the executed ones.
+pub fn show_slave_status_metadata(gtids: [u32; 2]) -> impl Iterator<Item = (SendField<'static>, &'static CharsetInfo)> {
+    SLAVE_STATUS.iter().map(move |(name, length, kind)| {
+        let length = match *name {
+            "Retrieved_Gtid_Set" => gtids[0],
+            "Executed_Gtid_Set" => gtids[1],
+            _ => *length,
+        };
+        column(name, length, kind)
+    })
 }

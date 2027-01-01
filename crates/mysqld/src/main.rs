@@ -94,11 +94,15 @@ impl ServerHooks for Hooks {
         sql::auth::acl_init(no_acl)?;
         // What went wrong is in the log; the server starts without events then.
         let _ = sql::events::init(no_acl);
+        if !mysqld::options::opt_initialize() {
+            replication::init_replica();
+        }
         Ok(())
     }
 
     fn end_background_sessions(&self) {
         sql::events::deinit();
+        replication::end_slave();
     }
 
     fn script(&self, script: SystemScript) -> &'static [u8] {

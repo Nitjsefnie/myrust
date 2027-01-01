@@ -320,6 +320,8 @@ pub struct Thd {
     pub table_map_for_update: u64,
     /// `m_skip_readonly_check`: the server writes its own tables, whatever `read_only` says.
     pub skip_readonly_check: bool,
+    /// The statement comes from the log of a source (`slave_thread`): a filter may say that its tables are not ours.
+    pub is_replicated: bool,
     /// The `CLIENT_…` flags of the connection; 0 without one.
     pub client_capabilities: u32,
     /// `variables.gtid_next` as the text there says it, but for the end of a transaction with an assigned one.
@@ -434,6 +436,7 @@ impl Thd {
             time_zone_used: false,
             query_start_usec_used: false,
             table_map_for_update: 0,
+            is_replicated: false,
             client_capabilities: 0,
             gtid_next: GtidSpecification::default(),
             owned_gtid: OwnedGtid::None,

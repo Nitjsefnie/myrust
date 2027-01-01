@@ -1,5 +1,5 @@
 // Copyright (c) 2013, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/rpl_gtid_persist.cc, sql/rpl_table_access.cc.
+// Ported from MySQL 9.7.4, sql/rpl_gtid_persist.cc.
 
 //! `mysql.gtid_executed`: the transactions this server has that no binary log tells of.
 //!
@@ -7,18 +7,14 @@
 //! until a thread writes it down. Here the table is written by a session of its own, or for a GTID of a transaction without a log by this transaction itself.
 
 use crate::auth::{get_field, put_field, put_number};
-use crate::locked_tables::{close_locked_tables, open_and_lock_tables};
-use crate::mdl::MdlContext;
-use crate::table::TableName;
-use crate::transaction::{trans_commit_implicit, trans_commit_stmt, trans_rollback_implicit, trans_rollback_stmt};
+use crate::rpl_sys_table_access::{self, with_table};
 use binlog::rpl_gtid_state::GtidTablePersistor;
 use binlog_event::gtid::{Gtid, GtidSet, Interval, Tsid, Uuid};
 use error_log::{WARNING_LEVEL, log_err};
 use errors::{ER_GTID_ALREADY_ADDED_BY_USER, HaError};
-use handler::{KeyRange, RkeyFunction, Table, ha_close_connection, ha_commit_low, key_copy};
+use handler::{KeyRange, RkeyFunction, Table, ha_commit_low, key_copy};
 use parking_lot::Mutex;
-use session::{Reported, Thd, ThdShared, ThreadType};
-use std::sync::Arc;
+use session::{Reported, Thd};
 
 pub struct Persistor;
 
@@ -61,48 +57,13 @@ fn get_gtid_interval(thd: &mut Thd, table: &Table) -> Result<(Tsid, Interval), R
     Ok((Tsid { uuid, tag }, Interval { start, end: last + 1 }))
 }
 
-fn with_table<T>(
-    thd: &mut Thd,
-    write: bool,
-    work: impl FnOnce(&mut Thd, &mut Table) -> Result<T, Reported>,
-) -> Result<T, Reported> {
-    let name = TableName {
-        db: "mysql".into(),
-        table_name: "gtid_executed".into(),
-    };
-    let mut tables = open_and_lock_tables(thd, &[name], write)?;
-    let result = work(thd, &mut tables[0]);
-    close_locked_tables(thd, tables);
-    result
-}
+const GTID_EXECUTED: &str = "gtid_executed";
 
-/// `Gtid_table_access_context`: a session of the server's own, and its transaction
 fn in_own_transaction<T>(
     write: bool,
     work: impl FnOnce(&mut Thd, &mut Table) -> Result<T, Reported>,
 ) -> Result<T, Reported> {
-    let mut thd = Thd::from_shared(Arc::new(ThdShared::new_system(error_log::thread_id())));
-    let thd = &mut thd;
-    thd.system_thread = ThreadType::Background;
-    thd.skip_readonly_check = true;
-    thd.variables.option_bits &= !session::query_options::OPTION_BIN_LOG;
-    thd.variables.sql_mode = 0;
-    thd.tx_read_only = false;
-    thd.set_time();
-    let result = with_table(thd, write, work);
-    let result = match result {
-        Ok(done) => trans_commit_stmt(thd)
-            .and_then(|()| trans_commit_implicit(thd))
-            .map(|()| done),
-        Err(e) => {
-            trans_rollback_stmt(thd);
-            let _ = trans_rollback_implicit(thd);
-            Err(e)
-        }
-    };
-    MdlContext::release_transactional_locks(thd);
-    ha_close_connection(thd);
-    result
+    rpl_sys_table_access::in_own_transaction(GTID_EXECUTED, write, work)
 }
 
 impl GtidTablePersistor for Persistor {
@@ -127,7 +88,7 @@ impl GtidTablePersistor for Persistor {
             start: gtid.gno,
             end: gtid.gno + 1,
         };
-        let result = with_table(thd, true, |thd, table| write_row(thd, table, &gtid.tsid, iv));
+        let result = with_table(thd, GTID_EXECUTED, true, |thd, table| write_row(thd, table, &gtid.tsid, iv));
         // The row becomes one of the transaction, if there is one of more than a statement.
         let result = result.and_then(|()| ha_commit_low(thd, false));
         thd.tx_read_only = read_only;

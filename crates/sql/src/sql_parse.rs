@@ -26,7 +26,7 @@ use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
 use session::query_options::OPTION_TABLE_LOCK;
-use session::{KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
+use session::{EnumServerCommand, KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
 use std::sync::Arc;
 
 /// A statement on its way: MySQL finds all of it through `thd`.
@@ -96,6 +96,13 @@ impl Dispatcher for Sql {
         sql_prepare::stmt_reset(thd, stmt_id);
     }
 
+    fn other(&self, thd: &mut Thd, protocol: &mut Protocol, command: EnumServerCommand, packet: &[u8]) -> bool {
+        match crate::rpl_replica::replication(thd) {
+            Ok(replication) => replication.other(thd, protocol, command, packet),
+            Err(_) => false,
+        }
+    }
+
     fn cleanup(&self, thd: &mut Thd) {
         thd.slot::<PreparedStatements>().clear();
         lock_tables::unlock_locked_tables(thd);
@@ -114,9 +121,14 @@ impl Dispatcher for Sql {
 
 /// `dd::execute_query`: a statement of the server itself, whose answer nobody reads
 pub fn execute_query(thd: &mut Thd, text: &str) -> Result<(), Reported> {
+    execute_query_bytes(thd, text.as_bytes())
+}
+
+/// The same with a text in `character_set_client`
+pub fn execute_query_bytes(thd: &mut Thd, text: &[u8]) -> Result<(), Reported> {
     let mut protocol = Protocol::new(Net::new(None, thd.shared.clone()));
-    thd.set_query(Some(text.as_bytes().into()));
-    dispatch_sql_command(thd, &mut protocol, text.as_bytes());
+    thd.set_query(Some(text.into()));
+    dispatch_sql_command(thd, &mut protocol, text);
     thd.check_error()
 }
 
@@ -389,6 +401,12 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::Event(event) => {
             let text = command.text;
             events::create_or_alter_event(command.thd, &text.clone(), text, *event)
+        }
+        replication @ (Statement::ChangeReplicationSource { .. }
+        | Statement::ChangeReplicationFilter { .. }
+        | Statement::StartReplica(_)
+        | Statement::StopReplica { .. }) => {
+            crate::rpl_replica::replication(command.thd).and_then(|r| r.execute(command, replication))
         }
         Statement::Signal(signal) => sql_signal::execute(command, *signal),
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),

@@ -3,10 +3,10 @@
 
 //! The SHOW statements.
 
-mod binlog_events;
+pub mod binlog_events;
 mod create;
 mod info;
-mod replication;
+pub mod replication;
 
 pub use create::{ha_row_type, show_create, show_create_database, store_create_info};
 
@@ -179,8 +179,8 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
             )
         }
         PtShow::Processlist { verbose } => show_processlist(command, verbose),
-        PtShow::ReplicaStatus { opt_channel_name } => {
-            replication::show_replica_status(command, opt_channel_name.as_ref().map(|name| &name[..]))
+        show @ (PtShow::ReplicaStatus { .. } | PtShow::Replicas | PtShow::RelaylogEvents { .. }) => {
+            crate::rpl_replica::replication(command.thd)?.show(command, show)
         }
         PtShow::BinaryLogStatus => rpl_source::show_binary_log_status(command),
         PtShow::BinlogEvents {
