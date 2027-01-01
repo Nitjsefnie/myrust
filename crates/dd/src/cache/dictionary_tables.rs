@@ -619,7 +619,10 @@ impl StorageAdapter for Arc<DictionaryTables> {
         self.with_tables(ExternalLock::Write, |o| {
             for change in changes {
                 let (kind, id) = change.target();
-                if let Change::Drop(Kind::AbstractTable, id) = change {
+                // A view lies in no tablespace.
+                if let Change::Drop(Kind::AbstractTable, id) = change
+                    && !self.views.read().contains(id)
+                {
                     self.drop_sdi(o, *id)?;
                 }
                 delete(o, kind, id)?;

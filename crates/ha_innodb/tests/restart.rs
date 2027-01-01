@@ -121,7 +121,10 @@ fn step(number: &str) {
             run(thd, &["use test"]);
             assert_eq!(rows(thd, "a").last(), Some(&vec![Some(51), Some(1)]));
             assert!(rows(thd, "c").is_empty());
-            run(thd, &["drop table a", "drop database test"]);
+            // A view has a row among the tables of the dictionary, but no tablespace.
+            let of_view = ["create view v as select n from a", "drop view v"];
+            run(thd, &of_view);
+            run(thd, &[of_view[0], "drop table a", "drop database test"]);
         }
     }
     ha_close_connection(thd);
