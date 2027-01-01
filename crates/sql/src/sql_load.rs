@@ -7,15 +7,16 @@ mod read_info;
 
 use crate::select_into::{path_of_file, separator};
 use crate::sql_data_change::{CopyInfo, Duplicates};
-use crate::sql_insert::{InsertTarget, column_numbers, end_scans, fill_record, validate_gc_assignment};
+use crate::sql_insert::{InsertTarget, ThroughView, column_numbers, end_scans, fill_record, validate_gc_assignment};
 use crate::sql_select::SqlCmdDml;
+use crate::thread_tables::unique_table;
 use errors::*;
 use handler::*;
 use item::item_func_var::ItemFuncSetUserVar;
 use item::{CachedValue, EvalContext, Item, ItemId, ItemKind, TableId};
 use parser::{FileType, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable};
 use protocol::{CLIENT_LOCAL_FILES, Protocol};
-use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver};
+use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver, field_for_view_update};
 use read_info::{Format, ReadInfo, Source};
 use session::auth_acls::{DELETE_ACL, INSERT_ACL};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
@@ -37,7 +38,9 @@ enum Place {
 
 /// `Sql_cmd_load_table`
 struct SqlCmdLoadTable {
+    /// The table, or the one below the view
     table: TableId,
+    view: ThroughView,
     tree: PtLoadTable,
     places: Vec<Place>,
     set_columns: Vec<ItemId>,
@@ -113,6 +116,7 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
     let set_exprs = r.itemize_all(&mut pc, std::mem::take(&mut tree.set_list.set_exprs))?;
     Ok(Box::new(SqlCmdLoadTable {
         table,
+        view: ThroughView::default(),
         tree,
         places,
         set_columns,
@@ -139,11 +143,30 @@ impl SqlCmdDml for SqlCmdLoadTable {
             r.thd
                 .push_warning(Severity::Warning, WARN_NON_ASCII_SEPARATOR_NOT_IMPLEMENTED, &[]);
         }
-        let (block, table) = (r.lex.current(), self.table);
-        r.setup_tables_of(block, &[table])?;
+        let (block, named) = (r.lex.current(), self.table);
+        r.setup_tables_of(block, &[named])?;
+        let is_view = r.lex[named].is_view;
+        if is_view {
+            self.find_table_of_view(r)?;
+        }
+        let table = self.table;
         r.lex[table].inserted = true;
+        let others: Vec<_> = r.lex.query_tables.iter().copied().filter(|&t| t != named).collect();
+        if unique_table(r, table, &others, false).is_some() {
+            let name = r.lex[named].table_name.clone();
+            return Err(r.thd.my_error(ER_UPDATE_TABLE_USED, &[(&name[..]).into()]));
+        }
         let share = r.tables[table].share.clone();
-        if self.places.is_empty() {
+        if self.places.is_empty() && is_view {
+            for column in r.lex[named].field_translation.clone().unwrap_or_default() {
+                let item = r.items.slot(column.slot);
+                if field_for_view_update(r.items, item).is_none() {
+                    return Err(r.thd.my_error(ER_NONUPDATEABLE_COLUMN, &[(&column.name[..]).into()]));
+                }
+                self.places.push(Place::Column(r.items.real_item(item)));
+            }
+            r.tables[table].write_set.set_all();
+        } else if self.places.is_empty() {
             for field in share.fields.iter().filter(|f| !f.is_hidden()) {
                 let column = r.create_column_item(ColumnPos::Table(table, field.field_index));
                 self.places.push(Place::Column(column));
@@ -192,6 +215,7 @@ impl SqlCmdDml for SqlCmdLoadTable {
         let table = &mut r.tables[self.table];
         let info = CopyInfo::insert(changed, true, duplicates);
         let mut target = InsertTarget::new(self.table, table, info);
+        target.view.clone_from(&self.view);
         target.start_create(r.thd, table, r.lex.ignore)?;
         let name = self.file_name(r);
         let source = match self.tree.is_local_file {
@@ -272,6 +296,27 @@ fn open_file(thd: &mut Thd, name: &str) -> Result<Source<'static>, Reported> {
 }
 
 impl SqlCmdLoadTable {
+    /// `updatable_base_table`: a view of one table that can be written through
+    fn find_table_of_view(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let view = self.table;
+        r.resolve_view_for_insert(r.lex.current(), view)?;
+        if !r.lex[view].updatable || !r.lex[view].is_merged() || r.is_multiple_tables(view) {
+            let alias = r.lex[view].alias.clone();
+            return Err(r
+                .thd
+                .my_error(ER_NON_UPDATABLE_TABLE, &[(&alias[..]).into(), "LOAD".into()]));
+        }
+        while let Some(&below) = r.lex[self.table].merge_underlying_list.first() {
+            self.table = below;
+        }
+        let duplicates = match self.tree.on_duplicate {
+            OnDuplicate::ReplaceDup => Duplicates::Replace,
+            _ => Duplicates::Error,
+        };
+        self.view = ThroughView::of(r, view, duplicates)?;
+        Ok(())
+    }
+
     /// The columns that the file fills
     fn own_columns(&self) -> Vec<ItemId> {
         let of = |p: &Place| match p {
