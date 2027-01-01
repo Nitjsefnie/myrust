@@ -65,13 +65,13 @@ WORKLOADS = {
 }
 
 
-def total(threads):
+def total(outputs):
     """The instructions of the main thread and of those that serve clients; callgrind writes a file for each thread, the main one first.
 
     >>> total(["fn=(1) main\\ntotals: 7\\n", "fn=(1) purge\\ntotals: 100\\n", "cfn=(9) mysqld::handle_connection\\ntotals: 20\\n"])
     (7, 20)
     """
-    first, *others = [(int(re.findall(r"^totals: (\d+)", text, re.M)[-1]), "handle_connection" in text) for text in threads]
+    first, *others = [(int(re.findall(r"^totals: (\d+)", text, re.M)[-1]), "handle_connection" in text) for text in outputs]
     assert any(serves for _, serves in others), "no thread served a client"
     return first[0], sum(spent for spent, serves in others if serves)
 
