@@ -532,6 +532,18 @@ impl HaInnobase {
             .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
     }
 
+    /// Where the scan that begins now leaves the rows behind it alone
+    fn set_stop_tuple(&mut self, cx: &HaContext, index: &dict_index_t) {
+        let p = &mut self.prebuilt;
+        match &cx.state.end_range {
+            Some(e) if !e.descending => {
+                convert_key(&mut p.stop_tuple, index, &e.key);
+                p.stop_before_key = e.on_equal == Some(Ordering::Greater);
+            }
+            _ => p.stop_tuple.reset(0),
+        }
+    }
+
     fn read_error(&mut self, cx: &mut HaContext, e: dberr_t, none: HaError) -> HaError {
         match e {
             dberr_t::DB_RECORD_NOT_FOUND | dberr_t::DB_END_OF_INDEX => none,
@@ -1044,15 +1056,8 @@ impl Handler for HaInnobase {
             _ => ROW_SEL_ANY,
         };
         self.last_match_mode = match_mode;
-        let p = &mut self.prebuilt;
-        convert_key(&mut p.search_tuple, index, key.key);
-        match &cx.state.end_range {
-            Some(e) if !e.descending => {
-                convert_key(&mut p.stop_tuple, index, &e.key);
-                p.stop_before_key = e.on_equal == Some(Ordering::Greater);
-            }
-            _ => p.stop_tuple.reset(0),
-        }
+        convert_key(&mut self.prebuilt.search_tuple, index, key.key);
+        self.set_stop_tuple(cx, index);
         let f = Fetch {
             mode,
             match_mode,
@@ -1081,8 +1086,9 @@ impl Handler for HaInnobase {
         // As in MySQL it reads by a key without a value.
         cx.status().ha_read_first_count.add(1);
         cx.status().ha_read_key_count.add(1);
+        let table = self.table()?.clone();
         self.prebuilt.search_tuple.reset(0);
-        self.prebuilt.stop_tuple.reset(0);
+        self.set_stop_tuple(cx, &table.indexes[self.prebuilt.index]);
         self.start_of_scan = false;
         let f = Fetch {
             mode: PAGE_CUR_G,

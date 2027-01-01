@@ -1687,3 +1687,36 @@
 1: INSERT INTO big SELECT v FROM big	OK 60 0 0 'Records: 60  Duplicates: 0  Warnings: 0'
 1: SELECT COUNT(*), SUM(v) FROM big	('120','3660')
 1: DROP TABLE big	OK 0 0 0 ''
+== a range without a lower bound leaves the row after it alone
+1: CREATE TABLE r (id INT PRIMARY KEY, b INT, KEY (b))	OK 0 0 0 ''
+1: INSERT INTO r VALUES (10, 10), (20, 20), (30, 30), (40, 40)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: BEGIN	OK 0 0 0 ''
+1: SELECT * FROM r WHERE id = 30 FOR UPDATE	('30','30')
+2: SELECT * FROM r WHERE id < 30 FOR UPDATE NOWAIT	3572 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'
+2: SELECT * FROM r WHERE id <= 29 FOR SHARE NOWAIT	('10','10')('20','20')
+2: SELECT * FROM r WHERE id <= 30 FOR UPDATE NOWAIT	3572 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'
+2: SELECT * FROM r WHERE id BETWEEN 15 AND 29 FOR UPDATE NOWAIT	('20','20')
+2: UPDATE r SET b = b + 1 WHERE id < 30	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+2: SELECT b FROM r FORCE INDEX (b) WHERE b < 30 FOR UPDATE NOWAIT	3572 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'
+2: SELECT id FROM r WHERE id < 30 ORDER BY id DESC FOR UPDATE NOWAIT	3572 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'
+2: DELETE FROM r WHERE id < 30	OK 2 0 0 ''
+2: SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE	OK 0 0 0 ''
+2: SELECT COUNT(*) FROM r WHERE id < 30 FOR SHARE NOWAIT	('0')
+2: SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED	OK 0 0 0 ''
+2: INSERT INTO r VALUES (11, 11)	OK 1 0 0 ''
+2: UPDATE r SET b = b + 1 WHERE id < 30	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: COMMIT	OK 0 0 0 ''
+1: SELECT * FROM r	('11','12')('30','30')('40','40')
+1: SELECT COUNT(*) FROM r	('3')
+1: DROP TABLE r	OK 0 0 0 ''
+1: CREATE TABLE r (id INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: INSERT INTO r VALUES (10, 10), (20, 20), (30, 30), (40, 40)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: BEGIN	OK 0 0 0 ''
+1: SELECT * FROM r WHERE id = 30 FOR UPDATE	('30','30')
+3: SELECT * FROM r WHERE id < 30 FOR UPDATE NOWAIT	('10','10')('20','20')
+3: SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE	OK 0 0 0 ''
+3: SELECT * FROM r WHERE id < 30 FOR UPDATE NOWAIT	('10','10')('20','20')
+3: UPDATE r SET b = b + 1 WHERE id < 30	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+3: DELETE FROM r WHERE id < 30	OK 2 0 0 ''
+1: COMMIT	OK 0 0 0 ''
+1: DROP TABLE r	OK 0 0 0 ''
