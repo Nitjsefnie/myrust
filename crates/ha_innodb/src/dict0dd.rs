@@ -294,10 +294,7 @@ pub fn get_extra_columns_and_keys(t: &mut Table) {
     if t.columns.iter().any(|c| c.name == "DB_TRX_ID") {
         return;
     }
-    let nullable = |t: &Table, i: &Index| i.elements.iter().any(|e| t.columns[e.column_opx as usize].is_nullable);
-    let has_key = t.indexes.first().is_some_and(|i| {
-        i.type_ == EnumIndexType::Primary || i.type_ == EnumIndexType::Unique && !nullable(t, i) && !has_prefix(t, i)
-    });
+    let has_key = t.indexes.first().is_some_and(|i| i.is_candidate_key(&t.columns));
     if !has_key {
         let row_id = hidden_column(t, "DB_ROW_ID", DATA_ROW_ID_LEN as u32, T::Int24);
         let mut primary = Index {
@@ -343,8 +340,4 @@ fn is_prefix(t: &Table, e: &IndexElement) -> bool {
     let c = &t.columns[e.column_opx as usize];
     let blob = matches!(c.type_, T::TinyBlob | T::Blob | T::MediumBlob | T::LongBlob);
     blob || matches!(c.type_, T::Varchar | T::String) && (e.length as u64) < c.char_length
-}
-
-fn has_prefix(t: &Table, i: &Index) -> bool {
-    i.elements.iter().any(|e| is_prefix(t, e))
 }

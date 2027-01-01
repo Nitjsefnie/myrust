@@ -260,7 +260,7 @@ fn stored_keys(table: &Table) -> Vec<(&Index, Vec<&str>, bool)> {
         let mut names = Vec::new();
         for element in index.elements.iter().filter(|e| !e.hidden) {
             let column = &table.columns[element.column_opx as usize];
-            if is_prefix_element(column, element.length) {
+            if column.is_prefix(element.length) {
                 return (names, true);
             }
             names.push(column.name.as_str());
@@ -276,14 +276,6 @@ fn stored_keys(table: &Table) -> Vec<(&Index, Vec<&str>, bool)> {
             (index, names, ended)
         })
         .collect()
-}
-
-/// `Index_element_impl::is_prefix`
-pub(super) fn is_prefix_element(column: &Column, length: u32) -> bool {
-    use EnumColumnTypes as T;
-    let text = matches!(column.type_, T::Varchar | T::String | T::VarString);
-    let blob = matches!(column.type_, T::TinyBlob | T::Blob | T::MediumBlob | T::LongBlob);
-    blob || text && u64::from(length) != column.char_length
 }
 
 impl Prepare<'_> {

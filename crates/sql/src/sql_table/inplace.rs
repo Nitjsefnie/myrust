@@ -5,7 +5,6 @@
 //! ALTER TABLE without a copy, if the engine can: what has changed, and what the engine says to that.
 
 use super::build_table_filename;
-use super::foreign_key::is_prefix_element;
 use crate::handler::open_as;
 use crate::sql_alter::*;
 use crate::table::same_ident;
@@ -60,17 +59,14 @@ fn has_index_def_changed(
     })
 }
 
-/// `is_candidate_key`: one that could be the primary key
-fn is_candidate_key(t: &Table, i: &Index) -> bool {
-    let nullable = |e: &dd::IndexElement| t.columns[e.column_opx as usize].is_nullable;
-    let prefix = |e: &dd::IndexElement| is_prefix_element(&t.columns[e.column_opx as usize], e.length);
+/// A new key that the server takes for the primary one if there is no other: unique over whole columns that are never NULL.
+fn is_new_candidate(t: &Table, i: &Index) -> bool {
+    let suits = |e: &dd::IndexElement| {
+        let c = &t.columns[e.column_opx as usize];
+        !c.is_nullable && !c.is_prefix(e.length)
+    };
     i.type_ == EnumIndexType::Primary
-        || i.type_ == EnumIndexType::Unique
-            && !i
-                .elements
-                .iter()
-                .filter(|e| !e.hidden)
-                .any(|e| nullable(e) || prefix(e))
+        || i.type_ == EnumIndexType::Unique && i.elements.iter().all(|e| e.hidden || suits(e))
 }
 
 /// The flags that say by themselves what changes
@@ -239,18 +235,20 @@ fn fill_indexes(info: &mut AlterInplaceInfo, alter_info: &AlterInfo, old: &Table
         }
         info.indexes.push(same);
     }
-    let mut candidates = old_seen.iter().filter(|i| is_candidate_key(old, i)).count();
-    for (i, _) in old_seen.iter().zip(&kept).filter(|(_, kept)| !**kept) {
+    let mut candidates = old_seen.iter().filter(|i| i.is_candidate_key(&old.columns)).count();
+    // `primary_key` of the share: without a PRIMARY KEY the first key that could be one is it.
+    let primary = old_seen.iter().position(|i| i.is_candidate_key(&old.columns));
+    for (n, i) in old_seen.iter().enumerate().filter(|(n, _)| !kept[*n]) {
         out |= match i.type_ {
-            EnumIndexType::Primary => DROP_PK_INDEX,
+            _ if primary == Some(n) => DROP_PK_INDEX,
             EnumIndexType::Unique => DROP_UNIQUE_INDEX,
             _ => handler::alter_flags::DROP_INDEX,
         };
-        candidates -= is_candidate_key(old, i) as usize;
+        candidates -= i.is_candidate_key(&old.columns) as usize;
     }
     let all = new.indexes.iter().filter(|i| !i.hidden).zip(&info.indexes);
     for (i, _) in all.filter(|(_, from)| from.is_none()) {
-        let is_candidate = is_candidate_key(new, i);
+        let is_candidate = is_new_candidate(new, i);
         out |= match i.type_ {
             EnumIndexType::Primary => ADD_PK_INDEX,
             EnumIndexType::Unique if is_candidate && candidates == 0 => ADD_PK_INDEX,

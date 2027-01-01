@@ -110,6 +110,14 @@ impl Column {
     pub fn is_se_hidden(&self) -> bool {
         self.hidden == ColumnHidden::HiddenSe
     }
+
+    /// `Index_element_impl::is_prefix`, of an element of this length
+    pub fn is_prefix(&self, length: u32) -> bool {
+        use EnumColumnTypes as T;
+        let text = matches!(self.type_, T::Varchar | T::String | T::VarString);
+        let blob = matches!(self.type_, T::TinyBlob | T::Blob | T::MediumBlob | T::LongBlob);
+        blob || text && u64::from(length) != self.char_length
+    }
 }
 
 dd_object!(IndexElement {
@@ -255,6 +263,27 @@ dd_object!(
         triggers: Vec<Trigger> = Vec::new();
     }
 );
+
+impl Index {
+    /// `is_candidate_key`: one that could be the primary key. `columns` are those of its table.
+    pub fn is_candidate_key(&self, columns: &[Column]) -> bool {
+        use EnumColumnTypes as T;
+        let suits = |e: &IndexElement| {
+            let c = &columns[e.column_opx as usize];
+            let is_whole = match c.type_ {
+                T::Geometry | T::Vector => false,
+                T::TinyBlob => e.length == 255,
+                T::Blob => e.length == 65_535,
+                T::MediumBlob => e.length == (1 << 24) - 1,
+                T::LongBlob => e.length == u32::MAX,
+                _ => !c.is_prefix(e.length),
+            };
+            is_whole && !c.is_nullable && !c.is_virtual
+        };
+        matches!(self.type_, EnumIndexType::Primary | EnumIndexType::Unique)
+            && self.elements.iter().filter(|e| !e.hidden).all(suits)
+    }
+}
 
 impl Table {
     /// `add_column`: at the end.

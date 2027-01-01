@@ -877,3 +877,58 @@
 2> DROP TABLES am, an	waits
 1: SELECT * FROM am	1213 'Deadlock found when trying to get lock; try restarting transaction'
 2<	OK 0 0 0 ''
+== keys that the server takes for the primary one, dropped and made again
+1: DROP TABLE IF EXISTS kp, kv, kb	OK 0 0 3 ''
+1: CREATE TABLE kp (c1 INT NOT NULL)	OK 0 0 0 ''
+1: CREATE UNIQUE INDEX i1 ON kp(c1)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO kp VALUES (3),(1)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: DROP INDEX i1 ON kp	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO kp VALUES (3)	OK 1 0 0 ''
+1: SELECT * FROM kp ORDER BY c1	('1')('3')('3')
+1: DROP TABLE kp	OK 0 0 0 ''
+1: CREATE TABLE kp (a INT NOT NULL, b INT NOT NULL, UNIQUE ua(a), UNIQUE ub(b))	OK 0 0 0 ''
+1: INSERT INTO kp VALUES (1,2),(2,1)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE kp DROP INDEX ub	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE kp ADD UNIQUE ub(b), DROP INDEX ua	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM kp ORDER BY a	('1','2')('2','1')
+1: ALTER TABLE kp DROP INDEX ub, ALGORITHM=INPLACE	1846 'ALGORITHM=INPLACE is not supported. Reason: Dropping a primary key is not allowed without also adding a new primary key. Try ALGORITHM=COPY.'
+1: ALTER TABLE kp DROP INDEX ub	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM kp ORDER BY a	('1','2')('2','1')
+1: CREATE TABLE kv (a INT NOT NULL, v INT AS (a+1) VIRTUAL NOT NULL, UNIQUE(v))	OK 0 0 0 ''
+1: INSERT INTO kv(a) VALUES (1),(2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM kv WHERE v=3	('2','3')
+1: DROP INDEX v ON kv	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: CREATE UNIQUE INDEX v ON kv(v)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM kv WHERE v=3	('2','3')
+1: CREATE TABLE kb (a INT NOT NULL, b BLOB NOT NULL)	OK 0 0 0 ''
+1: INSERT INTO kb VALUES (1,'x'),(2,'y')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: CREATE UNIQUE INDEX p ON kb(a, b(31))	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: CREATE UNIQUE INDEX w ON kb(a)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: DROP INDEX w ON kb	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM kb ORDER BY a	('1','x')('2','y')
+1: DROP TABLE kp, kv, kb	OK 0 0 0 ''
+== a list and a JSON function inside other queries
+1: DROP TABLE IF EXISTS la	OK 0 0 1 ''
+1: CREATE TABLE la (id INT, name VARCHAR(10))	OK 0 0 0 ''
+1: INSERT INTO la VALUES (1,'x'),(2,'y')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM (SELECT id, NULL AS n FROM la UNION ALL SELECT id, name FROM la) d WHERE n IN ('x','t2')	('1','x')
+1: SELECT * FROM (SELECT id, NULL AS n FROM la UNION ALL SELECT id, name FROM la) d WHERE n NOT IN ('x','t2')	('2','y')
+1: SELECT * FROM (SELECT id, 5 AS n FROM la UNION ALL SELECT id, 1.5 FROM la) d WHERE n IN (1.5, '5')	('1','5.0')('2','5.0')('1','1.5')('2','1.5')
+1: DROP FUNCTION IF EXISTS lj	OK 0 0 1 ''
+1: CREATE FUNCTION lj(a INT) RETURNS JSON DETERMINISTIC RETURN JSON_ARRAY(a, NULL)	OK 0 0 0 ''
+1: SELECT lj(3) = JSON_ARRAY(3, NULL), JSON_LENGTH(lj(3)), COALESCE(lj(1), lj(2)), JSON_EXTRACT(lj(7), '$[0]') + 1	('1','2','[1, null]','8')
+1: DROP FUNCTION lj	OK 0 0 0 ''
+1: DROP TABLE la	OK 0 0 0 ''
+== a common table expression whose readers look it up by different columns
+1: WITH RECURSIVE tran(b, g, r) AS (SELECT 1, 'W5PT9A5F3D2WF57', NULL UNION ALL SELECT 2, 'W5PTVYU84715VJ7', 'W5PT9A5F3D2WF57'), t(i, b, g) AS (SELECT TRUE, b, g FROM tran WHERE b = 1 UNION ALL SELECT FALSE, wt.b, wt.g FROM tran wt JOIN t ts ON wt.r = ts.g WHERE wt.b != 1 AND i) SELECT t2.c FROM t LEFT JOIN (SELECT i, COUNT(*) c FROM t WHERE b = 1 GROUP BY i) t2 ON t2.i = t.i	('1')(NULL)
+== more intervals than range_optimizer_max_mem_size takes
+1: DROP TABLE IF EXISTS rm	OK 0 0 1 ''
+1: CREATE TABLE rm (a INT, b INT, c INT, d INT, KEY(a,b,c,d))	OK 0 0 0 ''
+1: INSERT INTO rm VALUES (1,1,1,1),(2,2,2,2),(9,9,9,9)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SET range_optimizer_max_mem_size=3000	OK 0 0 0 ''
+1: SELECT * FROM rm WHERE a IN (1,2,3,4,5,6) AND b IN (1,2,3,4,5,6) AND c IN (1,2,3,4,5,6) AND d IN (1,2)	('1','1','1','1')('2','2','2','2')
+1: SHOW WARNINGS	('Warning','3170','Memory capacity of 3000 bytes for 'range_optimizer_max_mem_size' exceeded. Range optimization was not done for this query.')
+1: SET range_optimizer_max_mem_size=DEFAULT	OK 0 0 0 ''
+1: SELECT * FROM rm WHERE a IN (1,2,3,4,5,6) AND b IN (1,2,3,4,5,6) AND c IN (1,2,3,4,5,6) AND d IN (1,2)	('1','1','1','1')('2','2','2','2')
+1: SHOW WARNINGS	no rows
+1: DROP TABLE rm	OK 0 0 0 ''
