@@ -276,7 +276,9 @@ impl RsaKeys {
 
     /// `decrypt_RSA_private_key`, and the scramble taken off. OAEP with SHA-1 is what every client of MySQL sends.
     pub fn decrypt(&self, packet: &[u8], scramble: &[u8]) -> Option<Vec<u8>> {
-        let mut text = self.private.decrypt(Oaep::<sha1::Sha1>::new(), packet).ok()?;
+        let padding = Oaep::<sha1::Sha1>::new();
+        let text = self.private.decrypt_blinded(&mut SystemRandom, padding, packet);
+        let mut text = text.ok()?;
         for (byte, mask) in text.iter_mut().zip(scramble.iter().cycle()) {
             *byte ^= mask;
         }
