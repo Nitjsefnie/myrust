@@ -367,6 +367,13 @@ impl MdlContext {
         held.iter().any(|h| h.key == *key && Self::covers(key, h.type_, type_))
     }
 
+    /// `MDL_ticket::has_pending_conflicting_lock`: somebody waits for a lock on the name that one of this type keeps off.
+    pub fn has_pending_conflicting_lock(key: &MdlKey, type_: MdlType) -> bool {
+        let shard = LOCKS.shard(key);
+        let conflicts = |t: &Ticket| incompatible(key.namespace, t.type_, false) & 1 << type_ as u8 != 0;
+        shard.get(key).is_some_and(|lock| lock.waiting.iter().any(conflicts))
+    }
+
     /// `has_stronger_or_equal_type`: `has` keeps off all that `wants` would.
     fn covers(key: &MdlKey, has: MdlType, wants: MdlType) -> bool {
         let (has, wants) = (
@@ -416,6 +423,8 @@ impl MdlContext {
         if context.held.iter().any(serves) && *duration != MdlDuration::Explicit {
             return Ok(true);
         }
+        // `clone_ticket`: one that lasts longer or shorter is copied, past all who wait for the name.
+        let is_held = (context.held.iter()).any(|h| h.key == *key && Self::covers(key, h.type_, *type_));
         let me = Self::waiter(thd);
         let ticket = || Ticket {
             owner: me.clone(),
@@ -425,7 +434,7 @@ impl MdlContext {
         {
             let mut shard = LOCKS.shard(key);
             let lock = shard.entry(key.clone()).or_default();
-            if lock.can_grant(key, *type_, &me) {
+            if is_held || lock.can_grant(key, *type_, &me) {
                 lock.granted.push(ticket());
             } else {
                 if timeout.is_none() {
@@ -677,6 +686,13 @@ mod tests {
         when_waiting(1, "w");
         assert!(!MdlContext::try_acquire_lock(&mut b, &table("w", SR)).unwrap());
         assert!(MdlContext::try_acquire_lock(&mut b, &table("w", MdlType::SharedHighPrio)).unwrap());
+        // Who has the lock gets it again, for as long as it likes.
+        let own = MdlRequest {
+            duration: MdlDuration::Explicit,
+            ..table("w", S)
+        };
+        assert!(MdlContext::try_acquire_lock(&mut a, &own).unwrap());
+        assert!(MdlContext::release_explicit_lock(&mut a, &own.key));
         MdlContext::release_transactional_locks(&mut a);
         MdlContext::release_transactional_locks(&mut b);
         assert!(writer.join().unwrap());

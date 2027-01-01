@@ -6,6 +6,7 @@
 
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_base::tdc_remove_table;
+use crate::sql_handler::mysql_ha_rm_tables;
 use crate::table::{TableName, lower_case};
 use dd::DictionaryClient;
 use errors::{ER_BAD_DB_ERROR, ER_OPTION_PREVENTS_STATEMENT, ER_SCHEMA_READ_ONLY};
@@ -96,6 +97,7 @@ pub fn lock_table_names(
     need_schemas: bool,
     may_be_read_only: bool,
 ) -> Result<(), Reported> {
+    mysql_ha_rm_tables(thd, tables);
     let mut requests = global_locks(thd)?;
     let (ix, transaction) = (MdlType::IntentionExclusive, MdlDuration::Transaction);
     for table in tables {

@@ -13,7 +13,7 @@ use crate::{
     Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
     sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
 };
-use crate::{events, sp, sql_get_diagnostics, sql_signal, sql_trigger};
+use crate::{events, sp, sql_get_diagnostics, sql_handler, sql_signal, sql_trigger};
 use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
 use binlog_event::gtid::GtidSpecification;
 use errors::{
@@ -103,6 +103,7 @@ impl Dispatcher for Sql {
     fn cleanup(&self, thd: &mut Thd) {
         thd.slot::<PreparedStatements>().clear();
         lock_tables::unlock_locked_tables(thd);
+        sql_handler::mysql_ha_cleanup(thd);
         thd.slot::<UserVars>().clear();
         thd.slot::<UserLocks>().release_all();
         sql_table::close_temporary_tables(thd);
@@ -395,6 +396,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
     let Some(causes_implicit_commit) = begin_statement(thd, &statement, keep_conditions)? else {
         return Ok(());
     };
+    sql_handler::before_statement(thd, &statement);
     let command = Command {
         thd: &mut *thd,
         ..command
@@ -496,6 +498,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             let text = command.text;
             events::create_or_alter_event(command.thd, &text.clone(), text, *event)
         }
+        Statement::Handler(handler) => sql_handler::execute(command, *handler),
         Statement::Signal(signal) => sql_signal::execute(command, *signal),
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
@@ -545,6 +548,7 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Empty => Sqlcom::EmptyQuery,
         Statement::Select(_) => Sqlcom::Select,
         Statement::Do(_) => Sqlcom::Do,
+        Statement::Handler(handler) => sql_handler::sql_command(handler),
         Statement::Insert(insert) => sql_insert::sql_command(insert),
         Statement::Update(update) => sql_update::sql_command(update),
         Statement::Delete(delete) => sql_delete::sql_command(delete),

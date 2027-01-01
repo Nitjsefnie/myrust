@@ -44,6 +44,7 @@ mod sql_delete;
 mod sql_error;
 mod sql_foreign_key_constraint;
 mod sql_get_diagnostics;
+mod sql_handler;
 mod sql_insert;
 mod sql_load;
 mod sql_parse;

@@ -157,6 +157,7 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
             let name = table_name(thd, ident)?;
             tdc_remove_table(&name.db, &name.table_name);
         }
+        crate::sql_handler::mysql_ha_flush(thd);
     }
     if type_ & REFRESH_STATUS != 0 {
         // The session's counters go into the sum, as if it had ended.

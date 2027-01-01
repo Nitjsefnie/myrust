@@ -9,6 +9,7 @@ use crate::lock_tables;
 use crate::prelocking::{self, Prelocked};
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
 use crate::sql_foreign_key_constraint::close_fk_tables;
+use crate::sql_handler::mysql_ha_flush;
 use crate::sql_trigger::{TRG_DELETE, TRG_INSERT, TRG_UPDATE};
 use crate::sql_view::open_view;
 use crate::system_tables;
@@ -85,6 +86,7 @@ fn deny_updates_if_read_only(r: &mut Resolver) -> Result<(), Reported> {
 /// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
 pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     check_xa_idle(resolver.thd)?;
+    mysql_ha_flush(resolver.thd);
     deny_updates_if_read_only(resolver)?;
     precheck::check_statement(resolver)?;
     let mut next = 0;

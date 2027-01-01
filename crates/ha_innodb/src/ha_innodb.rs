@@ -914,6 +914,17 @@ impl Handler for HaInnobase {
         None
     }
 
+    /// HANDLER reads without locks at every isolation level.
+    fn init_table_handle_for_handler(&mut self, cx: &mut HaContext) {
+        register_trx(cx.thd, &cx.share.db_type);
+        self.prebuilt.sql_stat_start = false;
+        self.prebuilt.select_lock_type = LOCK_NONE;
+        self.prebuilt.select_mode = SELECT_ORDINARY;
+        self.stored_select_lock_type = LOCK_NONE;
+        self.prebuilt.used_in_HANDLER = true;
+        self.built = false;
+    }
+
     fn set_locked_row_action(&mut self, action: ThrLockedRowAction) {
         self.prebuilt.select_mode = match action {
             ThrLockedRowAction::Skip => SELECT_SKIP_LOCKED,
@@ -925,6 +936,7 @@ impl Handler for HaInnobase {
     fn reset(&mut self) -> HaResult<()> {
         self.prebuilt.clear_scan();
         self.prebuilt.row_read_type = ROW_READ_WITH_LOCKS;
+        self.prebuilt.used_in_HANDLER = false;
         self.built = false;
         self.allow_duplicates = false;
         self.autoinc_last_value = 0;

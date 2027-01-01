@@ -67,6 +67,13 @@ fn close_free(mut cached: CachedShare) {
     }
 }
 
+/// `!TABLE_SHARE::has_old_version`
+pub fn is_current(share: &Arc<TableShare>) -> bool {
+    let shares = SHARES.lock();
+    let cached = shares.get(&share_key(&share.db, &share.table_name));
+    cached.is_some_and(|c| Arc::ptr_eq(&c.share, share))
+}
+
 /// FLUSH TABLES, as far as nobody uses the tables: those in use are closed when they are given back.
 pub fn close_cached_tables() {
     let all: Vec<CachedShare> = SHARES.lock().drain().map(|(_, cached)| cached).collect();

@@ -416,6 +416,8 @@ pub trait Handler: Send {
     /// `column_bitmaps_signal`: `read_set` or `write_set` has changed while the table is in use.
     fn column_bitmaps_signal(&mut self) {}
     fn use_hidden_primary_key(&mut self) {}
+    /// `init_table_handle_for_HANDLER`: the statement goes on with the scan of one before it.
+    fn init_table_handle_for_handler(&mut self, _cx: &mut HaContext) {}
 
     /// `info(HA_STATUS_…)`: brings `stats` up to date.
     fn info(&mut self, cx: &mut HaContext, flag: u32) -> HaResult<()>;

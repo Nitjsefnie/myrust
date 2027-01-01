@@ -774,6 +774,13 @@ impl Handler for HaInnopart {
         None
     }
 
+    fn init_table_handle_for_handler(&mut self, cx: &mut HaContext) {
+        let mut cx = inner(cx);
+        self.parts
+            .iter_mut()
+            .for_each(|h| h.init_table_handle_for_handler(&mut cx));
+    }
+
     fn set_locked_row_action(&mut self, action: ThrLockedRowAction) {
         self.action = Some(action);
     }

@@ -102,6 +102,20 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
     })
 }
 
+/// The tables that it names
+pub fn tables_of(statement: &Statement) -> Vec<TableIdent> {
+    match statement {
+        Statement::AnalyzeTable { tables, .. }
+        | Statement::CheckTable { tables, .. }
+        | Statement::OptimizeTable { tables, .. }
+        | Statement::RepairTable { tables, .. } => tables.clone(),
+        Statement::CacheIndex { tables, .. } | Statement::LoadIndex { tables } => {
+            tables.iter().map(|t| t.table.clone()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
     let all = |tables: Vec<TableIdent>, options: MiFlags| {
         let how = How {
