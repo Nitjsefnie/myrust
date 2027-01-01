@@ -12,7 +12,7 @@ use super::foreign_key::{
     AlteredColumns, AlteredTable, adjust_fk_children_after_parent_def_change, adjust_fk_children_after_parent_rename,
     check_fk_children_after_parent_def_change, fk_check_copy_alter_table, rename_parent,
 };
-use super::inplace::{Algorithm, alter_inplace};
+use super::inplace::{Algorithm, alter_inplace, report_unsupported_error};
 use super::prepare::Prepare;
 use super::rename::mysql_rename_table;
 use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
@@ -21,7 +21,7 @@ use crate::handler::*;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::lock_tables::check_is_locked;
 use crate::sql_alter::*;
-use crate::sql_base::{OpenedTable, close_table, find_temporary_table, open_table};
+use crate::sql_base::{OpenedTable, close_table, find_temporary_table, log_table, open_table};
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_parent_fk_ref, close_fk_tables, fill_foreign_keys};
 use crate::sql_partition_alter::*;
@@ -30,12 +30,14 @@ use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
 use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec};
 use dd::dd_table_share::open_table_def;
-use dd::{AbstractTable, DictionaryClient, EnumColumnTypes, EnumConstraintState, Table, TableHidden};
+use dd::{
+    AbstractTable, DictionaryClient, EnumColumnTypes, EnumConstraintState, EnumPartitionType, Table, TableHidden,
+};
 use errors::*;
 use handler::*;
 use parser::{
-    AlterFlags, AlterTableActions, AlterTableAlgorithm, KeyType, PtAlterTableStandaloneAction, PtAlterTableStmt,
-    PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt,
+    AlterFlags, AlterTableActions, AlterTableAlgorithm, AlterTableLock, KeyType, PtAlterTableStandaloneAction,
+    PtAlterTableStmt, PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt,
 };
 use session::sql_mode::MODE_NO_AUTO_VALUE_ON_ZERO;
 use session::stages::stage_copy_to_tmp_table;
@@ -509,9 +511,7 @@ impl Alter<'_> {
         let mut unseen = self.alter_info.alter_index_visibility_list.clone();
         let mut renames = self.alter_info.alter_rename_key_list.clone();
         for (key_nr, key) in self.share.keys.iter().enumerate() {
-            if self.take_drop(DropType::Key, &key.name)
-                || key.is_unique() && self.take_drop(DropType::AnyConstraint, &key.name)
-            {
+            if self.take_drop(DropType::Key, &key.name) {
                 continue;
             }
             let mut dropped = false;
@@ -558,15 +558,11 @@ impl Alter<'_> {
                 (name, generated) = (to, false);
             }
             let mut is_visible = key.is_visible;
-            unseen.retain(|(n, visible)| {
-                let is_it = same_ident(n, &name);
-                if is_it {
-                    is_visible = *visible;
+            for (_, visible) in unseen.extract_if(.., |u| same_ident(&u.0, &name)) {
+                if key_nr as u32 == self.share.primary_key {
+                    return Err(thd.my_error(ER_PK_INDEX_CANT_BE_INVISIBLE, &[]));
                 }
-                !is_it
-            });
-            if !is_visible && key_nr as u32 == self.share.primary_key {
-                return Err(thd.my_error(ER_PK_INDEX_CANT_BE_INVISIBLE, &[]));
+                is_visible = visible;
             }
             let key_type = match () {
                 () if key.flags & HA_SPATIAL != 0 => KeyType::Spatial,
@@ -624,7 +620,7 @@ impl Alter<'_> {
         };
         let mut kept = Vec::new();
         for fk in &self.old.foreign_keys {
-            if self.take_drop(DropType::ForeignKey, &fk.name) || self.take_drop(DropType::AnyConstraint, &fk.name) {
+            if self.take_drop(DropType::ForeignKey, &fk.name) {
                 continue;
             }
             let list = &self.alter_info.create_list;
@@ -674,9 +670,7 @@ impl Alter<'_> {
     fn checks(&mut self, thd: &mut Thd) -> Result<Vec<StoredCheck>, Reported> {
         let mut kept = Vec::new();
         for check in &self.old.check_constraints {
-            if self.take_drop(DropType::CheckConstraint, &check.name)
-                || self.take_drop(DropType::AnyConstraint, &check.name)
-            {
+            if self.take_drop(DropType::CheckConstraint, &check.name) {
                 continue;
             }
             let clause = utf8(&check.check_clause);
@@ -711,28 +705,104 @@ impl Alter<'_> {
                 is_enforced,
             });
         }
-        if let Some((kind, name, _)) = self.alter_info.alter_constraint_enforcement_list.first() {
-            let code = match kind {
-                DropType::CheckConstraint => ER_CHECK_CONSTRAINT_NOT_FOUND,
-                _ => ER_CONSTRAINT_NOT_FOUND,
-            };
-            return Err(thd.my_error(code, &[name.into()]));
+        if let Some((_, name, _)) = self.alter_info.alter_constraint_enforcement_list.first() {
+            return Err(thd.my_error(ER_CHECK_CONSTRAINT_NOT_FOUND, &[name.into()]));
         }
         Ok(kept)
     }
 
-    /// What was to be dropped and is not there. DROP CONSTRAINT may name a key.
+    /// What was to be dropped and is not there.
     fn check_all_dropped(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         let Some((kind, name)) = self.alter_info.drop_list.first() else {
             return Ok(());
         };
         let code = match kind {
             DropType::CheckConstraint => ER_CHECK_CONSTRAINT_NOT_FOUND,
-            DropType::AnyConstraint => ER_CONSTRAINT_NOT_FOUND,
             _ => ER_CANT_DROP_FIELD_OR_KEY,
         };
         Err(thd.my_error(code, &[name.into()]))
     }
+}
+
+/// `Drop_constraint_type_resolver`, `Enforce_constraint_type_resolver`: what DROP CONSTRAINT and ALTER CONSTRAINT mean by a name.
+fn resolve_constraint_types(
+    thd: &mut Thd,
+    share: &TableShare,
+    old: &Table,
+    alter_info: &mut AlterInfo,
+) -> Result<(), Reported> {
+    let is_key = |name: &str| share.keys.iter().any(|k| k.is_unique() && same_ident(&k.name, name));
+    let is_foreign = |name: &str| old.foreign_keys.iter().any(|f| same_ident(&f.name, name));
+    let is_check = |name: &str| old.check_constraints.iter().any(|c| same_ident(&c.name, name));
+    for (kind, name) in &mut alter_info.drop_list {
+        if *kind != DropType::AnyConstraint {
+            continue;
+        }
+        let name = name.as_str();
+        let kinds = [
+            (is_key(name), DropType::Key, ALTER_DROP_INDEX),
+            (is_foreign(name), DropType::ForeignKey, DROP_FOREIGN_KEY),
+            (is_check(name), DropType::CheckConstraint, DROP_CHECK_CONSTRAINT),
+        ];
+        let mut found = kinds.into_iter().filter(|k| k.0);
+        let Some((_, is, flag)) = found.next() else {
+            return Err(thd.my_error(ER_CONSTRAINT_NOT_FOUND, &[name.into()]));
+        };
+        if found.next().is_some() {
+            let args = [name.into(), "DROP".into()];
+            return Err(thd.my_error(ER_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME, &args));
+        }
+        *kind = is;
+        alter_info.flags |= flag;
+    }
+    for (kind, name, _) in &mut alter_info.alter_constraint_enforcement_list {
+        if *kind != DropType::AnyConstraint {
+            continue;
+        }
+        let name = name.as_str();
+        match (is_check(name), is_key(name) || is_foreign(name)) {
+            (true, false) => *kind = DropType::CheckConstraint,
+            (true, true) => {
+                let args = [name.into(), "ALTER".into()];
+                return Err(thd.my_error(ER_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME, &args));
+            }
+            (false, true) => {
+                return Err(thd.my_error(ER_ALTER_CONSTRAINT_ENFORCEMENT_NOT_SUPPORTED, &[name.into()]));
+            }
+            (false, false) => return Err(thd.my_error(ER_CONSTRAINT_NOT_FOUND, &[name.into()])),
+        }
+    }
+    Ok(())
+}
+
+/// What a statement asks for that no table could do.
+fn check_alter(
+    thd: &mut Thd,
+    table: &TableName,
+    create_info: &CreateInfo,
+    alter_info: &AlterInfo,
+    flags: &AlterFlags,
+) -> Result<(), Reported> {
+    if let Some(log) = log_table(table) {
+        if log.is_enabled() {
+            return Err(thd.my_error(ER_BAD_LOG_STATEMENT, &["ALTER".into()]));
+        }
+        let keeps_logs = |hton: &Arc<dyn Handlerton>| hton.flags() & HTON_SUPPORT_LOG_TABLES != 0;
+        if create_info.uses(HA_CREATE_USED_ENGINE) && !create_info.info.db_type.as_ref().is_some_and(keeps_logs) {
+            return Err(thd.my_error(ER_UNSUPORTED_LOG_ENGINE, &[]));
+        }
+        if create_info.partition_change.is_some() {
+            return Err(thd.my_error(ER_WRONG_USAGE, &["PARTITION".into(), "log table".into()]));
+        }
+    }
+    if flags.validation.is_some() && alter_info.flags & (ALTER_ADD_COLUMN | ALTER_CHANGE_COLUMN) == 0 {
+        return Err(thd.my_error(ER_WRONG_USAGE, &["ALTER".into(), "WITH VALIDATION".into()]));
+    }
+    if flags.algo == Some(AlterTableAlgorithm::Instant) && flags.lock.is_some_and(|l| l != AlterTableLock::Default) {
+        let args = ["ALGORITHM=INSTANT".into(), "LOCK=NONE/SHARED/EXCLUSIVE".into()];
+        return Err(thd.my_error(ER_WRONG_USAGE, &args));
+    }
+    Ok(())
 }
 
 fn is_text(t: FieldType) -> bool {
@@ -814,6 +884,7 @@ fn mysql_alter_table(
     mut items: StatementItems,
     flags: AlterFlags,
 ) -> Result<Option<u64>, Reported> {
+    check_alter(thd, table, &create_info, &alter_info, &flags)?;
     let target = new_name.unwrap_or_else(|| table.clone());
     let is_renamed = !table.is(&target.db, &target.table_name);
     let mut names = vec![table.clone()];
@@ -861,6 +932,17 @@ fn mysql_alter_table(
     let of_partitions = partition_change
         .as_ref()
         .is_some_and(|c| !matches!(c, PartitionChange::By(_) | PartitionChange::Remove));
+    let no_lock = flags.lock == Some(AlterTableLock::None);
+    if partition_change.is_none()
+        && alter_info.flags & !(ALTER_RENAME | ALTER_KEYS_ONOFF) == 0
+        && create_info.info.used_fields == 0
+        && alter_info.alter_list.is_empty()
+        && flags.algo != Some(AlterTableAlgorithm::Copy)
+        && (no_lock || flags.lock == Some(AlterTableLock::Shared))
+    {
+        let args = ["LOCK=NONE/SHARED".into(), "LOCK=EXCLUSIVE".into()];
+        return Err(thd.my_error(ER_ALTER_OPERATION_NOT_SUPPORTED, &args));
+    }
     if partition_change.is_none()
         && alter_info.flags & !ALTER_RENAME == 0
         && create_info.info.used_fields == 0
@@ -901,7 +983,26 @@ fn mysql_alter_table(
         }
     }
     check_engine(thd, &create_info)?;
+    let of_old = (&table.db, &table.table_name);
+    if hton.name() != old_hton.name()
+        && !(old.foreign_keys.is_empty()
+            && DictionaryClient::fetch_foreign_key_parents(thd, of_old.0, of_old.1)?.is_empty())
+    {
+        return Err(thd.my_error(ER_FK_CANNOT_CHANGE_ENGINE, &[]));
+    }
     let engine_is_set = create_info.uses(HA_CREATE_USED_ENGINE);
+    // `alter_parts::need_copy`
+    let moves_partitions = match &partition_change {
+        Some(PartitionChange::Add(_)) => !matches!(
+            old.partition_type,
+            EnumPartitionType::Range
+                | EnumPartitionType::RangeColumns
+                | EnumPartitionType::List
+                | EnumPartitionType::ListColumns
+        ),
+        Some(PartitionChange::Drop(_)) => false,
+        _ => of_partitions,
+    };
     let partitioning = prep_alter_part_table(thd, &share, &hton, engine_is_set, partition_change)?;
     create_info.part_info = partitioning.info;
     alter_info.drops_lost_rows = of_partitions;
@@ -910,6 +1011,7 @@ fn mysql_alter_table(
     {
         return Err(thd.my_error(ER_FOREIGN_KEY_ON_PARTITIONED, &[]));
     }
+    resolve_constraint_types(thd, &share, &old, &mut alter_info)?;
     let mut alter = Alter {
         old: &old,
         share: &share,
@@ -983,6 +1085,15 @@ fn mysql_alter_table(
             check_fk_children_after_parent_def_change(thd, &target, &new, None, Some(table))?;
         }
     }
+    if flags.algo != Some(AlterTableAlgorithm::Copy) {
+        // `fill_alter_inplace_info`
+        let is_old = |name: &str| share.keys.iter().any(|k| same_ident(&k.name, name));
+        let mut changed = alter_info.alter_index_visibility_list.iter();
+        if let Some((name, _)) = changed.find(|(name, _)| !is_old(name)) {
+            let args = [name.into(), (&table.table_name).into()];
+            return Err(thd.my_error(ER_KEY_DOES_NOT_EXITS, &args));
+        }
+    }
     let asks_engine = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0 && hton.name() == old_hton.name()
         // shortcut: partitions of a table are not altered in place but for ADD, DROP and the like; the table is copied.
         && old.partitions.is_empty()
@@ -1050,6 +1161,14 @@ fn mysql_alter_table(
                 ER_ALTER_OPERATION_NOT_SUPPORTED,
                 &[(&args[0]).into(), (&args[1]).into()],
             ));
+        }
+        if no_lock {
+            let is_copy = flags.algo == Some(AlterTableAlgorithm::Copy);
+            // shortcut: InnoDB changes its partitioned tables in place where ours copies them; that is not refused.
+            if is_copy || moves_partitions || hton.flags() & HTON_SUPPORTS_ATOMIC_DDL == 0 {
+                let reason = is_copy.then_some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_COPY);
+                return Err(report_unsupported_error(thd, reason, "LOCK=NONE", "LOCK=SHARED"));
+            }
         }
         fk_check_copy_alter_table(thd, table, &altered, &foreign_keys)?;
         let copied = copy_table(

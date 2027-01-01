@@ -20,7 +20,7 @@ use query::{
     same_table_name,
 };
 use session::query_options::{OPTION_BUFFER_RESULT, OPTION_QUICK, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
-use session::{Reported, Sqlcom, Thd};
+use session::{Reported, Severity, Sqlcom, Thd};
 use std::collections::BTreeSet;
 
 /// `lex->sql_command` of a tree.
@@ -166,6 +166,14 @@ impl SqlCmdDml for SqlCmdDelete {
                         .my_error(ER_VIEW_DELETE_MERGE_VIEW, &[(&db[..]).into(), (&name[..]).into()]));
                 }
                 leaf = r.lex[leaf].merge_underlying_list[0];
+            }
+            // `check_key_in_view`
+            if leaf != t && r.lex[block].has_limit() && !r.has_key_in_view(t, leaf) {
+                if r.thd.variables.updatable_views_with_limit == 0 {
+                    let args = [(&alias[..]).into(), "DELETE".into()];
+                    return Err(r.thd.my_error(ER_NON_UPDATABLE_TABLE, &args));
+                }
+                r.thd.push_warning(Severity::Note, ER_WARN_VIEW_WITHOUT_KEY, &[]);
             }
             if r.tables[leaf].file.table_flags(r.thd) & HA_DELETE_NOT_SUPPORTED != 0 {
                 let name = r.lex[leaf].table_name.clone();

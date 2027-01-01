@@ -13,11 +13,11 @@ use crate::system_tables;
 use crate::table::TableName;
 use crate::xa::check_xa_idle;
 use errors::{
-    ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED, ER_LOCK_DEADLOCK,
-    ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_PARTITION_CLAUSE_ON_NONPARTITIONED, ER_UNKNOWN_PARTITION,
-    ER_UPDATE_TABLE_USED,
+    ER_CANT_LOCK_LOG_TABLE, ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED,
+    ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_PARTITION_CLAUSE_ON_NONPARTITIONED,
+    ER_UNKNOWN_PARTITION, ER_UPDATE_TABLE_USED,
 };
-use handler::{ExternalLock, MdlType, Table, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
+use handler::{ExternalLock, MdlType, Table, TableCategory, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
 use query::{Lex, Resolver, TableRef, view_error_handler};
 use session::{Reported, Slot, Sqlcom, Thd};
@@ -264,6 +264,12 @@ fn lock_external(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(
                 return Err(table.print_error(thd, error));
             }
             continue;
+        }
+        // `lock_tables_check`: who held the tables of the logs would stop every session.
+        if table.share.category == TableCategory::Log
+            && (lock_type >= ThrLockType::ReadNoInsert || resolver.lex.sql_command == Sqlcom::LockTables)
+        {
+            return Err(thd.my_error(ER_CANT_LOCK_LOG_TABLE, &[]));
         }
         table.file.set_locked_row_action(resolver.lex[t].locked_row_action);
         lock_one(thd, table, lock_type)?;

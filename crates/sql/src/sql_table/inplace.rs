@@ -262,7 +262,12 @@ fn fill_indexes(info: &mut AlterInplaceInfo, alter_info: &AlterInfo, old: &Table
 }
 
 /// `Alter_inplace_info::report_unsupported_error`
-fn report_unsupported_error(thd: &mut Thd, reason: Option<u32>, not_supported: &str, try_instead: &str) -> Reported {
+pub(super) fn report_unsupported_error(
+    thd: &mut Thd,
+    reason: Option<u32>,
+    not_supported: &str,
+    try_instead: &str,
+) -> Reported {
     let Some(reason) = reason else {
         let args = [not_supported.into(), try_instead.into()];
         return thd.my_error(ER_ALTER_OPERATION_NOT_SUPPORTED, &args);

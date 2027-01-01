@@ -7,7 +7,7 @@ use super::{FN_IS_TMP, build_table_filename};
 use crate::dd_sql_view::mark_referencing_views_invalid;
 use crate::handler::{cannot_drop, ha_delete_table, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_table_names};
-use crate::sql_base::{TemporaryTables, find_temporary_table};
+use crate::sql_base::{LogTable, TemporaryTables, find_temporary_table, log_table};
 use crate::table::{TableName, same_name, table_name};
 use dd::{AbstractTable, DictionaryClient, Kind, Table, TableHidden};
 use errors::*;
@@ -47,6 +47,9 @@ pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> 
             return Err(thd.my_error(ER_NONUNIQ_TABLE, &[(&name.table_name).into()]));
         }
         names.push(name);
+    }
+    if names.iter().filter_map(log_table).any(LogTable::is_enabled) {
+        return Err(thd.my_error(ER_BAD_LOG_STATEMENT, &["DROP".into()]));
     }
     if !how.drop_temporary {
         let mut is_base = |t: &&TableName| find_temporary_table(thd, &t.db, &t.table_name).is_none();

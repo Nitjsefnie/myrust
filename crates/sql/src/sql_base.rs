@@ -10,7 +10,7 @@ use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_foreign_key_constraint::fill_foreign_keys;
 use crate::sql_table::build_table_filename;
 use crate::system_tables;
-use crate::table::{TableName, same_name};
+use crate::table::{TableName, same_ident, same_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use dd::cache::name_for_key;
 use dd::dd_table_share::{OpenAs, open_table_def};
@@ -111,6 +111,34 @@ pub fn get_table_category(db: &str, table_name: &str) -> TableCategory {
         | "default_roles" | "global_grants" | "password_history" => TableCategory::AclTable,
         _ => TableCategory::System,
     }
+}
+
+/// `mysql.general_log` and `mysql.slow_log`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogTable {
+    General,
+    Slow,
+}
+
+impl LogTable {
+    /// `is_log_table_enabled`
+    pub fn is_enabled(self) -> bool {
+        const LOG_TABLE: u64 = 1 << 2;
+        let is_on = match self {
+            LogTable::General => GLOBAL.general_log.get(),
+            LogTable::Slow => GLOBAL.slow_query_log.get(),
+        };
+        is_on && GLOBAL.log_output.get() & LOG_TABLE != 0
+    }
+}
+
+/// `check_if_log_table`
+pub fn log_table(name: &TableName) -> Option<LogTable> {
+    if !same_ident(&name.db, dd::bootstrapper::MYSQL_SCHEMA_NAME) {
+        return None;
+    }
+    let is = |log: &str| same_ident(&name.table_name, log);
+    (is("general_log").then_some(LogTable::General)).or(is("slow_log").then_some(LogTable::Slow))
 }
 
 /// `open_table`: the session's temporary table of the name, or the table or view of the dictionary with a lock on its name until the
