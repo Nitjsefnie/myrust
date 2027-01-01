@@ -131,6 +131,6 @@ pub(crate) fn spawn(
     };
     let body = move || psi::run_session(class, id, body);
     let builder = std::thread::Builder::new().name(name.into());
-    builder.stack_size(GLOBAL.thread_stack.get() as usize).spawn(body)?;
+    builder.stack_size(session::thread_stack_size()).spawn(body)?;
     Ok(())
 }
