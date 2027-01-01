@@ -21,7 +21,7 @@ What there is so far:
 - The type JSON with its functions.
 - More than 300 functions, user variables and `SET` of all system variables.
 - All of MySQL's grammar is in the parser, with the same 5,867 states; of the 236,229 statements of `mysql-test` it answers all but 7 as MySQL does.
-- 182 of the 286 collations compare, sort and hash as MySQL's library does; decimals, dates and times, time zones and the values of columns do too.
+- All of MySQL's character sets are there, and its 286 collations compare, sort and hash as MySQL's library does; decimals, dates and times, time zones and the values of columns do too.
 
 ## Licence
 
