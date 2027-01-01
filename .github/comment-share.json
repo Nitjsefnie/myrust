@@ -11,10 +11,6 @@
     257,
     415
   ],
-  "crates/dd/src/lib.rs": [
-    150,
-    317
-  ],
   "crates/dd/src/object_id.rs": [
     147,
     364
@@ -23,10 +19,6 @@
     257,
     443
   ],
-  "crates/dd/src/utils.rs": [
-    147,
-    312
-  ],
   "crates/error_log/src/sys.rs": [
     561,
     1013
@@ -34,6 +26,10 @@
   "crates/filesort/src/lib.rs": [
     291,
     563
+  ],
+  "crates/ha_innodb/src/lib.rs": [
+    558,
+    861
   ],
   "crates/handler/src/buf.rs": [
     381,
@@ -78,6 +74,14 @@
   "crates/item/src/lib.rs": [
     556,
     755
+  ],
+  "crates/json/src/error.rs": [
+    743,
+    1908
+  ],
+  "crates/json/src/lib.rs": [
+    467,
+    1235
   ],
   "crates/mysqld/build.rs": [
     60,
@@ -150,10 +154,6 @@
   "crates/query/src/iterators/mod.rs": [
     526,
     943
-  ],
-  "crates/query/src/optimizer_switch.rs": [
-    171,
-    510
   ],
   "crates/session/src/keycaches.rs": [
     429,
