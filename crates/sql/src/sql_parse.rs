@@ -7,6 +7,7 @@ use crate::auth::precheck;
 use crate::mdl::MdlContext;
 use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
+use crate::sql_rewrite::rewrite_query;
 use crate::sql_select::MakeCmd;
 use crate::{
     Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
@@ -61,11 +62,9 @@ impl Dispatcher for Sql {
             rest = &rest[next..];
             let space = |c: &u8| c.is_ascii_whitespace() || *c == 0x0B;
             rest = &rest[rest.iter().position(|c| !space(c)).unwrap_or(rest.len())..];
-            let text: Arc<[u8]> = rest.into();
             thd.query_id = next_query_id();
             thd.start_statement_psi(session::com_class(session::EnumServerCommand::Query), None);
-            thd.set_statement_psi_text(&text);
-            thd.set_query(Some(text));
+            thd.set_query(Some(rest.into()));
             thd.shared.status.questions.add(1);
             thd.set_time();
         }
@@ -133,6 +132,10 @@ fn dispatch_sql_command(thd: &mut Thd, protocol: &mut Protocol, text: &[u8]) -> 
         ..parser_options(thd).ok()?
     };
     let Ok((parsed, keep_conditions)) = parse_sql(thd, text, &options) else {
+        // Nobody knows whether there is a password in it. Who looks for broken statements needs the text.
+        if let Some(text) = thd.query().cloned() {
+            thd.set_query_for_display(&text);
+        }
         thd.refine_statement_psi(session::sql_class(None));
         return None;
     };
@@ -141,14 +144,23 @@ fn dispatch_sql_command(thd: &mut Thd, protocol: &mut Protocol, text: &[u8]) -> 
     let next = parsed.next_statement;
     if let Some(next) = next {
         // Without the semicolon.
-        let text: Arc<[u8]> = Arc::from(&text[..next - 1]);
-        thd.set_statement_psi_text(&text);
-        thd.set_query(Some(text));
+        thd.set_query(Some(Arc::from(&text[..next - 1])));
         thd.server_status |= SERVER_MORE_RESULTS_EXISTS;
+    }
+    if let Some(text) = text_for_display(thd, &parsed).or_else(|| thd.query().cloned()) {
+        thd.set_query_for_display(&text);
     }
     // Its error is reported.
     let _ = mysql_execute_command(thd, protocol, text, parsed, keep_conditions, Vec::new());
     next
+}
+
+/// `mysql_rewrite_query`: what is shown in place of a statement with a password
+pub fn text_for_display(thd: &Thd, parsed: &Parsed) -> Option<Arc<[u8]>> {
+    let rewritten = parsed
+        .contains_plaintext_password
+        .then(|| rewrite_query(thd, &parsed.statement));
+    rewritten.flatten().map(Arc::from)
 }
 
 /// How long a digest may be, if somebody wants one of this statement

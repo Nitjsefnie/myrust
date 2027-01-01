@@ -625,14 +625,22 @@ impl Thd {
         self.db = db;
     }
 
-    /// The text of the statement, in `character_set_client`.
+    /// The text of the statement, in `character_set_client`. Others see it from `set_query_for_display` on.
     pub fn query(&self) -> Option<&Arc<[u8]>> {
         self.query.as_ref()
     }
 
     pub fn set_query(&mut self, query: Option<Arc<[u8]>>) {
-        self.shared.data().query = query.clone();
+        if query.is_none() {
+            self.shared.data().query = None;
+        }
         self.query = query;
+    }
+
+    /// `set_query_for_display`: what the process list and the performance schema show of it, which has no password.
+    pub fn set_query_for_display(&mut self, text: &Arc<[u8]>) {
+        self.shared.data().query = Some(text.clone());
+        self.set_statement_psi_text(text);
     }
 
     /// `THD_STAGE_INFO`; returns the stage before, for those that go back to it.

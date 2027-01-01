@@ -237,7 +237,7 @@ impl SpHead {
 
     fn show_query(&self, thd: &mut Thd, text: Arc<[u8]>) {
         thd.query_id = next_query_id();
-        thd.set_statement_psi_text(&text);
+        thd.set_query_for_display(&text);
         thd.set_query(Some(text));
     }
 

@@ -108,7 +108,7 @@ impl Thd {
     }
 
     /// `MYSQL_SET_STATEMENT_TEXT`
-    pub fn set_statement_psi_text(&mut self, text: &Arc<[u8]>) {
+    pub(crate) fn set_statement_psi_text(&mut self, text: &Arc<[u8]>) {
         let (cs, query_id) = (self.variables.character_set_client.0.into(), self.query_id);
         if let Some(locker) = &mut self.statement_psi.locker {
             locker.set_text(text, cs, query_id);

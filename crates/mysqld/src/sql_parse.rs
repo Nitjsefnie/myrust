@@ -114,9 +114,7 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
         ComData::Query { query, parameters } => {
             // `alloc_query`: spaces and semicolons around the statement are not part of it.
             let query = trim_query(query);
-            let text: std::sync::Arc<[u8]> = query.into();
-            thd.set_statement_psi_text(&text);
-            thd.set_query(Some(text));
+            thd.set_query(Some(query.into()));
             end = sql.query(thd, protocol, query, &parameters);
         }
         ComData::FieldList { table_name, wild } => {
@@ -126,9 +124,7 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
             sql.field_list(thd, protocol, table_name, wild);
         }
         ComData::StmtPrepare(query) => {
-            let text: std::sync::Arc<[u8]> = query.into();
-            thd.set_statement_psi_text(&text);
-            thd.set_query(Some(text));
+            thd.set_query(Some(query.into()));
             sql.stmt_prepare(thd, protocol, query);
         }
         ComData::StmtExecute {

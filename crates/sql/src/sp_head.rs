@@ -86,6 +86,7 @@ struct Saved {
     query_id: u64,
     in_stored_program: bool,
     query: Option<Arc<[u8]>>,
+    shown: Option<Arc<[u8]>>,
 }
 
 impl SpHead {
@@ -120,6 +121,7 @@ impl SpHead {
             query_id: thd.query_id,
             in_stored_program: std::mem::replace(&mut thd.in_stored_program, true),
             query: thd.query().cloned(),
+            shown: thd.shared.data().query.clone(),
         };
         let object_type = match self.type_ {
             EnumSpType::Function => "FUNCTION",
@@ -131,6 +133,7 @@ impl SpHead {
         let program = rctx.psi.clone();
         let mut result = psi::run_program(program.as_ref(), || self.run(thd, protocol, rctx));
         thd.set_query(saved.query);
+        thd.shared.data().query = saved.shown;
         thd.in_stored_program = saved.in_stored_program;
         saved.creation_ctx.set(thd);
         thd.variables.sql_mode = saved.sql_mode;

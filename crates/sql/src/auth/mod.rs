@@ -122,6 +122,7 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
 /// Runs the statement. What it answers with, if not with an OK, is a result: the passwords that it has made up.
 pub fn execute(command: crate::sql_parse::Command, statement: Statement) -> Result<(), Reported> {
     let crate::sql_parse::Command { thd, protocol, .. } = command;
+    let shown = crate::sql_rewrite::rewrite_query(thd, &statement);
     let made_up = match statement {
         Statement::CreateUser(stmt) => sql_user::create_user(thd, *stmt)?,
         Statement::AlterUser(stmt) => sql_user::alter_user(thd, *stmt)?,
@@ -139,6 +140,10 @@ pub fn execute(command: crate::sql_parse::Command, statement: Statement) -> Resu
         Statement::Grant(grant) => sql_grant::execute(thd, *grant)?,
         _ => unreachable!("`sql_command` knows only the ones above"),
     };
+    if let Some(shown) = shown {
+        // `log_and_commit_acl_ddl`: once it has succeeded, it is shown so without a password in it, too.
+        thd.set_query_for_display(&shown.into());
+    }
     if made_up.is_empty() {
         thd.my_ok(0, 0, b"");
         return Ok(());
@@ -169,22 +174,34 @@ fn log_user(thd: &Thd, out: &mut Vec<u8>, id: &AuthId, reason: Option<&str>) {
     }
 }
 
-/// `'user'@'host'`, as `append_query_string` writes texts
-fn append_account(thd: &Thd, out: &mut Vec<u8>, id: &AuthId) {
-    for (i, name) in [&id.user, &id.host].into_iter().enumerate() {
-        if i == 1 {
-            out.push(b'@');
-        }
-        match thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES != 0 {
-            true => {
-                let doubled = name
-                    .iter()
-                    .flat_map(|&c| std::iter::repeat_n(c, if c == b'\'' { 2 } else { 1 }));
-                out.extend(std::iter::once(b'\'').chain(doubled).chain(std::iter::once(b'\'')));
-            }
-            false => handler::append_unescaped(out, name),
+/// `append_auth_id_string`: `'user'@'host'`
+pub(crate) fn append_account(thd: &Thd, out: &mut Vec<u8>, id: &AuthId) {
+    append_query_string(thd, out, &id.user);
+    out.push(b'@');
+    append_query_string(thd, out, &id.host);
+}
+
+/// `append_query_string`: a text in quotes, as `escape_string_for_mysql` or `escape_quotes_for_mysql` makes it
+pub(crate) fn append_query_string(thd: &Thd, out: &mut Vec<u8>, text: &[u8]) {
+    let backslash = thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES == 0;
+    out.push(b'\'');
+    for &c in text {
+        let escaped = match c {
+            b'\'' if !backslash => Some(c),
+            0 => Some(b'0'),
+            b'\n' => Some(b'n'),
+            b'\r' => Some(b'r'),
+            0x1A => Some(b'Z'),
+            b'\\' | b'\'' | b'"' => Some(c),
+            _ => None,
+        };
+        match escaped {
+            Some(c) if backslash => out.extend([b'\\', c]),
+            Some(b'\'') => out.extend(b"\'\'"),
+            _ => out.push(c),
         }
     }
+    out.push(b'\'');
 }
 
 /// `check_access(privilege, "mysql")` or CREATE USER, which every statement about accounts asks for.

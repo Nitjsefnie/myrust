@@ -9,7 +9,7 @@
 //! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
 
 use crate::mdl::MdlContext;
-use crate::sql_parse::{Command, command_of, mysql_execute_command};
+use crate::sql_parse::{Command, command_of, mysql_execute_command, text_for_display};
 use crate::sql_select;
 use errors::*;
 use handler::{FieldType, ItemResult};
@@ -26,6 +26,8 @@ use strings::{CharsetInfo, SqlString};
 
 /// `Prepared_statement`
 struct PreparedStatement {
+    /// `m_display_query_string`: `text` without its passwords
+    shown: Arc<[u8]>,
     id: u32,
     /// `None`: it was made by COM_STMT_PREPARE.
     name: Option<Box<[u8]>>,
@@ -46,7 +48,7 @@ struct PreparedStatement {
 fn show_inner_statement(thd: &mut Thd, text: &Arc<[u8]>, inner: Option<&Arc<psi::Digest>>) {
     use sha2::Digest;
     const TOKEN: usize = 2;
-    thd.set_statement_psi_text(text);
+    thd.set_query_for_display(text);
     if let (Some(inner), Some(locker)) = (inner, thd.statement_psi_locker())
         && let Some(own) = locker.digest()
     {
@@ -188,11 +190,15 @@ fn prepare(
     };
     let digest = crate::sql_parse::wants_digest(thd);
     let (parsed, _) = parse_sql(thd, &text, &ParserOptions { digest, ..options })?;
+    let shown = text_for_display(thd, &parsed).unwrap_or_else(|| text.clone());
     let digest = match is_command {
-        true => crate::sql_parse::set_digest(thd, &parsed),
+        true => {
+            thd.set_query_for_display(&shown);
+            crate::sql_parse::set_digest(thd, &parsed)
+        }
         false => {
             let inner = crate::sql_parse::digest_of(thd, &parsed);
-            show_inner_statement(thd, &text, inner.as_ref());
+            show_inner_statement(thd, &shown, inner.as_ref());
             inner
         }
     };
@@ -221,7 +227,7 @@ fn prepare(
         thd.statement_psi_locker(),
         id.into(),
         name.as_deref(),
-        &text,
+        &shown,
     ));
     let types = std::mem::take(&mut thd.slot::<PreparedStatements>().types);
     thd.slot::<PreparedStatements>().statements.push(PreparedStatement {
@@ -229,6 +235,7 @@ fn prepare(
         name,
         psi,
         digest,
+        shown,
         text,
         options,
         db,
@@ -363,7 +370,11 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     let types = statement.types.clone();
     statement.long_data.iter_mut().for_each(Vec::clear);
     statement.params.iter_mut().for_each(|p| p.long_data = false);
-    let (psi, digest) = (statement.psi.0.clone(), statement.digest.clone());
+    let (psi, digest, shown) = (
+        statement.psi.0.clone(),
+        statement.digest.clone(),
+        statement.shown.clone(),
+    );
     let is_command = statement.name.is_none();
     let (id, text, options, db) = (
         statement.id,
@@ -379,7 +390,7 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
         }
     }
     if is_command {
-        thd.set_statement_psi_text(&text);
+        thd.set_query_for_display(&shown);
     }
     if let Some(locker) = thd.statement_psi_locker() {
         if let Some(psi) = psi {
@@ -390,7 +401,7 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
         }
     }
     if !is_command {
-        show_inner_statement(thd, &text, digest.as_ref());
+        show_inner_statement(thd, &shown, digest.as_ref());
     }
     thd.slot::<PreparedStatements>().types.clear();
     // `mysql_opt_change_db`
@@ -513,7 +524,10 @@ pub fn sql_deallocate(command: Command, name: &[u8]) -> Result<(), Reported> {
     if all.statements[place].in_use {
         return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
     }
-    let (text, digest) = (all.statements[place].text.clone(), all.statements[place].digest.clone());
+    let (text, digest) = (
+        all.statements[place].shown.clone(),
+        all.statements[place].digest.clone(),
+    );
     all.remove(place);
     show_inner_statement(thd, &text, digest.as_ref());
     thd.my_ok(0, 0, b"");

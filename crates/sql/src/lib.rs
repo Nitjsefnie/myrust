@@ -51,6 +51,7 @@ mod sql_partition;
 mod sql_partition_alter;
 mod sql_prepare;
 pub mod sql_reload;
+mod sql_rewrite;
 mod sql_select;
 pub mod sql_show;
 mod sql_show_program;
