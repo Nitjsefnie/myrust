@@ -137,8 +137,8 @@ fn killed_at_random() {
     let srv = dir.start();
     create_space(SPACE, "./t/btree.ibd");
     let mut mtr = mtr_t::start();
-    let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, true).unwrap();
-    let sec = btr_create(&mut mtr, 0, SPACE, 12, true).unwrap();
+    let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, true, None).unwrap();
+    let sec = btr_create(&mut mtr, 0, SPACE, 12, true, None).unwrap();
     drop(mtr);
     srv.shutdown().unwrap();
     let mut before = vec![Model::new(); THREADS];

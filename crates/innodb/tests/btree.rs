@@ -93,8 +93,8 @@ fn trees() {
         create_space(SPACE, "./t/btree.ibd");
         let mut mtr = mtr_t::start();
         let comp = flags & DICT_TF_COMPACT != 0;
-        let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, comp).unwrap();
-        let sec = btr_create(&mut mtr, 0, SPACE, 12, comp).unwrap();
+        let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, comp, None).unwrap();
+        let sec = btr_create(&mut mtr, 0, SPACE, 12, comp, None).unwrap();
         drop(mtr);
         let t = table(flags, root, sec);
         let mut models: Vec<Model> = vec![Model::new(); 4];

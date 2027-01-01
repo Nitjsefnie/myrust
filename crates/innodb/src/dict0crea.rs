@@ -23,7 +23,11 @@ use crate::univ::*;
 /// `dict_tf_to_fsp_flags` for a tablespace of one table
 pub fn dict_tf_to_fsp_flags(table_flags: u32) -> u32 {
     let atomic = table_flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 != 0;
-    let page_size = page_size_t::uncompressed(srv_page_size());
+    let mut page_size = page_size_t::uncompressed(srv_page_size());
+    let zip_ssize = table_flags >> DICT_TF_POS_ZIP_SSIZE & 15;
+    if zip_ssize != 0 {
+        (page_size.physical, page_size.is_compressed) = (512 << zip_ssize, true);
+    }
     fsp_flags_init(page_size, atomic, false, false, false, false) | FSP_FLAGS_MASK_SDI
 }
 
@@ -31,9 +35,11 @@ pub fn dict_tf_to_fsp_flags(table_flags: u32) -> u32 {
 pub fn btr_sdi_create_index(space: space_id_t) -> DbResult<()> {
     let mut mtr = mtr_t::start();
     let typ = DICT_CLUSTERED | DICT_UNIQUE | DICT_SDI;
-    let root = btr_create(&mut mtr, typ, space, DICT_SDI_INDEX_ID, true)?;
+    let of = fil_space_get(space).ok_or(dberr_t::DB_TABLESPACE_NOT_FOUND)?;
+    let sdi = dict_sdi_create_idx_in_mem(space, of.flags(), FIL_NULL);
+    let root = btr_create(&mut mtr, typ, space, DICT_SDI_INDEX_ID, true, Some(sdi.first_index()))?;
     let page0 = mtr.page_get(page_id_t::new(space, 0), RW_X_LATCH)?;
-    fsp_sdi_write_root_to_page(&mut mtr, page0, page_size_t::uncompressed(srv_page_size()), root);
+    fsp_sdi_write_root_to_page(&mut mtr, page0, of.page_size(), root);
     Ok(())
 }
 
@@ -59,9 +65,20 @@ pub fn dict_build_tablespace(
 
 /// `dict_create_index_tree_in_mem`
 pub fn dict_create_index_tree(space: space_id_t, typ: u32, id: index_id_t, comp: bool) -> DbResult<page_no_t> {
+    dict_create_index_tree_for(space, typ, id, comp, None)
+}
+
+/// The same for an index of a compressed table, which has to be known before its tree is made
+pub fn dict_create_index_tree_for(
+    space: space_id_t,
+    typ: u32,
+    id: index_id_t,
+    comp: bool,
+    index: Option<&dict_index_t>,
+) -> DbResult<page_no_t> {
     crate::log0log::log_sys().free_check();
     let mut mtr = mtr_t::start_for(fsp_is_system_temporary(space));
-    btr_create(&mut mtr, typ, space, id, comp)
+    btr_create(&mut mtr, typ, space, id, comp, index)
 }
 
 /// `row_drop_table_for_mysql`: what is to be done once the dictionary has forgotten the table
