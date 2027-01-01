@@ -254,11 +254,13 @@ fn second_phase(thd: &mut Thd, xid: &XaXid, commits: bool, one_phase: bool) -> R
             return Err(thd.my_error(ER_XAER_NOTA, &[]));
         }
         let query = format!("XA {} {}", if commits { "COMMIT" } else { "ROLLBACK" }, log_xid(xid));
-        return session_log::second_phase_xa(thd, &query, |thd| match ha_second_phase_xa(xid, commits) {
+        let done = session_log::second_phase_xa(thd, &query, |thd| match ha_second_phase_xa(xid, commits) {
             Some(Ok(())) => Ok(()),
             Some(Err(_)) => Err(thd.my_error(ER_XAER_RMERR, &[])),
             None => Err(thd.my_error(ER_XAER_NOTA, &[])),
         });
+        binlog::rpl_gtid_state::update_on_end(thd, done.is_ok());
+        return done;
     }
     match (state, commits, one_phase) {
         (XaState::RollbackOnly, ..) => {

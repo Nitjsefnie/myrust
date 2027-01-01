@@ -652,7 +652,7 @@ pub(super) fn create_from_definition(
 }
 
 /// A temporary table lies in no dictionary, and is open until it is dropped.
-fn create_temporary_table(
+pub(super) fn create_temporary_table(
     thd: &mut Thd,
     table: &TableName,
     create_info: &HaCreateInfo,

@@ -14,6 +14,7 @@ use binlog_event::gtid::{GtidSpecification, OwnedGtid};
 use errors::Arg;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -224,6 +225,24 @@ pub trait InternalErrorHandler {
 /// A part of a session that belongs to a higher crate (open tables, transaction, prepared statements), found by its type.
 pub trait Slot: Any + Default {}
 
+/// A type's number is a hash already.
+#[derive(Default)]
+struct TypeIdHasher(u64);
+
+impl Hasher for TypeIdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes
+            .iter()
+            .for_each(|b| self.0 = self.0.rotate_left(8) ^ u64::from(*b));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// `THD`
 pub struct Thd {
     pub variables: SystemVariables,
@@ -231,7 +250,7 @@ pub struct Thd {
     /// The last one is the current one: a handler of a stored program works in one of its own.
     da: Vec<DiagnosticsArea>,
     handlers: Vec<Box<dyn InternalErrorHandler>>,
-    slots: HashMap<TypeId, Box<dyn Any>>,
+    slots: HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<TypeIdHasher>>,
     /// `lc_messages`, as the short name of `errors::LANGUAGES`.
     pub message_language: &'static str,
     pub security_ctx: SecurityContext,
@@ -306,6 +325,8 @@ pub struct Thd {
     /// `variables.gtid_next` as the text there says it, but for the end of a transaction with an assigned one.
     pub gtid_next: GtidSpecification,
     pub owned_gtid: OwnedGtid,
+    /// The server where the changes of the session come from: this one, or the source of a replica
+    pub server_id: u32,
     /// `m_connection_attributes`: names and values, each with its length before it.
     pub connection_attributes: Vec<u8>,
 }
@@ -373,7 +394,7 @@ impl Thd {
             shared,
             da: vec![DiagnosticsArea::default()],
             handlers: Vec::new(),
-            slots: HashMap::new(),
+            slots: HashMap::default(),
             security_ctx: SecurityContext::default(),
             system_thread: ThreadType::NonSystem,
             server_status: SERVER_STATUS_AUTOCOMMIT,
@@ -416,6 +437,7 @@ impl Thd {
             client_capabilities: 0,
             gtid_next: GtidSpecification::default(),
             owned_gtid: OwnedGtid::None,
+            server_id: crate::GLOBAL.server_id.get() as u32,
             connection_attributes: Vec::new(),
             variables,
         }

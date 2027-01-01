@@ -78,6 +78,18 @@ pub fn take(thd: &mut Thd, name: &TableName, alias: &[u8], is_write: bool) -> Re
     }
 }
 
+/// The table that a statement only looks at is one of LOCK TABLES, if there are any.
+pub fn check_is_locked(thd: &mut Thd, name: &TableName) -> Result<(), Reported> {
+    if !is_under_lock_tables(thd) {
+        return Ok(());
+    }
+    let same = |t: &LockedTable| t.name.db == name.db && t.name.table_name == name.table_name;
+    match thd.slot::<LockedTables>().tables.iter().any(same) {
+        true => Ok(()),
+        false => Err(thd.my_error(ER_TABLE_NOT_LOCKED, &[(&name.table_name).into()])),
+    }
+}
+
 /// `check_lock_and_start_stmt`: a table that the statement changes has to be locked for that.
 pub fn check_lock(thd: &mut Thd, table: &Table, alias: &[u8]) -> Result<(), Reported> {
     let user = address_of(table);

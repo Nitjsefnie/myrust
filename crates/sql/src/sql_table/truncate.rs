@@ -4,6 +4,8 @@
 //! TRUNCATE TABLE.
 
 use super::build_table_filename;
+use super::create::create_temporary_table;
+use super::drop::drop_temporary_table;
 use super::like::without_engine_data;
 use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, open_as, table_storage_engine};
 use crate::lock::lock_table_names;
@@ -21,11 +23,24 @@ use std::sync::Arc;
 pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported> {
     let name = table_name(thd, ident)?;
     if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
-        let mut list = thd.take_slot::<TemporaryTables>();
-        let table = list.tables[place].table.as_mut().expect("no statement has it");
-        let emptied = table.ha_delete_all_rows(thd);
-        let result = emptied.map_err(|e| table.print_error(thd, e));
-        thd.put_slot(list);
+        let tables = &thd.slot::<TemporaryTables>().tables;
+        let (mut def, hton) = (tables[place].tmp_table_def.clone(), tables[place].share.db_type.clone());
+        let result = if hton.flags() & HTON_CAN_RECREATE != 0 {
+            drop_temporary_table(thd, &name);
+            without_engine_data(&mut def);
+            let info = HaCreateInfo {
+                db_type: Some(hton.clone()),
+                ..HaCreateInfo::default()
+            };
+            create_temporary_table(thd, &name, &info, &hton, def)
+        } else {
+            let mut list = thd.take_slot::<TemporaryTables>();
+            let table = list.tables[place].table.as_mut().expect("no statement has it");
+            let emptied = table.ha_delete_all_rows(thd);
+            let result = emptied.map_err(|e| table.print_error(thd, e));
+            thd.put_slot(list);
+            result
+        };
         return super::create::end_statement(thd, result);
     }
     lock_table_names(thd, std::slice::from_ref(&name), true, false)?;

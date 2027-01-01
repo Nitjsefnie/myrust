@@ -113,6 +113,15 @@ pub struct PendingRows {
     pub head: RowsEvent,
 }
 
+/// A place to go back to, and what the flags said there: `cache_state`
+#[derive(Clone, Copy)]
+pub struct Position {
+    at: u64,
+    events: u64,
+    with_sbr: bool,
+    with_rbr: bool,
+}
+
 /// `binlog_cache_data`
 #[derive(Default)]
 pub struct CacheData {
@@ -123,7 +132,7 @@ pub struct CacheData {
     /// `m_event_counter`
     pub events: u64,
     /// Where the events of the statement begin: `before_stmt_pos`
-    pub prev_position: Option<u64>,
+    pub prev_position: Option<Position>,
     pub with_xid: bool,
     /// Statements, which the event of the GTID has to tell of
     pub with_sbr: bool,
@@ -218,20 +227,20 @@ impl CacheData {
         };
     }
 
-    /// `restore_savepoint`, `restore_prev_position`. What the flags say of the events that are gone stays.
-    pub fn truncate(&mut self, pos: u64) {
-        self.pending = None;
-        self.storage.truncate(pos);
-        if self.storage.is_empty() {
-            self.events = 0;
-            (self.with_rbr, self.with_sbr) = (false, false);
-        } else {
-            let mut events = 0;
-            let _ = self.storage.for_each_event(|_| {
-                events += 1;
-                Ok(())
-            });
-            self.events = events;
+    /// `cache_state_checkpoint`
+    pub fn position(&self) -> Position {
+        Position {
+            at: self.storage.len(),
+            events: self.events,
+            with_sbr: self.with_sbr,
+            with_rbr: self.with_rbr,
         }
+    }
+
+    /// `restore_savepoint`, `restore_prev_position`
+    pub fn restore(&mut self, to: Position) {
+        self.pending = None;
+        self.storage.truncate(to.at);
+        (self.events, self.with_sbr, self.with_rbr) = (to.events, to.with_sbr, to.with_rbr);
     }
 }

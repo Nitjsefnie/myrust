@@ -8,7 +8,7 @@ use crate::rpl_source::{base_name, number};
 use crate::sql_error::limits;
 use crate::sql_parse::Command;
 use ::auth::check_global_access;
-use binlog::binlog::{end_pos, is_open, log_name_of, logs};
+use binlog::binlog::{END_POS, is_open, log_name_of, logs};
 use binlog::binlog_reader::{BinlogFileReader, ReadError};
 use binlog_event::LOG_EVENT_SUPPRESS_USE_F;
 use binlog_event::control_events::COMPRESSION_ZSTD;
@@ -27,9 +27,34 @@ use session::{GLOBAL, Reported, Thd};
 use std::fmt::Write;
 use strings::my_charset_bin;
 
+/// The log whose events are shown: its files, the one that is written to and how far it may be read, and how a file is named
+pub struct ShownLog<'a> {
+    pub logs: Vec<String>,
+    pub end: (String, u64),
+    pub name_of: &'a dyn Fn(&str) -> String,
+    pub statement: &'static str,
+}
+
 /// `mysql_show_binlog_events`
 pub fn show_binlog_events(
     command: Command,
+    name: Option<&[u8]>,
+    pos: u64,
+    limit: Option<Box<PtLimitClause>>,
+) -> Result<(), Reported> {
+    let log = is_open().then(|| ShownLog {
+        logs: logs(),
+        end: END_POS.get(),
+        name_of: &log_name_of,
+        statement: "SHOW BINLOG EVENTS",
+    });
+    show_events(command, log, name, pos, limit)
+}
+
+/// `show_binlog_events`
+pub fn show_events(
+    command: Command,
+    log: Option<ShownLog>,
     name: Option<&[u8]>,
     pos: u64,
     limit: Option<Box<PtLimitClause>>,
@@ -66,23 +91,19 @@ pub fn show_binlog_events(
         empty_string(b"Info", 20),
     ];
     protocol.send_result_metadata(thd, columns.into_iter(), SEND_NUM_ROWS | SEND_EOF)?;
-    if !is_open() {
+    let Some(log) = log else {
         thd.my_eof();
         return Ok(());
-    }
-    let failed = |thd: &mut Thd, why: &str| {
-        thd.my_error(
-            ER_ERROR_WHEN_EXECUTING_COMMAND,
-            &["SHOW BINLOG EVENTS".into(), why.into()],
-        )
     };
-    let all = logs();
-    let wanted = name.map(|n| log_name_of(&String::from_utf8_lossy(n)));
+    let failed =
+        |thd: &mut Thd, why: &str| thd.my_error(ER_ERROR_WHEN_EXECUTING_COMMAND, &[log.statement.into(), why.into()]);
+    let all = log.logs;
+    let wanted = name.map(|n| (log.name_of)(&String::from_utf8_lossy(n)));
     let Some(name) = wanted.or_else(|| all.first().cloned()).filter(|n| all.contains(n)) else {
         return Err(failed(thd, "Could not find target log"));
     };
     let pos = pos.max(BIN_LOG_HEADER_SIZE);
-    let (active, active_end) = end_pos();
+    let (active, active_end) = log.end;
     let most = if active == name { active_end } else { u64::MAX };
     let open = || {
         let mut reader = BinlogFileReader::open(&name, GLOBAL.source_verify_checksum.get())?;

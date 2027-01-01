@@ -5,7 +5,7 @@
 //! What a session does for the log while its statements run: the rows they change, their texts, and the end of the transaction.
 
 use crate::binlog::{ToCommit, is_open, max_committed_timestamp, ordered_commit};
-use crate::binlog_cache::{CacheData, CacheError, Limits, PendingRows};
+use crate::binlog_cache::{CacheData, CacheError, Limits, PendingRows, Position};
 use crate::rpl_filter::db_ok;
 use crate::table_map::{FieldImage, TableMapCache};
 use binlog_event::control_events::{XaPrepareEvent, Xid};
@@ -34,7 +34,7 @@ pub struct SessionLog {
     /// `binlog_accessed_db_names`, in order
     pub accessed_dbs: Vec<Vec<u8>>,
     /// Savepoints of the transaction, by the engines' name for them
-    savepoints: Vec<(String, u64)>,
+    savepoints: Vec<(String, Position)>,
     /// The XA transaction of the session, as the log names it
     xa: Option<Xid>,
     /// What was seen in the statement, for its text: `INSERT_ID`, `LAST_INSERT_ID`, the seeds of `RAND`, user variables
@@ -150,7 +150,7 @@ impl Handlerton for BinlogHton {
         query.extend(quoted(name));
         write_query(thd, &query, true, true, 0).map_err(|_| HaError::INTERNAL_ERROR)?;
         let log = thd.slot::<SessionLog>();
-        let pos = log.trx.storage.len();
+        let pos = log.trx.position();
         log.savepoints.retain(|(n, _)| n != name);
         log.savepoints.push((name.to_owned(), pos));
         Ok(())
@@ -165,7 +165,7 @@ impl Handlerton for BinlogHton {
         let log = thd.slot::<SessionLog>();
         if let Some(i) = log.savepoints.iter().position(|(n, _)| n == name) {
             log.savepoints.truncate(i + 1);
-            log.trx.truncate(log.savepoints[i].1);
+            log.trx.restore(log.savepoints[i].1);
         }
         log.maps_written = false;
         Ok(())
@@ -183,11 +183,7 @@ fn quoted(name: &str) -> Vec<u8> {
 
 fn header_of(thd: &Thd, type_code: LogEventType, flags: u16) -> Header {
     let when = (thd.start_time / 1_000_000) as u32;
-    Header::new(type_code, when, server_id(thd), flags)
-}
-
-fn server_id(_: &Thd) -> u32 {
-    GLOBAL.server_id.get() as u32
+    Header::new(type_code, when, thd.server_id, flags)
 }
 
 /// What a `Query_log_event` tells of the session: its constructor
@@ -232,7 +228,7 @@ fn start(thd: &mut Thd, trx: bool, begin: bool) -> Result<(), Reported> {
     let multi = thd.in_multi_stmt_transaction_mode();
     let log = thd.slot::<SessionLog>();
     if log.trx.prev_position.is_none() {
-        log.trx.prev_position = Some(log.trx.storage.len());
+        log.trx.prev_position = Some(log.trx.position());
         if multi {
             trans_register_ha(thd, true, &HTON);
         }
@@ -490,23 +486,39 @@ impl SessionLog {
             _ => LogEventType::UPDATE_ROWS_EVENT,
         };
         let image = FieldImage::of(thd.variables.binlog_row_image);
-        let (columns_before, columns_after) = image.columns(table, before.is_some(), after.is_some());
-        self.row.clear();
-        for (record, columns) in [(before, &columns_before), (after, &columns_after)] {
-            if let Some(record) = record {
-                crate::table_map::pack_row(&table.share, &table.record[record], columns, &mut self.row);
-            }
-        }
         let most = GLOBAL.binlog_row_event_max_size.get() as usize;
-        let (needed, width) = (self.row.len(), self.maps.width(&table.share));
-        let fits = self.cache(trx).pending.as_ref().is_some_and(|p| {
-            p.head.table_id == table.share.table_map_id
-                && p.head.type_code == type_code
-                && p.head.columns_before == columns_before
-                && p.head.columns_after == columns_after
-                && p.event.len() - LOG_EVENT_HEADER_LEN + needed <= most
-        });
+        let mut row = std::mem::take(&mut self.row);
+        row.clear();
+        let pack = |columns: [&[u8]; 2], row: &mut Vec<u8>| {
+            for (record, columns) in [(before, columns[0]), (after, columns[1])] {
+                if let Some(record) = record {
+                    crate::table_map::pack_row(&table.share, &table.record[record], columns, row);
+                }
+            }
+        };
+        let same = |p: &PendingRows| p.head.table_id == table.share.table_map_id && p.head.type_code == type_code;
+        // Whole rows of one table have the same columns each time.
+        let pending = self.cache(trx).pending.as_ref().filter(|p| same(p));
+        let (fits, columns) = match pending.filter(|_| image == FieldImage::Full) {
+            Some(p) => {
+                pack([&p.head.columns_before, &p.head.columns_after], &mut row);
+                (p.event.len() - LOG_EVENT_HEADER_LEN + row.len() <= most, None)
+            }
+            None => {
+                let columns = image.columns(table, before.is_some(), after.is_some());
+                pack([&columns.0, &columns.1], &mut row);
+                let fits = pending.is_some_and(|p| {
+                    p.head.columns_before == columns.0
+                        && p.head.columns_after == columns.1
+                        && p.event.len() - LOG_EVENT_HEADER_LEN + row.len() <= most
+                });
+                (fits, Some(columns))
+            }
+        };
         if !fits {
+            let (columns_before, columns_after) =
+                columns.unwrap_or_else(|| image.columns(table, before.is_some(), after.is_some()));
+            let width = self.maps.width(&table.share);
             let flushed = self.cache(trx).flush_pending_event(limits(trx), false);
             flushed.map_err(|e| cache_failed(thd, trx, e))?;
             let option = |bit: u64, flag: u16| if thd.variables.option_bits & bit != 0 { flag } else { 0 };
@@ -534,7 +546,6 @@ impl SessionLog {
             cache.with_rbr = true;
             cache.pending = Some(PendingRows { event, head });
         }
-        let row = std::mem::take(&mut self.row);
         if let Some(pending) = &mut self.cache(trx).pending {
             pending.event.extend_from_slice(&row);
         }
@@ -752,7 +763,7 @@ pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
         }
     } else if !to_savepoint {
         if let Some(pos) = log.trx.prev_position {
-            log.trx.truncate(pos);
+            log.trx.restore(pos);
         }
         log.trx.prev_position = None;
     }
