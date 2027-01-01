@@ -243,19 +243,65 @@ pub enum Relation {
     Overlaps,
 }
 
+/// A collection has polygons that touch: their union is not made yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotUnited;
+
+impl Geometry {
+    fn is_collection(&self) -> bool {
+        matches!(self, Geometry::Collection(_))
+    }
+
+    fn has_touching_areas(&self) -> bool {
+        let parts = Parts::of(self).polygons;
+        let of = |rings: &[crate::Ring]| Geometry::Polygon(rings.to_vec());
+        let touch = |a, b| {
+            relate(&Shape::of(&of(a)), &Shape::of(&of(b)))
+                .get(At::Boundary, At::Boundary)
+                .is_some()
+        };
+        self.is_collection() && (1..parts.len()).any(|i| parts[..i].iter().any(|other| touch(other, parts[i])))
+    }
+}
+
+/// `geometry_collection_apply_overlaps`: parts of the same dimension.
+fn parts_overlap(a: &Shape, b: &Shape) -> bool {
+    let points = |s: &Shape| Geometry::Multipoint(s.parts.points.clone());
+    let lines = |s: &Shape| Geometry::Multilinestring(s.parts.lines.iter().map(|l| l.to_vec()).collect());
+    let areas = |s: &Shape| Geometry::Multipolygon(s.parts.polygons.iter().map(|p| p.to_vec()).collect());
+    let of_kind = [(points(a), points(b)), (lines(a), lines(b)), (areas(a), areas(b))];
+    let overlap = |(a, b): &(Geometry, Geometry)| relation(Relation::Overlaps, a, b) == Ok(Some(true));
+    of_kind
+        .iter()
+        .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+        .any(overlap)
+}
+
 /// Of two geometries that are not empty. `None`: the relation has no meaning for these dimensions, which is NULL.
-pub fn relation(which: Relation, a: &Geometry, b: &Geometry) -> Option<bool> {
+pub fn relation(which: Relation, a: &Geometry, b: &Geometry) -> Result<Option<bool>, NotUnited> {
     use At::*;
+    if a.has_touching_areas() || b.has_touching_areas() {
+        return Err(NotUnited);
+    }
+    let of_collections = (a.is_collection(), b.is_collection());
     let (a_is_point, a, b) = (matches!(a, Geometry::Point(_)), Shape::of(a), Shape::of(b));
     let dimensions = (a.dimension(), b.dimension());
     match which {
         Relation::Within | Relation::Equals => {}
-        Relation::Touches if dimensions == (0, 0) => return None,
+        Relation::Touches if dimensions == (0, 0) => return Ok(None),
+        // MySQL asks it of the points of a collection first.
+        Relation::Touches if of_collections == (false, true) && dimensions.0 == 0 && !b.parts.points.is_empty() => {
+            return Ok(None);
+        }
+        Relation::Touches if of_collections == (true, false) && dimensions.1 == 0 && !a.parts.points.is_empty() => {
+            return Ok(None);
+        }
         Relation::Touches => {}
-        Relation::Overlaps if dimensions.0 != dimensions.1 => return None,
+        Relation::Overlaps if dimensions.0 != dimensions.1 => return Ok(None),
+        Relation::Overlaps if of_collections != (false, false) => return Ok(Some(parts_overlap(&a, &b))),
         Relation::Overlaps => {}
-        Relation::Crosses if dimensions.0 == 2 || dimensions.1 == 0 => return None,
-        Relation::Crosses if a_is_point => return Some(false),
+        Relation::Crosses if dimensions.0 == 2 || dimensions.1 == 0 => return Ok(None),
+        Relation::Crosses if a_is_point => return Ok(Some(false)),
         Relation::Crosses => {}
     }
     let m = relate(&a, &b);
@@ -263,16 +309,18 @@ pub fn relation(which: Relation, a: &Geometry, b: &Geometry) -> Option<bool> {
     let common = m.get(Interior, Interior);
     let is_inside = !has(Interior, Exterior) && !has(Boundary, Exterior);
     let covers = !has(Exterior, Interior) && !has(Exterior, Boundary);
-    Some(match which {
+    Ok(Some(match which {
         Relation::Within => common.is_some() && is_inside,
         Relation::Equals => common.is_some() && is_inside && covers,
         Relation::Touches => {
             common.is_none() && (has(Interior, Boundary) || has(Boundary, Interior) || has(Boundary, Boundary))
         }
-        Relation::Crosses if dimensions == (1, 1) => common == Some(0),
+        Relation::Crosses if dimensions == (1, 1) => {
+            common == Some(0) && (of_collections == (false, false) || has(Interior, Exterior))
+        }
         Relation::Crosses => common.is_some() && has(Interior, Exterior),
         Relation::Overlaps => (common == Some(dimensions.0)) && has(Interior, Exterior) && has(Exterior, Interior),
-    })
+    }))
 }
 
 /// The segments of lines or rings, each with the number of its line and its place in there

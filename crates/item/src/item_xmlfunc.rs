@@ -199,7 +199,7 @@ impl FuncImpl for ItemNodesetFunc {
         RAND_TABLE_BIT
     }
     fn resolve_type(&mut self, _: &mut ResolveContext, me: &mut ItemBase, _: &mut [ItemId]) -> Result<(), Reported> {
-        me.set_data_type_string(MAX_BLOB_WIDTH as u64);
+        me.set_data_type_string_32(MAX_BLOB_WIDTH);
         Ok(())
     }
     fn str_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
@@ -338,7 +338,7 @@ impl FuncImpl for XpathText {
     }
     fn resolve_type(&mut self, _: &mut ResolveContext, me: &mut ItemBase, _: &mut [ItemId]) -> Result<(), Reported> {
         me.collation = DTCollation::new(self.1, Derivation::Coercible);
-        me.set_data_type_string(MAX_BLOB_WIDTH as u64);
+        me.set_data_type_string_32(MAX_BLOB_WIDTH);
         Ok(())
     }
     fn str_op(&self, _: &mut EvalContext, _: &ItemBase, _: &[ItemId], out: &mut SqlString) -> Val<()> {
@@ -827,7 +827,10 @@ impl Xpath<'_, '_> {
             }
             "ceiling" => self.add(ItemFuncIntVal::ceiling(), args),
             "floor" => self.add(ItemFuncIntVal::floor(), args),
-            "round" => self.add(ItemFuncRound { truncate: false }, args),
+            "round" => {
+                let digits = self.cx.items.add(Item::int(0, false, 1));
+                self.add(ItemFuncRound { truncate: false }, args.chain([digits]))
+            }
             "boolean" => self.add(XpathFunc::CastBool, args),
             "number" => self.add(XpathNumber(None), [of.unwrap_or(self.rootelement)]),
             "string-length" => self.add(ItemFuncCharLength, [of?]),
@@ -1165,9 +1168,10 @@ impl FuncImpl for ItemXmlStrFunc {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         me.nullable = true;
+        cx.reject_vector(self.func_name(), args)?;
         cx.param_type_is_default(args, FieldType::Varchar)?;
         me.collation = cx.agg_for_comparison(self.func_name(), args)?;
-        me.set_data_type_string(MAX_BLOB_WIDTH as u64);
+        me.set_data_type_string_32(MAX_BLOB_WIDTH);
         let cs = me.collation.collation;
         if cs.mbminlen > 1 {
             let message = format!("Character set '{}' is not supported by XPATH", cs.csname);

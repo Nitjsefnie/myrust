@@ -525,7 +525,8 @@ impl FuncImpl for ItemFuncSpatialRelation {
             return Ok(None);
         };
         if a.is_empty() || b.is_empty() {
-            return Ok(None);
+            let is_equal = matches!(self, Self::Equals | Self::MbrEquals);
+            return Ok(is_equal.then_some((a.is_empty() && b.is_empty()).into()));
         }
         check_plane(cx.thd, func, &srs, &[&a, &b])?;
         let found = match self {
@@ -538,6 +539,7 @@ impl FuncImpl for ItemFuncSpatialRelation {
             _ => None,
         };
         if let Some(found) = found {
+            let found = found.or_else(|_| Err(not_implemented(cx.thd, func, &srs, &[&a, &b])))?;
             return Ok(found.map(i64::from));
         }
         let (first, second) = (a.mbr(), b.mbr());

@@ -161,11 +161,12 @@ impl Mbr {
         self.intersects(other) && !self.interiors_meet(other)
     }
 
-    /// `mbr_overlaps`: of rectangles or lines of the same kind, whose common part is one, too, and neither of them.
+    /// `mbr_overlaps`: of rectangles or lines; one that is a point never does.
     pub fn overlaps(&self, other: &Mbr) -> bool {
-        let sides = |m: &Mbr| (m.xmin < m.xmax, m.ymin < m.ymax);
-        let same = sides(self) == sides(other) && sides(self) != (false, false);
-        same && self.interiors_meet(other) && !self.is_covered_by(other) && !other.is_covered_by(self)
+        let is_point = |m: &Mbr| m.xmin == m.xmax && m.ymin == m.ymax;
+        (!is_point(self) && !is_point(other) && self.interiors_meet(other))
+            && !self.is_covered_by(other)
+            && !other.is_covered_by(self)
     }
 
     /// The rectangle as the simplest geometry: a point, a line or a polygon. `None`: nothing was added.
