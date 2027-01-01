@@ -4,8 +4,8 @@
 
 //! Reads the rows in ranges of an index.
 
-use super::RowIterator;
 use super::basic_row_iterators::{check, handle_error, table_row_iterator};
+use super::{PushedCondition, RowIterator};
 use crate::range_optimizer::{EQ_RANGE, IndexRangeScan, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, UNIQUE_RANGE};
 use errors::HaError;
 use handler::{HaResult, Inited, KeyRange, RkeyFunction, key_cmp};
@@ -20,21 +20,24 @@ pub struct IndexRangeScanIterator {
     /// The range that is read now, and whether its first row was.
     current: usize,
     started: bool,
+    pushed: PushedCondition,
 }
 
 impl IndexRangeScanIterator {
     pub fn new(scan: IndexRangeScan, is_covering: bool) -> IndexRangeScanIterator {
+        let pushed = PushedCondition::new(scan.index_condition);
         IndexRangeScanIterator {
             table: scan.table,
             scan,
             is_covering,
             current: 0,
             started: false,
+            pushed,
         }
     }
 
     fn read_forward(&mut self, cx: &mut EvalContext) -> HaResult<()> {
-        let table = &mut cx.tables[self.table];
+        let id = self.table;
         while let Some(range) = self.scan.ranges.get(self.current) {
             let read = if self.started {
                 match range.flag & (UNIQUE_RANGE | EQ_RANGE) == UNIQUE_RANGE | EQ_RANGE
@@ -42,12 +45,16 @@ impl IndexRangeScanIterator {
                 {
                     // There is one row at most.
                     true => Err(HaError::END_OF_FILE),
-                    false => table.ha_read_range_next(cx.thd, None),
+                    false => self
+                        .pushed
+                        .read(cx, id, |table, thd, cond| table.ha_read_range_next(thd, cond)),
                 }
             } else {
                 self.started = true;
                 let is_eq = range.flag & EQ_RANGE != 0;
-                table.ha_read_range_first(cx.thd, range.first_key(), range.end_key(), is_eq, None)
+                self.pushed.read(cx, id, |table, thd, cond| {
+                    table.ha_read_range_first(thd, range.first_key(), range.end_key(), is_eq, cond)
+                })
             };
             match read {
                 Err(HaError::END_OF_FILE | HaError::KEY_NOT_FOUND) => {

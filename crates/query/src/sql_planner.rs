@@ -643,7 +643,8 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         if let Some(range) = &self.o.j.tabs[tab].range_scan {
             return (prefix_rowcount * (range.cost + row_evaluate_cost(found - rows)), rows);
         }
-        let scan = self.o.r.tables[self.o.j.tabs[tab].table()].table_scan_cost();
+        let stats_records = self.o.j.tabs[tab].stats_records;
+        let scan = self.o.r.tables[self.o.j.tabs[tab].table()].scan_cost_with(stats_records);
         let once = scan + row_evaluate_cost(records - rows);
         let times = if disable_jbuf {
             prefix_rowcount

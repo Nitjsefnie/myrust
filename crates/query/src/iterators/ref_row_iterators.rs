@@ -4,10 +4,10 @@
 //! Rows that are looked up in an index by values of the tables read before.
 //! Not here: full text, pushed joins, dynamic ranges.
 
-use super::RowIterator;
 use super::basic_row_iterators::{check, handle_error, table_row_iterator};
+use super::{PushedCondition, RowIterator};
 use crate::sql_opt_exec_shared::IndexLookup;
-use handler::{Inited, RkeyFunction, make_prev_keypart_map};
+use handler::{IndexRead, Inited, RkeyFunction, make_prev_keypart_map};
 use item::{EvalContext, TableId};
 use session::Reported;
 
@@ -39,6 +39,7 @@ pub struct RefIterator {
     pub is_unique: bool,
     pub state: RefState,
     pub last_key: Vec<u8>,
+    pub pushed: PushedCondition,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,8 +55,7 @@ pub enum RefState {
 
 impl RefIterator {
     fn read_first(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        let table = &mut cx.tables[self.table];
-        let share = table.share.clone();
+        let share = cx.tables[self.table].share.clone();
         let key = &share.keys[self.lookup.key.unwrap() as usize];
         let parts = make_prev_keypart_map(self.lookup.key_parts);
         let how = if self.reverse {
@@ -64,19 +64,20 @@ impl RefIterator {
             RkeyFunction::ReadKeyExact
         };
         let range = key.range(&self.lookup.key_buff.buf, parts, how);
-        let read = if self.reverse {
-            table.ha_index_read_last(cx.thd, range)
-        } else {
-            table.ha_index_read(cx.thd, range)
+        let read = match self.reverse {
+            true => cx.tables[self.table].ha_index_read_last(cx.thd, range),
+            false => self.pushed.read(cx, self.table, |table, thd, cond| {
+                table.ha_index(thd, IndexRead::Key(range), cond)
+            }),
         };
         handle_error(cx, self.table, read)
     }
 
     fn read_next(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        let table = &mut cx.tables[self.table];
         let length = self.lookup.key_length as usize;
         let key = &self.lookup.key_buff.buf[..length];
         let read = if self.reverse {
+            let table = &mut cx.tables[self.table];
             table.ha_index_prev(cx.thd).and_then(|()| {
                 let index = &table.share.keys[self.lookup.key.unwrap() as usize];
                 let fields = &table.share.fields;
@@ -86,7 +87,9 @@ impl RefIterator {
                 }
             })
         } else {
-            table.ha_index_next_same(cx.thd, key)
+            self.pushed.read(cx, self.table, |table, thd, cond| {
+                table.ha_index(thd, IndexRead::NextSame(key), cond)
+            })
         };
         handle_error(cx, self.table, read)
     }

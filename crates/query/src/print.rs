@@ -6,7 +6,7 @@
 
 use crate::sql_lex::*;
 use item::{
-    EvalContext, ExprServices, Functype, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
+    EvalContext, ExprServices, Functype, ItemField, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
     QT_DERIVED_TABLE_ONLY_ALIAS, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB, QT_NORMALIZED_FORMAT,
     QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId, QueryExpressionId, SubselectKind, TableId,
 };
@@ -58,6 +58,23 @@ impl ExprServices for OfLex<'_> {
             self.0.print_expression(p, subselect.query);
         }
         p.text(if negated { "))" } else { ")" });
+    }
+
+    /// `Item_field::print`: the value of a column whose table was found to be a constant.
+    fn print_const_field(&self, p: &mut Printer, field: &ItemField) -> bool {
+        let value = field
+            .table
+            .and_then(|t| self.0.const_values.get(&(t, field.field_index)));
+        match value {
+            Some(Some(value)) => {
+                p.text("'");
+                p.bytes(value);
+                p.text("'");
+            }
+            Some(None) => p.text("NULL"),
+            None => return false,
+        }
+        true
     }
 
     /// `Window::print`
@@ -126,6 +143,15 @@ impl Lex {
 
     /// `Query_expression::print` with the subqueries in it. `p.services` need not be set.
     pub fn print(&self, p: &mut Printer, expression: QueryExpressionId) {
+        self.with_services(p, |inner| self.print_expression(inner, expression));
+    }
+
+    /// `Item::print` with the subqueries in it.
+    pub(crate) fn print_item(&self, p: &mut Printer, item: ItemId) {
+        self.with_services(p, |inner| inner.item(item));
+    }
+
+    fn with_services(&self, p: &mut Printer, print: impl FnOnce(&mut Printer)) {
         let services = OfLex(self);
         let mut inner = Printer {
             items: p.items,
@@ -136,7 +162,7 @@ impl Lex {
             default_db: p.default_db,
             services: Some(&services),
         };
-        self.print_expression(&mut inner, expression);
+        print(&mut inner);
     }
 
     /// `Query_expression::print`

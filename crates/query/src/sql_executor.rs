@@ -7,6 +7,7 @@
 use crate::Resolver;
 use crate::access_path::TableFunctionPath;
 use crate::access_path::*;
+use crate::cost_model::CostModel;
 use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind};
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::sql_opt_exec_shared::*;
@@ -231,6 +232,12 @@ impl Optimizer<'_, '_> {
                 None => extra.push(part),
             }
         }
+        extra.extend(
+            equalities
+                .iter()
+                .filter(|e| !e.store_full_sort_key)
+                .map(|e| e.condition),
+        );
         let mut build = build;
         if kind == JoinKind::Inner {
             *conditions = std::mem::take(&mut extra);
@@ -284,9 +291,16 @@ impl Optimizer<'_, '_> {
         let used = |i: usize| self.r.items[f.args[i]].base.used_tables & !PSEUDO_TABLE_BITS;
         let within = |i: usize, tables: TableMap| used(i) != 0 && used(i) & !tables == 0;
         let left_is_build = within(0, build) && within(1, probe);
+        let longest = |i: usize| self.r.items[f.args[i]].base.max_char_length();
+        let too_long = self.r.items[f.args[0]].base.cmp_context == Some(handler::ItemResult::String)
+            && comparison.compare_collation().is_some_and(|cs| {
+                let chars = longest(0).max(longest(1)) as usize;
+                cs.strnxfrmlen(cs.mbmaxlen as usize * chars) > 1024
+            });
         (left_is_build || within(0, probe) && within(1, build)).then_some(HashJoinCondition {
             condition: cond,
             left_is_build,
+            store_full_sort_key: !too_long,
         })
     }
 
@@ -392,6 +406,7 @@ impl Optimizer<'_, '_> {
             }
             if let Some(filesort) = &self.j.tabs[tab].filesort {
                 table_path = table_path.sort((**filesort).clone());
+                self.set_table_cost(tab, false, &mut table_path);
             }
             path = Some(match path {
                 None => table_path,
@@ -434,6 +449,12 @@ impl Optimizer<'_, '_> {
     /// `create_root_access_path_for_join`
     pub(crate) fn create_root_access_path(&mut self) -> Result<AccessPath, Reported> {
         let mut path;
+        if self.j.select_count {
+            let table = self.r.lex[self.block].leaf_tables[0];
+            path = AccessPath::new(AccessPathKind::UnqualifiedCount { table }, -1.0);
+            let join = &self.j;
+            return Ok(self.r.attach_having_and_limit(self.expression, self.block, join, path));
+        }
         let (first, last) = (self.j.const_tables, self.j.primary_tables);
         if first == last {
             path = AccessPath::fake_single_row();
@@ -441,6 +462,7 @@ impl Optimizer<'_, '_> {
                 let rows = self.r.lex[self.block].row_value_list.as_ref().map_or(1, Vec::len);
                 self.j.best_rowcount = rows as u64;
                 path = AccessPath::new(AccessPathKind::TableValueConstructor { block: self.block }, rows as f64);
+                (path.cost, path.init_cost) = (0.0, 0.0);
             }
             if let Some(cond) = self.j.where_cond {
                 path = path.filter(cond);
@@ -481,21 +503,26 @@ impl Optimizer<'_, '_> {
             true => Vec::new(),
             false => self.j.group_fields.clone(),
         };
-        AccessPath::new(
+        let mut path = AccessPath::new(
             AccessPathKind::Aggregate(Box::new(AggregatePath {
                 child,
-                group_fields,
+                group_fields: group_fields.clone(),
                 sum_funcs,
                 fields,
             })),
             -1.0,
-        )
+        );
+        let implicit = self.r.lex[self.block].is_implicitly_grouped();
+        self.r
+            .cost_model()
+            .estimate_aggregate(&mut path, &group_fields, implicit, false);
+        path
     }
 
     fn materialize_tab(&self, path: AccessPath, i: usize) -> AccessPath {
         let tab = &self.j.tmp_tabs[i];
         let param = tab.tmp_table_param.as_ref().expect("it has a table");
-        AccessPath::materialize(MaterializePath {
+        let mut made = AccessPath::materialize(MaterializePath {
             operands: vec![MaterializeOperand::single(
                 path,
                 self.block,
@@ -510,7 +537,12 @@ impl Optimizer<'_, '_> {
             limit_rows: param.end_write_records,
             reject_multiple_rows: false,
             invalidators: Vec::new(),
-        })
+            invalidator_names: Vec::new(),
+            subquery_cost: 0.0,
+            subquery_rows: 0.0,
+        });
+        self.r.cost_model().estimate_materialize(&mut made);
+        made
     }
 
     /// What one temporary table does to the rows below it.
@@ -622,6 +654,39 @@ impl Optimizer<'_, '_> {
 }
 
 impl Resolver<'_> {
+    pub(crate) fn cost_model(&self) -> CostModel<'_> {
+        CostModel {
+            lex: self.lex,
+            items: self.items,
+            tables: self.tables,
+        }
+    }
+
+    /// `EstimateMaterializeCost`, `MoveCompositeIteratorsFromTablePath`
+    pub(crate) fn finish_materialization(&self, path: MaterializePath) -> AccessPath {
+        let model = self.cost_model();
+        let has_composites = matches!(
+            path.table_path.kind,
+            AccessPathKind::Filter { .. } | AccessPathKind::Sort { .. } | AccessPathKind::LimitOffset { .. }
+        );
+        let mut made = AccessPath::materialize(path);
+        if !has_composites {
+            model.estimate_materialize(&mut made);
+            return made;
+        }
+        made = made.move_composites_from_table_path();
+        let mut bottom = &mut made;
+        while !matches!(bottom.kind, AccessPathKind::Materialize(_)) {
+            match bottom.child_mut() {
+                Some(child) => bottom = child,
+                None => return made,
+            }
+        }
+        model.estimate_materialize(bottom);
+        model.recalculate(&mut made);
+        made
+    }
+
     /// `GetAccessPathForDerivedTable`: `table_path` reads the table once its query has filled it.
     pub(crate) fn access_path_for_derived_table(
         &mut self,
@@ -645,12 +710,15 @@ impl Resolver<'_> {
             limit_rows: HA_POS_ERROR,
             reject_multiple_rows,
             invalidators,
+            invalidator_names: Vec::new(),
+            subquery_cost: 0.0,
+            subquery_rows: 0.0,
         };
         if !e.operands.is_empty() {
             path.operands.clone_from(&e.operands);
             path.limit_rows = limit;
             path.reject_multiple_rows &= offset == 0;
-            let made = AccessPath::materialize(path).move_composites_from_table_path();
+            let made = self.finish_materialization(path);
             return match offset {
                 0 => made,
                 _ => made.limit_offset(limit, offset, false, reject_multiple_rows),
@@ -670,6 +738,6 @@ impl Resolver<'_> {
             });
         }
         path.operands = vec![MaterializeOperand::single(root, block, Some(copy))];
-        AccessPath::materialize(path).move_composites_from_table_path()
+        self.finish_materialization(path)
     }
 }

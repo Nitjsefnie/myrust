@@ -71,6 +71,9 @@ pub struct IndexRangeScan {
     pub reverse: bool,
     /// The rows come in the order of the key.
     pub sorted: bool,
+    /// `pushed_idx_cond`
+    pub index_condition: Option<ItemId>,
+    pub uses_mrr: bool,
 }
 
 /// The two ends of an interval, as the key is ordered.
@@ -354,6 +357,8 @@ impl Optimizer<'_, '_> {
             num_used_key_parts: scan.used_key_parts,
             reverse: false,
             sorted: false,
+            index_condition: None,
+            uses_mrr: false,
         });
         (path.num_output_rows, path.cost, path.init_cost) = (scan.rows as f64, scan.cost, 0.0);
         Some(path)

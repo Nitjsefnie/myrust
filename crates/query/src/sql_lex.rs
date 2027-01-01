@@ -13,6 +13,7 @@ use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
 use session::Sqlcom;
+use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
@@ -341,6 +342,8 @@ pub struct QueryExpression {
     /// `m_with_clause`: the common table expressions it defines, by their place in `Lex::with_clauses`.
     pub with_clause: Option<u32>,
     pub root_access_path: Option<AccessPath>,
+    /// `subselect_hash_sj_engine::root_access_path`: looks the left operand of IN up among the rows of the query.
+    pub materialized_path: Option<Box<AccessPath>>,
     /// `Query_result::estimated_rowcount`, `estimated_cost`
     pub estimated_rowcount: u64,
     pub estimated_cost: f64,
@@ -659,6 +662,10 @@ pub struct Lex {
     pub derived_tables_processing: bool,
     pub ignore: bool,
     pub is_explain: bool,
+    /// EXPLAIN ANALYZE: the statement runs, and each iterator counts its rows and time.
+    pub is_explain_analyze: bool,
+    /// For EXPLAIN: the values of the columns of constant tables, as they are printed.
+    pub const_values: HashMap<(TableId, u16), Option<Vec<u8>>>,
     pub safe_to_cache_query: bool,
     pub sql_command: Sqlcom,
     /// `context_stack`: the contexts names of the statement text belong to, the current one last.

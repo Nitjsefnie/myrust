@@ -66,6 +66,8 @@ pub struct Join {
     pub root_access_path: Option<AccessPath>,
     pub grouped: bool,
     pub implicit_grouping: bool,
+    /// COUNT(*) of whole tables, which the engines count.
+    pub select_count: bool,
     pub group_optimized_away: bool,
     pub select_distinct: bool,
     pub order: Vec<Order>,
@@ -390,6 +392,9 @@ impl Optimizer<'_, '_> {
                     return Ok(self
                         .r
                         .attach_having_and_limit(self.expression, self.block, &self.j, path));
+                }
+                AggregateEvaluated::Delayed => {
+                    self.j.select_count = true;
                 }
                 AggregateEvaluated::Empty => return Ok(self.zero_rows("No matching min/max row")),
             }

@@ -19,11 +19,21 @@ pub trait TableCosts {
     fn page_read_cost(&self, pages: f64) -> f64;
     fn page_read_cost_index(&self, idx: u32, pages: f64) -> f64;
     fn table_scan_cost(&self) -> f64;
+    /// The same for a temporary table that will have so many rows, or for another one with those that it has.
+    fn scan_cost_with(&self, records: u64) -> f64 {
+        let _ = records;
+        self.table_scan_cost()
+    }
     fn index_scan_cost(&self, idx: u32, rows: f64) -> f64;
     fn read_cost(&self, idx: u32, ranges: f64, rows: f64) -> f64;
     /// `KEY::records_per_key`: rows for a value of the first `part + 1` parts.
     fn records_per_key(&self, idx: u32, part: usize) -> f64;
     fn has_records_per_key(&self, idx: u32, part: usize) -> bool;
+}
+
+/// `handler::table_scan_cost` of the engines that temporary tables are made in.
+pub(crate) fn temp_table_scan_cost(rows: f64) -> f64 {
+    (rows.trunc() / 20.0 + 10.0) * MEMORY_BLOCK_READ_COST
 }
 
 fn block_cost(pages: f64, in_mem: f64) -> f64 {
@@ -40,6 +50,12 @@ impl TableCosts for Table {
     }
     fn table_scan_cost(&self) -> f64 {
         self.file.scan_time() * self.page_read_cost(1.0)
+    }
+    fn scan_cost_with(&self, records: u64) -> f64 {
+        match self.created {
+            true => self.table_scan_cost(),
+            false => temp_table_scan_cost(records as f64),
+        }
     }
     fn index_scan_cost(&self, idx: u32, rows: f64) -> f64 {
         self.index_only_read_time(idx, rows) * self.page_read_cost_index(idx, 1.0)

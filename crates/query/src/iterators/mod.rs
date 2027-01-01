@@ -6,19 +6,23 @@
 mod basic_row_iterators;
 mod composite_iterators;
 mod hash_join_iterator;
+mod index_condition;
 mod index_range_scan;
 mod materialize;
 mod ref_row_iterators;
 mod sorting_iterator;
+mod timing_iterator;
 
 pub(crate) use basic_row_iterators::check;
 pub use basic_row_iterators::*;
 pub use composite_iterators::*;
 pub use hash_join_iterator::*;
+pub use index_condition::PushedCondition;
 pub use index_range_scan::*;
 pub use materialize::*;
 pub use ref_row_iterators::*;
 pub use sorting_iterator::*;
+pub use timing_iterator::*;
 
 use item::EvalContext;
 use session::Reported;

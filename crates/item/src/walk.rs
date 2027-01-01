@@ -130,6 +130,19 @@ impl Items {
         }
     }
 
+    /// `unwrap_rollup_group`
+    pub fn unwrap_rollup_group(&self, id: ItemId) -> ItemId {
+        match &self[id].kind {
+            ItemKind::Func(f) if f.imp.functype() == Functype::RollupGroupItem => f.args[0],
+            _ => id,
+        }
+    }
+
+    /// `Item_sum::unwrap_sum`: the aggregate behind the switcher of GROUP BY WITH ROLLUP.
+    pub fn unwrap_sum(&self, id: ItemId) -> ItemId {
+        id
+    }
+
     /// `ItemsAreEqual`
     pub fn are_equal(&self, a: ItemId, b: ItemId) -> bool {
         self.eq(self.unwrap_for_eq(a), self.unwrap_for_eq(b))

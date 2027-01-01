@@ -6,6 +6,7 @@
 //! Not here: the range optimizer (a condition on a key whose value is not one is tested on every row), semijoins, derived tables.
 
 use super::Optimizer;
+use crate::AccessPathKind;
 use crate::OrderDirection;
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
 use crate::opt_costmodel::TableCosts;
@@ -502,7 +503,7 @@ impl Optimizer<'_, '_> {
                 continue;
             }
             let records = self.j.tabs[tab].stats_records;
-            let scan = open.table_scan_cost();
+            let scan = open.scan_cost_with(records);
             // `find_worst_seeks`
             let worst = open.page_read_cost(records as f64 / 10.0).min(scan * 3.0);
             let worst = worst.max(open.page_read_cost(2.0));
@@ -1222,6 +1223,19 @@ impl Optimizer<'_, '_> {
                     let key = self.j.tabs[tab].lookup.key.unwrap();
                     if self.r.lex[table].covering_keys >> key & 1 != 0 {
                         self.r.tables[table].set_keyread(true);
+                    } else if let Some(pushed) = self.push_index_cond(tab, key) {
+                        self.j.tabs[tab].lookup.index_condition = Some(pushed);
+                        self.j.tabs[tab].lookup.disable_cache = true;
+                    }
+                }
+                JoinType::Range if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
+                    let key = self.j.tabs[tab].index_range().map(|r| r.index);
+                    if let Some(key) = key.filter(|k| self.r.lex[table].covering_keys >> k & 1 == 0)
+                        && let Some(pushed) = self.push_index_cond(tab, key)
+                        && let Some(path) = &mut self.j.tabs[tab].range_scan
+                        && let AccessPathKind::IndexRangeScan(scan) = &mut path.kind
+                    {
+                        scan.index_condition = Some(pushed);
                     }
                 }
                 JoinType::All | JoinType::IndexScan if filter != COND_FILTER_STALE_NO_CONST => {
@@ -1251,6 +1265,129 @@ impl Optimizer<'_, '_> {
                 };
                 self.j.tabs[tab].pos_mut().filter_effect = filter;
             }
+        }
+    }
+}
+
+/// Index condition pushdown (sql/sql_select.cc).
+impl Optimizer<'_, '_> {
+    /// `push_index_cond`: gives the engine the part of a table's condition that needs the columns of the index only.
+    fn push_index_cond(&mut self, tab: usize, key: u32) -> Option<ItemId> {
+        let t = &self.j.tabs[tab];
+        let (table, condition) = (t.table(), t.condition?);
+        let open = &self.r.tables[table];
+        let share = &open.share;
+        let is_scan = !matches!(t.join_type, JoinType::Ref | JoinType::EqRef | JoinType::RefOrNull);
+        let other_tables_ok = !(is_scan && t.use_join_cache == JoinCache::Bnl);
+        let has_virtual = share.keys[key as usize].key_part.iter().any(|p| {
+            let field = &share.fields[p.field_index as usize];
+            field.is_virtual_gcol()
+        });
+        let clustered = key == share.primary_key && open.file.primary_key_is_clustered();
+        let changes_many = matches!(
+            self.r.lex.sql_command,
+            session::Sqlcom::UpdateMulti | session::Sqlcom::DeleteMulti
+        );
+        if t.reversed_access
+            || has_virtual
+            || clustered
+            || changes_many
+            || t.lookup.cond_guards.iter().any(Option::is_some)
+            || open.file.index_flags(share, key, 0, true) & HA_DO_INDEX_COND_PUSHDOWN == 0
+            || !self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_INDEX_CONDITION_PUSHDOWN)
+        {
+            return None;
+        }
+        let mut index_only = Vec::new();
+        let pushed = self.make_cond_for_index(condition, table, key, other_tables_ok, &mut index_only)?;
+        self.r.items.update_used_tables(pushed);
+        if self.r.items[pushed].base.used_tables & self.map_of(tab) == 0 {
+            return None;
+        }
+        if !self.r.tables[table].file.idx_cond_push(key) {
+            return None;
+        }
+        self.j.tabs[tab].condition = self.make_cond_remainder(condition, true, &index_only);
+        Some(pushed)
+    }
+
+    /// `make_cond_for_index`. `index_only`: what needs nothing but the index (`MARKER_ICP_COND_USES_INDEX_ONLY`).
+    fn make_cond_for_index(
+        &mut self,
+        cond: ItemId,
+        table: TableId,
+        key: u32,
+        other_tables_ok: bool,
+        index_only: &mut Vec<ItemId>,
+    ) -> Option<ItemId> {
+        if let ItemKind::Cond(c) = self.kind(cond) {
+            let (is_and, list) = (c.is_and, c.list.clone());
+            let mut parts = Vec::new();
+            for &item in &list {
+                match self.make_cond_for_index(item, table, key, other_tables_ok, index_only) {
+                    Some(part) => parts.push(part),
+                    None if is_and => {}
+                    None => return None,
+                }
+            }
+            if list.iter().all(|i| index_only.contains(i)) {
+                index_only.push(cond);
+            }
+            return match parts[..] {
+                [] => None,
+                [one] if is_and => Some(one),
+                _ => Some(self.quick_cond(is_and, parts)),
+            };
+        }
+        if !self.uses_index_fields_only(cond, table, key, other_tables_ok) {
+            return None;
+        }
+        index_only.push(cond);
+        Some(cond)
+    }
+
+    /// `make_cond_remainder`
+    fn make_cond_remainder(&mut self, cond: ItemId, exclude_index: bool, index_only: &[ItemId]) -> Option<ItemId> {
+        if exclude_index && index_only.contains(&cond) {
+            return None;
+        }
+        let ItemKind::Cond(c) = self.kind(cond) else {
+            return Some(cond);
+        };
+        let (is_and, list) = (c.is_and, c.list.clone());
+        let mut parts = Vec::new();
+        for item in list {
+            parts.extend(self.make_cond_remainder(item, exclude_index && is_and, index_only));
+        }
+        match parts[..] {
+            [] => None,
+            [one] if is_and => Some(one),
+            _ => Some(self.quick_cond(is_and, parts)),
+        }
+    }
+
+    /// `uses_index_fields_only`
+    fn uses_index_fields_only(&self, item: ItemId, table: TableId, key: u32, other_tables_ok: bool) -> bool {
+        let all = |items: &[ItemId]| {
+            let mut items = items.iter();
+            items.all(|&i| self.uses_index_fields_only(i, table, key, other_tables_ok))
+        };
+        match self.kind(item) {
+            ItemKind::Subselect(_) | ItemKind::Sum(_) => false,
+            ItemKind::Func(f) => {
+                let functype = f.imp.functype();
+                !matches!(functype, Functype::TrigCond | Functype::DdInternal) && all(&f.args)
+            }
+            ItemKind::Cond(ItemCond { list, .. }) | ItemKind::Row(list) => all(list),
+            ItemKind::Field(f) if f.table == Some(table) => {
+                let field = &self.r.tables[table].share.fields[f.field_index as usize];
+                field.part_of_key >> key & 1 != 0 && field.flags & BLOB_FLAG == 0
+            }
+            ItemKind::Field(_) => other_tables_ok,
+            ItemKind::Ref(r) => self.uses_index_fields_only(self.r.items.ref_item(r), table, key, other_tables_ok),
+            ItemKind::Cache(c) => !matches!(self.kind(c.example), ItemKind::Subselect(_)),
+            ItemKind::Literal(_) | ItemKind::Null | ItemKind::HexBin(_) | ItemKind::Param(_) => true,
+            _ => false,
         }
     }
 }

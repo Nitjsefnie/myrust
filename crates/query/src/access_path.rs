@@ -11,6 +11,8 @@ use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_tmp_table::TempTableParam;
 use crate::table_function::{TableFunctionIterator, TableFunctionJson};
 use item::{ItemId, OpenTables, QueryBlockId, QueryExpressionId, TableId};
+use std::cell::OnceCell;
+use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone, Debug)]
@@ -20,6 +22,8 @@ pub struct AccessPath {
     pub num_output_rows: f64,
     pub cost: f64,
     pub init_cost: f64,
+    /// `iterator->GetProfiler()`: for EXPLAIN ANALYZE.
+    pub profile: OnceCell<Rc<IteratorProfiler>>,
 }
 
 /// `AccessPath::Type`, with what each has of its own.
@@ -101,6 +105,10 @@ pub enum AccessPathKind {
     ConstTable {
         table: TableId,
     },
+    /// COUNT(*) of the whole table, by an engine that has to count.
+    UnqualifiedCount {
+        table: TableId,
+    },
     NestedLoopJoin {
         outer: Box<AccessPath>,
         inner: Box<AccessPath>,
@@ -156,6 +164,11 @@ pub struct MaterializePath {
     pub limit_rows: u64,
     pub reject_multiple_rows: bool,
     pub invalidators: Vec<Generation>,
+    /// The tables whose rows tell them.
+    pub invalidator_names: Vec<String>,
+    /// `subquery_cost`, `subquery_rows`: of what fills the table alone.
+    pub subquery_cost: f64,
+    pub subquery_rows: f64,
 }
 
 /// `MaterializePathParameters::Operand`: `path` belongs to the JOIN of `block`.
@@ -206,9 +219,32 @@ impl AccessPath {
         AccessPath {
             kind,
             num_output_rows,
+            cost: -1.0,
+            init_cost: -1.0,
+            profile: OnceCell::new(),
+        }
+    }
+
+    /// Of a path that reads nothing.
+    fn without_cost(kind: AccessPathKind, num_output_rows: f64) -> AccessPath {
+        AccessPath {
             cost: 0.0,
             init_cost: 0.0,
+            ..AccessPath::new(kind, num_output_rows)
         }
+    }
+
+    /// `CopyBasicProperties`
+    fn with_properties_of(kind: AccessPathKind, (rows, cost, init_cost): (f64, f64, f64)) -> AccessPath {
+        AccessPath {
+            cost,
+            init_cost,
+            ..AccessPath::new(kind, rows)
+        }
+    }
+
+    fn properties(&self) -> (f64, f64, f64) {
+        (self.num_output_rows, self.cost, self.init_cost)
     }
 
     /// `NewZeroRowsAccessPath`
@@ -217,12 +253,12 @@ impl AccessPath {
             cause,
             pruned_tables: Vec::new(),
         };
-        AccessPath::new(kind, 0.0)
+        AccessPath::without_cost(kind, 0.0)
     }
 
     /// `NewZeroRowsAggregatedAccessPath`
     pub fn zero_rows_aggregated(cause: &'static str) -> AccessPath {
-        AccessPath::new(AccessPathKind::ZeroRowsAggregated { cause }, 1.0)
+        AccessPath::without_cost(AccessPathKind::ZeroRowsAggregated { cause }, 1.0)
     }
 
     /// `NewTableScanAccessPath`
@@ -265,7 +301,7 @@ impl AccessPath {
 
     /// `NewConstTableAccessPath`
     pub fn const_table(table: TableId) -> AccessPath {
-        AccessPath::new(AccessPathKind::ConstTable { table }, 1.0)
+        AccessPath::without_cost(AccessPathKind::ConstTable { table }, 1.0)
     }
 
     /// `CreateNestedLoopAccessPath`
@@ -293,31 +329,19 @@ impl AccessPath {
 
     /// `NewSortAccessPath`
     pub fn sort(self, filesort: Filesort) -> AccessPath {
-        let rows = self.num_output_rows;
-        let limited = if filesort.limit == u64::MAX {
-            rows
-        } else {
-            rows.min(filesort.limit as f64)
-        };
         let child = Box::new(self);
-        AccessPath::new(AccessPathKind::Sort { child, filesort }, limited)
+        AccessPath::new(AccessPathKind::Sort { child, filesort }, -1.0)
     }
 
     /// `NewMaterializeAccessPath`
     pub fn materialize(path: MaterializePath) -> AccessPath {
-        let rows = path.table_path.num_output_rows;
-        AccessPath::new(AccessPathKind::Materialize(Box::new(path)), rows)
+        AccessPath::new(AccessPathKind::Materialize(Box::new(path)), -1.0)
     }
 
     /// `NewStreamingAccessPath`, `CopyBasicProperties`
     pub fn stream(path: StreamPath) -> AccessPath {
-        let (rows, cost, init_cost) = (path.child.num_output_rows, path.child.cost, path.child.init_cost);
-        AccessPath {
-            kind: AccessPathKind::Stream(Box::new(path)),
-            num_output_rows: rows,
-            cost,
-            init_cost,
-        }
+        let properties = path.child.properties();
+        AccessPath::with_properties_of(AccessPathKind::Stream(Box::new(path)), properties)
     }
 
     /// The path that gives the rows of this one, if there is just one and it is not a table filled before.
@@ -343,6 +367,7 @@ impl AccessPath {
             num_output_rows,
             cost,
             init_cost,
+            ..
         } = self
         else {
             return self;
@@ -357,36 +382,25 @@ impl AccessPath {
             return table_path;
         }
         materialize.table_path = bottom.clone();
-        *bottom = AccessPath {
-            kind: AccessPathKind::Materialize(materialize),
-            num_output_rows,
-            cost,
-            init_cost,
-        };
+        let properties = (num_output_rows, cost, init_cost);
+        *bottom = AccessPath::with_properties_of(AccessPathKind::Materialize(materialize), properties);
         table_path
     }
 
     /// `NewFakeSingleRowAccessPath`
     pub fn fake_single_row() -> AccessPath {
-        AccessPath::new(AccessPathKind::FakeSingleRow, 1.0)
+        AccessPath::without_cost(AccessPathKind::FakeSingleRow, 1.0)
     }
 
     /// `NewFilterAccessPath`, `CopyBasicProperties`
     pub fn filter(self, condition: ItemId) -> AccessPath {
-        AccessPath {
-            num_output_rows: self.num_output_rows,
-            cost: self.cost,
-            init_cost: self.init_cost,
-            kind: AccessPathKind::Filter {
-                child: Box::new(self),
-                condition,
-            },
-        }
+        let properties = self.properties();
+        let child = Box::new(self);
+        AccessPath::with_properties_of(AccessPathKind::Filter { child, condition }, properties)
     }
 
     /// `NewLimitOffsetAccessPath`, `EstimateLimitOffsetCost`
     pub fn limit_offset(self, limit: u64, offset: u64, count_all_rows: bool, reject_multiple_rows: bool) -> AccessPath {
-        let (rows, cost, init_cost) = (self.num_output_rows, self.cost, self.init_cost);
         let mut path = AccessPath::new(
             AccessPathKind::LimitOffset {
                 child: Box::new(self),
@@ -395,26 +409,45 @@ impl AccessPath {
                 count_all_rows,
                 reject_multiple_rows,
             },
-            rows,
+            -1.0,
         );
-        (path.cost, path.init_cost) = (cost, init_cost);
-        if rows >= 0.0 {
-            path.num_output_rows = if offset as f64 >= rows {
-                0.0
-            } else {
-                rows.min(limit as f64) - offset as f64
-            };
-            if rows > 0.0 {
-                let part = |n: f64| init_cost + n.min(rows) / rows * (cost - init_cost);
-                path.init_cost = part(offset as f64);
-                path.cost = if count_all_rows { cost } else { part(limit as f64) };
-            }
-        }
+        path.estimate_limit_offset();
         path
+    }
+
+    /// `EstimateLimitOffsetCost`
+    pub(crate) fn estimate_limit_offset(&mut self) {
+        let AccessPathKind::LimitOffset {
+            child, limit, offset, ..
+        } = &self.kind
+        else {
+            unreachable!("the caller looked");
+        };
+        let (limit, offset) = (*limit as f64, *offset as f64);
+        let (rows, cost, init_cost) = child.properties();
+        let limited = if offset >= rows { 0.0 } else { rows.min(limit) - offset };
+        self.num_output_rows = if rows >= 0.0 { limited } else { -1.0 };
+        (self.cost, self.init_cost) = if init_cost < 0.0 {
+            (cost, -1.0)
+        } else if rows < 1e-6 {
+            (init_cost, init_cost)
+        } else {
+            let part = |n: f64| init_cost + (n / rows).min(1.0) * (cost - init_cost);
+            (part(limit), part(offset))
+        };
     }
 
     /// `CreateIteratorFromAccessPath`; `block` is the query whose JOIN it belongs to.
     pub fn create_iterator(&self, lex: &Lex, tables: &OpenTables, block: QueryBlockId) -> Box<dyn RowIterator> {
+        let iterator = self.make_iterator(lex, tables, block);
+        if !lex.is_explain_analyze {
+            return iterator;
+        }
+        let profile = self.profile.get_or_init(Default::default).clone();
+        Box::new(TimingIterator { iterator, profile })
+    }
+
+    fn make_iterator(&self, lex: &Lex, tables: &OpenTables, block: QueryBlockId) -> Box<dyn RowIterator> {
         let make = |child: &AccessPath| child.create_iterator(lex, tables, block);
         match &self.kind {
             AccessPathKind::ZeroRows { pruned_tables, .. } => Box::new(ZeroRowsIterator {
@@ -479,6 +512,7 @@ impl AccessPath {
                     is_unique: false,
                     state: RefState::First,
                     last_key: Vec::new(),
+                    pushed: PushedCondition::new(lookup.index_condition),
                 };
                 if *join_type == JoinType::EqRef {
                     return Box::new(EqRefIterator {
@@ -492,6 +526,11 @@ impl AccessPath {
             AccessPathKind::ConstTable { table } => Box::new(ConstIterator {
                 table: *table,
                 first: true,
+            }),
+            AccessPathKind::UnqualifiedCount { .. } => Box::new(UnqualifiedCountIterator {
+                tables: lex[block].leaf_tables.clone(),
+                fields: lex[block].fields.clone(),
+                has_row: false,
             }),
             AccessPathKind::NestedLoopJoin { outer, inner, kind } => {
                 Box::new(NestedLoopIterator::new(make(outer), make(inner), *kind))
@@ -628,6 +667,7 @@ impl AccessPath {
             AccessPathKind::TableScan { table }
             | AccessPathKind::IndexScan { table, .. }
             | AccessPathKind::IndexLookup { table, .. }
+            | AccessPathKind::UnqualifiedCount { table }
             | AccessPathKind::ConstTable { table } => out.push(*table),
             AccessPathKind::NestedLoopJoin { outer, inner, .. } | AccessPathKind::HashJoin { outer, inner, .. } => {
                 outer.used_tables(out);

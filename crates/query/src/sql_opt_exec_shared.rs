@@ -5,7 +5,7 @@
 
 use crate::AccessPath;
 use handler::{Field, KeyPart, KeyPartMap, Record, TypeConversionStatus};
-use item::{EvalContext, INNER_TABLE_BIT, ItemId, Place, Saving, TableId, TableMap};
+use item::{EvalContext, INNER_TABLE_BIT, ItemId, ItemKind, Items, Place, Saving, TableId, TableMap};
 use session::{CheckFields, MODE_NO_ZERO_DATE, MODE_NO_ZERO_IN_DATE};
 
 /// `join_type`
@@ -141,6 +141,32 @@ pub struct IndexLookup {
     /// Where the NULL byte of a part stands that is looked up as NULL, too.
     pub null_ref_key: Option<u32>,
     pub disable_cache: bool,
+    /// The key is a hash number of all the items.
+    pub keypart_hash: bool,
+    /// `pushed_idx_cond`: what the engine tests on the entries of the index.
+    pub index_condition: Option<ItemId>,
+    /// `cond_guards`: the left operand of IN that a part gets its value from, if the part must not be used while that is NULL: its subquery, and
+    /// the number of the column.
+    pub cond_guards: Vec<Option<(ItemId, usize)>>,
+}
+
+impl IndexLookup {
+    /// `key_copy[part]->name()`: where the value of a part comes from, as EXPLAIN shows it.
+    pub fn reference(&self, items: &Items, item: ItemId, part: usize) -> String {
+        let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+        let copied = self.key_copy.get(part).is_none_or(Option::is_some);
+        let real = items.real_item(item);
+        match &items[real].kind {
+            _ if !copied || items[item].base.const_for_execution() => "const".into(),
+            ItemKind::Field(f) => {
+                let part = |n: &Option<Box<[u8]>>| n.as_deref().map(text).filter(|n| !n.is_empty());
+                let names = [part(&f.ident.db_name), part(&f.ident.table_name)];
+                let names = names.into_iter().flatten().chain([text(&f.ident.field_name)]);
+                names.collect::<Vec<_>>().join(".")
+            }
+            _ => "func".into(),
+        }
+    }
 }
 
 /// `quick_type`

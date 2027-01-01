@@ -6,7 +6,7 @@
 use super::RowIterator;
 use errors::HaError;
 use handler::{HaResult, Inited, SetOperation};
-use item::{EvalContext, ItemId, ItemKind, SlotId, TableId};
+use item::{CachedValue, EvalContext, ItemId, ItemKind, SlotId, TableId};
 use session::Reported;
 
 /// `FakeSingleRowIterator`: one row, which reads no table.
@@ -146,6 +146,43 @@ macro_rules! table_row_iterator {
 }
 
 pub(super) use table_row_iterator;
+
+/// `UnqualifiedCountIterator`: one row with the number of rows of the tables, which their engines count.
+pub struct UnqualifiedCountIterator {
+    pub tables: Vec<TableId>,
+    pub fields: Vec<ItemId>,
+    pub has_row: bool,
+}
+
+impl RowIterator for UnqualifiedCountIterator {
+    fn init(&mut self, _: &mut EvalContext) -> Result<(), Reported> {
+        self.has_row = true;
+        Ok(())
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        if !std::mem::replace(&mut self.has_row, false) {
+            return Ok(false);
+        }
+        // `get_exact_record_count`
+        let mut count = 1u64;
+        for &table in &self.tables {
+            match cx.tables[table].ha_records(cx.thd) {
+                Ok(rows) => count = count.wrapping_mul(rows),
+                Err(e) => return Err(cx.tables[table].print_error(cx.thd, e)),
+            }
+        }
+        for &field in &self.fields {
+            if let ItemKind::Sum(sum) = &cx.items[field].kind {
+                sum.hold(Some(CachedValue::Int(count as i64)));
+            }
+        }
+        Ok(true)
+    }
+
+    fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {}
+    fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
 
 /// `TableScanIterator`: all rows, in the order the engine has them.
 pub struct TableScanIterator {

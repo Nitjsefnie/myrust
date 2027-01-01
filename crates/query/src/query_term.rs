@@ -307,6 +307,8 @@ impl Resolver<'_> {
         let count = self.tables[table].share.fields.len() as u16;
         let fields = (first..count).map(|i| self.new_field_item(context, table, i));
         self.lex[block].fields = fields.collect();
+        // The columns are not named after it.
+        self.lex[table].alias = alias.as_bytes().into();
         Ok(())
     }
 
@@ -477,8 +479,11 @@ impl Resolver<'_> {
             limit_rows,
             reject_multiple_rows: false,
             invalidators: Vec::new(),
+            invalidator_names: Vec::new(),
+            subquery_cost: 0.0,
+            subquery_rows: 0.0,
         };
-        AccessPath::materialize(path).move_composites_from_table_path()
+        self.finish_materialization(path)
     }
 
     /// `make_set_op_access_path`. Paths that can be read one after the other go to `union_all`, if it is given.

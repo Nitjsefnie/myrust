@@ -4,7 +4,7 @@
 //! Runs the statements of a COM_QUERY one after the other.
 
 use crate::mdl::MdlContext;
-use crate::opt_explain::SqlCmdExplain;
+use crate::opt_explain::{Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
@@ -241,19 +241,30 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             sql_prepare::sql_deallocate(command, &prepared_stmt_name)
         }
         Statement::Explain(explain) => {
-            let traditional = match explain.options.explain_format_type {
-                Some(format) => format == ExplainFormatType::Traditional,
-                // `traditional_strict` has the number 1.
-                None => command.thd.variables.explain_format < 2,
+            let options = explain.options;
+            let kind = options
+                .explain_format_type
+                .unwrap_or(match command.thd.variables.explain_format {
+                    // `traditional_strict` has the number 1.
+                    0 | 1 if !options.is_analyze => ExplainFormatType::Traditional,
+                    3 => ExplainFormatType::Json,
+                    _ => ExplainFormatType::Tree,
+                });
+            let format = Format {
+                kind,
+                is_analyze: options.is_analyze,
+                into: options.explain_into_variable_name.map(|name| name.as_bytes().into()),
             };
             let refused = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
             match explain.explainable {
-                Explainable::Statement(_) if !traditional || explain.options.is_analyze => {
-                    refused(command.thd, "EXPLAIN in this format")
-                }
                 Explainable::Statement(inner) => match command_of(*inner) {
                     Ok((Sqlcom::Select, make_cmd)) => {
-                        let explained: MakeCmd = Box::new(|r| Ok(Box::new(SqlCmdExplain(make_cmd(r)?))));
+                        let explained: MakeCmd = Box::new(move |r| {
+                            Ok(Box::new(SqlCmdExplain {
+                                cmd: make_cmd(r)?,
+                                format,
+                            }))
+                        });
                         sql_select::execute(command, Sqlcom::Select, explained)
                     }
                     _ => refused(command.thd, "EXPLAIN of this statement"),

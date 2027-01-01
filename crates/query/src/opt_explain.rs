@@ -8,7 +8,7 @@ use crate::range_optimizer::QuickRange;
 use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::{JoinCache, JoinTab, JoinType, QuickType};
 use crate::{Join, SortProperty, UNCACHEABLE_DEPENDENT};
-use item::{ItemId, ItemKind, Items, OpenTables, QueryBlockId, QueryExpressionId};
+use item::{Items, OpenTables, QueryBlockId, QueryExpressionId};
 
 /// One row; the columns are those of the answer.
 #[derive(Clone, Debug, Default)]
@@ -216,26 +216,8 @@ impl Explain<'_> {
 
     /// The columns and constants a key is looked up with.
     fn reference(&self, tab: &JoinTab) -> String {
-        let of_part = |(item, copy): (&ItemId, bool)| {
-            let real = self.items.real_item(*item);
-            match &self.items[real].kind {
-                _ if !copy || self.items[*item].base.const_for_execution() => "const".into(),
-                ItemKind::Field(f) => {
-                    let part = |n: &Option<Box<[u8]>>| n.as_deref().map(text).filter(|n| !n.is_empty());
-                    let names = [part(&f.ident.db_name), part(&f.ident.table_name)];
-                    let names = names.into_iter().flatten().chain([text(&f.ident.field_name)]);
-                    names.collect::<Vec<_>>().join(".")
-                }
-                _ => "func".into(),
-            }
-        };
-        let lookup = &tab.lookup;
-        let copies = lookup
-            .key_copy
-            .iter()
-            .map(|c| c.is_some())
-            .chain(std::iter::repeat(true));
-        let parts = lookup.items.iter().zip(copies).map(of_part);
+        let parts = tab.lookup.items.iter().enumerate();
+        let parts = parts.map(|(i, &item)| tab.lookup.reference(self.items, item, i));
         parts.collect::<Vec<String>>().join(",")
     }
 

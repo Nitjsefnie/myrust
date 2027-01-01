@@ -18,6 +18,8 @@ pub(crate) enum AggregateEvaluated {
     Complete,
     /// There is no row at all.
     Empty,
+    /// The engines count the rows when the statement runs.
+    Delayed,
 }
 
 impl Optimizer<'_, '_> {
@@ -26,6 +28,7 @@ impl Optimizer<'_, '_> {
             return Ok(AggregateEvaluated::Regular);
         }
         let (mut row_count, mut exact, mut tables_filled) = (1u64, true, true);
+        let (mut delay, mut delayed) = (false, false);
         let (mut inner_tables, mut used_tables, mut removed_tables) = (0, 0, 0);
         for table in self.r.lex[self.block].leaf_tables.clone() {
             let t = &self.r.lex[table];
@@ -37,7 +40,9 @@ impl Optimizer<'_, '_> {
             let is_materialized = t.uses_materialization();
             let open = &mut self.r.tables[table];
             tables_filled &= !is_materialized;
-            if open.state.cached_table_flags & HA_STATS_RECORDS_IS_EXACT == 0 || !tables_filled {
+            let flags = open.state.cached_table_flags;
+            if flags & HA_STATS_RECORDS_IS_EXACT == 0 || !tables_filled {
+                delay |= flags & HA_COUNT_ROWS_INSTANT == 0;
                 exact = false;
                 continue;
             }
@@ -62,8 +67,12 @@ impl Optimizer<'_, '_> {
             };
             let value = match functype {
                 Sumfunctype::Count => {
-                    if self.r.items[arg].base.nullable || inner_tables != 0 || !exact {
+                    if self.r.items[arg].base.nullable || inner_tables != 0 || !tables_filled {
                         impossible = true;
+                        continue;
+                    }
+                    if delay || !exact {
+                        delayed = true;
                         continue;
                     }
                     CachedValue::Int(row_count as i64)
@@ -110,6 +119,9 @@ impl Optimizer<'_, '_> {
         }
         if impossible {
             return Ok(AggregateEvaluated::Regular);
+        }
+        if delayed {
+            return Ok(AggregateEvaluated::Delayed);
         }
         // `make_const`
         for (id, value) in constants {

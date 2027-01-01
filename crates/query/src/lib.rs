@@ -8,7 +8,9 @@
 
 mod access_path;
 mod aggregate_check;
+mod cost_model;
 pub mod create_field;
+mod explain_access_path;
 mod filtering_effect;
 mod item_buff;
 pub mod iterators;
@@ -40,6 +42,7 @@ mod table_function;
 mod view;
 
 pub use access_path::*;
+pub use explain_access_path::ExplainPaths;
 pub use iterators::{Filesort, SortField};
 pub use opt_explain::*;
 pub use parse_sql::*;

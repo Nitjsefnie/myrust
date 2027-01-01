@@ -17,6 +17,8 @@ use std::collections::HashMap;
 pub struct HashJoinCondition {
     pub condition: ItemId,
     pub left_is_build: bool,
+    /// `store_full_sort_key()`: otherwise a hash of a long text stands for it, and the condition is tested again.
+    pub store_full_sort_key: bool,
 }
 
 /// `HashJoinIterator`
