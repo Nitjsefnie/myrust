@@ -20,7 +20,8 @@ use errors::*;
 use handler::*;
 use item::{Item, ItemId, Items, OpenTables, Place, QueryBlockId, Saving, TableId};
 use parser::{
-    Args, Expr, HaReadMode, HaRkeyFunction, HandlerStatement, LexString, PtLimitClause, Statement, TableIdent,
+    Args, CreateTableDefinition, Expr, HaReadMode, HaRkeyFunction, HandlerStatement, LexString, PtLimitClause,
+    Statement, TableIdent,
 };
 use protocol::{Protocol, SEND_EOF, SEND_NUM_ROWS};
 use query::{Lex, MarkColumns, NewTable, ParseContext, ParsingContext, QueryResult, QueryResultSend, Resolver};
@@ -117,7 +118,12 @@ pub fn before_statement(thd: &mut Thd, statement: &Statement) {
     }
     let mut tables = tables_of_ddl(statement);
     match statement {
-        Statement::CreateTable(s) => tables.push(s.table_name.clone()),
+        Statement::CreateTable(s) => {
+            tables.push(s.table_name.clone());
+            if let CreateTableDefinition::Like(source) = &s.definition {
+                tables.push(source.clone());
+            }
+        }
         Statement::DropTable { tables: of, .. } => tables.extend(of.iter().cloned()),
         Statement::RenameTable(pairs) => tables.extend(pairs.iter().map(|(_, to)| to.clone())),
         other => tables.extend(sql_admin::tables_of(other)),

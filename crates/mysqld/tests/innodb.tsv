@@ -1331,3 +1331,17 @@
 1: SELECT * FROM ha1	1137 'Can't reopen table: 'other''
 1: HANDLER other CLOSE	OK 0 0 0 ''
 1: SELECT * FROM ha1	no rows
+== CREATE TABLE ... LIKE closes the HANDLER of the table that it reads
+1: CREATE TABLE hx1 (a INT, KEY a(a))	OK 0 0 0 ''
+1: CREATE TABLE hx2 LIKE hx1	OK 0 0 0 ''
+1: HANDLER hx1 OPEN	OK 0 0 0 ''
+2: LOCK TABLE hx1 WRITE, hx2 WRITE	OK 0 0 0 ''
+1> DROP TABLE hx2	waits
+2: DROP TABLE hx1	1213 'Deadlock found when trying to get lock; try restarting transaction'
+2: UNLOCK TABLES	OK 0 0 0 ''
+1<	OK 0 0 0 ''
+1: CREATE TABLE hx2 LIKE hx1	OK 0 0 0 ''
+1: FLUSH TABLE hx2	OK 0 0 0 ''
+3: DROP TABLE hx1	OK 0 0 0 ''
+1: HANDLER hx1 READ a FIRST	1109 'Unknown table 'hx1' in HANDLER'
+1: DROP TABLE hx2	OK 0 0 0 ''
