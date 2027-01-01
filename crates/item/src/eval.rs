@@ -357,21 +357,21 @@ impl CachedValue {
     // The methods of `Item_cache_…` where they differ: a kept string is read as a number without a warning, and text is in the character
     // set of the connection.
 
-    fn cached_to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
+    pub(crate) fn cached_to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
         match self {
             CachedValue::String(s) => Ok(Some(s.charset().strntoll(s.as_bytes(), 10).value)),
             _ => self.to_int(cx, me),
         }
     }
 
-    fn cached_to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
+    pub(crate) fn cached_to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
         match self {
             CachedValue::String(s) => Some(cx.string_to_double(s, false)),
             _ => self.to_real(cx, me),
         }
     }
 
-    fn cached_to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
+    pub(crate) fn cached_to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
         match self {
             CachedValue::String(s) => Some(cx.func_string_to_decimal(s)),
             _ => self.to_decimal(cx, me),
@@ -530,7 +530,7 @@ macro_rules! by_class {
                 $value
             }
             ItemKind::Row(_) => Err($cx.thd.my_error(errors::ER_OPERAND_COLUMNS, &[1.into()])),
-            ItemKind::TypeHolder(_) | ItemKind::Asterisk { .. } | ItemKind::DefaultValue(None) => {
+            ItemKind::TypeHolder(..) | ItemKind::Asterisk { .. } | ItemKind::DefaultValue(None) => {
                 unreachable!("{} of an item without a value", $what)
             }
             kind @ (ItemKind::Field(_) | ItemKind::DefaultValue(Some(_)) | ItemKind::InsertValue(_)) => {
@@ -585,9 +585,19 @@ impl EvalContext<'_> {
 
     pub fn val_date(&mut self, id: ItemId, flags: u32) -> Val<DateVal> {
         if let ItemKind::Param(p) = &self.items[id].kind
-            && let Some(CachedValue::Datetime(dt)) = &*p.value.borrow()
+            && let Some(value) = &*p.value.borrow()
         {
-            return Ok(Some(DateVal::strip_time(dt)));
+            match value {
+                CachedValue::Datetime(dt) => return Ok(Some(DateVal::strip_time(dt))),
+                CachedValue::Date(d) if d.check_date(flags) != 0 => {
+                    let mut text = SqlString::default();
+                    self.date_to_string(*d, &mut text);
+                    let shown = ErrConvString::from_bytes(text.as_bytes(), text.charset());
+                    make_truncated_value_warning(self.thd, Severity::Warning, &shown, TimestampType::Date, None)?;
+                    return Ok(None);
+                }
+                _ => {}
+            }
         }
         by_class!(self, id, "val_date", f, me => f.imp.val_date(self, me, &f.args, flags), v => v.to_date(self, flags),
             v => v.to_date(self, flags), r => self.val_date(r, flags),

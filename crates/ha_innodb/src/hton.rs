@@ -15,7 +15,7 @@ use dd::{
     TablespaceFile,
 };
 use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_LOG_PRINTF_MSG, HaError};
+use errors::{ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -259,6 +259,9 @@ impl InnobaseHton {
         info: &HaCreateInfo,
         t: &mut DdTable,
     ) -> HaResult<()> {
+        if innobase_index_name_is_reserved(thd, share) {
+            return Err(HaError::WRONG_INDEX);
+        }
         let unsupported = info.row_type == RowType::Compressed
             || info.key_block_size != 0
             || !info.compress.is_empty()
@@ -506,6 +509,20 @@ pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Table
         ts
     });
     (first, later.collect())
+}
+
+/// `innobase_index_name_is_reserved`: a key has the name of InnoDB's own clustered index.
+pub(crate) fn innobase_index_name_is_reserved(thd: &mut Thd, share: &TableShare) -> bool {
+    const RESERVED: &str = "GEN_CLUST_INDEX";
+    if !share.keys.iter().any(|key| key.name.eq_ignore_ascii_case(RESERVED)) {
+        return false;
+    }
+    let text = format!(
+        "Cannot Create Index with name '{RESERVED}'. The name is reserved for the system default primary index."
+    );
+    thd.push_warning_text(Severity::Warning, ER_WRONG_NAME_FOR_INDEX, text.into_bytes());
+    let _ = thd.my_error(ER_WRONG_NAME_FOR_INDEX, &[RESERVED.into()]);
+    true
 }
 
 /// `dd_set_autoinc`: the number before the next one. The version tells an older one in `innodb_dynamic_metadata` from it.

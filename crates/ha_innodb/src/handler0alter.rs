@@ -559,6 +559,9 @@ fn report_duplicate(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable, entry
 
 /// `inplace_alter_table` with `prepare_…` and `commit_…`
 pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable, new: &mut DdTable) -> HaResult<()> {
+    if innobase_index_name_is_reserved(thd, &info.new_share) {
+        return Err(HaError::GENERIC);
+    }
     if info.any(ADD_FOREIGN_KEY) && has_fk_on_s_base_col(new, &info.new_share) {
         let _ = thd.my_error(ER_CANNOT_ADD_FOREIGN_BASE_COL_STORED, &[]);
         return Err(HaError::GENERIC);

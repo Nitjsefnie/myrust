@@ -74,7 +74,10 @@ impl Resolver<'_> {
         (self.lex.yacc_lock_type, self.lex.yacc_mdl_type) = (ThrLockType::ReadDefault, MdlType::SharedRead);
         let saved_system = std::mem::replace(&mut self.lex.parsing_system_view, view.is_system_view);
         let saved_view = self.lex.parsing_view.replace(table);
+        // The blocks count from 1 in a LEX of their own, until `include_down` numbers them here.
+        let select_number = self.lex.select_number;
         let result = self.contextualize_alone(select);
+        self.lex.select_number = select_number;
         self.lex.parsing_system_view = saved_system;
         self.lex.parsing_view = saved_view;
         (self.lex.yacc_lock_type, self.lex.yacc_mdl_type) = saved_locks;

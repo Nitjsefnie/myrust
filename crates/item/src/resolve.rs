@@ -86,6 +86,15 @@ impl ResolveContext<'_> {
         !self.view_context_analysis && base.const_item() && !base.has(PROP_SUBQUERY)
     }
 
+    /// `walk(&Item::is_non_const_over_literals)`: a function in it gives another value each time, though it has constant arguments only.
+    fn varies_over_literals(&self, id: ItemId) -> bool {
+        self.items.walk(
+            id,
+            Walk::Postfix,
+            &mut |items, id| matches!(&items[id].kind, ItemKind::Func(f) if f.imp.is_non_const_over_literals()),
+        )
+    }
+
     /// `const_item() && may_eval_const_item()`: a literal is looked at in a view that is being made, too.
     pub fn may_eval_const_item(&self, id: ItemId) -> bool {
         self.may_evaluate_const(id) || self.items[id].basic_const_item() && self.base(id).const_item()
@@ -320,6 +329,8 @@ impl ResolveContext<'_> {
         let mut nullable = false;
         let in_ands = self.in_ands;
         self.in_ands &= is_and;
+        // The constant that all of it is, if one of its parts decides that.
+        let mut decided = None;
         while let Some(mut arg) = waiting.pop() {
             if let ItemKind::Cond(inner) = &self.items[arg].kind
                 && inner.is_and == is_and
@@ -333,11 +344,27 @@ impl ResolveContext<'_> {
             }
             self.fix_fields(&mut arg)?;
             self.check_cols(arg, 1)?;
+            // `remove_const_conds`
+            if ignore_unknown && decided.is_none() && self.may_evaluate_const(arg) && !self.varies_over_literals(arg) {
+                let value = self.eval().val_bool(arg)?.unwrap_or(false);
+                self.thd.check_error()?;
+                if value == is_and && !(list.is_empty() && waiting.is_empty()) {
+                    continue;
+                }
+                decided = Some(value);
+            }
             self.propagate_default_type(arg, FieldType::Longlong)?;
             nullable |= self.base(arg).nullable;
             list.push(arg);
         }
         self.in_ands = in_ands;
+        // shortcut: with a subquery among them the parts stay until the optimizer looks; taking a subquery out of the statement is not ported.
+        if let Some(value) = decided
+            && !list.iter().any(|&arg| self.base(arg).has(PROP_SUBQUERY))
+        {
+            nullable = false;
+            list = vec![self.items.add(Item::bool(value))];
+        }
         let item = &mut self.items[*id];
         if let ItemKind::Cond(cond) = &mut item.kind {
             cond.list = list;
@@ -784,8 +811,21 @@ impl Items {
             },
             ItemKind::Func(f) => f.imp.typelib_args(&f.args).iter().find_map(|&a| self.typelib(a)),
             ItemKind::Sum(s) if s.imp.keep_field_type() => self.typelib(s.args[0]),
-            ItemKind::TypeHolder(a) => self.typelib(*a),
+            ItemKind::TypeHolder(a, _) => self.typelib(*a),
             _ => None,
+        }
+    }
+
+    /// `get_geometry_type`
+    pub fn geometry_type(&self, id: ItemId) -> handler::GeometryType {
+        match &self[id].kind {
+            ItemKind::Field(_) => match self.field_of(id).map(|field| &field.kind) {
+                Some(FieldKind::Geometry { geometry_type, .. }) => *geometry_type,
+                _ => handler::GeometryType::Geometry,
+            },
+            ItemKind::Func(f) => f.imp.geometry_type(),
+            ItemKind::TypeHolder(_, geometry_type) => *geometry_type,
+            _ => handler::GeometryType::Geometry,
         }
     }
 
@@ -886,6 +926,7 @@ impl Items {
         for id in (0..self.len()).map(ItemId) {
             match &self[id].kind {
                 ItemKind::Func(f) => f.imp.cleanup(),
+                ItemKind::Sum(s) => s.imp.cleanup(),
                 ItemKind::Cache(_) => self.clear_cache(id),
                 ItemKind::Subselect(s) => {
                     s.assigned.set(false);

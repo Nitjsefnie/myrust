@@ -1,0 +1,156 @@
+HEX(TO_VECTOR('[1,2]'))	0000803F00000040			MEDIUM_BLOB	2097024	31	+------------------+
+FROM_VECTOR(TO_VECTOR('[1,2]'))	[1.00000e+00,2.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------------------+
+VECTOR_DIM(STRING_TO_VECTOR('[1,2]'))	2			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('  [1  ,    2.0]   '))	0000803F00000040			MEDIUM_BLOB	2097024	31	+------------------+
+FROM_VECTOR(TO_VECTOR('  [1  ,    2.0]   '))	[1.00000e+00,2.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------------------+
+VECTOR_DIM(STRING_TO_VECTOR('  [1  ,    2.0]   '))	2			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[1.5,-2e3]'))	0000C03F0000FAC4			MEDIUM_BLOB	2097024	31	+------------------+
+FROM_VECTOR(TO_VECTOR('[1.5,-2e3]'))	[1.50000e+00,-2.00000e+03]			MEDIUM_BLOB	4194048	31	+----------------------------+
+VECTOR_DIM(STRING_TO_VECTOR('[1.5,-2e3]'))	2			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[1e-7,3.14159265358979]'))	95BFD633DB0F4940			MEDIUM_BLOB	2097024	31	+------------------+
+FROM_VECTOR(TO_VECTOR('[1e-7,3.14159265358979]'))	[1.00000e-07,3.14159e+00]			MEDIUM_BLOB	4194048	31	+---------------------------+
+VECTOR_DIM(STRING_TO_VECTOR('[1e-7,3.14159265358979]'))	2			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR(''))		6138 Data cannot be converted to a valid vector: ''	
+FROM_VECTOR(TO_VECTOR(''))		6138 Data cannot be converted to a valid vector: ''	
+VECTOR_DIM(STRING_TO_VECTOR(''))		6138 Data cannot be converted to a valid vector: ''	
+HEX(TO_VECTOR('[]'))		6138 Data cannot be converted to a valid vector: '[]'	
+FROM_VECTOR(TO_VECTOR('[]'))		6138 Data cannot be converted to a valid vector: '[]'	
+VECTOR_DIM(STRING_TO_VECTOR('[]'))		6138 Data cannot be converted to a valid vector: '[]'	
+HEX(TO_VECTOR('[1'))		6138 Data cannot be converted to a valid vector: '[1'	
+FROM_VECTOR(TO_VECTOR('[1'))		6138 Data cannot be converted to a valid vector: '[1'	
+VECTOR_DIM(STRING_TO_VECTOR('[1'))		6138 Data cannot be converted to a valid vector: '[1'	
+HEX(TO_VECTOR('1]'))		6138 Data cannot be converted to a valid vector: '1]'	
+FROM_VECTOR(TO_VECTOR('1]'))		6138 Data cannot be converted to a valid vector: '1]'	
+VECTOR_DIM(STRING_TO_VECTOR('1]'))		6138 Data cannot be converted to a valid vector: '1]'	
+HEX(TO_VECTOR('[1,,2]'))		6138 Data cannot be converted to a valid vector: '[1,,2]'	
+FROM_VECTOR(TO_VECTOR('[1,,2]'))		6138 Data cannot be converted to a valid vector: '[1,,2]'	
+VECTOR_DIM(STRING_TO_VECTOR('[1,,2]'))		6138 Data cannot be converted to a valid vector: '[1,,2]'	
+HEX(TO_VECTOR('[1,2]x'))		6138 Data cannot be converted to a valid vector: '[1,2]x'	
+FROM_VECTOR(TO_VECTOR('[1,2]x'))		6138 Data cannot be converted to a valid vector: '[1,2]x'	
+VECTOR_DIM(STRING_TO_VECTOR('[1,2]x'))		6138 Data cannot be converted to a valid vector: '[1,2]x'	
+HEX(TO_VECTOR('[a]'))		6138 Data cannot be converted to a valid vector: '[a]'	
+FROM_VECTOR(TO_VECTOR('[a]'))		6138 Data cannot be converted to a valid vector: '[a]'	
+VECTOR_DIM(STRING_TO_VECTOR('[a]'))		6138 Data cannot be converted to a valid vector: '[a]'	
+HEX(TO_VECTOR('[1e40]'))		6138 Data cannot be converted to a valid vector: '[1e40]'	
+FROM_VECTOR(TO_VECTOR('[1e40]'))		6138 Data cannot be converted to a valid vector: '[1e40]'	
+VECTOR_DIM(STRING_TO_VECTOR('[1e40]'))		6138 Data cannot be converted to a valid vector: '[1e40]'	
+HEX(TO_VECTOR('[nan]'))		6138 Data cannot be converted to a valid vector: '[nan]'	
+FROM_VECTOR(TO_VECTOR('[nan]'))		6138 Data cannot be converted to a valid vector: '[nan]'	
+VECTOR_DIM(STRING_TO_VECTOR('[nan]'))		6138 Data cannot be converted to a valid vector: '[nan]'	
+HEX(TO_VECTOR('[inf]'))		6138 Data cannot be converted to a valid vector: '[inf]'	
+FROM_VECTOR(TO_VECTOR('[inf]'))		6138 Data cannot be converted to a valid vector: '[inf]'	
+VECTOR_DIM(STRING_TO_VECTOR('[inf]'))		6138 Data cannot be converted to a valid vector: '[inf]'	
+HEX(TO_VECTOR('[-0]'))	00000080			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR('[-0]'))	[-0.00000e+00]			MEDIUM_BLOB	4194048	31	+----------------+
+VECTOR_DIM(STRING_TO_VECTOR('[-0]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[+1]'))	0000803F			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR('[+1]'))	[1.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR('[+1]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[1 2]'))		6138 Data cannot be converted to a valid vector: '[1 2]'	
+FROM_VECTOR(TO_VECTOR('[1 2]'))		6138 Data cannot be converted to a valid vector: '[1 2]'	
+VECTOR_DIM(STRING_TO_VECTOR('[1 2]'))		6138 Data cannot be converted to a valid vector: '[1 2]'	
+HEX(TO_VECTOR('[.5]'))	0000003F			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR('[.5]'))	[5.00000e-01]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR('[.5]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[5.]'))	0000A040			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR('[5.]'))	[5.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR('[5.]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[1,]'))		6138 Data cannot be converted to a valid vector: '[1,]'	
+FROM_VECTOR(TO_VECTOR('[1,]'))		6138 Data cannot be converted to a valid vector: '[1,]'	
+VECTOR_DIM(STRING_TO_VECTOR('[1,]'))		6138 Data cannot be converted to a valid vector: '[1,]'	
+HEX(TO_VECTOR('[,1]'))		6138 Data cannot be converted to a valid vector: '[,1]'	
+FROM_VECTOR(TO_VECTOR('[,1]'))		6138 Data cannot be converted to a valid vector: '[,1]'	
+VECTOR_DIM(STRING_TO_VECTOR('[,1]'))		6138 Data cannot be converted to a valid vector: '[,1]'	
+HEX(TO_VECTOR('[1e-50]'))		6138 Data cannot be converted to a valid vector: '[1e-50]'	
+FROM_VECTOR(TO_VECTOR('[1e-50]'))		6138 Data cannot be converted to a valid vector: '[1e-50]'	
+VECTOR_DIM(STRING_TO_VECTOR('[1e-50]'))		6138 Data cannot be converted to a valid vector: '[1e-50]'	
+HEX(TO_VECTOR('[3.4028235e38]'))	FFFF7F7F			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR('[3.4028235e38]'))	[3.40282e+38]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR('[3.4028235e38]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[3.5e38]'))		6138 Data cannot be converted to a valid vector: '[3.5e38]'	
+FROM_VECTOR(TO_VECTOR('[3.5e38]'))		6138 Data cannot be converted to a valid vector: '[3.5e38]'	
+VECTOR_DIM(STRING_TO_VECTOR('[3.5e38]'))		6138 Data cannot be converted to a valid vector: '[3.5e38]'	
+HEX(TO_VECTOR('[16777217]'))	0000804B			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR('[16777217]'))	[1.67772e+07]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR('[16777217]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR('[0.1,0.2,0.3]'))	CDCCCC3DCDCC4C3E9A99993E			MEDIUM_BLOB	2097024	31	+--------------------------+
+FROM_VECTOR(TO_VECTOR('[0.1,0.2,0.3]'))	[1.00000e-01,2.00000e-01,3.00000e-01]			MEDIUM_BLOB	4194048	31	+---------------------------------------+
+VECTOR_DIM(STRING_TO_VECTOR('[0.1,0.2,0.3]'))	3			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR(NULL))	NULL			MEDIUM_BLOB	2097024	31	+------+
+FROM_VECTOR(TO_VECTOR(NULL))	NULL			MEDIUM_BLOB	4194048	31	+------+
+VECTOR_DIM(STRING_TO_VECTOR(NULL))	NULL			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR(1))		1210 Incorrect arguments to to_vector	
+FROM_VECTOR(TO_VECTOR(1))		1210 Incorrect arguments to to_vector	
+VECTOR_DIM(STRING_TO_VECTOR(1))		1210 Incorrect arguments to to_vector	
+HEX(TO_VECTOR(1.5))		1210 Incorrect arguments to to_vector	
+FROM_VECTOR(TO_VECTOR(1.5))		1210 Incorrect arguments to to_vector	
+VECTOR_DIM(STRING_TO_VECTOR(1.5))		1210 Incorrect arguments to to_vector	
+HEX(TO_VECTOR(TRUE))		1210 Incorrect arguments to to_vector	
+FROM_VECTOR(TO_VECTOR(TRUE))		1210 Incorrect arguments to to_vector	
+VECTOR_DIM(STRING_TO_VECTOR(TRUE))		1210 Incorrect arguments to to_vector	
+HEX(TO_VECTOR(DATE'2020-01-01'))		6138 Data cannot be converted to a valid vector: '2020-01-01'	
+FROM_VECTOR(TO_VECTOR(DATE'2020-01-01'))		6138 Data cannot be converted to a valid vector: '2020-01-01'	
+VECTOR_DIM(STRING_TO_VECTOR(DATE'2020-01-01'))		6138 Data cannot be converted to a valid vector: '2020-01-01'	
+HEX(TO_VECTOR(CAST('[1]' AS JSON)))		1210 Incorrect arguments to to_vector	
+FROM_VECTOR(TO_VECTOR(CAST('[1]' AS JSON)))		1210 Incorrect arguments to to_vector	
+VECTOR_DIM(STRING_TO_VECTOR(CAST('[1]' AS JSON)))		1210 Incorrect arguments to to_vector	
+HEX(TO_VECTOR(_latin1'[1]'))	0000803F			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR(_latin1'[1]'))	[1.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR(_latin1'[1]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR(_binary'[1]'))	0000803F			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR(_binary'[1]'))	[1.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR(_binary'[1]'))	1			LONGLONG	10	0	BINARY NUM
+HEX(TO_VECTOR(x'5B315D'))	0000803F			MEDIUM_BLOB	2097024	31	+----------+
+FROM_VECTOR(TO_VECTOR(x'5B315D'))	[1.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(STRING_TO_VECTOR(x'5B315D'))	1			LONGLONG	10	0	BINARY NUM
+FROM_VECTOR(x'0000803F')	[1.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_TO_STRING(x'0000803F')	[1.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(x'0000803F')	1			LONGLONG	10	0	NOT_NULL BINARY NUM
+FROM_VECTOR(x'0000803F000000C0')	[1.00000e+00,-2.00000e+00]			MEDIUM_BLOB	4194048	31	+----------------------------+
+VECTOR_TO_STRING(x'0000803F000000C0')	[1.00000e+00,-2.00000e+00]			MEDIUM_BLOB	4194048	31	+----------------------------+
+VECTOR_DIM(x'0000803F000000C0')	2			LONGLONG	10	0	NOT_NULL BINARY NUM
+FROM_VECTOR(x'0000C07F')	[nan]			MEDIUM_BLOB	4194048	31	+-------+
+VECTOR_TO_STRING(x'0000C07F')	[nan]			MEDIUM_BLOB	4194048	31	+-------+
+VECTOR_DIM(x'0000C07F')	1			LONGLONG	10	0	NOT_NULL BINARY NUM
+FROM_VECTOR(x'0000807F')	[inf]			MEDIUM_BLOB	4194048	31	+-------+
+VECTOR_TO_STRING(x'0000807F')	[inf]			MEDIUM_BLOB	4194048	31	+-------+
+VECTOR_DIM(x'0000807F')	1			LONGLONG	10	0	NOT_NULL BINARY NUM
+FROM_VECTOR(x'00')		6138 Data cannot be converted to a valid vector: ''	
+VECTOR_TO_STRING(x'00')		6138 Data cannot be converted to a valid vector: ''	
+VECTOR_DIM(x'00')		6138 Data cannot be converted to a valid vector: ''	
+FROM_VECTOR('')		1210 Incorrect arguments to from_vector	
+VECTOR_TO_STRING('')		1210 Incorrect arguments to from_vector	
+VECTOR_DIM('')		1210 Incorrect arguments to vector_dim	
+FROM_VECTOR('abc')		1210 Incorrect arguments to from_vector	
+VECTOR_TO_STRING('abc')		1210 Incorrect arguments to from_vector	
+VECTOR_DIM('abc')		1210 Incorrect arguments to vector_dim	
+FROM_VECTOR('abcd')		1210 Incorrect arguments to from_vector	
+VECTOR_TO_STRING('abcd')		1210 Incorrect arguments to from_vector	
+VECTOR_DIM('abcd')		1210 Incorrect arguments to vector_dim	
+FROM_VECTOR(_binary'abcd')	[1.67780e+22]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_TO_STRING(_binary'abcd')	[1.67780e+22]			MEDIUM_BLOB	4194048	31	+---------------+
+VECTOR_DIM(_binary'abcd')	1			LONGLONG	10	0	NOT_NULL BINARY NUM
+FROM_VECTOR(NULL)	NULL			MEDIUM_BLOB	4194048	31	+------+
+VECTOR_TO_STRING(NULL)	NULL			MEDIUM_BLOB	4194048	31	+------+
+VECTOR_DIM(NULL)	NULL			LONGLONG	10	0	BINARY NUM
+FROM_VECTOR(1)		1210 Incorrect arguments to from_vector	
+VECTOR_TO_STRING(1)		1210 Incorrect arguments to from_vector	
+VECTOR_DIM(1)		1210 Incorrect arguments to vector_dim	
+FROM_VECTOR(1.5)		1210 Incorrect arguments to from_vector	
+VECTOR_TO_STRING(1.5)		1210 Incorrect arguments to from_vector	
+VECTOR_DIM(1.5)		1210 Incorrect arguments to vector_dim	
+FROM_VECTOR(TO_VECTOR('[1,2,3]'))	[1.00000e+00,2.00000e+00,3.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------------------------------+
+VECTOR_TO_STRING(TO_VECTOR('[1,2,3]'))	[1.00000e+00,2.00000e+00,3.00000e+00]			MEDIUM_BLOB	4194048	31	+---------------------------------------+
+VECTOR_DIM(TO_VECTOR('[1,2,3]'))	3			LONGLONG	10	0	BINARY NUM
+LENGTH(TO_VECTOR('[1,2]'))	8			LONGLONG	11	0	BINARY NUM
+TO_VECTOR('[1,2]') = TO_VECTOR('[1,2]')	1			LONGLONG	1	0	BINARY NUM
+TO_VECTOR('[1,2]') + 1		1210 Incorrect arguments to +	
+CONCAT(TO_VECTOR('[1,2]'), 'x')		1210 Incorrect arguments to concat	
+HEX(CAST(TO_VECTOR('[1,2]') AS BINARY))	0000803F00000040			MEDIUM_BLOB	2097024	31	+------------------+
+COALESCE(TO_VECTOR('[1,2]'), 1)		6135 Columns aggregated with incompatible types: 'VECTOR', 'LONGLONG'.	
+IFNULL(NULL, TO_VECTOR('[1,2]'))	�?   @			VECTOR	65532	31	BINARY
+UPPER(TO_VECTOR('[1,2]'))		1210 Incorrect arguments to upper	
+ABS(TO_VECTOR('[1,2]'))		1210 Incorrect arguments to abs	
+TO_VECTOR('[1,2]') IS NULL	0			LONGLONG	1	0	NOT_NULL BINARY NUM
+JSON_ARRAY(TO_VECTOR('[1,2]'))		1210 Incorrect arguments to json_array	
+GREATEST(TO_VECTOR('[1,2]'), TO_VECTOR('[1,2]'))		1210 Incorrect arguments to greatest	

@@ -32,6 +32,7 @@ mod print;
 mod query_result;
 mod query_term;
 mod range_optimizer;
+mod row_accesses;
 mod sql_base;
 mod sql_derived;
 mod sql_executor;

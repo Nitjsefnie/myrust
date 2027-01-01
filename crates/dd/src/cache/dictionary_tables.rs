@@ -516,6 +516,10 @@ impl DictionaryTables {
 }
 
 impl StorageAdapter for Arc<DictionaryTables> {
+    fn tables(&self) -> Option<&DictionaryTables> {
+        Some(self)
+    }
+
     fn entries(&self) -> Result<Vec<(Kind, Entry)>, StorageError> {
         if self.core.lock().is_some() {
             return Ok(Vec::new());

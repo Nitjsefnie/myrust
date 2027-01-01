@@ -325,8 +325,9 @@ impl Prepare<'_> {
             ER_TOO_LONG_FIELD_COMMENT,
             &name,
         )?;
-        if let Some(srid) = field.srid.filter(|srid| *srid != 0) {
-            // The reference systems come with crate `gis`.
+        if let Some(srid) = field.srid.filter(|srid| *srid != 0)
+            && crate::sql_cmd_srs::acquire(thd, srid)?.is_none()
+        {
             return Err(thd.my_error(ER_SRS_NOT_FOUND, &[srid.into()]));
         }
         let count = self.alter_info.create_list.len();

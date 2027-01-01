@@ -479,6 +479,8 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         }
         admin if sql_admin::sql_command(&admin).is_some() => sql_admin::execute(command, admin),
         accounts if crate::auth::sql_command(&accounts).is_some() => crate::auth::execute(command, accounts),
+        Statement::CreateSrs(stmt) => crate::sql_cmd_srs::create(command.thd, &stmt),
+        Statement::DropSrs { if_exists, srid } => crate::sql_cmd_srs::drop(command.thd, srid, if_exists),
         admin if sql_reload::is_reload(&admin) => sql_reload::execute(command, admin),
         Statement::Call {
             proc_name,

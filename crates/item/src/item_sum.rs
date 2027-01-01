@@ -42,15 +42,7 @@ pub trait SumImpl: Send + std::any::Any {
 
     // The values in the other types, as `Item_sum_num` has them.
     fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Val<i64> {
-        match self.value(cx, me)? {
-            CachedValue::Json(v) => cx
-                .json_to_int(json::JsonRef::Dom(&v), self.func_name().as_bytes())
-                .map(Some),
-            CachedValue::Real(v) => round_to_i64(v)
-                .map(Some)
-                .ok_or_else(|| raise_sum_overflow(cx, me, sum, "BIGINT")),
-            v => v.to_int(cx, me),
-        }
+        value_as_int(self, cx, me, sum)
     }
     fn val_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<f64> {
         Ok(self.value(cx, me)?.to_real(cx, me))
@@ -94,6 +86,8 @@ pub trait SumImpl: Send + std::any::Any {
     fn make_unique(&self, _cx: &mut ResolveContext, _args: &mut [ItemId]) -> Result<Box<dyn SumImpl>, Reported> {
         Ok(self.boxed_clone())
     }
+    /// The execution is over.
+    fn cleanup(&self) {}
     /// `eq_specific`
     fn eq_specific(&self, _other: &dyn SumImpl) -> bool {
         true
@@ -148,6 +142,8 @@ impl Item {
 pub struct HeldValue {
     functype: Sumfunctype,
     value: CachedValue,
+    /// It lies in the `Item_cache` of MIN or MAX, which reads a number from a text without a warning, and in no temporary table.
+    is_cached: bool,
 }
 
 impl SumImpl for HeldValue {
@@ -170,13 +166,36 @@ impl SumImpl for HeldValue {
     fn value(&self, _: &mut EvalContext, _: &ItemBase) -> Result<CachedValue, Reported> {
         Ok(self.value.clone())
     }
+    fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Val<i64> {
+        match self.is_cached {
+            true => self.value.cached_to_int(cx, me),
+            false => value_as_int(self, cx, me, sum),
+        }
+    }
+    fn val_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<f64> {
+        Ok(match self.is_cached {
+            true => self.value.cached_to_real(cx, me),
+            false => self.value.to_real(cx, me),
+        })
+    }
+    fn val_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<MyDecimal> {
+        Ok(match self.is_cached {
+            true => self.value.cached_to_decimal(cx, me),
+            false => self.value.to_decimal(cx, me),
+        })
+    }
 }
 
 impl ItemSum {
     /// Lets the aggregate have this value, or, with `None`, that of its rows again.
     pub fn hold(&self, value: Option<CachedValue>) {
-        let functype = self.functype;
-        *self.held.borrow_mut() = value.map(|value| Box::new(HeldValue { functype, value }));
+        *self.held.borrow_mut() = value.map(|value| {
+            Box::new(HeldValue {
+                functype: self.functype,
+                value,
+                is_cached: self.forced_const,
+            })
+        });
     }
 }
 
@@ -200,6 +219,19 @@ impl EvalContext<'_> {
             unreachable!("only aggregates take rows");
         };
         sum.imp.add(self, base, sum)
+    }
+}
+
+/// `Item_sum_num::val_int`
+fn value_as_int<S: SumImpl + ?Sized>(imp: &S, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Val<i64> {
+    match imp.value(cx, me)? {
+        CachedValue::Json(v) => cx
+            .json_to_int(json::JsonRef::Dom(&v), imp.func_name().as_bytes())
+            .map(Some),
+        CachedValue::Real(v) => round_to_i64(v)
+            .map(Some)
+            .ok_or_else(|| raise_sum_overflow(cx, me, sum, "BIGINT")),
+        v => v.to_int(cx, me),
     }
 }
 
@@ -1222,6 +1254,8 @@ impl SumImpl for ItemFuncGroupConcat {
         self.seen.borrow_mut().clear();
         self.rows.borrow_mut().clear();
         self.is_cut.set(false);
+    }
+    fn cleanup(&self) {
         self.row_count.set(0);
     }
     fn add(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Result<(), Reported> {

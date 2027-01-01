@@ -5,6 +5,11 @@
 mod common;
 
 use common::table::TestTable;
+use gis::SpatialReferenceSystem;
+use std::sync::Arc;
+
+/// The system 4326 as MySQL's dictionary has it
+const WGS_84: &[u8] = br#"GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]"#;
 
 #[test]
 fn numeric_functions_are_mysqls() {
@@ -50,4 +55,18 @@ fn aggregates_are_mysqls() {
 #[test]
 fn functions_of_json_are_mysqls() {
     common::check_file(include_str!("json.tsv"), None);
+}
+
+#[test]
+fn functions_of_vectors_are_mysqls() {
+    common::check_file(include_str!("vectors.tsv"), None);
+}
+
+#[test]
+fn functions_of_geometries_are_mysqls() {
+    let _ = item::item_geofunc::ACQUIRE_SRS.set(|_, id| {
+        let known = (id == 4326).then(|| SpatialReferenceSystem::parse(id, WGS_84));
+        Ok(known.and_then(Result::ok).map(Arc::new))
+    });
+    common::check_file(include_str!("geometries.tsv"), None);
 }

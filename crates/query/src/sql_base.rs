@@ -372,6 +372,7 @@ impl Resolver<'_> {
         };
         let ident = ItemIdent {
             context: context.0,
+            orig_db_name: db_name.clone(),
             db_name,
             table_name: Some(v.alias.clone()),
             field_name: name.clone(),

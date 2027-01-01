@@ -317,6 +317,11 @@ impl ArgComparator {
         }
     }
 
+    /// `*left`, `*right`: the operands, or what is kept of them.
+    pub fn operands(&self, left: ItemId, right: ItemId) -> (ItemId, ItemId) {
+        (self.left.unwrap_or(left), self.right.unwrap_or(right))
+    }
+
     /// `compare`: `None` when it is unknown. The right operand is not evaluated when the left one is NULL. `owner` decides what a NULL in a row means.
     pub fn compare(
         &self,
@@ -326,7 +331,7 @@ impl ArgComparator {
         left: ItemId,
         right: ItemId,
     ) -> Val<Ordering> {
-        let (left, right) = (self.left.unwrap_or(left), self.right.unwrap_or(right));
+        let (left, right) = self.operands(left, right);
         macro_rules! both {
             ($get:expr) => {{
                 let get = $get;
@@ -426,6 +431,7 @@ fn compare_row(
             Some(unequal) => return Ok(Some(unequal)),
             None => match owner {
                 Functype::Equal => {
+                    let (a, b) = column.operands(a, b);
                     if !cx.compare_null_values(a, b)? {
                         return Ok(Some(Ordering::Greater));
                     }

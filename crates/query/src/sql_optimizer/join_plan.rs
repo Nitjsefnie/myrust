@@ -562,7 +562,9 @@ impl Optimizer<'_, '_> {
                 is_false = self.r.items[cond].base.const_item()
                     && self.r.eval_item(cond, |cx| cx.val_int(cond))??.unwrap_or(0) == 0;
             }
-            if is_false && (!is_inner || self.r.lex[table].embedding.is_none()) {
+            let embedding = self.r.lex[table].embedding;
+            let in_semijoin = embedding.is_some_and(|t| self.r.lex[t].is_sj_or_aj_nest);
+            if is_false && (!is_inner || embedding.is_none()) && !in_semijoin {
                 self.mark_const_table(tab, None);
                 self.j.tabs[tab].join_type = JoinType::Const;
                 if self.join_cond(tab).is_some() {
@@ -703,6 +705,18 @@ impl Optimizer<'_, '_> {
                 } else {
                     self.j.tabs[tab].range_scan = None;
                 }
+            }
+            let t = &self.j.tabs[tab];
+            let reads_range = match t.join_type {
+                JoinType::Ref => i == self.j.const_tables,
+                JoinType::All | JoinType::Range | JoinType::IndexMerge | JoinType::IndexScan => {
+                    t.use_quick != QuickType::Range
+                }
+                _ => false,
+            };
+            if t.const_keys != 0 && t.impossible_range && reads_range && !self.r.lex.is_inner_table_of_outer_join(table)
+            {
+                self.j.zero_result_cause = Some("Impossible WHERE noticed after reading const tables");
             }
         }
     }
@@ -1275,6 +1289,7 @@ impl Optimizer<'_, '_> {
         let possible = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
             && !is_lateral_function
             && !t.lookup.has_guarded_conds()
+            && t.use_quick != QuickType::DynamicRange
             && i <= no_jbuf_after
             && t.sj_mat_exec.is_none()
             && i != self.j.primary_tables

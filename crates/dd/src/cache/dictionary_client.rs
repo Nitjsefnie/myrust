@@ -25,7 +25,7 @@ pub struct DictionaryClient {
 impl Slot for DictionaryClient {}
 
 /// Tells the session why the storage failed.
-fn report(thd: &mut Thd, error: StorageError) -> Reported {
+pub(crate) fn report(thd: &mut Thd, error: StorageError) -> Reported {
     let (code, path, e) = match error {
         StorageError::Read(path, e) => (ER_ERROR_ON_READ, path, e),
         StorageError::Write(path, e) => (ER_ERROR_ON_WRITE, path, e),

@@ -225,6 +225,7 @@ fn tmp_column(r: &Resolver, item: ItemId, field_type: FieldType, length: u32, de
         &name,
     );
     column.charset = base.collation.collation;
+    column.geom_type = r.items.geometry_type(item);
     column
 }
 
@@ -232,7 +233,7 @@ fn tmp_column(r: &Resolver, item: ItemId, field_type: FieldType, length: u32, de
 fn make_string_field(r: &Resolver, item: ItemId) -> CreateField {
     let base = &r.items[item].base;
     let (length, mbmaxlen) = (base.max_length, base.collation.collation.mbmaxlen);
-    let is_type_holder = matches!(r.items[item].kind, ItemKind::TypeHolder(_));
+    let is_type_holder = matches!(r.items[item].kind, ItemKind::TypeHolder(..));
     match base.data_type {
         FieldType::Json => tmp_column(r, item, FieldType::Json, length, 0),
         FieldType::Geometry => tmp_column(r, item, FieldType::Geometry, length, 0),
@@ -290,7 +291,7 @@ fn from_field_type(r: &Resolver, item: ItemId, fixed_length: bool) -> CreateFiel
         ),
         FieldType::Vector => tmp_column(r, item, FieldType::Vector, length, 0),
         FieldType::TinyBlob | FieldType::MediumBlob | FieldType::LongBlob | FieldType::Blob => {
-            if matches!(r.items[item].kind, ItemKind::TypeHolder(_)) {
+            if matches!(r.items[item].kind, ItemKind::TypeHolder(..)) {
                 return blob_of_length(r, item, length);
             }
             tmp_column(r, item, FieldType::LongBlob, length, 0)
@@ -460,7 +461,7 @@ fn generate_create_field(r: &mut Resolver, item: ItemId) -> Result<CreateField, 
                 from_sum(r, item)
             }
         }
-        ItemKind::TypeHolder(_) => match base.data_type {
+        ItemKind::TypeHolder(..) => match base.data_type {
             FieldType::Null => make_string_field(r, item),
             _ => from_field_type(r, item, false),
         },

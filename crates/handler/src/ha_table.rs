@@ -671,10 +671,21 @@ impl Table {
 
     /// `print_keydup_error`: "Duplicate entry 'x' for key 't.k'" about `record[0]`; `key` is `None` if the engine does not know it.
     pub fn print_keydup_error(&self, thd: &mut Thd, key: Option<&Key>, table_name: Option<&str>) -> Reported {
+        self.print_keydup_error_as(thd, key, table_name, errors::ER_DUP_ENTRY_WITH_KEY_NAME)
+    }
+
+    /// With the text of the error `text_code`
+    pub fn print_keydup_error_as(
+        &self,
+        thd: &mut Thd,
+        key: Option<&Key>,
+        table_name: Option<&str>,
+        text_code: u32,
+    ) -> Reported {
         let mut value = key.map_or(Vec::new(), |key| {
             key_unpack(thd, &self.record[0], &self.share.fields, key)
         });
-        let text = errors::text_in(errors::ER_DUP_ENTRY_WITH_KEY_NAME, thd.message_language);
+        let text = errors::text_in(text_code, thd.message_language);
         let max_length = session::MYSQL_ERRMSG_SIZE - text.len();
         if value.len() >= max_length {
             value.truncate(max_length - 4);

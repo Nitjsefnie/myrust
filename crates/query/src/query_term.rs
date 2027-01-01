@@ -8,7 +8,7 @@ use crate::sql_lex::*;
 use crate::sql_tmp_table::{TempTableParam, TmpTableRequest};
 use crate::{HA_POS_ERROR, Resolver};
 use errors::*;
-use handler::{NOT_NULL_FLAG, TmpTableOperation};
+use handler::{GeometryType, NOT_NULL_FLAG, TmpTableOperation};
 use item::item_cmpfunc::ItemFuncIsnull;
 use item::*;
 use session::query_options::*;
@@ -333,7 +333,7 @@ impl Resolver<'_> {
                     // Of a set operation the type stands for a column of its result.
                     let block = self.lex[child].query_block;
                     let item = match self.items[item].kind {
-                        ItemKind::TypeHolder(_) => self.lex.visible_fields(self.items, block)[i],
+                        ItemKind::TypeHolder(..) => self.lex.visible_fields(self.items, block)[i],
                         _ => item,
                     };
                     self.refuse_null(block, item)?;
@@ -349,9 +349,16 @@ impl Resolver<'_> {
             let name = term_type.operator_string().to_uppercase();
             self.items_context().aggregate_type(&mut base, &name, &mut of_column)?;
             base.nullable = nullable;
+            let geometry_type = self.items.geometry_type(of_column[0]);
+            let is_same = |&item: &ItemId| self.items.geometry_type(item) == geometry_type;
+            let geometry_type = if of_column.iter().all(is_same) {
+                geometry_type
+            } else {
+                GeometryType::Geometry
+            };
             types.push(self.items.add(Item {
                 base,
-                kind: ItemKind::TypeHolder(of_column[0]),
+                kind: ItemKind::TypeHolder(of_column[0], geometry_type),
             }));
         }
         self.lex[term].types = types;

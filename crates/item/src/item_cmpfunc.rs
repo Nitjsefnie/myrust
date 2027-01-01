@@ -337,7 +337,8 @@ impl FuncImpl for ItemFuncComparison {
         let cmp = self.cmp.as_ref().expect("it is resolved");
         let Some(order) = cmp.compare(cx, self.op, self.abort_on_null, args[0], args[1])? else {
             if self.op == Functype::Equal {
-                return Ok(Some(cx.compare_null_values(args[0], args[1])? as i64));
+                let (a, b) = cmp.operands(args[0], args[1]);
+                return Ok(Some(cx.compare_null_values(a, b)? as i64));
             }
             return Ok(None);
         };

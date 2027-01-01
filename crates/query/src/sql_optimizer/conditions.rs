@@ -700,7 +700,11 @@ impl Optimizer<'_, '_> {
             };
             self.set_cond_list(cond, kept);
             self.r.items.gather_used_tables(cond);
-            return Ok((Some(single.unwrap_or(cond)), value));
+            return match single {
+                Some(_) => Ok((single, value)),
+                // The parts are folded once more.
+                None => self.fold_condition_exec(cond),
+            };
         }
         if self.can_evaluate_condition(cond) {
             let value = self.r.eval_item(cond, |cx| cx.val_bool(cond))??.unwrap_or(false);
@@ -938,6 +942,13 @@ impl Optimizer<'_, '_> {
             let mut eq = self.r.items.new_eq(field, head);
             self.r.items.apply_is_true(eq);
             self.r.fix_fields(&mut eq)?;
+            if constant.is_some() {
+                eq = match self.fold_condition(eq, false)? {
+                    (_, CondResult::False) => return Ok(self.bool_item(false)),
+                    (_, CondResult::True) => self.bool_item(true),
+                    (new, _) => new.unwrap_or(eq),
+                };
+            }
             list.push(eq);
         }
         let Some(cond) = cond else {

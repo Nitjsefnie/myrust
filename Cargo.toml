@@ -20,6 +20,7 @@ aes = "0.9"
 error_log = { path = "crates/error_log" }
 errors = { path = "crates/errors" }
 ha_innodb = { path = "crates/ha_innodb" }
+gis = { path = "crates/gis" }
 handler = { path = "crates/handler" }
 heap = { path = "crates/heap" }
 innodb = { path = "crates/innodb" }

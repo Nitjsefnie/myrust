@@ -250,7 +250,6 @@ impl Optimizer<'_, '_> {
                     f.ident.orig_db_name = of_ref.orig_db_name;
                     if let Some(origin) = origin {
                         f.ident.orig_table_name = origin.orig_table_name;
-                        f.ident.orig_field_name = origin.orig_field_name;
                     }
                 }
                 (None, None) => {}

@@ -1115,7 +1115,7 @@ impl Resolver<'_> {
     /// `PT_with_clause::do_contextualize`: only noted; a table that names an element takes it apart.
     pub fn contextualize_with(&mut self, pc: &ParseContext, node: PtWithClause) -> Result<(), Reported> {
         let params_before = |r: &Self, at: u32| r.lex.param_positions.partition_point(|&p| p < at) as u32;
-        let mut list = Vec::with_capacity(node.list.len());
+        let mut list: Vec<CommonTableExpr> = Vec::with_capacity(node.list.len());
         for element in node.list {
             if list
                 .iter()

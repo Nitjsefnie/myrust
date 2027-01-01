@@ -525,11 +525,13 @@ impl Lex {
             });
         }
         let of_join = b.join.as_ref().map(|j| j.having_for_explain.or(j.having_cond));
-        if cause == Some("Impossible HAVING") {
+        if cause.is_some_and(|cause| cause.starts_with("Impossible HAVING")) {
             p.text(" having false");
         } else if let Some(cond) = of_join.unwrap_or(b.having_cond) {
             p.text(" having ");
             p.item(cond);
+        } else if b.having_cond.is_some() {
+            p.text(" having true");
         }
         let named = b.windows.iter().map(|&w| &self.windows[w as usize]);
         for (i, (w, name)) in named.filter_map(|w| Some((w, w.name.as_ref()?))).enumerate() {

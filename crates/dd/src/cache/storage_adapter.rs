@@ -195,4 +195,7 @@ pub trait StorageAdapter: Send + Sync {
     fn is_user_definer(&self, _definer: &str) -> Result<[bool; 4], StorageError> {
         Ok([false; 4])
     }
+    fn tables(&self) -> Option<&super::DictionaryTables> {
+        None
+    }
 }

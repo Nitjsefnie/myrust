@@ -50,17 +50,25 @@ impl Field {
                 let _ = not_supported(thd, "a multi-valued key");
                 Status::ErrBadValue
             }
-            // shortcut: no check of a geometry, until crate `gis` is there.
-            FieldKind::Geometry { .. } => {
-                let _ = if from.len() < 13 {
-                    self.set_blob_data(row, b"");
-                    thd.my_error(errors::ER_CANT_CREATE_GEOMETRY_OBJECT, &[])
-                } else {
-                    not_supported(thd, "GEOMETRY")
-                };
-                Status::ErrBadValue
-            }
+            FieldKind::Geometry { geometry_type, srid } => self.geom_store(thd, row, from, geometry_type, srid),
         }
+    }
+
+    /// `Field_geom::store_internal`
+    fn geom_store(&self, thd: &mut Thd, row: &mut Record, from: &[u8], of: GeometryType, srid: Option<u32>) -> Status {
+        let found = from.first_chunk().map_or(0, |bytes| u32::from_le_bytes(*bytes));
+        let wanted = srid.unwrap_or(found);
+        let _ = if !gis::wkb::is_well_formed(from, gis::GeometryType::from_number(of as u32)) {
+            thd.my_error(errors::ER_CANT_CREATE_GEOMETRY_OBJECT, &[])
+        } else if found != wanted {
+            let args = [self.field_name.as_str().into(), found.into(), wanted.into()];
+            thd.my_error(errors::ER_WRONG_SRID_FOR_COLUMN, &args)
+        } else {
+            self.set_blob_data(row, from);
+            return Status::Ok;
+        };
+        self.set_blob_data(row, b"");
+        Status::ErrBadValue
     }
 
     /// `store` of a number in a type that takes none.

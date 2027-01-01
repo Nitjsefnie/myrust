@@ -10,6 +10,7 @@ publish.workspace = true
 auth.workspace = true
 errors.workspace = true
 filesort.workspace = true
+gis.workspace = true
 handler.workspace = true
 item.workspace = true
 json.workspace = true

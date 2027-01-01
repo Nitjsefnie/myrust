@@ -15,6 +15,7 @@ pub(crate) use join_plan::find_shortest_key;
 pub(crate) use order::Which;
 
 use crate::opt_sum::AggregateEvaluated;
+use crate::row_accesses::RowAccesses;
 use crate::sql_derived::PLACEHOLDER_TABLE_ROW_ESTIMATE;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_select::{RefSlices, SortClause, SortProperty};
@@ -241,6 +242,21 @@ impl Resolver<'_> {
         self.lex[expression].optimized = true;
         if Some(expression) == self.lex.unit {
             self.accumulate_statement_cost();
+            self.check_max_join_size(expression)?;
+        }
+        Ok(())
+    }
+
+    /// The query is refused if it would read more rows than `max_join_size`.
+    fn check_max_join_size(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
+        let most = self.thd.variables.max_join_size;
+        if self.lex.is_explain || self.thd.variables.option_bits & OPTION_BIG_SELECTS != 0 {
+            return Ok(());
+        }
+        let path = self.lex[expression].root_access_path.as_ref();
+        let rows = path.map_or(0.0, |path| RowAccesses::new(self).estimate(path, 1.0, f64::INFINITY));
+        if rows > most as f64 {
+            return Err(self.thd.my_error(errors::ER_TOO_BIG_SELECT, &[]));
         }
         Ok(())
     }
@@ -538,13 +554,15 @@ impl Optimizer<'_, '_> {
         self.j.need_tmp_before_win =
             self.j.rollup && (self.j.select_distinct || has_windows || !self.j.order.is_empty());
         if !self.j.plan_is_const() {
+            let derived = self.r.lex[self.expression].derived_table;
+            let is_materialized = derived.is_some_and(|t| self.r.lex[t].uses_materialization());
             let (group, order) = (!self.j.group_list.is_empty(), !self.j.order.is_empty());
             self.j.need_tmp_before_win |= group && !self.j.simple_group
                 || !has_windows
                     && (self.j.select_distinct
                         || order && !self.j.simple_order
                         || group && order
-                        || options & OPTION_BUFFER_RESULT != 0)
+                        || options & OPTION_BUFFER_RESULT != 0 && !is_materialized)
                 || has_windows
                     && self.j.primary_tables - self.j.const_tables > 1
                     && self.j.windows_sort_first

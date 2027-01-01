@@ -7,6 +7,7 @@ use crate::Resolver;
 use crate::parse_tree_nodes::{ParseContext, check_column_name};
 use crate::sql_lex::*;
 use errors::*;
+use gis::GeometryType;
 use handler::FieldType;
 use item::item_cmpfunc::*;
 use item::item_create::*;
@@ -24,7 +25,7 @@ use parser::{
     PtExpr, PtExprKind, PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
 use session::set_var::{SystemVariableRef, VarType};
-use session::{Reported, STACK_MIN_SIZE, Sqlcom};
+use session::{Reported, STACK_MIN_SIZE, Severity, Sqlcom};
 use strings::{CharsetInfo, SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
 
 impl Lex {
@@ -102,11 +103,23 @@ fn json_cast(target: CastTarget, cs: Option<&'static CharsetInfo>, length: u32, 
     }
 }
 
+fn geometry_cast(to: GeometryType) -> Box<dyn FuncImpl> {
+    Box::new(item::item_geofunc_cast::ItemTypecastGeometry(to))
+}
+
 /// The constructor of a class that takes expressions only. `None`: `item` does not have it yet.
 fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
     Some(match class {
         FuncClass::ItemFuncGrouping => Box::new(ItemFuncGrouping::default()),
         FuncClass::ItemFuncXor => Box::new(ItemFuncXor),
+        FuncClass::ItemFuncPoint => Box::new(item::item_geofunc::ItemFuncPoint),
+        FuncClass::ItemTypecastPoint => geometry_cast(GeometryType::Point),
+        FuncClass::ItemTypecastLinestring => geometry_cast(GeometryType::Linestring),
+        FuncClass::ItemTypecastPolygon => geometry_cast(GeometryType::Polygon),
+        FuncClass::ItemTypecastMultipoint => geometry_cast(GeometryType::Multipoint),
+        FuncClass::ItemTypecastMultilinestring => geometry_cast(GeometryType::Multilinestring),
+        FuncClass::ItemTypecastMultipolygon => geometry_cast(GeometryType::Multipolygon),
+        FuncClass::ItemTypecastGeometrycollection => geometry_cast(GeometryType::Geometrycollection),
         FuncClass::ItemFuncNot => Box::new(ItemFuncNot),
         FuncClass::ItemFuncIsnull => Box::new(ItemFuncIsnull::new(false)),
         FuncClass::ItemFuncIsnotnull => Box::new(ItemFuncIsnull::new(true)),
@@ -779,6 +792,11 @@ impl Resolver<'_> {
                 let imp = ItemFuncGroupConcat::new(fields, &directions, concat.distinct, separator);
                 Item::sum(Box::new(imp), args, concat.distinct, window)
             }
+            PtExprKind::FuncSpatialCollection { list, coll_type, .. } => {
+                let args = self.itemize_args(pc, list, "geometry")?;
+                let t = GeometryType::from_number(coll_type as u32).expect("the grammar names a type");
+                Item::func(Box::new(item::item_geofunc::ItemFuncSpatialCollection(t)), args)
+            }
             PtExprKind::WindowFunc {
                 class,
                 args,
@@ -1080,13 +1098,24 @@ impl Resolver<'_> {
                     node.literal.to_vec()
                 } else {
                     let mut value = SqlString::default();
-                    value.copy_converted(&node.literal, client, connection);
+                    if value.copy_converted(&node.literal, client, connection) > 0 {
+                        // `THD::convert_string`
+                        let lost = strings::convert_to_printable(32, &node.literal, client, 6);
+                        let args = [(&lost).into(), client.csname.into(), connection.csname.into()];
+                        let text = session::message(ER_CANNOT_CONVERT_STRING, self.thd.message_language, &args);
+                        self.thd
+                            .push_warning_text(Severity::Warning, ER_INVALID_CHARACTER_STRING, text);
+                    }
                     value.into_vec()
                 };
                 (value, connection, is_ascii)
             }
             TextLiteralClass::NcharString => (node.literal.to_vec(), system_charset_info, node.is_7bit),
-            TextLiteralClass::UnderscoreCharset(cs) => (node.literal.to_vec(), cs, node.is_7bit),
+            TextLiteralClass::UnderscoreCharset(cs) => {
+                let mut value = SqlString::default();
+                value.copy_aligned(&node.literal, cs);
+                (value.into_vec(), cs, node.is_7bit)
+            }
         };
         // The name is that of the first of several strings.
         let name = Item::string(value.clone(), charset, Derivation::Coercible)

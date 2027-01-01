@@ -27,6 +27,7 @@ mod set_var;
 pub mod sql_alter;
 pub mod sql_base;
 pub mod sql_cmd_ddl;
+mod sql_cmd_srs;
 pub mod sql_db;
 
 mod rpl_gtid_persist;
@@ -75,6 +76,7 @@ mod xa;
 pub fn init() {
     item::item_func_sp::set_stored_functions(&sp::Functions);
     let _ = ::handler::UNPACK_TABLE.set(table_generators::unpack_table);
+    let _ = item::item_geofunc::ACQUIRE_SRS.set(sql_cmd_srs::acquire);
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
     binlog::sys_vars::init();
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);

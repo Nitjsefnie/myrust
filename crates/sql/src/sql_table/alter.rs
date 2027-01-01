@@ -1545,10 +1545,15 @@ fn copy_data_between_tables(
                     continue;
                 }
                 if e == HaError::FOUND_DUPP_KEY
-                    && let Some(key) = to.get_dup_key(thd, e)
-                    && let Some(key) = share.keys.get(key as usize)
+                    && let Some(number) = to.get_dup_key(thd, e)
+                    && let Some(key) = share.keys.get(number as usize)
                 {
-                    return Err(to.print_keydup_error(thd, Some(key), Some(name)));
+                    let first = key.user_parts().first().map(|p| p.field_index);
+                    let text = match number == 0 && first.is_some() && first == share.found_next_number_field {
+                        true => ER_DUP_ENTRY_AUTOINCREMENT_CASE,
+                        false => ER_DUP_ENTRY_WITH_KEY_NAME,
+                    };
+                    return Err(to.print_keydup_error_as(thd, Some(key), Some(name), text));
                 }
                 return failed(thd, to, e);
             }
