@@ -3,6 +3,7 @@
 
 //! The instruments: what can be measured, and whether it is. Their names are those that a MySQL server registers.
 
+use crate::memory::MemoryStat;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -79,9 +80,19 @@ pub struct InstrClass {
     controlled: AtomicBool,
     pub volatility: u8,
     pub documentation: Option<&'static str>,
+    /// Made when something is counted
+    memory: OnceLock<Box<MemoryStat>>,
 }
 
 impl InstrClass {
+    /// Where its memory is counted
+    pub fn memory(&self) -> &MemoryStat {
+        self.memory.get_or_init(Box::default)
+    }
+    /// The same, if anything was ever counted
+    pub fn counted_memory(&self) -> Option<&MemoryStat> {
+        self.memory.get().map(|stat| &**stat)
+    }
     pub fn is_registered(&self) -> bool {
         self.is_registered.load(Relaxed)
     }
@@ -316,6 +327,7 @@ fn load(config: &ClassConfig) -> Classes {
             controlled: text(flags).contains("controlled").into(),
             volatility: text(volatility).parse().unwrap_or(0),
             documentation,
+            memory: OnceLock::new(),
         });
     }
     let threads = lines(include_str!("threads.tsv")).map(|line| {

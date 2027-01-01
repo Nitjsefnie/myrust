@@ -43,8 +43,13 @@ pub(crate) fn init() {
         ("performance_timers", timers, None),
         (
             "memory_summary_global_by_event_name",
-            |_| Ok(memory(vec![Vec::new()])),
-            Some(|_| Ok(())),
+            memory_global,
+            Some(|_| {
+                memory_classes()
+                    .filter_map(InstrClass::counted_memory)
+                    .for_each(MemoryStat::rebase);
+                Ok(())
+            }),
         ),
         (
             "memory_summary_by_thread_by_event_name",
@@ -101,19 +106,34 @@ fn names(table: &Table, with_user: bool, with_host: bool) -> Vec<Row> {
     table.rows().iter().map(row).collect()
 }
 
-/// shortcut: memory is not counted by what it is for: all counts are 0. To be done with an allocator that knows it.
+/// COUNT_ALLOC to HIGH_NUMBER_OF_BYTES_USED
+fn memory_columns([count, bytes]: [MemoryUsage; 2]) -> Row {
+    let used = |usage: MemoryUsage| [usage.low, usage.current, usage.high].map(|n| Value::Int(n as i64));
+    let sums = [count.alloc, count.free, bytes.alloc, bytes.free].map(Value::Uint);
+    sums.into_iter().chain(used(count)).chain(used(bytes)).collect()
+}
+
+fn memory_classes() -> impl Iterator<Item = &'static InstrClass> {
+    classes()
+        .registered()
+        .filter(|class| class.class_type == ClassType::Memory)
+}
+
+/// shortcut: only the sums of the whole server are counted, and only of the instruments that count themselves; what a thread or an account has
+/// is 0, until an allocator knows what it is asked for.
 fn memory(who: Vec<Row>) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for who in who {
-        for class in classes().of_type(ClassType::Memory) {
-            let mut row = who.clone();
-            row.push(text(class.name));
-            row.extend([const { Value::Uint(0) }; 4]);
-            row.extend([const { Value::Int(0) }; 6]);
-            rows.push(row);
-        }
-    }
-    rows
+    let rows = who.iter().flat_map(|who| {
+        memory_classes().map(|class| [who.clone(), vec![text(class.name)], memory_columns(Default::default())].concat())
+    });
+    rows.collect()
+}
+
+fn memory_global(_: &mut Thd) -> Rows {
+    let row = |class: &InstrClass| {
+        let usage = class.counted_memory().map(MemoryStat::usage).unwrap_or_default();
+        [vec![text(class.name)], memory_columns(usage)].concat()
+    };
+    Ok(memory_classes().map(row).collect())
 }
 
 /// OBJECT_TYPE, OBJECT_SCHEMA, OBJECT_NAME

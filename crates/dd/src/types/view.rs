@@ -5,6 +5,7 @@ use super::table::{Column, TableHidden};
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::properties::Properties;
 use crate::sdi::{MYSQL_VERSION_ID, dd_enum, dd_object};
+use crate::string_type::StringTally;
 
 dd_enum!(
     /// `enum_table_type`, for the views among them.
@@ -56,5 +57,6 @@ dd_object!(
     hidden {
         id: ObjectId = INVALID_OBJECT_ID;
         schema_id: ObjectId = INVALID_OBJECT_ID;
+        strings: StringTally = StringTally::default();
     }
 );

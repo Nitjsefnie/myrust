@@ -9,6 +9,7 @@
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId, TablespaceId};
 use crate::properties::Properties;
 use crate::rj::{Json, Writer};
+use crate::string_type::Strings;
 
 /// `MYSQL_VERSION_ID`, `Dictionary_impl::get_target_dd_version`, `SDI_VERSION`
 pub const MYSQL_VERSION_ID: u32 = 90704;
@@ -37,12 +38,15 @@ pub trait SdiField: Sized {
     fn write(&self, key: &str, w: &mut Writer, ctx: &dyn SdiContext);
     /// `None` when it is missing or of another type.
     fn read(from: &Json, key: &str, ctx: &dyn SdiContext) -> Option<Self>;
+    /// Adds the strings that it has in memory.
+    fn add_strings(&self, _: &mut Strings) {}
 }
 
 /// An object in a list of another.
 pub trait SdiObject: Sized {
     fn serialize(&self, w: &mut Writer, ctx: &dyn SdiContext);
     fn deserialize(from: &Json, ctx: &dyn SdiContext) -> Option<Self>;
+    fn add_strings(&self, to: &mut Strings);
 }
 
 impl SdiField for bool {
@@ -98,6 +102,9 @@ impl SdiField for String {
     fn read(from: &Json, key: &str, _: &dyn SdiContext) -> Option<String> {
         String::from_utf8(from.get(key)?.as_bytes()?.to_vec()).ok()
     }
+    fn add_strings(&self, to: &mut Strings) {
+        to.add(self.len());
+    }
 }
 
 /// `write_binary`: bytes in base64.
@@ -109,6 +116,9 @@ impl SdiField for Vec<u8> {
     fn read(from: &Json, key: &str, _: &dyn SdiContext) -> Option<Vec<u8>> {
         base64_decode(from.get(key)?.as_bytes()?)
     }
+    fn add_strings(&self, to: &mut Strings) {
+        to.add(self.len());
+    }
 }
 
 impl SdiField for Properties {
@@ -117,6 +127,9 @@ impl SdiField for Properties {
     }
     fn read(from: &Json, key: &str, ctx: &dyn SdiContext) -> Option<Properties> {
         Properties::parse(&String::read(from, key, ctx)?)
+    }
+    fn add_strings(&self, to: &mut Strings) {
+        self.texts().for_each(|text| to.add(text.len()));
     }
 }
 
@@ -151,6 +164,9 @@ impl<T: SdiObject> SdiField for Vec<T> {
             Json::Array(items) => items.iter().map(|v| T::deserialize(v, ctx)).collect(),
             _ => None,
         }
+    }
+    fn add_strings(&self, to: &mut Strings) {
+        self.iter().for_each(|v| v.add_strings(to));
     }
 }
 
@@ -319,6 +335,9 @@ macro_rules! dd_object {
                     $($f: $crate::sdi::SdiField::read(from, $key, ctx)?,)*
                     $($($h: $hd,)*)?
                 })
+            }
+            fn add_strings(&self, to: &mut $crate::string_type::Strings) {
+                $($crate::sdi::SdiField::add_strings(&self.$f, to);)*
             }
         }
     };

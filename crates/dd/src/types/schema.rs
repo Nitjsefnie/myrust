@@ -4,6 +4,7 @@
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::properties::Properties;
 use crate::sdi::{dd_enum, dd_object};
+use crate::string_type::StringTally;
 
 dd_enum!(EnumEncryptionType { No = 1, Yes } default No);
 
@@ -20,6 +21,7 @@ dd_object!(
     }
     hidden {
         id: ObjectId = INVALID_OBJECT_ID;
+        strings: StringTally = StringTally::default();
     }
 );
 

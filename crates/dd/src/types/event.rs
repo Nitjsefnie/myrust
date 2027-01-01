@@ -4,6 +4,7 @@
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::rj::{Json, Writer};
 use crate::sdi::{SdiContext, SdiField, dd_enum, dd_object};
+use crate::string_type::{StringTally, Strings};
 
 dd_enum!(EnumIntervalField {
     Year = 1, Quarter, Month, Day, Hour, Minute, Week, Second, Microsecond, YearMonth, DayHour, DayMinute, DaySecond,
@@ -25,6 +26,9 @@ impl<T: SdiField> SdiField for Option<T> {
             return Some(None);
         }
         T::read(from, key, ctx).map(Some)
+    }
+    fn add_strings(&self, to: &mut Strings) {
+        self.iter().for_each(|v| v.add_strings(to));
     }
 }
 
@@ -59,5 +63,6 @@ dd_object!(
     hidden {
         id: ObjectId = INVALID_OBJECT_ID;
         schema_id: ObjectId = INVALID_OBJECT_ID;
+        strings: StringTally = StringTally::default();
     }
 );

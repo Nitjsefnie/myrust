@@ -96,7 +96,11 @@ pub fn configure() {
     }
     psi::MAX_DIGEST_SAMPLE_AGE.store(GLOBAL.performance_schema_max_digest_sample_age.get() as u64, Relaxed);
     // -1: what it is made with
-    if let Ok(size) = usize::try_from(if is_on { GLOBAL.performance_schema_digests_size.get() } else { 0 }) {
+    if let Ok(size) = usize::try_from(if is_on {
+        GLOBAL.performance_schema_digests_size.get()
+    } else {
+        0
+    }) {
         psi::DIGESTS_SIZE.store(size, Relaxed);
     }
     macro_rules! consumers {

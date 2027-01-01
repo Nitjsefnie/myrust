@@ -13,6 +13,7 @@ pub mod properties;
 pub mod raw_table;
 pub mod rj;
 pub mod sdi;
+mod string_type;
 pub mod tables;
 pub mod types;
 pub mod utils;

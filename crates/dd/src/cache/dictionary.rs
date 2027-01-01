@@ -149,6 +149,7 @@ impl Dictionary {
             return Ok(Some(object.clone()));
         }
         let object = self.storage.read(kind, id)?;
+        object.count_strings();
         self.keep(&object);
         Ok(Some(object))
     }

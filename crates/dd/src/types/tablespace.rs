@@ -4,6 +4,7 @@
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::properties::Properties;
 use crate::sdi::dd_object;
+use crate::string_type::StringTally;
 
 dd_object!(TablespaceFile {
     ordinal_position: u32 = 0, "ordinal_position";
@@ -23,5 +24,6 @@ dd_object!(
     }
     hidden {
         id: ObjectId = INVALID_OBJECT_ID;
+        strings: StringTally = StringTally::default();
     }
 );

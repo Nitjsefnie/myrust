@@ -8,6 +8,7 @@ use crate::object_id::{INVALID_OBJECT_ID, ObjectId, TablespaceId};
 use crate::properties::Properties;
 use crate::rj::{Json, Writer};
 use crate::sdi::{MYSQL_VERSION_ID, SdiContext, SdiField, dd_enum, dd_object};
+use crate::string_type::StringTally;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 dd_enum!(
@@ -261,6 +262,7 @@ dd_object!(
         is_temporary: bool = false;
         /// In the order in which they fire, for each event and time.
         triggers: Vec<Trigger> = Vec::new();
+        strings: StringTally = StringTally::default();
     }
 );
 

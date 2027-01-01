@@ -181,6 +181,7 @@ impl DictionaryClient {
         }
         let id = dictionary().new_id(object.kind());
         object.set_id(id);
+        object.count_strings();
         thd.slot::<DictionaryClient>().uncommitted.push(Change::Store(object));
         Ok(id)
     }
@@ -189,6 +190,7 @@ impl DictionaryClient {
     pub fn update(thd: &mut Thd, object: impl Into<Object>) {
         let object = object.into();
         assert_ne!(object.id(), INVALID_OBJECT_ID, "a new object is stored by `store`");
+        object.count_strings();
         Self::register(thd, Change::Store(object));
     }
 

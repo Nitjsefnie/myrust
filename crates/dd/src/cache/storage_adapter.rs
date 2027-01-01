@@ -5,7 +5,8 @@
 //! ([`super::SdiFiles`]), which serves tests without InnoDB.
 
 use crate::object_id::ObjectId;
-use crate::sdi::SdiError;
+use crate::sdi::{SdiError, SdiObject};
+use crate::string_type::Strings;
 use crate::types::*;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -89,6 +90,15 @@ impl Object {
             Object::Routine(o) => o.schema_id,
             Object::Event(o) => o.schema_id,
         }
+    }
+
+    /// It is complete: its strings count from now on.
+    pub(crate) fn count_strings(&self) {
+        of_object!(self, o => o.strings.count(|| {
+            let mut strings = Strings::default();
+            o.add_strings(&mut strings);
+            strings
+        }));
     }
 
     pub(crate) fn set_id(&mut self, id: ObjectId) {

@@ -7,6 +7,7 @@ use super::view::EnumSecurityType;
 use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::properties::Properties;
 use crate::sdi::{dd_enum, dd_object};
+use crate::string_type::StringTally;
 
 dd_enum!(EnumRoutineType { Function = 1, Procedure, Library } default Procedure);
 dd_enum!(EnumSqlDataAccess { ContainsSql = 1, NoSql, ReadsSqlData, ModifiesSqlData } default ContainsSql);
@@ -66,5 +67,6 @@ dd_object!(
     hidden {
         id: ObjectId = INVALID_OBJECT_ID;
         schema_id: ObjectId = INVALID_OBJECT_ID;
+        strings: StringTally = StringTally::default();
     }
 );

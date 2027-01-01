@@ -19,6 +19,11 @@ fn escape(to: &mut String, text: &str) {
 }
 
 impl Properties {
+    /// Every key and value
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().flat_map(|(key, value)| [key, value])
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
