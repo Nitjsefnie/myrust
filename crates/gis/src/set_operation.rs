@@ -300,9 +300,14 @@ fn sym_difference(a: &Geometry, b: &Geometry) -> Geometry {
             Geometry::Multilinestring(lines)
         }
         (Simple::Areas(a), Simple::Areas(b)) => {
-            let mut areas = overlay(&a, &b, OverlayType::Difference);
-            areas.extend(overlay(&b, &a, OverlayType::Difference));
-            Geometry::Multipolygon(areas)
+            // `sym_difference_areal_areal`
+            let beyond_b = overlay(&a, &b, OverlayType::Difference);
+            let beyond_a = overlay(&b, &a, OverlayType::Difference);
+            Geometry::Multipolygon(overlay(
+                &Shape::polygons(&beyond_b),
+                &Shape::polygons(&beyond_a),
+                OverlayType::Union,
+            ))
         }
         _ => sym_difference(b, a),
     }
