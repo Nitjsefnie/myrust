@@ -131,7 +131,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
     };
     let builder = thread::Builder::new()
         .name("connection".into())
-        .stack_size(GLOBAL.thread_stack.get() as usize);
+        .stack_size(session::thread_stack_size());
     match builder.spawn(run) {
         Ok(_) => THD_MANAGER.inc_thread_created(),
         Err(_) => {

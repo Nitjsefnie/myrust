@@ -148,7 +148,7 @@ fn run_bootstrap_thread(
     };
     let builder = thread::Builder::new()
         .name("bootstrap".into())
-        .stack_size(GLOBAL.thread_stack.get() as usize);
+        .stack_size(session::thread_stack_size());
     let done = match builder.spawn(move || psi::run_session("thread/sql/bootstrap", id, run)) {
         Ok(handle) => handle.join().unwrap_or(false),
         Err(e) => {

@@ -54,5 +54,5 @@ pub use thd::*;
 pub mod sys_var_names {
     pub use crate::sys_vars_def::*;
 }
-pub use stack::stack_overrun;
+pub use stack::{stack_overrun, thread_stack_size};
 pub use sys_vars_def::SQL_MODE_NAMES;

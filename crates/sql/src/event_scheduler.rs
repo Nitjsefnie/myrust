@@ -77,8 +77,7 @@ fn spawn(
     };
     let body = move || psi::run_session(class, id, body);
     let builder = thread::Builder::new().name(name.into());
-    let stack_size = GLOBAL.thread_stack.get() as usize;
-    builder.stack_size(stack_size).spawn(body)?;
+    builder.stack_size(session::thread_stack_size()).spawn(body)?;
     Ok(shared)
 }
 

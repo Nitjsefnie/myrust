@@ -7,6 +7,12 @@ use crate::GLOBAL;
 use std::cell::Cell;
 use std::hint::black_box;
 
+/// The stack that the thread of a session is given: several times `thread_stack`, since a level of a deep expression takes more of it here than in
+/// MySQL, and a stack that overflows ends the server. Only what is used of it takes memory.
+pub fn thread_stack_size() -> usize {
+    16 * GLOBAL.thread_stack.get() as usize
+}
+
 thread_local! {
     /// `THD::thread_stack`: an address in the first call that asked.
     static START: Cell<usize> = const { Cell::new(0) };
