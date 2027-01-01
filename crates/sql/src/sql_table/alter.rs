@@ -37,11 +37,12 @@ use errors::*;
 use handler::*;
 use parser::{
     AlterFlags, AlterTableActions, AlterTableAlgorithm, AlterTableLock, KeyType, PtAlterTableStandaloneAction,
-    PtAlterTableStmt, PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt,
+    PtAlterTableStmt, PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt, PtExprKind,
 };
+use query::same_table_name;
 use session::sql_mode::MODE_NO_AUTO_VALUE_ON_ZERO;
 use session::stages::stage_copy_to_tmp_table;
-use session::{CheckFields, Reported, Thd};
+use session::{CheckFields, Reported, Severity, Thd};
 use std::sync::Arc;
 use strings::CharsetInfo;
 
@@ -181,7 +182,10 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
             }
             A::Force => info.flags |= ALTER_RECREATE,
             A::Option(option) => create_info.add_option(thd, &mut info, option)?,
-            A::Order(_) => return not_supported(thd, "ALTER TABLE ... ORDER BY"),
+            A::Order(list) => {
+                info.flags |= ALTER_ORDER;
+                info.order = Some(list);
+            }
             A::PartitionBy(tree) => partition_change = Some(partition_by(thd, text, *tree)?),
             A::RemovePartitioning => partition_change = Some(PartitionChange::Remove),
         }
@@ -1158,7 +1162,7 @@ fn mysql_alter_table(
     }
     let copies = partitioning.moves_rows
         || flags.algo == Some(AlterTableAlgorithm::Copy)
-        || alter_info.flags & ALTER_RECREATE != 0
+        || alter_info.flags & (ALTER_RECREATE | ALTER_ORDER) != 0
         || create_info.uses(HA_CREATE_USED_ENGINE)
         || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced)
         || !is_description_only(&old, &new);
@@ -1448,6 +1452,90 @@ fn lock_for_copy(thd: &mut Thd, table: &mut handler::Table, lock: ExternalLock) 
     table.ha_external_lock(thd, lock).map_err(|e| table.print_error(thd, e))
 }
 
+/// The rows of the table in the order of ALTER TABLE ... ORDER BY, which names columns only: their positions.
+/// shortcut: the keys and positions stand in memory, `filesort` with its temporary files once a table is too large for that.
+fn sorted_positions(
+    thd: &mut Thd,
+    from: &mut handler::Table,
+    order: &parser::PtOrderList,
+) -> Result<Vec<Vec<u8>>, Reported> {
+    let share = from.share.clone();
+    let mut columns = Vec::new();
+    for by in &order.value {
+        let (db, table, name) = match &by.item.kind {
+            PtExprKind::SimpleIdentQ { db, table, field } => (db.as_ref(), Some(table), field),
+            PtExprKind::SimpleIdentIdent { ident } | PtExprKind::SimpleIdentNospvarIdent { ident } => {
+                (None, None, ident)
+            }
+            _ => unreachable!("the grammar takes names of columns alone"),
+        };
+        let is_it = db.is_none_or(|db| same_table_name(db, share.db.as_bytes()))
+            && table.is_none_or(|table| same_table_name(table, share.table_name.as_bytes()));
+        let field = utf8(name);
+        let Some(place) = (share.fields.iter())
+            .position(|f| same_ident(&f.field_name, &field))
+            .filter(|_| is_it)
+        else {
+            let parts: Vec<_> = [db, table, Some(name)].into_iter().flatten().map(|p| utf8(p)).collect();
+            let name = parts.join(".");
+            let args = [(&name).into(), "order clause".into()];
+            return Err(thd.my_error(ER_BAD_FIELD_ERROR, &args));
+        };
+        columns.push((place, by.direction == parser::EnumOrder::Desc));
+    }
+    let max_sort_length = thd.variables.max_sort_length as usize;
+    let lengths: Vec<usize> = (columns.iter())
+        .map(|&(place, _)| {
+            let field = &share.fields[place];
+            let is_text = matches!(field.real_type(), FieldType::String | FieldType::Varchar) || field.is_blob();
+            match is_text {
+                true => max_sort_length.min(field.charset.strnxfrmlen(field.field_length as usize)),
+                false if field.real_type() == FieldType::Json => max_sort_length,
+                false => field.pack_length() as usize,
+            }
+        })
+        .collect();
+    if let Err(e) = from.ha_rnd_init(thd, true) {
+        return Err(from.print_error(thd, e));
+    }
+    let mut rows: Vec<(Vec<Option<Box<[u8]>>>, Vec<u8>)> = Vec::new();
+    let mut buffer = vec![0; lengths.iter().copied().max().unwrap_or(0)];
+    let read = loop {
+        if let Err(killed) = thd.check_killed() {
+            break Err(killed);
+        }
+        match from.ha_rnd_next(thd) {
+            Ok(()) => {}
+            Err(HaError::RECORD_DELETED) => continue,
+            Err(HaError::END_OF_FILE) => break Ok(()),
+            Err(e) => break Err(from.print_error(thd, e)),
+        }
+        let row = &from.record[0];
+        let keys = (columns.iter().zip(&lengths)).map(|(&(place, _), &length)| {
+            let field = &share.fields[place];
+            let to = &mut buffer[..length];
+            let key = |to: &mut [u8]| {
+                let n = field.make_sort_key(thd.variables.sql_mode, row, to, None);
+                to[..n].into()
+            };
+            (!field.is_null(row)).then(|| key(to))
+        });
+        let keys = keys.collect();
+        from.position();
+        rows.push((keys, from.position.clone()));
+    };
+    let _ = from.ha_rnd_end();
+    read?;
+    rows.sort_by(|(a, _), (b, _)| {
+        let by_column = (a.iter().zip(b).zip(&columns)).map(|((a, b), &(_, reverse))| match reverse {
+            true => b.cmp(a),
+            false => a.cmp(b),
+        });
+        by_column.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
+    });
+    Ok(rows.into_iter().map(|(_, position)| position).collect())
+}
+
 /// `copy_data_between_tables`. `in_place`: as the engine would do it, which takes no NULL for a column that is NOT NULL now.
 fn copy_data_between_tables(
     thd: &mut Thd,
@@ -1470,6 +1558,18 @@ fn copy_data_between_tables(
     let failed = |thd: &mut Thd, table: &mut handler::Table, e| Err(table.print_error(thd, e));
     thd.enter_stage(stage_copy_to_tmp_table);
     from.use_all_columns();
+    let sorted = match &alter_info.order {
+        Some(_) if to.share.has_primary_key() && to.file.primary_key_is_clustered() => {
+            let text = format!(
+                "ORDER BY ignored as there is a user-defined clustered index in the table '{}'",
+                from.share.table_name
+            );
+            thd.push_warning_text(Severity::Warning, ER_UNKNOWN_ERROR, text.into_bytes());
+            None
+        }
+        Some(order) => Some(sorted_positions(thd, from, order)?),
+        None => None,
+    };
     to.use_all_columns();
     let (mode, check) = (thd.variables.sql_mode, thd.check_for_truncated_fields);
     // A row keeps the 0 that it has in an AUTO_INCREMENT column.
@@ -1504,9 +1604,17 @@ fn copy_data_between_tables(
         if let Err(e) = from.ha_rnd_init(thd, true) {
             return failed(thd, from, e);
         }
+        let mut sorted = sorted.as_ref().map(|positions| positions.iter());
         loop {
             thd.check_killed()?;
-            match from.ha_rnd_next(thd) {
+            let read = match &mut sorted {
+                None => from.ha_rnd_next(thd),
+                Some(positions) => match positions.next() {
+                    Some(position) => from.ha_rnd_pos(thd, 0, position),
+                    None => break,
+                },
+            };
+            match read {
                 Ok(()) => {}
                 Err(HaError::RECORD_DELETED) => continue,
                 Err(HaError::END_OF_FILE) => break,

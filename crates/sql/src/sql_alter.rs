@@ -274,6 +274,8 @@ pub struct AlterInfo {
     pub drops_lost_rows: bool,
     /// `ENABLE KEYS`, `DISABLE KEYS`
     pub keys_onoff: Option<bool>,
+    /// ORDER BY
+    pub order: Option<Box<parser::PtOrderList>>,
     pub create_list: Vec<CreateField>,
     pub key_list: Vec<KeySpec>,
     pub check_constraint_spec_list: Vec<CheckConstraintSpec>,
