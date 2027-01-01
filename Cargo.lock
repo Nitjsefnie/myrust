@@ -135,6 +135,7 @@ dependencies = [
  "mysys",
  "parking_lot",
  "perfschema",
+ "psi",
  "session",
  "strings",
 ]
