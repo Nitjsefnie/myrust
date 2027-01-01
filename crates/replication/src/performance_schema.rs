@@ -6,7 +6,7 @@
 use crate::rpl_filter::{REWRITE_DB, RplFilter, Statistics};
 use crate::rpl_msr::{self, Channel, GLOBAL_FILTER, LastError, Monitoring, Runner, Running, Trx};
 use crate::rpl_rli::{AssignGtids, PkCheck};
-use perfschema::computed::{Row, StateTable, Value, register, text};
+use perfschema::{Row, StateTable, Value, register, text};
 use session::stages::stage_sql_thd_waiting_until_delay;
 use session::{Reported, Thd, my_micro_time};
 use std::sync::Arc;
@@ -69,7 +69,7 @@ fn error(e: &LastError) -> [Value; 3] {
 fn thread_id(runner: &Runner) -> Value {
     let run = runner.lock();
     let id = run.thd.as_ref().and_then(|thd| psi::find_session(thd.thread_id.into()));
-    id.map_or(Value::Null, |thread| Value::Uint(thread.internal_id()))
+    id.map_or(Value::Null, |thread| Value::Uint(thread.thread_internal_id))
 }
 
 fn connection_configuration(_: &mut Thd) -> Result<Vec<Row>, Reported> {
