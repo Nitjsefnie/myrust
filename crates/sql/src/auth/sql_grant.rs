@@ -250,6 +250,7 @@ fn validate_grant(
     on: &Target,
     dynamic: &[String],
     is_revoke: bool,
+    updates_mysql: bool,
     grant_as: Option<&GrantAs>,
 ) -> Result<Option<session::security_ctx::SecurityContext>, Reported> {
     for privilege in dynamic {
@@ -267,7 +268,7 @@ fn validate_grant(
             None => acl.dynamic.get(&own).and_then(|all| all.get(privilege).copied()),
         };
         let may = thd.security_ctx.skip_grants || with_grant == Some(true);
-        if !may && may_access(thd, UPDATE_ACL, CheckDb::Name(b"mysql"), true).is_none() {
+        if !may && !updates_mysql {
             return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["GRANT OPTION".into()]));
         }
         if !is_revoke && privilege == "SYSTEM_USER" {
@@ -325,13 +326,24 @@ fn global_grant(
     // GRANT x ON *.* ... WITH GRANT OPTION with dynamic privileges only: the option is theirs.
     let only_dynamic = with_grant && on.rights & !GRANT_ACL == 0 && !on.dynamic.is_empty();
     let rights = if only_dynamic { 0 } else { on.rights };
+    // Asked before the accounts are held for writing: it reads them.
+    let updates_mysql = may_access(thd, UPDATE_ACL, CheckDb::Name(b"mysql"), true).is_some();
     with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, users)?;
         let dynamic = match on.all_privileges {
             true => DYNAMIC_PRIVILEGES.read().iter().cloned().collect(),
             false => on.dynamic.clone(),
         };
-        let context = validate_grant(thd, acl, users, &on, &dynamic, revoke.is_some(), grant_as)?;
+        let context = validate_grant(
+            thd,
+            acl,
+            users,
+            &on,
+            &dynamic,
+            revoke.is_some(),
+            updates_mysql,
+            grant_as,
+        )?;
         let own = context.map(|ctx| std::mem::replace(&mut thd.security_ctx, ctx));
         let result = users.iter().try_for_each(|id| {
             if !is_there(thd, acl, id, revoke)? {

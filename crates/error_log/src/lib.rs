@@ -399,9 +399,11 @@ pub fn logged_lines() -> Vec<LogLine> {
 /// `my_strerror`: the text of a system error, as `strerror` has it.
 pub fn my_strerror(e: &io::Error) -> String {
     let text = e.to_string();
+    // What the standard library puts before `gai_strerror`.
+    let text = text.trim_start_matches("failed to lookup address information: ");
     match text.rfind(" (os error ") {
         Some(end) => text[..end].to_string(),
-        None => text,
+        None => text.to_string(),
     }
 }
 

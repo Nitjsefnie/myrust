@@ -281,15 +281,15 @@ impl MysqldSocketListener {
         };
         let (mut admin_interface, mut admin_is_first) = (None, false);
         if networking {
+            if GLOBAL.admin_port.get() == 0 {
+                GLOBAL.admin_port.set(MYSQL_ADMIN_PORT);
+            }
             if let Some(text) = GLOBAL.admin_address.get() {
                 let text = text_of(Some(text));
                 let Some(at) = admin_address(&text) else {
                     log_err!(ERROR_LEVEL, ER_INVALID_ADMIN_ADDRESS, &text);
                     return Err(Logged);
                 };
-                if GLOBAL.admin_port.get() == 0 {
-                    GLOBAL.admin_port.set(MYSQL_ADMIN_PORT);
-                }
                 let socket = Socket::Tcp(listen_tcp(&at, GLOBAL.admin_port.get(), backlog)?);
                 admin_is_first = !GLOBAL.create_admin_listener_thread.get();
                 if admin_is_first {

@@ -64,7 +64,7 @@ fn generate_random_password(thd: &Thd) -> Vec<u8> {
     bytes.into_iter().map(|b| LETTERS[place(b)]).collect()
 }
 
-/// `is_privileged_user_for_credential_change`
+/// `is_privileged_user_for_credential_change`. It reads the accounts: asked before `with_grant_tables`, which holds them for writing.
 fn is_privileged_user(thd: &Thd) -> bool {
     may_access(thd, UPDATE_ACL, CheckDb::Name(b"mysql"), true).is_some()
         || thd.security_ctx.check_access(CREATE_USER_ACL)
@@ -82,6 +82,7 @@ fn validate_attributes(
     user: &LexUser,
     old: Option<&AclUser>,
     doing: Doing,
+    is_privileged: bool,
     change: &mut UserChange,
     made_up: &mut MadeUp,
 ) -> Result<(), Reported> {
@@ -140,7 +141,7 @@ fn validate_attributes(
         }
         text = (plugin.generate_authentication_string)(thd, &password)?;
         if let Some(old) = old {
-            validate_password_require_current(thd, id, user, old, plugin)?;
+            validate_password_require_current(thd, id, user, old, plugin, is_privileged)?;
         }
         verify_password_history(thd, tables, id, old, change, plugin, Some(&password), &text)?;
     } else if by_text {
@@ -148,7 +149,7 @@ fn validate_attributes(
             return Err(thd.my_error(ER_PASSWORD_FORMAT, &[]));
         }
         if let Some(old) = old {
-            validate_password_require_current(thd, id, user, old, plugin)?;
+            validate_password_require_current(thd, id, user, old, plugin, is_privileged)?;
         }
         verify_password_history(thd, tables, id, old, change, plugin, None, &text)?;
     }
@@ -176,6 +177,7 @@ fn validate_password_require_current(
     user: &LexUser,
     old: &AclUser,
     plugin: &plugins::Plugin,
+    is_privileged: bool,
 ) -> Result<(), Reported> {
     if let Some(current) = &user.current_auth {
         let ctx = &thd.security_ctx;
@@ -189,7 +191,7 @@ fn validate_password_require_current(
         if !fits {
             return Err(thd.my_error(ER_INCORRECT_CURRENT_PASSWORD, &[]));
         }
-    } else if !is_privileged_user(thd)
+    } else if !is_privileged
         && old
             .password_require_current
             .unwrap_or(GLOBAL.password_require_current.get())
@@ -407,7 +409,17 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
                 attribute: stmt.attribute.clone(),
                 ..UserChange::default()
             };
-            validate_attributes(thd, tables, id, user, None, Doing::Create, &mut change, &mut made_up)?;
+            validate_attributes(
+                thd,
+                tables,
+                id,
+                user,
+                None,
+                Doing::Create,
+                true,
+                &mut change,
+                &mut made_up,
+            )?;
             // An error of the statement does not depend on whether a login would fail, so NULL stands for what was not said.
             replace_user_table(thd, tables, id, &change)?;
             tables.refresh(thd, acl, std::slice::from_ref(id))?;
@@ -452,6 +464,7 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
             may_change_accounts(thd, UPDATE_ACL)?;
         }
     }
+    let is_privileged = is_privileged_user(thd);
     let made_up = with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, &ids)?;
         let (mut wrong, mut made_up) = (Vec::new(), Vec::new());
@@ -480,6 +493,7 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
                 user,
                 Some(&old),
                 Doing::Alter,
+                is_privileged,
                 &mut change,
                 &mut made_up,
             )?;
@@ -639,6 +653,7 @@ pub fn change_password(
     let auth = &mut lex_user.first_factor_auth_info;
     auth.auth = password.map(|p| p.into());
     (auth.uses_identified_by_clause, auth.has_password_generator) = (true, password.is_none());
+    let is_privileged = is_privileged_user(thd);
     let made_up = with_grant_tables(thd, |thd, tables, acl| {
         if !is_own {
             check_system_user_privilege(thd, acl, std::slice::from_ref(&id))?;
@@ -654,6 +669,7 @@ pub fn change_password(
             &lex_user,
             Some(&old),
             Doing::SetPassword,
+            is_privileged,
             &mut change,
             &mut made_up,
         )?;
