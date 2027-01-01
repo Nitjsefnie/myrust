@@ -72,6 +72,8 @@ pub struct StatementEvent {
     pub nesting_level: u32,
     pub statement_id: u64,
     pub sql_text: Option<Arc<[u8]>>,
+    /// `m_sqltext_truncated`
+    pub is_text_cut: bool,
     /// The number of its collation
     pub sql_text_cs: u32,
     pub digest: Option<Arc<Digest>>,
@@ -351,6 +353,7 @@ pub fn start_statement(
                 nesting_level: parent.map_or(0, |(_, level)| level),
                 statement_id: 0,
                 sql_text: None,
+                is_text_cut: false,
                 sql_text_cs: 0,
                 digest: None,
                 current_schema: schema.clone(),
@@ -419,6 +422,7 @@ impl StatementLocker {
                 Some(start) if start.len() < text.len() => start.into(),
                 _ => text.clone(),
             });
+            event.is_text_cut = text.len() > max;
             event.sql_text_cs = cs;
             event.statement_id = query_id;
         });

@@ -258,7 +258,7 @@ fn load(config: &ClassConfig) -> Classes {
     let yes = |text: Option<&str>| text == Some("YES");
     let text = |text: Option<&'static str>| text.unwrap_or_default();
     let lines = |file: &'static str| if config.is_off { "" } else { file }.lines();
-    let mut lost = [0; CLASS_TYPES];
+    let (mut lost, mut builtins) = ([0; CLASS_TYPES], 0);
     let mut ranges = [(0, 0); CLASS_TYPES];
     let mut instruments: Vec<InstrClass> = Vec::new();
     for line in lines(include_str!("instruments.tsv")) {
@@ -279,7 +279,17 @@ fn load(config: &ClassConfig) -> Classes {
         if range.1 == 0 {
             *range = (index, index);
         }
+        // Those of the performance schema itself have a place of their own.
+        let builtin = name.starts_with("memory/performance_schema/");
+        builtins += usize::from(builtin);
         let counted = (range.1 - range.0) as usize;
+        let counted = if builtin {
+            0
+        } else if class_type == ClassType::Memory {
+            counted - builtins
+        } else {
+            counted
+        };
         if config.max[class_type as usize].is_some_and(|max| counted >= max) {
             lost[class_type as usize] += 1;
             continue;

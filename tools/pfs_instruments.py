@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes the instruments that a MySQL server with default options registers: crates/psi/src/*.tsv.
+"""Writes the instruments that a MySQL server with default options registers, crates/psi/src/*.tsv, and for how many rows its tables have
+room, crates/perfschema/src/row_counts.tsv.
 
 The server of mysql_connection.py is asked. NULL is `\\N`. The instruments that components and plugins bring are behind the others of their type,
 marked as `loadable`: the server has to have them in its plugin directory, none of them installed since it started.
@@ -42,6 +43,12 @@ def main() -> None:
         if name == "instruments":
             lines = [line if line.split("\t")[0] in known else line[:-1] + "\tloadable\n" for line in lines]
         (OUTPUT / f"{name}.tsv").write_text("".join(lines), encoding="utf-8")
+    counts = []
+    for table, in server.values("select table_name from information_schema.tables where table_schema = 'performance_schema' order by 1"):
+        name = (table or b"").decode()
+        rows = server.values(f"explain format=traditional select * from performance_schema.{name}")[0][9]
+        counts.append(f"{name}\t{(rows or b'0').decode()}\n")
+    (OUTPUT.parents[1] / "perfschema/src/row_counts.tsv").write_text("".join(counts), encoding="utf-8")
 
 
 if __name__ == "__main__":

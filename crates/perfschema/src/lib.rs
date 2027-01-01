@@ -34,6 +34,14 @@ impl PfsTable {
     }
 }
 
+/// `m_get_row_count` of a table with the options that a server has by default
+fn row_count(table: &str) -> Option<u64> {
+    let mut all = include_str!("row_counts.tsv")
+        .lines()
+        .filter_map(|line| line.split_once('\t'));
+    all.find(|(name, _)| name.eq_ignore_ascii_case(table))?.1.parse().ok()
+}
+
 pub fn pfs_tables() -> impl Iterator<Item = PfsTable> {
     include_str!("pfs_tables.tsv").lines().map(|line| {
         let mut parts = line.split('\t');

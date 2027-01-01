@@ -409,7 +409,11 @@ impl Handler for ComputedHandler {
         end.saturating_sub(first) as u64
     }
     fn info(&mut self, cx: &mut HaContext, _: u32) -> HaResult<()> {
-        self.stats.records = self.contents(cx)?.rows.len() as u64;
+        // `get_row_count`: how many rows there is room for; nobody counts them for the optimizer.
+        self.stats.records = match crate::row_count(&cx.share.table_name).filter(|_| self.is_pfs) {
+            Some(count) => count,
+            None => self.contents(cx)?.rows.len() as u64,
+        };
         self.stats.mean_rec_length = cx.share.reclength;
         self.stats.rec_per_key = cx
             .share
@@ -450,14 +454,20 @@ impl Handlerton for ComputedHton {
     /// Only the tables that there are can be made, and nothing has to be done for them.
     fn create_table(
         &self,
-        _: &mut Thd,
+        thd: &mut Thd,
         _: &str,
         share: &Arc<TableShare>,
         _: &HaCreateInfo,
         _: &mut dyn Any,
     ) -> HaResult<()> {
-        let is_known = crate::pfs_tables().any(|t| share.table_name.eq_ignore_ascii_case(t.name));
-        if is_known { Ok(()) } else { Err(HaError::WRONG_COMMAND) }
+        if crate::pfs_tables().any(|t| share.table_name.eq_ignore_ascii_case(t.name)) {
+            return Ok(());
+        }
+        if self.db_type != PERFORMANCE_SCHEMA.db_type {
+            return Err(HaError::WRONG_COMMAND);
+        }
+        thd.my_error(ER_WRONG_PERFSCHEMA_USAGE, &[]);
+        Err(HaError::GENERIC)
     }
     fn delete_table(&self, _: &mut Thd, _: &str, _: &dyn Any) -> HaResult<()> {
         Ok(())

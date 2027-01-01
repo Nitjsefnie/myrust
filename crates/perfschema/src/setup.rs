@@ -7,7 +7,7 @@ use crate::{Row, StateTable, Texts, Value, register, text, yes_or_no};
 use errors::HaError;
 use handler::HaResult;
 use psi::{CONSUMERS, LOG_LEVELS, OBJECT_TYPES, SetupActor, SetupError, SetupObject, classes};
-use session::{Reported, Thd};
+use session::{GLOBAL, Reported, Thd};
 use std::sync::atomic::Ordering::Relaxed;
 
 type Rows = Result<Vec<Row>, Reported>;
@@ -217,6 +217,7 @@ fn setup_metrics(_: &mut Thd) -> Rows {
 fn of_setup(result: Result<(), SetupError>) -> HaResult<()> {
     result.map_err(|e| match e {
         SetupError::Duplicate => HaError::FOUND_DUPP_KEY,
+        SetupError::Full if !GLOBAL.performance_schema.get() => HaError::WRONG_COMMAND,
         SetupError::Full => HaError::RECORD_FILE_FULL,
         SetupError::Deleted => HaError::RECORD_DELETED,
     })

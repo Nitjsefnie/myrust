@@ -526,8 +526,7 @@ impl Resolver<'_> {
         match found {
             Found::Nothing => {}
             Found::BaseField(table, i) => {
-                let column = self.table(table).share.fields[usize::from(i)].field_name.clone();
-                self.check_column_grant(table, column.as_bytes())?;
+                self.check_column_grant(table, name)?;
                 self.mark_column_used(table, i, self.lex.mark_used_columns);
             }
             Found::ViewField(item) => {
@@ -620,19 +619,18 @@ impl Resolver<'_> {
             if let ItemKind::Field(f) = &items[id].kind
                 && let Some(table) = f.table
             {
-                found.push((table, f.field_index, ContextId(f.ident.context)));
+                found.push((table, f.ident.field_name.clone(), ContextId(f.ident.context)));
             }
             false
         });
-        for (table, i, context) in found {
+        for (table, column, context) in found {
             if self.has_table(table) {
-                let column = self.table(table).share.fields[usize::from(i)].field_name.clone();
                 let view = self.lex[context].view_error_handler_arg;
                 if let Some(view) = view {
                     let handler = crate::view_error_handler(self.thd, self.lex, view);
                     self.thd.push_internal_handler(handler);
                 }
-                let checked = self.check_column_grant(table, column.as_bytes());
+                let checked = self.check_column_grant(table, &column);
                 if view.is_some() {
                     self.thd.pop_internal_handler();
                 }
