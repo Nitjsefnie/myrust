@@ -106,6 +106,11 @@ impl SpHead {
         merge_da_on_success: bool,
     ) -> Result<(), Reported> {
         thd.check_stack_overrun(8 * session::STACK_MIN_SIZE)?;
+        // `init_external_routine`: no component runs another language.
+        let language = self.chistics.language.as_deref().unwrap_or(b"SQL");
+        if !language.eq_ignore_ascii_case(b"SQL") {
+            return Err(thd.my_error(ER_LANGUAGE_COMPONENT_NOT_AVAILABLE, &[]));
+        }
         let caller_db = thd.db().cloned();
         let changes_db = !self.db.is_empty() && caller_db.as_deref() != Some(self.db.as_bytes());
         if changes_db {
@@ -215,7 +220,7 @@ impl SpHead {
             EnumSpType::Procedure => {
                 check_routine_access(thd, EXECUTE_ACL, db, self.name.as_bytes(), RoutineType::Procedure)
             }
-            EnumSpType::Trigger | EnumSpType::Event => Ok(()),
+            EnumSpType::Trigger | EnumSpType::Event | EnumSpType::Library => Ok(()),
         };
         if let Err(reported) = allowed {
             thd.security_ctx = saved;

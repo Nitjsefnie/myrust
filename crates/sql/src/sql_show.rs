@@ -82,6 +82,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::CreateView(table) => show_create(command, &table, true),
         PtShow::CreateProcedure(name) => sp::show_create_routine(command, EnumSpType::Procedure, &name),
         PtShow::CreateFunction(name) => sp::show_create_routine(command, EnumSpType::Function, &name),
+        PtShow::CreateLibrary(name) => sp::show_create_routine(command, EnumSpType::Library, &name),
         PtShow::CreateEvent(name) => crate::events::show_create_event(command, &name),
         PtShow::CreateTrigger(name) => sql_trigger::show_create_trigger(command, &name),
         PtShow::CreateDatabase { if_not_exists, name } => show_create_database(command, &name, if_not_exists),
@@ -117,6 +118,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::Events { opt_db, wild_or_where } => info::show_events(command, opt_db.as_ref(), *wild_or_where),
         PtShow::StatusProc(filter) => info::show_routines(command, Sqlcom::ShowStatusProc, "PROCEDURE", filter),
         PtShow::StatusFunc(filter) => info::show_routines(command, Sqlcom::ShowStatusFunc, "FUNCTION", filter),
+        PtShow::StatusLibrary(filter) => info::show_libraries(command, filter),
         PtShow::Variables {
             var_type,
             wild_or_where,

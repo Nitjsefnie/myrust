@@ -274,12 +274,18 @@ impl Parser<'_> {
         if self.sp().is_sql() {
             return Err(self.syntax_error());
         }
-        let mut body_utf8 = Vec::new();
-        self.lip.cs.to_utf8mb3(&code, &mut body_utf8);
+        let body = self.convert_string(strings::my_charset_utf8mb4_0900_ai_ci, code, false)?;
+        // MySQL makes the body twice, and warns each time.
+        self.convert_string(strings::my_charset_utf8mb3_general_ci, body.clone(), false)?;
+        let body_utf8 = self.convert_string(strings::my_charset_utf8mb3_general_ci, body.clone(), false)?;
+        let program = SpProgram {
+            instructions: Vec::new(),
+            contexts: std::mem::take(&mut self.sp().contexts),
+        };
         Ok(Box::new(SpBody {
-            code: SpCode::External,
-            body: code.as_bytes().into(),
-            body_utf8: body_utf8.into(),
+            code: SpCode::External(Box::new(program)),
+            body: body.as_bytes().into(),
+            body_utf8: body_utf8.as_bytes().into(),
             definition_end: self.lip.cpp_ptr(),
             flags: self.sp().flags,
         }))

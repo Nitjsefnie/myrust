@@ -516,11 +516,11 @@ pub fn show_create_trigger(command: Command, name: &SpName) -> Result<(), Report
         trigger.name.as_bytes(),
         trigger.sql_mode,
         (Some(&source), client),
-        [
+        Some([
             trigger.client_collation_id,
             trigger.connection_collation_id,
             trigger.schema_collation_id,
-        ],
+        ]),
         Some(trigger.created),
     )
 }

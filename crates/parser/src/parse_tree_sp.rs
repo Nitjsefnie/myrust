@@ -143,6 +143,7 @@ pub enum EnumSpType {
     Procedure,
     Trigger,
     Event,
+    Library,
 }
 
 /// `enum_sp_data_access`
@@ -203,8 +204,8 @@ pub struct SpBody {
 #[derive(Clone, Debug)]
 pub enum SpCode {
     Sql(Box<SpProgram>),
-    /// `AS '...'`, in the language that the characteristics name.
-    External,
+    /// `AS '...'`, in another language: without instructions.
+    External(Box<SpProgram>),
 }
 
 // `sp_head::m_flags`

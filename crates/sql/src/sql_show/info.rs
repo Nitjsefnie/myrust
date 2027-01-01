@@ -446,6 +446,27 @@ pub fn show_routines(
     query.run(command, "Name", filter)
 }
 
+/// SHOW LIBRARY STATUS
+pub fn show_libraries(command: Command, filter: WildOrWhere) -> Result<(), Reported> {
+    let query = ShowQuery {
+        sql_command: Sqlcom::ShowStatusLibrary,
+        from: (INFORMATION_SCHEMA, "LIBRARIES"),
+        columns: columns(&[
+            ("LIBRARY_SCHEMA", "Db"),
+            ("LIBRARY_NAME", "Name"),
+            ("LANGUAGE", "Language"),
+            ("CREATOR", "Creator"),
+            ("LAST_ALTERED", "Modified"),
+            ("CREATED", "Created"),
+            ("LIBRARY_COMMENT", "Comment"),
+        ]),
+        conditions: Vec::new(),
+        order: &["Db", "Name"],
+        extended: false,
+    };
+    query.run(command, "Name", filter)
+}
+
 /// SHOW EVENTS
 pub fn show_events(command: Command, db: Option<&LexString>, filter: WildOrWhere) -> Result<(), Reported> {
     let db = database(command.thd, db)?;

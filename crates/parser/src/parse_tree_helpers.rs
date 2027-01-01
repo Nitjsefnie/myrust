@@ -848,7 +848,7 @@ impl Parser<'_> {
     }
 
     /// `THD::convert_string`
-    fn convert_string(
+    pub(crate) fn convert_string(
         &mut self,
         to_cs: &'static CharsetInfo,
         from: LexString,

@@ -19,6 +19,7 @@ use auth::{
     has_full_view_routine_access, has_partial_view_routine_access, may_access_routine,
 };
 use dd::cache::Object;
+use dd::rj;
 use dd::{
     Column, DictionaryClient, EnumParameterMode, EnumRoutineType, EnumSecurityType, EnumSqlDataAccess, Kind, Parameter,
     Routine,
@@ -26,9 +27,10 @@ use dd::{
 use errors::*;
 use item::item_func_sp::{FunctionDefinition, StoredFunctions};
 use item::{EvalContext, ItemId, Items, OpenTables, Printer};
+use mysys::my_checksum;
 use parser::{
-    AlterRoutine, CreateRoutine, EnumSpType, GrammarSelector, LexUser, PtExprKind, SpChistics, SpCode, SpDataAccess,
-    SpName, SpType, SpVariableMode, Statement, TriggerEvent,
+    AlterRoutine, CreateRoutine, EnumSpType, GrammarSelector, LexString, LexUser, LibraryWithAlias, PtExprKind,
+    SpChistics, SpCode, SpDataAccess, SpName, SpType, SpVariableMode, Statement, TriggerEvent,
 };
 use protocol::{Net, Protocol};
 use query::{Lex, ParseContext, Resolver, parse_sql, parser_options};
@@ -56,12 +58,14 @@ pub fn type_name(type_: EnumSpType) -> &'static str {
         EnumSpType::Procedure => "PROCEDURE",
         EnumSpType::Trigger => "TRIGGER",
         EnumSpType::Event => "EVENT",
+        EnumSpType::Library => "LIBRARY",
     }
 }
 
 fn routine_type(type_: EnumSpType) -> (EnumRoutineType, Namespace) {
     match type_ {
         EnumSpType::Function => (EnumRoutineType::Function, Namespace::Function),
+        EnumSpType::Library => (EnumRoutineType::Library, Namespace::Library),
         _ => (EnumRoutineType::Procedure, Namespace::Procedure),
     }
 }
@@ -70,6 +74,7 @@ fn routine_type(type_: EnumSpType) -> (EnumRoutineType, Namespace) {
 fn acl_type(type_: EnumSpType) -> RoutineType {
     match type_ {
         EnumSpType::Function => RoutineType::Function,
+        EnumSpType::Library => RoutineType::Library,
         _ => RoutineType::Procedure,
     }
 }
@@ -117,10 +122,14 @@ pub fn lock_schema_programs(thd: &mut Thd, schema_id: dd::ObjectId, db: &str) ->
     for kind in [Kind::Routine, Kind::Event] {
         for object in DictionaryClient::fetch_schema_components(thd, schema_id, kind)? {
             let (space, name) = match &object {
-                Object::Routine(routine) if routine.routine_type == EnumRoutineType::Function => {
-                    (Namespace::Function, &routine.name)
+                Object::Routine(routine) => {
+                    let space = match routine.routine_type {
+                        EnumRoutineType::Function => Namespace::Function,
+                        EnumRoutineType::Procedure => Namespace::Procedure,
+                        EnumRoutineType::Library => Namespace::Library,
+                    };
+                    (space, &routine.name)
                 }
-                Object::Routine(routine) => (Namespace::Procedure, &routine.name),
                 Object::Event(event) => (Namespace::Event, &event.name),
                 _ => continue,
             };
@@ -132,7 +141,7 @@ pub fn lock_schema_programs(thd: &mut Thd, schema_id: dd::ObjectId, db: &str) ->
 }
 
 /// The database of a name, which is the current one where none is given (`LEX::copy_db_to`).
-fn database_of(thd: &mut Thd, name: &SpName) -> Result<String, Reported> {
+pub(crate) fn database_of(thd: &mut Thd, name: &SpName) -> Result<String, Reported> {
     let db = match &name.db {
         Some(db) => db.to_vec(),
         None => match thd.db() {
@@ -328,9 +337,7 @@ fn new_sp_head(
     new_is_read_only: bool,
 ) -> Result<SpHead, Reported> {
     let flags = body.flags;
-    let SpCode::Sql(program) = body.code else {
-        return Err(thd.my_error(ER_LANGUAGE_COMPONENT_NOT_AVAILABLE, &[]));
-    };
+    let (SpCode::Sql(program) | SpCode::External(program)) = body.code;
     let mut columns = Vec::new();
     for variable in program.contexts.variables() {
         let type_ = variable.type_.as_ref().expect("its declaration was read");
@@ -454,7 +461,7 @@ pub fn invalid_part(value: &[u8]) -> Option<Vec<u8>> {
         .then(|| strings::convert_to_printable(64, &value[good..value.len().min(good + 3)], strings::my_charset_bin, 6))
 }
 
-fn check_comment(thd: &mut Thd, what: &str, qname: &str, comment: &[u8]) -> Result<(), Reported> {
+pub(crate) fn check_comment(thd: &mut Thd, what: &str, qname: &str, comment: &[u8]) -> Result<(), Reported> {
     if let Some(wrong) = invalid_part(comment) {
         let csname = system_charset_info.csname;
         let args = [what.into(), qname.into(), csname.into(), (&wrong[..]).into()];
@@ -477,12 +484,27 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
     check_valid_definer(thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
     let params_text = cpp[create.params_text.range()].to_vec();
     let is_sql = matches!(create.body.code, SpCode::Sql(_));
+    let mut imports = create.chistics.imported_libraries.clone().unwrap_or_default();
     let (body, body_utf8) = (create.body.body.clone(), create.body.body_utf8.clone());
     let chistics = (*create.chistics).clone();
-    let ctx = CreationCtx::of(thd);
+    let mut ctx = CreationCtx::of(thd);
     if !is_sql {
         thd.push_warning(Severity::Warning, ER_LANGUAGE_COMPONENT_NOT_AVAILABLE, &[]);
-        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["a stored program in another language".into()]));
+        for import in &mut imports {
+            // Without a database it is the one of the routine.
+            import.name.db.get_or_insert_with(|| db.as_str().into());
+            let (db, name) = (database_of(thd, &import.name)?, self::text(&import.name.name));
+            check_access_to(thd, EXECUTE_ACL, EnumSpType::Library, &db, &name)?;
+            if !library_exists(thd, &db, &name)? {
+                return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &["LIBRARY".into(), (&name).into()]));
+            }
+        }
+        // `convert_if_not_utf8mb4`
+        for id in [&mut ctx.client, &mut ctx.connection] {
+            if id.get().is_none_or(|cs| cs.csname != "utf8mb4") {
+                *id = CollationId(strings::my_charset_utf8mb4_0900_ai_ci.number as u16);
+            }
+        }
     }
     let texts = (Arc::from(raw), cpp);
     let returns = create.returns.map(|(type_, collation)| SpType { type_, collation });
@@ -500,29 +522,21 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         false,
     )?;
     check_program(thd, &sp)?;
-    if chistics.imported_libraries.as_ref().is_some_and(|l| !l.is_empty()) {
+    if is_sql && !imports.is_empty() {
         let language = chistics.language.as_deref().unwrap_or(b"SQL").to_vec();
         return Err(thd.my_error(ER_LIBRARIES_NOT_SUPPORTED, &[(&language[..]).into()]));
     }
-    if lock_object_name(thd, type_, &db, &name).is_err() {
-        return Err(thd.my_error(ER_SP_STORE_FAILED, &[type_name(type_).into(), (&name).into()]));
+    if is_there_already(thd, type_, &db, &name, create.if_not_exists)? {
+        return Ok(());
     }
-    if DictionaryClient::acquire_routine(thd, &db, routine_type(type_).0, &name)?.is_some() {
-        let args = [type_name(type_).into(), (&name).into()];
-        if create.if_not_exists {
-            thd.push_warning(Severity::Note, ER_SP_ALREADY_EXISTS, &args);
-            thd.my_ok(0, 0, b"");
-            return Ok(());
+    if type_ == EnumSpType::Function && GLOBAL.log_bin.get() && !GLOBAL.log_bin_trust_function_creators.get() {
+        let only_reads = matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData));
+        if chistics.detistic != Some(true) && !only_reads {
+            return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
         }
-        return Err(thd.my_error(ER_SP_ALREADY_EXISTS, &args));
-    }
-    if type_ == EnumSpType::Function
-        && GLOBAL.log_bin.get()
-        && !GLOBAL.log_bin_trust_function_creators.get()
-        && chistics.detistic != Some(true)
-        && !matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData))
-    {
-        return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
+        if !thd.security_ctx.check_access(SUPER_ACL) {
+            return Err(thd.my_error(ER_BINLOG_CREATE_ROUTINE_NEED_SUPER, &[]));
+        }
     }
     if let Some(wrong) = invalid_part(&body_utf8) {
         let csname = system_charset_info.csname;
@@ -566,6 +580,10 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         parameter.ordinal_position = i as u32 + (type_ != EnumSpType::Function) as u32;
     }
     let language = chistics.language.as_deref().unwrap_or(b"SQL").to_ascii_uppercase();
+    let mut options = dd::Properties::default();
+    if !imports.is_empty() {
+        options.set("libraries", imported_libraries_to_json(thd, &imports)?);
+    }
     let routine = Routine {
         name,
         schema_ref: db.clone(),
@@ -583,6 +601,7 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         definer_host: definer.1,
         comment: chistics.comment.as_deref().map(text).unwrap_or_default(),
         external_language: text(&language),
+        options,
         parameters,
         client_collation_id: ctx.client.0.into(),
         connection_collation_id: ctx.connection.0.into(),
@@ -590,6 +609,34 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         schema_id: schema.id,
         ..Routine::default()
     };
+    store_routine(thd, type_, db, routine)
+}
+
+/// `check_routine_already_exists`, under the lock that the statement keeps; then the answer has been given.
+pub(crate) fn is_there_already(
+    thd: &mut Thd,
+    type_: EnumSpType,
+    db: &str,
+    name: &str,
+    if_not_exists: bool,
+) -> Result<bool, Reported> {
+    let args = [type_name(type_).into(), name.into()];
+    if lock_object_name(thd, type_, db, name).is_err() {
+        return Err(thd.my_error(ER_SP_STORE_FAILED, &args));
+    }
+    if DictionaryClient::acquire_routine(thd, db, routine_type(type_).0, name)?.is_none() {
+        return Ok(false);
+    }
+    if !if_not_exists {
+        return Err(thd.my_error(ER_SP_ALREADY_EXISTS, &args));
+    }
+    thd.push_warning(Severity::Note, ER_SP_ALREADY_EXISTS, &args);
+    thd.my_ok(0, 0, b"");
+    Ok(true)
+}
+
+/// The end of `CREATE`: into the dictionary, and its maker may use it.
+pub(crate) fn store_routine(thd: &mut Thd, type_: EnumSpType, db: String, routine: Routine) -> Result<(), Reported> {
     let name = routine.name.clone();
     DictionaryClient::store(thd, Arc::new(routine))?;
     DictionaryClient::commit_modified_objects(thd)?;
@@ -600,10 +647,14 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
     if GLOBAL.automatic_sp_privileges.get()
         && !thd.security_ctx.skip_grants
         && !may_access_routine(thd, DEFAULT_CREATE_PROC_ACLS, db, name, kind)
-        && crate::auth::sp_grant_privileges(thd, &id, kind).is_err()
     {
-        thd.push_warning(Severity::Warning, ER_PROC_AUTO_GRANT_FAIL, &[]);
-        thd.da().reset_status();
+        let granted = crate::auth::sp_grant_privileges(thd, &id, kind);
+        // The GRANT in the statement takes what the statement warned of.
+        thd.da().reset_conditions();
+        if granted.is_err() {
+            thd.push_warning(Severity::Warning, ER_PROC_AUTO_GRANT_FAIL, &[]);
+            thd.da().reset_status();
+        }
     }
     thd.my_ok(0, 0, b"");
     Ok(())
@@ -672,6 +723,13 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
     }
     check_operates_with(thd, &routine.definer_user, &routine.definer_host)?;
     let mut routine = (*routine).clone();
+    let imports = chistics.imported_libraries.as_deref();
+    for import in imports.unwrap_or_default() {
+        let (db, name) = (database_of(thd, &import.name)?, text(&import.name.name));
+        if !may_import(thd, &db, &name)? {
+            return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &["LIBRARY".into(), (&name).into()]));
+        }
+    }
     routine.last_altered = dd::utils::my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     if let Some(is_definer) = chistics.suid {
         routine.security_type = security_type(is_definer);
@@ -685,8 +743,16 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
         thd.my_error(ER_SP_NO_ALTER_LANGUAGE, &[]);
         return Err(thd.my_error(ER_SP_CANT_ALTER, &[what.into(), (&qname).into()]));
     }
-    if let Some(comment) = &chistics.comment {
+    // MySQL does not see an empty one.
+    if let Some(comment) = chistics.comment.as_ref().filter(|comment| !comment.is_empty()) {
         routine.comment = text(comment);
+    }
+    match imports {
+        None => {}
+        Some([]) => routine.options.remove("libraries"),
+        Some(imports) => routine
+            .options
+            .set("libraries", imported_libraries_to_json(thd, imports)?),
     }
     DictionaryClient::update(thd, Arc::new(routine));
     DictionaryClient::commit_modified_objects(thd)?;
@@ -753,8 +819,108 @@ fn chistics_of(routine: &Routine) -> SpChistics {
             EnumSqlDataAccess::ReadsSqlData => SpDataAccess::ReadsSqlData,
             EnumSqlDataAccess::ModifiesSqlData => SpDataAccess::ModifiesSqlData,
         }),
-        imported_libraries: None,
+        imported_libraries: routine.options.get_str("libraries").map(imported_libraries),
     }
+}
+
+/// `create_options_string`: the libraries of a routine as the dictionary keeps them.
+fn imported_libraries_to_json(thd: &mut Thd, libraries: &[LibraryWithAlias]) -> Result<String, Reported> {
+    let mut json = rj::Writer::default();
+    json.start_array();
+    for library in libraries {
+        let schema = database_of(thd, &library.name)?;
+        json.start_object();
+        json.key("name");
+        json.string(&library.name.name);
+        if let Some(alias) = library.alias.as_ref().filter(|alias| !alias.is_empty()) {
+            json.key("alias");
+            json.string(alias);
+        }
+        json.key("schema");
+        json.string(schema.as_bytes());
+        json.end_object();
+    }
+    json.end_array();
+    Ok(text(&json.into_bytes()))
+}
+
+/// `get_imported_libraries`: back from there.
+fn imported_libraries(json: &str) -> Vec<LibraryWithAlias> {
+    let Some(rj::Json::Array(libraries)) = rj::Json::parse(json.as_bytes()) else {
+        return Vec::new();
+    };
+    let of = |library: &rj::Json| {
+        let text = |key| library.get(key).and_then(rj::Json::as_bytes).map(LexString::from);
+        let (db, name) = (text("schema"), text("name")?);
+        Some(LibraryWithAlias {
+            name: SpName { db, name },
+            alias: text("alias"),
+        })
+    };
+    libraries.iter().filter_map(of).collect()
+}
+
+/// `sp_exists_library`
+fn library_exists(thd: &mut Thd, db: &str, name: &str) -> Result<bool, Reported> {
+    let (dd_type, space) = routine_type(EnumSpType::Library);
+    let request = MdlRequest::new(space, db, &lock_name(name), MdlType::Shared, MdlDuration::Transaction);
+    MdlContext::acquire_lock(thd, &request)?;
+    Ok(DictionaryClient::acquire_routine(thd, db, dd_type, name)?.is_some())
+}
+
+/// The reverse of `is_import_missing`: who may not use the library is not told that it is there.
+fn may_import(thd: &mut Thd, db: &str, name: &str) -> Result<bool, Reported> {
+    let may = may_access_routine(thd, EXECUTE_ACL, db.as_bytes(), name.as_bytes(), RoutineType::Library);
+    Ok(may && library_exists(thd, db, name)?)
+}
+
+/// `find_dollar_quote`: one that the text does not have.
+fn find_dollar_quote(language: &str, body: &[u8]) -> String {
+    let is_in = |quote: &str| body.windows(quote.len()).any(|part| part == quote.as_bytes());
+    let checksum = |i| format!("${}$", my_checksum(i, &body[..body.len().min(20)]));
+    ["$$".to_owned(), format!("${language}$")]
+        .into_iter()
+        .chain((0..).map(checksum))
+        .find(|quote| !is_in(quote))
+        .expect("the text is finite")
+}
+
+/// `AS $$...$$`, of a program in another language.
+fn append_external_body(out: &mut Vec<u8>, language: &str, body: &[u8]) {
+    let quote = find_dollar_quote(language, body);
+    for part in [b"AS ", quote.as_bytes(), body, quote.as_bytes()] {
+        out.extend(part);
+    }
+}
+
+/// `create_library_string`
+fn create_library_string(thd: &mut Thd, routine: &Routine) -> Vec<u8> {
+    let caller_mode = std::mem::replace(&mut thd.variables.sql_mode, routine.sql_mode);
+    let mut out = b"CREATE LIBRARY ".to_vec();
+    let items = Items::default();
+    let mut p = Printer::new(&items, thd, &mut out, 0);
+    p.identifier(routine.name.as_bytes());
+    p.text("\n");
+    if !routine.comment.is_empty() {
+        p.text("    COMMENT ");
+        append_unescaped(p.out, routine.comment.as_bytes());
+        p.text("\n");
+    }
+    p.text("    LANGUAGE ");
+    p.text(&routine.external_language);
+    p.text("\n");
+    // A binary one is marked by this character set.
+    if routine.client_collation_id == strings::my_charset_bin.number.into() {
+        p.text("AS 0x");
+        routine
+            .definition
+            .iter()
+            .for_each(|byte| p.text(&format!("{byte:02X}")));
+    } else {
+        append_external_body(p.out, &routine.external_language, &routine.definition);
+    }
+    thd.variables.sql_mode = caller_mode;
+    out
 }
 
 /// `append_definer`
@@ -812,13 +978,45 @@ fn create_string(thd: &mut Thd, type_: EnumSpType, routine: &Routine, chistics: 
     if chistics.suid == Some(false) {
         p.text("    SQL SECURITY INVOKER\n");
     }
+    let is_sql = routine.external_language.is_empty() || routine.external_language.eq_ignore_ascii_case("SQL");
+    if !is_sql {
+        p.text("    LANGUAGE ");
+        p.text(&routine.external_language);
+        p.text("\n");
+    }
+    let imports = chistics.imported_libraries.as_deref().unwrap_or_default();
+    for (i, import) in imports.iter().enumerate() {
+        p.text(if i == 0 { "    USING (" } else { ", " });
+        if let Some(db) = &import.name.db {
+            p.identifier(db);
+            p.text(".");
+        }
+        p.identifier(&import.name.name);
+        if let Some(alias) = &import.alias {
+            p.text(" AS ");
+            p.identifier(alias);
+        }
+    }
+    if !imports.is_empty() {
+        p.text(")\n");
+    }
     if let Some(comment) = &chistics.comment {
         p.text("    COMMENT ");
         append_unescaped(p.out, comment);
         p.text("\n");
     }
-    p.out.extend(&routine.definition);
+    match is_sql {
+        true => p.out.extend(&routine.definition),
+        false => append_external_body(p.out, &routine.external_language, &routine.definition),
+    }
     thd.variables.sql_mode = caller_mode;
+    for import in imports {
+        let (db, name) = (import.name.db.as_deref().unwrap_or_default(), &import.name.name[..]);
+        if !may_import(thd, &text(db), &text(name)).unwrap_or(false) {
+            let args = [(&routine.name).into(), db.into(), name.into()];
+            thd.push_warning(Severity::Warning, ER_LIBRARY_INVALID, &args);
+        }
+    }
     out
 }
 
@@ -862,6 +1060,7 @@ pub fn show_create_routine(command: Command, type_: EnumSpType, name: &SpName) -
     let name = text(&name.name);
     let (what, title) = match type_ {
         EnumSpType::Function => ("Function", "Create Function"),
+        EnumSpType::Library => ("Library", "Create Library"),
         _ => ("Procedure", "Create Procedure"),
     };
     let Some(routine) = DictionaryClient::acquire_routine(thd, &db, routine_type(type_).0, &name)? else {
@@ -872,9 +1071,17 @@ pub fn show_create_routine(command: Command, type_: EnumSpType, name: &SpName) -
     if !full_access && !has_partial_view_routine_access(thd, db.as_bytes(), name.as_bytes(), acl_type(type_)) {
         return Err(thd.my_error(ER_SP_DOES_NOT_EXIST, &[type_name(type_).into(), (&name).into()]));
     }
-    let source = create_string(thd, type_, &routine, &chistics_of(&routine));
+    let source = match type_ {
+        EnumSpType::Library => create_library_string(thd, &routine),
+        _ => create_string(thd, type_, &routine, &chistics_of(&routine)),
+    };
     let source = full_access.then_some(source);
     let client = CollationId(routine.client_collation_id as u16).get();
+    let collations = [
+        routine.client_collation_id,
+        routine.connection_collation_id,
+        routine.schema_collation_id,
+    ];
     crate::sql_show_program::show_create(
         thd,
         protocol,
@@ -882,11 +1089,7 @@ pub fn show_create_routine(command: Command, type_: EnumSpType, name: &SpName) -
         routine.name.as_bytes(),
         routine.sql_mode,
         (source.as_deref(), client),
-        [
-            routine.client_collation_id,
-            routine.connection_collation_id,
-            routine.schema_collation_id,
-        ],
+        (type_ != EnumSpType::Library).then_some(collations),
         None,
     )
 }
