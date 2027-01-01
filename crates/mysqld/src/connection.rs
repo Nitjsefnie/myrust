@@ -130,6 +130,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
         THD_MANAGER.release_thread_id(thread_id);
     };
     if !check_and_incr_conn_count(is_admin_connection) {
+        GLOBAL_STATUS.connection_errors_max_connection.add(1);
         return refuse(&mut protocol, ER_CON_COUNT_ERROR, &error!(ER_CON_COUNT_ERROR));
     }
     let own_server = server.clone();

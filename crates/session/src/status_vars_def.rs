@@ -66,6 +66,7 @@ status_vars! {
         connection_errors_accept: Global, "Connection_errors_accept", true;
         connection_errors_select: Global, "Connection_errors_select", true;
         connection_errors_internal: Global, "Connection_errors_internal", true;
+        connection_errors_max_connection: Global, "Connection_errors_max_connections", false;
         connection_errors_peer_addr: Global, "Connection_errors_peer_address", true;
         my_tmp_file_created: Global, "Created_tmp_files", true;
         delayed_insert_errors: Global, "Delayed_errors", true;
@@ -104,7 +105,6 @@ status_vars! {
         "Compression_algorithm": Session;
         "Compression_level": Session;
         "Connections": Global;
-        "Connection_errors_max_connections": Global;
         "Connection_errors_tcpwrap": Global;
         "Count_hit_query_past_connection_memory_status_limit": Global;
         "Count_hit_query_past_global_connection_memory_status_limit": Global;

@@ -109,6 +109,7 @@ fn check_restrictions_for_com_connect_command(thd: &mut Thd) -> Result<(), Repor
     }
     let admin = service || ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
     if !admin && GLOBAL_STATUS.connection_count.get() > GLOBAL.max_connections.get() {
+        GLOBAL_STATUS.connection_errors_max_connection.add(1);
         return Err(thd.my_error(ER_CON_COUNT_ERROR, &[]));
     }
     Ok(())
