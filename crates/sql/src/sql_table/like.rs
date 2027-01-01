@@ -21,6 +21,7 @@ use errors::*;
 use handler::*;
 use parser::TableIdent;
 use session::{Reported, Severity, Thd};
+use std::sync::Arc;
 
 /// The table that a statement reads, a temporary one before one of the dictionary.
 fn source_definition(thd: &mut Thd, source: &TableName) -> Result<Table, Reported> {
