@@ -197,7 +197,13 @@ impl Dictionary {
             let (kind, id) = change.target();
             names.remove(kind, id);
             self.cached[Self::place(kind)].lock().objects.remove(&id);
-            if let Change::Store(object) = change {
+            if let Change::Store(mut object) = change {
+                // As the next reader of the tables would find it
+                if let Object::Table(table) = &mut object
+                    && table.foreign_keys.len() + table.check_constraints.len() > 1
+                {
+                    Arc::make_mut(table).sort_constraints();
+                }
                 names.insert(kind, Entry::of(&object));
                 self.keep(&object);
             }

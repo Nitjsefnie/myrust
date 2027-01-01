@@ -227,6 +227,8 @@ fn statements_end_as_on_mysql() {
         let (statement, expected) = line.split_once('\t').unwrap();
         if let Some(name) = statement.strip_prefix("sdi ") {
             let (db, table) = name.split_once(' ').unwrap();
+            // What was stored: in the cache the constraints are sorted.
+            dd::cache::dictionary().reset_cache();
             let ours = DictionaryClient::acquire_table(&mut thd, db, table).unwrap();
             let Some(ours) = ours.map(|t| text(Table::clone(&t))) else {
                 if expected != "not there" {

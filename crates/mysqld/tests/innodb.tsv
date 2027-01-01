@@ -1603,3 +1603,19 @@
 1: SELECT COUNT(*) FROM rp WHERE id + 0.5 IN (SELECT AVG(amount) / 5 FROM ro GROUP BY customer)	('1')
 1: DROP VIEW rv	OK 0 0 0 ''
 1: DROP TABLE ro, rp	OK 0 0 0 ''
+== how the dictionary shows itself
+1: CREATE TABLE fp (id INT PRIMARY KEY)	OK 0 0 0 ''
+1: CREATE TABLE fkk (a INT, b INT, CONSTRAINT zz FOREIGN KEY (a) REFERENCES fp (id), CONSTRAINT Aa FOREIGN KEY (b) REFERENCES fp (id))	OK 0 0 0 ''
+1: SHOW CREATE TABLE fkk	('fkk','CREATE TABLE `fkk` (\n  `a` int DEFAULT NULL,\n  `b` int DEFAULT NULL,\n  KEY `zz` (`a`),\n  KEY `Aa` (`b`),\n  CONSTRAINT `Aa` FOREIGN KEY (`b`) REFERENCES `fp` (`id`),\n  CONSTRAINT `zz` FOREIGN KEY (`a`) REFERENCES `fp` (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT is_nullable COLLATE utf8mb3_general_ci, COLLATION(is_nullable) FROM information_schema.columns WHERE table_schema = 'mysql' AND table_name = 'user' AND column_name = 'Host'	('NO','utf8mb3_general_ci')
+1: SELECT collation_name FROM information_schema.columns WHERE table_schema = 'information_schema' AND table_name = 'COLUMNS' AND column_name = 'IS_NULLABLE'	('utf8mb3_general_ci')
+1: CREATE TABLE bb (id INT PRIMARY KEY, r BLOB, v VARCHAR(5) CHARACTER SET latin1)	OK 0 0 0 ''
+1: INSERT INTO bb VALUES (1, x'00ff41', _latin1 x'e9')	OK 1 0 0 ''
+1: EXPLAIN FORMAT=JSON SELECT * FROM bb WHERE id = 1	('{\n  "query": "/* select#1 */ select '1' AS `id`,'\\u0000?A' AS `r`,'?' AS `v` from `innodb_s`.`bb` where true",\n  "query_plan": {\n    "operation": "Rows fetched before execution",\n    "access_type": "rows_fetched_before_execution",\n    "estimated_rows": 1.0,\n    "estimated_total_cost": 0.0,\n    "estimated_first_row_cost": 0.0\n  },\n  "query_type": "select",\n  "json_schema_version": "2.0"\n}')
+1: SHOW REPLICAS	no rows
+1: DROP TABLE bb, fkk, fp	OK 0 0 0 ''
+1: SET NAMES utf8mb3	OK 0 0 1 ''
+1: CREATE VIEW vc AS SELECT 'a' x, IF(1, 'y', 'n') y	OK 0 0 0 ''
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: SELECT COLLATION(x), COLLATION(y) FROM vc	('utf8mb3_general_ci','utf8mb3_general_ci')
+1: DROP VIEW vc	OK 0 0 0 ''
