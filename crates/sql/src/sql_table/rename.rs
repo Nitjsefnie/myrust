@@ -4,7 +4,9 @@
 
 //! RENAME TABLE.
 
-use super::foreign_key::adjust_fk_children_after_parent_def_change;
+use super::foreign_key::{
+    adjust_fk_children_after_parent_def_change, adjust_fk_children_after_parent_rename, rename_parent,
+};
 use super::{FN_IS_TMP, build_table_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
@@ -166,11 +168,8 @@ pub(super) fn mysql_rename_table(
             check_ident_length(thd, &name)?;
             fk.name = name;
         }
-        if from.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
-            fk.referenced_table_schema_name.clone_from(&to.db);
-            fk.referenced_table_name.clone_from(&to.table_name);
-        }
     }
+    rename_parent(&mut new.foreign_keys, from, to);
     for check in &mut new.check_constraints {
         if let Some(name) = renamed_constraint(&check.name, "_chk_", &from.table_name, &to.table_name) {
             check_ident_length(thd, &name)?;
@@ -184,28 +183,11 @@ pub(super) fn mysql_rename_table(
         let args = [(&from_path).into(), (&to_path).into(), e.0.into(), (&why).into()];
         return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
     }
-    // adjust_fk_children_after_parent_rename
-    for parent in DictionaryClient::fetch_foreign_key_parents(thd, &from.db, &from.table_name)? {
-        if from.is(&parent.child_schema_name, &parent.child_table_name) {
-            continue;
-        }
-        let child = DictionaryClient::acquire_table(thd, &parent.child_schema_name, &parent.child_table_name)?;
-        let Some(child) = child else {
-            continue;
-        };
-        let mut child = Table::clone(&child);
-        child.sort_constraints();
-        for fk in &mut child.foreign_keys {
-            if from.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
-                fk.referenced_table_schema_name.clone_from(&to.db);
-                fk.referenced_table_name.clone_from(&to.table_name);
-            }
-        }
-        DictionaryClient::update(thd, Arc::new(child));
-    }
-    DictionaryClient::update(thd, Arc::new(new));
+    adjust_fk_children_after_parent_rename(thd, from, to, &new.engine)?;
+    let new = Arc::new(new);
+    DictionaryClient::update(thd, new.clone());
     if hton.flags() & handler::HTON_SUPPORTS_FOREIGN_KEYS != 0 {
-        adjust_fk_children_after_parent_def_change(thd, to)?;
+        adjust_fk_children_after_parent_def_change(thd, to, &new, None)?;
     }
     Ok(hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0)
 }

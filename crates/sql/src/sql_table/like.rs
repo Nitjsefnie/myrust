@@ -4,9 +4,12 @@
 //! CREATE TABLE … LIKE.
 
 use super::create::{create_from_definition, end_statement, table_exists, warn_on_deprecated_type};
+use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
-use crate::lock::lock_table_names;
+use crate::lock::{lock_fk_tables, lock_new_table_name, table_lock};
+use crate::lock_tables::check_is_locked;
+use crate::mdl::{MdlContext, MdlDuration, MdlType};
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::table::{TableName, table_name};
 use dd::dd_table_share::dd_get_old_field_type;
@@ -76,14 +79,24 @@ pub(super) fn create_like_table(
     if_not_exists: bool,
 ) -> Result<(), Reported> {
     let source = table_name(thd, source)?;
-    if !is_temporary {
-        lock_table_names(thd, std::slice::from_ref(name), true, false)?;
+    if name.is(&source.db, &source.table_name) {
+        return Err(thd.my_error(ER_NONUNIQ_TABLE, &[(&source.table_name).into()]));
+    }
+    let exists = !is_temporary && lock_new_table_name(thd, name)?;
+    if find_temporary_table(thd, &source.db, &source.table_name).is_none() {
+        check_is_locked(thd, &source)?;
+        let (read, transaction) = (MdlType::SharedRead, MdlDuration::Transaction);
+        MdlContext::acquire_lock(thd, &table_lock(&source.db, &source.table_name, read, transaction))?;
     }
     let mut def = source_definition(thd, &source)?;
     let hton = table_storage_engine(thd, &def)?;
     if is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0 {
         let args = [hton.name().into(), "TEMPORARY".into()];
         return Err(thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &args));
+    }
+    let may_be_parent = !is_temporary && !exists && hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0;
+    if may_be_parent {
+        lock_fk_tables(thd, std::slice::from_ref(name), Vec::new())?;
     }
     let Some(schema) = DictionaryClient::acquire_schema(thd, &name.db)? else {
         return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&name.db).into()]));
@@ -124,9 +137,17 @@ pub(super) fn create_like_table(
         db_type: Some(hton.clone()),
         ..HaCreateInfo::default()
     };
-    let created = create_from_definition(thd, name, &info, &hton, def).and_then(|()| match is_temporary {
-        true => Ok(()),
-        false => update_referencing_views_metadata(thd, name, None, Change::Update),
-    });
+    let created = create_from_definition(thd, name, &info, &hton, def)
+        .and_then(|()| match may_be_parent {
+            true => match DictionaryClient::acquire_table(thd, &name.db, &name.table_name)? {
+                Some(made) => adjust_fk_children_after_parent_def_change(thd, name, &made, None),
+                None => Ok(()),
+            },
+            false => Ok(()),
+        })
+        .and_then(|()| match is_temporary {
+            true => Ok(()),
+            false => update_referencing_views_metadata(thd, name, None, Change::Update),
+        });
     end_statement(thd, created)
 }

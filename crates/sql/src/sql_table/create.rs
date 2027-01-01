@@ -10,8 +10,8 @@ use super::prepare::Prepare;
 use super::{FN_REFLEN, build_table_filename, build_tmptable_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
-use crate::lock::{lock_constraint_names, lock_fk_tables, lock_table_names};
-use crate::mdl::Namespace;
+use crate::lock::{lock_constraint_names, lock_fk_tables_and_parents, lock_new_table_name};
+use crate::mdl::{MdlType, Namespace};
 use crate::partition_info::{check_partition_info, fix_parser_data, partition_info_of};
 use crate::sql_alter::*;
 use crate::sql_base::{TemporaryTable, TemporaryTables, find_temporary_table};
@@ -386,6 +386,16 @@ pub(crate) fn warn_on_deprecated_type(
     }
 }
 
+/// The tables that the new foreign keys refer to
+pub(crate) fn new_parents(alter_info: &AlterInfo) -> Vec<TableName> {
+    let keys = alter_info.key_list.iter().filter_map(|key| key.foreign.as_ref());
+    let parents = keys.map(|fk| TableName {
+        db: fk.ref_db.clone(),
+        table_name: fk.ref_table.clone(),
+    });
+    parents.collect()
+}
+
 /// `mysql_create_table`; the caller commits.
 pub fn mysql_create_table(
     thd: &mut Thd,
@@ -401,14 +411,14 @@ pub fn mysql_create_table(
     }
     let is_temporary = create_info.is_temporary();
     if !is_temporary {
-        lock_table_names(thd, std::slice::from_ref(table), true, false)?;
-        if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
-            let parents = alter_info.key_list.iter().filter_map(|key| key.foreign.as_ref());
-            let parents = parents.map(|fk| TableName {
-                db: fk.ref_db.clone(),
-                table_name: fk.ref_table.clone(),
-            });
-            lock_fk_tables(thd, std::slice::from_ref(table), parents.collect())?;
+        let exists = lock_new_table_name(thd, table)?;
+        if !exists && hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
+            let of_parents = match create_info.select_field_count {
+                0 => MdlType::Exclusive,
+                _ => MdlType::SharedUpgradable,
+            };
+            let parents = new_parents(alter_info);
+            lock_fk_tables_and_parents(thd, std::slice::from_ref(table), parents, of_parents)?;
         }
     }
     prepare_check_constraints(thd, table, alter_info, items, 0)?;
@@ -467,7 +477,7 @@ pub fn mysql_create_table(
     if let Some(code) = unsupported {
         return Err(thd.my_error(code, &["Specified storage engine".into()]));
     }
-    let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, Vec::new(), 0, true)?;
+    let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, Vec::new(), None, 0)?;
     prepare.finish(thd)?;
     thd.enter_stage(stage_creating_table);
     ignore_directories(thd, create_info);
@@ -487,8 +497,11 @@ pub fn mysql_create_table(
         Vec::new(),
     )?;
     create_from_definition(thd, table, &create_info.info, &hton, def)?;
-    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 && !is_temporary {
-        adjust_fk_children_after_parent_def_change(thd, table)?;
+    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0
+        && !is_temporary
+        && let Some(made) = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)?
+    {
+        adjust_fk_children_after_parent_def_change(thd, table, &made, None)?;
     }
     Ok(())
 }

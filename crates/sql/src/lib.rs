@@ -70,6 +70,7 @@ mod xa;
 /// Tells the lower crates what they ask of this one. Called once, at the start of the server.
 pub fn init() {
     item::item_func_sp::set_stored_functions(&sp::Functions);
+    let _ = ::handler::UNPACK_TABLE.set(table_generators::unpack_table);
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
     binlog::sys_vars::init();
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);

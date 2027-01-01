@@ -622,7 +622,7 @@ impl Prepare<'_> {
         let table_flags = self.file.table_flags(thd);
         let column = &spec.columns[column_nr];
         let name = column.field_name.as_str();
-        let seen = |f: &CreateField| column.expression.is_some() || !f.is_hidden_by_system();
+        let seen = |f: &CreateField| column.expression.is_some() || column.is_functional || !f.is_hidden_by_system();
         let mut fields = self.alter_info.create_list.iter();
         let Some(place) = fields.position(|f| seen(f) && same_ident(&f.field_name, name)) else {
             return Err(thd.my_error(ER_KEY_COLUMN_DOES_NOT_EXITS, &[name.into()]));

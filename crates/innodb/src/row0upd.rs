@@ -39,6 +39,12 @@ pub struct upd_t {
     pub info_bits: u8,
     pub fields: Vec<upd_field_t>,
     pub vals: dtuple_t,
+    /// The virtual columns that change and that indexes have
+    pub v_cols: Vec<usize>,
+    /// Of `v_cols[i]` the value before (`old_v_val`) at `2 * i`, and the one after it
+    v_vals: dtuple_t,
+    /// The values that all virtual columns in indexes have before the change
+    pub old_vrow: dtuple_t,
 }
 
 impl upd_t {
@@ -50,6 +56,25 @@ impl upd_t {
         self.info_bits = 0;
         self.fields.clear();
         self.vals.reset(0);
+        self.v_cols.clear();
+        self.v_vals.reset(0);
+        self.old_vrow.reset(0);
+    }
+
+    /// `upd_field_set_v_field_no`
+    pub fn push_v(&mut self, v_pos: usize, typ: dtype_t, old: Option<&[u8]>, new: Option<&[u8]>) {
+        self.v_cols.push(v_pos);
+        self.v_vals.push(typ, old);
+        self.v_vals.push(typ, new);
+    }
+
+    /// The value of the changed virtual column number `i` before and after the change
+    pub fn v_change(&self, i: usize) -> (Option<&[u8]>, Option<&[u8]>) {
+        (self.v_vals.field(2 * i), self.v_vals.field(2 * i + 1))
+    }
+
+    pub fn find_v(&self, v_pos: usize) -> Option<usize> {
+        self.v_cols.iter().position(|c| *c == v_pos)
     }
 
     /// `upd_field_set_field_no`, `dfield_set_data`
@@ -67,7 +92,7 @@ impl upd_t {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
+        self.fields.is_empty() && self.v_cols.is_empty()
     }
 }
 
@@ -241,6 +266,11 @@ pub fn row_upd_changes_ord_field_binary(
     for f in &index.fields[..index.n_uniq] {
         let col = f.col.ind as usize;
         if f.col.is_virtual() {
+            let Some(i) = update.find_v(col) else { continue };
+            let Some((row, _)) = row else { return true };
+            if !datas_are_equal(row.v_field(col), update.v_change(i).1, f.prefix_len as usize) {
+                return true;
+            }
             continue;
         }
         let pos = clust.get_col_pos(col, false, false);
@@ -270,7 +300,7 @@ pub fn row_upd_changes_ord_field_binary(
 /// `row_upd_changes_some_index_ord_field_binary`
 pub fn row_upd_changes_some_index_ord_field_binary(table: &dict_table_t, update: &upd_t) -> bool {
     let clust = table.first_index();
-    update.fields.iter().any(|f| clust.get_col(f.field_no).ord_part)
+    !update.v_cols.is_empty() || update.fields.iter().any(|f| clust.get_col(f.field_no).ord_part)
 }
 
 /// `row_upd_replace`: the row with the new values
@@ -284,6 +314,10 @@ pub fn row_upd_replace(row: &mut dtuple_t, clust: &dict_index_t, update: &upd_t)
         let (col, typ) = (field.col.ind as usize, field.col.typ);
         row.copy_field(col, &update.vals, i);
         row.fields[col].typ = typ;
+    }
+    // `row_upd_replace_vcol`
+    for (i, &v) in update.v_cols.iter().enumerate() {
+        row.set_v_field(v, clust.table.v_cols[v].typ, update.v_change(i).1);
     }
 }
 
@@ -313,7 +347,7 @@ pub fn row_upd_build_difference_binary(
     rec: usize,
     offsets: &Offsets,
     no_sys: bool,
-) -> upd_t {
+) -> DbResult<upd_t> {
     let mut u = upd_t::new();
     let trx_id_pos = index.get_sys_col_pos(DATA_TRX_ID).expect("a clustered index");
     for i in (0..entry.n_fields()).filter(|i| !no_sys || !(trx_id_pos..trx_id_pos + 2).contains(i)) {
@@ -323,7 +357,18 @@ pub fn row_upd_build_difference_binary(
             u.vals.fields.last_mut().unwrap().ext = f.ext;
         }
     }
-    u
+    if index.table.has_indexed_v_cols() {
+        let mut old = dtuple_t::default();
+        row_build(&mut old, p, rec, index, offsets);
+        row_compute_v_cols(&mut old, &index.table)?;
+        for (v, c) in index.table.v_cols.iter().enumerate().filter(|(_, c)| c.ord_part) {
+            if old.v_field(v) != entry.v_field(v) {
+                u.push_v(v, c.typ, old.v_field(v), entry.v_field(v));
+            }
+        }
+        u.old_vrow.copy_v_fields(&old);
+    }
+    Ok(u)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -369,6 +414,15 @@ impl upd_node_t {
         self.ext = row_ext_t::default();
         if atomic {
             self.ext.fill(&clust.table, &self.row)?;
+        }
+        // `row_upd_store_v_row`
+        if clust.table.has_indexed_v_cols() {
+            if self.update.old_vrow.v_fields.is_empty() {
+                row_compute_v_cols(&mut self.row, &clust.table)?;
+                self.update.old_vrow.copy_v_fields(&self.row);
+            } else {
+                self.row.copy_v_fields(&self.update.old_vrow);
+            }
         }
         if !self.is_delete {
             self.upd_row.clone_from(&self.row);

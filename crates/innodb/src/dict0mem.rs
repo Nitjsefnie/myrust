@@ -205,6 +205,15 @@ impl dict_table_state {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct VcTempl(pub Option<Arc<dyn std::any::Any + Send + Sync>>);
+
+impl std::fmt::Debug for VcTempl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VcTempl")
+    }
+}
+
 /// A table without its indexes, which hold it.
 #[derive(Clone, Debug, Default)]
 pub struct dict_table_def {
@@ -222,6 +231,10 @@ pub struct dict_table_def {
     /// `n_cols` as it was before the first instant ADD COLUMN of the first kind (before 8.0.29).
     pub n_instant_cols: usize,
     pub v_cols: Vec<dict_col_t>,
+    /// `dict_v_col_t::v_indexes`: for each virtual column the indexes with it, and its place there
+    pub v_indexes: Vec<Vec<(index_id_t, usize)>>,
+    /// The table as the server has it, if values of virtual columns may have to be computed
+    pub vc_templ: VcTempl,
     pub current_row_version: row_version_t,
     /// The place in `cols` of the AUTO_INCREMENT column
     pub autoinc_col: Option<usize>,
@@ -250,6 +263,23 @@ impl dict_table_def {
 
     pub fn zip_ssize(&self) -> u32 {
         self.flags >> DICT_TF_POS_ZIP_SSIZE & 15
+    }
+
+    /// `dict_table_has_indexed_v_cols`
+    pub fn has_indexed_v_cols(&self) -> bool {
+        self.v_cols.iter().any(|c| c.ord_part)
+    }
+
+    /// `dict_max_v_field_len_store_undo`
+    pub fn max_v_len_in_undo(&self, v_pos: usize) -> usize {
+        let col = &self.v_cols[v_pos];
+        if !self.has_atomic_blobs() {
+            REC_ANTELOPE_MAX_INDEX_COL_LEN
+        } else if col.typ.is_big() && col.max_prefix > 0 {
+            col.max_prefix as usize
+        } else {
+            self.max_field_len()
+        }
     }
 
     /// `DICT_MAX_FIELD_LEN_BY_FORMAT`
@@ -393,6 +423,11 @@ impl dict_index_t {
 
     pub fn is_spatial(&self) -> bool {
         self.typ & DICT_SPATIAL != 0
+    }
+
+    /// `dict_index_has_virtual`
+    pub fn has_virtual(&self) -> bool {
+        self.fields.iter().any(|f| f.col.is_virtual())
     }
 
     /// `dict_index_is_sec_or_ibuf`

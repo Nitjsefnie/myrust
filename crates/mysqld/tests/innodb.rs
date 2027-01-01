@@ -224,7 +224,12 @@ impl Sessions<'_> {
     fn step(&mut self, line: &str, expected: &str) -> String {
         let (name, kind) = (line.as_bytes()[0], line.as_bytes()[1]);
         let mut sql = line[2..].trim().to_string();
-        while let Some(at) = sql.find('$') {
+        let named = |sql: &str| {
+            sql.as_bytes()
+                .windows(2)
+                .position(|w| w[0] == b'$' && w[1].is_ascii_digit())
+        };
+        while let Some(at) = named(&sql) {
             let id = self.get(sql.as_bytes()[at + 1]).1.clone();
             sql.replace_range(at..at + 2, &id);
         }

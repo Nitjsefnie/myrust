@@ -124,6 +124,8 @@ pub struct KeyPartSpec {
     /// ASC or DESC is written.
     pub is_explicit: bool,
     pub expression: Option<ItemId>,
+    /// The column is the hidden one of a functional part, which the table has already.
+    pub is_functional: bool,
 }
 
 impl KeyPartSpec {
@@ -134,6 +136,7 @@ impl KeyPartSpec {
             is_ascending: true,
             is_explicit: false,
             expression: None,
+            is_functional: false,
         }
     }
 
@@ -652,6 +655,7 @@ impl AlterInfo {
                 is_ascending: part.order != parser::EnumOrder::Desc,
                 is_explicit: part.order != parser::EnumOrder::NotRelevant,
                 expression,
+                is_functional: false,
             });
         }
         Ok(parts)

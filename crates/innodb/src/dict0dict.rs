@@ -220,6 +220,12 @@ pub fn dict_table_build(mut def: dict_table_def, specs: &[IndexSpec]) -> dict_ta
     }
     // Ordering fields are those of the keys as declared, and what the clustered key adds to secondary ones.
     let clust_key = specs[0].key.clone();
+    def.v_indexes = vec![Vec::new(); def.v_cols.len()];
+    for spec in &specs[1..] {
+        for (i, k) in spec.key.iter().enumerate().filter(|(_, k)| k.1) {
+            def.v_indexes[k.0].push((spec.id, i));
+        }
+    }
     for (n, spec) in specs.iter().enumerate() {
         let add = if n > 0 && spec.typ & DICT_UNIQUE == 0 {
             &clust_key[..]

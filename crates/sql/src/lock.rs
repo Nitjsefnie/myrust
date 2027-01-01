@@ -126,10 +126,40 @@ pub fn lock_table_names(
     Ok(())
 }
 
+/// What `open_tables` locks for CREATE TABLE: a name that is taken is only shared, one that is free is the statement's alone.
+/// Whether the table is there; if not, it may have come while the lock was waited for.
+pub fn lock_new_table_name(thd: &mut Thd, table: &TableName) -> Result<bool, Reported> {
+    let (ix, transaction) = (MdlType::IntentionExclusive, MdlDuration::Transaction);
+    let schema = MdlRequest::new(Namespace::Schema, &lock_name(&table.db), "", ix, transaction);
+    MdlContext::acquire_lock(thd, &schema)?;
+    let before = MdlContext::mdl_savepoint(thd);
+    let shared = table_lock(&table.db, &table.table_name, MdlType::Shared, transaction);
+    MdlContext::acquire_lock(thd, &shared)?;
+    if DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)?.is_none() {
+        // Two that hold it shared could not both make it exclusive: it is given back first.
+        MdlContext::rollback_to_savepoint(thd, before);
+        lock_table_names(thd, std::slice::from_ref(table), true, false)?;
+        return Ok(DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)?.is_some());
+    }
+    check_readonly(thd)?;
+    check_schema_readonly(thd, &table.db)?;
+    Ok(true)
+}
+
 /// `rm_table_do_discovery_and_lock_fk_tables`, `collect_fk_parents_for_new_fks`: the tables on the other ends of the foreign keys
 /// of these tables, and `more` ones.
 pub fn lock_fk_tables(thd: &mut Thd, tables: &[TableName], more: Vec<TableName>) -> Result<(), Reported> {
-    let mut others = more;
+    lock_fk_tables_and_parents(thd, tables, more, MdlType::Exclusive)
+}
+
+/// The same with another lock for the `more` ones
+pub fn lock_fk_tables_and_parents(
+    thd: &mut Thd,
+    tables: &[TableName],
+    mut more: Vec<TableName>,
+    of_more: MdlType,
+) -> Result<(), Reported> {
+    let mut others = Vec::new();
     for table in tables {
         if let Some(def) = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)? {
             others.extend(def.foreign_keys.iter().map(|fk| TableName {
@@ -143,16 +173,39 @@ pub fn lock_fk_tables(thd: &mut Thd, tables: &[TableName], more: Vec<TableName>)
             table_name: child.child_table_name,
         }));
     }
-    others.retain(|other| !tables.iter().any(|t| t.is(&other.db, &other.table_name)));
+    let is_other = |other: &TableName| !tables.iter().any(|t| t.is(&other.db, &other.table_name));
+    others.retain(is_other);
+    more.retain(is_other);
     let (ix, statement) = (MdlType::IntentionExclusive, MdlDuration::Statement);
-    let requests = others.iter().flat_map(|t| {
-        [
-            MdlRequest::new(Namespace::Schema, &lock_name(&t.db), "", ix, statement),
-            table_lock(&t.db, &t.table_name, MdlType::Exclusive, statement),
-        ]
-    });
+    let others_locked = others.iter().map(|t| (t, MdlType::Exclusive));
+    let requests = others_locked
+        .chain(more.iter().map(|t| (t, of_more)))
+        .flat_map(|(t, type_)| {
+            [
+                MdlRequest::new(Namespace::Schema, &lock_name(&t.db), "", ix, statement),
+                table_lock(&t.db, &t.table_name, type_, statement),
+            ]
+        });
     MdlContext::acquire_locks(thd, requests.collect())?;
+    if of_more == MdlType::Exclusive {
+        others.append(&mut more);
+    }
     others.iter().for_each(|t| tdc_remove_table(&t.db, &t.table_name));
+    Ok(())
+}
+
+/// The parents that CREATE TABLE … SELECT has only kept from being changed are its own before it commits.
+pub fn upgrade_fk_parents(thd: &mut Thd, parents: &[TableName]) -> Result<(), Reported> {
+    for parent in parents {
+        let lock = table_lock(
+            &parent.db,
+            &parent.table_name,
+            MdlType::Exclusive,
+            MdlDuration::Statement,
+        );
+        MdlContext::upgrade_shared_lock(thd, &lock.key, MdlType::Exclusive)?;
+        tdc_remove_table(&parent.db, &parent.table_name);
+    }
     Ok(())
 }
 

@@ -451,323 +451,325 @@
 3<	OK 0 0 1 ''
 1: SELECT * FROM s WHERE a=300	('300','2','2')
 == the tables of the cases before go
-1: DROP TABLE t, s, n, p, q, ai
+1: DROP TABLE IF EXISTS t, s, n, p, q, ai	OK 0 0 1 ''
 == parents and children
-1: CREATE TABLE p (a INT PRIMARY KEY, b INT, v VARCHAR(10), KEY(b), UNIQUE(v))
-1: CREATE TABLE c (id INT AUTO_INCREMENT PRIMARY KEY, pa INT, KEY(pa), CONSTRAINT fk1 FOREIGN KEY (pa) REFERENCES p (a))
-1: INSERT INTO p VALUES (1,10,'a'),(2,20,'b'),(3,30,'c'),(4,40,'d')
-1: INSERT INTO c (pa) VALUES (1),(2),(NULL)
-1: INSERT INTO c (pa) VALUES (9)
-1: INSERT INTO c (pa) VALUES (1),(9),(2)
-1: INSERT IGNORE INTO c (pa) VALUES (3),(9),(2)
-1: SHOW WARNINGS
-1: SELECT * FROM c
-1: DELETE FROM p WHERE a=1
-1: DELETE FROM p
-1: DELETE IGNORE FROM p
-1: SHOW WARNINGS
-1: SELECT * FROM p
-1: UPDATE p SET a=100 WHERE a=1
-1: UPDATE p SET b=100 WHERE a=1
-1: UPDATE p SET a=a WHERE a=1
-1: UPDATE IGNORE p SET a=a+100
-1: SHOW WARNINGS
-1: UPDATE c SET pa=77 WHERE id=1
-1: UPDATE c SET pa=3 WHERE id=1
-1: UPDATE c SET pa=NULL WHERE id=1
-1: UPDATE IGNORE c SET pa=77 WHERE id=2
-1: REPLACE INTO p VALUES (2,1,'z')
-1: REPLACE INTO c VALUES (1,55)
-1: REPLACE INTO c VALUES (1,2)
-1: INSERT INTO p VALUES (2,1,'z') ON DUPLICATE KEY UPDATE a=50
-1: INSERT INTO p VALUES (2,1,'z') ON DUPLICATE KEY UPDATE b=50
-1: INSERT INTO c VALUES (1,2) ON DUPLICATE KEY UPDATE pa=51
-1: INSERT INTO c (pa) SELECT a+1 FROM p
-1: SELECT * FROM c
-1: SELECT * FROM p
-1: SET foreign_key_checks=0
-1: INSERT INTO c (pa) VALUES (99)
-1: DELETE FROM p WHERE a=2
-1: SET foreign_key_checks=1
-1: SELECT * FROM c
-1: UPDATE c SET pa=98 WHERE pa=99
-1: UPDATE c SET id=id+100 WHERE pa=99
-1: SELECT * FROM c
-1: TRUNCATE TABLE p
-1: DROP TABLE p
+1: CREATE TABLE p (a INT PRIMARY KEY, b INT, v VARCHAR(10), KEY(b), UNIQUE(v))	OK 0 0 0 ''
+1: CREATE TABLE c (id INT AUTO_INCREMENT PRIMARY KEY, pa INT, KEY(pa), CONSTRAINT fk1 FOREIGN KEY (pa) REFERENCES p (a))	OK 0 0 0 ''
+1: INSERT INTO p VALUES (1,10,'a'),(2,20,'b'),(3,30,'c'),(4,40,'d')	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c (pa) VALUES (1),(2),(NULL)	OK 3 1 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c (pa) VALUES (9)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: INSERT INTO c (pa) VALUES (1),(9),(2)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: INSERT IGNORE INTO c (pa) VALUES (3),(9),(2)	OK 2 7 1 'Records: 2  Duplicates: 0  Warnings: 1'
+1: SHOW WARNINGS	('Warning','1452','Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')
+1: SELECT * FROM c	('3',NULL)('1','1')('2','2')('8','2')('7','3')
+1: DELETE FROM p WHERE a=1	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: DELETE FROM p	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: DELETE IGNORE FROM p	OK 1 0 3 ''
+1: SHOW WARNINGS	('Warning','1451','Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')('Warning','1451','Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')('Warning','1451','Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')
+1: SELECT * FROM p	('1','10','a')('2','20','b')('3','30','c')
+1: UPDATE p SET a=100 WHERE a=1	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: UPDATE p SET b=100 WHERE a=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE p SET a=a WHERE a=1	OK 0 0 0 'Rows matched: 1  Changed: 0  Warnings: 0'
+1: UPDATE IGNORE p SET a=a+100	OK 0 0 3 'Rows matched: 3  Changed: 0  Warnings: 3'
+1: SHOW WARNINGS	('Warning','1451','Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')('Warning','1451','Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')('Warning','1451','Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))')
+1: UPDATE c SET pa=77 WHERE id=1	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: UPDATE c SET pa=3 WHERE id=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE c SET pa=NULL WHERE id=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE IGNORE c SET pa=77 WHERE id=2	OK 0 0 1 'Rows matched: 1  Changed: 0  Warnings: 1'
+1: REPLACE INTO p VALUES (2,1,'z')	OK 2 0 0 ''
+1: REPLACE INTO c VALUES (1,55)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: REPLACE INTO c VALUES (1,2)	OK 2 1 0 ''
+1: INSERT INTO p VALUES (2,1,'z') ON DUPLICATE KEY UPDATE a=50	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: INSERT INTO p VALUES (2,1,'z') ON DUPLICATE KEY UPDATE b=50	OK 2 0 0 ''
+1: INSERT INTO c VALUES (1,2) ON DUPLICATE KEY UPDATE pa=51	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: INSERT INTO c (pa) SELECT a+1 FROM p	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: SELECT * FROM c	('3',NULL)('1','2')('2','2')('8','2')('7','3')
+1: SELECT * FROM p	('1','100','a')('2','50','z')('3','30','c')
+1: SET foreign_key_checks=0	OK 0 0 0 ''
+1: INSERT INTO c (pa) VALUES (99)	OK 1 10 0 ''
+1: DELETE FROM p WHERE a=2	OK 1 0 0 ''
+1: SET foreign_key_checks=1	OK 0 0 0 ''
+1: SELECT * FROM c	('3',NULL)('1','2')('2','2')('8','2')('7','3')('10','99')
+1: UPDATE c SET pa=98 WHERE pa=99	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `fk1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: UPDATE c SET id=id+100 WHERE pa=99	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT * FROM c	('3',NULL)('1','2')('2','2')('8','2')('7','3')('110','99')
+1: TRUNCATE TABLE p	1701 'Cannot truncate a table referenced in a foreign key constraint (`innodb_s`.`c`, CONSTRAINT `fk1`)'
+1: DROP TABLE p	3730 'Cannot drop table 'p' referenced by a foreign key constraint 'fk1' on table 'c'.'
 == cascades
-1: DROP TABLE IF EXISTS c, c2
-1: CREATE TABLE c2 (id INT PRIMARY KEY, pa INT, pv VARCHAR(10), KEY(pa), KEY(pv), FOREIGN KEY (pa) REFERENCES p (a) ON DELETE CASCADE ON UPDATE CASCADE, FOREIGN KEY (pv) REFERENCES p (v) ON DELETE SET NULL ON UPDATE SET NULL)
-1: INSERT INTO p VALUES (1,1,'a'),(2,2,'b'),(5,5,'e') ON DUPLICATE KEY UPDATE b=p.b
-1: SELECT * FROM p
-1: INSERT INTO c2 VALUES (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,NULL),(5,5,'e'),(6,NULL,'e')
-1: UPDATE p SET a=11 WHERE a=1
-1: SELECT * FROM c2
-1: UPDATE p SET v='ee' WHERE a=5
-1: SELECT * FROM c2
-1: DELETE FROM p WHERE a=11
-1: SELECT * FROM c2
-1: SELECT ROW_COUNT()
-1: DELETE FROM p WHERE a IN (2,3)
-1: SELECT * FROM c2
-1: SELECT * FROM p
+1: DROP TABLE IF EXISTS c, c2	OK 0 0 1 ''
+1: CREATE TABLE c2 (id INT PRIMARY KEY, pa INT, pv VARCHAR(10), KEY(pa), KEY(pv), FOREIGN KEY (pa) REFERENCES p (a) ON DELETE CASCADE ON UPDATE CASCADE, FOREIGN KEY (pv) REFERENCES p (v) ON DELETE SET NULL ON UPDATE SET NULL)	OK 0 0 0 ''
+1: INSERT INTO p VALUES (1,1,'a'),(2,2,'b'),(5,5,'e') ON DUPLICATE KEY UPDATE b=p.b	OK 2 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM p	('1','100','a')('2','2','b')('3','30','c')('5','5','e')
+1: INSERT INTO c2 VALUES (1,1,'a'),(2,1,'b'),(3,2,'c'),(4,2,NULL),(5,5,'e'),(6,NULL,'e')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: UPDATE p SET a=11 WHERE a=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT * FROM c2	('1','11','a')('2','11','b')('3','2','c')('4','2',NULL)('5','5','e')('6',NULL,'e')
+1: UPDATE p SET v='ee' WHERE a=5	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT * FROM c2	('1','11','a')('2','11','b')('3','2','c')('4','2',NULL)('5','5',NULL)('6',NULL,NULL)
+1: DELETE FROM p WHERE a=11	OK 1 0 0 ''
+1: SELECT * FROM c2	('3','2','c')('4','2',NULL)('5','5',NULL)('6',NULL,NULL)
+1: SELECT ROW_COUNT()	('-1')
+1: DELETE FROM p WHERE a IN (2,3)	OK 2 0 0 ''
+1: SELECT * FROM c2	('5','5',NULL)('6',NULL,NULL)
+1: SELECT * FROM p	('5','5','ee')
 == a chain of tables
-1: DROP TABLE IF EXISTS c2
-1: CREATE TABLE c3 (a INT PRIMARY KEY, FOREIGN KEY (a) REFERENCES p (a) ON DELETE CASCADE ON UPDATE CASCADE)
-1: CREATE TABLE c4 (a INT PRIMARY KEY, FOREIGN KEY (a) REFERENCES c3 (a) ON DELETE CASCADE ON UPDATE CASCADE)
-1: CREATE TABLE c5 (a INT, KEY(a), FOREIGN KEY (a) REFERENCES c4 (a) ON DELETE SET NULL)
-1: REPLACE INTO p VALUES (1,1,'1'),(2,2,'2'),(3,3,'3')
-1: INSERT INTO c3 VALUES (1),(2),(3)
-1: INSERT INTO c4 VALUES (1),(2),(3)
-1: INSERT INTO c5 VALUES (1),(2),(2)
-1: DELETE FROM p WHERE a=1
-1: SELECT * FROM c5
-1: UPDATE p SET a=33 WHERE a=3
-1: UPDATE p SET a=22 WHERE a=2
-1: SELECT * FROM c4
-1: DROP TABLE c5, c4, c3
+1: DROP TABLE IF EXISTS c2	OK 0 0 0 ''
+1: CREATE TABLE c3 (a INT PRIMARY KEY, FOREIGN KEY (a) REFERENCES p (a) ON DELETE CASCADE ON UPDATE CASCADE)	OK 0 0 0 ''
+1: CREATE TABLE c4 (a INT PRIMARY KEY, FOREIGN KEY (a) REFERENCES c3 (a) ON DELETE CASCADE ON UPDATE CASCADE)	OK 0 0 0 ''
+1: CREATE TABLE c5 (a INT, KEY(a), FOREIGN KEY (a) REFERENCES c4 (a) ON DELETE SET NULL)	OK 0 0 0 ''
+1: REPLACE INTO p VALUES (1,1,'1'),(2,2,'2'),(3,3,'3')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c3 VALUES (1),(2),(3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c4 VALUES (1),(2),(3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c5 VALUES (1),(2),(2)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: DELETE FROM p WHERE a=1	OK 1 0 0 ''
+1: SELECT * FROM c5	(NULL)('2')('2')
+1: UPDATE p SET a=33 WHERE a=3	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE p SET a=22 WHERE a=2	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c5`, CONSTRAINT `c5_ibfk_1` FOREIGN KEY (`a`) REFERENCES `c4` (`a`) ON DELETE SET NULL)'
+1: SELECT * FROM c4	('2')('33')
+1: DROP TABLE c5, c4, c3	OK 0 0 0 ''
 == a table that refers to itself
-1: DROP TABLE IF EXISTS tree
-1: CREATE TABLE tree (id INT PRIMARY KEY, up INT, KEY(up), FOREIGN KEY (up) REFERENCES tree (id) ON DELETE CASCADE)
-1: INSERT INTO tree VALUES (1,1),(2,1),(3,2),(4,3),(5,NULL)
-1: INSERT INTO tree VALUES (6,7),(7,6)
-1: INSERT INTO tree VALUES (6,6),(7,6)
-1: UPDATE tree SET id=60 WHERE id=6
-1: UPDATE tree SET up=70 WHERE id=6
-1: UPDATE tree SET up=5 WHERE id=6
-1: DELETE FROM tree WHERE id=2
-1: SELECT * FROM tree
-1: DELETE FROM tree WHERE id=1
-1: SELECT * FROM tree
-1: DELETE FROM tree
-1: INSERT INTO tree VALUES (1,NULL),(2,1),(3,2),(4,3),(5,4),(6,5),(7,6),(8,7),(9,8),(10,9),(11,10),(12,11),(13,12),(14,13),(15,14),(16,15),(17,16)
-1: DELETE FROM tree WHERE id=1
-1: DELETE FROM tree WHERE id=3
-1: SELECT COUNT(*) FROM tree
-1: DROP TABLE tree
+1: DROP TABLE IF EXISTS tree	OK 0 0 1 ''
+1: CREATE TABLE tree (id INT PRIMARY KEY, up INT, KEY(up), FOREIGN KEY (up) REFERENCES tree (id) ON DELETE CASCADE)	OK 0 0 0 ''
+1: INSERT INTO tree VALUES (1,1),(2,1),(3,2),(4,3),(5,NULL)	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: INSERT INTO tree VALUES (6,7),(7,6)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`tree`, CONSTRAINT `tree_ibfk_1` FOREIGN KEY (`up`) REFERENCES `tree` (`id`) ON DELETE CASCADE)'
+1: INSERT INTO tree VALUES (6,6),(7,6)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: UPDATE tree SET id=60 WHERE id=6	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`tree`, CONSTRAINT `tree_ibfk_1` FOREIGN KEY (`up`) REFERENCES `tree` (`id`) ON DELETE CASCADE)'
+1: UPDATE tree SET up=70 WHERE id=6	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`tree`, CONSTRAINT `tree_ibfk_1` FOREIGN KEY (`up`) REFERENCES `tree` (`id`) ON DELETE CASCADE)'
+1: UPDATE tree SET up=5 WHERE id=6	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: DELETE FROM tree WHERE id=2	OK 1 0 0 ''
+1: SELECT * FROM tree	('5',NULL)('1','1')('6','5')('7','6')
+1: DELETE FROM tree WHERE id=1	OK 1 0 0 ''
+1: SELECT * FROM tree	('5',NULL)('6','5')('7','6')
+1: DELETE FROM tree	OK 1 0 0 ''
+1: INSERT INTO tree VALUES (1,NULL),(2,1),(3,2),(4,3),(5,4),(6,5),(7,6),(8,7),(9,8),(10,9),(11,10),(12,11),(13,12),(14,13),(15,14),(16,15),(17,16)	OK 17 0 0 'Records: 17  Duplicates: 0  Warnings: 0'
+1: DELETE FROM tree WHERE id=1	3008 'Foreign key cascade delete/update exceeds max depth of 15.'
+1: DELETE FROM tree WHERE id=3	OK 1 0 0 ''
+1: SELECT COUNT(*) FROM tree	('2')
+1: DROP TABLE tree	OK 0 0 0 ''
 == types and lengths
-1: DROP TABLE IF EXISTS cc, pp
-1: CREATE TABLE pp (v VARCHAR(20) CHARACTER SET latin1, c CHAR(10) CHARACTER SET latin1, n DECIMAL(8,2), d DATETIME(3), u INT UNSIGNED, KEY(v), KEY(c), KEY(n), KEY(d), KEY(u,n))
-1: CREATE TABLE cc (v VARCHAR(5) CHARACTER SET latin1, c CHAR(12) CHARACTER SET latin1, n DECIMAL(8,2), d DATETIME(3), u INT UNSIGNED, FOREIGN KEY (v) REFERENCES pp (v) ON UPDATE CASCADE, FOREIGN KEY (c) REFERENCES pp (c) ON UPDATE CASCADE, FOREIGN KEY (n) REFERENCES pp (n) ON UPDATE CASCADE, FOREIGN KEY (d) REFERENCES pp (d) ON UPDATE CASCADE, FOREIGN KEY (u,n) REFERENCES pp (u,n) ON UPDATE CASCADE)
-1: INSERT INTO pp VALUES ('abc','xy',1.5,'2020-01-02 03:04:05.678',7)
-1: INSERT INTO cc VALUES ('ABC ','XY',1.50,'2020-01-02 03:04:05.678',7)
-1: INSERT INTO cc VALUES (NULL,NULL,1.5,NULL,8)
-1: INSERT INTO cc VALUES (NULL,NULL,NULL,NULL,8)
-1: UPDATE pp SET v='toolongvalue'
-1: UPDATE pp SET v='fits'
-1: UPDATE pp SET c='longer', n=2.25, d='2021-01-01', u=9
-1: SELECT * FROM cc
-1: DROP TABLE cc, pp
+1: DROP TABLE IF EXISTS cc, pp	OK 0 0 2 ''
+1: SET restrict_fk_on_non_standard_key=OFF	OK 0 0 1 ''
+1: CREATE TABLE pp (v VARCHAR(20) CHARACTER SET latin1, c CHAR(10) CHARACTER SET latin1, n DECIMAL(8,2), d DATETIME(3), u INT UNSIGNED, KEY(v), KEY(c), KEY(n), KEY(d), KEY(u,n))	OK 0 0 0 ''
+1: CREATE TABLE cc (v VARCHAR(5) CHARACTER SET latin1, c CHAR(12) CHARACTER SET latin1, n DECIMAL(8,2), d DATETIME(3), u INT UNSIGNED, FOREIGN KEY (v) REFERENCES pp (v) ON UPDATE CASCADE, FOREIGN KEY (c) REFERENCES pp (c) ON UPDATE CASCADE, FOREIGN KEY (n) REFERENCES pp (n) ON UPDATE CASCADE, FOREIGN KEY (d) REFERENCES pp (d) ON UPDATE CASCADE, FOREIGN KEY (u,n) REFERENCES pp (u,n) ON UPDATE CASCADE)	OK 0 0 5 ''
+1: INSERT INTO pp VALUES ('abc','xy',1.5,'2020-01-02 03:04:05.678',7)	OK 1 0 0 ''
+1: INSERT INTO cc VALUES ('ABC ','XY',1.50,'2020-01-02 03:04:05.678',7)	OK 1 0 0 ''
+1: INSERT INTO cc VALUES (NULL,NULL,1.5,NULL,8)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`cc`, CONSTRAINT `cc_ibfk_5` FOREIGN KEY (`u`, `n`) REFERENCES `pp` (`u`, `n`) ON UPDATE CASCADE)'
+1: INSERT INTO cc VALUES (NULL,NULL,NULL,NULL,8)	OK 1 0 0 ''
+1: UPDATE pp SET v='toolongvalue'	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`cc`, CONSTRAINT `cc_ibfk_1` FOREIGN KEY (`v`) REFERENCES `pp` (`v`) ON UPDATE CASCADE)'
+1: UPDATE pp SET v='fits'	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE pp SET c='longer', n=2.25, d='2021-01-01', u=9	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`cc`, CONSTRAINT `cc_ibfk_5` FOREIGN KEY (`u`, `n`) REFERENCES `pp` (`u`, `n`) ON UPDATE CASCADE)'
+1: SELECT * FROM cc	('fits','XY','1.50','2020-01-02 03:04:05.678','7')(NULL,NULL,NULL,NULL,'8')
+1: DROP TABLE cc, pp	OK 0 0 0 ''
 == locks
-1: DELETE FROM p
-1: CREATE TABLE c (id INT PRIMARY KEY, pa INT, KEY(pa), FOREIGN KEY (pa) REFERENCES p (a) ON DELETE CASCADE)
-1: INSERT INTO p VALUES (1,1,'a'),(2,2,'b'),(3,3,'c')
-1: INSERT INTO c VALUES (1,1),(2,2)
-1: BEGIN
-1: INSERT INTO c VALUES (3,3)
-2: SET innodb_lock_wait_timeout=1
-2: DELETE FROM p WHERE a=3
-2: UPDATE p SET b=5 WHERE a=3
-2: UPDATE p SET b=5 WHERE a=2
-1: COMMIT
-1: BEGIN
-1: DELETE FROM p WHERE a=3
-2: INSERT INTO c VALUES (4,3)
-2: INSERT INTO c VALUES (4,2)
-2> INSERT INTO c VALUES (5,3)
-1: ROLLBACK
-2<
-1: BEGIN
-1: DELETE FROM p WHERE a=1
-1: SELECT * FROM c
-1: ROLLBACK
-1: SELECT * FROM c
+1: DELETE FROM p	OK 3 0 0 ''
+1: CREATE TABLE c (id INT PRIMARY KEY, pa INT, KEY(pa), FOREIGN KEY (pa) REFERENCES p (a) ON DELETE CASCADE)	OK 0 0 0 ''
+1: INSERT INTO p VALUES (1,1,'a'),(2,2,'b'),(3,3,'c')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c VALUES (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO c VALUES (3,3)	OK 1 0 0 ''
+2: SET innodb_lock_wait_timeout=1	OK 0 0 0 ''
+2: DELETE FROM p WHERE a=3	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: UPDATE p SET b=5 WHERE a=3	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: UPDATE p SET b=5 WHERE a=2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: COMMIT	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM p WHERE a=3	OK 1 0 0 ''
+2: INSERT INTO c VALUES (4,3)	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: INSERT INTO c VALUES (4,2)	1205 'Lock wait timeout exceeded; try restarting transaction'
+2> INSERT INTO c VALUES (5,3)	waits
+1: ROLLBACK	OK 0 0 0 ''
+2<	OK 1 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM p WHERE a=1	OK 1 0 0 ''
+1: SELECT * FROM c	('2','2')('3','3')('5','3')
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT * FROM c	('1','1')('2','2')('3','3')('5','3')
 == lock tables
-1: LOCK TABLES p WRITE
-1: DELETE FROM p WHERE a=1
-2> SELECT * FROM c
-1: UNLOCK TABLES
-2<
-1: LOCK TABLES c WRITE
-1: INSERT INTO c VALUES (10,2)
-1: INSERT INTO c VALUES (11,20)
-2> UPDATE p SET b=6 WHERE a=2
-1: UNLOCK TABLES
-2<
+1: LOCK TABLES p WRITE	OK 0 0 0 ''
+1: DELETE FROM p WHERE a=1	OK 1 0 0 ''
+2> SELECT * FROM c	waits
+1: UNLOCK TABLES	OK 0 0 0 ''
+2<	('2','2')('3','3')('5','3')
+1: LOCK TABLES c WRITE	OK 0 0 0 ''
+1: INSERT INTO c VALUES (10,2)	OK 1 0 0 ''
+1: INSERT INTO c VALUES (11,20)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `c_ibfk_1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`) ON DELETE CASCADE)'
+2> UPDATE p SET b=6 WHERE a=2	waits
+1: UNLOCK TABLES	OK 0 0 0 ''
+2<	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
 == triggers and cascades
-1: DROP TABLE IF EXISTS lg
-1: CREATE TABLE lg (t VARCHAR(50))
-1: CREATE TRIGGER c_bd BEFORE DELETE ON c FOR EACH ROW INSERT INTO lg VALUES (CONCAT('c deleted ', OLD.id))
-1: DELETE FROM p WHERE a=2
-1: SELECT * FROM lg
-1: SELECT * FROM c
-1: SET enable_cascade_triggers=1
-1: DELETE FROM p WHERE a=3
-1: SELECT * FROM lg
-1: SELECT * FROM c
-1: DROP TABLE lg, c
+1: DROP TABLE IF EXISTS lg	OK 0 0 1 ''
+1: CREATE TABLE lg (t VARCHAR(50))	OK 0 0 0 ''
+1: CREATE TRIGGER c_bd BEFORE DELETE ON c FOR EACH ROW INSERT INTO lg VALUES (CONCAT('c deleted ', OLD.id))	OK 0 0 0 ''
+1: DELETE FROM p WHERE a=2	OK 1 0 0 ''
+1: SELECT * FROM lg	no rows
+1: SELECT * FROM c	('3','3')('5','3')
+1: SET enable_cascade_triggers=1	OK 0 0 1 ''
+1: DELETE FROM p WHERE a=3	OK 1 0 0 ''
+1: SELECT * FROM lg	('c deleted 3')('c deleted 5')
+1: SELECT * FROM c	no rows
+1: DROP TABLE lg, c	OK 0 0 0 ''
 == ddl with rows
-1: CREATE TABLE c (id INT PRIMARY KEY, pa INT)
-1: INSERT INTO c VALUES (1,1),(2,2)
-1: REPLACE INTO p VALUES (1,1,'a')
-1: DELETE FROM c WHERE id=2
-1: ALTER TABLE c ADD FOREIGN KEY (pa) REFERENCES p (a)
-1: INSERT INTO c VALUES (3,3)
-1: ALTER TABLE c ADD COLUMN x INT, ALGORITHM=COPY
-1: INSERT INTO c VALUES (3,3,3)
-1: DELETE FROM p WHERE a=1
-1: ALTER TABLE p ADD COLUMN y INT, ALGORITHM=COPY
-1: DELETE FROM p WHERE a=1
-1: ALTER TABLE c DROP FOREIGN KEY c_ibfk_1
-1: INSERT INTO c VALUES (3,3,3)
-1: DELETE FROM p WHERE a=1
-1: DROP TABLE c, p
+1: CREATE TABLE c (id INT PRIMARY KEY, pa INT)	OK 0 0 0 ''
+1: INSERT INTO c VALUES (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: REPLACE INTO p VALUES (1,1,'a')	OK 1 0 0 ''
+1: DELETE FROM c WHERE id=2	OK 1 0 0 ''
+1: ALTER TABLE c ADD FOREIGN KEY (pa) REFERENCES p (a)	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c VALUES (3,3)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `c_ibfk_1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: ALTER TABLE c ADD COLUMN x INT, ALGORITHM=COPY	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c VALUES (3,3,3)	1452 'Cannot add or update a child row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `c_ibfk_1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: DELETE FROM p WHERE a=1	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `c_ibfk_1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: ALTER TABLE p ADD COLUMN y INT, ALGORITHM=COPY	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: DELETE FROM p WHERE a=1	1451 'Cannot delete or update a parent row: a foreign key constraint fails (`innodb_s`.`c`, CONSTRAINT `c_ibfk_1` FOREIGN KEY (`pa`) REFERENCES `p` (`a`))'
+1: ALTER TABLE c DROP FOREIGN KEY c_ibfk_1	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c VALUES (3,3,3)	OK 1 0 0 ''
+1: DELETE FROM p WHERE a=1	OK 1 0 0 ''
+1: DROP TABLE c, p	OK 0 0 0 ''
 == generated columns and multi table
-1: CREATE TABLE p (a INT PRIMARY KEY, b INT)
-1: CREATE TABLE c (id INT PRIMARY KEY, pa INT, g INT AS (pa*2) STORED, h INT AS (pa*3), FOREIGN KEY (pa) REFERENCES p (a) ON UPDATE CASCADE ON DELETE CASCADE)
-1: INSERT INTO p VALUES (1,1),(2,2),(3,3)
-1: INSERT INTO c (id,pa) VALUES (1,1),(2,2)
-1: UPDATE p SET a=a+10 ORDER BY a DESC
-1: SELECT * FROM c
-1: UPDATE p JOIN c ON p.a=c.pa SET p.a=p.a+100
-1: SELECT * FROM c
-1: DELETE p, c FROM p JOIN c ON p.a=c.pa WHERE p.b=1
-1: SELECT * FROM c
-1: SELECT * FROM p
-1: DROP TABLE c, p
+1: CREATE TABLE p (a INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: CREATE TABLE c (id INT PRIMARY KEY, pa INT, g INT AS (pa*2) STORED, h INT AS (pa*3), FOREIGN KEY (pa) REFERENCES p (a) ON UPDATE CASCADE ON DELETE CASCADE)	1215 'Cannot add foreign key constraint'
+1: CREATE TABLE c (id INT PRIMARY KEY, pa INT, g INT AS (pa*2), h INT AS (pa*3), FOREIGN KEY (pa) REFERENCES p (a) ON UPDATE CASCADE ON DELETE CASCADE)	OK 0 0 0 ''
+1: INSERT INTO p VALUES (1,1),(2,2),(3,3)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO c (id,pa) VALUES (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: UPDATE p SET a=a+10 ORDER BY a DESC	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+1: SELECT * FROM c	('1','11','22','33')('2','12','24','36')
+1: UPDATE p JOIN c ON p.a=c.pa SET p.a=p.a+100	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: SELECT * FROM c	('1','111','222','333')('2','112','224','336')
+1: DELETE p, c FROM p JOIN c ON p.a=c.pa WHERE p.b=1	OK 1 0 0 ''
+1: SELECT * FROM c	('2','112','224','336')
+1: SELECT * FROM p	('13','3')('112','2')
+1: DROP TABLE c, p	OK 0 0 0 ''
 == one phase and two
-1: CREATE TABLE x (a INT PRIMARY KEY, b INT)
-1: XA START 'a'
-1: INSERT INTO x VALUES (1,1)
-1: COMMIT
-1: XA PREPARE 'a'
-1: XA START 'b'
-1: XA END 'b'
-1: XA END 'a'
-1: SELECT * FROM x
-1: XA COMMIT 'a' ONE PHASE
-1: SELECT * FROM x
-1: XA START 'g','b',7
-1: INSERT INTO x VALUES (2,2)
-1: XA END 'g','b',7
-1: XA PREPARE 'g','b',7
-1: SELECT * FROM x
-1: XA RECOVER
-1: XA RECOVER CONVERT XID
-2: SET innodb_lock_wait_timeout=1
-2: INSERT INTO x VALUES (2,3)
-2: XA START 'g','b',7
-2: XA COMMIT 'nosuch'
-2: XA COMMIT 'g','b',7
-2: SELECT * FROM x
-1: XA RECOVER
+1: CREATE TABLE x (a INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: XA START 'a'	OK 0 0 0 ''
+1: INSERT INTO x VALUES (1,1)	OK 1 0 0 ''
+1: COMMIT	1399 'XAER_RMFAIL: The command cannot be executed when global transaction is in the  ACTIVE state'
+1: XA PREPARE 'a'	1399 'XAER_RMFAIL: The command cannot be executed when global transaction is in the  ACTIVE state'
+1: XA START 'b'	1399 'XAER_RMFAIL: The command cannot be executed when global transaction is in the  ACTIVE state'
+1: XA END 'b'	1397 'XAER_NOTA: Unknown XID'
+1: XA END 'a'	OK 0 0 0 ''
+1: SELECT * FROM x	1399 'XAER_RMFAIL: The command cannot be executed when global transaction is in the  IDLE state'
+1: XA COMMIT 'a' ONE PHASE	OK 0 0 0 ''
+1: SELECT * FROM x	('1','1')
+1: XA START 'g','b',7	OK 0 0 0 ''
+1: INSERT INTO x VALUES (2,2)	OK 1 0 0 ''
+1: XA END 'g','b',7	OK 0 0 0 ''
+1: XA PREPARE 'g','b',7	OK 0 0 0 ''
+1: SELECT * FROM x	('1','1')
+1: XA RECOVER	('7','1','1','gb')
+1: XA RECOVER CONVERT XID	('7','1','1','0x6762')
+2: SET innodb_lock_wait_timeout=1	OK 0 0 0 ''
+2: INSERT INTO x VALUES (2,3)	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: XA START 'g','b',7	1440 'XAER_DUPID: The XID already exists'
+2: XA COMMIT 'nosuch'	1397 'XAER_NOTA: Unknown XID'
+2: XA COMMIT 'g','b',7	OK 0 0 0 ''
+2: SELECT * FROM x	('1','1')('2','2')
+1: XA RECOVER	no rows
 == rollback
-1: XA BEGIN 'r'
-1: UPDATE x SET b=9
-1: XA ROLLBACK 'r'
-1: XA END 'r'
-1: XA ROLLBACK 'r'
-1: XA START 'r'
-1: UPDATE x SET b=9
-1: XA END 'r'
-1: XA START 'r' RESUME
-1: UPDATE x SET b=10 WHERE a=1
-1: XA END 'r'
-1: XA PREPARE 'r'
-1: SELECT * FROM x
-2: XA ROLLBACK 'r'
-1: SELECT * FROM x
-1: XA START 'e'
-1: XA END 'e'
-1: XA PREPARE 'e'
-1: XA COMMIT 'e'
+1: XA BEGIN 'r'	OK 0 0 0 ''
+1: UPDATE x SET b=9	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: XA ROLLBACK 'r'	1399 'XAER_RMFAIL: The command cannot be executed when global transaction is in the  ACTIVE state'
+1: XA END 'r'	OK 0 0 0 ''
+1: XA ROLLBACK 'r'	OK 0 0 0 ''
+1: XA START 'r'	OK 0 0 0 ''
+1: UPDATE x SET b=9	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: XA END 'r'	OK 0 0 0 ''
+1: XA START 'r' RESUME	OK 0 0 0 ''
+1: UPDATE x SET b=10 WHERE a=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: XA END 'r'	OK 0 0 0 ''
+1: XA PREPARE 'r'	OK 0 0 0 ''
+1: SELECT * FROM x	('1','1')('2','2')
+2: XA ROLLBACK 'r'	OK 0 0 0 ''
+1: SELECT * FROM x	('1','1')('2','2')
+1: XA START 'e'	OK 0 0 0 ''
+1: XA END 'e'	OK 0 0 0 ''
+1: XA PREPARE 'e'	OK 0 0 0 ''
+1: XA COMMIT 'e'	OK 0 0 0 ''
 == deadlock inside
-1: XA START 'd1'
-1: UPDATE x SET b=1 WHERE a=1
-2: BEGIN
-2: UPDATE x SET b=2 WHERE a=2
-2: INSERT INTO x VALUES (7,7),(8,8)
-1> UPDATE x SET b=1 WHERE a=2
-2> UPDATE x SET b=2 WHERE a=1
-1<
-2: ROLLBACK
-1: SELECT * FROM x
-1: XA END 'd1'
-1: XA ROLLBACK 'd1'
-1: BEGIN
-1: XA START 'z'
-1: COMMIT
-1: DROP TABLE x
+1: XA START 'd1'	OK 0 0 0 ''
+1: UPDATE x SET b=1 WHERE a=1	OK 0 0 0 'Rows matched: 1  Changed: 0  Warnings: 0'
+2: BEGIN	OK 0 0 0 ''
+2: UPDATE x SET b=2 WHERE a=2	OK 0 0 0 'Rows matched: 1  Changed: 0  Warnings: 0'
+2: INSERT INTO x VALUES (7,7),(8,8)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1> UPDATE x SET b=1 WHERE a=2	waits
+2> UPDATE x SET b=2 WHERE a=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1<	1213 'Deadlock found when trying to get lock; try restarting transaction'
+2: ROLLBACK	OK 0 0 0 ''
+1: SELECT * FROM x	1614 'XA_RBDEADLOCK: Transaction branch was rolled back: deadlock was detected'
+1: XA END 'd1'	1614 'XA_RBDEADLOCK: Transaction branch was rolled back: deadlock was detected'
+1: XA ROLLBACK 'd1'	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: XA START 'z'	1400 'XAER_OUTSIDE: Some work is done outside global transaction'
+1: COMMIT	OK 0 0 0 ''
+1: DROP TABLE x	OK 0 0 0 ''
 == in place, at once, and with a copy
-1: CREATE TABLE a (i INT PRIMARY KEY, v VARCHAR(20), w INT)
-1: INSERT INTO a VALUES (1,'x',10),(2,'y',20),(3,'x',30),(4,NULL,40)
-1: ALTER TABLE a ADD INDEX (v)
-1: SELECT i FROM a FORCE INDEX (v) WHERE v='x'
-1: ALTER TABLE a ADD UNIQUE INDEX uv (v)
-1: ALTER TABLE a ADD UNIQUE INDEX uw (w), DROP INDEX v, ALGORITHM=INPLACE
-1: SHOW CREATE TABLE a
-1: INSERT INTO a VALUES (5,'z',10)
-1: ALTER TABLE a RENAME INDEX uw TO u2, ALGORITHM=INPLACE
-1: INSERT INTO a VALUES (5,'z',10)
-1: ALTER TABLE a ADD COLUMN n INT DEFAULT 7
-1: SELECT * FROM a
-1: INSERT INTO a (i,v,w) VALUES (6,'six',60)
-1: UPDATE a SET n=8 WHERE i=1
-1: SELECT * FROM a
-1: ALTER TABLE a ADD COLUMN t TEXT, ADD COLUMN d DATETIME DEFAULT '2020-01-01 10:00:00' FIRST, ADD COLUMN e DECIMAL(10,3) NOT NULL DEFAULT 1.5 AFTER v
-1: SELECT * FROM a
-1: INSERT INTO a (i,v,w,t) VALUES (7,'seven',70,'text')
-1: DELETE FROM a WHERE i=2
-1: ALTER TABLE a DROP COLUMN v, ALGORITHM=INSTANT
-1: SELECT * FROM a
-1: SHOW CREATE TABLE a
-1: INSERT INTO a (i,w,t) VALUES (8,80,REPEAT('a',9000))
-1: UPDATE a SET t=REPEAT('b',20000), e=2 WHERE i=1
-1: SELECT i,d,e,w,n,LENGTH(t) FROM a
-1: ALTER TABLE a ADD COLUMN v VARCHAR(5) CHARACTER SET latin1 DEFAULT 'again', DROP COLUMN n
-1: SELECT i,d,e,w,v,LENGTH(t) FROM a
-1: ALTER TABLE a RENAME COLUMN w TO ww
-1: SELECT ww, i FROM a WHERE ww=30
-1: ALTER TABLE a ADD COLUMN vg INT AS (ww+1), ALGORITHM=INSTANT
-1: SELECT i, vg FROM a
-1: ALTER TABLE a DROP COLUMN vg, ALGORITHM=INSTANT
-1: ALTER TABLE a MODIFY e DECIMAL(12,3)
-1: ALTER TABLE a MODIFY e DECIMAL(12,4), ALGORITHM=INPLACE
-1: ALTER TABLE a MODIFY e DECIMAL(12,4), ALGORITHM=INSTANT
-1: ALTER TABLE a MODIFY v VARCHAR(50) CHARACTER SET latin1
-1: ALTER TABLE a MODIFY v VARCHAR(50) CHARACTER SET latin1 DEFAULT 'q', ALGORITHM=INSTANT
-1: ALTER TABLE a ADD INDEX (v), LOCK=NONE
-1: ALTER TABLE a ADD FOREIGN KEY (v) REFERENCES b (v), ALGORITHM=INPLACE
-1: ALTER TABLE a DROP PRIMARY KEY, ALGORITHM=INPLACE
-1: ALTER TABLE a DROP PRIMARY KEY, ADD PRIMARY KEY (i,ww)
-1: ALTER TABLE a ENGINE=InnoDB
-1: ALTER TABLE a FORCE, ALGORITHM=INSTANT
-1: ALTER TABLE a COMMENT='hello', ALGORITHM=INPLACE
-1: ALTER TABLE a COMMENT='hello', ALGORITHM=INSTANT
-1: ALTER TABLE a AUTO_INCREMENT=100
-1: ALTER TABLE a CONVERT TO CHARACTER SET utf8mb4, ALGORITHM=INPLACE
-1: ALTER TABLE a CONVERT TO CHARACTER SET utf8mb4, LOCK=NONE
-1: ALTER TABLE a ALGORITHM=COPY, LOCK=NONE, ADD COLUMN zz INT
-1: ALTER TABLE a ALTER COLUMN ww SET DEFAULT 99, ALGORITHM=INSTANT
-1: ALTER TABLE a RENAME TO b, ADD INDEX nw (ww)
-1: SELECT i FROM b FORCE INDEX (nw) WHERE ww>30
-1: SHOW CREATE TABLE b
-1: CREATE TABLE np (a INT, b INT)
-1: INSERT INTO np VALUES (1,2),(3,4),(1,2)
-1: ALTER TABLE np ADD INDEX (a)
-1: SELECT * FROM np FORCE INDEX (a) WHERE a=1
-1: ALTER TABLE np ADD COLUMN c INT FIRST
-1: SELECT * FROM np
-1: ALTER TABLE np DROP COLUMN a
-1: SELECT * FROM np
-1: ALTER TABLE np ADD PRIMARY KEY (b)
-1: CREATE TABLE em (a INT)
-1: ALTER TABLE em ADD COLUMN b INT
-1: INSERT INTO em VALUES (1,1)
-1: ALTER TABLE em ADD COLUMN c INT NOT NULL
-1: SELECT * FROM em
-1: ALTER TABLE em MODIFY a INT NOT NULL
-1: DROP TABLE b, np, em
+1: CREATE TABLE a (i INT PRIMARY KEY, v VARCHAR(20), w INT)	OK 0 0 0 ''
+1: INSERT INTO a VALUES (1,'x',10),(2,'y',20),(3,'x',30),(4,NULL,40)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a ADD INDEX (v)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT i FROM a FORCE INDEX (v) WHERE v='x'	('1')('3')
+1: ALTER TABLE a ADD UNIQUE INDEX uv (v)	1062 'Duplicate entry 'x' for key 'a.uv''
+1: ALTER TABLE a ADD UNIQUE INDEX uw (w), DROP INDEX v, ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE a	('a','CREATE TABLE `a` (\n  `i` int NOT NULL,\n  `v` varchar(20) DEFAULT NULL,\n  `w` int DEFAULT NULL,\n  PRIMARY KEY (`i`),\n  UNIQUE KEY `uw` (`w`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: INSERT INTO a VALUES (5,'z',10)	1062 'Duplicate entry '10' for key 'a.uw''
+1: ALTER TABLE a RENAME INDEX uw TO u2, ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO a VALUES (5,'z',10)	1062 'Duplicate entry '10' for key 'a.u2''
+1: ALTER TABLE a ADD COLUMN n INT DEFAULT 7	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM a	('1','x','10','7')('2','y','20','7')('3','x','30','7')('4',NULL,'40','7')
+1: INSERT INTO a (i,v,w) VALUES (6,'six',60)	OK 1 0 0 ''
+1: UPDATE a SET n=8 WHERE i=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT * FROM a	('1','x','10','8')('2','y','20','7')('3','x','30','7')('4',NULL,'40','7')('6','six','60','7')
+1: ALTER TABLE a ADD COLUMN t TEXT, ADD COLUMN d DATETIME DEFAULT '2020-01-01 10:00:00' FIRST, ADD COLUMN e DECIMAL(10,3) NOT NULL DEFAULT 1.5 AFTER v	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM a	('2020-01-01 10:00:00','1','x','1.500','10','8',NULL)('2020-01-01 10:00:00','2','y','1.500','20','7',NULL)('2020-01-01 10:00:00','3','x','1.500','30','7',NULL)('2020-01-01 10:00:00','4',NULL,'1.500','40','7',NULL)('2020-01-01 10:00:00','6','six','1.500','60','7',NULL)
+1: INSERT INTO a (i,v,w,t) VALUES (7,'seven',70,'text')	OK 1 0 0 ''
+1: DELETE FROM a WHERE i=2	OK 1 0 0 ''
+1: ALTER TABLE a DROP COLUMN v, ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM a	('2020-01-01 10:00:00','1','1.500','10','8',NULL)('2020-01-01 10:00:00','3','1.500','30','7',NULL)('2020-01-01 10:00:00','4','1.500','40','7',NULL)('2020-01-01 10:00:00','6','1.500','60','7',NULL)('2020-01-01 10:00:00','7','1.500','70','7','text')
+1: SHOW CREATE TABLE a	('a','CREATE TABLE `a` (\n  `d` datetime DEFAULT '2020-01-01 10:00:00',\n  `i` int NOT NULL,\n  `e` decimal(10,3) NOT NULL DEFAULT '1.500',\n  `w` int DEFAULT NULL,\n  `n` int DEFAULT '7',\n  `t` text,\n  PRIMARY KEY (`i`),\n  UNIQUE KEY `u2` (`w`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: INSERT INTO a (i,w,t) VALUES (8,80,REPEAT('a',9000))	OK 1 0 0 ''
+1: UPDATE a SET t=REPEAT('b',20000), e=2 WHERE i=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT i,d,e,w,n,LENGTH(t) FROM a	('1','2020-01-01 10:00:00','2.000','10','8','20000')('3','2020-01-01 10:00:00','1.500','30','7',NULL)('4','2020-01-01 10:00:00','1.500','40','7',NULL)('6','2020-01-01 10:00:00','1.500','60','7',NULL)('7','2020-01-01 10:00:00','1.500','70','7','4')('8','2020-01-01 10:00:00','1.500','80','7','9000')
+1: ALTER TABLE a ADD COLUMN v VARCHAR(5) CHARACTER SET latin1 DEFAULT 'again', DROP COLUMN n	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT i,d,e,w,v,LENGTH(t) FROM a	('1','2020-01-01 10:00:00','2.000','10','again','20000')('3','2020-01-01 10:00:00','1.500','30','again',NULL)('4','2020-01-01 10:00:00','1.500','40','again',NULL)('6','2020-01-01 10:00:00','1.500','60','again',NULL)('7','2020-01-01 10:00:00','1.500','70','again','4')('8','2020-01-01 10:00:00','1.500','80','again','9000')
+1: ALTER TABLE a RENAME COLUMN w TO ww	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT ww, i FROM a WHERE ww=30	('30','3')
+1: ALTER TABLE a ADD COLUMN vg INT AS (ww+1), ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT i, vg FROM a	('1','11')('3','31')('4','41')('6','61')('7','71')('8','81')
+1: ALTER TABLE a DROP COLUMN vg, ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a MODIFY e DECIMAL(12,3)	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a MODIFY e DECIMAL(12,4), ALGORITHM=INPLACE	1846 'ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.'
+1: ALTER TABLE a MODIFY e DECIMAL(12,4), ALGORITHM=INSTANT	1846 'ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.'
+1: ALTER TABLE a MODIFY v VARCHAR(50) CHARACTER SET latin1	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a MODIFY v VARCHAR(50) CHARACTER SET latin1 DEFAULT 'q', ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a ADD INDEX (v), LOCK=NONE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a ADD FOREIGN KEY (v) REFERENCES b (v), ALGORITHM=INPLACE	1824 'Failed to open the referenced table 'b''
+1: ALTER TABLE a DROP PRIMARY KEY, ALGORITHM=INPLACE	1846 'ALGORITHM=INPLACE is not supported. Reason: Dropping a primary key is not allowed without also adding a new primary key. Try ALGORITHM=COPY.'
+1: ALTER TABLE a DROP PRIMARY KEY, ADD PRIMARY KEY (i,ww)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a ENGINE=InnoDB	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a FORCE, ALGORITHM=INSTANT	1845 'ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE.'
+1: ALTER TABLE a COMMENT='hello', ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a COMMENT='hello', ALGORITHM=INSTANT	1845 'ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE.'
+1: ALTER TABLE a AUTO_INCREMENT=100	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a CONVERT TO CHARACTER SET utf8mb4, ALGORITHM=INPLACE	1846 'ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.'
+1: ALTER TABLE a CONVERT TO CHARACTER SET utf8mb4, LOCK=NONE	1846 'LOCK=NONE is not supported. Reason: Cannot change column type INPLACE. Try LOCK=SHARED.'
+1: ALTER TABLE a ALGORITHM=COPY, LOCK=NONE, ADD COLUMN zz INT	1846 'LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED.'
+1: ALTER TABLE a ALTER COLUMN ww SET DEFAULT 99, ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE a RENAME TO b, ADD INDEX nw (ww)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT i FROM b FORCE INDEX (nw) WHERE ww>30	('4')('6')('7')('8')
+1: SHOW CREATE TABLE b	('b','CREATE TABLE `b` (\n  `d` datetime DEFAULT '2020-01-01 10:00:00',\n  `i` int NOT NULL,\n  `e` decimal(12,3) DEFAULT NULL,\n  `ww` int NOT NULL DEFAULT '99',\n  `t` text,\n  `v` varchar(50) CHARACTER SET latin1 COLLATE latin1_swedish_ci DEFAULT 'q',\n  PRIMARY KEY (`i`,`ww`),\n  UNIQUE KEY `u2` (`ww`),\n  KEY `v` (`v`),\n  KEY `nw` (`ww`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='hello'')
+1: CREATE TABLE np (a INT, b INT)	OK 0 0 0 ''
+1: INSERT INTO np VALUES (1,2),(3,4),(1,2)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE np ADD INDEX (a)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM np FORCE INDEX (a) WHERE a=1	('1','2')('1','2')
+1: ALTER TABLE np ADD COLUMN c INT FIRST	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM np	(NULL,'1','2')(NULL,'3','4')(NULL,'1','2')
+1: ALTER TABLE np DROP COLUMN a	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM np	(NULL,'2')(NULL,'4')(NULL,'2')
+1: ALTER TABLE np ADD PRIMARY KEY (b)	1062 'Duplicate entry '2' for key 'np.PRIMARY''
+1: CREATE TABLE em (a INT)	OK 0 0 0 ''
+1: ALTER TABLE em ADD COLUMN b INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO em VALUES (1,1)	OK 1 0 0 ''
+1: ALTER TABLE em ADD COLUMN c INT NOT NULL	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM em	('1','1','0')
+1: ALTER TABLE em MODIFY a INT NOT NULL	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: DROP TABLE b, np, em	OK 0 0 0 ''
 == a unique index as the new clustered index
 1: DROP TABLE IF EXISTS uq, uc, ud	OK 0 0 3 ''
 1: CREATE TABLE uq (a INT NOT NULL, b INT)	OK 0 0 0 ''
@@ -799,3 +801,66 @@
 1: SELECT CONCAT(a,'') p, CONCAT(b,'') q, SUM(c) FROM lg GROUP BY p, q ORDER BY p, q	(NULL,'z','9')('x','y','3')('x','z','3')
 1: SELECT a, b, COUNT(DISTINCT c) FROM lg GROUP BY a, b ORDER BY a, b	(NULL,'z','2')('x','y','2')('x','z','1')
 1: DROP TABLE lg	OK 0 0 0 ''
+== keys on virtual columns
+1: CREATE TABLE vc (a INT PRIMARY KEY, b INT, c VARCHAR(20), v INT AS (b*2) VIRTUAL, w VARCHAR(30) AS (CONCAT(c,'-',b)) VIRTUAL, KEY(v), UNIQUE KEY uw(w), KEY wp(w(3),a), KEY vb(v DESC,b))	OK 0 0 0 ''
+1: INSERT INTO vc (a,b,c) VALUES (1,10,'x'),(2,20,'y'),(3,NULL,'z'),(4,40,NULL),(5,5,'x')	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: INSERT INTO vc (a,b,c) VALUES (6,10,'x')	1062 'Duplicate entry 'x-10' for key 'vc.uw''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT v,a FROM vc FORCE INDEX(v) ORDER BY v,a	(NULL,'3')('10','5')('20','1')('40','2')('80','4')
+2: UPDATE vc SET b=b+1 WHERE a<=2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+2: DELETE FROM vc WHERE a=5	OK 1 0 0 ''
+2: UPDATE vc SET a=14 WHERE v=80	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT v,a FROM vc FORCE INDEX(v) ORDER BY v,a	(NULL,'3')('10','5')('20','1')('40','2')('80','4')
+1: SELECT w FROM vc FORCE INDEX(uw) WHERE w LIKE 'x-%' ORDER BY w	('x-10')('x-5')
+1: COMMIT	OK 0 0 0 ''
+1: SELECT v,a FROM vc FORCE INDEX(v) ORDER BY v,a	(NULL,'3')('22','1')('42','2')('80','14')
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO vc (a,b,c) VALUES (20,7,'s')	OK 1 0 0 ''
+1: UPDATE vc SET b=100 WHERE a=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: DELETE FROM vc WHERE a=2	OK 1 0 0 ''
+2: SELECT v,a FROM vc FORCE INDEX(vb) ORDER BY v,a	(NULL,'3')('22','1')('42','2')('80','14')
+1: SELECT v,a FROM vc FORCE INDEX(vb) ORDER BY v,a	(NULL,'3')('14','20')('80','14')('200','1')
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT v,b FROM vc FORCE INDEX(vb) ORDER BY v DESC	('80','40')('42','21')('22','11')(NULL,NULL)
+1: SELECT w,a FROM vc FORCE INDEX(uw) ORDER BY w,a	(NULL,'3')(NULL,'14')('x-11','1')('y-21','2')
+1: REPLACE INTO vc (a,b,c) VALUES (99,11,'x')	OK 2 0 0 ''
+1: INSERT INTO vc (a,b,c) VALUES (98,11,'x') ON DUPLICATE KEY UPDATE b=12	OK 2 0 0 ''
+1: SELECT * FROM vc ORDER BY a	('2','21','y','42','y-21')('3',NULL,'z',NULL,NULL)('14','40',NULL,'80',NULL)('99','12','x','24','x-12')
+1: ALTER TABLE vc ADD KEY vw (v,w), ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE vc ADD n INT AS (a+b) VIRTUAL, ADD KEY (n)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT n FROM vc FORCE INDEX(n) ORDER BY n	(NULL)('23')('54')('111')
+1: SELECT v,w FROM vc FORCE INDEX(vw) ORDER BY v,w	(NULL,NULL)('24','x-12')('42','y-21')('80',NULL)
+1: CREATE UNIQUE INDEX u ON vc ((a DIV 50))	1062 'Duplicate entry '0' for key 'vc.u''
+1: CHECK TABLE vc	('innodb_s.vc','check','status','OK')
+1: CREATE TABLE vj (id INT PRIMARY KEY, d JSON, k INT AS (d->>'$.k') VIRTUAL, x TEXT, y TEXT AS (UPPER(x)) VIRTUAL, KEY(k), KEY yy(y(5)))	OK 0 0 0 ''
+1: INSERT INTO vj (id,d,x) VALUES (1,'{"k":5}',REPEAT('a',9000)),(2,'{"k":3}',REPEAT('b',20000)),(3,'{"k":1}',NULL)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: UPDATE vj SET x=CONCAT('c',x) WHERE id<3	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: SELECT id,LEFT(y,3) FROM vj FORCE INDEX(yy) ORDER BY y	('3',NULL)('1','CAA')('2','CBB')
+1: INSERT INTO vj (id,d) VALUES (5,'{"k":"abc"}')	1366 'Incorrect integer value: 'abc' for column 'k' at row 1'
+1: CREATE INDEX bad ON vj ((1/(k-1)))	1365 'Division by 0'
+1: CREATE TABLE vp (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: CREATE TABLE vf (a INT PRIMARY KEY, pa INT, vv INT AS (pa*10) VIRTUAL, KEY(vv), FOREIGN KEY (pa) REFERENCES vp(a) ON UPDATE CASCADE ON DELETE SET NULL)	OK 0 0 0 ''
+1: INSERT INTO vp VALUES (1),(2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO vf (a,pa) VALUES (1,1),(2,2),(3,1)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: UPDATE vp SET a=5 WHERE a=1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: DELETE FROM vp WHERE a=2	OK 1 0 0 ''
+1: SELECT vv,a FROM vf FORCE INDEX(vv) ORDER BY vv,a	(NULL,'2')('50','1')('50','3')
+1: SELECT name,type,n_fields FROM information_schema.innodb_indexes JOIN (SELECT table_id FROM information_schema.innodb_tables WHERE name='innodb_s/vc') x USING(table_id) ORDER BY index_id	('PRIMARY','3','5')('uw','130','2')('v','128','2')('wp','128','2')('vb','128','3')('vw','128','3')('n','128','2')
+1: SELECT name,pos,mtype,prtype,len FROM information_schema.innodb_columns JOIN (SELECT table_id FROM information_schema.innodb_tables WHERE name='innodb_s/vc') x USING(table_id)	('a','0','6','1283','4')('b','1','6','1027','4')('c','2','12','16711695','80')('v','65539','6','9219','4')('w','131076','12','16719887','120')('n','196613','6','9219','4')
+1: DROP TABLE mysql.innodb_table_stats	3554 'Access to system table 'mysql.innodb_table_stats' is rejected.'
+1: DROP TABLE vc, vj, vf, vp	OK 0 0 0 ''
+== analyze beside a transaction that has changed the table
+1: CREATE TABLE an (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO an VALUES (1),(2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM an	OK 2 0 0 ''
+2: ANALYZE TABLE an	('innodb_s.an','analyze','status','OK')
+2: CHECK TABLE an	('innodb_s.an','check','status','OK')
+1: ROLLBACK	OK 0 0 0 ''
+== deadlock on names
+1: CREATE TABLE am (a INT)	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT * FROM an	('1')('2')
+2> DROP TABLES am, an	waits
+1: SELECT * FROM am	1213 'Deadlock found when trying to get lock; try restarting transaction'
+2<	OK 0 0 0 ''

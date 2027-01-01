@@ -35,6 +35,7 @@ pub static srv_stats_transient_sample_pages: AtomicU64 = AtomicU64::new(8);
 
 /// `innodb_stats_persistent`, `innodb_stats_auto_recalc`
 pub static srv_stats_persistent: AtomicBool = AtomicBool::new(true);
+pub static srv_stats_include_delete_marked: AtomicBool = AtomicBool::new(false);
 pub static srv_stats_auto_recalc: AtomicBool = AtomicBool::new(true);
 
 const TABLE_STATS_ID: table_id_t = 3;
@@ -89,6 +90,7 @@ struct Level {
 
 /// `dict_stats_analyze_index_level`
 fn analyze_level(index: &dict_index_t, level: usize, n_uniq: usize) -> DbResult<Level> {
+    let includes_deleted = srv_stats_include_delete_marked.load(Relaxed);
     let pool = crate::buf0buf::buf_pool();
     let comp = index.table.is_comp();
     let mut l = Level {
@@ -104,7 +106,7 @@ fn analyze_level(index: &dict_index_t, level: usize, n_uniq: usize) -> DbResult<
             l.total_pages += 1;
             let mut rec = page_rec_get_next(p, page_get_infimum_offset(p));
             while !page_rec_is_supremum(rec) {
-                if level > 0 || !rec_get_deleted_flag(p, rec, comp) {
+                if level > 0 || includes_deleted || !rec_get_deleted_flag(p, rec, comp) {
                     rec_get_offsets(p, rec, index, &mut offsets, ULINT_UNDEFINED);
                     l.total_recs += 1;
                     let matched = n_matching(p, rec, &offsets, &before, index);
@@ -133,12 +135,13 @@ fn analyze_level(index: &dict_index_t, level: usize, n_uniq: usize) -> DbResult<
 /// `dict_stats_scan_page`: how many different keys the page has, its last record that was looked at, and the pages of external values.
 /// With `quits` the second key ends it.
 fn scan_page(p: &[u8], index: &dict_index_t, n_prefix: usize, quits: bool) -> (u64, usize, u64) {
+    let includes_deleted = srv_stats_include_delete_marked.load(Relaxed);
     let comp = index.table.is_comp();
     let (mut offsets, mut before): (Offsets, Before) = (Offsets::new(), None);
     let (mut n_diff, mut last, mut external) = (0, 0, 0);
     let mut rec = page_rec_get_next(p, page_get_infimum_offset(p));
     while !page_rec_is_supremum(rec) {
-        if quits || !rec_get_deleted_flag(p, rec, comp) {
+        if quits || includes_deleted || !rec_get_deleted_flag(p, rec, comp) {
             rec_get_offsets(p, rec, index, &mut offsets, ULINT_UNDEFINED);
             if before.is_none() || n_matching(p, rec, &offsets, &before, index) < n_prefix {
                 n_diff += 1;

@@ -47,6 +47,7 @@ pub enum UndoOp<'a> {
 pub const UPD_NODE_NO_ORD_CHANGE: u32 = 1;
 pub const UPD_NODE_NO_SIZE_CHANGE: u32 = 2;
 const TRX_UNDO_CMPL_INFO_MULT: u8 = 16;
+const VIRTUAL_COL_UNDO_FORMAT_1: u8 = 0xF1;
 /// A byte of flags follows the type.
 const TRX_UNDO_MODIFY_BLOB: u8 = 64;
 const TRX_UNDO_UPD_EXTERN: u8 = 128;
@@ -71,8 +72,43 @@ fn trx_undo_report_insert(b: &mut Vec<u8>, undo_no: undo_no_t, index: &dict_inde
     mach_u64_write_much_compressed(b, index.table.id);
     (0..index.n_uniq).for_each(|i| push_field(b, entry.field(i)));
     if !index.table.v_cols.is_empty() {
-        // No index has a virtual column: such a table is not written to.
-        b.extend_from_slice(&[0, 2]);
+        let at = b.len();
+        b.extend_from_slice(&[0; 2]);
+        push_v_cols(b, &index.table, entry);
+        let len = b.len() - at;
+        mach_write_to_2(b, at, len);
+    }
+}
+
+/// `trx_undo_log_v_idx`: says which virtual column it is by the indexes that have it. The first of its kind in a part of the record
+/// has a mark before it.
+fn push_v_idx(b: &mut Vec<u8>, table: &dict_table_def, v_pos: usize, first: &mut bool) {
+    mach_write_compressed(b, (REC_MAX_N_FIELDS + v_pos) as u32);
+    if std::mem::take(first) {
+        b.push(VIRTUAL_COL_UNDO_FORMAT_1);
+    }
+    let at = b.len();
+    b.extend_from_slice(&[0; 2]);
+    let indexes = &table.v_indexes[v_pos];
+    mach_write_compressed(b, indexes.len() as u32);
+    for (id, nth_field) in indexes {
+        mach_u64_write_much_compressed(b, *id);
+        mach_write_compressed(b, *nth_field as u32);
+    }
+    let len = b.len() - at;
+    mach_write_to_2(b, at, len);
+}
+
+fn push_v_field(b: &mut Vec<u8>, table: &dict_table_def, v_pos: usize, v: Option<&[u8]>) {
+    push_field(b, v.map(|v| &v[..v.len().min(table.max_v_len_in_undo(v_pos))]));
+}
+
+/// The virtual columns that indexes have
+fn push_v_cols(b: &mut Vec<u8>, table: &dict_table_def, row: &dtuple_t) {
+    let mut first = true;
+    for v in (0..table.v_cols.len()).filter(|&v| table.v_cols[v].ord_part) {
+        push_v_idx(b, table, v, &mut first);
+        push_v_field(b, table, v, if row.v_fields.is_empty() { None } else { row.v_field(v) });
     }
 }
 
@@ -107,6 +143,7 @@ fn trx_undo_report_modify(
     rec: usize,
     offsets: &Offsets,
     update: Option<&upd_t>,
+    v_row: Option<&dtuple_t>,
     cmpl_info: u32,
 ) -> DbResult<bool> {
     let table = &index.table;
@@ -148,7 +185,7 @@ fn trx_undo_report_modify(
         (col.ord_part && !ignore_prefix && len < REC_ANTELOPE_MAX_INDEX_COL_LEN).then_some(n)
     };
     if let Some(u) = update {
-        mach_write_compressed(b, u.fields.len() as u32);
+        mach_write_compressed(b, (u.fields.len() + u.v_cols.len()) as u32);
         for f in &u.fields {
             mach_write_compressed(b, stored_pos(f.field_no));
             let v = field(f.field_no);
@@ -162,6 +199,13 @@ fn trx_undo_report_modify(
             } else {
                 push_field(b, v);
             }
+        }
+        let mut first = true;
+        for (i, &v) in u.v_cols.iter().enumerate() {
+            let (old, new) = u.v_change(i);
+            push_v_idx(b, table, v, &mut first);
+            push_v_field(b, table, v, old);
+            push_v_field(b, table, v, new);
         }
     }
     if update.is_none() || cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0 {
@@ -179,6 +223,9 @@ fn trx_undo_report_modify(
             } else {
                 push_field(b, v);
             }
+        }
+        if let Some(row) = v_row {
+            push_v_cols(b, table, row);
         }
         let len = b.len() - at;
         mach_write_to_2(b, at, len);
@@ -204,12 +251,26 @@ pub fn trx_undo_report_row_operation(trx: &mut trx_t, index: &dict_index_t, op: 
             update,
             cmpl_info,
         } => {
-            let u = Some(update);
-            trx_undo_report_modify(&mut rec, trx.id, trx.undo_no, index, page, r, offsets, u, cmpl_info)?
+            let (u, v_row) = (Some(update), Some(&update.old_vrow));
+            trx_undo_report_modify(
+                &mut rec,
+                trx.id,
+                trx.undo_no,
+                index,
+                page,
+                r,
+                offsets,
+                u,
+                v_row,
+                cmpl_info,
+            )?
         }
         UndoOp::DeleteMark {
-            page, rec: r, offsets, ..
-        } => trx_undo_report_modify(&mut rec, trx.id, trx.undo_no, index, page, r, offsets, None, 0)?,
+            page,
+            rec: r,
+            offsets,
+            entry,
+        } => trx_undo_report_modify(&mut rec, trx.id, trx.undo_no, index, page, r, offsets, None, entry, 0)?,
     };
     let r = trx_undo_add(trx, which, is_insert, del_marks, &rec);
     trx.undo_buf = rec;
@@ -359,6 +420,34 @@ fn get_col_val<'a>(r: &mut Reader<'a>) -> Option<UndoVal<'a>> {
     Some(v)
 }
 
+/// `trx_undo_read_v_idx`: the virtual column, if an index still has it
+fn read_v_idx(
+    r: &mut Reader<'_>,
+    table: &dict_table_def,
+    stored: usize,
+    old_format: &mut Option<bool>,
+) -> Option<Option<usize>> {
+    if old_format.is_none() {
+        let mark = r.clone().u8()? == VIRTUAL_COL_UNDO_FORMAT_1;
+        if mark {
+            r.u8()?;
+        }
+        *old_format = Some(!mark);
+    }
+    if *old_format == Some(true) {
+        return Some(Some(stored - REC_MAX_N_FIELDS));
+    }
+    let len = r.clone().u16()?;
+    let mut part = Reader::at(r.bytes(len)?, 2);
+    let mut found = None;
+    for _ in 0..part.compressed()? {
+        let (id, pos) = (part.much_compressed()?, part.compressed()? as usize);
+        let is_it = |v: &Vec<(index_id_t, usize)>| v.contains(&(id, pos));
+        found = found.or_else(|| table.v_indexes.iter().position(is_it));
+    }
+    Some(found)
+}
+
 fn set_val(t: &mut dtuple_t, i: usize, v: &UndoVal<'_>) {
     match v.data {
         Some(d) if v.ext => t.set_ext_field(i, d),
@@ -399,11 +488,17 @@ pub fn trx_undo_rec_get_update(rec: &[u8], pars: &undo_pars_t, index: &dict_inde
     let mut r = Reader::at(rec, pos);
     let mut u = upd_t::new();
     u.info_bits = info_bits;
+    let mut old_format = None;
     if pars.typ != TRX_UNDO_DEL_MARK_REC {
         for _ in 0..r.compressed().ok_or(BAD)? {
             let stored = r.compressed().ok_or(BAD)? as usize;
             if stored >= REC_MAX_N_FIELDS {
-                return Err(dberr_t::DB_UNSUPPORTED);
+                let v_pos = read_v_idx(&mut r, &index.table, stored, &mut old_format).ok_or(BAD)?;
+                let (before, after) = get_col_val(&mut r).zip(get_col_val(&mut r)).ok_or(BAD)?;
+                if let Some(v) = v_pos {
+                    u.push_v(v, index.table.v_cols[v].typ, after.data, before.data);
+                }
+                continue;
             }
             if stored >= index.n_total_fields() {
                 return Err(BAD);
@@ -444,24 +539,45 @@ pub fn trx_undo_rec_get_partial_row(rec: &[u8], pos: usize, index: &dict_index_t
     let table = &index.table;
     let mut row = dtuple_t::new(table.n_cols);
     row.fields.iter_mut().for_each(|f| f.typ.mtype = DATA_MISSING);
+    row.init_v(table.v_cols.len());
+    read_ord_cols(rec, pos, index, &mut row, false)?;
+    Ok(row)
+}
+
+/// `trx_undo_read_v_cols`: of the columns of indexes only the virtual ones
+pub fn trx_undo_read_v_cols(rec: &[u8], pos: usize, index: &dict_index_t, row: &mut dtuple_t) -> DbResult<()> {
+    read_ord_cols(rec, pos, index, row, true)
+}
+
+fn read_ord_cols(rec: &[u8], pos: usize, index: &dict_index_t, row: &mut dtuple_t, only_v: bool) -> DbResult<()> {
+    let table = &index.table;
     let mut r = Reader::at(rec, pos);
     let len = r.u16().ok_or(BAD)?;
     let end = rec.len().checked_sub(pos + len).ok_or(BAD)?;
+    let mut old_format = None;
     while r.left() > end {
         let stored = r.compressed().ok_or(BAD)? as usize;
         if stored >= REC_MAX_N_FIELDS {
-            return Err(dberr_t::DB_UNSUPPORTED);
+            let v_pos = read_v_idx(&mut r, table, stored, &mut old_format).ok_or(BAD)?;
+            let v = get_col_val(&mut r).ok_or(BAD)?;
+            if let Some(n) = v_pos {
+                row.set_v_field(n, table.v_cols[n].typ, v.data);
+            }
+            continue;
         }
         let v = get_col_val(&mut r).ok_or(BAD)?;
+        if only_v {
+            continue;
+        }
         let col = index.fields.get(index.get_logical_pos(stored)).ok_or(BAD)?;
         if col.col.is_instant_dropped() {
             continue;
         }
         let n = col.col.ind as usize;
         row.fields[n].typ = table.cols[n].typ;
-        set_val(&mut row, n, &v);
+        set_val(row, n, &v);
     }
-    Ok(row)
+    Ok(())
 }
 
 /// The version of a record before its last change
@@ -474,13 +590,15 @@ pub enum PrevVersion {
     Missing,
 }
 
-/// `trx_undo_prev_version_build`. `in_purge`: the undo record is known to be there.
+/// `trx_undo_prev_version_build`. `in_purge`: the undo record is known to be there. `vrow`: the virtual columns of the version, where the
+/// undo record has them; otherwise they are those of the record.
 pub fn trx_undo_prev_version_build(
     page: &[u8],
     rec: usize,
     index: &dict_index_t,
     offsets: &Offsets,
     in_purge: bool,
+    vrow: Option<&mut Option<dtuple_t>>,
 ) -> DbResult<PrevVersion> {
     let sys = rec + row_get_trx_id_offset(index, offsets);
     let roll_ptr = mach_read_from_7(page, sys + DATA_TRX_ID_LEN);
@@ -499,6 +617,11 @@ pub fn trx_undo_prev_version_build(
         return Ok(PrevVersion::None);
     }
     let mut old = trx_undo_rec_get_update(&undo_rec, &pars, index)?;
+    if let Some(vrow) = vrow.filter(|_| pars.cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0) {
+        let v = vrow.insert(dtuple_t::default());
+        v.init_v(index.table.v_cols.len());
+        trx_undo_read_v_cols(&undo_rec, old.pos, index, v)?;
+    }
     let extra = offsets.extra_size();
     if !row_upd_changes_field_size_or_external(index, offsets, &old.update) {
         let mut v = rec_copy(page, rec, offsets);

@@ -242,6 +242,18 @@ pub trait ValueGenerators: Send {
     fn check_constraints(&mut self, thd: &mut Thd, row: &mut Record, changed: Option<&Bitmap>) -> Result<(), Reported>;
 }
 
+/// Opens the description of a table (`dd::Table`) without its engine, for an engine that has to compute virtual columns.
+pub type UnpackTable = fn(&mut Thd, &Arc<dyn std::any::Any + Send + Sync>) -> Result<Table, Reported>;
+/// A higher crate knows how.
+pub static UNPACK_TABLE: std::sync::OnceLock<UnpackTable> = std::sync::OnceLock::new();
+
+pub fn unpack_table(thd: &mut Thd, def: &Arc<dyn std::any::Any + Send + Sync>) -> Result<Table, Reported> {
+    match UNPACK_TABLE.get() {
+        Some(unpack) => unpack(thd, def),
+        None => Err(thd.my_error(errors::ER_INTERNAL_ERROR, &["no expressions yet".into()])),
+    }
+}
+
 // Bits of `Table::status`.
 /// Nothing has been read yet.
 pub const STATUS_NOT_STARTED: u8 = 1;

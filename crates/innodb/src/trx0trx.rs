@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering::*};
 use std::time::Duration;
 
 use crate::db0err::*;
@@ -41,6 +41,12 @@ pub enum isolation_level_t {
 }
 pub use isolation_level_t::*;
 
+/// Seconds since 1970
+pub fn unix_time() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs() as i64)
+}
+
 pub struct trx_shared_t {
     pub id: AtomicU64,
     state: AtomicU8,
@@ -52,6 +58,11 @@ pub struct trx_shared_t {
     pub skip_gap_locks: AtomicBool,
     /// Until the end of the statement gaps are locked even then: a duplicate was looked for.
     pub inherit_all: AtomicBool,
+    /// When the transaction and its wait for a lock began, in seconds since 1970
+    pub start_time: AtomicI64,
+    pub wait_started: AtomicI64,
+    /// `trx_t::isolation_level`, for others to see
+    pub isolation_level: AtomicU8,
     pub wait_cond: ib_cond_t,
 }
 
@@ -141,6 +152,9 @@ impl trx_t {
                 undo_no: AtomicU64::new(0),
                 skip_gap_locks: AtomicBool::new(false),
                 inherit_all: AtomicBool::new(false),
+                start_time: AtomicI64::new(0),
+                wait_started: AtomicI64::new(0),
+                isolation_level: AtomicU8::new(0),
                 wait_cond: ib_cond_t::new(),
             }),
             id: 0,
@@ -175,6 +189,8 @@ impl trx_t {
             self.undo_no = 0;
             self.last_sql_stat_start = 0;
             self.shared.undo_no.store(0, Relaxed);
+            self.shared.start_time.store(unix_time(), Relaxed);
+            self.shared.isolation_level.store(self.isolation_level as u8, Relaxed);
             self.shared
                 .skip_gap_locks
                 .store(self.isolation_level <= READ_COMMITTED, Relaxed);

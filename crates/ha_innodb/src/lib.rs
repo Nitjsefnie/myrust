@@ -19,8 +19,11 @@ mod ha_innodb;
 mod ha_innopart;
 mod handler0alter;
 mod hton;
+pub mod i_s;
 mod intrinsic;
 pub mod srv0mon;
+mod srv0srv;
+mod vcol;
 
 pub use charsets::charsets_init;
 pub use dict0dd::{dd_fill_dict_table, get_extra_columns_and_keys};

@@ -22,7 +22,7 @@ use innodb::page0page::page_get_free_space_of_empty;
 use innodb::rem0rec::*;
 use innodb::row0ins::*;
 use innodb::row0mysql::*;
-use innodb::row0row::row_init;
+use innodb::row0row::{row_compute_v_cols, row_init};
 use innodb::row0sel::*;
 use innodb::row0upd::*;
 use innodb::trx0trx::*;
@@ -34,12 +34,13 @@ use std::sync::atomic::Ordering::Relaxed;
 /// `mysql_row_templ_t`: a column of the server's row and where it is in a record
 #[derive(Clone, Copy)]
 pub(crate) struct Column {
-    /// Number of the field in the share, and of the column in InnoDB's table
-    field: usize,
-    col: usize,
-    templ: mysql_row_templ_t,
-    blob: usize,
-    clust_pos: usize,
+    /// Number of the field in the share, and of the column in InnoDB's table, where virtual ones are counted by themselves
+    pub(crate) field: usize,
+    pub(crate) col: usize,
+    pub(crate) templ: mysql_row_templ_t,
+    pub(crate) blob: usize,
+    /// A virtual column has none.
+    clust_pos: Option<usize>,
     /// In the index that is read
     index_pos: Option<usize>,
 }
@@ -49,6 +50,8 @@ pub struct HaInnobase {
     table: Option<Arc<dict_table_t>>,
     /// All columns that InnoDB stores
     columns: Vec<Column>,
+    /// The virtual ones that an index has
+    v_columns: Vec<Column>,
     /// Those that the statement reads
     template: Vec<Column>,
     /// Whether `template` is right for the index and the column sets of the statement
@@ -81,6 +84,7 @@ impl Default for HaInnobase {
             share: None,
             table: None,
             columns: Vec::new(),
+            v_columns: Vec::new(),
             template: Vec::new(),
             built: false,
             clust_index_was_generated: false,
@@ -273,11 +277,7 @@ impl RowSink for ToRecord<'_, '_> {
     /// `row_sel_store_mysql_rec`
     fn store(&mut self, index: &dict_index_t, p: &[u8], rec: usize, offsets: &Offsets) -> DbResult<()> {
         for c in self.template {
-            let pos = if index.is_clustered() {
-                Some(c.clust_pos)
-            } else {
-                c.index_pos
-            };
+            let pos = if index.is_clustered() { c.clust_pos } else { c.index_pos };
             if let Some(pos) = pos {
                 self.put(c, pos, index, p, rec, offsets)?;
             }
@@ -392,23 +392,42 @@ impl HaInnobase {
     /// All columns that InnoDB stores, for `build_template`
     pub(crate) fn describe_columns(share: &TableShare, table: &dict_table_t) -> HaResult<Vec<Column>> {
         let clust = table.first_index();
-        let mut out = Vec::new();
-        let stored = share.fields.iter().enumerate().filter(|(_, f)| f.stored_in_db());
-        for (col, (n, f)) in stored.enumerate() {
-            let c = &table.cols[..table.n_user_cols()]
-                .get(col)
-                .ok_or(HaError::TABLE_DEF_CHANGED)?;
-            let templ = templ_of(f, &c.typ);
-            out.push(Column {
-                field: n,
-                col,
-                templ,
-                blob: f.blob_index as usize,
-                clust_pos: clust.get_col_pos(col, false, false).ok_or(HaError::CRASHED)?,
-                index_pos: None,
-            });
+        let mut out: Vec<Column> = Self::describe_stored_columns(share, table).collect();
+        if out.len() != share.fields.iter().filter(|f| f.stored_in_db()).count() {
+            return Err(HaError::TABLE_DEF_CHANGED);
+        }
+        for c in &mut out {
+            c.clust_pos = Some(clust.get_col_pos(c.col, false, false).ok_or(HaError::CRASHED)?);
         }
         Ok(out)
+    }
+
+    pub(crate) fn describe_stored_columns(share: &TableShare, table: &dict_table_def) -> impl Iterator<Item = Column> {
+        let stored = share.fields.iter().enumerate().filter(|(_, f)| f.stored_in_db());
+        let of = stored.zip(&table.cols[..table.n_user_cols()]).enumerate();
+        of.map(|(col, ((field, f), c))| Column {
+            field,
+            col,
+            templ: templ_of(f, &c.typ),
+            blob: f.blob_index as usize,
+            clust_pos: None,
+            index_pos: None,
+        })
+    }
+
+    /// The virtual columns that an index has
+    pub(crate) fn describe_v_columns(share: &TableShare, table: &dict_table_def) -> Vec<Column> {
+        let fields = share.fields.iter().enumerate().filter(|(_, f)| f.is_virtual_gcol());
+        let all = fields.zip(&table.v_cols).enumerate().filter(|(_, (_, c))| c.ord_part);
+        let column = |(col, ((field, f), c)): (usize, ((usize, &Field), &dict_col_t))| Column {
+            field,
+            col,
+            templ: templ_of(f, &c.typ),
+            blob: f.blob_index as usize,
+            clust_pos: None,
+            index_pos: None,
+        };
+        all.map(column).collect()
     }
 
     /// `build_template`: which columns to read, and whether the index has them all
@@ -422,12 +441,23 @@ impl HaInnobase {
         for c in &self.columns {
             let wanted = cx.read_set.is_set(c.field as u32) || cx.write_set.is_set(c.field as u32);
             let index_pos = index.get_col_pos(c.col, false, false);
+            // `build_template_needs_field`: what only a virtual column is computed from is not wanted when the index has that.
+            if cx.key_read && !whole_row && index_pos.is_none() {
+                continue;
+            }
             // The columns of the index are wanted for its condition and for the end of the range.
             if !(whole_row || wanted || cx.index_cond.is_some() && in_key(c.col)) {
                 continue;
             }
             self.prebuilt.need_to_access_clustered |= index_pos.is_none() && wanted;
             self.template.push(Column { index_pos, ..*c });
+        }
+        // The server computes a virtual column, unless it reads the index alone.
+        for c in &self.v_columns {
+            let index_pos = index.get_col_pos(c.col, false, true);
+            if index_pos.is_some() {
+                self.template.push(Column { index_pos, ..*c });
+            }
         }
         self.built = true;
         Ok(())
@@ -524,6 +554,43 @@ impl HaInnobase {
         }
     }
 
+    /// The virtual columns of a row that the server has computed. With `cut` no more of them than an index has.
+    pub(crate) fn v_to_tuple(
+        columns: &[Column],
+        table: &dict_table_def,
+        record: &Record,
+        row: &mut dtuple_t,
+        cut: bool,
+    ) {
+        let mut one = dtuple_t::default();
+        for c in columns {
+            let (t, col) = (&c.templ, &table.v_cols[c.col]);
+            if t.mysql_null_bit_mask != 0 && record.buf[t.mysql_null_byte_offset] & t.mysql_null_bit_mask != 0 {
+                row.set_v_field(c.col, col.typ, None);
+                continue;
+            }
+            one.reset(0);
+            one.push(col.typ, None);
+            let v = &record.buf[t.mysql_col_offset..t.mysql_col_offset + t.mysql_col_len];
+            let blob = record.blobs.get(c.blob).map(|b| &b[..]);
+            row_mysql_store_col_in_innobase_format(&mut one, 0, true, v, blob, table.is_comp());
+            let mut v = one.field(0);
+            if let (true, Some(whole)) = (cut && col.max_prefix != 0, v) {
+                v = Some(&whole[..dtype_get_at_most_n_mbchars(&col.typ, col.max_prefix as usize, whole)]);
+            }
+            row.set_v_field(c.col, col.typ, v);
+        }
+    }
+
+    /// The virtual columns of the row that is changed or deleted, if the statement has read them
+    fn old_v_row(&mut self, cx: &HaContext, table: &dict_table_def, old: &Record) {
+        if self.v_columns.iter().all(|c| cx.read_set.is_set(c.field as u32)) {
+            let row = &mut self.upd.update.old_vrow;
+            row.init_v(table.v_cols.len());
+            Self::v_to_tuple(&self.v_columns, table, old, row, false);
+        }
+    }
+
     /// Runs a change with the transaction of the session.
     fn change(
         &mut self,
@@ -554,6 +621,7 @@ impl HaInnobase {
     pub(crate) fn open_dict(&mut self, cx: &mut HaContext, table: Arc<dict_table_t>) -> HaResult<()> {
         self.clust_index_was_generated = !table.first_index().is_unique();
         self.columns = Self::describe_columns(cx.share, &table)?;
+        self.v_columns = Self::describe_v_columns(cx.share, &table);
         let find = |k: &Key| table.indexes.iter().position(|i| i.name.eq_ignore_ascii_case(&k.name));
         self.key_map = cx.share.keys.iter().map(|k| find(k).unwrap_or(usize::MAX)).collect();
         self.share = Some(cx.share.clone());
@@ -681,6 +749,7 @@ const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
     | HA_TABLE_SCAN_ON_INDEX
     | HA_NO_READ_LOCAL_LOCK
     | HA_GENERATED_COLUMNS
+    | HA_CAN_INDEX_VIRTUAL_GENERATED_COLUMN
     | HA_ATTACHABLE_TRX_COMPATIBLE
     | HA_DESCENDING_INDEX
     | HA_SUPPORTS_DEFAULT_EXPRESSION
@@ -1052,6 +1121,7 @@ impl Handler for HaInnobase {
         let r = self.change(cx, |h, table, trx| {
             h.ins.reset(table);
             Self::row_to_tuple(&h.columns, comp, row, &mut h.ins.row);
+            Self::v_to_tuple(&h.v_columns, table, row, &mut h.ins.row, false);
             row_insert_for_mysql(table, &mut h.prebuilt, &mut h.ins, trx)
         });
         if let (Some(n), true) = (
@@ -1082,7 +1152,23 @@ impl Handler for HaInnobase {
         for c in &self.columns {
             let v = self.ins.row.field(c.col);
             if v != self.old_row.field(c.col) {
-                self.upd.update.push(c.clust_pos, table.cols[c.col].typ, v);
+                let pos = c.clust_pos.expect("a stored column");
+                self.upd.update.push(pos, table.cols[c.col].typ, v);
+            }
+        }
+        if !self.v_columns.is_empty() {
+            self.old_v_row(cx, &table, old);
+            if self.upd.update.old_vrow.v_fields.is_empty() {
+                row_compute_v_cols(&mut self.old_row, &table).map_err(convert_error)?;
+                self.upd.update.old_vrow.copy_v_fields(&self.old_row);
+            }
+            Self::v_to_tuple(&self.v_columns, &table, new, &mut self.ins.row, false);
+            for c in &self.v_columns {
+                let (o, n) = (self.upd.update.old_vrow.v_field(c.col), self.ins.row.v_field(c.col));
+                if o != n {
+                    let o = o.map(<[u8]>::to_vec);
+                    self.upd.update.push_v(c.col, table.v_cols[c.col].typ, o.as_deref(), n);
+                }
             }
         }
         if self.upd.update.is_empty() {
@@ -1103,9 +1189,13 @@ impl Handler for HaInnobase {
         Ok(())
     }
 
-    fn delete_row(&mut self, cx: &mut HaContext, _row: &Record) -> HaResult<()> {
+    fn delete_row(&mut self, cx: &mut HaContext, row: &Record) -> HaResult<()> {
         cx.status().ha_delete_count.add(1);
         self.upd.reset();
+        if !self.v_columns.is_empty() {
+            let table = self.table()?.clone();
+            self.old_v_row(cx, &table, row);
+        }
         self.upd.is_delete = true;
         self.change(cx, |h, table, trx| {
             row_update_for_mysql(table, &mut h.prebuilt, &mut h.upd, trx)
@@ -1173,6 +1263,7 @@ impl Handler for HaInnobase {
         }
         if flag & (HA_STATUS_VARIABLE | HA_STATUS_CONST) != 0 {
             srv_stats_persistent.store(GLOBAL.innodb_stats_persistent.get(), Relaxed);
+            srv_stats_include_delete_marked.store(GLOBAL.innodb_stats_include_delete_marked.get(), Relaxed);
             srv_stats_auto_recalc.store(GLOBAL.innodb_stats_auto_recalc.get(), Relaxed);
             srv_stats_persistent_sample_pages.store(GLOBAL.innodb_stats_persistent_sample_pages.get(), Relaxed);
             srv_stats_transient_sample_pages.store(GLOBAL.innodb_stats_transient_sample_pages.get(), Relaxed);
@@ -1228,6 +1319,8 @@ impl Handler for HaInnobase {
     ///
     /// shortcut: every row is read by the clustered index; the other indexes and the order of the keys are not held against it.
     fn check(&mut self, cx: &mut HaContext, _: u32) -> HaAdmin {
+        // What others have changed and not committed is none of its business.
+        self.prebuilt.select_lock_type = LOCK_NONE;
         let mut row = cx.share.new_record();
         if self.rnd_init(cx, true).is_err() {
             return HaAdmin::Corrupt;

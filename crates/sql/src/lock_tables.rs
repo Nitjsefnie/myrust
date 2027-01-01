@@ -78,6 +78,16 @@ pub fn take(thd: &mut Thd, name: &TableName, alias: &[u8], is_write: bool) -> Re
     }
 }
 
+/// A table whose definition alone is read has to be among those that LOCK TABLES has locked, if there are any.
+pub fn check_is_locked(thd: &mut Thd, name: &TableName) -> Result<(), Reported> {
+    let mut locked = thd.slot::<LockedTables>().tables.iter();
+    let is_it = locked.any(|t| t.name.db == name.db && t.name.table_name == name.table_name);
+    match is_it || !is_under_lock_tables(thd) {
+        true => Ok(()),
+        false => Err(thd.my_error(ER_TABLE_NOT_LOCKED, &[(&name.table_name).into()])),
+    }
+}
+
 /// `check_lock_and_start_stmt`: a table that the statement changes has to be locked for that.
 pub fn check_lock(thd: &mut Thd, table: &Table, alias: &[u8]) -> Result<(), Reported> {
     let user = address_of(table);
@@ -309,6 +319,29 @@ fn tables_of_ddl(statement: &Statement) -> Vec<TableIdent> {
         Statement::RenameTable(pairs) => pairs.iter().map(|(from, _)| from.clone()).collect(),
         _ => Vec::new(),
     }
+}
+
+/// `is_dd_table_access_allowed` for DDL: nobody but the server makes, changes or drops its tables; ALTER TABLE may have InnoDB's own.
+pub fn check_dd_tables(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
+    if thd.is_bootstrap_system_thread() {
+        return Ok(());
+    }
+    for ident in tables_of_ddl(statement) {
+        let name = table_name(thd, &ident)?;
+        let is_own =
+            name.db == dd::bootstrapper::MYSQL_SCHEMA_NAME && dd::tables::find_table(&name.table_name).is_some();
+        let is_dictionary = crate::system_tables::is_dd_table(&name.db, &name.table_name);
+        if is_own && (is_dictionary || !matches!(statement, Statement::AlterTable(_))) {
+            let kind = if is_dictionary {
+                "data dictionary table"
+            } else {
+                "system table"
+            };
+            let args = [kind.into(), (&name.db).into(), (&name.table_name).into()];
+            return Err(thd.my_error(ER_NO_SYSTEM_TABLE_ACCESS, &args));
+        }
+    }
+    Ok(())
 }
 
 /// What DDL finds under LOCK TABLES: the tables have to be locked for writing. They are closed for it; `reopen` gets them again.

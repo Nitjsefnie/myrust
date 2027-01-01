@@ -80,6 +80,7 @@ pub(crate) fn thd_to_trx(thd: &mut Thd) -> &mut trx_t {
     thd.slot::<innodb_session_t>().trx.get_or_insert_with(|| {
         let mut trx = Box::new(trx_t::default());
         let of = trx.shared.clone();
+        crate::srv0srv::add_session(&of, &shared);
         trx.owner = Some(Box::new(Owner { thd: shared, trx: of }));
         trx
     })
@@ -195,6 +196,11 @@ impl std::fmt::Debug for InnobaseHton {
     }
 }
 
+/// A key part of an index on the members of a JSON array
+pub(crate) fn is_array(t: &DdTable, e: &dd::IndexElement) -> bool {
+    t.columns[e.column_opx as usize].options.get_bool("is_array") == Some(true)
+}
+
 impl InnobaseHton {
     /// `innobase_init`, `innobase_ddse_dict_init`: opens the files, or makes them, and applies the redo log.
     pub fn start(cfg: &srv_config_t) -> DbResult<Arc<InnobaseHton>> {
@@ -212,6 +218,7 @@ impl InnobaseHton {
         cfg: &srv_config_t,
         find: impl Fn(table_id_t) -> Option<Arc<DdTable>> + Send + Sync + 'static,
     ) -> DbResult<()> {
+        crate::vcol::init();
         dict_sys().set_loader(Some(Box::new(move |id| {
             find(id).map(|t| open_table_or_partition(&t, id)).transpose()
         })));
@@ -258,7 +265,7 @@ impl InnobaseHton {
             || !t.partitions.is_empty()
             || t.indexes.iter().any(|i| {
                 matches!(i.type_, EnumIndexType::Fulltext | EnumIndexType::Spatial)
-                    || i.elements.iter().any(|e| t.columns[e.column_opx as usize].is_virtual)
+                    || i.elements.iter().any(|e| is_array(t, e))
             });
         if unsupported {
             return Err(HaError::UNSUPPORTED);
@@ -367,6 +374,11 @@ impl InnobaseHton {
     /// `row_create_index_for_mysql`, `dd_write_table`: an empty tree for each index, and what the dictionary keeps of it
     fn create_trees(t: &mut DdTable, table_id: table_id_t, space: space_id_t, comp: bool) -> DbResult<()> {
         t.se_private_id = table_id;
+        // Who has read before the table was there is told that it is another one (`row_merge_is_index_usable`).
+        let trx_id = match space {
+            SRV_TMP_SPACE_ID => 0,
+            _ => ddl::new_trx_id()?,
+        };
         for (n, ix) in t.indexes.iter_mut().enumerate() {
             let id = dict_hdr_get_new_index_id()?;
             let typ = if n == 0 { DICT_CLUSTERED | DICT_UNIQUE } else { 0 };
@@ -376,7 +388,7 @@ impl InnobaseHton {
             p.set("space_id", space);
             p.set("table_id", table_id);
             p.set("root", root);
-            p.set("trx_id", 0);
+            p.set("trx_id", trx_id);
         }
         for c in &mut t.columns {
             c.se_private_data.set("table_id", table_id);
@@ -534,6 +546,22 @@ fn dd_table_mut(t: &mut dyn Any) -> HaResult<&mut DdTable> {
 }
 
 impl Handlerton for InnobaseHton {
+    /// `innobase_show_status`
+    fn show_status(&self, thd: &mut Thd, stat: HaStatType) -> Vec<(String, String)> {
+        if stat != HaStatType::EngineStatus || self.srv.lock().is_none() {
+            return Vec::new();
+        }
+        let now = thd
+            .time_zone()
+            .gmt_sec_to_TIME(session::my_micro_time() as i64 / 1_000_000);
+        let (y, m, d) = (now.year, now.month, now.day);
+        let at = format!(
+            "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+            now.hour, now.minute, now.second
+        );
+        vec![(String::new(), crate::srv0srv::srv_printf_innodb_monitor(&at))]
+    }
+
     fn name(&self) -> &'static str {
         ENGINE_NAME
     }

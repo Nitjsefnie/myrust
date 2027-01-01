@@ -175,7 +175,7 @@ fn clust_by_modify(
     let mut offsets = Offsets::new();
     pcur.btr_cur.get_offsets(mtr, index, &mut offsets);
     let page = mtr.page(pcur.block());
-    let mut update = row_upd_build_difference_binary(index, entry, page, pcur.rec(), &offsets, true);
+    let mut update = row_upd_build_difference_binary(index, entry, page, pcur.rec(), &offsets, true)?;
     let (trx_id, undo_no) = (trx.id, trx.undo_no);
     if !tree {
         let c = &mut pcur.btr_cur;
@@ -331,7 +331,7 @@ pub fn row_ins_sec_index_entry(index: &dict_index_t, entry: &mut dtuple_t, trx: 
 
 /// Whether rows of the table can be changed: `DB_UNSUPPORTED` where an index needs what is not ported.
 pub fn check_writable(table: &dict_table_t) -> DbResult<()> {
-    let bad = |i: &std::sync::Arc<dict_index_t>| i.is_spatial() || i.fields.iter().any(|f| f.col.is_virtual());
+    let bad = |i: &std::sync::Arc<dict_index_t>| i.is_spatial() || i.typ & DICT_MULTI_VALUE != 0;
     if table.indexes.iter().any(bad) {
         return Err(dberr_t::DB_UNSUPPORTED);
     }

@@ -23,6 +23,7 @@ use strings::{CharsetInfo, my_charset_bin};
 
 /// `hton->fk_name_suffix` of InnoDB.
 const FK_NAME_SUFFIX: &str = "_ibfk_";
+const UNKNOWN_KEY: &str = "<unknown key name>";
 
 /// `Ha_fk_column_type`
 struct FkColumnType {
@@ -98,9 +99,65 @@ impl FkColumnType {
     }
 
     /// `innodb_check_fk_column_compat`
-    fn is_compatible(&self, parent: &FkColumnType) -> bool {
-        self.main_type() == parent.main_type()
+    fn is_compatible(&self, parent: &FkColumnType, check_charsets: bool) -> bool {
+        match (self.main_type(), parent.main_type()) {
+            (MainType::Text(_), MainType::Text(_)) if !check_charsets => true,
+            (child, parent) => child == parent,
+        }
     }
+}
+
+/// What ALTER TABLE begins with: the table whose foreign keys are there already, and the name that it gets.
+pub struct AlteredTable<'a> {
+    pub name: &'a TableName,
+    pub new_name: &'a TableName,
+    pub def: &'a Table,
+}
+
+/// Charsets of child and parent may differ while nobody checks: there is no way to change both at once.
+fn checks_charsets(thd: &Thd) -> bool {
+    thd.variables.option_bits & OPTION_NO_FOREIGN_KEY_CHECKS == 0
+}
+
+/// A key that a foreign key can use, in the child or in the parent
+fn is_usable(key: &Key) -> bool {
+    key.flags & (HA_FULLTEXT | HA_SPATIAL) == 0
+}
+
+/// `find_fk_supporting_key`: the place of the key of the child that begins with the columns
+fn find_supporting_key(create_list: &[CreateField], keys: &[Key], own: &[&str]) -> Option<usize> {
+    keys.iter().position(|k| {
+        // `HTON_FKS_WITH_SUPPORTING_HASH_KEYS` is not InnoDB's.
+        is_usable(k)
+            && k.algorithm != KeyAlgorithm::Hash
+            && is_prefix_match(own, &whole_columns(create_list, k).0, false)
+    })
+}
+
+/// The same in a stored table
+fn stored_supporting_key(table: &Table, fk: &dd::ForeignKey) -> Option<String> {
+    let own: Vec<&str> = fk
+        .elements
+        .iter()
+        .map(|e| table.columns[e.column_opx as usize].name.as_str())
+        .collect();
+    let serves = |(i, columns, _): &(&Index, Vec<&str>, bool)| {
+        i.algorithm != dd::EnumIndexAlgorithm::Hash && is_prefix_match(&own, columns, false)
+    };
+    stored_keys(table)
+        .into_iter()
+        .find(serves)
+        .map(|(i, ..)| i.name.clone())
+}
+
+/// `find_fk_parent_key`, for the message about a key that is not there any more
+fn old_parent_key(thd: &Thd, parent: &Table, fk: &dd::ForeignKey, without: Option<&str>) -> Option<String> {
+    let wanted: Vec<&str> = fk.elements.iter().map(|e| e.referenced_column_name.as_str()).collect();
+    let (keys, hidden) = stored_parent_keys(parent);
+    let keys = keys.iter().filter(|(i, ..)| Some(i.name.as_str()) != without);
+    let parents: Vec<ParentKey> = keys.map(|k| as_parent_key(k, &hidden)).collect();
+    let key = parent_key_of(thd, &parents, &wanted)?;
+    Some(key.name.into())
 }
 
 /// `to_fk_option` and its like, the other way.
@@ -159,40 +216,41 @@ struct ParentKey<'a> {
     hidden: &'a [&'a str],
 }
 
-/// `find_fk_parent_key`: the name of a unique key; empty if the key found is not unique. `label` is what a warning names.
+impl ParentKey<'_> {
+    /// In any order, as `fk_is_key_exact_match_order` of a table that is made asks for the same place only.
+    fn is_standard(&self, columns: &[&str]) -> bool {
+        self.is_unique && !self.ended && is_prefix_match(columns, &self.columns, true)
+    }
+}
+
+/// `find_fk_parent_key`
+fn parent_key_of<'k, 'a>(thd: &Thd, keys: &'k [ParentKey<'a>], columns: &[&str]) -> Option<&'k ParentKey<'a>> {
+    let only_standard = thd.variables.restrict_fk_on_non_standard_key;
+    keys.iter().find(|key| {
+        if only_standard {
+            return key.is_standard(columns);
+        }
+        let mut all = key.columns.clone();
+        if !key.ended {
+            let is_new = |h: &&&str| !key.columns.iter().any(|c| same_ident(c, h));
+            all.extend(key.hidden.iter().filter(is_new));
+        }
+        is_prefix_match(columns, &all, false)
+    })
+}
+
+/// The name of the unique key that a foreign key refers to; empty if the key found is not unique. `label` is what a warning names.
 fn find_parent_key(
     thd: &mut Thd,
     keys: &[ParentKey],
     columns: &[&str],
     label: impl Fn(&ParentKey) -> String,
 ) -> Option<String> {
-    for key in keys {
-        let is_standard = key.is_unique && !key.ended && {
-            // In any order, as `fk_is_key_exact_match_order` of a table that is made asks for the same place only.
-            is_prefix_match(columns, &key.columns, true)
-        };
-        if thd.variables.restrict_fk_on_non_standard_key {
-            if is_standard {
-                return Some(key.name.into());
-            }
-            continue;
-        }
-        let mut all = key.columns.clone();
-        if !key.ended {
-            let more = key
-                .hidden
-                .iter()
-                .filter(|h| !key.columns.iter().any(|c| same_ident(c, h)));
-            all.extend(more);
-        }
-        if is_prefix_match(columns, &all, false) {
-            if !is_standard {
-                warn_fk_on_non_standard_key(thd, &label(key));
-            }
-            return Some(if key.is_unique { key.name.into() } else { String::new() });
-        }
+    let key = parent_key_of(thd, keys, columns)?;
+    if !key.is_standard(columns) {
+        warn_fk_on_non_standard_key(thd, &label(key));
     }
-    None
+    Some(if key.is_unique { key.name.into() } else { String::new() })
 }
 
 /// The keys of a stored table that a foreign key can refer to, by the rules of `find_fk_parent_key`; each with the columns.
@@ -229,33 +287,28 @@ pub(super) fn is_prefix_element(column: &Column, length: u32) -> bool {
 }
 
 impl Prepare<'_> {
-    /// `prepare_foreign_key`: one `KEYTYPE_FOREIGN` after another. `find_parent_keys` is `false` for a table that is not in
-    /// its place yet.
+    /// `prepare_foreign_key`: one `KEYTYPE_FOREIGN` after another.
     pub fn prepare_foreign_keys(
         &mut self,
         thd: &mut Thd,
         keys: &[Key],
         existing: Vec<ForeignKeySpec>,
+        altered: Option<&AlteredTable>,
         mut max_generated_number: u32,
-        find_parent_keys: bool,
     ) -> Result<Vec<ForeignKeySpec>, Reported> {
         let supported = self.create_info.hton().flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0;
         let mut all = existing;
+        if let Some(altered) = altered {
+            for fk in &mut all {
+                self.prepare_preexisting_foreign_key(thd, fk, keys, altered)?;
+            }
+        }
         for i in 0..self.alter_info.key_list.len() {
             let spec = self.alter_info.key_list[i].clone();
             let Some(fk) = &spec.foreign else {
                 continue;
             };
-            let made = self.prepare_foreign_key(
-                thd,
-                &spec,
-                fk,
-                keys,
-                &all,
-                supported,
-                &mut max_generated_number,
-                find_parent_keys,
-            )?;
+            let made = self.prepare_foreign_key(thd, &spec, fk, keys, &all, supported, &mut max_generated_number)?;
             all.extend(made);
         }
         Ok(all)
@@ -340,7 +393,6 @@ impl Prepare<'_> {
         others: &[ForeignKeySpec],
         supported: bool,
         max_generated_number: &mut u32,
-        find_parent_keys: bool,
     ) -> Result<Option<ForeignKeySpec>, Reported> {
         if self.create_info.is_temporary() {
             return Err(thd.my_error(ER_CANNOT_ADD_FOREIGN, &[self.table_name.into()]));
@@ -376,34 +428,6 @@ impl Prepare<'_> {
         } else {
             (fk.ref_db.clone(), fk.ref_table.clone())
         };
-        let changes = |o: FkOption| matches!(o, FkOption::SetNull | FkOption::Default);
-        let writes = changes(fk.delete_opt) || changes(fk.update_opt) || fk.update_opt == FkOption::Cascade;
-        let mut referencing = Vec::with_capacity(spec.columns.len());
-        for column in &spec.columns {
-            let mut columns = self.alter_info.create_list.iter();
-            let field = columns.find(|f| same_ident(&f.field_name, &column.field_name));
-            let field = field.expect("`validate` has seen it");
-            if field.is_virtual_gcol() {
-                let args = [(&name).into(), (&column.field_name).into()];
-                return Err(thd.my_error(ER_FK_CANNOT_USE_VIRTUAL_COLUMN, &args));
-            }
-            let sets_null = fk.delete_opt == FkOption::SetNull || fk.update_opt == FkOption::SetNull;
-            if sets_null && field.flags & NOT_NULL_FLAG != 0 {
-                let args = [(&column.field_name).into(), (&name).into()];
-                return Err(thd.my_error(ER_FK_COLUMN_NOT_NULL, &args));
-            }
-            if writes {
-                let reads = |check: &&CheckConstraintSpec| {
-                    let columns = self.items.columns(check.check_expr);
-                    columns.iter().any(|c| same_ident(c, &field.field_name))
-                };
-                if let Some(check) = self.alter_info.check_constraint_spec_list.iter().find(reads) {
-                    let args = [(&field.field_name).into(), (&check.name).into(), (&name).into()];
-                    return Err(thd.my_error(ER_CHECK_CONSTRAINT_CLAUSE_USING_FK_REFER_ACTION_COLUMN, &args));
-                }
-            }
-            referencing.push(field.clone());
-        }
         let mut made = ForeignKeySpec {
             name,
             unique_index_name: String::new(),
@@ -423,10 +447,152 @@ impl Prepare<'_> {
                 .zip(ref_columns)
                 .collect(),
         };
-        if find_parent_keys {
-            self.find_keys(thd, &mut made, &referencing, keys, is_self)?;
-        }
+        let referencing = self.referencing_fields(thd, &made)?;
+        self.find_keys(thd, &mut made, &referencing, keys, is_self)?;
         Ok(Some(made))
+    }
+
+    /// The columns of the foreign key in the new table, which have to bear what it does to them.
+    fn referencing_fields(&self, thd: &mut Thd, fk: &ForeignKeySpec) -> Result<Vec<CreateField>, Reported> {
+        let changes = |rule| matches!(rule, EnumRule::SetNull | EnumRule::SetDefault);
+        let writes = changes(fk.delete_opt) || changes(fk.update_opt) || fk.update_opt == EnumRule::Cascade;
+        let sets_null = fk.delete_opt == EnumRule::SetNull || fk.update_opt == EnumRule::SetNull;
+        let mut referencing = Vec::with_capacity(fk.columns.len());
+        for (column, _) in &fk.columns {
+            let mut columns = self.alter_info.create_list.iter();
+            let field = columns.find(|f| same_ident(&f.field_name, column));
+            let field = field.expect("it was looked for before");
+            if field.is_virtual_gcol() {
+                let args = [(&fk.name).into(), column.into()];
+                return Err(thd.my_error(ER_FK_CANNOT_USE_VIRTUAL_COLUMN, &args));
+            }
+            if sets_null && field.flags & NOT_NULL_FLAG != 0 {
+                return Err(thd.my_error(ER_FK_COLUMN_NOT_NULL, &[column.into(), (&fk.name).into()]));
+            }
+            if writes {
+                let reads = |check: &&CheckConstraintSpec| {
+                    let columns = self.items.columns(check.check_expr);
+                    columns.iter().any(|c| same_ident(c, &field.field_name))
+                };
+                if let Some(check) = self.alter_info.check_constraint_spec_list.iter().find(reads) {
+                    let args = [(&field.field_name).into(), (&check.name).into(), (&fk.name).into()];
+                    return Err(thd.my_error(ER_CHECK_CONSTRAINT_CLAUSE_USING_FK_REFER_ACTION_COLUMN, &args));
+                }
+            }
+            referencing.push(field.clone());
+        }
+        Ok(referencing)
+    }
+
+    /// `prepare_preexisting_foreign_key`: one that is there stays valid, with its keys and with types that fit together.
+    fn prepare_preexisting_foreign_key(
+        &self,
+        thd: &mut Thd,
+        fk: &mut ForeignKeySpec,
+        keys: &[Key],
+        altered: &AlteredTable,
+    ) -> Result<(), Reported> {
+        let referencing = self.referencing_fields(thd, fk)?;
+        let columns = &self.alter_info.create_list;
+        let mut old_fks = altered.def.foreign_keys.iter();
+        let old_fk = old_fks
+            .find(|o| same_ident(&o.name, &fk.name))
+            .expect("it comes from there");
+        let own: Vec<&str> = fk.columns.iter().map(|c| c.0.as_str()).collect();
+        let Some(supporting) = find_supporting_key(columns, keys, &own) else {
+            let old = stored_supporting_key(altered.def, old_fk);
+            let old = old.as_deref().unwrap_or(UNKNOWN_KEY);
+            return Err(thd.my_error(ER_DROP_INDEX_FK, &[old.into()]));
+        };
+        let check_charsets = checks_charsets(thd);
+        let is_self = altered.name.is(&fk.ref_db, &fk.ref_table);
+        if is_self || altered.new_name.is(&fk.ref_db, &fk.ref_table) {
+            for (child, (name, ref_name)) in referencing.iter().zip(&fk.columns) {
+                let parent = columns.iter().find(|f| same_ident(&f.field_name, ref_name));
+                let parent = FkColumnType::of_create_field(parent.expect("ALTER has looked for it"));
+                if !FkColumnType::of_create_field(child).is_compatible(&parent, check_charsets) {
+                    let args = [name.into(), ref_name.into(), (&fk.name).into()];
+                    return Err(thd.my_error(ER_FK_INCOMPATIBLE_COLUMNS, &args));
+                }
+            }
+            let parent = self.find_own_parent_key(thd, fk, keys, supporting);
+            match parent {
+                Some(name) => fk.unique_index_name = name,
+                None if !is_self => return Err(report_fk_index_error(thd, &fk.name, &fk.ref_table)),
+                None => {
+                    let old = self.dropped_key(thd, altered.def, old_fk, &keys[supporting].name);
+                    let old = old.as_deref().unwrap_or(UNKNOWN_KEY);
+                    return Err(thd.my_error(ER_DROP_INDEX_FK, &[old.into()]));
+                }
+            }
+            return Ok(());
+        }
+        let Some(parent) = DictionaryClient::acquire_table(thd, &fk.ref_db, &fk.ref_table)? else {
+            return Ok(());
+        };
+        if table_storage_engine(thd, &parent)?.name() != self.create_info.hton().name() {
+            return Ok(());
+        }
+        for (child, (name, ref_name)) in referencing.iter().zip(&fk.columns) {
+            let Some(column) = parent.get_column(ref_name) else {
+                continue;
+            };
+            let parent = FkColumnType::of_column(thd, &parent, column)?;
+            if !FkColumnType::of_create_field(child).is_compatible(&parent, check_charsets) {
+                let args = [name.into(), ref_name.into(), (&fk.name).into()];
+                return Err(thd.my_error(ER_FK_INCOMPATIBLE_COLUMNS, &args));
+            }
+        }
+        Ok(())
+    }
+
+    /// The key that ALTER TABLE has dropped of a foreign key whose parent is the table itself: the name of the key that serves now
+    /// tells whether it was that of the child or that of the parent.
+    fn dropped_key(&self, thd: &Thd, old: &Table, fk: &dd::ForeignKey, supporting: &str) -> Option<String> {
+        let old_sk = stored_supporting_key(old, fk)?;
+        let old_pk = old_parent_key(thd, old, fk, Some(&old_sk))?;
+        let mut renamed = self.alter_info.alter_rename_key_list.iter();
+        Some(if same_ident(supporting, &old_sk) {
+            let is_renamed = renamed.any(|(_, new)| same_ident(new, supporting));
+            if is_renamed { old_sk } else { old_pk }
+        } else {
+            let is_renamed = renamed.any(|(from, _)| same_ident(from, &old_sk));
+            if is_renamed { old_pk } else { old_sk }
+        })
+    }
+
+    /// `prepare_self_ref_fk_parent_key`
+    fn find_own_parent_key(
+        &self,
+        thd: &mut Thd,
+        fk: &ForeignKeySpec,
+        keys: &[Key],
+        supporting: usize,
+    ) -> Option<String> {
+        let columns = &self.alter_info.create_list;
+        let is_clustered = |k: &&Key| {
+            k.flags & HA_NOSAME != 0 && k.flags & (HA_NULL_PART_KEY | HA_KEY_HAS_PART_KEY_SEG | HA_VIRTUAL_GEN_KEY) == 0
+        };
+        let hidden = keys.first().filter(is_clustered).map(|k| whole_columns(columns, k).0);
+        let hidden = hidden.unwrap_or_default();
+        let others = keys
+            .iter()
+            .enumerate()
+            .filter(|(i, k)| *i != supporting && is_usable(k));
+        let parents: Vec<ParentKey> = others
+            .map(|(_, k)| {
+                let (names, ended) = whole_columns(columns, k);
+                ParentKey {
+                    name: &k.name,
+                    is_unique: k.flags & HA_NOSAME != 0,
+                    columns: names,
+                    ended,
+                    hidden: &hidden,
+                }
+            })
+            .collect();
+        let wanted: Vec<&str> = fk.columns.iter().map(|c| c.1.as_str()).collect();
+        find_parent_key(thd, &parents, &wanted, |k| k.name.into())
     }
 
     /// The key of the child that serves for the foreign key, and that of the parent which it refers to.
@@ -440,12 +606,7 @@ impl Prepare<'_> {
     ) -> Result<(), Reported> {
         let columns = &self.alter_info.create_list;
         let own: Vec<&str> = fk.columns.iter().map(|c| c.0.as_str()).collect();
-        let usable = |k: &&Key| k.flags & (HA_FULLTEXT | HA_SPATIAL) == 0;
-        let serves = |k: &&Key| {
-            // `HTON_FKS_WITH_SUPPORTING_HASH_KEYS` is not InnoDB's.
-            k.algorithm != KeyAlgorithm::Hash && is_prefix_match(&own, &whole_columns(columns, k).0, false)
-        };
-        let Some(supporting) = keys.iter().filter(usable).position(|k| serves(&k)) else {
+        let Some(supporting) = find_supporting_key(columns, keys, &own) else {
             let args = [(&fk.name).into(), self.table_name.into()];
             return Err(thd.my_error(ER_FK_NO_INDEX_CHILD, &args));
         };
@@ -473,39 +634,12 @@ impl Prepare<'_> {
                     FkColumnType::of_create_field(&referencing[i]),
                     FkColumnType::of_create_field(field),
                 );
-                if !child.is_compatible(&parent) {
+                if !child.is_compatible(&parent, true) {
                     return incompatible(thd, i, fk);
                 }
                 fk.columns[i].1.clone_from(&field.field_name);
             }
-            let first = keys.first();
-            let is_clustered = |k: &&Key| {
-                k.flags & HA_NOSAME != 0
-                    && k.flags & (HA_NULL_PART_KEY | HA_KEY_HAS_PART_KEY_SEG | HA_VIRTUAL_GEN_KEY) == 0
-            };
-            let hidden = first
-                .filter(is_clustered)
-                .map(|k| whole_columns(columns, k).0)
-                .unwrap_or_default();
-            let supporting = keys.iter().filter(usable).nth(supporting).map(|k| k.name.as_str());
-            let others = keys
-                .iter()
-                .filter(usable)
-                .filter(|k| Some(k.name.as_str()) != supporting);
-            let parents: Vec<ParentKey> = others
-                .map(|k| {
-                    let (names, ended) = whole_columns(columns, k);
-                    ParentKey {
-                        name: &k.name,
-                        is_unique: k.flags & HA_NOSAME != 0,
-                        columns: names,
-                        ended,
-                        hidden: &hidden,
-                    }
-                })
-                .collect();
-            let wanted: Vec<&str> = fk.columns.iter().map(|c| c.1.as_str()).collect();
-            match find_parent_key(thd, &parents, &wanted, |k| k.name.into()) {
+            match self.find_own_parent_key(thd, fk, keys, supporting) {
                 Some(name) => fk.unique_index_name = name,
                 None => return Err(report_fk_index_error(thd, &fk.name, &fk.ref_table)),
             }
@@ -536,7 +670,7 @@ impl Prepare<'_> {
                 return is_virtual(thd, i, fk);
             }
             let child = FkColumnType::of_create_field(&referencing[i]);
-            if !child.is_compatible(&FkColumnType::of_column(thd, &parent, column)?) {
+            if !child.is_compatible(&FkColumnType::of_column(thd, &parent, column)?, true) {
                 return incompatible(thd, i, fk);
             }
             fk.columns[i].1.clone_from(&column.name);
@@ -555,81 +689,240 @@ pub(super) fn prepare_fk_parent_key(thd: &mut Thd, parent: &Table, fk: &mut Fore
     Ok(())
 }
 
-fn find_stored_parent_key(thd: &mut Thd, parent: &Table, wanted: &[&str], fk_name: &str) -> Option<String> {
+/// The keys of a stored parent, and the columns of its primary key, which InnoDB adds to the others
+#[allow(clippy::type_complexity)]
+fn stored_parent_keys(parent: &Table) -> (Vec<(&Index, Vec<&str>, bool)>, Vec<&str>) {
     let keys = stored_keys(parent);
-    let is_unique = |i: &Index| matches!(i.type_, EnumIndexType::Primary | EnumIndexType::Unique);
-    let first = parent
-        .indexes
-        .iter()
-        .find(|i| !i.hidden)
-        .filter(|i| i.type_ == EnumIndexType::Primary);
+    let first = parent.indexes.iter().find(|i| !i.hidden);
+    let first = first.filter(|i| i.type_ == EnumIndexType::Primary);
     let hidden = first.and_then(|f| keys.iter().find(|k| k.0.name == f.name));
     let hidden = hidden.map(|k| k.1.clone()).unwrap_or_default();
-    let parents: Vec<ParentKey> = keys
-        .iter()
-        .map(|(index, columns, ended)| ParentKey {
-            name: &index.name,
-            is_unique: is_unique(index),
-            columns: columns.clone(),
-            ended: *ended,
-            hidden: &hidden,
-        })
-        .collect();
+    (keys, hidden)
+}
+
+fn as_parent_key<'a>(
+    (index, columns, ended): &(&'a Index, Vec<&'a str>, bool),
+    hidden: &'a [&'a str],
+) -> ParentKey<'a> {
+    ParentKey {
+        name: &index.name,
+        is_unique: matches!(index.type_, EnumIndexType::Primary | EnumIndexType::Unique),
+        columns: columns.clone(),
+        ended: *ended,
+        hidden,
+    }
+}
+
+fn find_stored_parent_key(thd: &mut Thd, parent: &Table, wanted: &[&str], fk_name: &str) -> Option<String> {
+    let (keys, hidden) = stored_parent_keys(parent);
+    let parents: Vec<ParentKey> = keys.iter().map(|k| as_parent_key(k, &hidden)).collect();
     find_parent_key(thd, &parents, wanted, |_| fk_name.into())
 }
 
-/// `adjust_fk_children_after_parent_def_change`: the foreign keys of other tables that wait for this one find it.
-pub(super) fn adjust_fk_children_after_parent_def_change(thd: &mut Thd, table: &TableName) -> Result<(), Reported> {
-    let parent = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)?;
-    let Some(parent) = parent else {
-        return Ok(());
-    };
-    for waiting in DictionaryClient::fetch_foreign_key_parents(thd, &table.db, &table.table_name)? {
-        if table.is(&waiting.child_schema_name, &waiting.child_table_name) {
+/// The columns of a parent that ALTER TABLE changes, by the names that they had
+pub struct AlteredColumns<'a> {
+    pub share: &'a handler::TableShare,
+    pub create_list: &'a [CreateField],
+    pub old: &'a Table,
+}
+
+impl AlteredColumns<'_> {
+    /// `get_field_by_old_name`
+    fn get(&self, old_name: &str) -> Option<&CreateField> {
+        let fields = &self.share.fields;
+        self.create_list.iter().find(|c| {
+            c.field
+                .is_some_and(|i| same_ident(&fields[usize::from(i)].field_name, old_name))
+        })
+    }
+}
+
+/// `adjust_fk_child_after_parent_def_change`: the foreign keys of a child fit the new parent. `altered` is there while ALTER TABLE
+/// has yet to begin with its work, and `renamed` when that is done.
+#[allow(clippy::too_many_arguments)]
+fn adjust_fk_child(
+    thd: &mut Thd,
+    child: &mut Table,
+    parent: &Table,
+    name: &TableName,
+    altered: Option<&AlteredColumns>,
+    renamed: Option<&AlteredColumns>,
+) -> Result<(), Reported> {
+    let of_parent = |fk: &dd::ForeignKey| name.is(&fk.referenced_table_schema_name, &fk.referenced_table_name);
+    if parent.partition_type != dd::EnumPartitionType::None && child.foreign_keys.iter().any(of_parent) {
+        return Err(thd.my_error(ER_FOREIGN_KEY_ON_PARTITIONED, &[]));
+    }
+    let check_charsets = altered.is_none() && renamed.is_none() || checks_charsets(thd);
+    for i in 0..child.foreign_keys.len() {
+        if !of_parent(&child.foreign_keys[i]) {
             continue;
         }
-        let child = DictionaryClient::acquire_table(thd, &waiting.child_schema_name, &waiting.child_table_name)?;
-        let Some(child) = child else {
-            continue;
-        };
-        let mut child = Table::clone(&child);
-        child.sort_constraints();
-        for i in 0..child.foreign_keys.len() {
-            let fk = &child.foreign_keys[i];
-            if !table.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
-                continue;
-            }
-            let fk_name = fk.name.clone();
-            let mut names = Vec::with_capacity(fk.elements.len());
-            for element in &fk.elements {
-                let own = &child.columns[element.column_opx as usize];
-                let Some(column) = parent.get_column(&element.referenced_column_name) else {
-                    let name = &element.referenced_column_name;
-                    let args = [name.into(), (&fk_name).into(), (&table.table_name).into()];
-                    return Err(thd.my_error(ER_FK_NO_COLUMN_PARENT, &args));
-                };
-                if column.is_virtual {
-                    let args = [(&fk_name).into(), (&column.name).into()];
-                    return Err(thd.my_error(ER_FK_CANNOT_USE_VIRTUAL_COLUMN, &args));
+        let fk = child.foreign_keys[i].clone();
+        let mut names = Vec::with_capacity(fk.elements.len());
+        for element in &fk.elements {
+            let own = child.columns[element.column_opx as usize].clone();
+            let ref_name = &element.referenced_column_name;
+            let now = match (altered.or(renamed).map(|a| a.get(ref_name)), altered) {
+                (Some(Some(field)), _) => &field.field_name,
+                (Some(None), Some(_)) => {
+                    let args = [ref_name.into(), (&fk.name).into(), (&child.name).into()];
+                    return Err(thd.my_error(ER_FK_COLUMN_CANNOT_DROP_CHILD, &args));
                 }
-                let child_type = FkColumnType::of_column(thd, &child, own)?;
-                if !child_type.is_compatible(&FkColumnType::of_column(thd, &parent, column)?) {
-                    let args = [(&own.name).into(), (&column.name).into(), (&fk_name).into()];
-                    return Err(thd.my_error(ER_FK_INCOMPATIBLE_COLUMNS, &args));
-                }
-                names.push(column.name.clone());
-            }
-            let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
-            let Some(unique) = find_stored_parent_key(thd, &parent, &wanted, &fk_name) else {
-                return Err(report_fk_index_error(thd, &fk_name, &table.table_name));
+                _ => ref_name,
             };
-            let fk = &mut child.foreign_keys[i];
-            fk.unique_constraint_name = unique;
-            for (element, name) in fk.elements.iter_mut().zip(names) {
-                element.referenced_column_name = name;
+            let Some(column) = parent.get_column(now) else {
+                let args = [ref_name.into(), (&fk.name).into(), (&name.table_name).into()];
+                return Err(thd.my_error(ER_FK_NO_COLUMN_PARENT, &args));
+            };
+            if column.is_virtual {
+                let args = [(&fk.name).into(), (&column.name).into()];
+                return Err(thd.my_error(ER_FK_CANNOT_USE_VIRTUAL_COLUMN, &args));
+            }
+            let child_type = FkColumnType::of_column(thd, child, &own)?;
+            if !child_type.is_compatible(&FkColumnType::of_column(thd, parent, column)?, check_charsets) {
+                let args = [(&own.name).into(), (&column.name).into(), (&fk.name).into()];
+                return Err(thd.my_error(ER_FK_INCOMPATIBLE_COLUMNS, &args));
+            }
+            names.push(column.name.clone());
+        }
+        let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
+        let Some(unique) = find_stored_parent_key(thd, parent, &wanted, &fk.name) else {
+            let Some(altered) = altered else {
+                return Err(report_fk_index_error(thd, &fk.name, &name.table_name));
+            };
+            let old = old_parent_key(thd, altered.old, &fk, None);
+            let old = old.as_deref().unwrap_or(UNKNOWN_KEY);
+            return Err(thd.my_error(ER_DROP_INDEX_FK, &[old.into()]));
+        };
+        let fk = &mut child.foreign_keys[i];
+        fk.unique_constraint_name = unique;
+        for (element, name) in fk.elements.iter_mut().zip(names) {
+            element.referenced_column_name = name;
+        }
+    }
+    Ok(())
+}
+
+/// The tables with foreign keys that refer to this one, but itself: `fetch_fk_children_uncached_uncommitted_normalized`
+fn fk_children(thd: &mut Thd, name: &TableName, engine: &str) -> Result<Vec<Table>, Reported> {
+    let mut children: Vec<Table> = Vec::new();
+    for of in DictionaryClient::fetch_foreign_key_parents(thd, &name.db, &name.table_name)? {
+        let is_known = |c: &Table| c.schema_ref == of.child_schema_name && c.name == of.child_table_name;
+        if name.is(&of.child_schema_name, &of.child_table_name) || children.iter().any(is_known) {
+            continue;
+        }
+        let child = DictionaryClient::acquire_table(thd, &of.child_schema_name, &of.child_table_name)?;
+        if let Some(child) = child.filter(|c| c.engine == engine) {
+            let mut child = Table::clone(&child);
+            child.sort_constraints();
+            children.push(child);
+        }
+    }
+    Ok(children)
+}
+
+/// `check_fk_children_after_parent_def_change`: before ALTER TABLE begins with its work. `new_name`: without those of the table itself.
+pub(super) fn check_fk_children_after_parent_def_change(
+    thd: &mut Thd,
+    name: &TableName,
+    new: &Table,
+    altered: Option<&AlteredColumns>,
+    itself: Option<&TableName>,
+) -> Result<(), Reported> {
+    for mut child in fk_children(thd, name, &new.engine)? {
+        if !itself.is_some_and(|i| i.is(&child.schema_ref, &child.name)) {
+            adjust_fk_child(thd, &mut child, new, name, altered, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// `adjust_fk_children_after_parent_def_change`: the foreign keys of other tables that refer to this one, or wait for it, find it.
+pub(super) fn adjust_fk_children_after_parent_def_change(
+    thd: &mut Thd,
+    table: &TableName,
+    parent: &Table,
+    renamed: Option<&AlteredColumns>,
+) -> Result<(), Reported> {
+    for mut child in fk_children(thd, table, &parent.engine)? {
+        adjust_fk_child(thd, &mut child, parent, table, None, renamed)?;
+        DictionaryClient::update(thd, Arc::new(child));
+    }
+    Ok(())
+}
+
+/// `adjust_fk_children_after_parent_rename`
+pub(super) fn adjust_fk_children_after_parent_rename(
+    thd: &mut Thd,
+    from: &TableName,
+    to: &TableName,
+    engine: &str,
+) -> Result<(), Reported> {
+    for mut child in fk_children(thd, from, engine)? {
+        rename_parent(&mut child.foreign_keys, from, to);
+        DictionaryClient::update(thd, Arc::new(child));
+    }
+    Ok(())
+}
+
+/// The foreign keys follow their parent to its new name.
+pub(super) fn rename_parent(foreign_keys: &mut [dd::ForeignKey], from: &TableName, to: &TableName) {
+    for fk in foreign_keys {
+        if from.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
+            fk.referenced_table_schema_name.clone_from(&to.db);
+            fk.referenced_table_name.clone_from(&to.table_name);
+        }
+    }
+}
+
+/// `fk_check_copy_alter_table`: a copy may not change values that a foreign key stands on. `kept` are those of the table that stay.
+pub(super) fn fk_check_copy_alter_table(
+    thd: &mut Thd,
+    name: &TableName,
+    altered: &AlteredColumns,
+    kept: &[ForeignKeySpec],
+) -> Result<(), Reported> {
+    let is_kept = |fk: &dd::ForeignKey| kept.iter().any(|k| same_ident(&k.name, &fk.name));
+    let mut uses: Vec<(String, String, Vec<String>)> = Vec::new();
+    let of_parent = |fk: &dd::ForeignKey| fk.elements.iter().map(|e| e.referenced_column_name.clone()).collect();
+    for fk in altered.old.foreign_keys.iter().filter(|fk| is_kept(fk)) {
+        if name.is(&fk.referenced_table_schema_name, &fk.referenced_table_name) {
+            uses.push((fk.name.clone(), name.text(), of_parent(fk)));
+        }
+    }
+    for child in fk_children(thd, name, &altered.old.engine)? {
+        let all = child.foreign_keys.iter();
+        for fk in all.filter(|fk| name.is(&fk.referenced_table_schema_name, &fk.referenced_table_name)) {
+            let text = format!("{}.{}", child.schema_ref, child.name);
+            uses.push((fk.name.clone(), text, of_parent(fk)));
+        }
+    }
+    for fk in altered.old.foreign_keys.iter().filter(|fk| is_kept(fk)) {
+        let own = fk.elements.iter();
+        let own = own.map(|e| altered.old.columns[e.column_opx as usize].name.clone());
+        uses.push((fk.name.clone(), String::new(), own.collect()));
+    }
+    for (fk_name, child, columns) in uses {
+        // `fk_check_column_changes`
+        for column in &columns {
+            let Some(new) = altered.get(column) else {
+                continue;
+            };
+            let old = &altered.share.fields[usize::from(new.field.expect("it was found by it"))];
+            if !same_ident(&old.field_name, &new.field_name) {
+                let reason = errors::text_in(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FK_RENAME, thd.message_language);
+                let args = ["ALGORITHM=COPY".into(), reason.into(), "ALGORITHM=INPLACE".into()];
+                return Err(thd.my_error(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON, &args));
+            }
+            let differs = old.is_equal(new) == IsEqual::No || new.flags & NOT_NULL_FLAG != 0 && old.is_nullable();
+            if differs && checks_charsets(thd) {
+                let (column, fk_name) = (column.into(), (&fk_name).into());
+                return Err(match child.is_empty() {
+                    true => thd.my_error(ER_FK_COLUMN_CANNOT_CHANGE, &[column, fk_name]),
+                    false => thd.my_error(ER_FK_COLUMN_CANNOT_CHANGE_CHILD, &[column, fk_name, (&child).into()]),
+                });
             }
         }
-        DictionaryClient::update(thd, Arc::new(child));
     }
     Ok(())
 }

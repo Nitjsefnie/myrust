@@ -940,6 +940,7 @@ pub fn lock_wait_suspend_thread(trx: &trx_t, timeout: Duration) -> DbResult<()> 
 fn lock_wait(trx: &trx_t, timeout: Duration) -> DbResult<()> {
     let t = &trx.shared;
     let end = Instant::now() + timeout;
+    t.wait_started.store(unix_time(), Relaxed);
     let mut l = LOCKS.enter();
     loop {
         if std::mem::take(&mut l.of(t).victim) {
@@ -995,6 +996,68 @@ pub fn lock_trx_release_locks(trx: &Arc<trx_shared_t>) {
             l.grant_table(id, trx);
         }
     }
+}
+
+/// What the monitor and `INNODB_TRX` show of the locks of a transaction
+#[derive(Default)]
+pub struct trx_lock_info {
+    pub n_structs: u64,
+    pub n_tables: u64,
+    /// Records that are locked, and the bytes that all of it takes
+    pub n_rows: u64,
+    pub memory: u64,
+    /// The lock that it waits for, in words, and as `trx_i_s_create_lock_id` names it
+    pub waiting: Option<String>,
+    pub lock_id: Option<String>,
+}
+
+pub fn lock_trx_info(trx: &Arc<trx_shared_t>) -> trx_lock_info {
+    let l = LOCKS.enter();
+    let mut out = trx_lock_info::default();
+    let Some(mine) = l.trx.get(&key(trx)) else { return out };
+    let mode = |m: u32| ["IS", "IX", "S", "X", "AUTO-INC"][(m & LOCK_MODE_MASK).min(4) as usize];
+    let of = |v: Option<&Vec<lock_t>>| -> Vec<(u32, u64)> {
+        let locks = v.into_iter().flatten().filter(|l| l.is(trx));
+        locks
+            .map(|l| (l.type_mode, l.bits.iter().map(|w| w.count_ones() as u64).sum()))
+            .collect()
+    };
+    for id in &mine.pages {
+        for (type_mode, rows) in of(l.rec.get(id)) {
+            out.n_structs += 1;
+            out.n_rows += rows;
+            if type_mode & LOCK_WAIT != 0 {
+                let parts = [
+                    (LOCK_GAP, " locks gap before rec"),
+                    (LOCK_REC_NOT_GAP, " locks rec but not gap"),
+                    (LOCK_INSERT_INTENTION, " insert intention"),
+                ];
+                let parts = parts.iter().filter(|p| type_mode & p.0 != 0).map(|p| p.1);
+                let (mode, parts) = (mode(type_mode), parts.collect::<String>());
+                let (space, page) = (id.space, id.page_no);
+                let text = format!("RECORD LOCKS space id {space} page no {page} lock_mode {mode}{parts} waiting");
+                out.waiting = Some(text);
+            }
+        }
+    }
+    for id in &mine.tables {
+        for (type_mode, _) in of(l.tables.get(id)) {
+            (out.n_structs, out.n_tables) = (out.n_structs + 1, out.n_tables + 1);
+            if type_mode & LOCK_WAIT != 0 {
+                out.waiting = Some(format!(
+                    "TABLE LOCK table id {id} lock mode {} waiting",
+                    mode(type_mode)
+                ));
+            }
+        }
+    }
+    out.lock_id = match mine.waiting {
+        Some(Waiting::Rec(id, heap_no)) => Some(format!("{}:{}:{heap_no}", id.space, id.page_no)),
+        Some(Waiting::Table(id)) => Some(id.to_string()),
+        None => None,
+    };
+    out.memory = out.n_structs * size_of::<lock_t>() as u64;
+    out
 }
 
 /// Number of locks of a transaction, waiting ones counted, and whether it waits: for `INNODB_TRX`

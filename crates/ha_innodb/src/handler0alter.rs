@@ -9,21 +9,24 @@ use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
 use crate::hton::*;
-use dd::{Column, ColumnHidden, EnumIndexType, Table as DdTable};
+use dd::{Column, ColumnHidden, DictionaryClient, EnumIndexType, Table as DdTable};
 use errors::*;
 use handler::alter_flags::*;
 use handler::*;
 use innodb::data0data::dtuple_t;
+use innodb::data0type::dtype_is_string_type;
 use innodb::db0err::*;
 use innodb::ddl0ddl::ddl_build_index;
 use innodb::dict0boot::*;
 use innodb::dict0crea::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
+use innodb::dict0stats::dict_stats_update;
 use innodb::fsp0types::DICT_SPACE_ID;
 use innodb::row0row::row_init;
 use innodb::univ::*;
 use session::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES, Reported, Thd};
+use std::sync::Arc;
 
 const INNOBASE_ONLINE_CREATE: u64 = ADD_INDEX | ADD_UNIQUE_INDEX | ADD_SPATIAL_INDEX;
 const INNOBASE_ALTER_REBUILD: u64 = ADD_PK_INDEX
@@ -184,6 +187,38 @@ fn unless(info: &mut AlterInplaceInfo, reason: u32) -> AlterInplaceResult {
     AlterInplaceResult::NotSupported
 }
 
+/// Of `innobase_get_foreign_key_info`: a parent that is there needs a key that begins with the columns, also while nobody checks.
+fn check_parent_keys(thd: &mut Thd, old: &DdTable, new: &DdTable) -> Result<(), Reported> {
+    let is_new = |k: &&dd::ForeignKey| !old.foreign_keys.iter().any(|o| o.name.eq_ignore_ascii_case(&k.name));
+    for fk in new.foreign_keys.iter().filter(is_new) {
+        let (schema, name) = (&fk.referenced_table_schema_name, &fk.referenced_table_name);
+        let other = if *schema == new.schema_ref && *name == new.name {
+            None
+        } else {
+            match DictionaryClient::acquire_table(thd, schema, name)? {
+                Some(parent) => Some(parent),
+                None => continue,
+            }
+        };
+        let parent = other.as_deref().unwrap_or(new);
+        let begins = |i: &dd::Index| {
+            let parts: Vec<_> = i.elements.iter().filter(|e| !e.hidden).collect();
+            let is_part = |(e, k): (&&dd::IndexElement, &dd::ForeignKeyElement)| {
+                let c = &parent.columns[e.column_opx as usize];
+                let is_text = column_type(c).is_ok_and(|t| dtype_is_string_type(t.mtype));
+                let is_prefix = is_text && u64::from(e.length) < c.char_length;
+                c.name.eq_ignore_ascii_case(&k.referenced_column_name) && !is_prefix
+            };
+            let kind = !matches!(i.type_, EnumIndexType::Fulltext | EnumIndexType::Spatial);
+            kind && parts.len() >= fk.elements.len() && parts.iter().zip(&fk.elements).all(is_part)
+        };
+        if !parent.indexes.iter().any(begins) {
+            return Err(thd.my_error(ER_FK_NO_INDEX_PARENT, &[(&fk.name).into(), name.into()]));
+        }
+    }
+    Ok(())
+}
+
 /// `check_if_supported_inplace_alter`
 pub fn check_if_supported_inplace_alter(
     thd: &mut Thd,
@@ -231,12 +266,10 @@ pub fn check_if_supported_inplace_alter(
         return unless(info, ER_PRIMARY_CANT_HAVE_NULL);
     }
     let virtual_columns = ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN | ALTER_VIRTUAL_COLUMN_ORDER;
-    let mut adds_virtual = false;
-    if flags & virtual_columns != 0 {
-        if flags & !(virtual_columns | ADD_INDEX | DROP_INDEX) != 0 || !check_v_col_in_order(info) {
-            return unless(info, ER_UNSUPPORTED_ALTER_INPLACE_ON_VIRTUAL_COLUMN);
-        }
-        adds_virtual = flags & ADD_VIRTUAL_COLUMN != 0;
+    if flags & virtual_columns != 0
+        && (flags & !(virtual_columns | ADD_INDEX | DROP_INDEX) != 0 || !check_v_col_in_order(info))
+    {
+        return unless(info, ER_UNSUPPORTED_ALTER_INPLACE_ON_VIRTUAL_COLUMN);
     }
     // The key parts that are new columns
     let mut online = true;
@@ -264,14 +297,10 @@ pub fn check_if_supported_inplace_alter(
             online = false;
         }
     }
-    let of_virtual = |i: &dd::Index| i.elements.iter().any(|e| new.columns[e.column_opx as usize].is_virtual);
-    let adds_index_on_virtual = flags & INNOBASE_ONLINE_CREATE != 0
-        && new
-            .indexes
-            .iter()
-            .zip(&info.indexes)
-            .any(|(i, old)| old.is_none() && of_virtual(i));
-    info.rebuilds = innobase_need_rebuild(info) || adds_index_on_virtual || adds_virtual && flags & ADD_INDEX != 0;
+    info.rebuilds = innobase_need_rebuild(info);
+    if flags & ADD_FOREIGN_KEY != 0 && check_parent_keys(thd, old, new).is_err() {
+        return Error;
+    }
     if online {
         NoLockAfterPrepare
     } else {
@@ -506,9 +535,12 @@ fn add_indexes(
     for i in added {
         let n = def.indexes.iter().position(|d| d.name == new.indexes[i].name);
         let n = n.ok_or(failed(dberr_t::DB_CORRUPTION))?;
-        ddl_build_index(&def, n, &is_killed).map_err(|(e, entry)| (e, entry.map(|t| (t, i))))?;
+        let built = crate::vcol::with_sql_mode(thd, || ddl_build_index(&def, n, &is_killed));
+        built.map_err(|(e, entry)| (e, entry.map(|t| (t, i))))?;
     }
     innodb::log0log::log_sys().flush_to_disk();
+    // `alter_stats_norebuild`
+    let _ = dict_stats_update(&Arc::new(def));
     Ok(())
 }
 
@@ -543,6 +575,9 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
         if let Some((entry, i)) = entry.filter(|_| e == dberr_t::DB_DUPLICATE_KEY) {
             report_duplicate(thd, info, new, &entry, i);
             return Err(HaError::GENERIC);
+        }
+        if let Some((code, text)) = crate::vcol::take_error().filter(|_| e == dberr_t::DB_COMPUTE_VALUE_FAILED) {
+            let _ = thd.my_message(code, text);
         }
         return Err(convert_error_code_to_mysql(e, flags, thd));
     }

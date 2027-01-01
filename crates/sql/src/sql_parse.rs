@@ -377,7 +377,9 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             sql_admin::execute_on_partitions(command, stmt.table_name, *action)
         }
         ddl if sql_cmd_ddl::sql_command(&ddl).is_some() => {
-            lock_tables::before_ddl(command.thd, &ddl).and_then(|closed| {
+            let allowed = lock_tables::check_dd_tables(command.thd, &ddl);
+            let closed = allowed.and_then(|()| lock_tables::before_ddl(command.thd, &ddl));
+            closed.and_then(|closed| {
                 let renamed = match &ddl {
                     Statement::RenameTable(pairs) => pairs.clone(),
                     _ => Vec::new(),

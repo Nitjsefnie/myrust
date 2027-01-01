@@ -2,6 +2,8 @@
 // Ported from MySQL 9.7.4, storage/innobase/row/row0row.cc, storage/innobase/row/row0ext.cc.
 //! Between rows, index entries and records.
 
+use std::sync::OnceLock;
+
 use crate::btr0pcur::*;
 use crate::buf0buf::*;
 use crate::data0data::*;
@@ -73,11 +75,22 @@ impl row_ext_t {
     }
 }
 
+/// `innobase_get_computed_value`, by who knows the server's expressions: sets in a row all virtual columns that indexes have.
+pub static computed_value: OnceLock<fn(&dict_table_def, &mut dtuple_t) -> DbResult<()>> = OnceLock::new();
+
+pub fn row_compute_v_cols(row: &mut dtuple_t, table: &dict_table_def) -> DbResult<()> {
+    row.init_v(table.v_cols.len());
+    computed_value.get().ok_or(dberr_t::DB_UNSUPPORTED)?(table, row)
+}
+
 /// `dict_table_copy_types`: a row with every column NULL
 pub fn row_init(row: &mut dtuple_t, table: &dict_table_def) {
     row.reset(table.n_cols);
     for (f, c) in row.fields.iter_mut().zip(&table.cols) {
         f.typ = c.typ;
+    }
+    if !table.v_cols.is_empty() {
+        row.init_v(table.v_cols.len());
     }
 }
 
@@ -110,6 +123,9 @@ pub fn row_build_index_entry(
 ) -> bool {
     entry.reset(index.n_fields);
     entry.n_fields_cmp = index.n_unique_in_tree();
+    if index.is_clustered() && index.table.has_indexed_v_cols() {
+        entry.copy_v_fields(row);
+    }
     for i in 0..index.n_fields {
         let f = index.get_field(i);
         let from = if f.col.is_virtual() { &row.v_fields } else { &row.fields };

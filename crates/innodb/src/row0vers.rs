@@ -23,13 +23,15 @@ use crate::univ::*;
 /// A record in a buffer of its own, with its origin
 pub type version_t = (Vec<u8>, usize);
 
-/// The entry that index `sec` has for a version of a row. `None` if the version is marked deleted, or a value is missing.
+/// The entry that index `sec` has for a version of a row. `None` if the version is marked deleted, or a value is missing. `vrow` are
+/// the virtual columns of the version; they are computed if no undo record had them.
 fn entry_of_version(
     p: &[u8],
     rec: usize,
     clust: &dict_index_t,
     offsets: &Offsets,
     sec: &dict_index_t,
+    vrow: &mut Option<dtuple_t>,
 ) -> DbResult<Option<dtuple_t>> {
     if rec_get_deleted_flag(p, rec, offsets.comp()) {
         return Ok(None);
@@ -37,6 +39,14 @@ fn entry_of_version(
     let (mut row, mut ext, mut entry) = (dtuple_t::default(), row_ext_t::default(), dtuple_t::default());
     row_build(&mut row, p, rec, clust, offsets);
     ext.fill(&clust.table, &row)?;
+    if sec.has_virtual() {
+        if vrow.is_none() {
+            row_compute_v_cols(&mut row, &clust.table)?;
+            vrow.insert(dtuple_t::default()).copy_v_fields(&row);
+        } else if let Some(v) = vrow {
+            row.copy_v_fields(v);
+        }
+    }
     Ok(row_build_index_entry(&mut entry, &row, Some(&ext), sec).then_some(entry))
 }
 
@@ -67,7 +77,8 @@ pub fn row_vers_impl_x_locked(
     // `row_vers_find_matching`: the transaction has changed the record if an earlier version of the row, up to the first
     // that is another's, has the entry and this record is marked deleted, or has it not and this record is not.
     let looking_for_match = rec_get_deleted_flag(p, rec, offsets.comp());
-    let mut version = trx_undo_prev_version_build(page, clust_rec, clust, &clust_offsets, false)?;
+    let mut vrow = None;
+    let mut version = trx_undo_prev_version_build(page, clust_rec, clust, &clust_offsets, false, Some(&mut vrow))?;
     loop {
         let mut version_trx_id = 0;
         let mut matches = false;
@@ -75,7 +86,7 @@ pub fn row_vers_impl_x_locked(
             PrevVersion::Version(v, o) => {
                 rec_get_offsets(&v, o, clust, &mut clust_offsets, ULINT_UNDEFINED);
                 version_trx_id = row_get_rec_trx_id(&v, o, clust, &clust_offsets);
-                if let Some(mut e) = entry_of_version(&v, o, clust, &clust_offsets, index)? {
+                if let Some(mut e) = entry_of_version(&v, o, clust, &clust_offsets, index, &mut vrow)? {
                     // `dtuple_set_types_binary`
                     let binary = dtype_t::new(DATA_BINARY, 0, 0);
                     e.fields.iter_mut().for_each(|f| f.typ = binary);
@@ -92,7 +103,7 @@ pub fn row_vers_impl_x_locked(
         let Some((v, o)) = v.filter(|_| version_trx_id == trx_id) else {
             return Ok(None);
         };
-        version = trx_undo_prev_version_build(&v, o, clust, &clust_offsets, false)?;
+        version = trx_undo_prev_version_build(&v, o, clust, &clust_offsets, false, Some(&mut vrow))?;
     }
 }
 
@@ -122,20 +133,21 @@ pub fn row_vers_old_has_index_entry(
     let clust = index.clust_index();
     let mut offsets = Offsets::new();
     rec_get_offsets(p, rec, clust, &mut offsets, ULINT_UNDEFINED);
-    let has = |p: &[u8], rec, offsets: &Offsets| -> DbResult<bool> {
-        let e = entry_of_version(p, rec, clust, offsets, index)?;
+    let mut vrow = None;
+    let has = |p: &[u8], rec, offsets: &Offsets, vrow: &mut Option<dtuple_t>| -> DbResult<bool> {
+        let e = entry_of_version(p, rec, clust, offsets, index, vrow)?;
         Ok(e.is_some_and(|e| dtuple_coll_eq(&e, ientry)))
     };
-    if also_curr && has(p, rec, &offsets)? {
+    if also_curr && has(p, rec, &offsets, &mut vrow)? {
         return Ok(true);
     }
-    let mut version = trx_undo_prev_version_build(p, rec, clust, &offsets, false)?;
+    let mut version = trx_undo_prev_version_build(p, rec, clust, &offsets, false, Some(&mut vrow))?;
     while let PrevVersion::Version(v, o) = version {
         rec_get_offsets(&v, o, clust, &mut offsets, ULINT_UNDEFINED);
-        if has(&v, o, &offsets)? {
+        if has(&v, o, &offsets, &mut vrow)? {
             return Ok(true);
         }
-        version = trx_undo_prev_version_build(&v, o, clust, &offsets, false)?;
+        version = trx_undo_prev_version_build(&v, o, clust, &offsets, false, Some(&mut vrow))?;
     }
     Ok(false)
 }
@@ -149,7 +161,7 @@ pub fn row_vers_build_for_consistent_read(
     offsets: &mut Offsets,
     sees: impl Fn(trx_id_t) -> bool,
 ) -> DbResult<Option<version_t>> {
-    let mut version = trx_undo_prev_version_build(p, rec, index, offsets, false)?;
+    let mut version = trx_undo_prev_version_build(p, rec, index, offsets, false, None)?;
     loop {
         let (v, o) = match version {
             PrevVersion::Version(v, o) => (v, o),
@@ -160,7 +172,7 @@ pub fn row_vers_build_for_consistent_read(
         if sees(row_get_rec_trx_id(&v, o, index, offsets)) {
             return Ok(Some((v, o)));
         }
-        version = trx_undo_prev_version_build(&v, o, index, offsets, false)?;
+        version = trx_undo_prev_version_build(&v, o, index, offsets, false, None)?;
     }
 }
 
@@ -183,7 +195,7 @@ pub fn row_vers_build_for_semi_consistent_read(
     if trx_sys().rw_is_active(rec_trx_id).is_none() {
         return Ok(SemiConsistent::Current);
     }
-    let mut version = trx_undo_prev_version_build(p, rec, index, offsets, false)?;
+    let mut version = trx_undo_prev_version_build(p, rec, index, offsets, false, None)?;
     let mut newer = None;
     loop {
         let (v, o) = match version {
@@ -202,7 +214,7 @@ pub fn row_vers_build_for_semi_consistent_read(
             }
             return Ok(SemiConsistent::Older((v, o)));
         }
-        version = trx_undo_prev_version_build(&v, o, index, offsets, false)?;
+        version = trx_undo_prev_version_build(&v, o, index, offsets, false, None)?;
         newer = Some((v, o));
     }
 }

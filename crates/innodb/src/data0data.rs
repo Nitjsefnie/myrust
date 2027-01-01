@@ -134,14 +134,38 @@ impl dtuple_t {
         self.fields.len() - 1
     }
 
-    pub fn push_v(&mut self, typ: dtype_t, data: Option<&[u8]>) {
-        let mut f = dfield_t {
+    /// `dtuple_init_v_fld`: `n` virtual columns without a value (`DATA_MISSING`)
+    pub fn init_v(&mut self, n: usize) {
+        let mut missing = dfield_t {
             len: UNIV_SQL_NULL,
-            typ,
             ..Default::default()
         };
-        Self::store(&mut self.buf, &mut f, data);
-        self.v_fields.push(f);
+        missing.typ.mtype = DATA_MISSING;
+        self.v_fields.clear();
+        self.v_fields.resize(n, missing);
+    }
+
+    pub fn push_v(&mut self, typ: dtype_t, data: Option<&[u8]>) {
+        self.init_v(self.v_fields.len() + 1);
+        self.set_v_field(self.v_fields.len() - 1, typ, data);
+    }
+
+    pub fn v_field(&self, i: usize) -> Option<&[u8]> {
+        self.value(&self.v_fields[i])
+    }
+
+    pub fn set_v_field(&mut self, i: usize, typ: dtype_t, data: Option<&[u8]>) {
+        let f = &mut self.v_fields[i];
+        f.typ = typ;
+        Self::store(&mut self.buf, f, data);
+    }
+
+    /// `dtuple_copy_v_fields`
+    pub fn copy_v_fields(&mut self, from: &dtuple_t) {
+        self.init_v(from.v_fields.len());
+        for (i, f) in from.v_fields.iter().enumerate() {
+            self.set_v_field(i, f.typ, from.value(f));
+        }
     }
 
     /// `dfield_copy` from another tuple

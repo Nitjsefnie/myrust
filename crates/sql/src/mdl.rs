@@ -480,6 +480,8 @@ impl MdlContext {
         }
         drop(shard);
         if status == WaitStatus::Victim {
+            // `request_backoff_action`: only the end of the transaction lets go of the names that the others wait for.
+            handler::mark_transaction_to_rollback(thd, true);
             return Err(thd.my_error(ER_LOCK_DEADLOCK, &[]));
         }
         thd.check_killed()?;

@@ -13,6 +13,7 @@ use innodb::db0err::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
 use innodb::univ::*;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// `get_innobase_type_from_mysql_type`, and the length and precise type that go with it
@@ -225,6 +226,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             let asc = e.order != EnumIndexElementOrder::Desc;
             key.push((n, is_virtual, if whole { 0 } else { e.length }, asc));
         }
+        let of_virtual = if key.iter().any(|k| k.1) { DICT_VIRTUAL } else { 0 };
         let private = &ix.se_private_data;
         specs.push(IndexSpec {
             id: private.get("id").ok_or(bad)?,
@@ -236,7 +238,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             typ: match (specs.is_empty(), row_id) {
                 (true, true) => DICT_CLUSTERED,
                 (true, false) => DICT_CLUSTERED | DICT_UNIQUE,
-                _ => typ,
+                _ => typ | of_virtual,
             },
             space,
             page: private.get("root").ok_or(bad)?,
@@ -245,6 +247,9 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     }
     if specs.is_empty() {
         return Err(bad);
+    }
+    if specs.iter().flat_map(|s| &s.key).any(|k| k.1) {
+        def.vc_templ = VcTempl(Some(Arc::new(t.clone())));
     }
     let table = dict_table_build(def, &specs);
     for ix in &t.indexes {

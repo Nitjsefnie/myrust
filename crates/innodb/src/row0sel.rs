@@ -782,7 +782,12 @@ impl row_prebuilt_t {
             }
             return Ok(Step::Next);
         }
-        self.give(cpage, crec, clust, true, sink)?;
+        if self.need_to_access_clustered {
+            self.give(cpage, crec, clust, true, sink)?;
+        } else {
+            // The version is the one that is seen, and the index has all that is wanted: also the virtual columns.
+            self.give(page, rec, index, false, sink)?;
+        }
         Ok(Step::Row)
     }
 
@@ -842,10 +847,23 @@ fn sec_rec_is_for_clust_rec(
     if rec_get_deleted_flag(c.0, c.1, c.2.comp()) {
         return Ok(false);
     }
+    let mut row = dtuple_t::default();
+    if index.has_virtual() {
+        row_build(&mut row, c.0, c.1, clust, c.2);
+        row_compute_v_cols(&mut row, &clust.table)?;
+    }
     for i in 0..index.n_user_defined_cols {
         let f = index.get_field(i);
         if f.col.is_virtual() {
-            return Err(dberr_t::DB_UNSUPPORTED);
+            let mut v = row.v_field(f.col.ind as usize);
+            if f.prefix_len > 0 {
+                v = v.map(|v| &v[..dtype_get_at_most_n_mbchars(&f.col.typ, f.prefix_len as usize, v)]);
+            }
+            let sv = rec_get_nth_field(sec.0, sec.1, sec.2, index, i);
+            if cmp_data(f.col.typ.mtype, f.col.typ.prtype, true, v, sv).is_ne() {
+                return Ok(false);
+            }
+            continue;
         }
         let pos = clust
             .get_col_pos(f.col.ind as usize, false, false)

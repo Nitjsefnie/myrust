@@ -77,6 +77,7 @@ pub fn ddl_build_index(
 ) -> Result<(), (dberr_t, Option<dtuple_t>)> {
     let (clust, index) = (table.first_index(), &table.indexes[n]);
     let comp = clust.table.is_comp();
+    let has_virtual = index.has_virtual();
     let failed = |e| (e, None);
     let mut batch: Vec<dtuple_t> = Vec::new();
     let (mut row, mut ext, mut offsets) = (dtuple_t::default(), row_ext_t::default(), Offsets::new());
@@ -92,6 +93,9 @@ pub fn ddl_build_index(
                 rec_get_offsets(p, rec, clust, &mut offsets, ULINT_UNDEFINED);
                 row_build(&mut row, p, rec, clust, &offsets);
                 ext.fill(&clust.table, &row).map_err(failed)?;
+                if has_virtual {
+                    row_compute_v_cols(&mut row, &clust.table).map_err(failed)?;
+                }
                 let mut entry = dtuple_t::default();
                 row_build_index_entry(&mut entry, &row, Some(&ext), index);
                 batch.push(entry);

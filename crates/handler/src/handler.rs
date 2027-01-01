@@ -592,9 +592,21 @@ pub const HA_STATUS_AUTO: u32 = 64;
 pub const HA_STATUS_VARIABLE_EXTRA: u32 = 128;
 pub const HA_STATUS_CONST_WHEN_UPDATED: u32 = 256;
 
+/// `ha_stat_type`: what SHOW ENGINE asks
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HaStatType {
+    EngineStatus,
+    EngineLogs,
+    EngineMutex,
+}
+
 /// `handlerton`: an engine.
 pub trait Handlerton: Send + Sync + std::fmt::Debug {
     fn name(&self) -> &'static str;
+    /// `show_status`: names and texts
+    fn show_status(&self, _thd: &mut Thd, _stat: HaStatType) -> Vec<(String, String)> {
+        Vec::new()
+    }
     fn comment(&self) -> &'static str;
     /// `legacy_db_type`
     fn db_type(&self) -> u8;

@@ -4,6 +4,7 @@
 //! The SHOW statements.
 
 mod create;
+mod engine;
 mod info;
 mod replication;
 
@@ -13,7 +14,7 @@ use crate::sql_error;
 use crate::sql_parse::Command;
 use crate::{rpl_source, sp, sql_trigger};
 use errors::ER_NOT_SUPPORTED_YET;
-use handler::FieldType;
+use handler::{FieldType, HaStatType};
 use item::{Items, Printer, QT_ORDINARY, string_field_type};
 use parser::EnumSpType;
 use parser::{PtShow, WildOrWhere};
@@ -191,6 +192,9 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
             };
             info::show_count(command, count)
         }
+        PtShow::EngineLogs { opt_engine } => engine::show_engine(command, opt_engine, HaStatType::EngineLogs),
+        PtShow::EngineMutex { opt_engine } => engine::show_engine(command, opt_engine, HaStatType::EngineMutex),
+        PtShow::EngineStatus { opt_engine } => engine::show_engine(command, opt_engine, HaStatType::EngineStatus),
         show => {
             // The name of the variant is the name of the statement.
             let name = format!("{show:?}");

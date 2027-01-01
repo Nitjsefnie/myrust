@@ -5,7 +5,10 @@
 //! ALTER TABLE, CREATE INDEX and DROP INDEX: a new table that takes over the rows, or a new description of the same one.
 
 use super::create::{check_constraint_names, check_engine, end_statement, prepare_check_constraints, table_definition};
-use super::foreign_key::adjust_fk_children_after_parent_def_change;
+use super::foreign_key::{
+    AlteredColumns, AlteredTable, adjust_fk_children_after_parent_def_change, adjust_fk_children_after_parent_rename,
+    check_fk_children_after_parent_def_change, fk_check_copy_alter_table, rename_parent,
+};
 use super::inplace::{Algorithm, alter_inplace};
 use super::prepare::Prepare;
 use super::rename::mysql_rename_table;
@@ -13,6 +16,7 @@ use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
 use crate::lock::{lock_fk_tables, lock_table_names};
+use crate::lock_tables::check_is_locked;
 use crate::sql_alter::*;
 use crate::sql_base::{OpenedTable, close_table, find_temporary_table, open_table};
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
@@ -31,7 +35,6 @@ use parser::{
     AlterFlags, AlterTableActions, AlterTableAlgorithm, KeyType, PtAlterTableStandaloneAction, PtAlterTableStmt,
     PtCreateIndexStmt, PtDdlTableOption, PtDropIndexStmt,
 };
-use session::query_options::OPTION_NO_FOREIGN_KEY_CHECKS;
 use session::sql_mode::MODE_NO_AUTO_VALUE_ON_ZERO;
 use session::stages::stage_copy_to_tmp_table;
 use session::{CheckFields, Reported, Thd};
@@ -502,6 +505,7 @@ impl Alter<'_> {
         let table = self.share.table_name.clone();
         let mut specs = Vec::new();
         let mut unseen = self.alter_info.alter_index_visibility_list.clone();
+        let mut renames = self.alter_info.alter_rename_key_list.clone();
         for (key_nr, key) in self.share.keys.iter().enumerate() {
             if self.take_drop(DropType::Key, &key.name)
                 || key.is_unique() && self.take_drop(DropType::AnyConstraint, &key.name)
@@ -536,6 +540,7 @@ impl Alter<'_> {
                 }
                 let mut spec = KeyPartSpec::column(&column.field_name, length / mbmaxlen);
                 spec.is_ascending = !part.is_reverse();
+                spec.is_functional = column.is_field_for_functional_index();
                 parts.push(spec);
             }
             if parts.is_empty() {
@@ -543,7 +548,6 @@ impl Alter<'_> {
             }
             let mut name = key.name.clone();
             let mut generated = key.flags & HA_GENERATED_KEY != 0;
-            let renames = &mut self.alter_info.alter_rename_key_list;
             if let Some(place) = renames.iter().position(|r| same_ident(&r.0, &name)) {
                 let (from, to) = renames.remove(place);
                 if let Some(wrong) = [from, to.clone()].iter().find(|n| is_primary_name(n)) {
@@ -592,7 +596,7 @@ impl Alter<'_> {
             };
             specs.push(spec);
         }
-        let missing = self.alter_info.alter_rename_key_list.first().map(|r| r.0.clone());
+        let missing = renames.first().map(|r| r.0.clone());
         if let Some(name) = missing.or(unseen.first().map(|u| u.0.clone())) {
             return Err(thd.my_error(ER_KEY_DOES_NOT_EXITS, &[(&name).into(), (&table).into()]));
         }
@@ -602,21 +606,53 @@ impl Alter<'_> {
     }
 
     /// `transfer_preexisting_foreign_keys`: those that are not dropped, with the names that their columns have now.
-    fn foreign_keys(&mut self, thd: &mut Thd) -> Result<Vec<ForeignKeySpec>, Reported> {
+    fn foreign_keys(
+        &mut self,
+        thd: &mut Thd,
+        name: &TableName,
+        target: &TableName,
+    ) -> Result<Vec<ForeignKeySpec>, Reported> {
+        let fields = &self.share.fields;
+        let same_name = |list: &[CreateField], old: &str| {
+            let is_it = |c: &&CreateField| {
+                c.field
+                    .is_some_and(|i| same_ident(&fields[usize::from(i)].field_name, old))
+            };
+            list.iter().find(is_it).map(|c| c.field_name.clone())
+        };
         let mut kept = Vec::new();
         for fk in &self.old.foreign_keys {
             if self.take_drop(DropType::ForeignKey, &fk.name) || self.take_drop(DropType::AnyConstraint, &fk.name) {
                 continue;
             }
+            let list = &self.alter_info.create_list;
+            let is_to = |n: &TableName| n.is(&fk.referenced_table_schema_name, &fk.referenced_table_name);
             let mut columns = Vec::new();
             for element in &fk.elements {
                 let old = &self.old.columns[element.column_opx as usize].name;
-                let place = self.share.fields.iter().position(|f| same_ident(&f.field_name, old));
-                let mut fields = self.alter_info.create_list.iter();
-                let Some(field) = fields.find(|c| c.field.map(usize::from) == place) else {
+                let Some(own) = same_name(list, old) else {
                     return Err(thd.my_error(ER_FK_COLUMN_CANNOT_DROP, &[old.into(), (&fk.name).into()]));
                 };
-                columns.push((field.field_name.clone(), element.referenced_column_name.clone()));
+                let ref_name = &element.referenced_column_name;
+                let mut referenced = ref_name.clone();
+                if is_to(name) {
+                    let Some(now) = same_name(list, ref_name) else {
+                        let args = [ref_name.into(), (&fk.name).into(), (&self.old.name).into()];
+                        return Err(thd.my_error(ER_FK_COLUMN_CANNOT_DROP_CHILD, &args));
+                    };
+                    referenced = now;
+                } else if is_to(target) {
+                    // The table gets the name of the parent that was missing.
+                    let Some(now) = list.iter().find(|c| same_ident(&c.field_name, ref_name)) else {
+                        let args = [ref_name.into(), (&fk.name).into(), (&target.table_name).into()];
+                        return Err(thd.my_error(ER_FK_NO_COLUMN_PARENT, &args));
+                    };
+                    if now.is_virtual_gcol() {
+                        let args = [(&fk.name).into(), ref_name.into()];
+                        return Err(thd.my_error(ER_FK_CANNOT_USE_VIRTUAL_COLUMN, &args));
+                    }
+                }
+                columns.push((own, referenced));
             }
             kept.push(ForeignKeySpec {
                 name: fk.name.clone(),
@@ -791,7 +827,14 @@ fn mysql_alter_table(
         db: fk.ref_db.clone(),
         table_name: fk.ref_table.clone(),
     });
-    lock_fk_tables(thd, &names, parents.collect())?;
+    let parents: Vec<TableName> = parents.collect();
+    for parent in parents
+        .iter()
+        .filter(|p| !names.iter().any(|n| n.is(&p.db, &p.table_name)))
+    {
+        check_is_locked(thd, parent)?;
+    }
+    lock_fk_tables(thd, &names, parents)?;
     let db_and_name = [(&table.db).into(), (&table.table_name).into()];
     let old = match DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)? {
         Some(AbstractTable::Table(def)) => {
@@ -873,7 +916,7 @@ fn mysql_alter_table(
     };
     alter.columns(thd)?;
     alter.keys(thd)?;
-    let old_fks = alter.foreign_keys(thd)?;
+    let old_fks = alter.foreign_keys(thd, table, &target)?;
     let old_checks = alter.checks(thd)?;
     alter.check_all_dropped(thd)?;
     // The numbers of the names that the server makes up go on from the highest there is.
@@ -899,8 +942,12 @@ fn mysql_alter_table(
         is_alter: true,
     };
     let keys = prepare.prepare(thd)?;
-    let find_parents = thd.variables.option_bits & OPTION_NO_FOREIGN_KEY_CHECKS == 0 || !old_fks.is_empty();
-    let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, old_fks, fk_number, find_parents)?;
+    let altered = AlteredTable {
+        name: table,
+        new_name: &target,
+        def: &old,
+    };
+    let foreign_keys = prepare.prepare_foreign_keys(thd, &keys, old_fks, Some(&altered), fk_number)?;
     prepare.finish(thd)?;
     check_constraint_names(thd, &schema, &alter_info, &foreign_keys, old.id)?;
     let mut new = table_definition(
@@ -917,6 +964,19 @@ fn mysql_alter_table(
     )?;
     (new.id, new.created) = (old.id, old.created);
     new.triggers.clone_from(&old.triggers);
+    let altered = AlteredColumns {
+        share: &share,
+        create_list: &alter_info.create_list,
+        old: &old,
+    };
+    // `Handlerton`: another engine has only keys that wait for a parent.
+    let same_engine = hton.name() == old_hton.name();
+    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
+        check_fk_children_after_parent_def_change(thd, table, &new, same_engine.then_some(&altered), None)?;
+        if is_renamed {
+            check_fk_children_after_parent_def_change(thd, &target, &new, None, Some(table))?;
+        }
+    }
     let asks_engine = hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0 && hton.name() == old_hton.name()
         // shortcut: partitions of a table are not altered in place but for ADD, DROP and the like; the table is copied.
         && old.partitions.is_empty()
@@ -939,16 +999,18 @@ fn mysql_alter_table(
             impossible,
         )?;
         let mut copied = 0;
+        if matches!(how, Algorithm::Copy) {
+            fk_check_copy_alter_table(thd, table, &altered, &foreign_keys)?;
+        }
         if !matches!(how, Algorithm::Inplace) {
             copied = copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?;
             if matches!(how, Algorithm::Rebuild) {
                 copied = 0;
             }
         } else if is_renamed {
-            return rename_altered(thd, table, &target, &old, new, &schema);
+            return rename_altered(thd, table, &target, new, &schema, &altered);
         }
-        DictionaryClient::update(thd, Arc::new(new));
-        adjust_fk_children_after_parent_def_change(thd, &target)?;
+        store_altered(thd, table, &target, new, &altered)?;
         return Ok(Some(copied));
     }
     let copies = partitioning.moves_rows
@@ -972,6 +1034,7 @@ fn mysql_alter_table(
                 &[(&args[0]).into(), (&args[1]).into()],
             ));
         }
+        fk_check_copy_alter_table(thd, table, &altered, &foreign_keys)?;
         let copied = copy_table(thd, table, &target, &old, &share, &mut new, &create_info, &alter_info)?;
         if of_partitions { 0 } else { copied }
     } else {
@@ -992,15 +1055,35 @@ fn mysql_alter_table(
             return Err(handler::Table::new(share).print_error(thd, e));
         }
         if is_renamed {
-            return rename_altered(thd, table, &target, &old, new, &schema);
+            return rename_altered(thd, table, &target, new, &schema, &altered);
         }
         0
     };
-    DictionaryClient::update(thd, Arc::new(new));
-    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
-        adjust_fk_children_after_parent_def_change(thd, &target)?;
-    }
+    store_altered(thd, table, &target, new, &altered)?;
     Ok(Some(copied))
+}
+
+/// `adjust_fks_for_complex_alter_table`: the dictionary gets the new table, and the foreign keys of others follow it.
+fn store_altered(
+    thd: &mut Thd,
+    table: &TableName,
+    target: &TableName,
+    mut new: Table,
+    altered: &AlteredColumns,
+) -> Result<(), Reported> {
+    rename_parent(&mut new.foreign_keys, table, target);
+    let new = Arc::new(new);
+    DictionaryClient::update(thd, new.clone());
+    let hton = table_storage_engine(thd, &new)?;
+    if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS == 0 {
+        return Ok(());
+    }
+    adjust_fk_children_after_parent_def_change(thd, table, &new, Some(altered))?;
+    if !table.is(&target.db, &target.table_name) {
+        adjust_fk_children_after_parent_rename(thd, table, target, &new.engine)?;
+        adjust_fk_children_after_parent_def_change(thd, target, &new, None)?;
+    }
+    Ok(())
 }
 
 /// The table that has been changed where it is gets its new name.
@@ -1008,17 +1091,17 @@ fn rename_altered(
     thd: &mut Thd,
     table: &TableName,
     target: &TableName,
-    old: &Table,
     new: Table,
     schema: &dd::Schema,
+    altered: &AlteredColumns,
 ) -> Result<Option<u64>, Reported> {
     let under_old_name = Table {
-        name: old.name.clone(),
-        schema_id: old.schema_id,
-        schema_ref: old.schema_ref.clone(),
+        name: altered.old.name.clone(),
+        schema_id: altered.old.schema_id,
+        schema_ref: altered.old.schema_ref.clone(),
         ..new.clone()
     };
-    DictionaryClient::update(thd, Arc::new(under_old_name));
+    store_altered(thd, table, table, under_old_name, altered)?;
     mysql_rename_table(thd, table, target, &new, schema, 0)?;
     Ok(Some(0))
 }

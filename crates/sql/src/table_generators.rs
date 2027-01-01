@@ -4,8 +4,11 @@
 
 //! The expressions of an opened table: its generated columns, defaults and CHECK constraints, made from their texts and computed for a row.
 
+use crate::handler::open_as;
 use crate::sql_partition::{open_partitioning, set_part_info};
+use crate::sql_table::build_table_filename;
 use crate::table::same_ident;
+use dd::dd_table_share::open_table_def;
 use errors::*;
 use handler::*;
 use item::{EvalContext, ItemId, ItemKind, Items, NoServices, OpenTables, Place, TableId, Walk};
@@ -81,6 +84,18 @@ pub fn open_generators(thd: &mut Thd, table: &mut Table) -> Result<(), Reported>
         table.generators = Some(Box::new(Expressions::new(thd, &table.share)?));
     }
     open_partitioning(thd, table)
+}
+
+/// `handler::my_prepare_gcolumn_template`: the table that a description tells of, with its expressions. The engine opens nothing.
+pub fn unpack_table(thd: &mut Thd, def: &Arc<dyn std::any::Any + Send + Sync>) -> Result<Table, Reported> {
+    let def = def.clone().downcast::<dd::Table>().expect("a description");
+    let path = build_table_filename(&def.schema_ref, &def.name, "", 0);
+    let hton = ha_resolve_by_name(&def.engine)
+        .ok_or_else(|| thd.my_error(ER_UNKNOWN_STORAGE_ENGINE, &[(&def.engine).into()]))?;
+    let share = open_table_def(thd, &def, &open_as(&def.schema_ref, &def.name, &path), hton)?;
+    let mut table = Table::new(Arc::new(set_base_columns(thd, share)?));
+    open_generators(thd, &mut table)?;
+    Ok(table)
 }
 
 impl Expressions {

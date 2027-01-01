@@ -28,7 +28,7 @@ pub fn open_and_lock_tables_with(
 ) -> Result<LockedTables, Reported> {
     let (mdl_type, lock, how) = match write {
         true => (MdlType::SharedWrite, ThrLockType::Write, ExternalLock::Write),
-        false => (MdlType::SharedReadOnly, ThrLockType::Read, ExternalLock::Read),
+        false => (MdlType::SharedRead, ThrLockType::Read, ExternalLock::Read),
     };
     let mut tables = Vec::with_capacity(names.len());
     let mut opened = Ok(());

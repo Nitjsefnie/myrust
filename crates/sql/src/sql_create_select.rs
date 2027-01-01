@@ -80,6 +80,11 @@ impl CreateSelect<'_> {
             done
         });
         close_thread_tables(r.thd, r.tables);
+        // The rows were read beside sessions that use the parents; the new foreign keys are shown to nobody who does.
+        let done = done.and_then(|()| match created {
+            true => crate::lock::upgrade_fk_parents(thd, &sql_table::new_parents(self.alter_info)),
+            false => Ok(()),
+        });
         let done = done.and_then(|()| DictionaryClient::commit_modified_objects(thd));
         if done.is_err() && created {
             self.drop_table(thd);
@@ -94,7 +99,7 @@ impl CreateSelect<'_> {
     fn prepare(&mut self, r: &mut Resolver) -> Result<bool, Reported> {
         let is_temporary = self.create_info.is_temporary();
         if !is_temporary {
-            crate::lock::lock_table_names(r.thd, std::slice::from_ref(self.name), true, false)?;
+            crate::lock::lock_new_table_name(r.thd, self.name)?;
         }
         open_tables(r)?;
         let name = self.name.table_name.as_str();

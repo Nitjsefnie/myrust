@@ -50,7 +50,12 @@ pub struct undo_node_t {
 
 /// `row_undo_search_clust_to_pcur`: puts the cursor on the record that the undo record is of. False if there is none: the
 /// server had stopped before the change, or after it was undone.
-fn search_clust_to_pcur(node: &mut undo_node_t, clust: &dict_index_t, r: &dtuple_t) -> DbResult<bool> {
+fn search_clust_to_pcur(
+    node: &mut undo_node_t,
+    clust: &dict_index_t,
+    r: &dtuple_t,
+    v_row: &dtuple_t,
+) -> DbResult<bool> {
     let mut mtr = mtr_t::start_for(clust.table.is_temporary());
     if !row_search_on_row_ref(&mut mtr, &mut node.pcur, BTR_MODIFY_LEAF, clust, r)? {
         return Ok(false);
@@ -62,6 +67,14 @@ fn search_clust_to_pcur(node: &mut undo_node_t, clust: &dict_index_t, r: &dtuple
         return Ok(false);
     }
     row_build(&mut node.row, page, rec, clust, &offsets);
+    if clust.table.has_indexed_v_cols() {
+        // `row_upd_replace_vcol`: the undo record has the values before the change of all of them, and after it of those that it changed.
+        node.row.copy_v_fields(v_row);
+        for (i, &v) in node.update.v_cols.iter().enumerate() {
+            let typ = clust.table.v_cols[v].typ;
+            node.row.set_v_field(v, typ, node.update.v_change(i).0);
+        }
+    }
     if clust.table.has_atomic_blobs() {
         node.ext.fill(&clust.table, &node.row)?;
     }
@@ -86,15 +99,25 @@ pub fn row_undo(node: &mut undo_node_t, undo_rec: &[u8], roll_ptr: roll_ptr_t) -
     // A table that is gone needs no undoing.
     let Some(table) = node.table.clone() else { return Ok(()) };
     let clust = table.first_index();
+    let mut pos = pars.pos;
     let r = if pars.typ == TRX_UNDO_INSERT_REC {
-        trx_undo_rec_get_row_ref(undo_rec, &mut { pars.pos }, clust)?
+        node.update.clear();
+        trx_undo_rec_get_row_ref(undo_rec, &mut pos, clust)?
     } else {
         let old = trx_undo_rec_get_update(undo_rec, &pars, clust)?;
         node.new_trx_id = old.trx_id;
         node.update = old.update;
+        pos = old.pos;
         old.row_ref
     };
-    if !search_clust_to_pcur(node, clust, &r)? {
+    let mut v_row = dtuple_t::default();
+    if table.has_indexed_v_cols() {
+        v_row.init_v(table.v_cols.len());
+        if pars.cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0 {
+            trx_undo_read_v_cols(undo_rec, pos, clust, &mut v_row)?;
+        }
+    }
+    if !search_clust_to_pcur(node, clust, &r, &v_row)? {
         return Ok(());
     }
     if pars.typ == TRX_UNDO_INSERT_REC {
