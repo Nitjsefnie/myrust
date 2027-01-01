@@ -132,7 +132,7 @@ impl Optimizer<'_, '_> {
                 let share = &self.r.tables[table].share;
                 share.fields[column as usize].clone()
             });
-            length += match &field {
+            let part = match &field {
                 Some(field) => match field.field_type() {
                     FieldType::Blob => MAX_BLOB_WIDTH,
                     FieldType::Varchar | FieldType::VarString => field.field_length + LENGTH_BYTES,
@@ -150,6 +150,7 @@ impl Optimizer<'_, '_> {
                     _ => base.max_length.saturating_add(LENGTH_BYTES),
                 },
             };
+            length = length.saturating_add(part);
             nullable += u32::from(base.nullable);
         }
         self.j.tmp_table_param.group_length = length.saturating_add(nullable);

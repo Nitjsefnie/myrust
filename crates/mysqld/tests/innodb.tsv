@@ -793,3 +793,9 @@
 1: KILL NULL	1094 'Unknown thread id: 0'
 1: SELECT 1	('1')
 1: DROP TABLE kq	OK 0 0 0 ''
+== groups of long texts
+1: CREATE TABLE lg (a LONGTEXT, b LONGTEXT, c INT)	OK 0 0 0 ''
+1: INSERT INTO lg VALUES ('x','y',1),('x','y',2),('x','z',3),(NULL,'z',4),(NULL,'z',5)	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: SELECT CONCAT(a,'') p, CONCAT(b,'') q, SUM(c) FROM lg GROUP BY p, q ORDER BY p, q	(NULL,'z','9')('x','y','3')('x','z','3')
+1: SELECT a, b, COUNT(DISTINCT c) FROM lg GROUP BY a, b ORDER BY a, b	(NULL,'z','2')('x','y','2')('x','z','1')
+1: DROP TABLE lg	OK 0 0 0 ''
