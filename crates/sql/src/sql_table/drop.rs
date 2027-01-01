@@ -223,7 +223,7 @@ pub fn close_temporary_tables(thd: &mut Thd) {
 }
 
 /// `drop_temporary_table`, `close_temporary`: a session's own table, which no dictionary knows.
-fn drop_temporary_table(thd: &mut Thd, table: &TableName) {
+pub(super) fn drop_temporary_table(thd: &mut Thd, table: &TableName) {
     let Some(place) = find_temporary_table(thd, &table.db, &table.table_name) else {
         return;
     };

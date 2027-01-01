@@ -17,24 +17,25 @@ use binlog_event::*;
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, log_err};
 use errors::*;
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use session::{GLOBAL, Reported, Thd, my_micro_time};
+use session::{GLOBAL, KilledState, Reported, Thd, my_micro_time};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 /// `MAX_LOG_UNIQUE_FN_EXT`
 const MAX_LOG_UNIQUE_FN_EXT: u64 = 0x7FFF_FFFF;
 
 /// The file that is written to: what `LOCK_log` guards
-struct LogFile {
-    file: Arc<File>,
+pub(crate) struct LogFile {
+    pub(crate) file: Arc<File>,
     /// As the index has it
-    name: String,
-    pos: u64,
-    alg: ChecksumAlg,
+    pub(crate) name: String,
+    pub(crate) pos: u64,
+    pub(crate) alg: ChecksumAlg,
     /// What is not in the file yet
     buf: Vec<u8>,
     /// `Logical_clock`: the last number of a transaction in this log
@@ -50,9 +51,54 @@ static IS_OPEN: AtomicBool = AtomicBool::new(false);
 /// `max_committed_transaction`: what every transaction that prepares from now on has seen
 static MAX_COMMITTED: AtomicU64 = AtomicU64::new(0);
 
-/// `LOCK_binlog_end_pos`: the log and how far it may be sent to replicas
-static END_POS: Mutex<(String, u64)> = Mutex::new((String::new(), 0));
-static UPDATE_COND: Condvar = Condvar::new();
+/// `LOCK_binlog_end_pos`, `update_cond`: the log that is written to, and how far it may be read by others
+#[derive(Default)]
+pub struct EndPos {
+    at: Mutex<(String, u64)>,
+    changed: Condvar,
+}
+
+impl EndPos {
+    /// `update_binlog_end_pos`
+    pub fn update(&self, name: &str, pos: u64) {
+        let mut at = self.at.lock();
+        if at.0 != name {
+            name.clone_into(&mut at.0);
+        }
+        at.1 = pos;
+        self.changed.notify_all();
+    }
+
+    pub fn get(&self) -> (String, u64) {
+        self.at.lock().clone()
+    }
+
+    /// Those who wait look again.
+    pub fn wake(&self) {
+        let _at = self.at.lock();
+        self.changed.notify_all();
+    }
+
+    /// `wait_for_update`: until the log has more than `pos` bytes, goes on in another file, or the session is to stop. `false`: the time was over first.
+    pub fn wait(self: &Arc<Self>, thd: &Thd, (name, pos): (&str, u64), timeout: Option<Duration>) -> bool {
+        let own = self.clone();
+        thd.shared.enter_cond(move || own.wake());
+        let until = timeout.map(|t| Instant::now() + t);
+        let mut at = self.at.lock();
+        let mut in_time = true;
+        while in_time && at.0 == name && at.1 <= pos && thd.shared.killed() == KilledState::NotKilled {
+            match until {
+                Some(until) => in_time = !self.changed.wait_until(&mut at, until).timed_out(),
+                None => self.changed.wait(&mut at),
+            }
+        }
+        drop(at);
+        thd.shared.exit_cond();
+        in_time
+    }
+}
+
+pub static END_POS: LazyLock<Arc<EndPos>> = LazyLock::new(Arc::default);
 
 /// Whose turn it is to commit in the engines, and how many prepared transactions of the log have not (`m_atomic_prep_xids`)
 #[derive(Default)]
@@ -81,7 +127,7 @@ fn index() -> parking_lot::MappedMutexGuard<'static, BinlogIndex> {
 }
 
 /// `generate_new_name`, `find_uniq_filename`: the number after the highest one of the files that are there
-fn next_name(base: &str, wanted: Option<u64>) -> io::Result<String> {
+pub(crate) fn next_name(base: &str, wanted: Option<u64>) -> io::Result<String> {
     let (dir, file) = base
         .rsplit_once('/')
         .map_or((".", base), |(d, f)| (if d.is_empty() { "/" } else { d }, f));
@@ -102,7 +148,7 @@ fn next_name(base: &str, wanted: Option<u64>) -> io::Result<String> {
     Ok(format!("{base}.{number:06}"))
 }
 
-fn checksum_alg() -> ChecksumAlg {
+pub(crate) fn checksum_alg() -> ChecksumAlg {
     ChecksumAlg::from_byte(GLOBAL.binlog_checksum.get() as u8)
 }
 
@@ -113,7 +159,23 @@ fn now() -> u32 {
 impl LogFile {
     /// `open_binlog`: a new file with the events that begin a log. `created` is the time if the server has started just now.
     fn open(name: String, created: u32, previous: Option<&GtidSet>) -> io::Result<LogFile> {
-        let alg = checksum_alg();
+        let mut log = LogFile::open_with(name, created, previous, checksum_alg(), 0)?;
+        // The flag stands outside of the checksum.
+        let at = BIN_LOG_HEADER_SIZE + FLAGS_OFFSET as u64;
+        log.file.write_all_at(&[LOG_EVENT_BINLOG_IN_USE_F as u8], at)?;
+        log.sync_counter = 0;
+        log.file.sync_all()?;
+        Ok(log)
+    }
+
+    /// The same for a log of any kind; `flags` are those of its first events.
+    pub(crate) fn open_with(
+        name: String,
+        created: u32,
+        previous: Option<&GtidSet>,
+        alg: ChecksumAlg,
+        flags: u16,
+    ) -> io::Result<LogFile> {
         let mut log = LogFile {
             file: Arc::new(create(&name)?),
             name,
@@ -126,19 +188,21 @@ impl LogFile {
         log.pos = BIN_LOG_HEADER_SIZE;
         let version = session::sys_vars_hooks::text_of(GLOBAL.version.get());
         let fde = FormatDescriptionEvent::new(&version, alg, created);
-        let header = log.header(LogEventType::FORMAT_DESCRIPTION_EVENT, 0);
+        let header = log.header(LogEventType::FORMAT_DESCRIPTION_EVENT, flags);
         let mut event = Vec::new();
         write_event(&mut event, &header, |out| fde.write_body(out));
         // It has a checksum whether others have one or not.
         append_to_log(&mut log.buf, &event, log.pos, ChecksumAlg::Crc32);
         log.pos += (event.len() + BINLOG_CHECKSUM_LEN) as u64;
-        // The flag stands outside of the checksum.
-        log.buf[BIN_LOG_HEADER_SIZE as usize + FLAGS_OFFSET] |= LOG_EVENT_BINLOG_IN_USE_F as u8;
         if let Some(previous) = previous {
-            log.write_previous_gtids(previous);
+            let body = Body::PreviousGtids(previous.clone());
+            log.write_body(
+                LogEventType::PREVIOUS_GTIDS_LOG_EVENT,
+                LOG_EVENT_IGNORABLE_F | flags,
+                &body,
+            );
         }
         log.flush()?;
-        log.file.sync_all()?;
         Ok(log)
     }
 
@@ -146,27 +210,24 @@ impl LogFile {
         Header::new(type_code, now(), GLOBAL.server_id.get() as u32, flags)
     }
 
-    fn append(&mut self, event: &[u8]) {
+    pub(crate) fn append(&mut self, event: &[u8]) {
         append_to_log(&mut self.buf, event, self.pos, self.alg);
         self.pos += (event.len() + self.alg.len()) as u64;
     }
 
-    fn write_body(&mut self, type_code: LogEventType, flags: u16, body: &Body) {
+    pub(crate) fn write_body(&mut self, type_code: LogEventType, flags: u16, body: &Body) {
         let (header, mut event) = (self.header(type_code, flags), Vec::new());
         write_event(&mut event, &header, |out| body.write(out));
         self.append(&event);
     }
 
-    fn write_previous_gtids(&mut self, set: &GtidSet) {
-        let flags = LOG_EVENT_IGNORABLE_F;
-        self.write_body(
-            LogEventType::PREVIOUS_GTIDS_LOG_EVENT,
-            flags,
-            &Body::PreviousGtids(set.clone()),
-        );
+    /// An event of another server, with its checksum, as it is
+    pub(crate) fn append_raw(&mut self, event: &[u8]) {
+        self.buf.extend_from_slice(event);
+        self.pos += event.len() as u64;
     }
 
-    fn flush(&mut self) -> io::Result<()> {
+    pub(crate) fn flush(&mut self) -> io::Result<()> {
         let written = (&*self.file).write_all(&self.buf);
         self.buf.clear();
         self.buf.shrink_to(1 << 20);
@@ -303,7 +364,7 @@ pub fn open_at_start(names: Names) -> Result<(), Logged> {
     let log = LogFile::open(name, now(), Some(&in_binlog)).map_err(failed)?;
     index.add(&log.name).map_err(failed)?;
     index.forget_register();
-    *END_POS.lock() = (log.name.clone(), log.pos);
+    END_POS.update(&log.name, log.pos);
     *LOCK_INDEX.lock() = Some(index);
     *LOCK_LOG.lock() = Some(log);
     IS_OPEN.store(true, Release);
@@ -368,15 +429,6 @@ pub fn close_at_end() {
     }
 }
 
-fn update_end_pos(name: &str, pos: u64) {
-    let mut end = END_POS.lock();
-    if end.0 != name {
-        name.clone_into(&mut end.0);
-    }
-    end.1 = pos;
-    UPDATE_COND.notify_all();
-}
-
 /// `new_file_impl`: the log goes on in a new file.
 fn new_file(log: &mut Option<LogFile>) -> io::Result<()> {
     let Some(mut old) = log.take() else {
@@ -396,7 +448,7 @@ fn new_file(log: &mut Option<LogFile>) -> io::Result<()> {
     old.write_body(LogEventType::ROTATE_EVENT, 0, &Body::Rotate(rotate));
     let (old_name, old_pos) = (old.name.clone(), old.pos);
     old.flush()?;
-    update_end_pos(&old_name, old_pos);
+    END_POS.update(&old_name, old_pos);
     let mut index = index();
     index.register(std::slice::from_ref(&name))?;
     let previous = {
@@ -411,7 +463,7 @@ fn new_file(log: &mut Option<LogFile>) -> io::Result<()> {
     drop(index);
     old.close()?;
     MAX_COMMITTED.store(0, Release);
-    update_end_pos(&new.name, new.pos);
+    END_POS.update(&new.name, new.pos);
     *log = Some(new);
     Ok(())
 }
@@ -519,7 +571,7 @@ pub fn reset_logs(number: Option<u64>) -> io::Result<()> {
     MAX_COMMITTED.store(0, Release);
     match opened {
         Ok(new) => {
-            update_end_pos(&new.name, new.pos);
+            END_POS.update(&new.name, new.pos);
             *log = Some(new);
             Ok(())
         }
@@ -540,11 +592,6 @@ pub fn logs() -> Vec<String> {
     index().logs().to_vec()
 }
 
-/// The log that is written to, and how far it may be read
-pub fn end_pos() -> (String, u64) {
-    END_POS.lock().clone()
-}
-
 /// A transaction on its way into the log
 struct Entry {
     state: Mutex<EntryState>,
@@ -553,6 +600,7 @@ struct Entry {
 
 struct EntryState {
     done: bool,
+    server_id: u32,
     caches: [CacheData; 2],
     thread_id: u32,
     gtid_next: GtidSpecification,
@@ -610,7 +658,7 @@ fn write_entry(log: &mut LogFile, state: &mut EntryState) -> io::Result<()> {
         };
         gtid.set_transaction_length(cache.storage.len() + cache.events * log.alg.len() as u64, log.alg);
         let mut event = Vec::with_capacity(128);
-        let header = Header::new(gtid.type_code(), state.when, GLOBAL.server_id.get() as u32, 0);
+        let header = Header::new(gtid.type_code(), state.when, state.server_id, 0);
         write_event(&mut event, &header, |out| gtid.write_body(out));
         log.append(&event);
         cache.storage.for_each_event(|event| {
@@ -655,7 +703,7 @@ fn lead(mut guard: MutexGuard<'static, Option<LogFile>>) {
             log.sync_counter = 0;
             sync = Some((log.file.clone(), log.name.clone(), log.pos));
         } else {
-            update_end_pos(&log.name, log.pos);
+            END_POS.update(&log.name, log.pos);
         }
     }
     if let Some(e) = failed {
@@ -666,10 +714,10 @@ fn lead(mut guard: MutexGuard<'static, Option<LogFile>>) {
     if let Some((_one, (file, name, pos))) = syncing {
         let delay = GLOBAL.binlog_group_commit_sync_delay.get();
         if delay > 0 {
-            std::thread::sleep(std::time::Duration::from_micros(delay as u64));
+            std::thread::sleep(Duration::from_micros(delay as u64));
         }
         match file.sync_data() {
-            Ok(()) => update_end_pos(&name, pos),
+            Ok(()) => END_POS.update(&name, pos),
             Err(e) => write_failed(&mut LOCK_LOG.lock(), &e),
         }
     }
@@ -696,6 +744,7 @@ pub fn ordered_commit(
     let entry = Arc::new(Entry {
         state: Mutex::new(EntryState {
             done: false,
+            server_id: thd.server_id,
             caches: to_commit.caches,
             thread_id: thd.shared.thread_id,
             gtid_next: thd.gtid_next.clone(),

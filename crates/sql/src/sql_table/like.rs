@@ -7,6 +7,7 @@ use super::create::{create_from_definition, end_statement, table_exists};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::table_storage_engine;
 use crate::lock::lock_table_names;
+use crate::lock_tables::check_is_locked;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::table::{TableName, table_name};
 use dd::dd_table_share::dd_get_old_field_type;
@@ -22,6 +23,7 @@ fn source_definition(thd: &mut Thd, source: &TableName) -> Result<Table, Reporte
     if let Some(place) = find_temporary_table(thd, &source.db, &source.table_name) {
         return Ok(thd.slot::<TemporaryTables>().tables[place].tmp_table_def.clone());
     }
+    check_is_locked(thd, source)?;
     match DictionaryClient::acquire_abstract_table(thd, &source.db, &source.table_name)? {
         Some(AbstractTable::Table(table)) => Ok(Table::clone(&table)),
         Some(AbstractTable::View(_)) => {

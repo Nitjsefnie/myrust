@@ -62,8 +62,6 @@ fn leave_transaction(thd: &mut Thd) {
 }
 
 /// `ha_commit_trans`: the statement, or with `all` the transaction, stays. If it cannot, it is gone.
-///
-/// shortcut: one phase, in every engine for itself, until there is a log that needs two.
 fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     if thd.in_sub_stmt != 0 {
         return if all { trans_check_state(thd) } else { Ok(()) };
@@ -72,7 +70,10 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     let is_real_trans = all || !trx.is_active(true);
     let mut result = Ok(());
     let mut lock = None;
-    if trx.rw_ha_count(all) > 0 && is_real_trans {
+    let changed = trx.rw_ha_count(all);
+    let logs = session_log::logs(thd);
+    // What only the log has to write changes no table that others see.
+    if changed > usize::from(logs) && is_real_trans {
         // `FLUSH TABLES WITH READ LOCK` keeps commits off.
         let ix = MdlType::IntentionExclusive;
         let request = MdlRequest::new(Namespace::Commit, "", "", ix, MdlDuration::Explicit);
@@ -82,7 +83,6 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
             result = check_readonly(thd);
         }
     }
-    let logs = session_log::logs(thd);
     if is_real_trans && result.is_ok() && !logs {
         result = rpl_gtid_state::save_owned_gtid(thd);
     }

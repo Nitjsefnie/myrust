@@ -6,6 +6,7 @@ pub mod binlog;
 mod binlog_cache;
 mod binlog_index;
 pub mod binlog_reader;
+pub mod relay_log;
 pub mod rpl_filter;
 pub mod rpl_gtid_state;
 pub mod session_log;
@@ -14,11 +15,17 @@ mod table_map;
 
 pub mod gtid_mode {
     pub const OFF: u64 = 0;
+    pub const OFF_PERMISSIVE: u64 = 1;
     pub const ON_PERMISSIVE: u64 = 2;
     pub const ON: u64 = 3;
 
     pub fn get() -> u64 {
         session::GLOBAL.gtid_mode.get()
+    }
+
+    /// `to_string`
+    pub fn name(mode: u64) -> &'static str {
+        ["OFF", "OFF_PERMISSIVE", "ON_PERMISSIVE", "ON"][mode.min(ON) as usize]
     }
 }
 
