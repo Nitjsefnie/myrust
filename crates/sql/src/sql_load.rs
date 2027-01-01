@@ -1,8 +1,8 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/sql_load.cc.
 
-//! LOAD DATA of a file on the server.
-//! shortcut: the file is read as a whole; XML, LOCAL and the bulk loader are refused, port READ_INFO::read_xml and _my_b_net_read for them.
+//! LOAD DATA of a file on the server, or of one that the client sends.
+//! shortcut: XML and the bulk loader are refused, port READ_INFO::read_xml for the first.
 
 use crate::decide_logging_format::BINLOG_FORMAT_STMT;
 use crate::select_into::{path_of_file, separator};
@@ -15,14 +15,18 @@ use binlog::session_log;
 use binlog_event::statement_events::LoadQuery;
 use errors::*;
 use handler::*;
-use item::item_func_var::ItemFuncSetUserVar;
+use item::item_func_var::{ItemFuncSetUserVar, resolve_out_param};
 use item::{CachedValue, EvalContext, Item, ItemId, ItemKind, TableId};
 use parser::{FileType, LexString, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable, PtString};
-use protocol::Protocol;
+use protocol::mysql_com::CLIENT_LOCAL_FILES;
+use protocol::{Net, NetError, Protocol};
 use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver};
 use session::auth_acls::{DELETE_ACL, INSERT_ACL};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
-use session::{CheckFields, Reported, Severity, Thd};
+use session::{CheckFields, GLOBAL, Reported, Severity, Thd};
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::fs::FileTypeExt;
 use strings::{CharsetInfo, SqlString};
 
 /// Where a field of the file goes.
@@ -50,12 +54,15 @@ struct SqlCmdLoadTable {
 pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCmdDml>, Reported> {
     let unsupported = [
         (tree.filetype == FileType::Xml, "LOAD XML"),
-        (tree.is_local_file, "LOAD DATA LOCAL"),
         (tree.source_type != LoadSourceType::File, "LOAD DATA from a URL"),
         (tree.is_bulk_operation, "LOAD DATA ... ALGORITHM = BULK"),
     ];
     if let Some((_, what)) = unsupported.iter().find(|u| u.0) {
         return Err(r.not_supported(what));
+    }
+    // "We can't give an error in the middle when using LOCAL files"
+    if tree.is_local_file && tree.on_duplicate == OnDuplicate::Error {
+        tree.on_duplicate = OnDuplicate::IgnoreDup;
     }
     r.lex.ignore = tree.on_duplicate == OnDuplicate::IgnoreDup;
     r.lex.replaces = tree.on_duplicate == OnDuplicate::ReplaceDup;
@@ -95,6 +102,9 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
     }
     let set_columns = r.itemize_all(&mut pc, std::mem::take(&mut tree.set_list.set_vars))?;
     let set_exprs = r.itemize_all(&mut pc, std::mem::take(&mut tree.set_list.set_exprs))?;
+    if tree.is_local_file && (r.thd.client_capabilities & CLIENT_LOCAL_FILES == 0 || !GLOBAL.local_infile.get()) {
+        return Err(r.thd.my_error(ER_CLIENT_LOCAL_FILES_DISABLED, &[]));
+    }
     Ok(Box::new(SqlCmdLoadTable {
         table,
         tree,
@@ -137,7 +147,11 @@ impl SqlCmdDml for SqlCmdLoadTable {
         for place in &mut self.places {
             match place {
                 Place::Column(column) => r.setup_columns(std::slice::from_mut(column), true)?,
-                Place::Variable { set, .. } => r.fix_fields(set)?,
+                Place::Variable { set, name, .. } => {
+                    let cs = file_charset(&self.tree, r.thd);
+                    resolve_out_param(r.thd, name, cs)?;
+                    r.fix_fields(set)?;
+                }
             }
         }
         r.setup_columns(&mut self.set_columns, true)?;
@@ -149,22 +163,17 @@ impl SqlCmdDml for SqlCmdLoadTable {
         Ok(())
     }
 
-    fn execute_inner(&mut self, r: &mut Resolver, _: &mut Protocol) -> Result<(), Reported> {
+    fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
         let block = r.lex.current();
         for inner in r.lex[block].inner_query_expressions.clone() {
             r.optimize_expression(inner)?;
         }
-        let name = String::from_utf8_lossy(&self.tree.filename).into_owned();
-        let path = path_of_file(r.thd, &name)?;
-        let data = std::fs::read(&path).map_err(|e| {
-            let number = e.raw_os_error().unwrap_or(0);
-            let text = HaError(number).text();
-            r.thd
-                .my_error(EE_STAT, &[(&name).into(), number.into(), (&text).into()])
-        })?;
+        let source = match self.tree.is_local_file {
+            true => Source::Client(&mut protocol.net),
+            false => Source::File(self.open_file(r.thd)?),
+        };
         let query = self.load_query(r);
-        let logged = (r.thd.variables.binlog_format == BINLOG_FORMAT_STMT).then(|| data.clone());
-        let mut file = self.read_info(r, data);
+        let mut file = self.read_info(r, source);
         let own = self.places.iter().filter_map(|p| match p {
             Place::Column(column) => Some(*column),
             Place::Variable { .. } => None,
@@ -190,12 +199,15 @@ impl SqlCmdDml for SqlCmdLoadTable {
             tables: r.tables,
             services: &executor,
         };
-        let loaded = self.read_rows(cx, &mut file, &mut target, &set_columns);
+        let loaded = file
+            .request(cx.thd, &self.tree.filename)
+            .and_then(|()| self.read_rows(cx, &mut file, &mut target, &set_columns));
+        file.skip_data_till_eof();
         end_scans(cx.tables);
         let ended = target.end(cx, loaded);
         cx.thd.check_for_truncated_fields = CheckFields::Ignore;
         let stats = target.info.stats;
-        log_load(cx.thd, logged.as_deref().unwrap_or_default(), query, ended.is_ok())?;
+        log_load(cx.thd, file.kept.as_deref().unwrap_or_default(), query, ended.is_ok())?;
         ended?;
         warn_of_unsafe(cx.thd);
         let warnings = cx.thd.da().current_statement_cond_count;
@@ -209,6 +221,11 @@ impl SqlCmdDml for SqlCmdLoadTable {
         cx.thd.my_ok(stats.copied + stats.deleted, 0, &text);
         Ok(())
     }
+}
+
+fn file_charset(tree: &PtLoadTable, thd: &Thd) -> &'static CharsetInfo {
+    let default = thd.variables.collation_database.get();
+    tree.opt_charset.or(default).unwrap_or(strings::my_charset_bin)
 }
 
 /// The file and the statement come into a log that has no rows. After an error they do if something is left of the statement.
@@ -261,7 +278,11 @@ impl SqlCmdLoadTable {
             out.extend(b"CONCURRENT ");
         }
         let start = out.len() - 1;
-        out.extend(b"INFILE ");
+        out.extend(if tree.is_local_file {
+            &b"LOCAL INFILE "[..]
+        } else {
+            b"INFILE "
+        });
         quoted(&tree.filename, &mut out);
         out.extend(match tree.on_duplicate {
             OnDuplicate::ReplaceDup => &b" REPLACE INTO"[..],
@@ -322,26 +343,49 @@ impl SqlCmdLoadTable {
         (out, [start, end])
     }
 
-    fn read_info(&self, r: &Resolver, data: Vec<u8>) -> ReadInfo {
+    /// A file of the server: a regular one or a pipe
+    fn open_file(&self, thd: &mut Thd) -> Result<File, Reported> {
+        let path = path_of_file(thd, &String::from_utf8_lossy(&self.tree.filename))?;
+        let path = path.canonicalize().unwrap_or(path);
+        let name = path.to_string_lossy().into_owned();
+        let failed = |thd: &mut Thd, code, e: std::io::Error| {
+            let number = e.raw_os_error().unwrap_or(0);
+            let text = HaError(number).text();
+            thd.my_error(code, &[(&name).into(), number.into(), (&text).into()])
+        };
+        let kind = path.metadata().map_err(|e| failed(thd, EE_STAT, e))?.file_type();
+        if !kind.is_file() && !kind.is_fifo() {
+            return Err(thd.my_error(ER_TEXTFILE_NOT_READABLE, &[(&name).into()]));
+        }
+        File::open(&path).map_err(|e| failed(thd, EE_FILENOTFOUND, e))
+    }
+
+    fn read_info<'a>(&self, r: &Resolver, source: Source<'a>) -> ReadInfo<'a> {
         let (field, line) = (&self.tree.field_separators, &self.tree.line_separators);
         let without_escapes = r.thd.variables.sql_mode & MODE_NO_BACKSLASH_ESCAPES != 0 && field.escaped.is_none();
-        let default = r.thd.variables.collation_database.get();
         let field_term = separator(&field.field_term, b"\t");
         let mut line_term = separator(&line.line_term, b"\n");
         if field_term == line_term {
             line_term.clear();
         }
+        let line_start = separator(&line.line_start, b"");
+        let longest = field_term.len().max(line_term.len()).max(line_start.len());
         ReadInfo {
-            data,
+            source,
+            data: Vec::new(),
             at: 0,
-            cs: self.tree.opt_charset.or(default).unwrap_or(strings::my_charset_bin),
+            ahead: longest + 8,
+            ended: false,
+            failed: None,
+            kept: (r.thd.variables.binlog_format == BINLOG_FORMAT_STMT).then(Vec::new),
+            cs: file_charset(&self.tree, r.thd),
             enclosed_char: separator(&field.enclosed, b"").first().copied(),
             escape_char: separator(&field.escaped, b"\\")
                 .first()
                 .copied()
                 .filter(|_| !without_escapes),
-            start_of_line: !separator(&line.line_start, b"").is_empty(),
-            line_start: separator(&line.line_start, b""),
+            start_of_line: !line_start.is_empty(),
+            line_start,
             field_term,
             line_term,
             found_end_of_line: false,
@@ -367,7 +411,7 @@ impl SqlCmdLoadTable {
             // Lines to skip are read by their fields, too.
             while file.read_field().is_some() {}
             if file.next_line() {
-                return Ok(());
+                return file.check_error(cx.thd);
             }
         }
         loop {
@@ -404,6 +448,7 @@ impl SqlCmdLoadTable {
                 }
             }
             cx.thd.check_error()?;
+            file.check_error(cx.thd)?;
             if read == 0 && !self.places.is_empty() {
                 return Ok(());
             }
@@ -435,7 +480,7 @@ impl SqlCmdLoadTable {
             target.check_and_write(cx)?;
             cx.tables[table].autoinc_field_has_explicit_non_null_value.set(false);
             if file.next_line() {
-                return Ok(());
+                return file.check_error(cx.thd);
             }
             if file.line_truncated {
                 cx.thd.num_truncated_fields += 1;
@@ -472,10 +517,30 @@ fn assign(cx: &mut EvalContext, set: ItemId, value: ItemId, text: Option<SqlStri
     cx.thd.check_error()
 }
 
+enum Source<'a> {
+    File(File),
+    /// Packets up to an empty one
+    Client(&'a mut Net),
+}
+
+enum Failed {
+    File(std::io::Error),
+    Client(NetError),
+}
+
 /// `READ_INFO`
-struct ReadInfo {
+struct ReadInfo<'a> {
+    source: Source<'a>,
+    /// The part of the file that is read now; `at` is the next byte.
     data: Vec<u8>,
     at: usize,
+    /// So many bytes behind `at` are there, unless the file has `ended`.
+    ahead: usize,
+    ended: bool,
+    failed: Option<Failed>,
+    /// All that has been read, for the log.
+    /// shortcut: it stays in memory until the end, write its blocks as they come if large files are loaded with binlog_format=STATEMENT.
+    kept: Option<Vec<u8>>,
     cs: &'static CharsetInfo,
     enclosed_char: Option<u8>,
     escape_char: Option<u8>,
@@ -491,8 +556,67 @@ struct ReadInfo {
     line_truncated: bool,
 }
 
-impl ReadInfo {
+impl ReadInfo<'_> {
+    /// `net_request_file`
+    fn request(&mut self, thd: &mut Thd, name: &[u8]) -> Result<(), Reported> {
+        let Source::Client(net) = &mut self.source else {
+            return Ok(());
+        };
+        let sent = net.write(&[&[251], name].concat()).and_then(|()| net.flush());
+        sent.map_err(|e| {
+            self.ended = true;
+            e.report(thd)
+        })
+    }
+
+    /// `_my_b_read`, `_my_b_net_read`: what has been used goes, but for the last byte, to which the reader may return.
+    fn fill(&mut self) {
+        const BLOCK: u64 = 128 << 10;
+        self.data.drain(..self.at.saturating_sub(1).min(self.data.len()));
+        self.at = self.at.min(1);
+        while !self.ended && self.data.len() < self.at + self.ahead {
+            let start = self.data.len();
+            let read = match &mut self.source {
+                Source::File(file) => file.take(BLOCK).read_to_end(&mut self.data).map_err(Failed::File),
+                Source::Client(net) => net.read().map_err(Failed::Client).map(|packet| {
+                    self.data.extend_from_slice(&packet);
+                    let length = packet.len();
+                    net.recycle(packet);
+                    length
+                }),
+            };
+            self.ended = !matches!(read, Ok(1..));
+            self.failed = read.err();
+            if let Some(kept) = &mut self.kept {
+                kept.extend_from_slice(&self.data[start..]);
+            }
+        }
+    }
+
+    /// The client does not listen before it has sent all.
+    fn skip_data_till_eof(&mut self) {
+        let Source::Client(net) = &mut self.source else { return };
+        while !self.ended {
+            self.ended = net.read().map_or(true, |packet| packet.is_empty());
+        }
+    }
+
+    fn check_error(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        match self.failed.take() {
+            None => Ok(()),
+            Some(Failed::Client(e)) => Err(e.report(thd)),
+            Some(Failed::File(e)) => {
+                let number = e.raw_os_error().unwrap_or(0);
+                let text = HaError(number).text();
+                Err(thd.my_error(EE_READ, &["LOAD DATA".into(), number.into(), (&text).into()]))
+            }
+        }
+    }
+
     fn get(&mut self) -> Option<u8> {
+        if !self.ended && self.data.len() < self.at + self.ahead {
+            self.fill();
+        }
         let byte = self.data.get(self.at).copied();
         self.at += 1;
         byte
@@ -525,16 +649,22 @@ impl ReadInfo {
 
     /// `find_start_of_fields`: what stands before the start of a line is left out.
     fn find_start_of_fields(&mut self) -> bool {
-        let rest = self.data.get(self.at..).unwrap_or_default();
-        let start = rest.windows(self.line_start.len()).position(|w| w == self.line_start);
-        match start {
-            Some(start) => self.at += start + self.line_start.len(),
-            None => {
+        loop {
+            let rest = self.data.get(self.at..).unwrap_or_default();
+            let start = rest.windows(self.line_start.len()).position(|w| w == self.line_start);
+            if let Some(start) = start {
+                self.at += start + self.line_start.len();
+                return true;
+            }
+            if self.ended {
                 self.at = self.data.len();
                 (self.found_end_of_line, self.eof) = (true, true);
+                return false;
             }
+            // Its first bytes may be there already.
+            self.at = (self.data.len() + 1).saturating_sub(self.line_start.len()).max(self.at);
+            self.fill();
         }
-        start.is_some()
     }
 
     /// `read_field`; `None`: the line has no more.

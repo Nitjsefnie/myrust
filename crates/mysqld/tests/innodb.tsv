@@ -1619,3 +1619,24 @@
 1: SET NAMES utf8mb4	OK 0 0 0 ''
 1: SELECT COLLATION(x), COLLATION(y) FROM vc	('utf8mb3_general_ci','utf8mb3_general_ci')
 1: DROP VIEW vc	OK 0 0 0 ''
+== LOAD DATA LOCAL INFILE
+1: CREATE TABLE ld (i INT PRIMARY KEY, v VARCHAR(5), n INT NOT NULL DEFAULT 7)	OK 0 0 0 ''
+1: LOAD DATA LOCAL INFILE '1' INTO TABLE ld	3948 'Loading local data is disabled; this must be enabled on both the client and server sides'
+1: SET GLOBAL local_infile = ON	OK 0 0 0 ''
+1: LOAD DATA LOCAL INFILE '10\tten\t1\n11\televen\t2\n12\n10\tagain\t3\n' INTO TABLE ld	OK 3 0 4 'Records: 4  Deleted: 0  Skipped: 1  Warnings: 4'
+1: SHOW WARNINGS	('Warning','1265','Data truncated for column 'v' at row 2')('Warning','1261','Row 3 doesn't contain data for all columns')('Warning','1261','Row 3 doesn't contain data for all columns')('Warning','1062','Duplicate entry '10' for key 'ld.PRIMARY'')
+1: SELECT * FROM ld	('10','ten','1')('11','eleve','2')('12',NULL,'0')
+1: LOAD DATA LOCAL INFILE '>>10,"te""n",1\nxx>>11,"e\\\nx",2\nno\n>>12,a\\tb,3' REPLACE INTO TABLE ld FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '"' LINES STARTING BY '>>'	OK 6 0 0 'Records: 3  Deleted: 3  Skipped: 0  Warnings: 0'
+1: SHOW WARNINGS	no rows
+1: SELECT * FROM ld	('10','te"n','1')('11','e\nx','2')('12','a\tb','3')
+1: LOAD DATA LOCAL INFILE 'head\r\n20\tu\r\n21\tw\r\n' INTO TABLE ld LINES TERMINATED BY '\r\n' IGNORE 1 LINES (i, @v) SET v = UPPER(@v), n = i + 1	OK 2 0 0 'Records: 2  Deleted: 0  Skipped: 0  Warnings: 0'
+1: SELECT * FROM ld WHERE i >= 20	('20','U','21')('21','W','22')
+1: LOAD DATA LOCAL INFILE '30\tx\n' INTO TABLE ld (i, v) SET n = (SELECT 1 UNION SELECT 2)	1242 'Subquery returns more than 1 row'
+1: SELECT 1	('1')
+1: LOAD DATA LOCAL INFILE '' INTO TABLE ld	OK 0 0 0 'Records: 0  Deleted: 0  Skipped: 0  Warnings: 0'
+1: LOAD DATA LOCAL INFILE '1' INTO TABLE nope	1146 'Table 'innodb_s.nope' doesn't exist'
+1: CREATE TRIGGER lt BEFORE INSERT ON ld FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no'	OK 0 0 0 ''
+1: LOAD DATA LOCAL INFILE '40\n41\n' INTO TABLE ld	1644 'no'
+1: SELECT COUNT(*) FROM ld	('5')
+1: SET GLOBAL local_infile = OFF	OK 0 0 0 ''
+1: DROP TABLE ld	OK 0 0 0 ''

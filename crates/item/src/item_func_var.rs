@@ -74,6 +74,12 @@ fn create_user_var<'a>(thd: &'a mut Thd, name: &[u8], cs: &'static CharsetInfo) 
     }))
 }
 
+/// `Item_user_var_as_out_param::fix_fields`: a variable that LOAD DATA fills is text in the character set of the file.
+pub fn resolve_out_param(thd: &mut Thd, name: &[u8], cs: &'static CharsetInfo) -> Result<(), Reported> {
+    create_user_var(thd, name, cs)?.result_type = ItemResult::String;
+    Ok(())
+}
+
 /// `user_var_entry::val_…`: a string is read as an integer or a decimal without a warning.
 struct UserVarValue(CachedValue, bool);
 
