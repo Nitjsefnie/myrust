@@ -72,7 +72,32 @@ struct SqlCmdInsert {
     value_count: usize,
     /// The query reads the table that is written: its rows are kept here first, with what the update values take of its tables.
     buffer: Option<Buffer>,
+    view: ThroughView,
+}
+
+/// What the view that a statement writes through asks of the rows
+#[derive(Clone, Default)]
+pub struct ThroughView {
+    /// Database and name
+    name: Option<(Box<[u8]>, Box<[u8]>)>,
     check_option: Option<CheckOption>,
+    replace_filter: Option<ItemId>,
+}
+
+impl ThroughView {
+    /// `prepare_check_option`, `prepare_replace_filter`
+    pub fn of(r: &mut Resolver, view: TableId, duplicates: Duplicates) -> Result<ThroughView, Reported> {
+        r.prepare_check_option(view, false)?;
+        let top = &r.lex[r.lex.top_table(view)];
+        Ok(ThroughView {
+            name: Some((top.db.clone(), top.table_name.clone())),
+            check_option: CheckOption::of(r, view),
+            replace_filter: match duplicates {
+                Duplicates::Replace => r.replace_filter(view)?,
+                _ => None,
+            },
+        })
+    }
 }
 
 /// The temporary table of `OPTION_BUFFER_RESULT`.
@@ -181,7 +206,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         column_count: 0,
         value_count: 0,
         buffer: None,
-        check_option: None,
+        view: ThroughView::default(),
     }))
 }
 
@@ -593,8 +618,7 @@ impl SqlCmdDml for SqlCmdInsert {
         self.prepare_values_table(r)?;
         r.setup_columns(&mut self.update_field_list, false)?;
         if into_view {
-            r.prepare_check_option(view, false)?;
-            self.check_option = CheckOption::of(r, view);
+            self.view = ThroughView::of(r, view, self.duplicates)?;
         }
         if has_query {
             self.prepare_query(r)?;
@@ -661,7 +685,7 @@ impl SqlCmdDml for SqlCmdInsert {
             column_numbers(r.items, &self.update_field_list),
             self.update_value_list.clone(),
         );
-        target.check_option.clone_from(&self.check_option);
+        target.view.clone_from(&self.view);
         match self.insert_many_values.take() {
             Some(rows) => insert_values(r, target, &rows, counts_found),
             None => self.insert_select(r, target, counts_found),
@@ -858,7 +882,11 @@ pub fn validate_default_values_of_unset_fields(thd: &mut Thd, table: &Table) -> 
 }
 
 /// `check_that_all_fields_are_given_values`
-pub fn check_that_all_fields_are_given_values(thd: &mut Thd, table: &mut Table) -> Result<(), Reported> {
+fn check_that_all_fields_are_given_values(
+    thd: &mut Thd,
+    table: &mut Table,
+    view: &ThroughView,
+) -> Result<(), Reported> {
     let Table {
         fields_set_during_insert,
         share,
@@ -874,7 +902,15 @@ pub fn check_that_all_fields_are_given_values(thd: &mut Thd, table: &mut Table) 
         {
             continue;
         }
-        if field.field_type() == FieldType::Geometry {
+        if let Some((db, name)) = &view.name {
+            let args = [(&db[..]).into(), (&name[..]).into()];
+            if field.field_type() == FieldType::Geometry {
+                let _ = thd.my_error(ER_NO_DEFAULT_FOR_VIEW_FIELD, &args);
+            } else if thd.check_for_truncated_fields != CheckFields::Ignore {
+                thd.num_truncated_fields += 1;
+                thd.push_warning(Severity::Warning, ER_NO_DEFAULT_FOR_VIEW_FIELD, &args);
+            }
+        } else if field.field_type() == FieldType::Geometry {
             let _ = thd.my_error(ER_NO_DEFAULT_FOR_FIELD, &[(&field.field_name).into()]);
         } else {
             field.set_warning_once(thd, &mut record[0], Severity::Warning, ER_NO_DEFAULT_FOR_FIELD);
@@ -903,7 +939,7 @@ pub struct InsertTarget {
     pub autoinc_value_of_last_inserted_row: Option<u64>,
     /// `Query_result_create`: the columns that the query does not name keep their defaults.
     creates: bool,
-    check_option: Option<CheckOption>,
+    pub view: ThroughView,
 }
 
 impl InsertTarget {
@@ -919,7 +955,7 @@ impl InsertTarget {
             update: CopyInfo::update(Vec::new(), Vec::new()),
             autoinc_value_of_last_inserted_row: None,
             creates: false,
-            check_option: None,
+            view: ThroughView::default(),
         }
     }
 
@@ -961,7 +997,7 @@ impl InsertTarget {
             self.info.add_function_default_columns_to(set);
         }
         thd.check_for_truncated_fields = CheckFields::Warn;
-        let given = check_that_all_fields_are_given_values(thd, table);
+        let given = check_that_all_fields_are_given_values(thd, table, &self.view);
         thd.check_for_truncated_fields = CheckFields::Ignore;
         given
     }
@@ -977,13 +1013,13 @@ impl InsertTarget {
         table.restore_default_values();
         validate_default_values_of_unset_fields(cx.thd, table)?;
         self.fill_record_n_invoke_before_triggers(cx, OperationType::Insert, values)?;
-        check_that_all_fields_are_given_values(cx.thd, &mut cx.tables[self.id])?;
+        check_that_all_fields_are_given_values(cx.thd, &mut cx.tables[self.id], &self.view)?;
         self.check_and_write(cx).map(|_| ())
     }
 
     /// `false`: with IGNORE a row that a constraint refuses is left out.
     pub fn check_and_write(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
-        if !view_check_option(cx, self.check_option.as_ref())?
+        if !view_check_option(cx, self.view.check_option.as_ref())?
             || !check_constraints(cx.thd, &mut cx.tables[self.id], false)?
         {
             return Ok(false);
@@ -1199,6 +1235,16 @@ impl InsertTarget {
                 }
                 return self.update_duplicate(cx, prev_insert_id, insert_id_for_cur_row);
             }
+            if let Some(filter) = self.view.replace_filter {
+                // Whether the view shows the row that would go
+                table.record.swap(0, 1);
+                let shown = cx.val_int(filter);
+                cx.tables[self.id].record.swap(0, 1);
+                if shown?.unwrap_or(0) == 0 {
+                    return Err(cx.thd.my_error(ER_REPLACE_INACCESSIBLE_ROWS, &[]));
+                }
+            }
+            let table = &mut cx.tables[self.id];
             let deletes = EnumEventType::Delete;
             if last_uniq_key(table, key_nr)
                 && !is_referenced_by_foreign_key(&self.share)
@@ -1299,7 +1345,7 @@ impl InsertTarget {
         if !changed {
             return process_triggers(cx.thd, table, updates, after, true);
         }
-        if !view_check_option(cx, self.check_option.as_ref())?
+        if !view_check_option(cx, self.view.check_option.as_ref())?
             || !check_constraints(cx.thd, &mut cx.tables[self.id], false)?
         {
             return Ok(());

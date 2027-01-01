@@ -712,6 +712,20 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    /// `prepare_replace_filter`: REPLACE may take away only rows that the view shows.
+    pub fn replace_filter(&mut self, view: TableId) -> Result<Option<ItemId>, Reported> {
+        let (mut parts, mut views) = (Vec::new(), vec![view]);
+        while let Some(view) = views.pop() {
+            self.merge_join_conditions(view, &mut parts);
+            let below = self.lex[view].merge_underlying_list.iter().copied();
+            views.extend(below.filter(|&t| self.lex[t].is_view));
+        }
+        let saved = std::mem::replace(&mut self.lex.where_, "replace filter");
+        let filter = self.and_all(parts);
+        self.lex.where_ = saved;
+        filter
+    }
+
     /// `merge_join_conditions`: the conditions of the view and of the joins in it, but not of the views in it. They are copied, for the optimizer
     /// changes those of the query.
     fn merge_join_conditions(&mut self, table: TableId, out: &mut Vec<ItemId>) {
