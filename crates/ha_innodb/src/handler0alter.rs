@@ -563,6 +563,7 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
         let _ = thd.my_error(ER_CANNOT_ADD_FOREIGN_BASE_COL_STORED, &[]);
         return Err(HaError::GENERIC);
     }
+    check_index_names(thd, new)?;
     let table = open_dict_table(old).map_err(convert_error)?;
     let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
     copy_private(old, new, info);

@@ -1295,3 +1295,33 @@
 1: UNLOCK TABLES	OK 0 0 0 ''
 2: FLUSH TABLES fw1	OK 0 0 0 ''
 1: DROP TABLE fw1, fw2	OK 0 0 0 ''
+== ALTER TABLE of a temporary table copies it, and leaves the table of the same name alone
+1: CREATE TABLE at1 (x INT)	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE at1 (a INT AUTO_INCREMENT PRIMARY KEY, b VARCHAR(9)) AUTO_INCREMENT=10	OK 0 0 0 ''
+1: INSERT INTO at1(b) VALUES ('x'),('y')	OK 2 10 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE at1 ADD c INT DEFAULT 7, ADD KEY(b)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO at1(b) VALUES ('z')	OK 1 12 0 ''
+1: SELECT * FROM at1	('10','x','7')('11','y','7')('12','z','7')
+2: SELECT * FROM at1	no rows
+1: ALTER TABLE at1 ADD UNIQUE KEY(c)	1062 'Duplicate entry '7' for key 'at1.c''
+1: ALTER TABLE at1 ENGINE=MyISAM, DROP b	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE at1	('at1','CREATE TEMPORARY TABLE `at1` (\n  `a` int NOT NULL AUTO_INCREMENT,\n  `c` int DEFAULT '7',\n  PRIMARY KEY (`a`)\n) ENGINE=MyISAM AUTO_INCREMENT=13 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE at1 RENAME at2	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM at2	('10','7')('11','7')('12','7')
+1: SELECT * FROM at1	no rows
+1: ALTER TABLE at2 ALGORITHM=INPLACE, ADD d INT	1845 'ALGORITHM=INPLACE is not supported for this operation. Try ALGORITHM=COPY.'
+1: ALTER TABLE at2 PARTITION BY HASH(a)	1178 'The storage engine for the table doesn't support native partitioning'
+1: CREATE TEMPORARY TABLE at3 (a INT)	OK 0 0 0 ''
+1: ALTER TABLE at3 RENAME at2	1050 'Table 'at2' already exists'
+1: ALTER TABLE at2 DROP nope	1091 'Can't DROP 'nope'; check that column/key exists'
+1: SELECT COUNT(*) FROM at2	('3')
+1: DROP TABLE at1, at2, at3	OK 0 0 0 ''
+== names that InnoDB keeps for itself
+1: CREATE TABLE gi (a INT, KEY gen_clust_index (a))	1280 'Incorrect index name 'GEN_CLUST_INDEX''
+1: CREATE TABLE gi (a INT, KEY b (a))	OK 0 0 0 ''
+1: ALTER TABLE gi RENAME INDEX b TO GEN_CLUST_INDEX	1280 'Incorrect index name 'GEN_CLUST_INDEX''
+1: ALTER TABLE gi ADD KEY GEN_CLUST_INDEX (a)	1280 'Incorrect index name 'GEN_CLUST_INDEX''
+1: CREATE TABLE fts_0000000000000424_being_deleted (a INT)	1103 'Incorrect table name 'fts_0000000000000424_being_deleted''
+1: CREATE TABLE fts_0000000000000424_00000000000000ff_index_1 (a INT)	1103 'Incorrect table name 'fts_0000000000000424_00000000000000ff_index_1''
+1: CREATE TABLE fts_0000000000000424_other (a INT)	OK 0 0 0 ''
+1: DROP TABLE gi, fts_0000000000000424_other	OK 0 0 0 ''

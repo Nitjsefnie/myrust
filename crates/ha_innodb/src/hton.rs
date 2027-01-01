@@ -15,7 +15,7 @@ use dd::{
     TablespaceFile,
 };
 use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_LOG_PRINTF_MSG, HaError};
+use errors::{ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -270,6 +270,12 @@ impl InnobaseHton {
         if unsupported {
             return Err(HaError::UNSUPPORTED);
         }
+        if is_aux_table_name(name) {
+            let text = format!("Invalid table name. `{name}` has the form of an FTS auxiliary table name").into_bytes();
+            thd.push_warning_text(Severity::Warning, ER_WRONG_TABLE_NAME, text);
+            return Err(HaError::WRONG_TABLE_NAME);
+        }
+        check_index_names(thd, t)?;
         if has_fk_on_s_base_col(t, share) {
             return Err(convert_error(dberr_t::DB_NO_FK_ON_S_BASE_COL));
         }
@@ -866,4 +872,47 @@ impl Handlerton for InnobaseHton {
         innodb::log0log::log_sys().flush_to_disk();
         Ok(())
     }
+}
+
+/// `innobase_index_name_is_reserved`
+pub(crate) fn check_index_names(thd: &mut Thd, t: &DdTable) -> HaResult<()> {
+    let is_reserved = |i: &dd::Index| !i.hidden && i.name.eq_ignore_ascii_case(innobase_index_reserve_name);
+    if !t.indexes.iter().any(is_reserved) {
+        return Ok(());
+    }
+    let text = format!(
+        "Cannot Create Index with name '{innobase_index_reserve_name}'. The name is reserved for the system default primary index."
+    );
+    thd.push_warning_text(Severity::Warning, ER_WRONG_NAME_FOR_INDEX, text.into_bytes());
+    let _ = thd.my_error(ER_WRONG_NAME_FOR_INDEX, &[innobase_index_reserve_name.into()]);
+    Err(HaError::GENERIC)
+}
+
+/// `fts_is_aux_table_name`: `fts_`, the number of a table, and what the table is for, or the number of an index and its part.
+fn is_aux_table_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some(rest) = name.strip_prefix("fts_").or_else(|| name.strip_prefix("FTS_")) else {
+        return false;
+    };
+    let is_number = |s: &str| s.bytes().next().is_some_and(|c| c.is_ascii_hexdigit());
+    let Some((table, rest)) = rest.split_once('_').filter(|(table, _)| is_number(table)) else {
+        return false;
+    };
+    let common = [
+        "being_deleted",
+        "being_deleted_cache",
+        "config",
+        "deleted",
+        "deleted_cache",
+    ];
+    let is_common = |c: &&str| rest == *c || rest == c.to_ascii_uppercase();
+    let is_obsolete = ["added", "stopwords"].iter().any(|o| rest.eq_ignore_ascii_case(o));
+    let of_index = rest.split_once('_').filter(|(index, _)| is_number(index));
+    let parts = [
+        "index_1", "index_2", "index_3", "index_4", "index_5", "index_6", "doc_id",
+    ];
+    let is_part = |part: &str| parts.iter().any(|p| part == *p || part == p.to_ascii_uppercase());
+    name.len() > 20
+        && !table.is_empty()
+        && (common.iter().any(is_common) || is_obsolete || of_index.is_some_and(|(_, part)| is_part(part)))
 }
