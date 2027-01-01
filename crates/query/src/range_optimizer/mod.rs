@@ -190,6 +190,10 @@ impl Sequence<'_> {
                 }
             }
         }
+        // An end that the first parts have is an end, however open the last part is.
+        for (key, no_end) in [(&range.min_key, NO_MIN_RANGE), (&range.max_key, NO_MAX_RANGE)] {
+            flag = if key.is_empty() { flag | no_end } else { flag & !no_end };
+        }
         self.max_part = self.max_part.max(part);
         self.ranges.push(QuickRange {
             min_key: range.min_key,

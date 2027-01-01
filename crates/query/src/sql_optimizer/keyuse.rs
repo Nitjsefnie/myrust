@@ -21,6 +21,7 @@ struct KeyField {
     eq_func: bool,
     null_rejecting: bool,
     cond_guard: Option<(ItemId, usize)>,
+    sj_pred_no: Option<u32>,
 }
 
 /// `SARGABLE_PARAM`: a condition that is one on a constant once other tables are.
@@ -46,6 +47,16 @@ impl Optimizer<'_, '_> {
             ItemKind::Func(f) => f.imp.as_any().downcast_ref::<ItemFuncTrigCond>()?.guard,
             _ => None,
         }
+    }
+
+    /// `get_semi_join_select_list_index`
+    fn semijoin_column(&self, column: ItemId) -> Option<u32> {
+        let nest = self.r.lex[self.field_pos(column).0].embedding?;
+        let nest = Some(&self.r.lex[nest]).filter(|n| n.is_sj_or_aj_nest)?;
+        let is_same =
+            |&i: &ItemId| matches!(self.kind(i), ItemKind::Field(_)) && self.field_pos(i) == self.field_pos(column);
+        let mut inner = nest.nested_join.as_ref()?.sj_inner_exprs.iter();
+        inner.position(is_same).map(|i| i as u32)
     }
 
     /// `is_local_field`
@@ -168,6 +179,7 @@ impl Optimizer<'_, '_> {
             eq_func,
             null_rejecting,
             cond_guard: None,
+            sj_pred_no: self.semijoin_column(column),
         });
     }
 
@@ -557,6 +569,7 @@ impl Optimizer<'_, '_> {
                         ref_table_rows: u64::MAX,
                         null_rejecting: field.null_rejecting,
                         cond_guard: field.cond_guard,
+                        sj_pred_no: field.sj_pred_no,
                         bound_keyparts: 0,
                         fanout: 0.0,
                         read_cost: 0.0,

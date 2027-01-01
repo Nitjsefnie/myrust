@@ -634,6 +634,12 @@ impl Optimizer<'_, '_> {
             self.j.best_ref[i] = tab;
             let t = &mut self.j.tabs[tab];
             t.idx = i;
+            if position.sj_strategy == SjStrategy::LooseScan
+                && t.index_range().is_some_and(|r| Some(r.index) != position.loosescan_key)
+            {
+                // Duplicates are told by the order of the other index.
+                t.range_scan = None;
+            }
             if !matches!(t.join_type, JoinType::Const | JoinType::System) {
                 t.join_type = if position.key.is_some() {
                     JoinType::Ref
@@ -693,7 +699,9 @@ impl Optimizer<'_, '_> {
             let covering = self.r.lex[table].covering_keys;
             let is_filled = !self.r.lex[table].uses_materialization();
             if self.j.tabs[tab].join_type == JoinType::All && covering != 0 && is_filled {
-                self.j.tabs[tab].index = find_shortest_key(&self.r.tables[table], covering);
+                if self.j.tabs[tab].pos().sj_strategy != SjStrategy::LooseScan {
+                    self.j.tabs[tab].index = find_shortest_key(&self.r.tables[table], covering);
+                }
                 self.j.tabs[tab].join_type = JoinType::IndexScan;
             } else if self.j.tabs[tab].join_type == JoinType::Ref {
                 if self.can_switch_from_ref_to_range(tab) {
@@ -743,7 +751,7 @@ impl Optimizer<'_, '_> {
         let tab = self.j.best_ref[i];
         let t = &self.j.tabs[tab];
         let is_scan = matches!(t.join_type, JoinType::All | JoinType::Range | JoinType::IndexScan);
-        if !is_scan || t.use_quick == QuickType::Range {
+        if !is_scan || t.use_quick == QuickType::Range || t.pos().sj_strategy == SjStrategy::LooseScan {
             return Ok(true);
         }
         let is_subquery = self.r.lex[self.expression].item.is_some();
@@ -778,6 +786,9 @@ impl Optimizer<'_, '_> {
             } else if had_range {
                 t.join_type = JoinType::All;
             }
+            if had_range || t.range_scan.is_some() {
+                t.pos_mut().filter_effect = COND_FILTER_STALE;
+            }
         }
         let t = &mut self.j.tabs[tab];
         if (t.quick.keys | t.needed_reg) & !t.checked_keys != 0 {
@@ -785,6 +796,9 @@ impl Optimizer<'_, '_> {
             let many = t.range_scan.as_ref().is_some_and(|r| r.num_output_rows >= 100.0);
             // shortcut: a range that is chosen anew for each row of the tables before is read as a scan, port DynamicRangeIterator.
             if t.needed_reg != 0 && (t.quick.keys == 0 || many) {
+                if t.join_type != JoinType::All {
+                    t.pos_mut().filter_effect = COND_FILTER_STALE;
+                }
                 (t.use_quick, t.join_type) = (QuickType::DynamicRange, JoinType::All);
             } else {
                 t.use_quick = QuickType::Range;
@@ -1261,6 +1275,13 @@ impl Optimizer<'_, '_> {
         first.is_none_or(|first| self.j.best_positions[first].n_sj_tables == 1)
     }
 
+    fn is_in_loose_scan(&self, i: usize) -> bool {
+        (self.j.const_tables..=i).any(|k| {
+            let p = &self.j.best_positions[k];
+            p.sj_strategy == SjStrategy::LooseScan && i < k + p.n_sj_tables
+        })
+    }
+
     /// `setup_join_buffering`; `no_jbuf_after`: from this table on rows have to come in order.
     pub(crate) fn setup_join_buffering(&mut self, i: usize, no_jbuf_after: usize) {
         let tab = self.j.best_ref[i];
@@ -1279,6 +1300,7 @@ impl Optimizer<'_, '_> {
             && t.sj_mat_exec.is_none()
             && i != self.j.primary_tables
             && self.firstmatch_allows_buffer(i)
+            && !self.is_in_loose_scan(i)
             && t.first_inner.is_none_or(|f| f == i || buffered(self, f))
             && t.first_upper.is_none_or(|f| buffered(self, f))
             && matches!(

@@ -108,7 +108,10 @@ impl Optimizer<'_, '_> {
             let mut nests = self.embeddings(self.j.tabs[tab].table()).into_iter();
             self.j.tabs[tab].emb_sj_nest = nests.rfind(|&n| self.r.lex[n].is_sj_or_aj_nest);
         }
-        let strategies = OPTIMIZER_SWITCH_FIRSTMATCH | OPTIMIZER_SWITCH_MATERIALIZATION | OPTIMIZER_SWITCH_DUPSWEEDOUT;
+        let strategies = OPTIMIZER_SWITCH_FIRSTMATCH
+            | OPTIMIZER_SWITCH_LOOSE_SCAN
+            | OPTIMIZER_SWITCH_MATERIALIZATION
+            | OPTIMIZER_SWITCH_DUPSWEEDOUT;
         let strategies = self.r.thd.variables.optimizer_switch & strategies;
         for nest in self.r.lex[self.block].sj_nests.clone() {
             let join = join_of(&mut self.r.lex[nest]);
@@ -299,6 +302,7 @@ impl Optimizer<'_, '_> {
                 ref_table_rows: 0,
                 null_rejecting: true,
                 cond_guard: None,
+                sj_pred_no: None,
                 bound_keyparts: 0,
                 fanout: 0.0,
                 read_cost: 0.0,
@@ -460,6 +464,19 @@ impl Optimizer<'_, '_> {
                     let (start, stop) = (of(self, first), of(self, last));
                     self.j.tabs[start].flush_weedout = Some(weedout.clone());
                     self.j.tabs[stop].check_weedout = Some(weedout);
+                }
+                SjStrategy::LooseScan => {
+                    let tab = of(self, at);
+                    let key = pos.loosescan_key.expect("it has one");
+                    let share = &self.r.tables[self.j.tabs[tab].table()].share;
+                    let parts = &share.keys[key as usize].key_part[..pos.loosescan_parts as usize];
+                    let length = parts.iter().map(|p| u32::from(p.store_length)).sum();
+                    self.j.tabs[tab].loose_scan = Some((last, length));
+                    self.j.tabs[tab].index = key;
+                    if last > at {
+                        let tab = of(self, last);
+                        self.j.tabs[tab].firstmatch_return = Some(Some(at));
+                    }
                 }
                 SjStrategy::FirstMatch => {
                     let mut jump_to = at.checked_sub(1);

@@ -287,7 +287,7 @@ impl<'a> ExplainPaths<'a> {
     /// `print_key_value`
     fn key_value(&mut self, table: TableId, part: &KeyPart, mut key: &[u8], out: &mut Vec<u8>) {
         let share = self.tables[table].share.clone();
-        let field = &share.fields[part.field_index as usize];
+        let field = part.field(&share.fields);
         if field.flags & BLOB_FLAG != 0 {
             let is_null = field.is_nullable() && key[0] != 0;
             out.extend_from_slice(match field.kind {
@@ -781,6 +781,10 @@ impl<'a> ExplainPaths<'a> {
                     what += " (FirstMatch)";
                     obj.add(*b"semijoin_strategy", string("firstmatch"));
                 }
+                if matches!(outer.kind, AccessPathKind::RemoveDuplicatesOnIndex { inner: None, .. }) {
+                    what += " (LooseScan)";
+                    obj.add(*b"semijoin_strategy", string("loosescan"));
+                }
                 children.extend([Child::new(outer), Child::new(inner)]);
                 what
             }
@@ -803,6 +807,12 @@ impl<'a> ExplainPaths<'a> {
                 }
                 let first_match =
                     matches!(&inner.kind, AccessPathKind::LimitOffset { limit: 1, .. }) && *kind != JoinKind::Semi;
+                if matches!(inner.kind, AccessPathKind::RemoveDuplicatesOnIndex { inner: None, .. })
+                    && *kind != JoinKind::Semi
+                {
+                    what += " (LooseScan)";
+                    obj.add(*b"semijoin_strategy", string("loosescan"));
+                }
                 let mut hash_condition = Vec::new();
                 if equalities.is_empty() && first_match {
                     what += " (FirstMatch)";
@@ -922,6 +932,28 @@ impl<'a> ExplainPaths<'a> {
                 obj.add(*b"functions", JsonDom::Array(sums.iter().map(|s| string(s)).collect()));
                 children.push(Child::new(&a.child));
                 format!("{what}{}", sums.join(", "))
+            }
+            AccessPathKind::RemoveDuplicatesOnIndex {
+                child,
+                inner,
+                table,
+                key,
+                ..
+            } => {
+                let name = self.tables[*table].share.keys[*key as usize].name.clone();
+                children.push(Child::new(child));
+                match inner {
+                    Some(inner) => {
+                        obj.add(*b"semijoin_strategy", string("firstmatch_with_loosescan"));
+                        children.push(Child::new(inner));
+                        format!("Nested loop semijoin (FirstMatch) with duplicate removal (LooseScan) on {name}")
+                    }
+                    None => {
+                        obj.add(*b"access_type", string("remove_duplicates_on_index"));
+                        obj.add(*b"index_name", string(&name));
+                        format!("Remove duplicates from input sorted on {name}")
+                    }
+                }
             }
             AccessPathKind::Weedout { child, tables } => {
                 let names: Vec<_> = tables.iter().map(|&t| self.alias(t)).collect();

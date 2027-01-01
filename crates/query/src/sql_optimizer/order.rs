@@ -732,7 +732,8 @@ impl Optimizer<'_, '_> {
                 }
             }
             if self.j.ordered_index_usage != OrderedIndexUsage::GroupBy
-                && self.j.tmp_table_param.allow_group_via_temp_table
+                && (self.j.tmp_table_param.allow_group_via_temp_table
+                    || self.j.tabs[tab].pos().sj_strategy == SjStrategy::LooseScan)
             {
                 self.j.need_tmp_before_win = true;
                 (self.j.simple_order, self.j.simple_group) = (false, false);

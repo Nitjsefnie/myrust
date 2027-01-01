@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/sql_executor.cc (the creation of access paths).
 
 //! From the order of the tables and their conditions to the tree of access paths.
-//! Not here: LooseScan, batched key access, UPDATE and DELETE.
+//! Not here: batched key access.
 
 use crate::Resolver;
 use crate::access_path::TableFunctionPath;
@@ -149,8 +149,9 @@ impl Optimizer<'_, '_> {
         let t = &self.j.tabs[tab];
         let table = t.table();
         // `use_order`
-        let use_order =
-            self.j.ordered_index_usage != super::sql_optimizer::OrderedIndexUsage::Void && t.idx == self.j.const_tables;
+        let use_order = t.loose_scan.is_some()
+            || self.j.ordered_index_usage != super::sql_optimizer::OrderedIndexUsage::Void
+                && t.idx == self.j.const_tables;
         let mut path = match t.join_type {
             JoinType::Ref | JoinType::RefOrNull | JoinType::EqRef => AccessPath::index_lookup(
                 table,
@@ -260,6 +261,35 @@ impl Optimizer<'_, '_> {
             path.num_output_rows = joined * filter;
             path.cost = outer_cost + p.read_cost + row_evaluate_cost(joined);
         }
+        path
+    }
+
+    /// `NewRemoveDuplicatesOnIndexAccessPath`, `NewNestedLoopSemiJoinWithDuplicateRemovalAccessPath`; `driving`: the table of LooseScan.
+    fn remove_duplicates(
+        &self,
+        child: AccessPath,
+        inner: Option<AccessPath>,
+        driving: usize,
+        key_length: u32,
+        tab: usize,
+    ) -> AccessPath {
+        let costs = match &inner {
+            Some(inner) => {
+                let joined = self.nested_loop(child.clone(), inner.clone(), JoinKind::Semi, tab);
+                (joined.num_output_rows, joined.cost, joined.init_cost)
+            }
+            None => (child.num_output_rows, child.cost, child.init_cost),
+        };
+        let t = &self.j.tabs[driving];
+        let kind = AccessPathKind::RemoveDuplicatesOnIndex {
+            child: Box::new(child),
+            inner: inner.map(Box::new),
+            table: t.table(),
+            key: t.index,
+            key_length,
+        };
+        let mut path = AccessPath::new(kind, costs.0);
+        (path.cost, path.init_cost) = (costs.1, costs.2);
         path
     }
 
@@ -544,7 +574,21 @@ impl Optimizer<'_, '_> {
                 if path.is_none() || found.add_limit_1 {
                     subtree = subtree.limit_offset(1, 0, false, false);
                 }
+                let before = i.checked_sub(1).filter(|_| i != first).map(|b| of(self, b));
+                let loose = before.and_then(|b| Some((b, self.j.tabs[b].loose_scan.filter(|l| l.0 != i - 1)?.1)));
                 path = Some(match path {
+                    Some(left) if loose.is_some() => {
+                        let (driving, key_length) = loose.expect("just asked");
+                        subtree = self.attach_filter(subtree, join_conditions, outer);
+                        if is_semi {
+                            self.remove_duplicates(left, Some(subtree), driving, key_length, tab)
+                        } else {
+                            // The semijoin lies below an outer join of the same tables: duplicates go above it.
+                            let joined = self.nested_loop(left, subtree, kind, tab);
+                            let joined = self.attach_filter(joined, std::mem::take(&mut conditions), outer);
+                            self.remove_duplicates(joined, None, driving, key_length, tab)
+                        }
+                    }
                     None => subtree,
                     Some(left) if self.uses_hash_join(i) && inner_outer & left_tables == 0 => {
                         let (build, probe) = ((subtree, right_tables), (left, left_tables));
@@ -567,6 +611,15 @@ impl Optimizer<'_, '_> {
                     None => subtree,
                     Some(left) => self.nested_loop(left, subtree, JoinKind::Inner, tab),
                 });
+                i = end;
+                continue;
+            }
+            if let Some((last_inner, _)) = self.j.tabs[tab].loose_scan.filter(|l| l.0 != i)
+                && let Some(left) = path.take_if(|_| i != first)
+            {
+                let end = last_inner + 1;
+                let subtree = self.connect_joins(first, i, end, Calling::TopLevel, pending, outer)?;
+                path = Some(self.nested_loop(left, subtree, JoinKind::Inner, tab));
                 i = end;
                 continue;
             }
@@ -597,6 +650,9 @@ impl Optimizer<'_, '_> {
                     let sorts = self.j.tabs[tab].filesort.is_some();
                     self.set_table_cost(tab, !sorts, &mut table_path);
                 }
+            }
+            if let Some((_, key_length)) = self.j.tabs[tab].loose_scan.filter(|l| l.0 == i) {
+                table_path = self.remove_duplicates(table_path, None, tab, key_length, tab);
             }
             for &item in &self.j.tabs[tab].lookup.items {
                 *outer |= self.r.items[item].base.used_tables;

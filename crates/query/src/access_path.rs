@@ -108,6 +108,15 @@ pub enum AccessPathKind {
         table: TableId,
         guards: Vec<(ItemId, usize)>,
     },
+    /// `REMOVE_DUPLICATES_ON_INDEX`, and with `inner` `NESTED_LOOP_SEMIJOIN_WITH_DUPLICATE_REMOVAL`: of the rows with the same first bytes of
+    /// the key only the first, or the first for which `inner` has a row.
+    RemoveDuplicatesOnIndex {
+        child: Box<AccessPath>,
+        inner: Option<Box<AccessPath>>,
+        table: TableId,
+        key: u32,
+        key_length: u32,
+    },
     /// `REF`, `REF_OR_NULL`, `EQ_REF`
     IndexLookup {
         table: TableId,
@@ -571,6 +580,20 @@ impl AccessPath {
                 scans: false,
                 last_scanned: None,
             }),
+            AccessPathKind::RemoveDuplicatesOnIndex {
+                child,
+                inner,
+                table,
+                key,
+                key_length,
+            } => Box::new(RemoveDuplicatesOnIndexIterator {
+                source: child.create_iterator(lex, tables, block),
+                inner: inner.as_ref().map(|i| i.create_iterator(lex, tables, block)),
+                table: *table,
+                key: *key,
+                last: vec![0; *key_length as usize],
+                has_last: false,
+            }),
             AccessPathKind::ConstTable { table } => Box::new(ConstIterator {
                 table: *table,
                 first: true,
@@ -742,6 +765,10 @@ impl AccessPath {
             | AccessPathKind::IndexLookup { table, .. }
             | AccessPathKind::UnqualifiedCount { table }
             | AccessPathKind::ConstTable { table } => out.push(*table),
+            AccessPathKind::RemoveDuplicatesOnIndex { child, inner, .. } => {
+                child.used_tables(out);
+                inner.iter().for_each(|i| i.used_tables(out));
+            }
             AccessPathKind::NestedLoopJoin { outer, inner, .. } | AccessPathKind::HashJoin { outer, inner, .. } => {
                 outer.used_tables(out);
                 inner.used_tables(out);

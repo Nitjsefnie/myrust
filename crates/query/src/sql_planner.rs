@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/sql_planner.cc.
 
 //! The order in which the tables of a join are read, and by which key each of them: the cheapest that a search with pruning finds.
-//! Not here: LooseScan, the costs of lateral derived tables, full text.
+//! Not here: the costs of lateral derived tables, full text.
 
 mod semijoin;
 
@@ -32,6 +32,8 @@ pub(crate) struct TableOrder<'o, 'r, 'a> {
     /// `emb_sjm_nest`: only the tables of this semijoin are ordered, to be put into a table.
     sjm_nest: Option<TableId>,
     has_sj: bool,
+    /// `test_all_ref_keys`: what each key costs is noted, also of those that cannot be the best.
+    test_all_ref_keys: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -69,6 +71,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             found_plan: false,
             has_sj: sjm_nest.is_none() && !o.r.lex[o.block].sj_nests.is_empty(),
             sjm_nest,
+            test_all_ref_keys: false,
             o,
         }
     }
@@ -472,6 +475,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         for uses in by_key.map(<[_]>::to_vec).collect::<Vec<_>>() {
             let start = uses[0];
             let key = self.o.j.keyuses[start].key;
+            self.o.j.keyuses[start].bound_keyparts = 0;
             let info = &share.keys[key as usize];
             let open = &self.o.r.tables[table];
             let (mut found_part, mut null_rejecting_part, mut ref_or_null_part): (KeyPartMap, KeyPartMap, KeyPartMap) =
@@ -536,7 +540,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                     idx_type = IdxType::Unique;
                 }
             }
-            if idx_type > best_type {
+            if idx_type > best_type && !self.test_all_ref_keys {
                 continue;
             }
             let (fanout, cost): (f64, f64);
@@ -639,7 +643,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                 best = Some((start, table_deps));
                 (best_cost, best_type) = (ref_cost, idx_type);
             }
-            if best_type == IdxType::ClusteredPk {
+            if best_type == IdxType::ClusteredPk && !self.test_all_ref_keys {
                 break;
             }
         }
