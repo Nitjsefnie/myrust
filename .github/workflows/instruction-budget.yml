@@ -45,9 +45,17 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends valgrind mysql-client
-      - run: python3 benchmarks/instructions.py measure target/release/mysqld | tee counts.json
+      - run: |
+          mkdir callgrind
+          python3 benchmarks/instructions.py measure target/release/mysqld --keep callgrind | tee counts.json
       - name: Compare with the budget
         env:
           # A push is compared with what main was before it, a pull request with its base.
           MYRUST_BASE: ${{ github.event.before || 'HEAD^1' }}
         run: python3 benchmarks/instructions.py check counts.json "$MYRUST_BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        # for callgrind_annotate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: callgrind
+          path: callgrind

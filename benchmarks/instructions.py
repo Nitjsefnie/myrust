@@ -23,6 +23,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,7 @@ WORKLOADS = {
 }
 
 
-def count(mysqld, client, ready, statements):
+def count(mysqld, client, ready, statements, kept=None):
     """The instructions of a server that starts on a copy of `ready`, runs the statements for one client and stops."""
     with tempfile.TemporaryDirectory() as work:
         socket, data = f"{work}/s", f"{work}/data"
@@ -81,18 +82,20 @@ def count(mysqld, client, ready, statements):
                                stdout=subprocess.DEVNULL, check=True, timeout=600)
             finally:
                 server.terminate()
+        if kept:
+            shutil.copy(f"{work}/out", kept)
         found = re.search(r"^(?:totals|summary): (\d+)", pathlib.Path(work, "out").read_text(encoding="utf-8"), re.M)
         assert found, "callgrind wrote no total"
         return int(found[1])
 
 
-def measure(mysqld, client):
+def measure(mysqld, client, keep=None):
     with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(2) as pool:
         ready = f"{work}/ready"
         subprocess.run([mysqld, "--no-defaults", "--initialize-insecure", "--user=root", f"--datadir={ready}", f"--log-error={work}/log"],
                        check=True)
         runs = {"start": ["SELECT 1"], "load": LOAD, **{name: LOAD + statements for name, statements in WORKLOADS.items()}}
-        waiting = {name: pool.submit(count, mysqld, client, ready, statements) for name, statements in runs.items()}
+        waiting = {name: pool.submit(count, mysqld, client, ready, statements, keep and keep / f"callgrind.{name}") for name, statements in runs.items()}
         counts = {name: one.result() for name, one in waiting.items()}
     return {"start": counts["start"], "load": counts["load"] - counts["start"],
             **{name: counts[name] - counts["load"] for name in WORKLOADS}}
@@ -147,13 +150,14 @@ def main():
     p = sub.add_parser("measure")
     p.add_argument("mysqld", type=pathlib.Path)
     p.add_argument("--client", default="mysql")
+    p.add_argument("--keep", type=pathlib.Path, metavar="DIR", help="a directory for the files of callgrind")
     p = sub.add_parser("check")
     p.add_argument("counts", type=pathlib.Path)
     p.add_argument("base", nargs="?")
     a = parser.parse_args()
     if a.command == "check":
         return check(a.counts, a.base)
-    print(json.dumps(measure(a.mysqld.resolve(), a.client), indent=2))
+    print(json.dumps(measure(a.mysqld.resolve(), a.client, a.keep), indent=2))
     return 0
 
 
