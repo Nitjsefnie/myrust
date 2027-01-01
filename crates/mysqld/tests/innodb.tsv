@@ -1177,3 +1177,62 @@
 1: HANDLER ht READ a LAST	('2')
 1: DROP TABLE ht	OK 0 0 0 ''
 1: HANDLER ht READ a LAST	1109 'Unknown table 'ht' in HANDLER'
+== LOCK TABLES ... WRITE, DROP TABLE: a HANDLER that waits for the lock gives way
+1: CREATE TABLE hw (a INT, KEY(a))	OK 0 0 0 ''
+1: INSERT INTO hw VALUES (1), (2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: HANDLER hw OPEN	OK 0 0 0 ''
+2: LOCK TABLES hw WRITE	OK 0 0 0 ''
+1> HANDLER hw READ a NEXT	waits
+2: DROP TABLE hw	OK 0 0 0 ''
+2: UNLOCK TABLES	OK 0 0 0 ''
+1<	1146 'Table 'innodb_s.hw' doesn't exist'
+1: HANDLER hw CLOSE	OK 0 0 0 ''
+== FLUSH TABLES under LOCK TABLES, and LOCK TABLES under the global read lock
+1: CREATE TABLE fl (a INT)	OK 0 0 0 ''
+1: CREATE TABLE fl2 (a INT)	OK 0 0 0 ''
+1: LOCK TABLES fl READ	OK 0 0 0 ''
+1: FLUSH TABLES fl	1099 'Table 'fl' was locked with a READ lock and can't be updated'
+1: FLUSH TABLES	1099 'Table 'fl' was locked with a READ lock and can't be updated'
+1: FLUSH TABLES fl2	1100 'Table 'fl2' was not locked with LOCK TABLES'
+1: LOCK TABLES fl WRITE	OK 0 0 0 ''
+1: FLUSH TABLES fl	OK 0 0 0 ''
+1: FLUSH TABLES	OK 0 0 0 ''
+2> SELECT * FROM fl	waits
+1: INSERT INTO fl VALUES (1)	OK 1 0 0 ''
+1: UNLOCK TABLES	OK 0 0 0 ''
+2<	('1')
+1: FLUSH TABLES WITH READ LOCK	OK 0 0 0 ''
+1: LOCK TABLES fl READ	OK 0 0 0 ''
+1: LOCK TABLES fl WRITE	1223 'Can't execute the query because you have a conflicting read lock'
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: DROP TABLE fl, fl2	OK 0 0 0 ''
+== TRUNCATE of a temporary table makes it again
+1: CREATE TEMPORARY TABLE tt (a INT AUTO_INCREMENT PRIMARY KEY, b INT DEFAULT (5), KEY(b)) AUTO_INCREMENT = 7	OK 0 0 0 ''
+1: INSERT INTO tt (a) VALUES (NULL), (NULL)	OK 2 7 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: TRUNCATE TABLE tt	OK 0 0 0 ''
+1: SELECT * FROM tt	no rows
+1: INSERT INTO tt (a) VALUES (NULL)	OK 1 1 0 ''
+1: SELECT * FROM tt	('1','5')
+1: DROP TABLE tt	OK 0 0 0 ''
+== ALTER TABLE ... ORDER BY
+1: CREATE TABLE ob (a INT, b VARCHAR(5), c BIT(64))	OK 0 0 0 ''
+1: INSERT INTO ob VALUES (1, 'b', 0xFFFFFFFFFFFFFFFF), (2, NULL, 2), (3, 'C', 3), (4, 'a', NULL), (5, 'B', 1)	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ob ORDER BY b DESC, a	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: SELECT a FROM ob	('3')('1')('5')('4')('2')
+1: ALTER TABLE ob ORDER BY ob.c	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: SELECT a FROM ob	('4')('5')('2')('3')('1')
+1: ALTER TABLE ob ORDER BY x.a	1054 'Unknown column 'x.a' in 'order clause''
+1: ALTER TABLE ob ADD PRIMARY KEY (a), ORDER BY b	OK 5 0 1 'Records: 5  Duplicates: 0  Warnings: 1'
+1: SELECT a FROM ob	('1')('2')('3')('4')('5')
+1: DROP TABLE ob	OK 0 0 0 ''
+== max_join_size
+1: CREATE TABLE mj (a INT, b INT, KEY(a))	OK 0 0 0 ''
+1: INSERT INTO mj VALUES (1, 1), (2, 2), (3, 3), (4, 4)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE mj	('innodb_s.mj','analyze','status','OK')
+1: SET max_join_size = 10	OK 0 0 0 ''
+1: SELECT COUNT(*) FROM mj x, mj y	('16')
+1: SELECT b FROM mj LIMIT 2	('1')('2')
+1: SELECT COUNT(*) FROM mj x WHERE b > (SELECT COUNT(*) FROM mj y WHERE y.b < x.b)	1104 'The SELECT would examine more than MAX_JOIN_SIZE rows; check your WHERE and use SET SQL_BIG_SELECTS=1 or SET MAX_JOIN_SIZE=# if the SELECT is okay'
+1: SET sql_big_selects = 1	OK 0 0 0 ''
+1: SELECT COUNT(*) FROM mj x, mj y	('16')
+1: DROP TABLE mj	OK 0 0 0 ''

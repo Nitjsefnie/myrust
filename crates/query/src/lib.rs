@@ -10,6 +10,7 @@ mod access_path;
 mod aggregate_check;
 mod cost_model;
 pub mod create_field;
+mod estimate_row_accesses;
 mod explain_access_path;
 mod filtering_effect;
 mod item_buff;

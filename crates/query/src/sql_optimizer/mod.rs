@@ -22,6 +22,7 @@ use crate::sql_tmp_table::ResultFields;
 use crate::sql_union::Executor;
 use crate::{AccessPath, Order, Resolver, TempTableParam};
 use crate::{QueryTermType, UNCACHEABLE_DEPENDENT};
+use errors::ER_TOO_BIG_SELECT;
 use item::{EvalContext, ItemId, QueryBlockId, QueryExpressionId, TableId, TableMap};
 use session::Reported;
 use session::query_options::*;
@@ -241,8 +242,22 @@ impl Resolver<'_> {
         self.lex[expression].optimized = true;
         if Some(expression) == self.lex.unit {
             self.accumulate_statement_cost();
+            self.check_max_join_size(expression)?;
         }
         Ok(())
+    }
+
+    fn check_max_join_size(&mut self, expression: QueryExpressionId) -> Result<(), Reported> {
+        if self.thd.variables.option_bits & OPTION_BIG_SELECTS != 0 || self.lex.is_explain {
+            return Ok(());
+        }
+        let Some(path) = &self.lex[expression].root_access_path else {
+            return Ok(());
+        };
+        match self.estimate_row_accesses(path, 1.0, f64::INFINITY) > self.thd.variables.max_join_size as f64 {
+            true => Err(self.thd.my_error(ER_TOO_BIG_SELECT, &[])),
+            false => Ok(()),
+        }
     }
 
     /// `accumulate_statement_cost`: what `Last_query_cost` shows.
