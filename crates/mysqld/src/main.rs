@@ -112,6 +112,7 @@ impl ServerHooks for Hooks {
 }
 
 fn main() {
+    let _ = sql::sql_reload::RELOAD_TLS.set(mysqld::tls::reload);
     let _ = sql::sql_reload::KILL_MYSQL.set(mysqld::connection::kill_mysql);
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {

@@ -7,6 +7,7 @@
 pub mod auth;
 mod auto_options;
 mod bootstrap;
+mod certificates;
 pub mod connection;
 pub mod crypt_genhash;
 mod fix_paths;
@@ -23,6 +24,7 @@ mod sql_bootstrap;
 pub mod sql_initialize;
 pub mod sql_parse;
 mod sys;
+pub mod tls;
 
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
@@ -291,6 +293,7 @@ fn start_and_serve(
     }
     if opt_initialize() {
         check_remaining(words).map_err(abort)?;
+        tls::init(true);
         server.hooks.init_grant_tables(true).map_err(abort)?;
         set_persisted();
         bootstrap::process_bootstrap(server).map_err(abort)?;
@@ -303,6 +306,7 @@ fn start_and_serve(
     let pid_file = create_pid_file();
     check_remaining(words).and(pid_file).map_err(abort)?;
     let no_acl = OPT.skip_grant_tables.get();
+    tls::init(false);
     server.hooks.init_grant_tables(no_acl).map_err(abort)?;
     set_persisted();
     bootstrap::process_bootstrap(server).map_err(abort)?;

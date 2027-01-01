@@ -62,6 +62,16 @@ pub enum ThreadType {
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
+/// What a connection with TLS has agreed on
+#[derive(Clone, Debug)]
+pub struct SslInfo {
+    pub version: String,
+    /// By OpenSSL's name
+    pub cipher: String,
+    /// Issuer and subject of the client's certificate, which was checked
+    pub peer: Option<(String, String)>,
+}
+
 /// `LOCK_thd_data` and what it protects.
 #[derive(Clone, Default)]
 pub struct ThdData {
@@ -84,6 +94,8 @@ pub struct ThdData {
     pub active_vio: Option<Callback>,
     /// `current_cond`: wakes the session where it waits; see `ThdShared::enter_cond`.
     pub current_cond: Option<Callback>,
+    /// The TLS of the connection, if it has one
+    pub ssl: Option<SslInfo>,
     /// `kill_immunizer`: while it is `Some`, a kill is remembered here and does nothing yet.
     pub kill_immunizer: Option<Option<KilledState>>,
 }
@@ -208,6 +220,10 @@ impl ThdShared {
     /// notify its condition variable. Ask `killed` under that lock before each wait.
     pub fn enter_cond(&self, wake: impl Fn() + Send + Sync + 'static) {
         self.data().current_cond = Some(Arc::new(wake));
+    }
+
+    pub fn ssl(&self) -> Option<SslInfo> {
+        self.data().ssl.clone()
     }
 
     pub fn exit_cond(&self) {

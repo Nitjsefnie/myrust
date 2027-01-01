@@ -187,7 +187,7 @@ static CACHING_SHA2_PASSWORD: Plugin = Plugin {
 };
 
 /// `sha256_password`: `$5$`, salt, `$`, digest, of 5000 rounds.
-fn sha256_fits(auth_string: &[u8], password: &[u8]) -> bool {
+pub fn sha256_fits(auth_string: &[u8], password: &[u8]) -> bool {
     if auth_string.is_empty() {
         return password.is_empty();
     }
