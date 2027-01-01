@@ -1,8 +1,9 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/sql_load.cc.
 
-//! LOAD DATA of a file on the server.
-//! shortcut: the file is read as a whole; XML, LOCAL and the bulk loader are refused, port READ_INFO::read_xml and _my_b_net_read for them.
+//! LOAD DATA and LOAD XML, of a file on the server or of the client.
+
+mod read_info;
 
 use crate::select_into::{path_of_file, separator};
 use crate::sql_data_change::{CopyInfo, Duplicates};
@@ -13,12 +14,15 @@ use handler::*;
 use item::item_func_var::ItemFuncSetUserVar;
 use item::{CachedValue, EvalContext, Item, ItemId, ItemKind, TableId};
 use parser::{FileType, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable};
-use protocol::Protocol;
+use protocol::{CLIENT_LOCAL_FILES, Protocol};
 use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver};
+use read_info::{Format, ReadInfo, Source};
 use session::auth_acls::{DELETE_ACL, INSERT_ACL};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
-use session::{CheckFields, Reported, Severity};
-use strings::{CharsetInfo, SqlString};
+use session::{CheckFields, GLOBAL, Reported, Severity, Thd};
+use std::fs::File;
+use std::os::unix::fs::FileTypeExt;
+use strings::SqlString;
 
 /// Where a field of the file goes.
 #[derive(Clone, Copy)]
@@ -40,17 +44,35 @@ struct SqlCmdLoadTable {
     set_exprs: Vec<ItemId>,
 }
 
+/// `Sql_cmd_load_table::execute`, up to the tables
+pub fn precheck(thd: &mut Thd, protocol: &Protocol, tree: &PtLoadTable) -> Result<(), Reported> {
+    let wrong = match tree.is_bulk_operation {
+        true => return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["Bulk Load".into()])),
+        false if tree.file_count > 0 => Some("multiple files"),
+        false if tree.source_type == LoadSourceType::Url => Some("URI/URL source"),
+        false if tree.compression_algorithm.as_ref().is_some_and(|name| !name.is_empty()) => {
+            Some("COMPRESSION specified!")
+        }
+        false if matches!(json::parse(&tree.filename), Ok(json::JsonDom::Object(_))) => {
+            Some("JSON object specified as filename!")
+        }
+        false => None,
+    };
+    if let Some(wrong) = wrong {
+        return Err(thd.my_error(
+            ER_WRONG_USAGE,
+            &["LOAD DATA without BULK Algorithm".into(), wrong.into()],
+        ));
+    }
+    let may_be_local = protocol.has_client_capability(CLIENT_LOCAL_FILES) && GLOBAL.local_infile.get();
+    if tree.is_local_file && !may_be_local {
+        return Err(thd.my_error(ER_CLIENT_LOCAL_FILES_DISABLED, &[]));
+    }
+    Ok(())
+}
+
 /// `PT_load_table::make_cmd`
 pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCmdDml>, Reported> {
-    let unsupported = [
-        (tree.filetype == FileType::Xml, "LOAD XML"),
-        (tree.is_local_file, "LOAD DATA LOCAL"),
-        (tree.source_type != LoadSourceType::File, "LOAD DATA from a URL"),
-        (tree.is_bulk_operation, "LOAD DATA ... ALGORITHM = BULK"),
-    ];
-    if let Some((_, what)) = unsupported.iter().find(|u| u.0) {
-        return Err(r.not_supported(what));
-    }
     r.lex.ignore = tree.on_duplicate == OnDuplicate::IgnoreDup;
     r.lex.replaces = tree.on_duplicate == OnDuplicate::ReplaceDup;
     r.lex.insert_privilege = INSERT_ACL | if r.lex.replaces { DELETE_ACL } else { 0 };
@@ -78,7 +100,8 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
             let base = &mut r.items[value].base;
             base.set_data_type_string_32(u32::from(u16::MAX));
             base.fixed = true;
-            let set = Item::func(Box::new(ItemFuncSetUserVar::new(name)), [value]);
+            let mut set = Item::func(Box::new(ItemFuncSetUserVar::new(name)), [value]);
+            set.base.item_name.set(name);
             let set = r.items.add(set);
             r.lex.set_var_list.push(set);
             places.push(Place::Variable { set, value });
@@ -135,6 +158,17 @@ impl SqlCmdDml for SqlCmdLoadTable {
         }
         r.setup_columns(&mut self.set_columns, true)?;
         r.setup_values(&self.set_columns, &mut self.set_exprs)?;
+        let is_empty = |s: &Option<parser::PtString>| s.as_ref().is_some_and(|s| s.str.is_empty());
+        let has_no_term = is_empty(&self.tree.field_separators.field_term);
+        let columns = column_numbers(r.items, &self.own_columns());
+        let has_blob = columns.iter().any(|&c| share.fields[c as usize].flags & BLOB_FLAG != 0);
+        if has_blob && has_no_term && is_empty(&self.tree.line_separators.line_term) {
+            return Err(r.thd.my_error(ER_BLOBS_AND_NO_TERMINATED, &[]));
+        }
+        let encloses = separator(&self.tree.field_separators.enclosed, b"").first().is_some();
+        if columns.len() < self.places.len() && has_no_term && !encloses {
+            return Err(r.thd.my_error(ER_LOAD_FROM_FIXED_SIZE_ROWS_TO_VAR, &[]));
+        }
         validate_gc_assignment(r, table, &self.set_columns, &self.set_exprs)?;
         r.apply_local_transforms(block)?;
         let unit = r.lex.unit.expect("the statement has a query");
@@ -142,27 +176,13 @@ impl SqlCmdDml for SqlCmdLoadTable {
         Ok(())
     }
 
-    fn execute_inner(&mut self, r: &mut Resolver, _: &mut Protocol) -> Result<(), Reported> {
+    fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
         let block = r.lex.current();
         for inner in r.lex[block].inner_query_expressions.clone() {
             r.optimize_expression(inner)?;
         }
-        let name = String::from_utf8_lossy(&self.tree.filename).into_owned();
-        let path = path_of_file(r.thd, &name)?;
-        let data = std::fs::read(&path).map_err(|e| {
-            let number = e.raw_os_error().unwrap_or(0);
-            let text = HaError(number).text();
-            r.thd
-                .my_error(EE_STAT, &[(&name).into(), number.into(), (&text).into()])
-        })?;
-        let mut file = self.read_info(r, data);
-        let own = self.places.iter().filter_map(|p| match p {
-            Place::Column(column) => Some(*column),
-            Place::Variable { .. } => None,
-        });
-        let own: Vec<ItemId> = own.collect();
         let set_columns = column_numbers(r.items, &self.set_columns);
-        let mut changed = column_numbers(r.items, &own);
+        let mut changed = column_numbers(r.items, &self.own_columns());
         changed.extend(&set_columns);
         let duplicates = match self.tree.on_duplicate {
             OnDuplicate::ReplaceDup => Duplicates::Replace,
@@ -173,6 +193,15 @@ impl SqlCmdDml for SqlCmdLoadTable {
         let info = CopyInfo::insert(changed, true, duplicates);
         let mut target = InsertTarget::new(self.table, table, info);
         target.start_create(r.thd, table, r.lex.ignore)?;
+        let name = self.file_name(r);
+        let source = match self.tree.is_local_file {
+            true => request_file(r.thd, protocol, &self.tree.filename),
+            false => open_file(r.thd, &name),
+        };
+        let (mut file, loaded) = match source {
+            Ok(source) => (ReadInfo::new(source, self.format(r)), Ok(())),
+            Err(reported) => (ReadInfo::new(Source::Ended, self.format(r)), Err(reported)),
+        };
         r.thd.check_for_truncated_fields = CheckFields::Warn;
         let executor = Executor::new(r.lex);
         let cx = &mut EvalContext {
@@ -181,10 +210,23 @@ impl SqlCmdDml for SqlCmdLoadTable {
             tables: r.tables,
             services: &executor,
         };
-        let loaded = self.read_rows(cx, &mut file, &mut target, &set_columns);
+        let loaded = loaded.and_then(|()| {
+            let mut load = Load {
+                cmd: self,
+                file: &mut file,
+                target: &mut target,
+                set_columns: &set_columns,
+                skip_lines: self.tree.ignore_lines,
+                name: &name,
+            };
+            load.read_rows(cx)
+        });
         end_scans(cx.tables);
         let ended = target.end(cx, loaded);
         cx.thd.check_for_truncated_fields = CheckFields::Ignore;
+        if ended.is_err() {
+            file.skip_data_till_eof();
+        }
         ended?;
         let stats = target.info.stats;
         let warnings = cx.thd.da().current_statement_cond_count;
@@ -200,131 +242,324 @@ impl SqlCmdDml for SqlCmdLoadTable {
     }
 }
 
+/// `net_request_file`
+fn request_file<'a>(thd: &mut Thd, protocol: &'a mut Protocol, name: &[u8]) -> Result<Source<'a>, Reported> {
+    const LOCAL_FILE: u8 = 251;
+    let asked = protocol.net.write(&[&[LOCAL_FILE], name].concat());
+    asked
+        .and_then(|()| protocol.net.flush())
+        .map_err(|error| error.report(thd))?;
+    Ok(Source::Client(protocol))
+}
+
+fn open_file(thd: &mut Thd, name: &str) -> Result<Source<'static>, Reported> {
+    let path = path_of_file(thd, name)?;
+    let wrong = |thd: &mut Thd, code, e: std::io::Error| {
+        let number = e.raw_os_error().unwrap_or(0);
+        let text = HaError(number).text();
+        thd.my_error(code, &[name.into(), number.into(), (&text).into()])
+    };
+    let kind = match std::fs::metadata(&path) {
+        Ok(about) => about.file_type(),
+        Err(e) => return Err(wrong(thd, EE_STAT, e)),
+    };
+    if !kind.is_file() && !kind.is_fifo() {
+        return Err(thd.my_error(ER_TEXTFILE_NOT_READABLE, &[name.into()]));
+    }
+    File::open(&path)
+        .map(Source::File)
+        .map_err(|e| wrong(thd, EE_FILENOTFOUND, e))
+}
+
 impl SqlCmdLoadTable {
-    fn read_info(&self, r: &Resolver, data: Vec<u8>) -> ReadInfo {
+    /// The columns that the file fills
+    fn own_columns(&self) -> Vec<ItemId> {
+        let of = |p: &Place| match p {
+            Place::Column(column) => Some(*column),
+            Place::Variable { .. } => None,
+        };
+        self.places.iter().filter_map(of).collect()
+    }
+
+    /// The path of the file: a mere name lies in the database of the session, or else of the table.
+    fn file_name(&self, r: &Resolver) -> String {
+        let name = String::from_utf8_lossy(&self.tree.filename).into_owned();
+        let db = r.thd.db().map_or(&r.lex[self.table].db[..], |db| &db[..]);
+        let below = match name.contains('/') {
+            true => name,
+            false => format!("{}/{name}", String::from_utf8_lossy(db)),
+        };
+        let home = GLOBAL.datadir.get();
+        let home = String::from_utf8_lossy(home.as_deref().unwrap_or_default()).into_owned();
+        std::path::Path::new(&home).join(below).to_string_lossy().into_owned()
+    }
+
+    fn format(&self, r: &Resolver) -> Format {
         let (field, line) = (&self.tree.field_separators, &self.tree.line_separators);
         let without_escapes = r.thd.variables.sql_mode & MODE_NO_BACKSLASH_ESCAPES != 0 && field.escaped.is_none();
         let default = r.thd.variables.collation_database.get();
-        let field_term = separator(&field.field_term, b"\t");
-        let mut line_term = separator(&line.line_term, b"\n");
-        if field_term == line_term {
-            line_term.clear();
-        }
-        ReadInfo {
-            data,
-            at: 0,
+        let line_term = match (self.tree.filetype, &self.tree.opt_xml_rows_identified_by) {
+            (FileType::Xml, Some(row)) => row.str.to_vec(),
+            (FileType::Xml, None) => b"<row>".to_vec(),
+            _ => separator(&line.line_term, b"\n"),
+        };
+        Format {
             cs: self.tree.opt_charset.or(default).unwrap_or(strings::my_charset_bin),
-            enclosed_char: separator(&field.enclosed, b"").first().copied(),
-            escape_char: separator(&field.escaped, b"\\")
+            enclosed: separator(&field.enclosed, b"").first().copied(),
+            escape: separator(&field.escaped, b"\\")
                 .first()
                 .copied()
                 .filter(|_| !without_escapes),
-            start_of_line: !separator(&line.line_start, b"").is_empty(),
-            line_start: separator(&line.line_start, b""),
-            field_term,
+            field_term: separator(&field.field_term, b"\t"),
             line_term,
-            found_end_of_line: false,
-            eof: false,
-            found_null: false,
-            enclosed: false,
-            line_truncated: false,
+            line_start: separator(&line.line_start, b""),
         }
+    }
+}
+
+/// What the loops over the rows have in common
+struct Load<'a, 'f> {
+    cmd: &'a SqlCmdLoadTable,
+    file: &'a mut ReadInfo<'f>,
+    target: &'a mut InsertTarget,
+    set_columns: &'a [u16],
+    skip_lines: u64,
+    name: &'a str,
+}
+
+impl Load<'_, '_> {
+    fn read_rows(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let (field, line) = (&self.cmd.tree.field_separators, &self.cmd.tree.line_separators);
+        let is_xml = self.cmd.tree.filetype == FileType::Xml;
+        if !is_xml && !separator(&line.line_term, b"\n").is_empty() {
+            while self.skip_lines > 0 {
+                self.skip_lines -= 1;
+                if self.file.next_line() {
+                    break;
+                }
+            }
+        }
+        let is_fixed = separator(&field.field_term, b"\t").is_empty() && separator(&field.enclosed, b"").is_empty();
+        let read = match () {
+            () if is_xml => self.read_xml_field(cx),
+            () if is_fixed => self.read_fixed_length(cx),
+            () => self.read_sep_field(cx),
+        };
+        read?;
+        self.file.check(cx.thd, self.name)
+    }
+
+    /// Before each row
+    fn begin_row(&self, cx: &mut EvalContext) -> Result<(), Reported> {
+        cx.thd.check_killed()?;
+        let table = &mut cx.tables[self.cmd.table];
+        table.autoinc_field_has_explicit_non_null_value.set(false);
+        table.restore_default_values();
+        validate_default_values_of_unset_fields(cx.thd, table)
+    }
+
+    fn store(&self, cx: &mut EvalContext, item: ItemId, text: &[u8]) {
+        let column = column_numbers(cx.items, &[item])[0];
+        let field = &self.target.share.fields[column as usize];
+        let t = &mut cx.tables[self.cmd.table];
+        if field.is_gcol() {
+            return;
+        }
+        field.set_notnull(&mut t.record[0]);
+        if t.next_number_field == Some(column) {
+            t.autoinc_field_has_explicit_non_null_value.set(true);
+        }
+        let _ = field.store_str(cx.thd, &mut t.record[0], text, self.file.cs);
+    }
+
+    fn warn(cx: &mut EvalContext, code: u32) -> Result<(), Reported> {
+        cx.thd.num_truncated_fields += 1;
+        let number = cx.thd.da().current_row_for_condition;
+        cx.thd.push_warning(Severity::Warning, code, &[number.into()]);
+        cx.thd.check_error()
+    }
+
+    /// The row with SET, triggers and constraints. `nulls`: columns without NULL for which the file had one. `false`: IGNORE has left it out.
+    fn write(&mut self, cx: &mut EvalContext, nulls: Vec<u16>) -> Result<bool, Reported> {
+        let (table, share) = (self.cmd.table, self.target.share.clone());
+        fill_record(cx, table, &share, self.set_columns, &self.cmd.set_exprs, true)?;
+        self.target.invoke_before_insert_triggers(cx)?;
+        for column in nulls.into_iter().filter(|c| !self.set_columns.contains(c)) {
+            share.fields[column as usize].set_warning(cx.thd, Severity::Warning, ER_WARN_NULL_TO_NOTNULL, 1);
+        }
+        cx.thd.check_error()?;
+        self.target.info.set_function_defaults(cx, table)?;
+        self.target.check_and_write(cx)
+    }
+
+    /// Goes on behind a row. `true`: it was the last one.
+    fn end_row(&mut self, cx: &mut EvalContext, is_written: bool) -> Result<bool, Reported> {
+        if self.file.next_line() {
+            return Ok(true);
+        }
+        if is_written {
+            if self.file.line_truncated {
+                Self::warn(cx, ER_WARN_TOO_MANY_RECORDS)?;
+            }
+            cx.thd.da().current_row_for_condition += 1;
+        }
+        Ok(false)
+    }
+
+    /// `read_fixed_length`: rows of fixed size, something more, and a newline that may be missing
+    fn read_fixed_length(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        const BLOB_LENGTH: usize = 4096;
+        let share = self.target.share.clone();
+        let items = self.cmd.own_columns();
+        let columns = column_numbers(cx.items, &items);
+        let length_of = |&c: &u16| match share.fields[c as usize].flags & BLOB_FLAG {
+            0 => share.fields[c as usize].field_length as usize,
+            _ => BLOB_LENGTH,
+        };
+        let length = columns.iter().map(length_of).sum();
+        while self.file.read_fixed_length(length) {
+            if self.skip_lines > 0 {
+                cx.thd.check_killed()?;
+                self.skip_lines -= 1;
+                continue;
+            }
+            self.begin_row(cx)?;
+            let row = self.file.field().to_vec();
+            let mut rest = &row[..];
+            for (&item, &column) in items.iter().zip(&columns) {
+                let field = &share.fields[column as usize];
+                if rest.is_empty() {
+                    field.set_notnull(&mut cx.tables[self.cmd.table].record[0]);
+                    Self::warn(cx, ER_WARN_TOO_FEW_RECORDS)?;
+                    if field.field_type() == FieldType::Timestamp && !field.is_nullable() {
+                        field.store_now(cx.thd, &mut cx.tables[self.cmd.table].record[0]);
+                    }
+                    continue;
+                }
+                let text;
+                (text, rest) = rest.split_at(rest.len().min(field.field_length as usize));
+                self.store(cx, item, text);
+            }
+            if !rest.is_empty() {
+                Self::warn(cx, ER_WARN_TOO_MANY_RECORDS)?;
+            }
+            cx.thd.check_error()?;
+            let is_written = self.write(cx, Vec::new())?;
+            if self.end_row(cx, is_written)? {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// `read_sep_field`
-    fn read_rows(
-        &self,
-        cx: &mut EvalContext,
-        file: &mut ReadInfo,
-        target: &mut InsertTarget,
-        set_columns: &[u16],
-    ) -> Result<(), Reported> {
-        let share = target.share.clone();
-        let (table, items) = (self.table, cx.items);
-        let has_enclosed = file.enclosed_char.is_some();
-        for _ in 0..self.tree.ignore_lines {
-            // Lines to skip are read by their fields, too.
-            while file.read_field().is_some() {}
-            if file.next_line() {
-                return Ok(());
-            }
-        }
+    fn read_sep_field(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let share = self.target.share.clone();
+        let (cmd, table) = (self.cmd, self.cmd.table);
+        let has_enclosed = !separator(&cmd.tree.field_separators.enclosed, b"").is_empty();
         loop {
-            cx.thd.check_killed()?;
-            cx.tables[table].restore_default_values();
-            let mut nulls = Vec::new();
-            let mut read = 0;
-            for place in &self.places {
-                let Some(text) = file.read_field() else { break };
+            self.begin_row(cx)?;
+            let (mut nulls, mut read) = (Vec::new(), 0);
+            for place in &cmd.places {
+                if !self.file.read_field() {
+                    break;
+                }
                 read += 1;
-                let is_null = !file.enclosed && has_enclosed && text == b"NULL" || text.len() == 1 && file.found_null;
-                match place {
-                    Place::Column(item) => {
-                        let column = column_numbers(items, &[*item])[0];
-                        let field = &share.fields[column as usize];
-                        let t = &mut cx.tables[table];
-                        if field.is_gcol() {
-                            continue;
-                        }
-                        if is_null {
+                if self.skip_lines > 0 {
+                    continue;
+                }
+                let text = self.file.field();
+                let is_null =
+                    !self.file.enclosed && has_enclosed && text == b"NULL" || text.len() == 1 && self.file.found_null;
+                match *place {
+                    Place::Column(item) if is_null => {
+                        let field = &share.fields[column_numbers(cx.items, &[item])[0] as usize];
+                        if !field.is_gcol() {
                             set_null(cx, table, field, &mut nulls)?;
-                            continue;
                         }
-                        field.set_notnull(&mut t.record[0]);
-                        if t.next_number_field == Some(column) {
-                            t.autoinc_field_has_explicit_non_null_value.set(true);
-                        }
-                        let _ = field.store_str(cx.thd, &mut t.record[0], &text, file.cs);
                     }
+                    Place::Column(item) => self.store(cx, item, self.file.field()),
                     Place::Variable { set, value } => {
-                        let text = (!is_null).then(|| SqlString::from_bytes(&text, file.cs));
-                        assign(cx, *set, *value, text)?;
+                        let text = (!is_null).then(|| SqlString::from_bytes(text, self.file.cs));
+                        assign(cx, set, value, text)?;
                     }
                 }
             }
-            cx.thd.check_error()?;
-            if read == 0 && !self.places.is_empty() {
+            self.file.check(cx.thd, self.name)?;
+            if self.skip_lines > 0 {
+                self.skip_lines -= 1;
+                continue;
+            }
+            if read == 0 && !cmd.places.is_empty() {
                 return Ok(());
             }
-            for place in &self.places[read..] {
-                match place {
+            for place in &cmd.places[read..] {
+                match *place {
                     Place::Column(item) => {
-                        let field = &share.fields[column_numbers(items, &[*item])[0] as usize];
+                        let field = &share.fields[column_numbers(cx.items, &[item])[0] as usize];
                         let row = &mut cx.tables[table].record[0];
                         let _ = field.reset(row);
                         if field.field_type() == FieldType::Timestamp && !field.is_nullable() {
                             field.store_now(cx.thd, row);
                         }
-                        cx.thd.num_truncated_fields += 1;
-                        let number = cx.thd.da().current_row_for_condition;
-                        cx.thd
-                            .push_warning(Severity::Warning, ER_WARN_TOO_FEW_RECORDS, &[number.into()]);
-                        cx.thd.check_error()?;
+                        Self::warn(cx, ER_WARN_TOO_FEW_RECORDS)?;
                     }
-                    Place::Variable { set, value } => assign(cx, *set, *value, None)?,
+                    Place::Variable { set, value } => assign(cx, set, value, None)?,
                 }
             }
-            fill_record(cx, table, &share, set_columns, &self.set_exprs, true)?;
-            target.invoke_before_insert_triggers(cx)?;
-            for column in nulls.into_iter().filter(|c| !set_columns.contains(c)) {
-                share.fields[column as usize].set_warning(cx.thd, Severity::Warning, ER_WARN_NULL_TO_NOTNULL, 1);
-            }
-            cx.thd.check_error()?;
-            target.info.set_function_defaults(cx, table)?;
-            target.check_and_write(cx)?;
-            cx.tables[table].autoinc_field_has_explicit_non_null_value.set(false);
-            if file.next_line() {
+            let is_written = self.write(cx, nulls)?;
+            if self.end_row(cx, is_written)? {
                 return Ok(());
             }
-            if file.line_truncated {
-                cx.thd.num_truncated_fields += 1;
-                let number = cx.thd.da().current_row_for_condition;
-                cx.thd
-                    .push_warning(Severity::Warning, ER_WARN_TOO_MANY_RECORDS, &[number.into()]);
-                cx.thd.check_error()?;
-            }
-            cx.thd.da().current_row_for_condition += 1;
         }
+    }
+
+    /// `read_xml_field`
+    fn read_xml_field(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let share = self.target.share.clone();
+        let (cmd, table) = (self.cmd, self.cmd.table);
+        while self.file.read_xml() {
+            if self.skip_lines > 0 {
+                cx.thd.check_killed()?;
+                self.skip_lines -= 1;
+                continue;
+            }
+            self.begin_row(cx)?;
+            for place in &cmd.places {
+                let item = match *place {
+                    Place::Column(item) | Place::Variable { set: item, .. } => item,
+                };
+                let name = cx.items[item].base.item_name.as_bytes();
+                let tag = self.file.taglist.iter().find(|tag| tag.field == name);
+                match (*place, tag) {
+                    (Place::Column(item), Some(tag)) => self.store(cx, item, &tag.value),
+                    (Place::Column(item), None) => {
+                        let field = &share.fields[column_numbers(cx.items, &[item])[0] as usize];
+                        if field.is_gcol() {
+                            continue;
+                        }
+                        let mut nulls = Vec::new();
+                        set_null(cx, table, field, &mut nulls)?;
+                        let t = &mut cx.tables[table];
+                        if t.next_number_field == Some(field.field_index) {
+                            t.autoinc_field_has_explicit_non_null_value.set(true);
+                        }
+                        if !nulls.is_empty() {
+                            field.set_warning(cx.thd, Severity::Warning, ER_WARN_NULL_TO_NOTNULL, 1);
+                        }
+                    }
+                    (Place::Variable { set, value }, tag) => {
+                        let text = tag.map(|tag| SqlString::from_bytes(&tag.value, self.file.cs));
+                        assign(cx, set, value, text)?;
+                    }
+                }
+            }
+            cx.thd.check_error()?;
+            if self.write(cx, Vec::new())? {
+                cx.thd.da().current_row_for_condition += 1;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -349,184 +584,4 @@ fn assign(cx: &mut EvalContext, set: ItemId, value: ItemId, text: Option<SqlStri
     }
     cx.val_native(set)?;
     cx.thd.check_error()
-}
-
-/// `READ_INFO`
-struct ReadInfo {
-    data: Vec<u8>,
-    at: usize,
-    cs: &'static CharsetInfo,
-    enclosed_char: Option<u8>,
-    escape_char: Option<u8>,
-    field_term: Vec<u8>,
-    line_term: Vec<u8>,
-    line_start: Vec<u8>,
-    start_of_line: bool,
-    found_end_of_line: bool,
-    eof: bool,
-    found_null: bool,
-    /// The last field stood in quotes.
-    enclosed: bool,
-    line_truncated: bool,
-}
-
-impl ReadInfo {
-    fn get(&mut self) -> Option<u8> {
-        let byte = self.data.get(self.at).copied();
-        self.at += 1;
-        byte
-    }
-
-    fn unescape(&mut self, byte: u8) -> u8 {
-        match byte {
-            b'n' => b'\n',
-            b't' => b'\t',
-            b'r' => b'\r',
-            b'b' => 8,
-            b'0' => 0,
-            b'Z' => 26,
-            b'N' => {
-                self.found_null = true;
-                byte
-            }
-            _ => byte,
-        }
-    }
-
-    /// `terminator`: the text, whose first byte has been read, is there; then it is passed.
-    fn terminator(&mut self, text: &[u8]) -> bool {
-        let found = !text.is_empty() && self.data[self.at - 1..].starts_with(text);
-        if found {
-            self.at += text.len() - 1;
-        }
-        found
-    }
-
-    /// `find_start_of_fields`: what stands before the start of a line is left out.
-    fn find_start_of_fields(&mut self) -> bool {
-        let rest = self.data.get(self.at..).unwrap_or_default();
-        let start = rest.windows(self.line_start.len()).position(|w| w == self.line_start);
-        match start {
-            Some(start) => self.at += start + self.line_start.len(),
-            None => {
-                self.at = self.data.len();
-                (self.found_end_of_line, self.eof) = (true, true);
-            }
-        }
-        start.is_some()
-    }
-
-    /// `read_field`; `None`: the line has no more.
-    fn read_field(&mut self) -> Option<Vec<u8>> {
-        self.found_null = false;
-        if self.found_end_of_line {
-            return None;
-        }
-        if std::mem::take(&mut self.start_of_line) && !self.find_start_of_fields() {
-            return None;
-        }
-        let Some(first) = self.get() else {
-            (self.found_end_of_line, self.eof) = (true, true);
-            return None;
-        };
-        let (field_term, line_term) = (self.field_term.clone(), self.line_term.clone());
-        let quote = Some(first).filter(|&c| Some(c) == self.enclosed_char);
-        if quote.is_none() {
-            self.at -= 1;
-        }
-        let mut out = Vec::new();
-        self.enclosed = false;
-        while let Some(mut byte) = self.get() {
-            if Some(byte) == self.escape_char {
-                match self.get() {
-                    None => {
-                        out.push(byte);
-                        break;
-                    }
-                    Some(next) if self.escape_char != self.enclosed_char || next == byte => {
-                        self.at -= 1;
-                        let length = self.cs.ismbchar(&self.data[self.at..]);
-                        if length > 1 {
-                            out.extend(&self.data[self.at..self.at + length]);
-                            self.at += length;
-                        } else {
-                            self.at += 1;
-                            byte = self.unescape(next);
-                            out.push(byte);
-                        }
-                        continue;
-                    }
-                    Some(_) => self.at -= 1,
-                }
-            }
-            if quote.is_none() {
-                if self.terminator(&line_term) {
-                    self.found_end_of_line = true;
-                    return Some(out);
-                }
-                if self.terminator(&field_term) {
-                    return Some(out);
-                }
-            } else if Some(byte) == quote {
-                let next = self.get();
-                if next == quote {
-                    out.push(byte);
-                    continue;
-                }
-                if next.is_none() || self.terminator(&line_term) {
-                    (self.enclosed, self.found_end_of_line) = (true, true);
-                    return Some(out);
-                }
-                if self.terminator(&field_term) {
-                    self.enclosed = true;
-                    return Some(out);
-                }
-                self.at -= 1;
-            }
-            let length = self.cs.ismbchar(&self.data[self.at - 1..]);
-            if length > 1 {
-                out.extend(&self.data[self.at - 1..self.at - 1 + length]);
-                self.at += length - 1;
-            } else {
-                out.push(byte);
-            }
-        }
-        // The file ends inside of quotes: they belong to the text.
-        if let Some(quote) = quote {
-            out.insert(0, quote);
-        }
-        (self.found_end_of_line, self.eof) = (true, true);
-        Some(out)
-    }
-
-    /// `next_line`: goes behind the end of the line; `true` at the end of the file.
-    fn next_line(&mut self) -> bool {
-        self.line_truncated = false;
-        self.start_of_line = !self.line_start.is_empty();
-        if self.found_end_of_line || self.eof {
-            self.found_end_of_line = false;
-            return self.eof;
-        }
-        if self.line_term.is_empty() {
-            return false;
-        }
-        let line_term = self.line_term.clone();
-        loop {
-            let Some(byte) = self.get() else {
-                self.eof = true;
-                return true;
-            };
-            if Some(byte) == self.escape_char {
-                self.line_truncated = true;
-                if self.get().is_none() {
-                    return true;
-                }
-                continue;
-            }
-            if self.terminator(&line_term) {
-                return false;
-            }
-            self.line_truncated = true;
-        }
-    }
 }
