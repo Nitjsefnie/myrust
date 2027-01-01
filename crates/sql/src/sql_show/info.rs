@@ -10,7 +10,7 @@ use crate::sql_select;
 use crate::system_tables::TableStatistics;
 use crate::table::{check_and_convert_db_name, lower_case};
 use dd::DictionaryClient;
-use errors::{ER_BAD_DB_ERROR, ER_NO_DB_ERROR, ER_NO_SUCH_TABLE};
+use errors::{ER_BAD_DB_ERROR, ER_NO_DB_ERROR, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE};
 use parser::client_charset::Utf8mb4;
 use parser::{
     Expr, LexString, ParserOptions, PtQueryExpressionBody, PtQuerySpecification, QueryExpressionBodyKind, ShowCmdType,
@@ -307,15 +307,13 @@ pub fn show_tables(
 /// The database and the name of the table, which must be there: `Sql_cmd_show_table_base::check_parameters`.
 fn existing_table(thd: &mut Thd, ident: &TableIdent) -> Result<Vec<String>, Reported> {
     let name = crate::table::table_name(thd, ident)?;
-    let is_own = name.db.eq_ignore_ascii_case(INFORMATION_SCHEMA);
-    let table_name = if is_own {
-        name.table_name.to_ascii_uppercase()
-    } else {
-        name.table_name.clone()
-    };
+    let table_name = name.table_name;
     let db = database(thd, Some(&LexString::from(name.db.as_str())))?;
     if DictionaryClient::acquire_abstract_table(thd, &db, &table_name)?.is_none() {
-        return Err(thd.my_error(ER_NO_SUCH_TABLE, &[(&db).into(), (&name.table_name).into()]));
+        return Err(match db == INFORMATION_SCHEMA {
+            true => thd.my_error(ER_UNKNOWN_TABLE, &[(&table_name).into(), (&db).into()]),
+            false => thd.my_error(ER_NO_SUCH_TABLE, &[(&db).into(), (&table_name).into()]),
+        });
     }
     // A privilege on one of its columns will do.
     ::auth::check_table_access(thd, SELECT_ACL, db.as_bytes(), table_name.as_bytes(), true)?;

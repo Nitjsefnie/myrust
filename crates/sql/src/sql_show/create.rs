@@ -14,6 +14,7 @@ use crate::sql_parse::Command;
 use crate::sql_view::resolve_view;
 use crate::table::{TableName, check_and_convert_db_name, same_name, table_name};
 use crate::thread_tables::close_thread_tables;
+use dd::bootstrapper::INFORMATION_SCHEMA_NAME;
 use dd::dd_table::{GENERATED_INVISIBLE_PK_NAME, HA_OPTION_CREATE_EXTERNAL_TABLE};
 use dd::rj::Json;
 use dd::{
@@ -299,6 +300,11 @@ fn external_format(field: &Field) -> Option<Vec<u8>> {
     format?.as_bytes().map(<[u8]>::to_vec)
 }
 
+/// MySQL makes a temporary table for it with `create_tmp_table`.
+fn is_schema_table(share: &TableShare) -> bool {
+    share.db == INFORMATION_SCHEMA_NAME
+}
+
 /// One column, without the comma before it.
 fn append_column(
     thd: &mut Thd,
@@ -363,7 +369,13 @@ fn append_column(
         2 => " /*!50606 COLUMN_FORMAT DYNAMIC */",
         _ => "",
     });
-    if let Some((value, as_a_comment)) = print_default_clause(thd, field, row, true)? {
+    if is_schema_table(share) && !field.is_nullable() && field.field_type() != FieldType::Blob {
+        out.text(match field.field_type() {
+            FieldType::Datetime => " DEFAULT '0000-00-00 00:00:00'",
+            _ if field.is_str() => " DEFAULT ''",
+            _ => " DEFAULT '0'",
+        });
+    } else if let Some((value, as_a_comment)) = print_default_clause(thd, field, row, true)? {
         out.text(if as_a_comment { " /*  DEFAULT " } else { " DEFAULT " });
         out.extend_from_slice(&value);
         out.text(if as_a_comment { " */ " } else { "" });
@@ -527,13 +539,15 @@ pub fn store_create_info(thd: &mut Thd, table: &mut Table, for_log: Option<&Crea
         }
     };
     let mut out = Vec::new();
-    out.text(if share.tmp_table != TmpTableType::NoTmpTable {
-        "CREATE TEMPORARY TABLE "
-    } else if share.db_create_options & HA_OPTION_CREATE_EXTERNAL_TABLE != 0 {
-        "CREATE EXTERNAL TABLE "
-    } else {
-        "CREATE TABLE "
-    });
+    out.text(
+        if share.tmp_table != TmpTableType::NoTmpTable || is_schema_table(&share) {
+            "CREATE TEMPORARY TABLE "
+        } else if share.db_create_options & HA_OPTION_CREATE_EXTERNAL_TABLE != 0 {
+            "CREATE EXTERNAL TABLE "
+        } else {
+            "CREATE TABLE "
+        },
+    );
     if for_log.is_some_and(|info| info.info.options & HA_LEX_CREATE_IF_NOT_EXISTS != 0) {
         out.text("IF NOT EXISTS ");
     }
@@ -618,7 +632,11 @@ fn append_table_options(
     }
     if names(HA_CREATE_USED_ENGINE) {
         out.text(" ENGINE=");
-        out.text(table.file.table_type());
+        let has_blob = || share.fields.iter().any(|f| f.field_type() == FieldType::Blob);
+        out.text(match is_schema_table(&share) && has_blob() {
+            true => "InnoDB",
+            false => table.file.table_type(),
+        });
     }
     if share.found_next_number_field.is_some() && !skip_gipk {
         // `update_create_info` of the engines

@@ -4,9 +4,11 @@
 //! Names of databases and tables: which are allowed, and when two are the same.
 
 use dd::Kind;
+use dd::bootstrapper::INFORMATION_SCHEMA_NAME;
 use dd::cache::name_for_key;
 use errors::{ER_NO_DB_ERROR, ER_TOO_LONG_IDENT, ER_WRONG_DB_NAME, ER_WRONG_TABLE_NAME};
 use parser::TableIdent;
+use query::is_infoschema_db;
 use session::{GLOBAL, Reported, Thd};
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
@@ -99,6 +101,13 @@ pub fn table_name(thd: &mut Thd, ident: &TableIdent) -> Result<TableName, Report
         (None, Some(db)) => String::from_utf8_lossy(&db).into_owned(),
         (None, None) => return Err(thd.my_error(ER_NO_DB_ERROR, &[])),
     };
+    // `Query_block::add_table_to_list`
+    if is_infoschema_db(db.as_bytes()) {
+        return Ok(TableName {
+            db: INFORMATION_SCHEMA_NAME.into(),
+            table_name: table.to_ascii_uppercase(),
+        });
+    }
     let lower = GLOBAL.lower_case_table_names.get() == 1;
     Ok(TableName {
         db,

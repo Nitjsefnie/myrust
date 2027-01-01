@@ -186,8 +186,11 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
     let (alias, is_write) = (table.alias.clone(), table.lock_type >= ThrLockType::WriteAllowWrite);
     // Only a view of the server may read the tables of the dictionary.
     let is_of_system_view = |view: TableId| resolver.lex[view].view.as_ref().is_some_and(|v| v.is_system_view);
-    let is_allowed =
-        resolver.lex[t].referencing_view.is_some_and(is_of_system_view) || resolver.thd.is_bootstrap_system_thread();
+    // SHOW CREATE has such a view as its statement.
+    let is_allowed = match resolver.lex[t].referencing_view {
+        Some(view) => is_of_system_view(view),
+        None => resolver.lex.parsing_system_view,
+    } || resolver.thd.is_bootstrap_system_thread();
     if system_tables::is_dd_table(&name.db, &name.table_name) && !is_allowed {
         let args = [
             "data dictionary table".into(),
