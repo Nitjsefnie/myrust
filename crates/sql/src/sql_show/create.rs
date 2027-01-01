@@ -305,7 +305,7 @@ fn append_column(
     out.text("  ");
     append_identifier(thd, out, field.field_name.as_bytes());
     out.push(b' ');
-    let mut sql_type = SqlString::default();
+    let mut sql_type = SqlString::new(system_charset_info);
     field.sql_type(&mut sql_type);
     out.extend_from_slice(sql_type.as_bytes());
     if field.has_charset() {

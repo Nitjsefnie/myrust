@@ -49,6 +49,11 @@ pub fn acl_init(no_acl: bool) -> Result<(), Logged> {
 /// `reload_acl_caches`: FLUSH PRIVILEGES
 pub fn reload(thd: &mut Thd) -> Result<(), Reported> {
     let mut tables = GrantTables::open(thd, false)?;
+    if !tables.is_intact(thd) {
+        // The accounts stay as they are in memory.
+        tables.close(thd);
+        return Ok(());
+    }
     let loaded = tables.load(thd);
     let committed = trans_commit_stmt(thd);
     tables.close(thd);

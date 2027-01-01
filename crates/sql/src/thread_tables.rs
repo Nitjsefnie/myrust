@@ -280,7 +280,9 @@ fn lock_with(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(), R
     let mut data = Vec::new();
     let own = resolver.tables.tables.iter_mut().flatten();
     for table in own.chain(prelocking::tables_to_lock(prelocked).map(|(_, table)| table)) {
-        if !lock_tables::is_locked(resolver.thd, table) && !prelocking::is_taken(resolver.thd, table) {
+        // One that the query makes is not open yet.
+        let is_made = table.share.tmp_table == TmpTableType::Internal;
+        if !is_made && !lock_tables::is_locked(resolver.thd, table) && !prelocking::is_taken(resolver.thd, table) {
             data.extend(table.file.store_lock(resolver.thd, ThrLockType::Ignore));
         }
     }

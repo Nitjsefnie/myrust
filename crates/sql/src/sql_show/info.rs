@@ -40,8 +40,8 @@ fn identifier(name: &str) -> String {
 fn literal(thd: &Thd, text: &[u8]) -> String {
     let text = String::from_utf8_lossy(text).replace('\'', "''");
     match thd.variables.sql_mode & MODE_NO_BACKSLASH_ESCAPES {
-        0 => format!("'{}'", text.replace('\\', "\\\\")),
-        _ => format!("'{text}'"),
+        0 => format!("_utf8mb4'{}'", text.replace('\\', "\\\\")),
+        _ => format!("_utf8mb4'{text}'"),
     }
 }
 

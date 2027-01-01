@@ -329,8 +329,11 @@ impl Resolver<'_> {
                 .is_some_and(|v| v.algorithm != crate::ViewAlgorithm::Temptable)
             && t.derived.is_some_and(|d| self.lex.is_mergeable(d));
         let field_name = self.tables[table].share.fields[field_index as usize].field_name.clone();
+        // One that it gives differs from the name of the column as it stands there, if only in its letters' case.
+        let typed = item_ident(self.items, item).map(|ident| ident.field_name.clone());
         let base = &mut self.items[item].base;
-        if is_merged && crate::same_name(base.item_name.as_bytes(), field_name.as_bytes()) {
+        let has_alias = typed.is_none_or(|typed| *typed != *base.item_name.as_bytes());
+        if is_merged && !has_alias && crate::same_name(base.item_name.as_bytes(), field_name.as_bytes()) {
             base.item_name.name = Some(field_name.as_bytes().into());
         }
         base.used_tables = map;

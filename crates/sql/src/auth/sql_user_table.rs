@@ -14,7 +14,7 @@ use errors::*;
 use handler::*;
 use session::auth_acls::*;
 use session::security_ctx::AuthId;
-use session::{Reported, SqlMode, Thd, sql_mode::MODE_PAD_CHAR_TO_FULL_LENGTH};
+use session::{Reported, Severity, SqlMode, Thd, sql_mode::MODE_PAD_CHAR_TO_FULL_LENGTH};
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 /// `ACL_TABLES`, in the order in which they are opened
@@ -33,17 +33,18 @@ pub enum AclTable {
 }
 use AclTable::*;
 
-const ACL_TABLES: [(AclTable, &str); 10] = [
-    (User, "user"),
-    (Db, "db"),
-    (TablesPriv, "tables_priv"),
-    (ColumnsPriv, "columns_priv"),
-    (ProcsPriv, "procs_priv"),
-    (ProxiesPriv, "proxies_priv"),
-    (RoleEdges, "role_edges"),
-    (DefaultRoles, "default_roles"),
-    (GlobalGrants, "global_grants"),
-    (PasswordHistory, "password_history"),
+/// With the number of their columns
+const ACL_TABLES: [(AclTable, &str, usize); 10] = [
+    (User, "user", 51),
+    (Db, "db", 22),
+    (TablesPriv, "tables_priv", 8),
+    (ColumnsPriv, "columns_priv", 7),
+    (ProcsPriv, "procs_priv", 8),
+    (ProxiesPriv, "proxies_priv", 7),
+    (RoleEdges, "role_edges", 5),
+    (DefaultRoles, "default_roles", 4),
+    (GlobalGrants, "global_grants", 4),
+    (PasswordHistory, "password_history", 4),
 ];
 
 /// All of them, open and locked.
@@ -268,7 +269,7 @@ impl GrantTables {
         if write && !is_initialized() {
             return Err(thd.my_error(ER_OPTION_PREVENTS_STATEMENT, &["--skip-grant-tables".into()]));
         }
-        let names = ACL_TABLES.map(|(_, name)| name);
+        let names = ACL_TABLES.map(|(_, name, _)| name);
         let names = names.map(|name| TableName {
             db: "mysql".into(),
             table_name: name.into(),
@@ -276,7 +277,31 @@ impl GrantTables {
         let tables = open_and_lock_tables(thd, &names, write)?;
         let sql_mode = thd.variables.sql_mode;
         thd.variables.sql_mode &= !MODE_PAD_CHAR_TO_FULL_LENGTH;
-        Ok(GrantTables { tables, sql_mode })
+        let mut tables = GrantTables { tables, sql_mode };
+        if write && !tables.is_intact(thd) {
+            tables.close(thd);
+            return Err(thd.my_error(ER_CANNOT_LOAD_FROM_TABLE_V2, &["mysql".into(), "user".into()]));
+        }
+        Ok(tables)
+    }
+
+    /// `Acl_table_intact::check`: a table that an older server made, or somebody changed, is told of in a warning.
+    pub fn is_intact(&mut self, thd: &mut Thd) -> bool {
+        let mut is_intact = true;
+        for (table, name, expected) in ACL_TABLES {
+            let found = self.tables[table as usize].share.fields.len();
+            if found < expected {
+                let args = [
+                    "mysql".into(),
+                    name.into(),
+                    (expected as u64).into(),
+                    (found as u64).into(),
+                ];
+                thd.push_warning(Severity::Warning, ER_COL_COUNT_DOESNT_MATCH_CORRUPTED_V2, &args);
+                is_intact = false;
+            }
+        }
+        is_intact
     }
 
     pub fn close(self, thd: &mut Thd) {
@@ -291,7 +316,7 @@ impl GrantTables {
     /// `acl_load`, `grant_load`, `populate_roles_caches`: all accounts.
     pub fn load(&mut self, thd: &mut Thd) -> Result<AclCaches, Reported> {
         let mut acl = AclCaches::default();
-        for (table, _) in ACL_TABLES {
+        for (table, ..) in ACL_TABLES {
             for_each_row(thd, &mut self.tables[table as usize], None, |thd, row| {
                 add_row(thd, &mut acl, table, row)
             })?;
@@ -304,7 +329,7 @@ impl GrantTables {
         for id in ids {
             let old = acl.find_user(id).cloned();
             forget_account(acl, id);
-            for (table, _) in ACL_TABLES {
+            for (table, ..) in ACL_TABLES {
                 let row = &mut self.tables[table as usize];
                 if table == RoleEdges {
                     // The account may be either of the two.
@@ -337,7 +362,7 @@ impl GrantTables {
 
     /// `handle_grant_table`: the rows of an account are deleted, or with `to` become those of another.
     pub fn move_account(&mut self, thd: &mut Thd, id: &AuthId, to: Option<&AuthId>) -> Result<(), Reported> {
-        for (which, _) in ACL_TABLES {
+        for (which, ..) in ACL_TABLES {
             let columns: &[[usize; 2]] = match which {
                 RoleEdges | DefaultRoles => &[[0, 1], [2, 3]],
                 other => &[account_columns(other)],

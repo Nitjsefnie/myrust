@@ -1590,7 +1590,8 @@ impl FuncImpl for ItemFuncChar {
             };
             let bytes = (number as u32).to_be_bytes();
             let zeros = bytes.iter().position(|&b| b != 0).unwrap_or(3);
-            out.append(&bytes[zeros..]);
+            // As `String::append` does it: a character that is not whole gets zeros before it.
+            out.append_converted(&bytes[zeros..], my_charset_bin);
         }
         cx.check_well_formed_result(out, false, true)
     }
