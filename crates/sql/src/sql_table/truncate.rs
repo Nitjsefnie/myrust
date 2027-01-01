@@ -57,8 +57,11 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
         let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, true);
         without_engine_data(&mut new);
         new.id = def.id;
+        let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
+        let is_explicit = def.options.get_bool("explicit_tablespace").unwrap_or(false);
         let info = HaCreateInfo {
             db_type: Some(hton.clone()),
+            tablespace: share.tablespace.filter(|_| is_explicit),
             ..HaCreateInfo::default()
         };
         match deleted {
