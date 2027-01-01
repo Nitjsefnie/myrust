@@ -287,9 +287,16 @@ fn register() {
         "Ssl_accepts" "Ssl_finished_accepts" "Ssl_ctx_verify_mode" "Ssl_ctx_verify_depth" "Ssl_session_cache_hits"
         "Ssl_session_cache_size" "Ssl_session_cache_timeout"
     }
-    register_status("Ssl_server_not_before", |_| text(property("Ssl_server_not_before")));
-    register_status("Ssl_server_not_after", |_| text(property("Ssl_server_not_after")));
-    register_status("Ssl_session_cache_mode", |_| text(property("Ssl_session_cache_mode")));
+    macro_rules! texts_of_channel {
+        ($($name:literal)*) => {
+            $(register_status($name, |_| text(property($name)));)*
+        };
+    }
+    texts_of_channel! {
+        "Ssl_server_not_before" "Ssl_server_not_after" "Ssl_session_cache_mode" "Current_tls_ca" "Current_tls_capath"
+        "Current_tls_cert" "Current_tls_key" "Current_tls_version" "Current_tls_cipher" "Current_tls_ciphersuites"
+        "Current_tls_crl" "Current_tls_crlpath"
+    }
     register_status("Ssl_cipher", |thd| {
         text(thd.shared.ssl().map_or(String::new(), |ssl| ssl.cipher))
     });
