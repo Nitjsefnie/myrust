@@ -618,7 +618,7 @@ impl Resolver<'_> {
         if let Some(cond) = engine.cond {
             path = path.filter(cond);
         }
-        let path = self.access_path_for_derived_table(engine.table, false, Vec::new(), path);
+        let path = self.access_path_for_derived_table(engine.table, Vec::new(), path);
         self.lex[query].materialized_path = Some(Box::new(path));
         self.lex[query].root_access_path = None;
     }

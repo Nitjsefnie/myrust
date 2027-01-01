@@ -478,7 +478,9 @@ impl Optimizer<'_, '_> {
         for i in 0..self.j.tables {
             let table = self.j.tabs[self.j.best_ref[i]].table();
             let open = &self.r.tables[table];
-            let is_new = self.r.lex[table].uses_materialization() && !open.created && !done.contains(&table);
+            let is_new = self.r.lex[table].uses_materialization()
+                && !self.r.is_created_on_same_rows(table)
+                && !done.contains(&table);
             let block = self.r.lex[table].query_block.map(|b| b.0);
             let Some((owner, before)) = open.share.owner_of_tmp_keys.filter(|_| is_new) else {
                 continue;

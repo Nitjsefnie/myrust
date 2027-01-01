@@ -490,6 +490,9 @@ impl AccessPath {
             AccessPathKind::ZeroRowsAggregated { .. } => Box::new(ZeroRowsAggregatedIterator {
                 tables: lex[block].leaf_tables.clone(),
                 fields: lex[block].fields.clone(),
+                functions: (lex[block].windows.iter())
+                    .flat_map(|&w| lex.windows[w as usize].functions.clone())
+                    .collect(),
                 has_row: false,
             }),
             AccessPathKind::TableScan { table } => Box::new(TableScanIterator::new(*table)),

@@ -163,6 +163,8 @@ pub(crate) struct Optimizer<'r, 'a> {
     pub result_fields: ResultFields,
     /// `unhandled_duplicates`: weedouts that end elsewhere than what they stand in.
     pub unhandled_duplicates: Vec<Weedout>,
+    /// `pending_invalidators`: a table of the plan and the lateral one to be filled again for its rows, which stands further out
+    pub pending_invalidators: Vec<(usize, usize)>,
 }
 
 impl Resolver<'_> {
@@ -354,7 +356,7 @@ impl Resolver<'_> {
         let path = optimizer.optimize()?;
         let mut join = optimizer.j;
         join.root_access_path = Some(path);
-        let is_empty = join.zero_result_cause.is_some() && !join.implicit_grouping;
+        let is_empty = join.zero_result_cause.is_some() && !join.implicit_grouping && !join.rollup;
         self.lex[block].join = Some(Box::new(join));
         if is_empty {
             return Ok(());
@@ -400,6 +402,7 @@ impl<'r, 'a> Optimizer<'r, 'a> {
             j,
             result_fields: ResultFields::default(),
             unhandled_duplicates: Vec::new(),
+            pending_invalidators: Vec::new(),
         }
     }
 }
@@ -584,7 +587,7 @@ impl Optimizer<'_, '_> {
         self.j.zero_result_cause = Some(cause);
         self.j.best_rowcount = 0;
         // `send_row_on_empty_set`
-        if self.j.implicit_grouping && cause != "Impossible HAVING" {
+        if (self.j.implicit_grouping || self.j.rollup) && !cause.starts_with("Impossible HAVING") {
             let path = AccessPath::zero_rows_aggregated(cause);
             self.r
                 .attach_having_and_limit(self.expression, self.block, &self.j, path)

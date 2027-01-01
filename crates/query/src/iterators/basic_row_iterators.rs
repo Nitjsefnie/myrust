@@ -4,6 +4,7 @@
 //! Iterators that have no other below them.
 
 use super::RowIterator;
+use super::window_iterators::hold_without_window;
 use errors::HaError;
 use handler::{HaResult, Inited, SetOperation};
 use item::{CachedValue, EvalContext, ItemId, ItemKind, SlotId, Sumfunctype, TableId};
@@ -78,6 +79,8 @@ impl RowIterator for ZeroRowsIterator {
 pub struct ZeroRowsAggregatedIterator {
     pub tables: Vec<TableId>,
     pub fields: Vec<ItemId>,
+    /// Those over windows
+    pub functions: Vec<ItemId>,
     pub has_row: bool,
 }
 
@@ -92,6 +95,7 @@ impl RowIterator for ZeroRowsAggregatedIterator {
         }
         self.tables.iter().for_each(|&t| cx.tables[t].set_null_row());
         self.fields.iter().for_each(|&f| no_rows_in_result(cx, f));
+        self.functions.iter().try_for_each(|&f| hold_without_window(cx, f))?;
         Ok(true)
     }
     fn set_null_row_flag(&mut self, _: &mut EvalContext, _: bool) {

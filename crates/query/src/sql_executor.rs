@@ -221,12 +221,9 @@ impl Optimizer<'_, '_> {
         if t.derived.is_none() || !t.uses_materialization() {
             return Ok(path);
         }
-        let rematerialize = self.j.tabs[tab].dependent != 0 && self.j.tabs[tab].invalidators.is_empty();
         let invalidators = self.j.tabs[tab].invalidators.clone();
         let (rows, cost) = (path.num_output_rows, path.cost);
-        let mut made = self
-            .r
-            .access_path_for_derived_table(table, rematerialize, invalidators, path);
+        let mut made = self.r.access_path_for_derived_table(table, invalidators, path);
         if made.num_output_rows < 0.0 {
             (made.num_output_rows, made.cost) = (rows, cost);
         }
@@ -432,7 +429,9 @@ impl Optimizer<'_, '_> {
     /// The tables of a stretch of the plan, with a weedout around all of them for what could not be handled further in.
     fn connect_top_level(&mut self, first: usize, last: usize) -> Result<AccessPath, Reported> {
         let saved = std::mem::take(&mut self.unhandled_duplicates);
+        let saved_invalidators = std::mem::take(&mut self.pending_invalidators);
         let mut path = self.connect_joins(first, first, last, Calling::TopLevel, None, &mut 0)?;
+        self.pending_invalidators = saved_invalidators;
         let unhandled = std::mem::replace(&mut self.unhandled_duplicates, saved);
         if !unhandled.is_empty() {
             // `NewWeedoutAccessPathForTables`: every table that may give duplicates is left out.
@@ -452,6 +451,36 @@ impl Optimizer<'_, '_> {
             self.j.weedouts.push(weedout);
         }
         Ok(path)
+    }
+
+    /// `lateral_derived_tables_depend_on_me`: the places of the derived tables of which the table at `i` is the last they depend on
+    fn lateral_tables_of(&self, i: usize) -> Vec<usize> {
+        let table = |p: usize| self.j.tabs[self.j.best_ref[p]].table();
+        let deps = |p: usize| (self.r.lex[table(p)].derived).map_or(0, |d| self.r.lex[d].m_lateral_deps);
+        let last = |deps: TableMap| (0..self.j.tables).rev().find(|&p| self.r.lex[table(p)].map & deps != 0);
+        let is_last = |&p: &usize| deps(p) != 0 && last(deps(p)) == Some(i);
+        (0..self.j.tables).filter(is_last).collect()
+    }
+
+    /// `NewInvalidatorAccessPathForTable`: with each row of `child` the table at `lateral` is out of date.
+    fn invalidator(&mut self, child: AccessPath, by: usize, lateral: usize) -> AccessPath {
+        let name: Box<[u8]> = self.r.lex[self.j.tabs[self.j.best_ref[by]].table()]
+            .alias
+            .to_vec()
+            .into();
+        let generation = Generation::default();
+        let tab = self.j.best_ref[lateral];
+        let told = (String::from_utf8_lossy(&name).into_owned(), generation.clone());
+        self.j.tabs[tab].invalidators.push(told);
+        let (rows, cost) = (child.num_output_rows, child.cost);
+        let kind = AccessPathKind::CacheInvalidator {
+            child: Box::new(child),
+            name,
+            generation,
+        };
+        let mut path = AccessPath::new(kind, rows);
+        path.cost = cost;
+        path
     }
 
     /// `ConnectJoins`: the tables from number `first` up to `last`, which is not one of them.
@@ -481,6 +510,11 @@ impl Optimizer<'_, '_> {
         };
         let mut i = first;
         while i < last {
+            // Those of joins further in, whose rows may be made of NULL only.
+            let ready: Vec<_> = self.pending_invalidators.extract_if(.., |p| p.1 < last).collect();
+            for (by, lateral) in ready {
+                path = path.map(|p| self.invalidator(p, by, lateral));
+            }
             if top_level_outer_join && Some(i) == self.j.tabs[of(self, first)].last_inner.map(|l| l + 1) {
                 let conditions = std::mem::take(&mut top.conditions)
                     .into_iter()
@@ -604,6 +638,13 @@ impl Optimizer<'_, '_> {
             if let Some(filesort) = &self.j.tabs[tab].filesort {
                 table_path = table_path.sort((**filesort).clone());
                 self.set_table_cost(tab, false, &mut table_path);
+            }
+            for lateral in self.lateral_tables_of(i) {
+                if lateral < last {
+                    table_path = self.invalidator(table_path, i, lateral);
+                } else {
+                    self.pending_invalidators.push((i, lateral));
+                }
             }
             path = Some(match path {
                 None => table_path,
@@ -960,10 +1001,10 @@ impl Resolver<'_> {
     pub(crate) fn access_path_for_derived_table(
         &mut self,
         table: TableId,
-        rematerialize: bool,
-        invalidators: Vec<Generation>,
+        invalidators: Vec<(String, Generation)>,
         table_path: AccessPath,
     ) -> AccessPath {
+        let (invalidator_names, invalidators) = invalidators.into_iter().unzip();
         let t = &self.lex[table];
         let (expression, cte) = (t.derived.expect("the caller looked"), t.common_table_expr);
         let e = &self.lex[expression];
@@ -975,12 +1016,12 @@ impl Resolver<'_> {
             cte,
             unit: Some(expression),
             ref_slice: None,
-            rematerialize,
+            rematerialize: false,
             reset_with_join: e.uncacheable & crate::UNCACHEABLE_DEPENDENT != 0,
             limit_rows: HA_POS_ERROR,
             reject_multiple_rows,
             invalidators,
-            invalidator_names: Vec::new(),
+            invalidator_names,
             subquery_cost: 0.0,
             subquery_rows: 0.0,
         };
@@ -997,16 +1038,6 @@ impl Resolver<'_> {
         let root = e.root_access_path.clone().expect("the query was optimized");
         let block = self.lex.global_parameters(expression);
         let copy = self.convert_items_to_copy(self.lex.get_field_list(expression), table);
-        let is_scan = matches!(path.table_path.kind, AccessPathKind::TableScan { .. });
-        if cte.is_none() && rematerialize && is_scan && self.lex.is_simple(expression) {
-            return AccessPath::stream(StreamPath {
-                child: root,
-                block,
-                table,
-                items_to_copy: copy,
-                ref_slice: None,
-            });
-        }
         path.operands = vec![MaterializeOperand::single(root, block, Some(copy))];
         self.finish_materialization(path)
     }

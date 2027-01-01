@@ -160,6 +160,9 @@ impl Optimizer<'_, '_> {
     /// `find_key_for_maxmin`, without a condition: an index in order that begins with all of the column.
     fn key_for_min_max(&self, table: TableId, field: u16) -> Option<u32> {
         let open = &self.r.tables[table];
+        if self.r.lex[table].uses_materialization() && !open.materialized {
+            return None;
+        }
         let column = &open.share.fields[field as usize];
         for (i, key) in open.share.keys.iter().enumerate() {
             if self.r.lex[table].keys_in_use_for_query >> i & 1 == 0 {

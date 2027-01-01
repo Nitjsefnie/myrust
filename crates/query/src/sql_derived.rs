@@ -853,9 +853,14 @@ impl Resolver<'_> {
         // `is_valid_for_pushdown`
         let refused = self.walk_all(cond, &mut |items, id| match &items[id].kind {
             ItemKind::Field(f) if f.table == Some(table) => self.lex[expression].query_blocks.iter().any(|&b| {
-                let e = &self.items[self.derived_expr(b, table, f.field_index)].base;
-                e.used_tables & RAND_TABLE_BIT != 0 || e.has(PROP_SUBQUERY | PROP_STORED_PROGRAM)
+                let inner = &items[self.derived_expr(b, table, f.field_index)];
+                let e = &inner.base;
+                items[id].result_type() != inner.result_type()
+                    || e.used_tables & RAND_TABLE_BIT != 0
+                    || e.has(PROP_SUBQUERY | PROP_STORED_PROGRAM)
             }),
+            // The table is filled once, not for each row of a table further out.
+            ItemKind::Field(_) => true,
             ItemKind::Subselect(_) | ItemKind::SpLocal { .. } => true,
             _ => false,
         });
@@ -1010,7 +1015,7 @@ impl Resolver<'_> {
     /// `create_materialized_table`, `materialize_derived`: fills the table while the query around it is optimized.
     fn materialize_derived(&mut self, table: TableId) -> Result<(), Reported> {
         let scan = crate::AccessPath::table_scan(table);
-        let path = self.access_path_for_derived_table(table, false, Vec::new(), scan);
+        let path = self.access_path_for_derived_table(table, Vec::new(), scan);
         let block = self.lex[table].query_block.expect("it stands in a query");
         let mut root = path.create_iterator(self.lex, self.tables, block);
         self.eval(|cx| root.init(cx))
@@ -1019,7 +1024,7 @@ impl Resolver<'_> {
     /// `Query_block::generate_derived_keys`, `Table_ref::generate_keys`: an index for each set of columns that conditions compare. `columns`: a pair of
     /// the other table and the column.
     pub(crate) fn generate_derived_keys(&mut self, table: TableId, wanted: &[(TableMap, u16)]) {
-        if self.tables[table].created {
+        if self.is_created_on_same_rows(table) {
             return;
         }
         let block = self.lex[table].query_block.expect("it stands in a query").0;
@@ -1082,6 +1087,12 @@ impl Resolver<'_> {
             Some((c, e)) => self.lex.with_clauses[c as usize].list[e as usize].tmp_tables.clone(),
             None => vec![table],
         }
+    }
+
+    /// The engine has made the table, for this reference or another one: its keys stay as they are.
+    pub(crate) fn is_created_on_same_rows(&self, table: TableId) -> bool {
+        let is_created = |&t: &TableId| self.tables[t].created;
+        self.tables_on_same_rows(table).iter().any(is_created)
     }
 
     /// The items of a table see its keys.

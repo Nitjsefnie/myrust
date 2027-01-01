@@ -471,6 +471,41 @@ impl WindowIterator {
     }
 }
 
+/// What a function gives where no window runs, as over its own row alone: for the one row of an aggregation that had none.
+pub(super) fn hold_without_window(cx: &mut EvalContext, id: ItemId) -> Result<(), Reported> {
+    use WindowFunctionKind::*;
+    let (sum, own) = WindowIterator::function(cx.items, id);
+    let mut of = None;
+    let value = match own.map(|f| f.kind) {
+        None => {
+            sum.imp.clear();
+            cx.add_row(id)?;
+            sum.imp.value(cx, &cx.items[id].base)?
+        }
+        Some(RowNumber | Rank | DenseRank | Ntile) => CachedValue::Int(1),
+        Some(CumeDist) => CachedValue::Real(1.0),
+        Some(PercentRank) => CachedValue::Real(0.0),
+        Some(FirstLastValue { .. }) => kept(cx, sum.args[0], &mut of)?,
+        Some(NthValue { .. }) => match cx.val_int(sum.args[1])? {
+            Some(1) => kept(cx, sum.args[0], &mut of)?,
+            _ => CachedValue::Null,
+        },
+        Some(LeadLag { .. }) => {
+            let n = sum.args.get(1).map_or(Ok(Some(1)), |&n| cx.val_int(n))?;
+            match (n, sum.args.get(2)) {
+                (Some(0), _) => kept(cx, sum.args[0], &mut of)?,
+                (_, Some(&default)) => kept(cx, default, &mut of)?,
+                _ => CachedValue::Null,
+            }
+        }
+    };
+    match of {
+        Some(argument) => sum.hold_argument(value, argument),
+        None => sum.hold(Some(value)),
+    }
+    Ok(())
+}
+
 /// `Item_ntile::val_int`: the larger groups come first.
 fn ntile(row: usize, count: usize, buckets: usize) -> usize {
     let (full, rest) = (count / buckets, count % buckets);

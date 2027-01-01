@@ -1580,3 +1580,26 @@
 1: DROP PROCEDURE pj	OK 0 0 0 ''
 1: DROP PROCEDURE cb	OK 0 0 0 ''
 1: DROP PROCEDURE cb2	OK 0 0 0 ''
+== derived tables that several rows or places read, NULL and no rows
+1: CREATE TABLE ro (id INT PRIMARY KEY, customer INT, amount INT, at DATETIME)	OK 0 0 0 ''
+1: INSERT INTO ro VALUES (1,1,10,NULL),(2,2,20,'2020-01-01'),(3,2,5,'2020-01-02'),(4,3,30,NULL)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: CREATE VIEW rv AS SELECT customer, SUM(amount) s FROM ro GROUP BY customer	OK 0 0 0 ''
+1: SELECT id, (SELECT s FROM rv WHERE customer = ro.id) FROM ro	('1','10')('2','25')('3','30')('4',NULL)
+1: SELECT id FROM ro WHERE at NOT IN (SELECT MAX(at) FROM ro x WHERE x.id > 5)	no rows
+1: SELECT id, at > ALL (SELECT MAX(at) FROM ro x WHERE x.customer = ro.customer AND x.id <> ro.id) FROM ro	('1',NULL)('2','0')('3','1')('4',NULL)
+1: SELECT customer, COUNT(*), SUM(amount) FROM ro WHERE id = 99 GROUP BY customer WITH ROLLUP	(NULL,'0',NULL)
+1: SELECT customer, COUNT(*) c FROM ro WHERE 1 = 0 GROUP BY customer WITH ROLLUP HAVING c > 0	no rows
+1: SELECT COUNT(*), RANK() OVER (), SUM(COUNT(*)) OVER (), 1 + NTILE(3) OVER (), LAG(COUNT(*), 1, 9) OVER (), CUME_DIST() OVER () FROM ro WHERE id = 99	('0','1','0','2','9','1')
+1: WITH q AS (SELECT customer, COUNT(*) n FROM ro GROUP BY customer) SELECT a.customer, b.n FROM q a LEFT JOIN q b ON b.customer = a.customer + 1	('1','2')('2','1')('3',NULL)
+1: WITH q AS (SELECT customer, COUNT(*) n FROM ro GROUP BY customer) SELECT customer, n FROM q WHERE n = (SELECT MAX(n) FROM q)	('2','2')
+1: WITH q AS (SELECT DISTINCT customer FROM ro) SELECT COUNT(*) FROM q x JOIN ro n ON n.customer = x.customer WHERE n.id <> (SELECT MAX(customer) FROM q)	('3')
+1: SELECT ro.id FROM ro JOIN (SELECT id FROM ro INTERSECT SELECT customer FROM ro) x ON x.id = ro.id ORDER BY 1	('1')('2')('3')
+1: SELECT ro.id FROM ro LEFT JOIN (SELECT id FROM ro EXCEPT SELECT customer FROM ro) x ON x.id = ro.id WHERE x.id IS NULL ORDER BY 1	('1')('2')('3')
+1: SELECT ro.id, d.n, d.m FROM ro LEFT JOIN LATERAL (SELECT COUNT(*) n, MAX(amount) m FROM ro x WHERE x.id < ro.id) d ON d.n > 1 ORDER BY 1	('1',NULL,NULL)('2',NULL,NULL)('3','2','20')('4','3','20')
+1: CREATE TABLE rp (id INT PRIMARY KEY, state INT, KEY (state))	OK 0 0 0 ''
+1: INSERT INTO rp VALUES (1,1),(2,1),(3,1),(4,1),(5,2),(6,2),(7,3),(8,3)	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: SELECT id, (SELECT COUNT(*) FROM rp WHERE state = 1 OR (state = 2 AND rp.id = ro.id + 4)) FROM ro	('1','5')('2','5')('3','4')('4','4')
+1: SELECT COUNT(*) FROM rp WHERE id IN (SELECT SUM(state) OVER (PARTITION BY id) FROM rp)	('3')
+1: SELECT COUNT(*) FROM rp WHERE id + 0.5 IN (SELECT AVG(amount) / 5 FROM ro GROUP BY customer)	('1')
+1: DROP VIEW rv	OK 0 0 0 ''
+1: DROP TABLE ro, rp	OK 0 0 0 ''

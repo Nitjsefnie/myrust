@@ -208,7 +208,7 @@ fn eq_ranges_exceeds_limit(root: &SelRoot, count: &mut u32, limit: u32, sql_mode
     }
     for arg in &root.args {
         if arg.is_single_value(&root.field, sql_mode) && !arg.is_null_interval(&root.field) {
-            match arg.next_key_part.as_ref().filter(|n| n.part == root.part + 1) {
+            match arg.following(root.part) {
                 Some(next) => {
                     eq_ranges_exceeds_limit(next, count, limit, sql_mode);
                 }

@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/sql_planner.cc.
 
 //! The order in which the tables of a join are read, and by which key each of them: the cheapest that a search with pruning finds.
-//! Not here: LooseScan, the costs of lateral derived tables, full text.
+//! Not here: LooseScan, full text.
 
 mod semijoin;
 
@@ -699,6 +699,23 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         (times * once, rows)
     }
 
+    /// `lateral_derived_cost`: to fill the derived table anew for each row of the last table it depends on, for one read of it
+    fn lateral_derived_cost(&self, table: TableId, idx: usize, prefix_rowcount: f64) -> f64 {
+        let Some(derived) = self.o.r.lex[table].derived else {
+            return 0.0;
+        };
+        let inner = &self.o.r.lex[derived];
+        let depends = |p: &&Position| self.o.map_of(p.tab) & inner.m_lateral_deps != 0;
+        let before = &self.o.j.positions[self.o.j.const_tables..idx];
+        let Some(last) = before.iter().rfind(depends).filter(|_| prefix_rowcount != 0.0) else {
+            return 0.0;
+        };
+        let rows = inner.estimated_rowcount as f64;
+        let bytes = f64::from(self.o.r.tables[table].share.reclength) * rows;
+        let (_, write) = tmptable_costs(bytes, self.o.r.thd.variables.max_heap_table_size);
+        last.prefix_rowcount * (inner.estimated_cost + rows * write) / prefix_rowcount
+    }
+
     /// `best_access_path`: fills `positions[idx]` with the cheapest way to read a table after those before it.
     fn best_access_path(&mut self, tab: usize, remaining: TableMap, idx: usize, prefix_rowcount: f64) {
         self.o.j.positions[idx] = self.access_path_at(tab, remaining, idx, prefix_rowcount, false);
@@ -773,6 +790,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                 .o
                 .calculate_condition_filter(tab, Some(start), read_before, rows_fetched, false);
         }
+        read_cost += self.lateral_derived_cost(table, idx, prefix_rowcount);
         let position = Position {
             tab,
             rows_fetched,

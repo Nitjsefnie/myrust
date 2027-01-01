@@ -725,6 +725,7 @@ pub struct CacheInvalidatorIterator {
 
 impl RowIterator for CacheInvalidatorIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.generation.fetch_add(1, Relaxed);
         self.source.init(cx)
     }
     fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {

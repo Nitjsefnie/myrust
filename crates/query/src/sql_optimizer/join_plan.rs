@@ -634,8 +634,12 @@ impl Optimizer<'_, '_> {
             self.j.best_ref[i] = tab;
             let t = &mut self.j.tabs[tab];
             t.idx = i;
+            // INTERSECT and EXCEPT have no keys but their own.
+            let is_scanned = self.r.tables[t.table()].set_op.is_some();
             if !matches!(t.join_type, JoinType::Const | JoinType::System) {
-                t.join_type = if position.key.is_some() {
+                t.join_type = if is_scanned {
+                    JoinType::All
+                } else if position.key.is_some() {
                     JoinType::Ref
                 } else if t.range_scan.is_some() {
                     JoinType::Range

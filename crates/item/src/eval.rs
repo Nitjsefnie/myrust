@@ -641,7 +641,13 @@ impl EvalContext<'_> {
                 value: CachedValue::Datetime(dt),
                 ..
             }) => return Ok(Some(TIME_to_longlong_datetime_packed(dt))),
-            ItemKind::Ref(r) if !self.is_null_row(r) => return self.val_date_temporal(items.ref_item(r)),
+            ItemKind::Ref(r) if !self.is_null_row(r) => {
+                let value = self.val_date_temporal(items.ref_item(r));
+                if let (RefKind::NullHelper(owner), Ok(None)) = (r.kind, &value) {
+                    self.tell_null(owner);
+                }
+                return value;
+            }
             // What is kept has been looked at when it was read.
             ItemKind::Cache(c) => {
                 self.fill_cache(&items[id].base, c)?;

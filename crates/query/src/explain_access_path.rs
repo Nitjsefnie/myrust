@@ -672,9 +672,8 @@ impl<'a> ExplainPaths<'a> {
             AccessPathKind::IndexScan {
                 table, idx, reverse, ..
             } => {
-                let parts = self.tables[*table].share.keys[*idx as usize].key_part.len();
                 let what = ("index_scan", "", "scan");
-                self.index_info(obj, (*table, *idx, parts, None), what, None, None, *reverse)
+                self.index_info(obj, (*table, *idx, 0, None), what, None, None, *reverse)
             }
             AccessPathKind::IndexRangeScan(scan) => {
                 let share = self.tables[scan.table].share.clone();

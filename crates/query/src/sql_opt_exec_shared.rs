@@ -326,7 +326,7 @@ pub struct JoinTab {
     pub tmp_table_param: Option<Box<crate::TempTableParam>>,
     pub needs_duplicate_removal: bool,
     /// The outer tables, a new row of which makes a lateral derived table out of date.
-    pub invalidators: Vec<crate::iterators::Generation>,
+    pub invalidators: Vec<(String, crate::iterators::Generation)>,
     /// `stats.records` as the optimizer sees it: of a table that is not filled yet it is an estimate.
     pub stats_records: u64,
     pub not_used_in_distinct: bool,

@@ -157,12 +157,20 @@ impl Optimizer<'_, '_> {
     /// `types_allow_materialization`
     pub(crate) fn types_allow_materialization(&self, outer: ItemId, inner: ItemId) -> bool {
         let (a, b) = (&self.r.items[outer], &self.r.items[inner]);
-        if a.result_type() != b.result_type() || a.result_type() == ItemResult::Row {
+        match (a.result_type(), b.result_type()) {
+            (ItemResult::Row, _) | (_, ItemResult::Row) => return false,
+            (ItemResult::String, ItemResult::String) => {}
+            // The value looked up becomes a number.
+            (_, inner) => return inner != ItemResult::String,
+        }
+        if !std::ptr::eq(a.base.collation.collation, b.base.collation.collation) {
             return false;
         }
-        let with_date = |i: &Item| i.base.data_type.is_temporal() && i.base.data_type != handler::FieldType::Time;
-        a.result_type() != ItemResult::String
-            || with_date(a) == with_date(b) && std::ptr::eq(a.base.collation.collation, b.base.collation.collation)
+        let (outer, inner) = (a.base.data_type, b.base.data_type);
+        match inner.is_temporal() {
+            true => inner.is_temporal_with_date() || outer.is_temporal() && !outer.is_temporal_with_date(),
+            false => !outer.is_temporal(),
+        }
     }
 
     /// `calculate_materialization_costs`: `cost` and `rows` are those of the query whose columns `fields` go into the table.
