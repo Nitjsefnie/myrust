@@ -20,6 +20,16 @@ macro_rules! stages {
 }
 
 impl Stage {
+    /// Its instrument; `None` while stages are not measured, which is the rule.
+    pub(crate) fn class(self) -> Option<&'static psi::InstrClass> {
+        static CLASSES: std::sync::OnceLock<Vec<Option<&'static psi::InstrClass>>> = std::sync::OnceLock::new();
+        let classes = CLASSES.get_or_init(|| {
+            let of = |name: &&str| psi::classes().find(&format!("stage/sql/{name}"));
+            NAMES.iter().map(of).collect()
+        });
+        classes.get(usize::from(self.0)).copied().flatten()
+    }
+
     pub(crate) const NONE: Stage = Stage(u16::MAX);
 
     /// The text of `proc_info`; `None` between two statements.

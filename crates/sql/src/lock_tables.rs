@@ -7,7 +7,7 @@
 use crate::lock::table_lock;
 use crate::mdl::{MdlContext, MdlDuration, MdlKey};
 use crate::prelocking::{self, address_of};
-use crate::sql_base::{close_table, find_temporary_table, get_table_category};
+use crate::sql_base::{close_table, find_temporary_table, get_table_category, tdc_remove_table};
 use crate::sql_insert::lock_type;
 use crate::sql_parse::Command;
 use crate::table::{TableName, table_name};
@@ -172,7 +172,24 @@ pub fn execute(command: Command, tables: Vec<TableLock>) -> Result<(), Reported>
 /// UNLOCK TABLES. The caller has committed if tables were locked.
 pub fn unlock(command: Command) -> Result<(), Reported> {
     unlock_locked_tables(command.thd);
+    crate::global_read_lock::unlock_global_read_lock(command.thd);
     command.thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
+/// `flush_tables_with_read_lock`: the tables are written out, opened anew, and locked as LOCK TABLES ... READ does it.
+pub fn flush_and_lock(thd: &mut Thd, tables: &[TableIdent]) -> Result<(), Reported> {
+    for ident in tables {
+        let name = table_name(thd, ident)?;
+        tdc_remove_table(&name.db, &name.table_name);
+    }
+    let lock_one = |ident: &TableIdent| TableLock {
+        table_ident: ident.clone(),
+        opt_table_alias: None,
+        lock_option: LockOption::ReadNoInsert,
+    };
+    lock(thd, tables.iter().map(lock_one).collect(), true)?;
+    thd.variables.option_bits |= OPTION_TABLE_LOCK;
     Ok(())
 }
 

@@ -12,6 +12,7 @@ mod error_handler;
 mod event_queue;
 mod event_scheduler;
 pub mod events;
+mod global_read_lock;
 pub mod handler;
 pub mod lock;
 mod lock_tables;

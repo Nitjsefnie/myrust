@@ -198,6 +198,7 @@ struct Waiter {
 struct Ticket {
     owner: Arc<Waiter>,
     type_: MdlType,
+    duration: MdlDuration,
 }
 
 /// `MDL_lock`
@@ -419,6 +420,7 @@ impl MdlContext {
         let ticket = || Ticket {
             owner: me.clone(),
             type_: *type_,
+            duration: *duration,
         };
         {
             let mut shard = LOCKS.shard(key);
@@ -600,14 +602,17 @@ impl MdlContext {
     }
 }
 
-/// What `performance_schema.metadata_locks` shows: the key, the type, whether it is granted, and the thread.
-pub fn metadata_locks() -> Vec<(MdlKey, MdlType, bool, u32)> {
+/// What `performance_schema.metadata_locks` shows: the key, the type, whether it is granted, the thread, and how long it lasts.
+pub fn metadata_locks() -> Vec<(MdlKey, MdlType, bool, u32, MdlDuration)> {
     let mut found = Vec::new();
     for shard in &LOCKS.shards {
         for (key, lock) in shard.lock().iter() {
             let lists = [(&lock.granted, true), (&lock.waiting, false)];
             for (list, granted) in lists {
-                found.extend(list.iter().map(|t| (key.clone(), t.type_, granted, t.owner.thread_id)));
+                found.extend(
+                    list.iter()
+                        .map(|t| (key.clone(), t.type_, granted, t.owner.thread_id, t.duration)),
+                );
             }
         }
     }

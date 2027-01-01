@@ -3,6 +3,9 @@
 
 //! The threads: each has a number of its own, and says whether it is measured.
 
+use crate::account::{Connection, GLOBAL_STATS};
+use crate::events::ThreadEvents;
+use crate::stat::{Aggregate, Stats};
 use crate::{ThreadClass, classes, lookup_setup_actor};
 use parking_lot::Mutex;
 use std::cell::RefCell;
@@ -24,6 +27,13 @@ pub struct PfsThread {
     pub class: Option<&'static ThreadClass>,
     enabled: AtomicBool,
     history: AtomicBool,
+    /// It is in a stage that is measured.
+    pub(crate) in_stage: AtomicBool,
+    pub events: Mutex<ThreadEvents>,
+    /// Whose sums get those of the thread when it ends
+    account: Mutex<Option<Connection>>,
+    /// `session_connect_attrs`, as the client sent them, and the number of their collation
+    pub connect_attrs: Mutex<(Vec<u8>, u32)>,
 }
 
 static THREADS: Mutex<BTreeMap<u64, Arc<PfsThread>>> = Mutex::new(BTreeMap::new());
@@ -45,6 +55,10 @@ pub fn new_thread(class: &str, processlist_id: Option<u64>) -> Arc<PfsThread> {
         class,
         enabled: class.is_none_or(ThreadClass::is_enabled).into(),
         history: class.is_none_or(ThreadClass::has_history).into(),
+        in_stage: AtomicBool::new(false),
+        events: Mutex::default(),
+        account: Mutex::new(None),
+        connect_attrs: Mutex::default(),
     });
     THREADS.lock().insert(thread.thread_internal_id, thread.clone());
     thread
@@ -60,6 +74,16 @@ pub fn set_thread(thread: Option<Arc<PfsThread>>) {
 
 pub fn current_thread() -> Option<Arc<PfsThread>> {
     CURRENT.with_borrow(Clone::clone)
+}
+
+/// Shows the thread that runs to `look`, without counting a reference.
+#[inline]
+pub(crate) fn with_current_thread(look: impl FnOnce(&PfsThread)) {
+    CURRENT.with_borrow(|thread| {
+        if let Some(thread) = thread {
+            look(thread);
+        }
+    });
 }
 
 /// All threads, by their number
@@ -123,18 +147,41 @@ impl PfsThread {
         self.thread_os_id.load(Relaxed)
     }
 
-    /// `pfs_set_thread_account`: who the session is for; `setup_actors` says whether it is measured.
-    pub fn set_account(&self, user: &[u8], host: &[u8]) {
-        let (enabled, history) = match user.is_empty() || host.is_empty() {
-            true => (true, true),
-            false => lookup_setup_actor(user, host),
+    /// `pfs_set_thread_account`: who the session is for; `setup_actors` says whether it is measured. A thread without a user is the server's own.
+    pub fn set_account(&self, user: Option<&[u8]>, host: Option<&[u8]>) {
+        self.leave_account();
+        let (enabled, history) = match (user, host) {
+            (Some(user), Some(host)) if !user.is_empty() && !host.is_empty() => lookup_setup_actor(user, host),
+            _ => (true, true),
         };
+        *self.account.lock() = Some(Connection::new(user, host));
         self.set_enabled(enabled);
         self.set_history(history);
     }
 
+    pub fn with_account<R>(&self, look: impl FnOnce(Option<&Connection>) -> R) -> R {
+        look(self.account.lock().as_ref())
+    }
+
+    /// `aggregate_thread`: its sums become those of its account.
+    pub fn flush_stats(&self, take: impl FnOnce(&mut Stats) -> Stats) {
+        let stats = take(&mut self.events.lock().stats);
+        match &*self.account.lock() {
+            Some(account) => account.aggregate(&stats),
+            None => GLOBAL_STATS.lock().aggregate(&stats),
+        }
+    }
+
+    fn leave_account(&self) {
+        self.flush_stats(std::mem::take);
+        if let Some(account) = self.account.lock().take() {
+            account.disconnect();
+        }
+    }
+
     /// `pfs_delete_thread`
     pub fn delete(&self) {
+        self.leave_account();
         THREADS.lock().remove(&self.thread_internal_id);
     }
 }

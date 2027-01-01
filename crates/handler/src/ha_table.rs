@@ -6,6 +6,7 @@
 //!
 //! Not here: `ha_commit_trans` and its kind, the rows of the binary log, multi-range reads and the costs that need the cost model.
 
+use crate::table_psi::TableIo;
 use crate::*;
 use error_log::{ERROR_LEVEL, log_err};
 use errors::HaError;
@@ -109,20 +110,25 @@ impl Table {
     pub fn ha_rnd_end(&mut self) -> HaResult<()> {
         self.state.inited = Inited::None;
         self.state.end_range = None;
+        self.psi.flush();
         self.file.rnd_end()
     }
 
     #[inline]
     pub fn ha_rnd_next(&mut self, thd: &mut Thd) -> HaResult<()> {
+        let wait = self.psi.start(TableIo::Fetch, MAX_KEY);
         let (file, mut cx, record) = self.parts(thd);
         let read = file.rnd_next(&mut cx, &mut record[0]);
+        self.psi.end_fetch(wait, MAX_KEY, read.is_ok(), thd);
         self.after_read(thd, 0, MAX_KEY, read)
     }
 
     /// Reads the row at `pos` into `record[record]`.
     pub fn ha_rnd_pos(&mut self, thd: &mut Thd, record: usize, pos: &[u8]) -> HaResult<()> {
+        let wait = self.psi.start(TableIo::Fetch, MAX_KEY);
         let (file, mut cx, records) = self.parts(thd);
         let read = file.rnd_pos(&mut cx, &mut records[record], pos);
+        self.psi.end_fetch(wait, MAX_KEY, read.is_ok(), thd);
         self.after_read(thd, record, MAX_KEY, read)
     }
 
@@ -145,6 +151,7 @@ impl Table {
         self.state.inited = Inited::None;
         self.state.end_range = None;
         self.state.active_index = MAX_KEY;
+        self.psi.flush();
         self.file.index_end()
     }
 
@@ -160,6 +167,9 @@ impl Table {
     #[inline]
     pub fn ha_index(&mut self, thd: &mut Thd, how: IndexRead, cond: Option<&mut IndexCondition>) -> HaResult<()> {
         let idx = self.state.active_index;
+        let wait = self.psi.start(TableIo::Fetch, idx);
+        // Looking for a key counts, whether it is there or not.
+        let is_search = matches!(how, IndexRead::Key(_) | IndexRead::Last(_));
         let (file, mut cx, records) = self.parts(thd);
         cx.index_cond = match cond {
             Some(cond) => Some(cond),
@@ -175,6 +185,7 @@ impl Table {
             IndexRead::LastRow => file.index_last(&mut cx, buf),
             IndexRead::NextSame(key) => file.index_next_same(&mut cx, buf, key),
         };
+        self.psi.end_fetch(wait, idx, read.is_ok() || is_search, thd);
         self.after_read(thd, 0, idx, read)
     }
 
@@ -343,22 +354,31 @@ impl Table {
     /// Writes `record[0]`.
     pub fn ha_write_row(&mut self, thd: &mut Thd) -> HaResult<()> {
         self.mark_trx_read_write(thd);
+        let wait = self.psi.start(TableIo::Write, MAX_KEY);
         let (file, mut cx, record) = self.parts(thd);
-        file.write_row(&mut cx, &mut record[0])
+        let result = file.write_row(&mut cx, &mut record[0]);
+        self.psi.end(wait, TableIo::Write, MAX_KEY);
+        result
     }
 
     /// `record[1]` is the old row, `record[0]` the new one.
     pub fn ha_update_row(&mut self, thd: &mut Thd) -> HaResult<()> {
         self.mark_trx_read_write(thd);
+        let wait = self.psi.start(TableIo::Update, self.state.active_index);
         let (file, mut cx, [new, old]) = self.parts(thd);
-        file.update_row(&mut cx, old, new)
+        let result = file.update_row(&mut cx, old, new);
+        self.psi.end(wait, TableIo::Update, self.state.active_index);
+        result
     }
 
     /// Deletes the current row, which is `record[record]`.
     pub fn ha_delete_row(&mut self, thd: &mut Thd, record: usize) -> HaResult<()> {
         self.mark_trx_read_write(thd);
+        let wait = self.psi.start(TableIo::Delete, self.state.active_index);
         let (file, mut cx, records) = self.parts(thd);
-        file.delete_row(&mut cx, &records[record])
+        let result = file.delete_row(&mut cx, &records[record]);
+        self.psi.end(wait, TableIo::Delete, self.state.active_index);
+        result
     }
 
     pub fn ha_delete_all_rows(&mut self, thd: &mut Thd) -> HaResult<()> {
@@ -417,6 +437,7 @@ impl Table {
 
     /// `ha_reset`: the statement is over.
     pub fn ha_reset(&mut self) -> HaResult<()> {
+        self.psi.flush();
         let _ = self.file.extra(HaExtra::NoIgnoreDupKey);
         let _ = self.file.extra(HaExtra::WriteCannotReplace);
         self.file.cancel_pushed_idx_cond();

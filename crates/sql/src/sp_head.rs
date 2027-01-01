@@ -121,7 +121,15 @@ impl SpHead {
             in_stored_program: std::mem::replace(&mut thd.in_stored_program, true),
             query: thd.query().cloned(),
         };
-        let mut result = self.run(thd, protocol, rctx);
+        let object_type = match self.type_ {
+            EnumSpType::Function => "FUNCTION",
+            EnumSpType::Procedure => "PROCEDURE",
+            EnumSpType::Trigger => "TRIGGER",
+            EnumSpType::Event => "EVENT",
+        };
+        rctx.psi = psi::find_or_create_program(object_type, self.db.as_bytes(), self.name.as_bytes());
+        let program = rctx.psi.clone();
+        let mut result = psi::run_program(program.as_ref(), || self.run(thd, protocol, rctx));
         thd.set_query(saved.query);
         thd.in_stored_program = saved.in_stored_program;
         saved.creation_ctx.set(thd);

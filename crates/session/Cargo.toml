@@ -12,6 +12,7 @@ error_log.workspace = true
 errors.workspace = true
 libc.workspace = true
 mysys.workspace = true
+psi.workspace = true
 strings.workspace = true
 
 [lints]

@@ -38,12 +38,13 @@ pub fn check_schema_readonly(thd: &mut Thd, schema_name: &str) -> Result<(), Rep
 }
 
 /// What every change of the dictionary takes: `FLUSH TABLES WITH READ LOCK` and `LOCK INSTANCE FOR BACKUP` keep it off.
-fn global_locks() -> Vec<MdlRequest> {
+fn global_locks(thd: &mut Thd) -> Result<Vec<MdlRequest>, Reported> {
+    crate::global_read_lock::can_acquire_protection(thd)?;
     let ix = MdlType::IntentionExclusive;
-    vec![
+    Ok(vec![
         MdlRequest::new(Namespace::Global, "", "", ix, MdlDuration::Statement),
         MdlRequest::new(Namespace::BackupLock, "", "", ix, MdlDuration::Transaction),
-    ]
+    ])
 }
 
 /// The name of a schema or table as locks have it.
@@ -76,7 +77,7 @@ pub fn mdl_lock_schema(thd: &mut Thd, db: &str, duration: MdlDuration) -> Result
 
 /// `lock_schema_name`: exclusively. CREATE and ALTER DATABASE may be told of a schema that is read only.
 pub fn lock_schema_name(thd: &mut Thd, db: &str, may_be_read_only: bool) -> Result<(), Reported> {
-    let mut requests = global_locks();
+    let mut requests = global_locks(thd)?;
     let (x, transaction) = (MdlType::Exclusive, MdlDuration::Transaction);
     requests.push(MdlRequest::new(Namespace::Schema, &lock_name(db), "", x, transaction));
     MdlContext::acquire_locks(thd, requests)?;
@@ -95,7 +96,7 @@ pub fn lock_table_names(
     need_schemas: bool,
     may_be_read_only: bool,
 ) -> Result<(), Reported> {
-    let mut requests = global_locks();
+    let mut requests = global_locks(thd)?;
     let (ix, transaction) = (MdlType::IntentionExclusive, MdlDuration::Transaction);
     for table in tables {
         requests.push(MdlRequest::new(

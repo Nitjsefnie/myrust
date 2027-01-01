@@ -3,6 +3,7 @@
 
 //! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
+use crate::auth::precheck;
 use crate::lock_tables;
 use crate::prelocking::{self, Prelocked};
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
@@ -56,6 +57,7 @@ fn open_table_of_view(
 /// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
 pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     check_xa_idle(resolver.thd)?;
+    precheck::check_statement(resolver)?;
     let mut next = 0;
     // A view puts its tables behind it.
     while let Some(&t) = resolver.lex.query_tables.get(next) {
@@ -183,7 +185,10 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
     };
     match opened? {
         OpenedTable::Table(table) => resolver.tables.tables[t.0 as usize] = Some(table),
-        OpenedTable::View(view) => open_view(resolver, t, &view)?,
+        OpenedTable::View(view) => {
+            open_view(resolver, t, &view)?;
+            precheck::check_view(resolver, t)?;
+        }
     }
     Ok(())
 }

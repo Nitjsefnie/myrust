@@ -16,6 +16,7 @@ use parser::{
     Expr, LexString, ParserOptions, PtQueryExpressionBody, PtQuerySpecification, QueryExpressionBodyKind, ShowCmdType,
     Statement, TableIdent, VarType, WildOrWhere,
 };
+use session::auth_acls::SELECT_ACL;
 use session::{GLOBAL, MODE_NO_BACKSLASH_ESCAPES, Reported, Sqlcom, Thd};
 
 /// A SHOW statement as a query.
@@ -312,6 +313,8 @@ fn existing_table(thd: &mut Thd, ident: &TableIdent) -> Result<Vec<String>, Repo
     if DictionaryClient::acquire_abstract_table(thd, &db, &table_name)?.is_none() {
         return Err(thd.my_error(ER_NO_SUCH_TABLE, &[(&db).into(), (&name.table_name).into()]));
     }
+    // A privilege on one of its columns will do.
+    ::auth::check_table_access(thd, SELECT_ACL, db.as_bytes(), table_name.as_bytes(), true)?;
     Ok(vec![
         format!("TABLE_SCHEMA = {}", literal(thd, db.as_bytes())),
         format!("TABLE_NAME = {}", literal(thd, table_name.as_bytes())),

@@ -4,6 +4,7 @@
 
 //! Accounts, privileges and roles: the statements that change them. Crate `auth` has them in memory.
 
+pub mod precheck;
 mod sql_grant;
 mod sql_role;
 mod sql_show_user;

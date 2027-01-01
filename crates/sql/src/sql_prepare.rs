@@ -38,6 +38,37 @@ struct PreparedStatement {
     /// The types that resolving gave the parameters.
     types: Vec<ItemBase>,
     in_use: bool,
+    psi: PreparedPsi,
+    digest: Option<Arc<psi::Digest>>,
+}
+
+/// The text and digest of PREPARE, EXECUTE and DEALLOCATE are those of the statement that they are about, behind the first word of their own.
+fn show_inner_statement(thd: &mut Thd, text: &Arc<[u8]>, inner: Option<&Arc<psi::Digest>>) {
+    use sha2::Digest;
+    const TOKEN: usize = 2;
+    thd.set_statement_psi_text(text);
+    if let (Some(inner), Some(locker)) = (inner, thd.statement_psi_locker())
+        && let Some(own) = locker.digest()
+    {
+        let tokens = [&own.tokens[..TOKEN.min(own.tokens.len())], &inner.tokens].concat();
+        let hash = sha2::Sha256::digest(&tokens).into();
+        locker.set_digest(Arc::new(psi::Digest {
+            hash,
+            tokens,
+            cs: inner.cs,
+        }));
+    }
+}
+
+/// `m_prepared_stmt`, which goes with the statement
+struct PreparedPsi(Option<Arc<psi::PreparedStmt>>);
+
+impl Drop for PreparedPsi {
+    fn drop(&mut self) {
+        if let Some(stmt) = &self.0 {
+            stmt.destroy();
+        }
+    }
 }
 
 /// `Prepared_statement_map`
@@ -155,7 +186,20 @@ fn prepare(
         multi_statements: false,
         ..parser_options(thd)?
     };
-    let (parsed, _) = parse_sql(thd, &text, &options)?;
+    let digest = if is_command {
+        crate::sql_parse::wants_digest(thd)
+    } else {
+        None
+    };
+    let (parsed, _) = parse_sql(thd, &text, &ParserOptions { digest, ..options })?;
+    let digest = match is_command {
+        true => crate::sql_parse::set_digest(thd, &parsed),
+        false => {
+            let inner = crate::sql_parse::digest_of(thd, &parsed);
+            show_inner_statement(thd, &text, inner.as_ref());
+            inner
+        }
+    };
     let count = parsed.param_list.len();
     if count > usize::from(u16::MAX) {
         return Err(thd.my_error(ER_PS_MANY_PARAM, &[]));
@@ -177,10 +221,18 @@ fn prepare(
         long_data: false,
     };
     let db = thd.db().cloned();
+    let psi = PreparedPsi(psi::create_prepared_stmt(
+        thd.statement_psi_locker(),
+        id.into(),
+        name.as_deref(),
+        &text,
+    ));
     let types = std::mem::take(&mut thd.slot::<PreparedStatements>().types);
     thd.slot::<PreparedStatements>().statements.push(PreparedStatement {
         id,
         name,
+        psi,
+        digest,
         text,
         options,
         db,
@@ -315,6 +367,8 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     let types = statement.types.clone();
     statement.long_data.iter_mut().for_each(Vec::clear);
     statement.params.iter_mut().for_each(|p| p.long_data = false);
+    let (psi, digest) = (statement.psi.0.clone(), statement.digest.clone());
+    let is_command = statement.name.is_none();
     let (id, text, options, db) = (
         statement.id,
         statement.text.clone(),
@@ -327,6 +381,20 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
         for (param, to) in params.iter_mut().zip(&types) {
             param.derived = Some(Box::new(to.clone()));
         }
+    }
+    if is_command {
+        thd.set_statement_psi_text(&text);
+    }
+    if let Some(locker) = thd.statement_psi_locker() {
+        if let Some(psi) = psi {
+            locker.set_prepared(psi, true);
+        }
+        if let Some(digest) = digest.clone().filter(|_| is_command) {
+            locker.set_digest(digest);
+        }
+    }
+    if !is_command {
+        show_inner_statement(thd, &text, digest.as_ref());
     }
     thd.slot::<PreparedStatements>().types.clear();
     // `mysql_opt_change_db`
@@ -449,7 +517,9 @@ pub fn sql_deallocate(command: Command, name: &[u8]) -> Result<(), Reported> {
     if all.statements[place].in_use {
         return Err(thd.my_error(ER_PS_NO_RECURSION, &[]));
     }
+    let (text, digest) = (all.statements[place].text.clone(), all.statements[place].digest.clone());
     all.remove(place);
+    show_inner_statement(thd, &text, digest.as_ref());
     thd.my_ok(0, 0, b"");
     Ok(())
 }

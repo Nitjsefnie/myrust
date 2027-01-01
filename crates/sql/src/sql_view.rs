@@ -10,13 +10,15 @@ mod open;
 pub use definition::{ViewText, fill_dd_view_definition};
 pub use open::{open_view, resolve_view};
 
+use crate::auth::precheck;
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::lock::lock_table_names;
 use crate::sql_base::tdc_remove_table;
 use crate::sql_table::end_statement;
 use crate::table::{TableName, table_name};
 use crate::thread_tables::{close_thread_tables, open_tables};
-use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, PERFORMANCE_SCHEMA_DB_NAME};
+use ::auth::check_valid_definer;
+use dd::bootstrapper::INFORMATION_SCHEMA_NAME;
 use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumTableType, Kind, View};
 use errors::*;
@@ -26,6 +28,7 @@ use parser::{CreateView, LexUser, TableIdent, ViewAlgorithm, ViewCheck, ViewCrea
 use query::{
     CONTEXT_ANALYSIS_ONLY_VIEW, Lex, ParseContext, ParsingOptions, Resolver, TableRef, check_column_name, same_name,
 };
+use session::security_ctx::AuthId;
 use session::{Reported, Severity, Sqlcom, Thd};
 use std::sync::Arc;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
@@ -40,29 +43,6 @@ const MAX_FIELDS: usize = 4096;
 /// `is_system_view_name`: the server makes these itself.
 pub fn is_system_view_name(db: &str, _name: &str) -> bool {
     db == INFORMATION_SCHEMA_NAME
-}
-
-/// The part of `check_access` that needs no accounts: the schemas of the server take no views.
-fn check_view_access(thd: &mut Thd, view: &TableName) -> Result<(), Reported> {
-    if thd.is_bootstrap_system_thread() {
-        return Ok(());
-    }
-    let ctx = &thd.security_ctx;
-    let (user, host) = (ctx.priv_user.clone(), ctx.priv_host.clone());
-    if view.db.eq_ignore_ascii_case(INFORMATION_SCHEMA_NAME) {
-        let args = [(&user).into(), (&host).into(), INFORMATION_SCHEMA_NAME.into()];
-        return Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &args));
-    }
-    if view.db.eq_ignore_ascii_case(PERFORMANCE_SCHEMA_DB_NAME) {
-        let args = [
-            "CREATE VIEW".into(),
-            (&user).into(),
-            (&host).into(),
-            (&view.table_name).into(),
-        ];
-        return Err(thd.my_error(ER_TABLEACCESS_DENIED_ERROR, &args));
-    }
-    Ok(())
 }
 
 /// What CREATE and ALTER VIEW say beside the query: `LEX::create_view_…`.
@@ -148,7 +128,7 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
     let context = r.lex[block].context.expect("every block has one");
     let c = &mut r.lex[context];
     (c.table_list, c.first_name_resolution_table) = (first, first);
-    check_view_access(r.thd, view)?;
+    precheck::create_view(r, view, stmt.mode != ViewCreateMode::CreateNew)?;
 
     lock_table_names(r.thd, std::slice::from_ref(view), false, false)?;
     open_tables(r)?;
@@ -160,6 +140,7 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
         fill_defined_view_parts(r.thd, view, old.as_ref(), &mut stmt)?;
     }
     let definer = definer(r.thd, stmt.definer.as_deref());
+    check_valid_definer(r.thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
 
     for i in 0..r.lex.table_refs.len() {
         let t = &r.lex.table_refs[i];
@@ -186,6 +167,8 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
     if r.lex[block].fields.len() > MAX_FIELDS {
         return Err(r.thd.my_error(ER_TOO_MANY_FIELDS, &[]));
     }
+
+    precheck::check_view_columns(r, view)?;
 
     let use_existing_view = register_view(r, view, &schema, old, &stmt, definer)?;
     if use_existing_view {

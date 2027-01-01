@@ -57,6 +57,7 @@ impl QueryResult for QueryResultSend<'_> {
         items.send_result_metadata(thd, self.protocol, fields, flags)
     }
     fn send_data(&mut self, cx: &mut EvalContext, fields: &[ItemId]) -> Result<(), Reported> {
+        cx.thd.sent_row_count += 1;
         cx.send_result_set_row(self.protocol, fields, &mut self.buffer)
     }
     fn send_eof(&mut self, thd: &mut Thd) -> Result<(), Reported> {

@@ -141,6 +141,7 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
         if thd.tx_read_only {
             return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
         }
+        crate::global_read_lock::can_acquire_protection(thd)?;
         let ix = MdlType::IntentionExclusive;
         let global = MdlRequest::new(Namespace::Global, "", "", ix, MdlDuration::Statement);
         MdlContext::acquire_lock(thd, &global)?;
@@ -154,6 +155,9 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
         if let Some(table) = cached.free.pop() {
             FREE_TABLES.fetch_sub(1, Relaxed);
             thd.shared.status.table_open_cache_hits.add(1);
+            if let Some(handle) = table.psi.handle() {
+                handle.bind();
+            }
             return Ok(OpenedTable::Table(table));
         }
         found = Some(cached.share.clone());
@@ -294,6 +298,9 @@ pub fn close_table(thd: &mut Thd, mut table: Box<Table>) {
         && Arc::ptr_eq(&cached.share, &share)
     {
         FREE_TABLES.fetch_add(1, Relaxed);
+        if let Some(handle) = table.psi.handle() {
+            handle.unbind();
+        }
         cached.free.push(table);
         return;
     }

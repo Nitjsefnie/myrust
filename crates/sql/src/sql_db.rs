@@ -7,14 +7,15 @@ use crate::lock::{lock_fk_tables, lock_schema_name, lock_table_names, mdl_lock_s
 use crate::mdl::MdlDuration;
 use crate::sql_table::{DropTables, build_table_filename, mysql_rm_table_no_locks};
 use crate::table::{TableName, check_and_convert_db_name, lower_case, same_name};
+use ::auth::CheckDb;
 use auth::{acl_read, check_grant_db};
-use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, PERFORMANCE_SCHEMA_DB_NAME, is_dd_schema_name};
+use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, is_dd_schema_name};
 use dd::dd_schema::{create_schema, get_default_db_collation};
 use dd::{DictionaryClient, EnumEncryptionType, Kind, Schema};
 use error_log::{WARNING_LEVEL, log_err, my_strerror};
 use errors::*;
 use parser::{DatabaseOptions, LexString};
-use session::auth_acls::DB_OP_ACLS;
+use session::auth_acls::{ALTER_ACL, CREATE_ACL, DB_OP_ACLS, DROP_ACL};
 use session::charset::CollationId;
 use session::security_ctx::SecurityContext;
 use session::{GLOBAL, Reported, SERVER_STATUS_DB_DROPPED, Severity, Thd};
@@ -29,15 +30,12 @@ const DEL_EXTS: [&str; 7] = [".frm", ".BAK", ".TMD", ".opt", ".OLD", ".cfg", ".S
 /// `ha_known_exts`: the files of tables, which their engines delete.
 const KNOWN_EXTS: [&str; 7] = [".ibd", ".MRG", ".CSV", ".CSM", ".MYI", ".MYD", ".ARZ"];
 
-/// Until there are accounts: nobody changes the schemas that the server makes up itself (`check_access`).
-fn check_access(thd: &mut Thd, db: &str) -> Result<(), Reported> {
-    let internal = [INFORMATION_SCHEMA_NAME, PERFORMANCE_SCHEMA_DB_NAME];
-    if thd.is_dd_system_thread() || !internal.iter().any(|name| name.eq_ignore_ascii_case(db)) {
+/// `check_access` for a statement about a database
+fn check_access(thd: &mut Thd, want: u64, db: &str) -> Result<(), Reported> {
+    if thd.is_dd_system_thread() {
         return Ok(());
     }
-    let (user, host) = (thd.security_ctx.priv_user.clone(), thd.security_ctx.priv_host.clone());
-    let args = [(&user).into(), (&host).into(), db.into()];
-    Err(thd.my_error(ER_DBACCESS_DENIED_ERROR, &args))
+    ::auth::check_access(thd, want, CheckDb::Name(db.as_bytes()), true).map(|_| ())
 }
 
 fn errno(e: &std::io::Error) -> i32 {
@@ -88,7 +86,7 @@ pub fn create_database(
     options: &DatabaseOptions,
 ) -> Result<(), Reported> {
     let converted = check_and_convert_db_name(thd, name)?;
-    check_access(thd, &converted)?;
+    check_access(thd, CREATE_ACL, &converted)?;
     let db = match GLOBAL.lower_case_table_names.get() {
         2 => String::from_utf8_lossy(name).into_owned(),
         _ => converted,
@@ -148,7 +146,7 @@ fn named_or_current(thd: &mut Thd, name: Option<&LexString>) -> Result<String, R
 /// ALTER DATABASE: `mysql_alter_db`.
 pub fn alter_database(thd: &mut Thd, name: Option<&LexString>, options: &DatabaseOptions) -> Result<(), Reported> {
     let db = named_or_current(thd, name)?;
-    check_access(thd, &db)?;
+    check_access(thd, ALTER_ACL, &db)?;
     if is_dd_schema_name(&db) && !thd.is_dd_system_thread() {
         return Err(thd.my_error(ER_NO_SYSTEM_SCHEMA_ACCESS, &[(&db).into()]));
     }
@@ -197,7 +195,7 @@ pub fn alter_database(thd: &mut Thd, name: Option<&LexString>, options: &Databas
 /// DROP DATABASE: `mysql_rm_db`.
 pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result<(), Reported> {
     let db = check_and_convert_db_name(thd, name)?;
-    check_access(thd, &db)?;
+    check_access(thd, DROP_ACL, &db)?;
     if is_dd_schema_name(&db) && !thd.is_dd_system_thread() {
         return Err(thd.my_error(ER_NO_SYSTEM_SCHEMA_ACCESS, &[(&db).into()]));
     }

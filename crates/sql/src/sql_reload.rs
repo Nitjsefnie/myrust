@@ -129,15 +129,24 @@ fn shutdown(thd: &mut Thd) -> Result<(), Reported> {
 
 /// `handle_reload_request`. The logs other than the error log are not written yet, so nothing is to be done for them.
 fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reported> {
+    crate::auth::precheck::check_reload(thd, type_)?;
     if type_ & REFRESH_GRANT != 0 {
         let args = ["FLUSH PRIVILEGES".into()];
         thd.push_warning(Severity::Warning, ER_WARN_DEPRECATED_SYNTAX_NO_REPLACEMENT, &args);
         crate::auth::reload(thd)?;
     }
-    if type_ & (REFRESH_READ_LOCK | REFRESH_FOR_EXPORT) != 0 {
-        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["FLUSH TABLES WITH READ LOCK".into()]));
+    if type_ & REFRESH_FOR_EXPORT != 0 {
+        return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["FLUSH TABLES ... FOR EXPORT".into()]));
     }
-    if type_ & REFRESH_TABLES != 0 {
+    if type_ & REFRESH_READ_LOCK != 0 {
+        if thd.under_lock_tables {
+            return Err(thd.my_error(ER_LOCK_OR_ACTIVE_TRANSACTION, &[]));
+        }
+        match tables {
+            [] => crate::global_read_lock::lock_global_read_lock(thd, close_cached_tables)?,
+            tables => crate::lock_tables::flush_and_lock(thd, tables)?,
+        }
+    } else if type_ & REFRESH_TABLES != 0 {
         if tables.is_empty() {
             close_cached_tables();
         }

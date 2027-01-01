@@ -69,6 +69,7 @@ fn count_com(thd: &Thd, index: usize) {
 fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, command: Com, data: ComData<'_>) -> bool {
     let sql = &server.dispatcher;
     thd.shared.set_command(command);
+    thd.start_statement_psi(session::com_class(command), None);
     if thd.shared.killed() == KilledState::KillQuery {
         thd.shared.set_killed(KilledState::NotKilled);
     }
@@ -96,7 +97,9 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
         ComData::Query { query, parameters } => {
             // `alloc_query`: spaces and semicolons around the statement are not part of it.
             let query = trim_query(query);
-            thd.set_query(Some(query.into()));
+            let text: std::sync::Arc<[u8]> = query.into();
+            thd.set_statement_psi_text(&text);
+            thd.set_query(Some(text));
             end = sql.query(thd, protocol, query, &parameters);
         }
         ComData::FieldList { table_name, wild } => {
@@ -106,7 +109,9 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
             sql.field_list(thd, protocol, table_name, wild);
         }
         ComData::StmtPrepare(query) => {
-            thd.set_query(Some(query.into()));
+            let text: std::sync::Arc<[u8]> = query.into();
+            thd.set_statement_psi_text(&text);
+            thd.set_query(Some(text));
             sql.stmt_prepare(thd, protocol, query);
         }
         ComData::StmtExecute {
@@ -161,6 +166,7 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
         let _ = thd.check_killed();
     }
     protocol.send_statement_status(thd);
+    thd.end_statement_psi();
     thd.set_query(None);
     thd.shared.set_command(Com::Sleep);
     thd.leave_stage();

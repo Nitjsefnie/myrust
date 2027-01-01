@@ -78,6 +78,9 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
     match show {
         PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
         PtShow::Errors { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, true),
+        PtShow::EngineStatus {
+            opt_engine: Some(engine),
+        } if engine.eq_ignore_ascii_case(b"performance_schema") => show_performance_schema_status(command),
         PtShow::CreateTable(table) => show_create(command, &table, false),
         PtShow::CreateView(table) => show_create(command, &table, true),
         PtShow::CreateProcedure(name) => sp::show_create_routine(command, EnumSpType::Procedure, &name),
@@ -262,6 +265,27 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
                 _ => protocol.store_null(),
             }
         }
+        protocol.end_row(thd)?;
+    }
+    thd.my_eof();
+    Ok(())
+}
+
+/// `pfs_show_status`
+fn show_performance_schema_status(command: Command) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    ::auth::check_global_access(thd, session::auth_acls::PROCESS_ACL)?;
+    let columns = [
+        empty_string(b"Type", 10),
+        empty_string(b"Name", 512),
+        empty_string(b"Status", 10),
+    ];
+    protocol.send_result_metadata(thd, columns.into_iter(), protocol::SEND_NUM_ROWS | protocol::SEND_EOF)?;
+    for (name, value) in perfschema::show_status() {
+        protocol.start_row();
+        protocol.store_string(b"performance_schema", system_charset_info);
+        protocol.store_string(name.as_bytes(), system_charset_info);
+        protocol.store_string(value.to_string().as_bytes(), system_charset_info);
         protocol.end_row(thd)?;
     }
     thd.my_eof();

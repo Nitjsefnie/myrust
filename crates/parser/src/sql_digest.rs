@@ -166,6 +166,15 @@ pub struct SqlDigestStorage {
 }
 
 impl SqlDigestStorage {
+    /// What [`SqlDigestStorage::bytes`] gave, to be read.
+    pub fn from_bytes(token_array: Vec<u8>) -> SqlDigestStorage {
+        SqlDigestStorage {
+            full: false,
+            token_array_length: token_array.len(),
+            token_array,
+        }
+    }
+
     fn read_token(&self, index: usize) -> Option<u32> {
         let bytes = self.token_array.get(index..index + SIZE_OF_A_TOKEN)?;
         Some(u32::from(bytes[0]) | u32::from(bytes[1]) << 8)

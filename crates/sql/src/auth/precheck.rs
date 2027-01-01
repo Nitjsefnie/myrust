@@ -1,0 +1,427 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/auth/sql_authorization.cc (check_table_access, create_table_precheck and the like), the precheck() of the
+// statements (sql/sql_select.cc, sql_insert.cc, sql_update.cc, sql_delete.cc, sql_load.cc), sql/sql_parse.cc (mysql_execute_command),
+// sql/table.cc (prepare_security).
+
+//! What a statement may do with its tables, asked before it opens them. The columns are checked where their names are resolved.
+
+use crate::sql_base::find_temporary_table;
+use crate::table::{TableName, table_name};
+use ::auth::*;
+use errors::*;
+use handler::ThrLockType;
+use item::{ItemKind, TableId};
+use parser::{CreateTableDefinition, PtAlterTableStmt, PtCreateTableStmt, PtDdlTableOption, PtTableElement};
+use parser::{IntoDestinationKind, PtTableConstraintDef, Statement, TableIdent, TableType};
+use parser::{
+    REFRESH_FOR_EXPORT, REFRESH_GRANT, REFRESH_OPTIMIZER_COSTS, REFRESH_READ_LOCK, REFRESH_STATUS, REFRESH_TABLES,
+    REFRESH_USER_RESOURCES,
+};
+use query::{Resolver, view_error_handler};
+use session::auth_acls::*;
+use session::security_ctx::SecurityContext;
+use session::{Reported, Sqlcom, Thd};
+use std::sync::Arc;
+
+/// Runs a check as the account that a view runs as.
+fn with_ctx<T>(thd: &mut Thd, ctx: &Option<Arc<SecurityContext>>, f: impl FnOnce(&mut Thd) -> T) -> T {
+    let Some(ctx) = ctx else { return f(thd) };
+    let own = std::mem::replace(&mut thd.security_ctx, SecurityContext::clone(ctx));
+    let result = f(thd);
+    thd.security_ctx = own;
+    result
+}
+
+/// What the statement wants of a table that it names.
+fn want_of(r: &Resolver, t: TableId) -> u64 {
+    let is_written = r.lex[t].lock_type >= ThrLockType::WriteAllowWrite;
+    match r.lex.sql_command {
+        Sqlcom::LockTables => LOCK_TABLES_ACL | SELECT_ACL,
+        _ if !is_written => SELECT_ACL,
+        Sqlcom::Insert | Sqlcom::InsertSelect | Sqlcom::Replace | Sqlcom::ReplaceSelect | Sqlcom::Load => {
+            r.lex.insert_privilege
+        }
+        Sqlcom::Update => UPDATE_ACL,
+        Sqlcom::Delete => DELETE_ACL,
+        _ => SELECT_ACL,
+    }
+}
+
+/// `check_table_access` for tables of the statement: first the databases of all, then the tables.
+fn check_tables(r: &mut Resolver, tables: &[(TableId, u64)]) -> Result<(), Reported> {
+    for &(t, want) in tables {
+        let db = r.lex[t].db.clone();
+        let privilege = check_access(r.thd, want, CheckDb::Name(&db), false)?;
+        r.lex[t].grant.privilege |= privilege;
+    }
+    for &(t, want) in tables {
+        let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+        let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+        if find_temporary_table(r.thd, &text(&db), &text(&name)).is_some() {
+            r.lex[t].grant.privilege |= TMP_TABLE_ACLS;
+            continue;
+        }
+        let mut grant = r.lex[t].grant;
+        check_grant(r.thd, want, (&db, &name), false, &mut grant)?;
+        r.lex[t].grant = grant;
+    }
+    Ok(())
+}
+
+/// `check_locking_clause_access`: who locks rows could change them, too.
+fn check_locking_clause_access(r: &mut Resolver, tables: &[TableId]) -> Result<(), Reported> {
+    for &t in tables {
+        if r.lex[t].lock_type < ThrLockType::WriteAllowWrite {
+            continue;
+        }
+        let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+        let may = |want| may_access_table(r.thd, want, &db, &name, false).is_some();
+        if ![UPDATE_ACL, DELETE_ACL, LOCK_TABLES_ACL].into_iter().any(may) {
+            let ctx = &r.thd.security_ctx;
+            let (user, host) = (ctx.priv_user.clone(), ctx.host_or_ip().to_vec());
+            let text = "SELECT with locking clause";
+            let args = [text.into(), (&user).into(), (&host).into(), (&name[..]).into()];
+            return Err(r.thd.my_error(ER_TABLEACCESS_DENIED_ERROR, &args));
+        }
+    }
+    Ok(())
+}
+
+/// `Sql_cmd_dml::precheck` of each statement, and what others ask of the tables in their expressions.
+pub fn check_statement(r: &mut Resolver) -> Result<(), Reported> {
+    if r.lex.sql_command == Sqlcom::CreateView {
+        // It has asked already.
+        return Ok(());
+    }
+    if r.thd.security_ctx.skip_grants || r.lex.parsing_system_view || r.thd.is_bootstrap_system_thread() {
+        for t in &mut r.lex.table_refs {
+            t.grant.privilege = ALL_ACCESS;
+        }
+        return Ok(());
+    }
+    let writes_file = r
+        .lex
+        .result
+        .as_ref()
+        .is_some_and(|into| !matches!(into.kind, IntoDestinationKind::SelectVarList(_)));
+    if writes_file || r.lex.sql_command == Sqlcom::Load && !r.lex.is_local_load {
+        check_global_access(r.thd, FILE_ACL)?;
+    }
+    for t in &mut r.lex.table_refs {
+        if t.is_internal() {
+            t.grant.privilege = SELECT_ACL;
+        }
+    }
+    let tables = r.lex.query_tables.iter().copied();
+    let named: Vec<TableId> = tables.filter(|&t| !r.lex[t].is_internal()).collect();
+    match r.lex.sql_command {
+        Sqlcom::UpdateMulti => {
+            for &t in &named {
+                let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+                match may_access_table(r.thd, UPDATE_ACL, &db, &name, false) {
+                    Some(grant) => r.lex[t].grant = grant,
+                    None => check_tables(r, &[(t, SELECT_ACL)])?,
+                }
+            }
+            Ok(())
+        }
+        Sqlcom::DeleteMulti => {
+            let all: Vec<_> = named.iter().map(|&t| (t, SELECT_ACL)).collect();
+            check_tables(r, &all)?;
+            let is_target = |t: &TableId| r.lex[*t].lock_type >= ThrLockType::WriteAllowWrite;
+            let targets: Vec<_> = named
+                .iter()
+                .filter(|t| is_target(t))
+                .map(|&t| (t, DELETE_ACL))
+                .collect();
+            check_tables(r, &targets)
+        }
+        command => {
+            let wanted: Vec<_> = named.iter().map(|&t| (t, want_of(r, t))).collect();
+            if command == Sqlcom::Select || wanted.is_empty() {
+                check_tables(r, &wanted)?;
+                return check_locking_clause_access(r, &named);
+            }
+            // `check_one_table_access`
+            check_tables(r, &wanted[..1])?;
+            check_tables(r, &wanted[1..])
+        }
+    }
+}
+
+/// `prepare_security`, `check_view_privileges`: the tables of a view, once its query is taken apart. They are read and written as its definer, or as
+/// who uses it. What is missing is told as an error of the view.
+pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
+    let is_below = |r: &Resolver, t: TableId| r.lex[t].referencing_view == Some(view);
+    let all = (0..r.lex.table_refs.len() as u32).map(TableId);
+    let below: Vec<TableId> = all.filter(|&t| is_below(r, t)).collect();
+    let v = r.lex[view].view.clone().expect("a view");
+    if r.thd.security_ctx.skip_grants || v.is_system_view {
+        for t in below {
+            r.lex[t].grant.privilege = ALL_ACCESS;
+        }
+        return Ok(());
+    }
+    let db = r.thd.db().cloned();
+    let ctx = match v.suid {
+        false => r.lex[view].security_ctx.clone(),
+        true => match acl_getroot(&v.definer_user, &v.definer_host, db.as_deref()) {
+            Some(ctx) => Some(Arc::new(ctx)),
+            None if matches!(r.lex.sql_command, Sqlcom::ShowCreate | Sqlcom::ShowFields) => None,
+            None if r.thd.security_ctx.check_access(SUPER_ACL) => {
+                let args = [(&v.definer_user[..]).into(), (&v.definer_host[..]).into()];
+                return Err(r.thd.my_error(ER_NO_SUCH_USER, &args));
+            }
+            None => return Err(access_denied_error(r.thd)),
+        },
+    };
+    let describes = matches!(r.lex.sql_command, Sqlcom::ShowCreate | Sqlcom::ShowFields);
+    for t in below {
+        let want = want_of(r, t);
+        r.lex[t].security_ctx = ctx.clone();
+        if r.lex[t].is_internal() {
+            r.lex[t].grant.privilege = SELECT_ACL;
+            continue;
+        }
+        let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+        r.lex[t].grant = with_ctx(r.thd, &ctx, |thd| {
+            fill_effective_table_privileges(&thd.security_ctx, &db, &name)
+        });
+        if describes || !r.lex.query_tables.contains(&t) {
+            continue;
+        }
+        let handler = view_error_handler(r.thd, r.lex, view);
+        r.thd.push_internal_handler(handler);
+        let checked = with_ctx(r.thd, &ctx, |thd| check_table_access(thd, want, &db, &name, false));
+        r.thd.pop_internal_handler();
+        checked?;
+    }
+    Ok(())
+}
+
+/// A privilege on a table that is no temporary one.
+fn check_table(thd: &mut Thd, want: u64, table: &TableIdent, any: bool) -> Result<(), Reported> {
+    let name = table_name(thd, table)?;
+    if find_temporary_table(thd, &name.db, &name.table_name).is_some() {
+        return Ok(());
+    }
+    check_table_access(thd, want, name.db.as_bytes(), name.table_name.as_bytes(), any).map(|_| ())
+}
+
+/// `check_fk_parent_table_access`: one of the privileges for the parent of each foreign key
+fn check_parents<'a>(
+    thd: &mut Thd,
+    child: &TableIdent,
+    elements: impl Iterator<Item = &'a PtTableElement>,
+) -> Result<(), Reported> {
+    for element in elements {
+        let key = match element {
+            PtTableElement::Column(c) => c.opt_column_constraint.as_deref(),
+            PtTableElement::Constraint(c) => match &**c {
+                PtTableConstraintDef::ForeignKey(key) => Some(key),
+                _ => None,
+            },
+        };
+        let Some(key) = key else { continue };
+        let mut parent = key.references.referenced_table.clone();
+        if parent.db.is_none() {
+            parent.db = child.db.clone();
+        }
+        let name = table_name(thd, &parent)?;
+        let (db, table) = (name.db.as_bytes(), name.table_name.as_bytes());
+        // ER_TABLEACCESS_DENIED_ERROR or that of the database, which comes first.
+        check_access(thd, FK_ACLS, CheckDb::Name(db), false)?;
+        if !check_some_access(thd, FK_ACLS, db, table) {
+            let full = [db, b".", table].concat();
+            return Err(table_access_denied(thd, REFERENCES_ACL, &full));
+        }
+    }
+    Ok(())
+}
+
+const FK_ACLS: u64 = REFERENCES_ACL;
+
+/// `create_view_precheck`
+pub fn create_view(r: &mut Resolver, view: &TableName, replaces: bool) -> Result<(), Reported> {
+    if r.thd.security_ctx.skip_grants || r.thd.is_bootstrap_system_thread() {
+        return Ok(());
+    }
+    let (db, name) = (view.db.as_bytes(), view.table_name.as_bytes());
+    check_table_access(r.thd, CREATE_VIEW_ACL, db, name, false)?;
+    if replaces {
+        check_table_access(r.thd, DROP_ACL, db, name, false)?;
+    }
+    for t in r.lex.query_tables.clone() {
+        if r.lex[t].is_internal() {
+            r.lex[t].grant.privilege = SELECT_ACL;
+            continue;
+        }
+        let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+        if !check_some_access(r.thd, VIEW_ANY_ACL, &db, &name) {
+            let ctx = &r.thd.security_ctx;
+            let (user, host) = (ctx.priv_user.clone(), ctx.priv_host.clone());
+            let args = ["ANY".into(), (&user).into(), (&host).into(), (&name[..]).into()];
+            return Err(r.thd.my_error(ER_TABLEACCESS_DENIED_ERROR, &args));
+        }
+        r.lex[t].grant = fill_effective_table_privileges(&r.thd.security_ctx, &db, &name);
+    }
+    for block in r.lex.query_blocks.iter().map(|b| b.fields.clone()).collect::<Vec<_>>() {
+        for item in block {
+            if !r.items[item].base.hidden && matches!(r.items[item].kind, ItemKind::Field(_)) {
+                r.lex.any_privileges.push((item, 0));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Nobody gets a privilege on a column by making a view on it.
+pub fn check_view_columns(r: &mut Resolver, view: &TableName) -> Result<(), Reported> {
+    if r.thd.security_ctx.skip_grants || r.thd.is_bootstrap_system_thread() {
+        return Ok(());
+    }
+    let (db, name) = (view.db.as_bytes(), view.table_name.as_bytes());
+    let grant = fill_effective_table_privileges(&r.thd.security_ctx, db, name);
+    let (mut all, mut wrong) = (VIEW_ANY_ACL, None);
+    for (item, rights) in r.lex.any_privileges.clone() {
+        let column = r.items[item].base.item_name.name.clone().unwrap_or_default();
+        let on_view = get_column_grant(&r.thd.security_ctx, grant, db, name, &column) & VIEW_ANY_ACL;
+        all &= rights;
+        if on_view & !rights != 0 {
+            wrong = Some(column);
+        }
+    }
+    match wrong {
+        Some(column) if all == 0 => Err(column_access_denied(r.thd, "create view", name, &column)),
+        _ => Ok(()),
+    }
+}
+
+/// `Sql_cmd_show_create_table::execute_inner`: any privilege on the whole table, or SELECT on a view
+pub fn show_create(thd: &mut Thd, ident: &TableIdent, only_view: bool) -> Result<(), Reported> {
+    let name = table_name(thd, ident)?;
+    let (db, table) = (name.db.as_bytes(), name.table_name.as_bytes());
+    let is_temporary = !only_view && find_temporary_table(thd, &name.db, &name.table_name).is_some();
+    if thd.security_ctx.skip_grants || is_temporary {
+        return Ok(());
+    }
+    let may = match only_view {
+        true => may_access_table(thd, SELECT_ACL, db, table, false).is_some(),
+        false => {
+            let all = fill_effective_table_privileges(&thd.security_ctx, db, table);
+            check_some_access(thd, TABLE_OP_ACLS, db, table) && all.privilege & TABLE_OP_ACLS != 0
+                || db.eq_ignore_ascii_case(b"information_schema")
+                || db.eq_ignore_ascii_case(b"performance_schema") && check_some_access(thd, TABLE_OP_ACLS, db, table)
+        }
+    };
+    if may {
+        return Ok(());
+    }
+    let ctx = &thd.security_ctx;
+    let (user, host) = (ctx.priv_user.clone(), ctx.host_or_ip().to_vec());
+    let args = ["SHOW".into(), (&user).into(), (&host).into(), table.into()];
+    Err(thd.my_error(ER_TABLEACCESS_DENIED_ERROR, &args))
+}
+
+/// `is_reload_request_denied`
+pub fn check_reload(thd: &mut Thd, op_type: u32) -> Result<(), Reported> {
+    if thd.security_ctx.check_access(RELOAD_ACL) {
+        return Ok(());
+    }
+    let dynamic = [
+        (REFRESH_GRANT, "FLUSH_PRIVILEGES"),
+        (REFRESH_OPTIMIZER_COSTS, "FLUSH_OPTIMIZER_COSTS"),
+        (REFRESH_STATUS, "FLUSH_STATUS"),
+        (REFRESH_USER_RESOURCES, "FLUSH_USER_RESOURCES"),
+        (REFRESH_TABLES | REFRESH_FOR_EXPORT | REFRESH_READ_LOCK, "FLUSH_TABLES"),
+    ];
+    let mut rest = op_type;
+    for (bits, privilege) in dynamic {
+        rest &= !bits;
+        if op_type & bits != 0 && !thd.security_ctx.has_global_grant(privilege) {
+            let text = format!("RELOAD or {privilege}");
+            return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &[(&text).into()]));
+        }
+    }
+    if rest == 0 {
+        Ok(())
+    } else {
+        check_global_access(thd, RELOAD_ACL)
+    }
+}
+
+/// `create_table_precheck`; the tables of the query are checked when they are opened.
+fn create_table(thd: &mut Thd, create: &PtCreateTableStmt) -> Result<(), Reported> {
+    let name = table_name(thd, &create.table_name)?;
+    let (db, table) = (name.db.as_bytes(), name.table_name.as_bytes());
+    let has_query =
+        matches!(&create.definition, CreateTableDefinition::Elements(e) if e.opt_query_expression.is_some());
+    let want = match create.table_type {
+        TableType::Temporary => CREATE_TMP_ACL,
+        _ if has_query => CREATE_ACL | INSERT_ACL,
+        _ => CREATE_ACL,
+    };
+    let privilege = check_access(thd, want, CheckDb::Name(db), false)?;
+    if want != CREATE_TMP_ACL {
+        check_grant(thd, want, (db, table), false, &mut GrantInfo { privilege })?;
+    }
+    match &create.definition {
+        CreateTableDefinition::Like(source) => check_table(thd, SELECT_ACL, source, false),
+        CreateTableDefinition::Elements(e) => {
+            let elements = e.opt_table_element_list.iter().flatten();
+            check_parents(thd, &create.table_name, elements)
+        }
+    }
+}
+
+/// `Sql_cmd_alter_table::execute`
+fn alter_table(thd: &mut Thd, alter: &PtAlterTableStmt) -> Result<(), Reported> {
+    let parser::AlterTableActions::List(list) = &alter.actions else {
+        return check_table(thd, ALTER_ACL, &alter.table_name, false);
+    };
+    let new_name = list.iter().find_map(|option| match option {
+        PtDdlTableOption::Rename(name) => Some(name),
+        _ => None,
+    });
+    let want = ALTER_ACL | if new_name.is_some() { DROP_ACL } else { 0 };
+    check_table(thd, want, &alter.table_name, false)?;
+    let Some(new_name) = new_name else { return Ok(()) };
+    let mut new_name = new_name.clone();
+    if new_name.db.is_none() {
+        new_name.db = alter.table_name.db.clone();
+    }
+    check_table(thd, INSERT_ACL | CREATE_ACL, &new_name, false)
+}
+
+/// What `mysql_execute_command` asks before a statement that changes definitions.
+pub fn check_ddl(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
+    if thd.security_ctx.skip_grants {
+        return Ok(());
+    }
+    match statement {
+        Statement::CreateTable(create) => create_table(thd, create),
+        Statement::AlterTable(alter) => alter_table(thd, alter),
+        Statement::CreateIndex(create) => check_table(thd, INDEX_ACL, &create.table_ident, false),
+        Statement::DropIndex(drop) => check_table(thd, INDEX_ACL, &drop.table_ident, false),
+        Statement::TruncateTable(table) => check_table(thd, DROP_ACL, table, false),
+        Statement::RenameTable(pairs) => {
+            for (old, new) in pairs {
+                check_table(thd, ALTER_ACL | DROP_ACL, old, false)?;
+                check_table(thd, INSERT_ACL | CREATE_ACL, new, false)?;
+            }
+            Ok(())
+        }
+        Statement::DropTable {
+            tables, drop_temporary, ..
+        } => match drop_temporary {
+            true => Ok(()),
+            false => tables
+                .iter()
+                .try_for_each(|table| check_table(thd, DROP_ACL, table, false)),
+        },
+        Statement::DropView { tables, .. } => tables
+            .iter()
+            .try_for_each(|table| check_table(thd, DROP_ACL, table, false)),
+        _ => Ok(()),
+    }
+}

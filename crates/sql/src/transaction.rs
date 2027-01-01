@@ -95,6 +95,7 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     if is_real_trans {
         thd.slot::<TransactionCtx>().cleanup();
         rpl_gtid_state::update_on_end(thd, result.is_ok());
+        thd.end_transaction_psi(result.is_ok());
     }
     result
 }
@@ -115,6 +116,7 @@ fn ha_rollback_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     }
     if is_real_trans {
         rpl_gtid_state::update_on_end(thd, false);
+        thd.end_transaction_psi(false);
     }
     if is_real_trans && thd.slot::<UnsafeRollback>().0 && thd.shared.killed() != KilledState::KillConnection {
         thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
@@ -146,6 +148,7 @@ pub fn trans_begin(thd: &mut Thd, flags: u32) -> Result<(), Reported> {
     if thd.tx_read_only {
         thd.server_status |= SERVER_STATUS_IN_TRANS_READONLY;
     }
+    thd.start_transaction_psi();
     if flags & WITH_CONS_SNAPSHOT != 0 {
         ha_start_consistent_snapshot(thd);
     }
@@ -250,7 +253,11 @@ pub fn trans_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
         return Ok(());
     }
     let mdl = MdlContext::mdl_savepoint(thd);
-    ha_savepoint(thd, name, mdl)
+    ha_savepoint(thd, name, mdl)?;
+    if let Some(locker) = &mut thd.transaction_psi {
+        locker.inc_savepoints();
+    }
+    Ok(())
 }
 
 fn need_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
@@ -264,6 +271,9 @@ fn need_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
 pub fn trans_rollback_to_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
     need_savepoint(thd, name)?;
     ha_rollback_to_savepoint(thd, name)?;
+    if let Some(locker) = &mut thd.transaction_psi {
+        locker.inc_rollback_to_savepoint();
+    }
     if thd.slot::<UnsafeRollback>().0 {
         thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
     }
@@ -278,7 +288,11 @@ pub fn trans_rollback_to_savepoint(thd: &mut Thd, name: &str) -> Result<(), Repo
 /// `trans_release_savepoint`
 pub fn trans_release_savepoint(thd: &mut Thd, name: &str) -> Result<(), Reported> {
     need_savepoint(thd, name)?;
-    ha_release_savepoint(thd, name)
+    ha_release_savepoint(thd, name)?;
+    if let Some(locker) = &mut thd.transaction_psi {
+        locker.inc_release_savepoint();
+    }
+    Ok(())
 }
 
 /// COMMIT, and with `rollback` ROLLBACK: `AND CHAIN` begins the next one, `RELEASE` ends the session.

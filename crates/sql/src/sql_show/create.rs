@@ -4,6 +4,7 @@
 //! The statement that would make a table or a database again.
 
 use super::{append_identifier, empty_string};
+use crate::auth::precheck;
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_table};
 use crate::sql_parse::Command;
 use crate::sql_view::resolve_view;
@@ -33,6 +34,7 @@ const NAME_CHAR_LEN: u32 = crate::table::NAME_CHAR_LEN as u32;
 /// SHOW CREATE TABLE, SHOW CREATE VIEW
 pub fn show_create(command: Command, ident: &TableIdent, only_view: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
+    precheck::show_create(thd, ident, only_view)?;
     let name = table_name(thd, ident)?;
     let mut table = match open_table(thd, &name, MdlType::SharedHighPrio)? {
         OpenedTable::Table(table) => table,

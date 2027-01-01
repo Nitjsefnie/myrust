@@ -8,8 +8,8 @@ use crate::opt_explain::{self, Format, SqlCmdExplain};
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_select::MakeCmd;
 use crate::{
-    Sql, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load, sql_prepare,
-    sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
+    Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
+    sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
 };
 use crate::{events, sp, sql_get_diagnostics, sql_signal, sql_trigger};
 use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
@@ -56,11 +56,15 @@ impl Dispatcher for Sql {
                 return false;
             };
             protocol.send_statement_status(thd);
+            thd.end_statement_psi();
             rest = &rest[next..];
             let space = |c: &u8| c.is_ascii_whitespace() || *c == 0x0B;
             rest = &rest[rest.iter().position(|c| !space(c)).unwrap_or(rest.len())..];
-            thd.set_query(Some(rest.into()));
+            let text: Arc<[u8]> = rest.into();
             thd.query_id = next_query_id();
+            thd.start_statement_psi(session::com_class(session::EnumServerCommand::Query), None);
+            thd.set_statement_psi_text(&text);
+            thd.set_query(Some(text));
             thd.shared.status.questions.add(1);
             thd.set_time();
         }
@@ -124,18 +128,48 @@ fn dispatch_sql_command(thd: &mut Thd, protocol: &mut Protocol, text: &[u8]) -> 
     thd.reset_for_next_command();
     let options = ParserOptions {
         multi_statements: protocol.has_client_capability(CLIENT_MULTI_STATEMENTS),
+        digest: wants_digest(thd),
         ..parser_options(thd).ok()?
     };
-    let (parsed, keep_conditions) = parse_sql(thd, text, &options).ok()?;
+    let Ok((parsed, keep_conditions)) = parse_sql(thd, text, &options) else {
+        thd.refine_statement_psi(session::sql_class(None));
+        return None;
+    };
+    set_digest(thd, &parsed);
+    thd.refine_statement_psi(session::sql_class(sql_command(&parsed.statement)));
     let next = parsed.next_statement;
     if let Some(next) = next {
         // Without the semicolon.
-        thd.set_query(Some(Arc::from(&text[..next - 1])));
+        let text: Arc<[u8]> = Arc::from(&text[..next - 1]);
+        thd.set_statement_psi_text(&text);
+        thd.set_query(Some(text));
         thd.server_status |= SERVER_MORE_RESULTS_EXISTS;
     }
     // Its error is reported.
     let _ = mysql_execute_command(thd, protocol, text, parsed, keep_conditions, Vec::new());
     next
+}
+
+/// How long a digest may be, if somebody wants one of this statement
+pub fn wants_digest(thd: &mut Thd) -> Option<usize> {
+    let wanted = thd.statement_psi_locker().is_some_and(|locker| locker.wants_digest());
+    wanted.then(|| session::GLOBAL.max_digest_length.get() as usize)
+}
+
+/// `compute_digest_hash`
+pub fn digest_of(thd: &Thd, parsed: &Parsed) -> Option<Arc<psi::Digest>> {
+    use sha2::Digest;
+    let cs = thd.variables.character_set_client.0.into();
+    let tokens = parsed.digest.as_ref()?.bytes().to_vec();
+    let hash = sha2::Sha256::digest(&tokens).into();
+    Some(Arc::new(psi::Digest { hash, tokens, cs }))
+}
+
+/// `mysql_digest_end`
+pub fn set_digest(thd: &mut Thd, parsed: &Parsed) -> Option<Arc<psi::Digest>> {
+    let digest = digest_of(thd, parsed)?;
+    thd.statement_psi_locker()?.set_digest(digest.clone());
+    Some(digest)
 }
 
 /// `mysql_execute_command`
@@ -362,6 +396,8 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::LockTables(tables) => {
             transaction::commit_before_lock_tables(command.thd).and_then(|()| lock_tables::execute(command, tables))
         }
+        Statement::LockInstance => global_read_lock::lock_instance(command.thd),
+        Statement::UnlockInstance => global_read_lock::unlock_instance(command.thd),
         Statement::UnlockTables => {
             let committed = match command.thd.variables.option_bits & OPTION_TABLE_LOCK {
                 0 => Ok(()),
@@ -467,6 +503,8 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::LoadTable(_) => Sqlcom::Load,
         Statement::LockTables(_) => Sqlcom::LockTables,
         Statement::UnlockTables => Sqlcom::UnlockTables,
+        Statement::LockInstance => Sqlcom::LockInstance,
+        Statement::UnlockInstance => Sqlcom::UnlockInstance,
         Statement::Set(_) => Sqlcom::SetOption,
         Statement::Show(show) => sql_show::sql_command(show),
         Statement::Kill { .. } => Sqlcom::Kill,

@@ -146,6 +146,7 @@ impl SqlCmdDml for SqlCmdDelete {
         let block = r.lex.current();
         r.setup_tables(block)?;
         r.lex.mark_used_columns = MarkColumns::Read;
+        r.lex.want_privilege = session::auth_acls::SELECT_ACL;
         let mut deleted = Vec::new();
         for t in r.lex[block].table_list.clone() {
             if !r.lex[t].updating {

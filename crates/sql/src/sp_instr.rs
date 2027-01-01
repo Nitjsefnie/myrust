@@ -40,6 +40,26 @@ pub enum SpInstrState {
     Expression(Box<(Items, ItemId)>),
 }
 
+/// `sp_instr::get_psi_info`
+fn instr_class(kind: &SpInstrKind) -> Option<&'static psi::InstrClass> {
+    macro_rules! classes {
+        ($($kind:ident => $name:literal),* $(,)?) => {
+            match kind {
+                $(SpInstrKind::$kind { .. } => {
+                    static KEY: psi::Key = psi::Key::new(concat!("statement/sp/", $name));
+                    KEY.class()
+                })*
+            }
+        };
+    }
+    classes! {
+        Stmt => "stmt", Set => "set", SetTriggerField => "set_trigger_field", Jump => "jump", JumpIfNot => "jump_if_not",
+        SetCaseExpr => "set_case_expr", JumpCaseWhen => "jump_if_not", Freturn => "freturn", HpushJump => "hpush_jump",
+        Hpop => "hpop", Hreturn => "hreturn", Cpush => "cpush", Cpop => "cpop", Copen => "copen", Cclose => "cclose",
+        Cfetch => "cfetch", Error => "error",
+    }
+}
+
 impl SpHead {
     /// `get_cont_dest`: where a CONTINUE handler goes on.
     pub fn cont_dest(&self, ip: usize) -> u32 {
@@ -51,8 +71,28 @@ impl SpHead {
         }
     }
 
-    /// `sp_instr::execute`
+    /// `sp_instr::execute`, measured as a statement of its own.
     pub fn execute_instr(
+        &self,
+        thd: &mut Thd,
+        protocol: &mut Protocol,
+        rctx: &mut SpRcontext,
+        ip: usize,
+    ) -> Result<Next, Reported> {
+        let class = instr_class(&self.program.instructions[ip].kind);
+        if class.is_none() || rctx.psi.is_none() {
+            return self.execute_measured(thd, protocol, rctx, ip);
+        }
+        let program = rctx.psi.clone();
+        thd.with_own_statement_psi(|thd| {
+            thd.start_statement_psi(class, program);
+            let next = self.execute_measured(thd, protocol, rctx, ip);
+            thd.end_statement_psi();
+            next
+        })
+    }
+
+    fn execute_measured(
         &self,
         thd: &mut Thd,
         protocol: &mut Protocol,
@@ -193,8 +233,9 @@ impl SpHead {
     }
 
     fn show_query(&self, thd: &mut Thd, text: Arc<[u8]>) {
-        thd.set_query(Some(text));
         thd.query_id = next_query_id();
+        thd.set_statement_psi_text(&text);
+        thd.set_query(Some(text));
     }
 
     fn command<'a>(&self, thd: &'a mut Thd, protocol: &'a mut Protocol) -> Command<'a> {

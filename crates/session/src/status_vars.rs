@@ -232,6 +232,18 @@ pub fn show_status(thd: &mut Thd, sum: Option<&SessionStatus>) -> Vec<(String, V
     rows
 }
 
+/// The counters that every session has: what `status_by_thread` and the like show.
+pub fn session_counters(of: &SessionStatus) -> Vec<(String, Value)> {
+    let own = COUNTERS.iter().filter_map(|var| match var.source {
+        Source::Session(_) if var.name == "Last_query_cost" => None,
+        Source::Session(get) => Some((var.name.to_string(), Value::Uint(get(of).get()))),
+        _ => None,
+    });
+    let commands = COM_NAMES.iter().zip(&of.com);
+    own.chain(commands.map(|(n, c)| (format!("Com_{n}"), Value::Uint(c.get()))))
+        .collect()
+}
+
 /// MySQL sorts the outer list only: an array such as `Com` stands in it under its own name and keeps its order.
 fn list_name(name: &str) -> String {
     let arrays = ["Com", "Innodb", "Mysqlx", "Performance_schema"];

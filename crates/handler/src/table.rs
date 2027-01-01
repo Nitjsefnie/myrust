@@ -1,6 +1,7 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/table.h, sql/table.cc.
 
+use crate::table_psi::TablePsi;
 use crate::*;
 use errors::HaError;
 use session::{Reported, Thd};
@@ -288,6 +289,8 @@ pub struct Table {
     pub position: Vec<u8>,
     /// The engine has made and opened it; a temporary table is made when it is filled.
     pub created: bool,
+    /// `m_psi`
+    pub psi: TablePsi,
     pub materialized: bool,
     /// The field an INSERT wants numbered (`next_number_field`), and whether the row has a value of its own for it.
     pub next_number_field: Option<u16>,
@@ -345,6 +348,7 @@ impl Table {
             },
             position: Vec::new(),
             created: false,
+            psi: TablePsi::default(),
             materialized: false,
             next_number_field: None,
             autoinc_field_has_explicit_non_null_value: Cell::new(false),
@@ -400,6 +404,7 @@ impl Table {
             });
         }
         table.created = true;
+        table.psi = TablePsi::open(&share);
         table.no_replicate = matches!(
             share.category,
             TableCategory::Log | TableCategory::RplInfo | TableCategory::Gtid

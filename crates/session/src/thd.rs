@@ -276,6 +276,13 @@ pub struct Thd {
     pub tx_read_only: bool,
     /// `lex->sql_command` of the statement that runs.
     pub sql_command: Sqlcom,
+    /// `m_statement_psi`
+    pub statement_psi: crate::StatementPsi,
+    /// `m_transaction_psi`
+    pub transaction_psi: Option<Box<psi::TransactionLocker>>,
+    /// `m_sent_row_count`, `m_examined_row_count`: they only grow.
+    pub sent_row_count: u64,
+    pub examined_row_count: u64,
     /// The variables that the statement has set, for the session tracker of the OK packet, which empties the list.
     pub changed_sysvars: Vec<&'static str>,
     pub check_for_truncated_fields: CheckFields,
@@ -395,6 +402,10 @@ impl Thd {
             rand_seeds: [0; 2],
             tx_isolation: variables.transaction_isolation,
             tx_read_only: variables.transaction_read_only,
+            statement_psi: crate::StatementPsi::default(),
+            transaction_psi: None,
+            sent_row_count: 0,
+            examined_row_count: 0,
             sql_command: Sqlcom::EmptyQuery,
             changed_sysvars: Vec::new(),
             check_for_truncated_fields: CheckFields::Ignore,
@@ -514,6 +525,7 @@ impl Thd {
                 return;
             }
         }
+        psi::log_error(condition.mysql_errno, false);
         if self.strict_error_handler
             && condition.severity == Severity::Warning
             && self.is_strict_error(condition.mysql_errno)
@@ -625,11 +637,13 @@ impl Thd {
 
     /// `THD_STAGE_INFO`; returns the stage before, for those that go back to it.
     pub fn enter_stage(&mut self, stage: Stage) -> Stage {
+        psi::start_stage(stage.class());
         Stage(self.shared.stage.swap(stage.0, Relaxed))
     }
 
     /// `set_proc_info(nullptr)`
     pub fn leave_stage(&mut self) {
+        psi::start_stage(None);
         self.shared.stage.store(Stage::NONE.0, Relaxed);
     }
 

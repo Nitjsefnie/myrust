@@ -192,6 +192,7 @@ impl SqlCmdDml for SqlCmdUpdate {
         r.propagate_nullability(&nest, false);
         r.setup_tables(block)?;
         r.lex.mark_used_columns = MarkColumns::Read;
+        r.lex.want_privilege = session::auth_acls::SELECT_ACL;
         let is_single_table_syntax = !self.multitable;
         if is_single_table_syntax {
             let table = r.lex[block].table_list[0];
