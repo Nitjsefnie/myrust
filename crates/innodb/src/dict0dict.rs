@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::data0data::*;
 use crate::data0type::*;
@@ -486,6 +486,8 @@ pub type dict_table_loader = Box<dyn Fn(table_id_t) -> DbResult<Option<Arc<dict_
 pub struct dict_sys_t {
     tables: RwLock<HashMap<table_id_t, Arc<dict_table_t>>>,
     loader: RwLock<Option<dict_table_loader>>,
+    /// What is known of renamed tables, until they are opened under the new name
+    renamed: Mutex<HashMap<table_id_t, Arc<dict_table_state>>>,
     /// `dict_operation_lock`: purge holds it shared while it works on a row, who drops or renames a table exclusively.
     pub operation_lock: RwLock<()>,
 }
@@ -503,15 +505,29 @@ impl dict_sys_t {
 
     /// `dict_table_add_to_cache`. A newer version of the table takes the place of the old one.
     pub fn add(&self, table: Arc<dict_table_t>) {
+        self.renamed.lock().remove(&table.id);
         self.tables.write().insert(table.id, table);
     }
 
     /// `dict_table_remove_from_cache`
     pub fn remove(&self, id: table_id_t) {
+        self.renamed.lock().remove(&id);
         self.tables.write().remove(&id);
     }
 
+    /// `dict_table_rename_in_cache`: the next one that is made of the table gets its state.
+    pub fn rename(&self, table: &dict_table_t) {
+        self.remove(table.id);
+        self.renamed.lock().insert(table.id, table.state.clone());
+    }
+
+    /// For who makes a table: that of one renamed meanwhile, or a new one
+    pub fn state_of(&self, id: table_id_t) -> Arc<dict_table_state> {
+        self.renamed.lock().get(&id).cloned().unwrap_or_default()
+    }
+
     pub fn clear(&self) {
+        self.renamed.lock().clear();
         self.tables.write().clear();
         *self.loader.write() = None;
     }
@@ -534,6 +550,7 @@ impl dict_sys_t {
             loaded => loaded?,
         };
         let Some(t) = loaded else { return Ok(None) };
+        self.renamed.lock().remove(&id);
         Ok(Some(self.tables.write().entry(id).or_insert(t).clone()))
     }
 }

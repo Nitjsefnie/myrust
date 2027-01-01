@@ -138,6 +138,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     };
     let space = dd_space_id(t).ok_or(bad)?;
     let mut def = dict_table_def {
+        state: dict_sys().state_of(t.se_private_id),
         id: t.se_private_id,
         version: t.se_private_data.get("version").unwrap_or(0),
         name: format!("{}/{}", t.schema_ref, t.name),

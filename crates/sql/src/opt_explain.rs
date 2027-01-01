@@ -22,7 +22,7 @@ use query::{
 use session::thd_manager::THD_MANAGER;
 use session::{Reported, Severity, Sqlcom, Thd};
 use std::sync::atomic::Ordering::Relaxed;
-use strings::{my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
+use strings::{my_charset_bin, my_charset_utf8mb3_general_ci as system_charset_info, my_charset_utf8mb4_0900_ai_ci};
 
 /// `Explain_format` and its options.
 #[derive(Clone)]
@@ -202,7 +202,7 @@ impl SqlCmdExplain {
             r.thd.my_ok(1, 0, b"");
             return Ok(());
         }
-        let utf8 = my_charset_utf8mb4_0900_ai_ci;
+        let utf8 = system_charset_info;
         let column = SendField {
             db_name: b"",
             table_name: b"",
@@ -225,7 +225,7 @@ impl SqlCmdExplain {
 
 fn send(r: &mut Resolver, protocol: &mut Protocol, rows: &[QepRow]) -> Result<(), Reported> {
     use handler::{BINARY_FLAG, FieldType, NOT_NULL_FLAG, UNSIGNED_FLAG};
-    let utf8 = my_charset_utf8mb4_0900_ai_ci;
+    let utf8 = system_charset_info;
     let column = |name, length, field_type, decimals, flags| SendField {
         db_name: b"",
         table_name: b"",

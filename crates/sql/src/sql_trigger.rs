@@ -76,9 +76,8 @@ pub fn triggers_of_events(thd: &mut Thd, share: &TableShare, trg_event_map: u8) 
     Ok(wanted.map(|(_, _, sp)| sp.clone()).collect())
 }
 
-/// `create_full_trigger_definition`
-fn full_definition(thd: &mut Thd, table: &str, trigger: &Trigger) -> Vec<u8> {
-    let caller_mode = std::mem::replace(&mut thd.variables.sql_mode, trigger.sql_mode);
+/// `create_full_trigger_definition`: names stand in the quotes of the session's `sql_mode`.
+fn full_definition(thd: &Thd, table: &str, trigger: &Trigger) -> Vec<u8> {
     let mut out = b"CREATE ".to_vec();
     let items = item::Items::default();
     let mut p = Printer::new(&items, thd, &mut out, 0);
@@ -97,7 +96,6 @@ fn full_definition(thd: &mut Thd, table: &str, trigger: &Trigger) -> Vec<u8> {
     p.identifier(table.as_bytes());
     p.text(" FOR EACH ROW ");
     p.out.extend(&trigger.action_statement);
-    thd.variables.sql_mode = caller_mode;
     out
 }
 
@@ -117,7 +115,10 @@ fn table_triggers(thd: &mut Thd, share: &TableShare) -> Result<Rc<TableTriggers>
     }
     let mut list = Vec::new();
     for trigger in definitions(share) {
+        // It is parsed in the trigger's mode.
+        let caller_mode = std::mem::replace(&mut thd.variables.sql_mode, trigger.sql_mode);
         let source = full_definition(thd, &share.table_name, trigger);
+        thd.variables.sql_mode = caller_mode;
         let definer = (trigger.definer_user.clone(), trigger.definer_host.clone());
         let ctx = creation_ctx(trigger);
         thd.push_diagnostics_area(DiagnosticsArea::default());
@@ -531,4 +532,18 @@ pub fn show_create_trigger(command: Command, name: &SpName) -> Result<(), Report
         ]),
         Some(trigger.created),
     )
+}
+
+#[test]
+fn a_trigger_is_quoted_as_the_session_has_it() {
+    let trigger = Trigger {
+        name: "tr".into(),
+        action_statement: b"SET @a = 1".to_vec(),
+        ..Trigger::default()
+    };
+    let mut thd = Thd::new(1);
+    let text = |thd: &Thd| String::from_utf8(full_definition(thd, "t", &trigger)).unwrap();
+    assert!(text(&thd).contains(" TRIGGER `tr` "));
+    thd.variables.sql_mode |= session::MODE_ANSI_QUOTES;
+    assert!(text(&thd).contains(" TRIGGER \"tr\" "));
 }

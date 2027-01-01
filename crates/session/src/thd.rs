@@ -387,6 +387,8 @@ pub struct Thd {
     pub table_map_for_update: u64,
     /// `m_skip_readonly_check`: the server writes its own tables, whatever `read_only` says.
     pub skip_readonly_check: bool,
+    /// `MYSQL_OPEN_IGNORE_GLOBAL_READ_LOCK`, for the tables of the server itself and the commit
+    pub ignore_global_read_lock: bool,
     /// The `CLIENT_…` flags of the connection; 0 without one.
     pub client_capabilities: u32,
     /// `variables.gtid_next` as the text there says it, but for the end of a transaction with an assigned one.
@@ -533,6 +535,7 @@ impl Thd {
             temp_tables_stmt: 0,
             strict_error_handler: false,
             skip_readonly_check: false,
+            ignore_global_read_lock: false,
             time_zone_used: false,
             query_start_usec_used: false,
             thread_specific_used: false,

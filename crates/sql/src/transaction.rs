@@ -79,7 +79,7 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     let changed = trx.rw_ha_count(all);
     let logs = session_log::logs(thd);
     // What only the log has to write changes no table that others see.
-    if changed > usize::from(logs) && is_real_trans {
+    if changed > usize::from(logs) && is_real_trans && !thd.ignore_global_read_lock {
         // `FLUSH TABLES WITH READ LOCK` keeps commits off.
         let ix = MdlType::IntentionExclusive;
         let request = MdlRequest::new(Namespace::Commit, "", "", ix, MdlDuration::Explicit);

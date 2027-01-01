@@ -115,7 +115,7 @@ pub fn dict_free_trees(table: &dict_table_t) -> DbResult<()> {
 /// `row_rename_table_for_mysql`: the file gets the name of the table.
 pub fn dict_rename_table(table: &dict_table_t, new_name: &str, new_path: &str) -> DbResult<()> {
     let _no_purge = dict_sys().operation_lock.write();
-    dict_sys().remove(table.id);
+    dict_sys().rename(table);
     if table.is_temporary() || fsp_is_shared(table.space) {
         return Ok(());
     }

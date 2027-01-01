@@ -305,8 +305,9 @@ impl Table {
 
     /// The order in which the tables of the dictionary give foreign keys and checks: an object that is changed later has it.
     pub fn sort_constraints(&mut self) {
-        self.foreign_keys.sort_by(|a, b| a.name.cmp(&b.name));
-        self.check_constraints.sort_by(|a, b| a.name.cmp(&b.name));
+        let compare = |a: &str, b: &str| system_charset_info.strcasecmp(a.as_bytes(), b.as_bytes()).cmp(&0);
+        self.foreign_keys.sort_by(|a, b| compare(&a.name, &b.name));
+        self.check_constraints.sort_by(|a, b| compare(&a.name, &b.name));
     }
 
     pub fn get_column(&self, name: &str) -> Option<&Column> {
