@@ -4,7 +4,8 @@
 use error_log::{ERROR_LEVEL, Logged, SYSTEM_LEVEL, log_err};
 use errors::{ER_IB_MSG_INNODB_END_INITIALIZE, ER_IB_MSG_INNODB_START_INITIALIZE, ER_LOG_PRINTF_MSG};
 use ha_innodb::InnobaseHton;
-use mysqld::auth::{Account, AclLookup};
+
+use mysqld::sql_initialize::SystemScript;
 use mysqld::{Server, ServerHooks, mysqld_main};
 use session::GLOBAL;
 use sql::handler::ha_initialize_handlerton;
@@ -40,6 +41,7 @@ impl ServerHooks for Hooks {
         ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
         ha_initialize_handlerton(Arc::new(csv::TinaHton));
         ha_initialize_handlerton(Arc::new(blackhole::BlackholeHton));
+        ha_initialize_handlerton(Arc::new(perfschema::PERFORMANCE_SCHEMA));
         sql::transaction::init();
         let cfg = ha_innodb::innodb_init_params();
         innodb::univ::srv_page_size_set(GLOBAL.innodb_page_size.get() as usize);
@@ -65,6 +67,11 @@ impl ServerHooks for Hooks {
         Ok(())
     }
 
+    fn init_system_views(&self) -> Result<(), Logged> {
+        sql::system_tables::init_non_dd_based_views();
+        Ok(())
+    }
+
     fn clean_up(&self) {
         if mysqld::options::opt_initialize() {
             self.shutdown_innodb();
@@ -76,20 +83,19 @@ impl ServerHooks for Hooks {
             self.shutdown_innodb();
         }
     }
-}
 
-/// Until the tables in `mysql` are there: the one account of `--initialize-insecure`.
-struct RootOnly;
-impl AclLookup for RootOnly {
-    fn find_acl_user(&self, user: &[u8], host: &[u8], _ip: &[u8]) -> Option<Account> {
-        (user == b"root" && host == b"localhost").then(|| Account {
-            user: b"root".to_vec(),
-            host: b"localhost".to_vec(),
-            plugin: "caching_sha2_password".into(),
-            auth_string: Vec::new(),
-            access: u64::MAX,
-            dynamic: Vec::new(),
-        })
+    fn init_grant_tables(&self, no_acl: bool) -> Result<(), Logged> {
+        sql::auth::acl_init(no_acl)
+    }
+
+    fn script(&self, script: SystemScript) -> &'static [u8] {
+        match script {
+            SystemScript::SystemTables => sql::scripts::SYSTEM_TABLES,
+            SystemScript::SystemData => sql::scripts::SYSTEM_DATA,
+            SystemScript::FillHelpTables => sql::scripts::FILL_HELP_TABLES,
+            SystemScript::SystemUsers => sql::scripts::SYSTEM_USERS,
+            SystemScript::SysSchema => sql::scripts::SYS_SCHEMA,
+        }
     }
 }
 
@@ -98,7 +104,6 @@ fn main() {
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {
         dispatcher: Box::new(sql::Sql),
-        accounts: Box::new(RootOnly),
         hooks: Box::new(Hooks::default()),
     };
     std::process::exit(mysqld_main(&args, server));

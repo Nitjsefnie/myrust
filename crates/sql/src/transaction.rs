@@ -298,7 +298,10 @@ pub fn is_disallowed_in_ro_trans(statement: &Statement) -> bool {
         | Statement::DropRoutine { .. }
         | Statement::CreateTrigger(_)
         | Statement::DropTrigger { .. } => true,
-        ddl => crate::sql_cmd_ddl::sql_command(ddl).is_some(),
+        Statement::SetRole { .. } => false,
+        ddl => crate::sql_cmd_ddl::sql_command(ddl)
+            .or_else(|| crate::auth::sql_command(ddl))
+            .is_some(),
     }
 }
 

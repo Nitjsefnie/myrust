@@ -20,6 +20,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth"
+version = "0.0.0"
+dependencies = [
+ "error_log",
+ "errors",
+ "mysys",
+ "parking_lot",
+ "session",
+ "strings",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -296,6 +308,7 @@ dependencies = [
 name = "mysqld"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "blackhole",
  "csv",
  "dd",
@@ -306,6 +319,8 @@ dependencies = [
  "heap",
  "innodb",
  "libc",
+ "mysys",
+ "perfschema",
  "protocol",
  "session",
  "sha2",
@@ -353,6 +368,19 @@ dependencies = [
  "errors",
  "mysys",
  "smallvec 2.0.0",
+ "strings",
+]
+
+[[package]]
+name = "perfschema"
+version = "0.0.0"
+dependencies = [
+ "auth",
+ "errors",
+ "handler",
+ "mysys",
+ "parking_lot",
+ "session",
  "strings",
 ]
 
@@ -449,6 +477,7 @@ checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 name = "sql"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "dd",
  "error_log",
  "errors",
@@ -459,6 +488,7 @@ dependencies = [
  "mysys",
  "parking_lot",
  "parser",
+ "perfschema",
  "protocol",
  "query",
  "session",

@@ -98,6 +98,9 @@ pub fn get_table_category(db: &str, table_name: &str) -> TableCategory {
     if db != dd::bootstrapper::MYSQL_SCHEMA_NAME {
         return TableCategory::User;
     }
+    if system_tables::is_dd_table(db, table_name) {
+        return TableCategory::Dictionary;
+    }
     match table_name.to_ascii_lowercase().as_str() {
         "general_log" | "slow_log" => TableCategory::Log,
         "slave_relay_log_info" | "slave_master_info" | "slave_worker_info" => TableCategory::RplInfo,

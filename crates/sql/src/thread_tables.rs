@@ -82,7 +82,8 @@ pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
         }
         // `ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG`
         note_used_table(resolver.thd, &name, is_write)?;
-        let is_own = system_tables::find(&name.db, &name.table_name).is_some()
+        let is_own = system_tables::is_dd_table(&name.db, &name.table_name)
+            || system_tables::find(&name.db, &name.table_name).is_some()
             || name.db == dd::bootstrapper::INFORMATION_SCHEMA_NAME;
         // LOCK TABLES leaves the server's own tables open to everybody.
         if !is_own && let Some(table) = lock_tables::take(resolver.thd, &name, &alias, is_write, place)? {

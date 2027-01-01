@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/mysqld.cc.
 
 //! The program: options, connections, authentication, commands. What a statement does comes from outside, as a
-//! `protocol::Dispatcher`; the accounts too, as an [`auth::AclLookup`].
+//! `protocol::Dispatcher`; the accounts are in crate `auth`.
 
 pub mod auth;
 mod auto_options;
@@ -16,6 +16,7 @@ pub mod my_getopt;
 mod my_path;
 pub mod options;
 mod rnd;
+mod sha2_password;
 pub mod socket_connection;
 mod sql_bootstrap;
 pub mod sql_initialize;
@@ -43,7 +44,6 @@ use std::sync::{Arc, Mutex};
 /// What the crates above bring.
 pub struct Server {
     pub dispatcher: Box<dyn protocol::Dispatcher>,
-    pub accounts: Box<dyn auth::AclLookup>,
     pub hooks: Box<dyn ServerHooks>,
 }
 
@@ -280,6 +280,8 @@ fn start_and_serve(
         log_err!(INFORMATION_LEVEL, ER_PLUGIN_DISABLED, plugin.name);
     }
     PLUGINS_INITIALIZED.store(true, Relaxed);
+    ::auth::dynamic_privilege_init();
+    sha2_password::init();
     connection::register_status_readers();
     server.hooks.init_server_components(opt_initialize()).map_err(abort)?;
     if !is_specified("server_id") {

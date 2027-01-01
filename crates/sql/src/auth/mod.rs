@@ -1,0 +1,218 @@
+// Copyright (c) 2000, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_parse.cc (the statements about accounts), sql/auth/sql_auth_cache.cc (acl_init, reload_acl_caches),
+// sql/auth/sql_user_table.cc (log_and_commit_acl_ddl).
+
+//! Accounts, privileges and roles: the statements that change them. Crate `auth` has them in memory.
+
+mod sql_grant;
+mod sql_role;
+mod sql_show_user;
+mod sql_user;
+mod sql_user_table;
+
+pub use sql_grant::{sp_grant_privileges, sp_revoke_privileges};
+pub use sql_role::set_role;
+pub use sql_show_user::{privilege_rows, show_create_user, show_grants};
+pub use sql_user::{change_password, send_password_result_set};
+
+use crate::mdl::MdlContext;
+use crate::transaction::*;
+use ::auth::*;
+use error_log::{ERROR_LEVEL, Logged, log_err};
+use errors::*;
+use parser::{LexString, LexUser, Statement};
+use session::auth_acls::*;
+use session::security_ctx::AuthId;
+use session::{Reported, Severity, Sqlcom, Thd};
+use sql_user_table::GrantTables;
+
+/// `acl_init`, `grant_init`: with `no_acl` there are no accounts, until FLUSH PRIVILEGES reads them.
+pub fn acl_init(no_acl: bool) -> Result<(), Logged> {
+    if no_acl {
+        return Ok(());
+    }
+    let mut thd = dd::bootstrapper::new_bootstrap_session(false);
+    let loaded = reload(&mut thd);
+    let text = thd
+        .da()
+        .error()
+        .map(|e| String::from_utf8_lossy(&e.message_text).into_owned());
+    error_log::set_thread_id(0);
+    loaded.map_err(|_| {
+        let text = text.unwrap_or_default();
+        log_err!(ERROR_LEVEL, ER_AUTHCACHE_CANT_OPEN_AND_LOCK_PRIVILEGE_TABLES, &text);
+        Logged
+    })
+}
+
+/// `reload_acl_caches`: FLUSH PRIVILEGES
+pub fn reload(thd: &mut Thd) -> Result<(), Reported> {
+    let mut tables = GrantTables::open(thd, false)?;
+    let loaded = tables.load(thd);
+    let committed = trans_commit_stmt(thd);
+    tables.close(thd);
+    let committed = committed.and_then(|()| trans_commit_implicit(thd));
+    MdlContext::release_transactional_locks(thd);
+    let loaded = loaded?;
+    committed?;
+    install(loaded);
+    plugins::forget_password(None);
+    Ok(())
+}
+
+/// `lex->sql_command` of a statement that [`execute`] runs
+pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
+    use parser::GrantStatement::*;
+    Some(match statement {
+        Statement::CreateUser(_) => Sqlcom::CreateUser,
+        Statement::AlterUser(_) => Sqlcom::AlterUser,
+        Statement::DropUser { .. } => Sqlcom::DropUser,
+        Statement::RenameUser(_) => Sqlcom::RenameUser,
+        Statement::CreateRole { .. } => Sqlcom::CreateRole,
+        Statement::DropRole { .. } => Sqlcom::DropRole,
+        Statement::SetRole { .. } => Sqlcom::SetRole,
+        Statement::AlterUserDefaultRole { .. } => Sqlcom::AlterUserDefaultRole,
+        Statement::Grant(grant) => match **grant {
+            GrantRoles { .. } => Sqlcom::GrantRole,
+            RevokeRoles { .. } => Sqlcom::RevokeRole,
+            Grant { .. } | GrantProxy { .. } => Sqlcom::Grant,
+            Revoke { .. } | RevokeProxy { .. } => Sqlcom::Revoke,
+            RevokeAll { .. } => Sqlcom::RevokeAll,
+        },
+        _ => return None,
+    })
+}
+
+/// Runs the statement. What it answers with, if not with an OK, is a result: the passwords that it has made up.
+pub fn execute(command: crate::sql_parse::Command, statement: Statement) -> Result<(), Reported> {
+    let crate::sql_parse::Command { thd, protocol, .. } = command;
+    let made_up = match statement {
+        Statement::CreateUser(stmt) => sql_user::create_user(thd, *stmt)?,
+        Statement::AlterUser(stmt) => sql_user::alter_user(thd, *stmt)?,
+        Statement::DropUser { drop_if_exists, users } => sql_user::drop_user(thd, &users, drop_if_exists, false)?,
+        Statement::RenameUser(pairs) => sql_user::rename_user(thd, &pairs)?,
+        Statement::CreateRole { if_not_exists, roles } => sql_user::create_role(thd, roles, if_not_exists)?,
+        Statement::DropRole { ignore_errors, roles } => sql_user::drop_user(thd, &roles, ignore_errors, true)?,
+        Statement::SetRole { role_type, roles } => return set_role(thd, role_type, &roles),
+        Statement::AlterUserDefaultRole {
+            if_exists,
+            users,
+            roles,
+            role_type,
+        } => sql_role::alter_default_role(thd, if_exists, &users, &roles, role_type)?,
+        Statement::Grant(grant) => sql_grant::execute(thd, *grant)?,
+        _ => unreachable!("`sql_command` knows only the ones above"),
+    };
+    if made_up.is_empty() {
+        thd.my_ok(0, 0, b"");
+        return Ok(());
+    }
+    sql_user::send_password_result_set(thd, protocol, &made_up)
+}
+
+/// A password that the server has made up: the account, the password.
+type MadeUp = Vec<(AuthId, Vec<u8>)>;
+
+/// `get_current_user`: the account that is named, or that of the session.
+pub fn account_of(thd: &Thd, user: &LexUser) -> AuthId {
+    let bytes = |s: &Option<LexString>| s.as_ref().map(|s| s.to_vec()).unwrap_or_default();
+    match user.is_current_user() {
+        true => thd.security_ctx.priv_id(),
+        false => AuthId::new(bytes(&user.user), bytes(&user.host)),
+    }
+}
+
+/// `log_user`: `'user'@'host'`, with a reason in brackets, behind those before it.
+fn log_user(thd: &Thd, out: &mut Vec<u8>, id: &AuthId, reason: Option<&str>) {
+    if !out.is_empty() {
+        out.push(b',');
+    }
+    append_account(thd, out, id);
+    if let Some(reason) = reason {
+        out.extend(format!(" ({reason})").bytes());
+    }
+}
+
+/// `'user'@'host'`, as `append_query_string` writes texts
+fn append_account(thd: &Thd, out: &mut Vec<u8>, id: &AuthId) {
+    for (i, name) in [&id.user, &id.host].into_iter().enumerate() {
+        out.extend(if i == 0 { &b"'"[..] } else { b"@'" });
+        match thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES != 0 {
+            true => name.iter().for_each(|&c| {
+                out.extend(if c == b'\'' {
+                    &b"''"[..]
+                } else {
+                    std::slice::from_ref(&c)
+                })
+            }),
+            false => handler::append_unescaped(out, name),
+        }
+        out.push(b'\'');
+    }
+}
+
+/// `check_access(privilege, "mysql")` or CREATE USER, which every statement about accounts asks for.
+fn may_change_accounts(thd: &mut Thd, on_mysql: u64) -> Result<(), Reported> {
+    if may_access(thd, on_mysql, CheckDb::Name(b"mysql"), true).is_some() {
+        return Ok(());
+    }
+    check_global_access(thd, CREATE_USER_ACL)
+}
+
+/// `check_system_user_privilege`: an account with SYSTEM_USER is changed only by who has it, too.
+fn check_system_user_privilege(thd: &mut Thd, acl: &AclCaches, ids: &[AuthId]) -> Result<(), Reported> {
+    ids.iter()
+        .try_for_each(|id| can_operate_with(thd, acl, id, "SYSTEM_USER", false))
+}
+
+/// The frame of every statement that changes the tables: they are opened, `work` changes them and what is in memory, and both stay or both
+/// go (`log_and_commit_acl_ddl`).
+fn with_grant_tables<T>(
+    thd: &mut Thd,
+    work: impl FnOnce(&mut Thd, &mut GrantTables, &mut AclCaches) -> Result<T, Reported>,
+) -> Result<T, Reported> {
+    let mut tables = GrantTables::open(thd, true)?;
+    let mut acl = acl_write();
+    let result = work(thd, &mut tables, &mut acl);
+    drop(acl);
+    let result = result.and_then(|done| {
+        thd.check_error()?;
+        trans_commit_stmt(thd)?;
+        Ok(done)
+    });
+    if result.is_err() {
+        trans_rollback_stmt(thd);
+    }
+    tables.close(thd);
+    let result = result.and_then(|done| trans_commit_implicit(thd).map(|()| done));
+    if result.is_err() {
+        let _ = trans_rollback_implicit(thd);
+        // The error is told already; that of reading them again would be a second one.
+        thd.push_internal_handler(Box::new(crate::error_handler::Silence));
+        let _ = reload(thd);
+        thd.pop_internal_handler();
+    }
+    result
+}
+
+/// `report_missing_user_grant_message`: REVOKE IF EXISTS and IGNORE UNKNOWN USER make a warning of it.
+fn missing_grant(
+    thd: &mut Thd,
+    options: parser::RevokeOptions,
+    user_exists: bool,
+    id: &AuthId,
+    object: Option<&[u8]>,
+    code: u32,
+) -> Result<(), Reported> {
+    if !user_exists && options.ignore_unknown_user {
+        thd.push_warning(Severity::Warning, ER_USER_DOES_NOT_EXIST, &[(&id.user).into()]);
+        return Ok(());
+    }
+    let mut args: Vec<errors::Arg> = vec![(&id.user).into(), (&id.host).into()];
+    args.extend(object.map(errors::Arg::from));
+    if user_exists && options.if_exists {
+        thd.push_warning(Severity::Warning, code, &args);
+        return Ok(());
+    }
+    Err(thd.my_error(code, &args))
+}

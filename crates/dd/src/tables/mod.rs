@@ -11,6 +11,9 @@ use crate::properties::Properties;
 pub use definitions::TABLES;
 use session::GLOBAL;
 
+/// The statements that make the views of `information_schema` on these tables
+pub const SYSTEM_VIEWS: &str = include_str!("../definitions/system_views.sql");
+
 /// `System_tables::Types`, of the tables made here
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableType {

@@ -1,7 +1,7 @@
 // Copyright (c) 2014, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/dd/.
 
-//! The data dictionary: its objects, their serialized form, and what keeps them.
+//! The data dictionary.
 
 pub mod bootstrapper;
 pub mod cache;
@@ -10,7 +10,6 @@ pub mod dd_table;
 pub mod dd_table_share;
 pub mod object_id;
 pub mod properties;
-pub mod raw;
 pub mod raw_table;
 pub mod rj;
 pub mod sdi;

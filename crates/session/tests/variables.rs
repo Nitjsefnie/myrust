@@ -405,17 +405,15 @@ fn global_values_scopes_and_privileges() {
     );
     assert_eq!(thd.variables.lock_wait_timeout, 77);
     // As an account without a privilege.
-    thd.security_ctx = SecurityContext {
-        skip_grants: false,
-        master_access: 0,
-        ..Default::default()
-    };
+    thd.security_ctx = SecurityContext::nobody();
     assert_eq!(
         set(&mut thd, VarType::Global, "lock_wait_timeout", SetValue::Default),
         1227
     );
     assert_eq!(set(&mut thd, VarType::Session, "sql_log_bin", SetValue::Int(0)), 1227);
-    thd.security_ctx.dynamic = vec!["SYSTEM_VARIABLES_ADMIN".into()];
+    let mut map = session::security_ctx::AclMap::default();
+    map.dynamic_privileges.insert("SYSTEM_VARIABLES_ADMIN".into(), false);
+    thd.security_ctx.acl_map = Some(std::sync::Arc::new(map));
     assert_eq!(
         set(&mut thd, VarType::Global, "lock_wait_timeout", SetValue::Default),
         0

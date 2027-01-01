@@ -1,32 +1,101 @@
 // Copyright (c) 2015, 2026, Oracle and/or its affiliates.
 
-//! The engine of the tables that the server computes. The rows are made when a statement reads the table, and those of the dictionary are
-//! kept until it changes. Every key is an order of the rows, found when it is first asked for.
+//! The engine of the tables that the server computes. The rows are made when a statement reads the table. Every key is an order of the
+//! rows, found when it is first asked for.
 
-use dd::raw::{self, Value};
-use errors::HaError;
+use errors::{ER_NOT_SUPPORTED_YET, HaError};
 use handler::*;
 use mysys::tztime::TimeZone;
-use parking_lot::Mutex;
+use parking_lot::RwLock;
 use session::{CheckFields, Reported, Thd};
 use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, OnceLock};
 use strings::{my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
 
-#[derive(Debug, Default)]
-pub struct ComputedHton;
+/// The value of a column.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Uint(u64),
+    Int(i64),
+    Double(f64),
+    /// Of an ENUM the name.
+    Text(Vec<u8>),
+    /// Seconds since 1970, for a DATETIME in UTC.
+    Datetime(i64),
+    /// Microseconds since 1970, for a TIMESTAMP with a fraction.
+    Micros(u64),
+}
+
+pub type Row = Vec<Value>;
+
+pub fn text(s: impl AsRef<[u8]>) -> Value {
+    Value::Text(s.as_ref().to_vec())
+}
+
+/// What a table shows, and what may be done to it. A statement is told of an error.
+#[derive(Clone, Copy)]
+pub struct StateTable {
+    pub rows: fn(&mut Thd) -> Result<Vec<Row>, Reported>,
+    /// TRUNCATE
+    pub truncate: Option<fn(&mut Thd) -> Result<(), Reported>>,
+    /// UPDATE of a row: the values of its columns before and after. Gives whether they may be so.
+    pub update: Option<fn(&mut Thd, &TableShare, &Record, &Record) -> HaResult<()>>,
+}
+
+impl StateTable {
+    pub const fn readonly(rows: fn(&mut Thd) -> Result<Vec<Row>, Reported>) -> StateTable {
+        StateTable {
+            rows,
+            truncate: None,
+            update: None,
+        }
+    }
+}
+
+static TABLES: RwLock<Option<HashMap<&'static str, StateTable>>> = RwLock::new(None);
+
+/// A crate says how a table of its is filled: those of `information_schema` have names in upper case, those of `performance_schema` in lower.
+pub fn register(name: &'static str, table: StateTable) {
+    TABLES.write().get_or_insert_default().insert(name, table);
+}
+
+fn find(name: &str) -> Option<StateTable> {
+    TABLES.read().as_ref()?.get(name).copied()
+}
+
+#[derive(Debug)]
+pub struct ComputedHton {
+    name: &'static str,
+    comment: &'static str,
+    db_type: u8,
+    flags: u32,
+}
+
+/// The engine of `performance_schema`
+pub const PERFORMANCE_SCHEMA: ComputedHton = ComputedHton {
+    name: "PERFORMANCE_SCHEMA",
+    comment: "Performance Schema",
+    // DB_TYPE_PERFORMANCE_SCHEMA
+    db_type: 28,
+    flags: HTON_ALTER_NOT_SUPPORTED | HTON_TEMPORARY_NOT_SUPPORTED | HTON_NO_PARTITION,
+};
+
+/// That of the tables of `information_schema` that are no views; nobody sees it.
+pub const INFORMATION_SCHEMA: ComputedHton = ComputedHton {
+    name: "COMPUTED",
+    comment: "Tables that the server computes",
+    db_type: 0,
+    flags: HTON_HIDDEN | HTON_NOT_USER_SELECTABLE | HTON_ALTER_NOT_SUPPORTED | HTON_TEMPORARY_NOT_SUPPORTED,
+};
 
 /// The rows of a table, and their order by each key.
 struct Contents {
     rows: Vec<Record>,
     orders: Vec<OnceLock<Vec<u32>>>,
 }
-
-/// The rows of the dictionary's tables, with the version of the dictionary that they are from.
-type Kept = HashMap<String, (u64, Arc<Contents>)>;
-static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
 
 #[derive(Default)]
 struct ComputedHandler {
@@ -36,10 +105,6 @@ struct ComputedHandler {
     started: bool,
     row: usize,
     stats: HaStatistics,
-}
-
-fn internal(_: Reported) -> HaError {
-    HaError::GENERIC
 }
 
 /// Stores a value as the field has it.
@@ -62,6 +127,9 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, value: Value) {
         Value::Int(v) => {
             let _ = field.store_int(thd, row, v, false);
         }
+        Value::Double(v) => {
+            let _ = field.store_real(thd, row, v);
+        }
         Value::Text(text) => {
             let is_binary = field.charset == my_charset_bin && field.field_type() != FieldType::Json;
             let cs = if is_binary {
@@ -70,20 +138,6 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, value: Value) {
                 my_charset_utf8mb4_0900_ai_ci
             };
             let _ = field.store_str(thd, row, &text, cs);
-        }
-        Value::Timestamp(number) => {
-            let part = |divisor: u64, modulus: u64| (number / divisor % modulus) as u32;
-            let time = mysys::my_time::MysqlTime {
-                year: part(10_000_000_000, 10_000),
-                month: part(100_000_000, 100),
-                day: part(1_000_000, 100),
-                hour: part(10_000, 100),
-                minute: part(100, 100),
-                second: part(1, 100),
-                time_type: mysys::my_time::TimestampType::Datetime,
-                ..Default::default()
-            };
-            seconds(row, TimeZone::Utc.TIME_to_gmt_sec(&time).0 as u32);
         }
         Value::Micros(v) => {
             seconds(row, (v / 1_000_000) as u32);
@@ -98,7 +152,7 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, value: Value) {
 }
 
 impl Contents {
-    fn new(thd: &mut Thd, share: &TableShare, rows: Vec<raw::Row>) -> Contents {
+    fn new(thd: &mut Thd, share: &TableShare, rows: Vec<Row>) -> Contents {
         let saved = std::mem::replace(&mut thd.check_for_truncated_fields, CheckFields::Ignore);
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
@@ -145,26 +199,13 @@ impl ComputedHandler {
             return Ok(contents.clone());
         }
         let share = cx.share;
-        let is_dictionary = share.db == dd::bootstrapper::MYSQL_SCHEMA_NAME;
-        let version = dd::cache::version();
-        // What the session has changed itself is not for others.
-        let may_keep = is_dictionary && !dd::DictionaryClient::has_modified_objects(cx.thd);
-        if may_keep
-            && let Some((of, contents)) = KEPT.lock().get(&share.table_name)
-            && *of == version
-        {
-            self.contents = Some(contents.clone());
-            return Ok(contents.clone());
-        }
-        let rows = match is_dictionary {
-            true => raw::rows(cx.thd, &share.table_name).map_err(internal)?,
-            false => super::state::rows(cx.thd, &share.table_name),
+        let Some(table) = find(&share.table_name) else {
+            let name = format!("{}.{}", share.db, share.table_name);
+            cx.thd.my_error(ER_NOT_SUPPORTED_YET, &[(&name).into()]);
+            return Err(HaError::GENERIC);
         };
-        let contents = Arc::new(Contents::new(cx.thd, share, rows.ok_or(HaError::NO_SUCH_TABLE)?));
-        if may_keep {
-            KEPT.lock()
-                .insert(share.table_name.clone(), (version, contents.clone()));
-        }
+        let rows = (table.rows)(cx.thd).map_err(|_| HaError::GENERIC)?;
+        let contents = Arc::new(Contents::new(cx.thd, share, rows));
         self.contents = Some(contents.clone());
         Ok(contents)
     }
@@ -192,6 +233,12 @@ impl Handler for ComputedHandler {
             | HA_NULL_IN_KEY
             | HA_CAN_INDEX_BLOBS
             | HA_STATS_RECORDS_IS_EXACT
+    }
+    fn get_default_index_algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::Hash
+    }
+    fn is_index_algorithm_supported(&self, algorithm: KeyAlgorithm) -> bool {
+        algorithm == KeyAlgorithm::Hash
     }
     fn index_flags(&self, _: &TableShare, _: u32, _: u32, _: bool) -> IndexFlags {
         HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE | HA_KEY_SCAN_NOT_ROR
@@ -282,6 +329,18 @@ impl Handler for ComputedHandler {
         let last = self.contents(cx)?.rows.len().checked_sub(1);
         self.give(cx, buf, last)
     }
+    fn update_row(&mut self, cx: &mut HaContext, old: &Record, new: &mut Record) -> HaResult<()> {
+        let update = find(&cx.share.table_name).and_then(|t| t.update);
+        update.map_or(Err(HaError::WRONG_COMMAND), |update| update(cx.thd, cx.share, old, new))
+    }
+    fn delete_all_rows(&mut self, cx: &mut HaContext) -> HaResult<()> {
+        let truncate = find(&cx.share.table_name).and_then(|t| t.truncate);
+        let truncate = truncate.ok_or(HaError::WRONG_COMMAND)?;
+        truncate(cx.thd).map_err(|_| HaError::GENERIC)
+    }
+    fn truncate(&mut self, cx: &mut HaContext, _: &mut dyn Any) -> HaResult<()> {
+        self.delete_all_rows(cx)
+    }
     fn records_in_range(&mut self, cx: &mut HaContext, idx: u32, min: Option<KeyRange>, max: Option<KeyRange>) -> u64 {
         let Ok(contents) = self.contents(cx) else {
             return HA_POS_ERROR;
@@ -319,32 +378,34 @@ impl Handler for ComputedHandler {
 
 impl Handlerton for ComputedHton {
     fn name(&self) -> &'static str {
-        "COMPUTED"
+        self.name
     }
     fn comment(&self) -> &'static str {
-        "Tables that the server computes"
+        self.comment
     }
     fn db_type(&self) -> u8 {
-        0
+        self.db_type
     }
     fn flags(&self) -> u32 {
-        HTON_HIDDEN | HTON_NOT_USER_SELECTABLE | HTON_ALTER_NOT_SUPPORTED | HTON_TEMPORARY_NOT_SUPPORTED
+        self.flags
     }
     fn create_handler(&self, _: bool) -> Box<dyn Handler> {
         Box::new(ComputedHandler::default())
     }
+    /// Only the tables that there are can be made, and nothing has to be done for them.
     fn create_table(
         &self,
         _: &mut Thd,
         _: &str,
-        _: &Arc<TableShare>,
+        share: &Arc<TableShare>,
         _: &HaCreateInfo,
         _: &mut dyn Any,
     ) -> HaResult<()> {
-        Err(HaError::WRONG_COMMAND)
+        let is_known = crate::pfs_tables().any(|t| share.table_name.eq_ignore_ascii_case(t.name));
+        if is_known { Ok(()) } else { Err(HaError::WRONG_COMMAND) }
     }
     fn delete_table(&self, _: &mut Thd, _: &str, _: &dyn Any) -> HaResult<()> {
-        Err(HaError::WRONG_COMMAND)
+        Ok(())
     }
     fn rename_table(&self, _: &mut Thd, _: &str, _: &str, _: &dyn Any, _: &mut dyn Any) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)

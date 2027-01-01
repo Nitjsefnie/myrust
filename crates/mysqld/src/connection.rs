@@ -187,11 +187,7 @@ fn check_connection(
     peer: Peer,
     server: &Server,
 ) -> Result<Option<CompressContext>, session::Reported> {
-    thd.security_ctx = SecurityContext {
-        master_access: 0,
-        skip_grants: false,
-        ..SecurityContext::default()
-    };
+    thd.security_ctx = SecurityContext::nobody();
     match peer {
         None => thd.security_ctx.host = b"localhost".to_vec(),
         Some(Err(_)) => {

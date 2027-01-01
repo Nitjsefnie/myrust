@@ -6,6 +6,7 @@
 //! [`Sql`] is the `protocol::Dispatcher` of the server. A statement is parsed, its command is found by its tree, and each command has its
 //! function in the module named after MySQL's file.
 
+pub mod auth;
 mod dd_sql_view;
 mod error_handler;
 pub mod handler;
@@ -13,6 +14,7 @@ pub mod lock;
 mod lock_tables;
 pub mod mdl;
 mod opt_explain;
+pub mod scripts;
 mod select_into;
 mod set_var;
 pub mod sql_alter;

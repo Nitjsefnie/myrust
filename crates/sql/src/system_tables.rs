@@ -1,10 +1,10 @@
 // Copyright (c) 2014, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/dd/impl/bootstrap/bootstrapper.cc (create_tables, create_system_views), sql/sql_show.cc (schema_tables).
+// Ported from MySQL 9.7.4, sql/dd/impl/bootstrap/bootstrapper.cc (create_system_views), sql/dd/info_schema/metadata.cc (store_in_dd),
+// sql/dd/performance_schema/init.cc.
 
-//! The tables that the server computes when somebody reads them: those of the dictionary, as long as it lies in files, and those of
-//! `information_schema` and `performance_schema` that show the state of the server. Their definitions are statements.
+//! What the server itself puts into the dictionary when it initializes: the views of `information_schema`, and the tables of it and of
+//! `performance_schema` that are computed when somebody reads them (crate `perfschema`).
 
-mod engine;
 mod functions;
 pub mod state;
 
@@ -12,35 +12,48 @@ pub use functions::TableStatistics;
 
 use crate::sql_table::definition_of;
 use crate::sql_view::create_system_view;
-use dd::bootstrapper::{MYSQL_SCHEMA_NAME, new_bootstrap_session};
+use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, MYSQL_SCHEMA_NAME, new_bootstrap_session};
+use dd::properties::Properties;
+use dd::utils::my_time_t_to_ull_datetime;
+use dd::{DictionaryClient, dd_table};
 use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
 use errors::ER_LOG_PRINTF_MSG;
-use handler::Handlerton;
-use session::{GLOBAL, Thd};
+use handler::{FieldType, Handlerton};
+use perfschema::{StFieldInfo, StSchemaTable, schema_tables};
+use session::{GLOBAL, Reported, Thd};
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
+use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
-/// The database and the name of a table, as statements have it: in `information_schema` names are in upper case.
-type Tables = HashMap<(String, String), Definition>;
-
-/// A table's statement, read when somebody asks for the table first: most servers never need most of them.
+/// A table of `information_schema` that is no view, with its description, made when somebody asks for the table first: most servers
+/// never need most of them.
 struct Definition {
-    statement: String,
+    schema_table: StSchemaTable,
     table: OnceLock<Option<Arc<dd::Table>>>,
 }
 
-static TABLES: OnceLock<Tables> = OnceLock::new();
+static TABLES: LazyLock<HashMap<&'static str, Definition>> = LazyLock::new(|| {
+    let definition = |schema_table: StSchemaTable| {
+        let table = OnceLock::new();
+        (schema_table.table_name, Definition { schema_table, table })
+    };
+    schema_tables().into_iter().map(definition).collect()
+});
 
-/// The definition of a table that is computed.
+/// The description of a table of `information_schema` that is computed. Its name is in upper case.
 pub fn find(db: &str, table_name: &str) -> Option<Arc<dd::Table>> {
-    let definition = TABLES.get()?.get(&(db.into(), table_name.into()))?;
-    definition.table.get_or_init(|| define(&definition.statement)).clone()
+    if db != INFORMATION_SCHEMA_NAME {
+        return None;
+    }
+    let definition = TABLES.get(table_name)?;
+    let define = || define(&definition.schema_table.get_ddl());
+    definition.table.get_or_init(define).clone()
 }
 
 fn define(statement: &str) -> Option<Arc<dd::Table>> {
     let caller = error_log::set_thread_id(0);
     let mut thd = new_bootstrap_session(false);
-    let hton: Arc<dyn Handlerton> = Arc::new(engine::ComputedHton);
+    let hton: Arc<dyn Handlerton> = Arc::new(perfschema::INFORMATION_SCHEMA);
     let table = definition_of(&mut thd, statement, &hton);
     if table.is_err() {
         let text = thd.da().error().map(|e| e.message_text.clone()).unwrap_or_default();
@@ -52,10 +65,7 @@ fn define(statement: &str) -> Option<Arc<dd::Table>> {
 
 /// `Dictionary::is_dd_table_name`
 pub fn is_dd_table(db: &str, table_name: &str) -> bool {
-    db == MYSQL_SCHEMA_NAME
-        && TABLES
-            .get()
-            .is_some_and(|t| t.contains_key(&(db.into(), table_name.into())))
+    db == MYSQL_SCHEMA_NAME && dd::tables::find_table(table_name).is_some()
 }
 
 /// The statements of a file of definitions, with the names' collation for `lower_case_table_names`.
@@ -66,69 +76,147 @@ fn statements(text: &str) -> impl Iterator<Item = String> {
         true => ("", " COLLATE utf8mb4_bin"),
         false => (" COLLATE utf8mb3_tolower_ci", " COLLATE utf8mb4_0900_as_ci"),
     };
-    let modes: Vec<String> = session::sys_var_names::SQL_MODE_NAMES
-        .iter()
-        .map(|name| format!("'{name}'"))
-        .collect();
-    let sql_mode = format!("sql_mode SET({}) NOT NULL", modes.join(","));
     text.split("\n\n").map(move |statement| {
         statement
             .replace("{fs_collation}", of_names)
             .replace("{fs_utf8mb4}", fs_utf8mb4)
             .replace("{fs}", fs)
-            .replace("{sql_mode}", &sql_mode)
     })
 }
 
-/// Finds the definitions; with `initialize` the views of `information_schema` are made, too, which stay in the dictionary.
+/// With `initialize` the tables and views are made, which stay in the dictionary.
 pub fn init(initialize: bool) {
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(functions::make);
-    handler::ha_install_engine(Arc::new(engine::ComputedHton));
-    let _ = TABLES.set(tables());
+    handler::ha_install_engine(Arc::new(perfschema::INFORMATION_SCHEMA));
+    perfschema::init();
+    state::init();
     if initialize {
-        create_system_views(&mut new_bootstrap_session(true));
-        error_log::set_thread_id(0);
+        create_pfs_tables();
+        store_schema_tables();
+        create_system_views(false);
     }
 }
 
-fn tables() -> Tables {
-    let of_dictionary = statements(dd::raw::TABLES)
-        .filter(|s| s.starts_with("CREATE"))
-        .map(|s| {
-            // Foreign keys between them need no check: nobody writes them.
-            let kept: Vec<&str> = s
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("FOREIGN KEY"))
-                .collect();
-            kept.join("\n").replace(",\n) ", "\n) ") + "DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_bin"
-        });
-    let all = of_dictionary.chain(state::DEFINITIONS.iter().map(|s| s.to_string()));
-    let named = all.map(|statement| {
-        let name = statement.split(' ').nth(2).and_then(|name| name.split_once('.'));
-        let (db, name) = name.expect("CREATE TABLE db.name");
-        let key = (db.to_owned(), name.to_owned());
-        let table = OnceLock::new();
-        (key, Definition { statement, table })
-    });
-    named.collect()
+fn log_error(thd: &mut Thd, name: &str) {
+    let text = thd.da().error().map(|e| e.message_text.clone()).unwrap_or_default();
+    let text = format!("{name}: {}", String::from_utf8_lossy(&text));
+    log_err!(ERROR_LEVEL, ER_LOG_PRINTF_MSG, &text[..]);
 }
 
+/// `create_pfs_schema`, `initialize_pfs`
+fn create_pfs_tables() {
+    let mut thd = new_bootstrap_session(true);
+    for table in perfschema::pfs_tables() {
+        if crate::execute_query(&mut thd, &table.get_ddl()).is_err() {
+            log_error(&mut thd, table.name);
+        }
+    }
+    error_log::set_thread_id(0);
+}
+
+/// `store_in_dd`: the tables of `information_schema` that are no views are kept as views without a text.
+fn store_schema_tables() {
+    let mut thd = new_bootstrap_session(true);
+    let stored = store_in_dd(&mut thd);
+    let stored = stored.and_then(|()| DictionaryClient::commit_modified_objects(&mut thd));
+    if stored.is_err() {
+        log_error(&mut thd, INFORMATION_SCHEMA_NAME);
+    }
+    error_log::set_thread_id(0);
+}
+
+fn store_in_dd(thd: &mut Thd) -> Result<(), Reported> {
+    let schema = DictionaryClient::acquire_schema(thd, INFORMATION_SCHEMA_NAME)?.expect("every server has it");
+    let collation_id = system_charset_info.number.into();
+    let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
+    for table in TABLES.values().map(|d| &d.schema_table).filter(|t| !t.hidden) {
+        let mut options = Properties::default();
+        match table.table_name.starts_with("INNODB_") {
+            // PLUGIN_VERSION_STRING: that of InnoDB is the server's.
+            true => options.set("plugin_version", 9 << 8 | 7),
+            false => options.set_bool("server_i_s_table", true),
+        }
+        let columns = table.fields_info.iter().zip(1..);
+        let view = dd::View {
+            name: table.table_name.into(),
+            type_: dd::EnumTableType::SystemView,
+            schema_id: schema.id,
+            schema_ref: schema.name.clone(),
+            created: now,
+            last_altered: now,
+            options,
+            client_collation_id: schema.default_collation_id,
+            connection_collation_id: schema.default_collation_id,
+            columns: columns
+                .map(|(field, ordinal_position)| dd::Column {
+                    name: field.field_name.into(),
+                    type_: dd_table::get_new_field_type(field.field_type),
+                    ordinal_position,
+                    char_length: field.field_length.into(),
+                    is_nullable: field.maybe_null,
+                    is_unsigned: field.is_unsigned,
+                    collation_id,
+                    column_type_utf8: sql_type_of(field),
+                    default_value_utf8_null: false,
+                    ..dd::Column::default()
+                })
+                .collect(),
+            ..dd::View::default()
+        };
+        DictionaryClient::store(thd, Arc::new(view))?;
+    }
+    Ok(())
+}
+
+/// `get_sql_type_by_field_info`
+fn sql_type_of(field: &StFieldInfo) -> String {
+    let length = field.field_length;
+    let kind = match field.field_type {
+        FieldType::Tiny => "tinyint(1)".into(),
+        FieldType::Long => "int".into(),
+        FieldType::Longlong => "bigint".into(),
+        FieldType::Float => format!("float({length},0)"),
+        FieldType::Decimal => format!("decimal({length},0)"),
+        FieldType::Datetime => "datetime".into(),
+        FieldType::Blob => "text".into(),
+        _ => format!("varchar({length})"),
+    };
+    kind + if field.is_unsigned { " unsigned" } else { "" }
+}
+
+/// `DD_INITIALIZE_NON_DD_BASED_SYSTEM_VIEWS`: the views that read the tables of accounts, when these are there
+pub fn init_non_dd_based_views() {
+    create_system_views(true);
+}
+
+const NON_DD_BASED: [&str; 7] = [
+    "ENABLED_ROLES",
+    "APPLICABLE_ROLES",
+    "ADMINISTRABLE_ROLE_AUTHORIZATIONS",
+    "ROLE_COLUMN_GRANTS",
+    "ROLE_ROUTINE_GRANTS",
+    "ROLE_TABLE_GRANTS",
+    "USER_ATTRIBUTES",
+];
+
 /// `create_system_views`. A view that asks for something that is not ported is told of in the log.
-fn create_system_views(thd: &mut Thd) {
-    for statement in statements(dd::raw::SYSTEM_VIEWS) {
-        if create_system_view(thd, &statement).is_err() {
+fn create_system_views(non_dd_based: bool) {
+    let mut thd = new_bootstrap_session(true);
+    for statement in statements(dd::tables::SYSTEM_VIEWS) {
+        let name = statement.split("VIEW information_schema.").nth(1);
+        let name = name.and_then(|s| s.split(' ').next()).unwrap_or_default();
+        if NON_DD_BASED.contains(&name) != non_dd_based {
+            continue;
+        }
+        if create_system_view(&mut thd, &statement).is_err() {
             let text = thd.da().error().map(|e| e.message_text.clone()).unwrap_or_default();
-            let name = statement
-                .split("VIEW ")
-                .nth(1)
-                .and_then(|s| s.split(' ').next())
-                .unwrap_or_default();
             let text = format!("{name}: {}", String::from_utf8_lossy(&text));
             log_err!(WARNING_LEVEL, ER_LOG_PRINTF_MSG, &text[..]);
         }
         thd.da().reset_status();
         thd.da().reset_conditions();
     }
+    error_log::set_thread_id(0);
 }
 
 #[cfg(test)]
@@ -137,9 +225,9 @@ mod tests {
 
     #[test]
     fn every_definition_can_be_read() {
-        for ((db, name), definition) in tables() {
-            let table = define(&definition.statement).unwrap_or_else(|| panic!("{db}.{name}"));
-            assert_eq!(table.name, name);
+        for (name, definition) in TABLES.iter() {
+            let table = define(&definition.schema_table.get_ddl()).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(table.name, *name);
         }
     }
 }

@@ -32,6 +32,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `gis` | `sql/gis/` | geometries and reference systems |
 | `parser` | `sql/sql_yacc.yy`, `sql/sql_lex.cc` (the scanner), `sql/lex.h`, `sql/parse_tree_*.h` | text to parse tree (`PT_*`), no knowledge of tables or sessions |
 | `session` | `sql/sql_class.h`, `sql/sql_error.cc`, `sql/sys_vars.cc`, `sql/tztime.cc` | `Thd`, diagnostics area, system and status variables, time zones |
+| `auth` | `sql/auth/sql_auth_cache.cc`, `sql/auth/sql_authorization.cc` (the checks), `sql/auth/roles.cc` | accounts, privileges and roles in memory, and the checks that `query`, `item` and `sql` ask |
 | `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h`, `sql/sql_tmp_table.cc` | `Field`, the record format, temporary tables without their items, `TableShare`, `Table`, the traits a storage engine implements |
 | `filesort` | `sql/filesort.cc`, `sql/uniques.cc` | sorting rows and collecting row positions, in memory and with files; who sorts gives the values |
 | `protocol` | `sql/protocol_classic.cc`, `sql-common/net_serv.cc` | packets, result sets, and the trait `Dispatcher`, through which the program hands a statement to the crates above |
@@ -41,7 +42,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `sql` | the other files of `sql/` | statements: DDL, DML, SHOW, stored programs, accounts, prepared statements, locks on names (MDL) |
 | `innodb` | `storage/innobase/` | InnoDB |
 | `heap`, `temptable`, `myisam`, `csv`, `archive`, `blackhole` | `storage/…` | the small engines, one crate each |
-| `perfschema` | `storage/perfschema/`, `sql/sys_schema` | `performance_schema` |
+| `perfschema` | `storage/perfschema/`, `sql/sql_show.cc` (`schema_tables`) | `performance_schema`, and the tables of `information_schema` that are no views |
 | `binlog` | `sql/binlog*.cc`, `sql/log_event.cc`, `sql/rpl_*.cc` | binary log, GTIDs, replication |
 | `mysqld` | `sql/mysqld.cc`, `sql/conn_handler/`, `vio/`, `sql/auth/sql_authentication.cc` | the program: options, connections, authentication, logs |
 
@@ -137,14 +138,18 @@ As in MySQL, `information_schema` is made of views on the tables of the dictiona
 table with the LIKE or WHERE of the statement around it. So privileges, sorting, collations and warnings come from one place, and a view that a
 user writes on `information_schema` works like any other. The definitions of the tables and views are taken from MySQL's sources by a tool, as statements.
 
-What a dictionary table contains is computed from the objects by `dd::raw`, one function for each kind of object that gives the rows in the order of the
-columns. An engine of the server's own shows these rows when somebody reads the table, keeps them until the dictionary changes, and has every key of
-the definition as an order of the rows. The tables in `mysql.ibd` have the same rows; the next step is to read those and to ask the engine no longer. *Not taken:* answering SHOW from the objects directly
-(every column of `information_schema` would be written twice, and the two would differ), and copying the dictionary into a MEMORY table
-(which has no BLOB and would have to be kept up to date).
+The views read the tables of the dictionary in `mysql.ibd` as any statement reads a table of InnoDB, so they see what is committed. *Not
+taken:* answering SHOW from the objects directly (every column of `information_schema` would be written twice, and the two would differ).
 
-The same engine shows what is no part of the dictionary: the tables of `information_schema` that MySQL fills itself (PROCESSLIST, ENGINES, …) and
-those of `performance_schema` that SHOW VARIABLES and SHOW STATUS read. Their rows are made for the statement that reads them.
+What is no part of the dictionary is computed when a statement reads it, by the engine in `perfschema`: the tables of `information_schema` that
+MySQL fills itself (PROCESSLIST, ENGINES, …) and those of `performance_schema`. Their definitions are generated from MySQL's sources, and the crate
+that has the state registers a function that gives the rows. Every key is an order of these rows. `--initialize` puts all of them into the dictionary.
+
+## Accounts
+
+The tables of accounts in `mysql` are the truth, and `auth::AclCaches` is what they hold, behind one lock. A statement about accounts changes rows
+only; then the rows of the accounts it touched are read again, and both become true when its transaction commits. *Not taken:* changing the rows and
+the memory side by side as MySQL does, where the two can come apart. A session has its own privileges in `SecurityContext`; the checks take that.
 
 ## Character sets and collations
 

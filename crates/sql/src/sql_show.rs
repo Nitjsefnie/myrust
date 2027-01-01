@@ -82,6 +82,11 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::CreateFunction(name) => sp::show_create_routine(command, EnumSpType::Function, &name),
         PtShow::CreateTrigger(name) => sql_trigger::show_create_trigger(command, &name),
         PtShow::CreateDatabase { if_not_exists, name } => show_create_database(command, &name, if_not_exists),
+        PtShow::CreateUser(user) => crate::auth::show_create_user(command, &user),
+        PtShow::Grants {
+            opt_for_user,
+            opt_using_users,
+        } => crate::auth::show_grants(command, opt_for_user.as_deref(), &opt_using_users),
         PtShow::Charsets(filter) => info::show_charsets(command, filter),
         PtShow::Collations(filter) => info::show_collations(command, filter),
         PtShow::Databases(filter) => info::show_databases(command, filter),
@@ -240,9 +245,9 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
         protocol.start_row();
         for value in row {
             match value {
-                dd::raw::Value::Uint(v) => protocol.store_longlong(v as i64, true, 0),
-                dd::raw::Value::Int(v) => protocol.store_long(v, 0),
-                dd::raw::Value::Text(text) => protocol.store_string(&text, system_charset_info),
+                perfschema::Value::Uint(v) => protocol.store_longlong(v as i64, true, 0),
+                perfschema::Value::Int(v) => protocol.store_long(v, 0),
+                perfschema::Value::Text(text) => protocol.store_string(&text, system_charset_info),
                 _ => protocol.store_null(),
             }
         }

@@ -35,3 +35,15 @@ impl InternalErrorHandler for IgnoreErrorHandler {
         self
     }
 }
+
+/// `Dummy_error_handler`: nobody is told.
+pub struct Silence;
+
+impl InternalErrorHandler for Silence {
+    fn handle_condition(&mut self, _: &mut SqlCondition) -> bool {
+        true
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}

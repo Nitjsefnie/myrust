@@ -3,6 +3,7 @@
 
 //! A session: `Thd`, its diagnostics area, its variables. It knows no table and no statement.
 
+pub mod auth_acls;
 pub mod charset;
 pub mod command;
 pub mod gtid_text;

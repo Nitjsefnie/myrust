@@ -2,7 +2,6 @@
 
 //! `--initialize-insecure` with `--init-file`: the statements in MySQL's order, and what a statement that fails does.
 
-use mysqld::auth::{Account, AclLookup};
 use mysqld::sql_initialize::SystemScript;
 use mysqld::{Server, ServerHooks, mysqld_main};
 use protocol::{Dispatcher, Protocol, PsParam};
@@ -33,13 +32,6 @@ impl ServerHooks for Scripts {
     }
 }
 
-struct Nobody;
-impl AclLookup for Nobody {
-    fn find_acl_user(&self, _: &[u8], _: &[u8], _: &[u8]) -> Option<Account> {
-        None
-    }
-}
-
 /// A data directory that does not exist yet, and a file with statements.
 fn paths(name: &str) -> (PathBuf, PathBuf) {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -63,7 +55,6 @@ fn statements_come_in_the_order_of_mysql() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let server = Server {
         dispatcher: Box::new(Accept(seen.clone())),
-        accounts: Box::new(Nobody),
         hooks: Box::new(Scripts),
     };
     assert_eq!(mysqld_main(&args, server), 0);

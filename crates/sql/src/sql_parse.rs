@@ -299,6 +299,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
                 done
             })
         }
+        accounts if crate::auth::sql_command(&accounts).is_some() => crate::auth::execute(command, accounts),
         admin if sql_reload::is_reload(&admin) => sql_reload::execute(command, admin),
         Statement::Call {
             proc_name,
@@ -400,6 +401,6 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Savepoint(_) => Sqlcom::Savepoint,
         Statement::RollbackToSavepoint(_) => Sqlcom::RollbackToSavepoint,
         Statement::ReleaseSavepoint(_) => Sqlcom::ReleaseSavepoint,
-        ddl => return sql_cmd_ddl::sql_command(ddl),
+        other => return sql_cmd_ddl::sql_command(other).or_else(|| crate::auth::sql_command(other)),
     })
 }

@@ -99,9 +99,11 @@ fn shutdown(thd: &mut Thd) -> Result<(), Reported> {
     Ok(())
 }
 
-/// `handle_reload_request`. The logs other than the error log are not written yet, and accounts are not kept in memory, so nothing is to be
-/// done for them.
+/// `handle_reload_request`. The logs other than the error log are not written yet, so nothing is to be done for them.
 fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reported> {
+    if type_ & REFRESH_GRANT != 0 {
+        crate::auth::reload(thd)?;
+    }
     if type_ & (REFRESH_READ_LOCK | REFRESH_FOR_EXPORT) != 0 {
         return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["FLUSH TABLES WITH READ LOCK".into()]));
     }

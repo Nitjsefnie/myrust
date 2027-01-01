@@ -20,6 +20,9 @@ type Assignment = Box<dyn SetVarBase>;
 
 /// All values are looked at before the first is stored: a SET with an error changes nothing.
 pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
+    if let PtStartOptionValueList::Password(set) = &set.list {
+        return set_password(command, set);
+    }
     let thd = command.thd;
     let (mut items, mut tables) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
@@ -41,6 +44,18 @@ pub fn execute(command: Command, set: PtSet) -> Result<(), Reported> {
     thd.check_error()?;
     thd.my_ok(0, 0, b"");
     Ok(())
+}
+
+/// `set_var_password`
+fn set_password(command: Command, set: &parser::PtSetPassword) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let (new, old) = (set.password.as_deref(), set.current_password.as_deref());
+    let made_up = crate::auth::change_password(thd, set.user.as_deref(), new, old, set.retain_current_password)?;
+    if made_up.is_empty() {
+        thd.my_ok(0, 0, b"");
+        return Ok(());
+    }
+    crate::auth::send_password_result_set(thd, protocol, &made_up)
 }
 
 fn id(charset: &CharsetInfo) -> CollationId {
@@ -74,7 +89,7 @@ fn assignments(resolver: &mut Resolver, list: PtStartOptionValueList) -> Result<
                 out.push(variable(resolver, var_type(type_), b"transaction_isolation", value)?);
             }
         }
-        PtStartOptionValueList::Password(_) => return Err(resolver.not_supported("SET PASSWORD")),
+        PtStartOptionValueList::Password(_) => unreachable!("it is a statement of its own"),
     }
     Ok(out)
 }

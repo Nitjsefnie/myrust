@@ -10,6 +10,7 @@ repository = "https://github.com/Nitjsefnie/myrust"
 publish = false
 
 [workspace.dependencies]
+auth = { path = "crates/auth" }
 blackhole = { path = "crates/blackhole" }
 csv = { path = "crates/csv" }
 dd = { path = "crates/dd" }
@@ -28,6 +29,7 @@ session = { path = "crates/session" }
 smallvec = "2.0"
 item = { path = "crates/item" }
 json = { path = "crates/json" }
+perfschema = { path = "crates/perfschema" }
 protocol = { path = "crates/protocol" }
 query = { path = "crates/query" }
 sql = { path = "crates/sql" }

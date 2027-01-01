@@ -2,13 +2,16 @@
 // Ported from MySQL 9.7.4, sql/auth/sql_authentication.cc, sql/auth/sha2_password.cc, sql/sql_connect.cc
 // (thd_init_client_charset).
 
-//! The handshake, and the plugin `caching_sha2_password`. Missing: TLS and the RSA exchange (so a password that is not in
-//! the cache passes on the Unix socket only), the other plugins, further factors, proxy users, resources of an account.
+//! The handshake, the login by `caching_sha2_password`, and what an account needs besides its password. Missing: TLS and the RSA exchange (so a
+//! password that is not in the cache passes on the Unix socket only), the login by other plugins, further factors, proxy users, resources
+//! of an account.
 
 use crate::Server;
 use crate::connection::default_zlib;
-use crate::crypt_genhash::{CRYPT_SALT_LENGTH, my_crypt_genhash, sha256};
-use crate::rnd::random_bytes;
+use crate::crypt_genhash::sha256;
+use crate::sha2_password::*;
+use auth::{AclUser, acl_read};
+use error_log::{INFORMATION_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
 use protocol::mysql_com::*;
 use protocol::{CompressContext, CompressionAlgorithm, Protocol, VioType};
@@ -17,61 +20,9 @@ use session::security_ctx::SUPER_ACL;
 use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
 use session::{GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
-use std::collections::HashMap;
-use std::sync::RwLock;
 
-/// What the handshake needs of an `ACL_USER`.
-#[derive(Clone, Debug)]
-pub struct Account {
-    pub user: Vec<u8>,
-    /// The host as the account names it.
-    pub host: Vec<u8>,
-    pub plugin: String,
-    /// `mysql.user.authentication_string`; empty is no password.
-    pub auth_string: Vec<u8>,
-    /// Global privileges, and dynamic ones in upper case, sorted.
-    pub access: u64,
-    pub dynamic: Vec<String>,
-}
-
-/// The accounts.
-pub trait AclLookup: Send + Sync {
-    /// `find_acl_user`: the first account in MySQL's order that fits. `host` is empty when the name is not known.
-    fn find_acl_user(&self, user: &[u8], host: &[u8], ip: &[u8]) -> Option<Account>;
-}
-
-const CACHING_SHA2: &str = "caching_sha2_password";
-const SHA2_DIGEST_LENGTH: usize = 32;
 const FAST_AUTH_SUCCESS: u8 = 3;
 const PERFORM_FULL_AUTHENTICATION: u8 = 4;
-
-type Digest = [u8; SHA2_DIGEST_LENGTH];
-/// `SHA2_password_cache`: SHA256(SHA256(password)) of the accounts that have proved it once.
-static CACHE: RwLock<Option<HashMap<Vec<u8>, Digest>>> = RwLock::new(None);
-
-/// Forgets an account, when its password changes or it is dropped; all of them for FLUSH PRIVILEGES (`None`).
-pub fn forget_password(account: Option<(&[u8], &[u8])>) {
-    let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
-    match (account, cache.as_mut()) {
-        (Some((user, host)), Some(cache)) => {
-            cache.remove(&hash_key(user, host));
-        }
-        _ => *cache = None,
-    }
-}
-
-fn hash_key(user: &[u8], host: &[u8]) -> Vec<u8> {
-    [user, b"\0", host, b"\0"].concat()
-}
-
-/// `generate_user_salt`: 20 bytes, none of them zero or `$`.
-fn generate_user_salt() -> std::io::Result<[u8; SCRAMBLE_LENGTH]> {
-    let salt = random_bytes::<SCRAMBLE_LENGTH>()?;
-    Ok(salt.map(|b| match b & 0x7F {
-        b @ (0 | b'$') => b + 1,
-        b => b,
-    }))
-}
 
 /// `Validate_scramble`: the client sent XOR(SHA256(password), SHA256(SHA256(SHA256(password)), scramble)).
 fn validate_scramble(reply: &Digest, stored: &Digest, scramble: &[u8]) -> bool {
@@ -79,28 +30,6 @@ fn validate_scramble(reply: &Digest, stored: &Digest, scramble: &[u8]) -> bool {
     let mut stage1 = *reply;
     stage1.iter_mut().zip(mask).for_each(|(a, b)| *a ^= b);
     sha256(&[&stage1]) == *stored
-}
-
-/// `Caching_sha2_password::authenticate`: `$A$`, three hexadecimal digits of thousands of rounds, `$`, salt, digest.
-fn password_fits(auth_string: &[u8], password: &[u8]) -> bool {
-    let Some(rest) = auth_string.strip_prefix(b"$A$") else {
-        return false;
-    };
-    let Some((rounds, rest)) = rest.split_at_checked(3) else {
-        return false;
-    };
-    let rounds = std::str::from_utf8(rounds)
-        .ok()
-        .and_then(|r| u32::from_str_radix(r, 16).ok());
-    let Some((Some(rounds), rest)) = rest.strip_prefix(b"$").map(|r| (rounds, r)) else {
-        return false;
-    };
-    let Some((salt, digest)) = rest.split_at_checked(CRYPT_SALT_LENGTH) else {
-        return false;
-    };
-    let given = my_crypt_genhash(password, salt, rounds * 1000);
-    // No earlier end for a digest that begins right.
-    given.len() == digest.len() && given.iter().zip(digest).fold(0, |d, (a, b)| d | a ^ b) == 0
 }
 
 /// How a handshake fails: with the error already reported, or refused (`login_failed_error`).
@@ -137,31 +66,18 @@ pub fn acl_authenticate(
         db: Vec::new(),
         compress: None,
     };
-    let account = handshake.authenticate(server);
+    let account = handshake.authenticate();
     let Handshake { user, db, compress, .. } = handshake;
     thd.security_ctx.user = user;
     let account = match account {
         Ok(account) => account,
         Err(Failed::Reported(r)) => return Err(r),
-        Err(Failed::Denied { password_used }) => {
-            let ctx = &thd.security_ctx;
-            let host = if ctx.host.is_empty() { &ctx.ip } else { &ctx.host }.clone();
-            let user = ctx.user.clone();
-            let used = text_in(if password_used { ER_YES } else { ER_NO }, thd.message_language);
-            return Err(thd.my_error(ER_ACCESS_DENIED_ERROR, &[(&user).into(), (&host).into(), used.into()]));
-        }
+        Err(Failed::Denied { password_used }) => return Err(login_failed_error(thd, password_used)),
     };
-    let ctx = &mut thd.security_ctx;
-    ctx.priv_user = account.user;
-    ctx.priv_host = account.host;
-    ctx.master_access = account.access;
-    ctx.dynamic = account.dynamic;
-    let admin = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
-    thd.publish_security_ctx();
-    if GLOBAL.offline_mode.get() && !admin {
-        return Err(thd.my_error(ER_SERVER_OFFLINE_MODE, &[]));
-    }
+    enter_account(thd, protocol, account.as_ref())?;
     // check_restrictions_for_com_connect_command
+    let ctx = &thd.security_ctx;
+    let admin = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
     if !admin && GLOBAL_STATUS.connection_count.get() > GLOBAL.max_connections.get() {
         return Err(thd.my_error(ER_CON_COUNT_ERROR, &[]));
     }
@@ -173,45 +89,207 @@ pub fn acl_authenticate(
     Ok(compress)
 }
 
+/// `login_failed_error`
+fn login_failed_error(thd: &mut Thd, password_used: bool) -> Reported {
+    let ctx = &thd.security_ctx;
+    let (user, host) = (ctx.user.clone(), ctx.host_or_ip().to_vec());
+    let used = text_in(if password_used { ER_YES } else { ER_NO }, thd.message_language);
+    let args = [(&user).into(), (&host).into(), used.into()];
+    log_err!(
+        INFORMATION_LEVEL,
+        ER_ACCESS_DENIED_ERROR_WITH_PASSWORD,
+        &text(&user),
+        &text(&host),
+        used
+    );
+    thd.my_error(ER_ACCESS_DENIED_ERROR, &args)
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `check_password_lifetime`
+fn is_password_too_old(thd: &mut Thd, user: &AclUser) -> bool {
+    let days = user
+        .password_lifetime
+        .map_or(GLOBAL.default_password_lifetime.get(), u32::from);
+    let Some(changed) = user.password_last_changed.filter(|_| days != 0) else {
+        return false;
+    };
+    let now = thd.time_zone().gmt_sec_to_TIME(thd.query_start_in_secs());
+    let day = |t: &mysys::my_time::MysqlTime| mysys::my_time::calc_daynr(t.year, t.month, t.day);
+    day(&now) - day(&changed) >= i64::from(days)
+}
+
+/// The second half of `acl_authenticate`: the session gets the privileges and roles of the account, unless something is against it.
+/// Without accounts (`--skip-grant-tables`) everybody may do everything.
+fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) -> Result<(), Reported> {
+    let (Some(user), Some(acl)) = (account, acl_read()) else {
+        thd.security_ctx.skip_grants = true;
+        thd.security_ctx.master_access = session::auth_acls::ALL_ACCESS;
+        thd.publish_security_ctx();
+        return Ok(());
+    };
+    let ctx = &mut thd.security_ctx;
+    let id = user.id();
+    (ctx.priv_user, ctx.priv_host) = (id.user.clone(), id.host.clone());
+    acl.enter_account(ctx, user);
+    let mut roles = Vec::new();
+    if GLOBAL.activate_all_roles_on_login.get() {
+        roles.extend(acl.roles.of(&id).map(|(role, _)| role.clone()));
+        roles.extend(acl.mandatory_roles());
+    } else {
+        if GLOBAL.activate_mandatory_roles.get() {
+            roles.extend(acl.mandatory_roles());
+        }
+        for role in acl.roles.default_roles(&id) {
+            if acl.is_granted_role(&id, &role) {
+                roles.push(role);
+            } else {
+                let names = [text(&role.auth_str()), text(&id.auth_str())];
+                log_err!(WARNING_LEVEL, ER_AUTH_CANT_ACTIVATE_ROLE, &names[0], &names[1]);
+            }
+        }
+    }
+    for role in roles {
+        if !ctx.active_roles.contains(&role) {
+            ctx.active_roles.push(role);
+        }
+    }
+    auth::checkout_access_maps(&acl, ctx);
+    drop(acl);
+    let admin = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
+    let host = ctx.host_or_ip().to_vec();
+    thd.publish_security_ctx();
+    if GLOBAL.offline_mode.get() && !admin {
+        return Err(thd.my_error(ER_SERVER_OFFLINE_MODE, &[]));
+    }
+    // Without TLS there is neither a cipher nor a certificate.
+    if user.require != auth::Require::None {
+        let password_used = thd.security_ctx.password_used;
+        return Err(login_failed_error(thd, password_used));
+    }
+    if user.account_locked {
+        GLOBAL_STATUS.locked_account_connection_count.add(1);
+        let args = [(&id.user).into(), (&host).into()];
+        log_err!(
+            INFORMATION_LEVEL,
+            ER_ACCESS_DENIED_FOR_USER_ACCOUNT_LOCKED,
+            &text(&id.user),
+            &text(&host)
+        );
+        return Err(thd.my_error(ER_ACCOUNT_HAS_BEEN_LOCKED, &args));
+    }
+    let transport = protocol.net.vio().map(|v| v.vio_type());
+    if GLOBAL.require_secure_transport.get() && !matches!(transport, Some(VioType::Socket | VioType::Ssl)) {
+        return Err(thd.my_error(ER_SECURE_TRANSPORT_REQUIRED, &[]));
+    }
+    let expired = user.password_expired || is_password_too_old(thd, user);
+    let can_handle = protocol.has_client_capability(CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS);
+    if expired && !can_handle && GLOBAL.disconnect_on_expired_password.get() {
+        return Err(thd.my_error(ER_MUST_CHANGE_PASSWORD_LOGIN, &[]));
+    }
+    thd.security_ctx.password_expired = expired;
+    Ok(())
+}
+
 impl Handshake<'_> {
     fn handshake_error(&mut self) -> Failed {
         self.thd.my_error(ER_HANDSHAKE_ERROR, &[]).into()
     }
 
-    /// `caching_sha2_password_authenticate` with the first round of the handshake in it.
-    fn authenticate(&mut self, server: &Server) -> Result<Account, Failed> {
+    /// `do_auth_once`: who the client is. `Ok(None)` without accounts.
+    fn authenticate(&mut self) -> Result<Option<AclUser>, Failed> {
         let Ok(scramble) = generate_user_salt() else {
             return Err(self.handshake_error());
         };
         self.send_server_handshake_packet(&scramble)?;
         let packet = self.read()?;
         let reply = self.parse_client_handshake_packet(&packet, &scramble)?;
-        let ctx = &self.thd.security_ctx;
-        let account = server.accounts.find_acl_user(&self.user, &ctx.host, &ctx.ip);
         let password_used = !matches!(reply[..], [] | [0]);
+        self.thd.security_ctx.password_used = password_used;
+        if !auth::is_initialized() {
+            return Ok(None);
+        }
+        let ctx = &self.thd.security_ctx;
+        let account = acl_read().and_then(|acl| acl.find_user_for(&self.user, &ctx.host, &ctx.ip).cloned());
+        let proved = self.prove_password(account.as_ref(), &reply, &scramble);
+        if let Err(Failed::Reported(r)) = proved {
+            return Err(Failed::Reported(r));
+        }
+        if let Some(account) = &account {
+            self.check_and_update_password_lock_state(account, proved.is_ok())?;
+        }
+        proved?;
+        account.map(Some).ok_or(Failed::Denied { password_used })
+    }
+
+    /// `check_and_update_password_lock_state`
+    fn check_and_update_password_lock_state(&mut self, account: &AclUser, good: bool) -> Result<(), Failed> {
+        if !account.password_locked_state.is_active() {
+            return Ok(());
+        }
+        let now = self.thd.time_zone().gmt_sec_to_TIME(self.thd.query_start_in_secs());
+        let today = mysys::my_time::calc_daynr(now.year, now.month, now.day);
+        let id = account.id();
+        let mut acl = auth::acl_write();
+        let Some(user) = acl.find_user_mut(&id) else {
+            return Ok(());
+        };
+        let left = user.password_locked_state.update(good, today);
+        let state = user.password_locked_state;
+        drop(acl);
+        let Some(left) = left else { return Ok(()) };
+        let days = |n: i64| if n > 0 { n.to_string() } else { "unlimited".into() };
+        let (host, of) = (
+            self.thd.security_ctx.host_or_ip().to_vec(),
+            days(state.password_lock_time_days.into()),
+        );
+        let left = days(left);
+        let attempts = state.failed_login_attempts;
+        let code = ER_ACCESS_DENIED_FOR_USER_ACCOUNT_BLOCKED_BY_PASSWORD_LOCK;
+        log_err!(
+            INFORMATION_LEVEL,
+            code,
+            &text(&id.user),
+            &text(&host),
+            &of,
+            &left,
+            attempts
+        );
+        let args = [
+            (&id.user).into(),
+            (&host).into(),
+            (&of).into(),
+            (&left).into(),
+            attempts.into(),
+        ];
+        let code = ER_USER_ACCESS_DENIED_FOR_USER_ACCOUNT_BLOCKED_BY_PASSWORD_LOCK;
+        Err(self.thd.my_error(code, &args).into())
+    }
+
+    /// `caching_sha2_password_authenticate`. An unknown user goes the same way as a known one, so that nobody learns which it is.
+    fn prove_password(&mut self, account: Option<&AclUser>, reply: &[u8], scramble: &[u8]) -> Result<(), Failed> {
+        let password_used = self.thd.security_ctx.password_used;
         let denied = Failed::Denied { password_used };
-        if let Some(account) = &account
-            && account.plugin != CACHING_SHA2
+        if let Some(account) = account
+            && account.plugin != CACHING_SHA2.as_bytes()
         {
             let args = [(&account.plugin).into()];
             return Err(self.thd.my_error(ER_PLUGIN_IS_NOT_LOADED, &args).into());
         }
-        // An unknown user goes the same way as a known one, so that nobody learns which it is.
-        let known = account.as_ref().map_or(&b""[..], |a| &a.auth_string);
         if !password_used {
-            return account.filter(|a| a.auth_string.is_empty()).ok_or(denied);
+            let is_empty = account.is_some_and(|a| a.auth_string.is_empty());
+            return if is_empty { Ok(()) } else { Err(denied) };
         }
-        let Ok(reply) = Digest::try_from(&reply[..]) else {
+        let Ok(reply) = Digest::try_from(reply) else {
             return Err(denied);
         };
-        let key = account.as_ref().map(|a| hash_key(&a.user, &a.host));
-        let stored = key.as_ref().and_then(|k| {
-            let cache = CACHE.read().unwrap_or_else(|e| e.into_inner());
-            cache.as_ref()?.get(k).copied()
-        });
-        if stored.is_some_and(|s| validate_scramble(&reply, &s, &scramble)) {
-            self.write(&[1, FAST_AUTH_SUCCESS])?;
-            return account.ok_or(denied);
+        let key = account.map(|a| hash_key(&a.user, a.host.name()));
+        let stored = key.as_ref().map_or([None; 2], |key| cached(key));
+        if stored.iter().flatten().any(|s| validate_scramble(&reply, s, scramble)) {
+            return self.write(&[1, FAST_AUTH_SUCCESS]);
         }
         self.write(&[1, PERFORM_FULL_AUTHENTICATION])?;
         let answer = self.read()?;
@@ -224,16 +302,13 @@ impl Handshake<'_> {
             return Err(denied);
         }
         let password = answer.strip_suffix(b"\0").unwrap_or(&answer);
-        if !password_fits(known, password) {
+        let both = account.map_or([&b""[..]; 2], |a| [&a.auth_string, &a.second_auth_string]);
+        let fits = |i: &usize| !both[*i].is_empty() && password_fits(both[*i], password);
+        let (Some(which), Some(key)) = ((0..2).find(fits), key) else {
             return Err(denied);
-        }
-        if let Some(key) = key {
-            let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
-            cache
-                .get_or_insert_default()
-                .insert(key, sha256(&[&sha256(&[password])]));
-        }
-        account.ok_or(denied)
+        };
+        remember(key, which, password);
+        Ok(())
     }
 
     fn write(&mut self, packet: &[u8]) -> Result<(), Failed> {
@@ -395,23 +470,5 @@ impl Handshake<'_> {
         vars.collation_connection = if own { connection } else { given };
         vars.character_set_results = if own { results } else { given };
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn passwords_as_the_server_stores_them() {
-        // CREATE USER … IDENTIFIED BY 'Password1' on MySQL 9.7.4.
-        let real = "244124303041246703347C2778184D6B3647510B084F717D140E0B4A647455426B37346162432F37646231666B6E6C67\
-                    71756C4747497A665036566E7A41705633312E416E41";
-        let bytes: Vec<u8> = (0..real.len() / 2)
-            .map(|i| u8::from_str_radix(&real[2 * i..2 * i + 2], 16).unwrap())
-            .collect();
-        assert!(password_fits(&bytes, b"Password1"));
-        assert!(!password_fits(&bytes, b"password1"));
-        assert!(!password_fits(b"", b"Password1"));
     }
 }

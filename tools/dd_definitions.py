@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the tables and views of the data dictionary as statements.
+"""Writes the views on the data dictionary as statements.
 
 usage: dd_definitions.py MYSQL_SOURCE
 
-The definitions stand in the constructors in sql/dd/impl/tables/*.cc and sql/dd/impl/system_views/*.cc, column by
-column; the order of the columns is that of the enumerations in the headers. Output: tables.sql and system_views.sql in
-crates/dd/src/definitions, one statement in each paragraph. What depends on lower_case_table_names stands in braces.
+The definitions stand in the constructors in sql/dd/impl/system_views/*.cc, column by column; the order of the columns is
+that of the enumerations in the headers. Output: system_views.sql in crates/dd/src/definitions, one statement in each
+paragraph. What depends on lower_case_table_names stands in braces.
 """
 
 import os
@@ -97,15 +97,15 @@ class Definition:
 
     def __init__(self):
         self.name, self.cte, self.distinct, self.star = '', '', False, False
-        self.lists = {key: {} for key in ('field', 'index', 'foreign_key', 'option')}
-        self.from_, self.where, self.populate = [], [], []
+        self.fields = {}
+        self.from_, self.where = [], []
         # The names of the columns in their order, of the class and those it is derived from.
         self.enums = []
 
     def copy(self):
         """Another one that begins with the same."""
         new = Definition()
-        new.lists = {key: dict(entries) for key, entries in self.lists.items()}
+        new.fields = dict(self.fields)
         new.from_, new.where = list(self.from_), list(self.where)
         new.enums = list(self.enums)
         return new
@@ -113,59 +113,42 @@ class Definition:
     def add(self, call, args, order, collation):
         """One call of the constructor."""
         kind = call.removeprefix('add_')
-        if kind in self.lists:
+        if kind == 'field':
             number = args[0].strip().split('::')[-1]
             # Without an enumeration the calls are in the order of the columns.
-            place = order.index(number) if number in order else len(self.lists[kind])
+            place = order.index(number) if number in order else len(self.fields)
             text = value(args[2], collation)
             if len(args) > 3:
                 text = f"'{text}'"
-            if self.is_view():
-                text += f' AS {value(args[1], collation)}'
-            self.lists[kind][place] = text
-        elif kind == 'sql_mode_field':
-            self.lists['field'][order.index(args[0].strip())] = '{sql_mode}'
+            self.fields[place] = f'{text} AS {value(args[1], collation)}'
         elif kind == 'from':
             self.from_.append(value(args[0], collation))
         elif kind == 'where':
             self.where.append(value(args[0], collation))
         elif kind == 'cte_expression':
             self.cte = Definition.role_graph + ' '
-        elif kind == 'populate_statement':
-            self.populate.append(value(args[0], collation))
         elif kind == 'distinct':
             self.distinct = True
         elif kind == 'star':
             self.star = True
 
-    def is_view(self):
-        """A view has no indexes; it is known by where its rows come from."""
-        return self.view
-
-    view = False
     # `Applicable_roles::cte_expression`
     role_graph = ''
 
     def statement(self):
-        """CREATE TABLE or CREATE VIEW"""
-        parts = [text for key in ('field', 'index', 'foreign_key') for _, text in sorted(self.lists[key].items())]
-        if not self.view:
-            options = ' '.join(text for _, text in sorted(self.lists['option'].items()))
-            statement = f'CREATE TABLE mysql.{self.name} (\n  ' + ',\n  '.join(parts) + f'\n) {options}'
-            return '\n\n'.join([statement] + self.populate)
+        """CREATE VIEW"""
         select = 'SELECT DISTINCT' if self.distinct else 'SELECT'
-        fields = ' *' if self.star else '\n  ' + ',\n  '.join(parts)
+        fields = ' *' if self.star else '\n  ' + ',\n  '.join(text for _, text in sorted(self.fields.items()))
         where = '\nWHERE ' + '\n  '.join(self.where) if self.where else ''
         return (f'CREATE OR REPLACE DEFINER=`mysql.infoschema`@`localhost` VIEW information_schema.{self.name} AS '
                 f'{self.cte}{select}{fields}\nFROM ' + '\n  '.join(self.from_) + where).replace('{view_name}', self.name)
 
 
-def definitions(directory, is_view):
+def definitions(directory):
     """All objects of the files in a directory."""
-    if is_view:
-        roles = read(os.path.join(directory, 'applicable_roles.cc'))
-        start = roles.index('s_cte_expression(') + len('s_cte_expression(')
-        Definition.role_graph = value(roles[start:end_of(roles, start) - 1], '')
+    roles = read(os.path.join(directory, 'applicable_roles.cc'))
+    start = roles.index('s_cte_expression(') + len('s_cte_expression(')
+    Definition.role_graph = value(roles[start:end_of(roles, start) - 1], '')
     for file in sorted(os.listdir(directory)):
         path = os.path.join(directory, file[:-2])
         if not file.endswith('.h') or file.startswith('system_view_'):
@@ -188,12 +171,9 @@ def definitions(directory, is_view):
                 continue
             base = re.search(rf'class {name} : public (\w+)', header)
             new = made[base.group(1)].copy() if base and base.group(1) in made else Definition()
-            new.view = is_view
             new.enums += order.get(name, []) + (order.get(base.group(1), []) if base else [])
             for call in CALL.finditer(body):
                 args = arguments(body[call.end():end_of(body, call.end()) - 1])
-                if call.group(1) == 'set_table_name':
-                    new.name = value(args[0], collation)
                 if call.group(1) == 'set_view_name':
                     of_class = re.split(rf'^class {name}\b', header, flags=re.M)[1]
                     found = VIEW_NAME.search(of_class) or VIEW_NAME.search(source)
@@ -207,13 +187,12 @@ def definitions(directory, is_view):
 
 
 def main():
-    """Both files."""
+    """The file."""
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    for name, is_view in (('tables', False), ('system_views', True)):
-        directory = os.path.join(sys.argv[1], 'sql', 'dd', 'impl', name)
-        with open(os.path.join(OUT, name + '.sql'), 'w', encoding='utf-8') as out:
-            out.write('\n\n'.join(d.statement() for d in definitions(directory, is_view)) + '\n')
+    directory = os.path.join(sys.argv[1], 'sql', 'dd', 'impl', 'system_views')
+    with open(os.path.join(OUT, 'system_views.sql'), 'w', encoding='utf-8') as out:
+        out.write('\n\n'.join(d.statement() for d in definitions(directory)) + '\n')
 
 
 if __name__ == '__main__':

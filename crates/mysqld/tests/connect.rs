@@ -2,33 +2,30 @@
 
 //! The packets of the server, held against those that MySQL 9.7.4 sends for the same commands.
 
-use mysqld::auth::{Account, AclLookup};
+use auth::{AclCaches, AclHost, AclUser};
+use error_log::Logged;
 use mysqld::{Server, ServerHooks, connection::kill_mysql, mysqld_main};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-struct NoEngines;
-impl ServerHooks for NoEngines {}
-
 /// `root` without a password, `pw` with "Password1".
-struct Two;
-impl AclLookup for Two {
-    fn find_acl_user(&self, user: &[u8], _: &[u8], _: &[u8]) -> Option<Account> {
-        let auth_string = match user {
-            b"root" => Vec::new(),
-            b"pw" => stored_password(),
-            _ => return None,
-        };
-        Some(Account {
-            user: user.to_vec(),
-            host: b"localhost".to_vec(),
-            plugin: "caching_sha2_password".into(),
+struct TwoAccounts;
+impl ServerHooks for TwoAccounts {
+    fn init_grant_tables(&self, _: bool) -> Result<(), Logged> {
+        let user = |name: &str, auth_string| AclUser {
+            user: name.into(),
+            host: AclHost::new(b"localhost"),
+            plugin: b"caching_sha2_password".to_vec(),
             auth_string,
-            access: 0,
-            dynamic: Vec::new(),
-        })
+            ..AclUser::default()
+        };
+        auth::install(AclCaches {
+            users: vec![user("root", Vec::new()), user("pw", stored_password())],
+            ..AclCaches::default()
+        });
+        Ok(())
     }
 }
 
@@ -116,8 +113,7 @@ fn packets_are_those_of_mysql() {
         .to_vec();
         let brought = Server {
             dispatcher: Box::new(sql::Sql),
-            accounts: Box::new(Two),
-            hooks: Box::new(NoEngines),
+            hooks: Box::new(TwoAccounts),
         };
         mysqld_main(&args, brought)
     });
