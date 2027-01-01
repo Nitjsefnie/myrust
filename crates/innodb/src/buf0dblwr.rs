@@ -159,11 +159,12 @@ impl Pages {
             let f = os_file_create(&e.path(), false, OS_DBLWR_FILE, true).map_err(|e| os_file_error(&e))?;
             let n = f.metadata().map_err(|e| os_file_error(&e))?.len() / page_size as u64;
             let mut buf = aligned_buf_t::new(page_size);
+            let unused = vec![0; page_size];
             for i in 0..n {
                 os_file_read(&f, &mut buf, i * page_size as u64)?;
                 let lsn = mach_read_from_8(&buf, FIL_PAGE_LSN);
                 // A copy cut short itself never got as far as its page.
-                if buf.iter().all(|&b| b == 0) || buf_page_is_corrupted(&buf, srv_checksum_algorithm_t::CRC32) {
+                if buf[..] == unused[..] || buf_page_is_corrupted(&buf, srv_checksum_algorithm_t::CRC32) {
                     continue;
                 }
                 let id = page_get_page_id(&buf);
