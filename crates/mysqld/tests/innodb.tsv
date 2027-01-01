@@ -1421,3 +1421,162 @@
 1: TRUNCATE mysql.slow_log	OK 0 0 0 ''
 1: SET GLOBAL log_output = DEFAULT	OK 0 0 0 ''
 1: DROP TABLE t	OK 0 0 0 ''
+== IN looks a BIGINT up in a temporary table
+1: CREATE TABLE posts (id BIGINT PRIMARY KEY AUTO_INCREMENT, user_id BIGINT NOT NULL)	OK 0 0 0 ''
+1: INSERT INTO posts (user_id) VALUES (1),(1),(1),(2),(2),(2),(3),(3)	OK 8 1 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE users (id BIGINT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO users VALUES (1),(2),(3),(4)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: SELECT id FROM users WHERE id IN (SELECT user_id FROM posts GROUP BY user_id HAVING COUNT(*) > 2)	('1')('2')
+1: SELECT id, id IN (SELECT user_id FROM posts) v FROM users	('1','1')('2','1')('3','1')('4','0')
+1: DELETE FROM posts WHERE id NOT IN (SELECT * FROM (SELECT MAX(id) FROM posts GROUP BY user_id) x)	OK 5 0 0 ''
+1: SELECT id FROM posts	('3')('6')('8')
+== a number sent as text to a prepared statement
+1: CREATE TABLE o (id INT PRIMARY KEY, qty INT, price DECIMAL(10,2), big BIGINT UNSIGNED, name VARCHAR(20), note VARCHAR(20) CHARACTER SET latin1)	OK 0 0 0 ''
+1: INSERT INTO o VALUES (1,3,0,9007199254740993,'5','x'),(2,4,0,9007199254740992,'5',NULL),(3,3,0,3,'3','z')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SET @f = '19.99', @b = '9007199254740993', @n = 5, @e = 'é', @h='2.5', @g='abc', @one=1, @neg=-1, @d=1.5	OK 0 0 0 ''
+1: PREPARE p FROM 'UPDATE o SET price = qty * ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @f	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+1: SELECT price FROM o	('59.97')('79.96')('59.97')
+1: PREPARE p FROM 'SELECT id FROM o WHERE id > ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @h	('3')
+1: EXECUTE p USING @one	('2')('3')
+1: EXECUTE p USING @g	('1')('2')('3')
+1: PREPARE p FROM 'SELECT id FROM o WHERE id = ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @h	no rows
+1: EXECUTE p USING @one	('1')
+1: PREPARE p FROM 'SELECT COALESCE(note, ?) FROM o WHERE id = 2'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @e	('é')
+1: PREPARE p FROM 'DELETE FROM o WHERE big = ? AND name = ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @b, @n	OK 1 0 0 ''
+1: SELECT id FROM o	('2')('3')
+1: PREPARE p FROM 'SELECT id FROM o ORDER BY id LIMIT ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @one	('2')
+1: EXECUTE p USING @neg	1690 'unsigned integer value is out of range in 'EXECUTE''
+1: EXECUTE p USING @h	1210 'Incorrect arguments to EXECUTE'
+1: EXECUTE p USING @one	('2')
+== a DATETIME as a condition
+1: CREATE TABLE a (id INT PRIMARY KEY, published_at DATETIME, ts TIMESTAMP NULL)	OK 0 0 0 ''
+1: INSERT INTO a VALUES (1,'2020-01-01 10:00:00','2020-01-01 10:00:00'),(2,NULL,NULL)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT id FROM a WHERE published_at	('1')
+1: SELECT id FROM a WHERE published_at > 0	('1')
+1: SELECT id FROM a WHERE published_at <> 0	('1')
+1: SELECT id FROM a WHERE published_at IS NOT TRUE	('2')
+1: SELECT id FROM a WHERE ts	('1')
+1: SELECT id FROM a WHERE ts > 0	('1')
+== a JSON value and a text parameter
+1: CREATE TABLE j (id INT PRIMARY KEY, data JSON)	OK 0 0 0 ''
+1: INSERT INTO j VALUES (1,'{"status":"open","n":"1","a":["x","1"]}'),(2,'{"n":12}')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SET @s = 'open', @o = '1', @t='12'	OK 0 0 0 ''
+1: PREPARE p FROM 'SELECT id FROM j WHERE data->''$.status'' = ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @s	('1')
+1: PREPARE p FROM 'SELECT id FROM j WHERE data->''$.n'' = ?'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @o	('1')
+1: EXECUTE p USING @t	no rows
+1: PREPARE p FROM 'SELECT id, ? MEMBER OF (data->''$.a'') FROM j'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @o	('1','1')('2',NULL)
+== JSON variables of programs and triggers
+1: CREATE PROCEDURE pj(x JSON) SELECT JSON_LENGTH(x), JSON_EXTRACT(x,'$[0]'), x = CAST('[1,2]' AS JSON) INTO @v1, @v2, @v3	OK 0 0 0 ''
+1: CALL pj('[1, 2]')	OK 1 0 0 ''
+1: SELECT @v1, @v2, @v3	('2','1','1')
+1: CALL pj(NULL)	OK 1 0 0 ''
+1: SELECT @v1, @v2, @v3	(NULL,NULL,NULL)
+1: CREATE TABLE tr (id INT, j JSON, n INT)	OK 0 0 0 ''
+1: CREATE TRIGGER trj BEFORE INSERT ON tr FOR EACH ROW SET NEW.n = JSON_LENGTH(NEW.j)	OK 0 0 0 ''
+1: INSERT INTO tr VALUES (1, '[1, 2]', NULL),(2,NULL,5)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM tr	('1','[1, 2]','2')('2',NULL,NULL)
+== BIT values that are kept
+1: CREATE TABLE u (id INT PRIMARY KEY, active BIT(1), w BIT(12))	OK 0 0 0 ''
+1: INSERT INTO u VALUES (1,1,300),(2,0,0),(3,1,NULL)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT id FROM u WHERE active = (SELECT MAX(active) FROM u) ORDER BY id	('1')('3')
+1: SELECT (SELECT active FROM u WHERE id = 1) + 0, HEX((SELECT w FROM u WHERE id = 1))	('1','12C')
+1: SELECT id, HEX(LAG(active) OVER (ORDER BY id)) v, LAG(w) OVER (ORDER BY id) + 0 x, HEX(FIRST_VALUE(w) OVER (ORDER BY id)) y FROM u	('1',NULL,NULL,'12C')('2','1','300','12C')('3','0','0','12C')
+1: SET @a = (SELECT active FROM u WHERE id = 1)	OK 0 0 0 ''
+1: SELECT @a	('1')
+1: SELECT HEX(CONCAT(active)), COUNT(*) FROM u GROUP BY active WITH ROLLUP	('00','1')('01','2')(NULL,'3')
+1: SELECT HEX(GROUP_CONCAT(w ORDER BY w)), HEX(GROUP_CONCAT(DISTINCT active)) FROM u	('00002C012C','002C01')
+1: CREATE TABLE u2 (b BIT(12), i INT, c VARCHAR(10))	OK 0 0 0 ''
+1: INSERT INTO u2 SELECT (SELECT w FROM u WHERE id=1), (SELECT w FROM u WHERE id=1), (SELECT w FROM u WHERE id=1)	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SELECT HEX(b), i, HEX(c) FROM u2	('12C','300','333030')
+1: CREATE PROCEDURE cb() BEGIN DECLARE v BIT(12); DECLARE c CURSOR FOR SELECT w FROM u WHERE id=1; OPEN c; FETCH c INTO v; CLOSE c; SELECT HEX(v), v+0 INTO @v1, @v2; END	OK 0 0 0 ''
+1: CREATE PROCEDURE cb2() BEGIN DECLARE t VARCHAR(9); DECLARE c CURSOR FOR SELECT w FROM u WHERE id=1; OPEN c; FETCH c INTO t; CLOSE c; SELECT HEX(t) INTO @v3; END	OK 0 0 0 ''
+1: CALL cb()	OK 1 0 0 ''
+1: SELECT @v1, @v2, @v3	('12C','300',NULL)
+1: CALL cb2()	OK 1 0 0 ''
+1: SELECT @v1, @v2, @v3	('12C','300','333030')
+== LAG and LEAD with a default of another type
+1: CREATE TABLE l (id INT PRIMARY KEY, big BIGINT UNSIGNED, dt DATETIME, price DECIMAL(10,2), t TIME, la VARCHAR(9) CHARACTER SET latin1, um VARCHAR(9))	OK 0 0 0 ''
+1: INSERT INTO l VALUES (1,18446744073709551615,'2020-01-01 10:00:00',1.10,'10:00:00','é','ü'),(2,2,NULL,2.20,NULL,'b','c')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT id, LAG(big, 1, 0) OVER (ORDER BY id) v FROM l	('1','0')('2','18446744073709551615')
+1: SELECT id, LAG(price, 1, '-') OVER (ORDER BY id) v FROM l	('1','-')('2','1.10')
+1: SELECT id, LAG(dt, 1, '-') OVER (ORDER BY id) v, LEAD(t, 1, 'x') OVER (ORDER BY id) w FROM l	('1','-',NULL)('2','2020-01-01 10:00:00','x')
+1: SELECT id, LAG(la, 1, um) OVER (ORDER BY id) v FROM l	('1','ü')('2','é')
+1: SELECT id, LAG(big, 1, 0) OVER (ORDER BY id) + 0 v, LAG(um) OVER (ORDER BY id) + 1 w FROM l ORDER BY v	('1','0',NULL)('2','18446744073709551615','1')
+== a number in the text of a subquery
+1: CREATE TABLE w (id INT PRIMARY KEY, n INT)	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1,0)	OK 1 0 0 ''
+1: CREATE TABLE w2 (id INT PRIMARY KEY, label VARCHAR(20))	OK 0 0 0 ''
+1: INSERT INTO w2 VALUES (1,'12 pcs')	OK 1 0 0 ''
+1: UPDATE w SET n = (SELECT label FROM w2 WHERE id = 1) + 1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SHOW WARNINGS	no rows
+1: SELECT n FROM w	('13')
+1: SELECT (SELECT label FROM w2)+1, (SELECT 1.50)*1, (SELECT 1e10), CONCAT((SELECT 1.5e0),(SELECT 12))	('13','1.50','10000000000','1.512')
+1: SHOW WARNINGS	no rows
+== NULL beside an ENUM or SET in a UNION
+1: CREATE TABLE k (id INT PRIMARY KEY, kind ENUM('a','b'), s SET('x','y'))	OK 0 0 0 ''
+1: INSERT INTO k VALUES (1,'a','x,y'),(2,'b','')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT NULL AS kind UNION ALL SELECT kind FROM k	(NULL)('a')('b')
+1: SELECT NULL AS s UNION SELECT s FROM k	(NULL)('x,y')('')
+1: SELECT kind FROM k UNION ALL SELECT NULL	('a')('b')(NULL)
+== the columns made for IFNULL and GROUP_CONCAT
+1: CREATE TABLE i1 (n INT, s TINYINT, m MEDIUMINT, tx TEXT)	OK 0 0 0 ''
+1: INSERT INTO i1 VALUES (2147483647,1,1,'a'),(NULL,NULL,NULL,NULL)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE i2 AS SELECT IFNULL(n, 0) AS n, IFNULL(s,m) q, IFNULL(tx,'') t, IFNULL(s,1.5) d FROM i1	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE i2	('i2','CREATE TABLE `i2` (\n  `n` bigint NOT NULL DEFAULT '0',\n  `q` mediumint DEFAULT NULL,\n  `t` longtext NOT NULL,\n  `d` decimal(4,1) NOT NULL DEFAULT '0.0'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: UPDATE i2 SET n = n + 1	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: CREATE TABLE i3 AS SELECT IFNULL(s, 3000000000) AS s FROM i1	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE i3	('i3','CREATE TABLE `i3` (\n  `s` bigint NOT NULL DEFAULT '0'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT * FROM i3	('1')('3000000000')
+1: SET group_concat_max_len=4096	OK 0 0 0 ''
+1: CREATE TABLE i4 AS SELECT GROUP_CONCAT(tx) g FROM i1	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE i4	('i4','CREATE TABLE `i4` (\n  `g` text\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SET group_concat_max_len=16384	OK 0 0 0 ''
+1: CREATE TABLE i6 AS SELECT GROUP_CONCAT(tx) g FROM i1	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE i6	('i6','CREATE TABLE `i6` (\n  `g` mediumtext\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SET group_concat_max_len=DEFAULT	OK 0 0 0 ''
+1: CREATE TABLE i7 AS SELECT GROUP_CONCAT(tx) g FROM i1	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE i7	('i7','CREATE TABLE `i7` (\n  `g` text\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+== TRUE and FALSE are no positions
+1: CREATE TABLE m (a INT, b INT)	OK 0 0 0 ''
+1: INSERT INTO m VALUES (1,2),(2,1)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT a, b FROM m ORDER BY TRUE, b	('2','1')('1','2')
+1: SELECT a FROM m ORDER BY FALSE, a	('1')('2')
+1: SELECT COUNT(*) FROM m GROUP BY TRUE	('2')
+1: SELECT ROW_NUMBER() OVER (ORDER BY FALSE) FROM m	('1')('2')
+1: SELECT GROUP_CONCAT(b ORDER BY TRUE, a) FROM m	('2,1')
+== types that stay with a parameter
+1: SET @x = 12.50, @i=3	OK 0 0 0 ''
+1: PREPARE p FROM 'SELECT ABS(?), -?, CEILING(?), FLOOR(?), ?+1, CAST(? AS SIGNED), CAST(? AS CHAR)'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @x,@x,@x,@x,@x,@x,@x	('12.500000000000000000000000000000','-12.500000000000000000000000000000','13','12','13.500000000000000000000000000000','13','12.50')
+1: EXECUTE p USING @i,@i,@i,@i,@i,@i,@i	('3.000000000000000000000000000000','-3.000000000000000000000000000000','3','3','4.000000000000000000000000000000','3','3')
+1: SET @x = TIMESTAMP'2020-09-13 00:00:00', @y = '1.5'	OK 0 0 0 ''
+1: PREPARE p FROM 'SELECT ? + INTERVAL ? DAY'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @x, @y	('2020-09-15 00:00:00.000000')
+1: SHOW WARNINGS	no rows
+1: PREPARE p FROM 'SELECT LAG(a, ?) OVER (ORDER BY a), NTH_VALUE(a, ?) OVER (ORDER BY a) FROM m'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @one,@one	1210 'Incorrect arguments to lag'
+1: EXECUTE p USING @one,@h	1210 'Incorrect arguments to lag'
+== a binary string of bits
+1: SELECT HEX(CONCAT(~INET6_ATON('1.2.3.4'), 'x')), COERCIBILITY(~_binary'a'), COERCIBILITY(~1), HEX(IFNULL(_binary'a' | _binary'b','z'))	('FEFDFCFB78','4','5','63')
+== more decimals than digits
+1: CREATE TABLE d1 (a DOUBLE(9,4), b DECIMAL(65,30))	OK 0 0 1 ''
+1: INSERT INTO d1 VALUES (1.5,2.5)	OK 1 0 0 ''
+1: CREATE TABLE d2 AS SELECT a + b AS v FROM d1	OK 1 0 1 'Records: 1  Duplicates: 0  Warnings: 1'
+1: SHOW CREATE TABLE d2	('d2','CREATE TABLE `d2` (\n  `v` double(22,30) DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT * FROM d2	('4.000000000000000000000000000000')
+== JSON_VALID of NULL and GROUP_CONCAT of JSON
+1: SELECT JSON_VALID(n), JSON_VALID(tx) FROM i1	('0','0')('0',NULL)
+1: SELECT GROUP_CONCAT(v ORDER BY v), GROUP_CONCAT(DISTINCT v) FROM (SELECT CAST('1' AS JSON) v UNION ALL SELECT CAST('[1]' AS JSON) UNION ALL SELECT CAST('"a"' AS JSON) UNION ALL SELECT CAST('1' AS JSON)) d	('[1],1,1,"a"','[1],1,"a"')
+1: DROP TABLE posts, users, o, a, j, tr, u, u2, l, w, w2, k, i1, i2, i3, i4, i6, i7, m, d1, d2	OK 0 0 0 ''
+1: DROP PROCEDURE pj	OK 0 0 0 ''
+1: DROP PROCEDURE cb	OK 0 0 0 ''
+1: DROP PROCEDURE cb2	OK 0 0 0 ''

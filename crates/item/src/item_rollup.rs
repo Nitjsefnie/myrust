@@ -83,13 +83,13 @@ impl FuncImpl for ItemRollupGroupItem {
         self.resolve_type(cx, me, args)
     }
     pass! {
-        int_op() -> i64 = val_int;
-        real_op() -> f64 = val_real;
-        decimal_op() -> MyDecimal = val_decimal;
-        date_op(flags: u32) -> DateVal = val_date;
-        time_op() -> TimeVal = val_time;
-        datetime_op(flags: u32) -> DatetimeVal = val_datetime;
-        str_op(out: &mut SqlString) -> () = val_str;
+        val_int() -> i64 = val_int;
+        val_real() -> f64 = val_real;
+        val_decimal() -> MyDecimal = val_decimal;
+        val_date(flags: u32) -> DateVal = val_date;
+        val_time() -> TimeVal = val_time;
+        val_datetime(flags: u32) -> DatetimeVal = val_datetime;
+        val_str(out: &mut SqlString) -> () = val_str;
     }
     fn val_json<'b>(
         &self,

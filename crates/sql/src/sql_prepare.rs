@@ -16,7 +16,7 @@ use crate::sql_select;
 use errors::*;
 use handler::{FieldType, ItemResult};
 use item::item_func_var::UserVars;
-use item::{CachedValue, Item, ItemBase, ItemId, ItemKind, SpFrame};
+use item::{CachedValue, EvalContext, Item, ItemBase, ItemId, ItemKind, Items, NoServices, OpenTables, SpFrame};
 use mysys::my_time::{MysqlTime, TimestampType};
 use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, SpVariableMode, Statement, ViewCreateMode};
 use protocol::mysql_com::CLIENT_PS_MULTI_RESULTS;
@@ -45,10 +45,20 @@ struct PreparedStatement {
     params: Vec<StmtParam>,
     long_data: Vec<Vec<u8>>,
     /// The types that resolving gave the parameters.
-    types: Vec<ItemBase>,
+    types: Vec<ParamType>,
     in_use: bool,
     psi: PreparedPsi,
     digest: Option<Arc<psi::Digest>>,
+}
+
+/// What resolving made of an `Item_param`.
+#[derive(Clone)]
+struct ParamType {
+    base: ItemBase,
+    /// `m_type_pinned`: LIMIT and its like take nothing but a number of this type.
+    pinned: bool,
+    /// `m_type_inherited`: any value does, since a cast follows.
+    inherited: bool,
 }
 
 /// The text and digest of PREPARE, EXECUTE and DEALLOCATE are those of the statement that they are about, behind the first word of their own.
@@ -87,7 +97,7 @@ pub struct PreparedStatements {
     statements: Vec<PreparedStatement>,
     last_id: u32,
     /// Those of the statement that was resolved last.
-    types: Vec<ItemBase>,
+    types: Vec<ParamType>,
     /// Of a CALL that has just ended
     out_params: Option<OutParams>,
 }
@@ -448,29 +458,42 @@ pub fn send_statement(r: &mut Resolver, protocol: &mut Protocol, id: u32, has_ro
 
 /// Notes the types of the parameters once a statement is resolved.
 pub fn keep_types(r: &mut Resolver) {
-    let types = r.lex.param_list.iter().map(|&p| r.items[p].base.clone()).collect();
+    let of = |&id: &ItemId| {
+        let (pinned, inherited) = match &r.items[id].kind {
+            ItemKind::Param(p) => (p.type_pinned, p.type_inherited),
+            _ => (false, false),
+        };
+        let base = r.items[id].base.clone();
+        ParamType {
+            base,
+            pinned,
+            inherited,
+        }
+    };
+    let types = r.lex.param_list.iter().map(of).collect();
     r.thd.slot::<PreparedStatements>().types = types;
 }
 
-/// `check_parameter_types`: whether the value can be taken with the type that the parameter has. A text for a number may become one.
-fn fits(value: &mut ParamValue, to: &ItemBase) -> bool {
+/// `check_parameter_types`: whether the value can be taken with the type that the parameter has.
+fn fits(value: &mut ParamValue, to: &ParamType) -> bool {
     use CachedValue::*;
+    if to.pinned || to.inherited || matches!(value.value, Null) {
+        return true;
+    }
+    let to = &to.base;
     let is_int = matches!(value.value, Int(_));
     let is_number = matches!(value.value, Int(_) | Decimal(_) | Real(_));
     if let String(text) = &value.value {
-        if to.result_type() != ItemResult::Int {
-            return true;
+        // What `convert_value` left as text is no number, or one beyond all integers.
+        if to.result_type() == ItemResult::Int {
+            let mut number = mysys::my_decimal::MyDecimal::default();
+            let (error, end) = mysys::decimal::string2decimal(text.as_bytes(), &mut number);
+            if error == mysys::decimal::E_DEC_OVERFLOW && end == text.len() {
+                value.value = Decimal(number);
+                return false;
+            }
         }
-        let mut number = mysys::my_decimal::MyDecimal::default();
-        let (error, end) = mysys::decimal::string2decimal(text.as_bytes(), &mut number);
-        if error != mysys::decimal::E_DEC_OK || end < text.as_bytes().len() {
-            return true;
-        }
-        if mysys::my_decimal::my_decimal2int(&mut (), 0, &number, to.unsigned_flag).0 == 0 {
-            return true;
-        }
-        value.value = Decimal(number);
-        return false;
+        return true;
     }
     match to.data_type {
         FieldType::Year => is_int,
@@ -490,19 +513,91 @@ fn fits(value: &mut ParamValue, to: &ItemBase) -> bool {
     }
 }
 
-/// `Item_param::convert_value`, before the types are compared: a text for a date may be a date with a time.
-fn convert(thd: &mut Thd, value: &mut ParamValue, to: &ItemBase) -> Result<(), Reported> {
-    if !to.is_temporal() {
-        return Ok(());
-    }
-    let mut item = Item::param(0);
-    item.bind_param(&value.value, value.unsigned);
-    if let ItemKind::Param(param) = &item.kind {
-        param.convert_value(thd, to)?;
-        value.unsigned = param.unsigned_actual.get();
-        if let Some(converted) = param.value.take() {
-            value.value = converted;
+/// `insert_parameters`, `set_from_user_var`: what a parameter of a pinned type accepts.
+fn check_pinned(thd: &mut Thd, value: &mut ParamValue, to: &ItemBase, is_command: bool) -> Result<(), Reported> {
+    use CachedValue::*;
+    let function = if is_command { "EXECUTE" } else { "mysqld_stmt_execute" };
+    let is_integer = to.result_type() == ItemResult::Int;
+    match &value.value {
+        Null => return Ok(()),
+        Int(_) => {}
+        Decimal(_) | Real(_) if !is_integer => {}
+        // The protocol brings numbers as text, too.
+        String(_) if !is_command => {
+            let mut item = Item::param(0);
+            item.bind_param(&value.value, value.unsigned);
+            item.base = to.clone();
+            let mut items = Items::default();
+            let id = items.add(item);
+            let mut cx = EvalContext {
+                thd,
+                items: &items,
+                tables: &mut OpenTables::default(),
+                services: &NoServices,
+            };
+            value.value = match is_integer {
+                true => Int(cx.val_int(id)?.unwrap_or(0)),
+                false => Real(cx.val_real(id)?.unwrap_or(0.0)),
+            };
+            value.unsigned = to.unsigned_flag;
+            thd.check_error()?;
+            // The statement that begins now forgets what was said of the text.
+            thd.da().reset_conditions();
         }
+        _ => return Err(thd.my_error(ER_WRONG_ARGUMENTS, &[function.into()])),
+    }
+    if let Int(v) = value.value
+        && is_integer
+        && v < 0
+        && value.unsigned != to.unsigned_flag
+    {
+        let name = match (is_command, to.unsigned_flag) {
+            (true, true) => "unsigned integer",
+            (true, false) => "signed integer",
+            (false, _) => "SIGNED INTEGER",
+        };
+        return Err(thd.my_error(ER_DATA_OUT_OF_RANGE, &[name.into(), function.into()]));
+    }
+    if is_integer {
+        value.unsigned = to.unsigned_flag;
+    }
+    Ok(())
+}
+
+/// `Item_param::set_str` and `convert_value`: a text becomes a number or a date where the parameter is one, or comes into the character set
+/// of its place. `to`: the type that the parameter has, if it is known.
+fn convert(thd: &mut Thd, value: &mut ParamValue, to: Option<&ItemBase>) -> Result<(), Reported> {
+    let to = to.filter(|to| to.data_type != FieldType::Invalid);
+    let mut actual = None;
+    if let CachedValue::String(text) = &value.value
+        && text.charset() != strings::my_charset_bin
+    {
+        let own = to.filter(|to| to.result_type() == ItemResult::String && !to.is_temporal());
+        let own = own
+            .map(|to| to.collation.collation)
+            .filter(|&cs| cs != strings::my_charset_bin);
+        actual = own.or(thd.variables.collation_connection.get());
+    }
+    if let Some(to) = to {
+        let mut item = Item::param(0);
+        item.bind_param(&value.value, value.unsigned);
+        if let ItemKind::Param(param) = &item.kind {
+            if let Some(actual) = actual {
+                param.collation_actual.set(actual);
+            }
+            param.convert_value(thd, to)?;
+            value.unsigned = param.unsigned_actual.get();
+            if let Some(converted) = param.value.take() {
+                value.value = converted;
+            }
+        }
+    }
+    if let (CachedValue::String(text), Some(actual)) = (&value.value, actual)
+        && text.charset() != actual
+    {
+        let mut converted = SqlString::default();
+        converted.copy_converted(text.as_bytes(), text.charset(), actual);
+        value.value = CachedValue::String(SqlString::from_vec(converted.into_vec(), actual));
     }
     Ok(())
 }
@@ -541,19 +636,27 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
         statement.options,
         statement.db.clone(),
     );
-    for (param, to) in params.iter_mut().zip(&types) {
-        if let Err(reported) = convert(thd, param, to) {
-            if let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) {
-                statement.in_use = false;
-            }
-            return Err(reported);
+    let converted = params.iter_mut().enumerate().try_for_each(|(i, param)| {
+        let to = types.get(i);
+        if let Some(to) = to.filter(|to| to.pinned) {
+            check_pinned(thd, param, &to.base, !is_command)?;
         }
+        convert(thd, param, to.map(|to| &to.base))
+    });
+    if let Err(reported) = converted {
+        if let Some(statement) = thd.slot::<PreparedStatements>().by_id(id) {
+            statement.in_use = false;
+        }
+        return Err(reported);
     }
     // With one value that does not fit all are taken as they come, which is the statement prepared again.
-    let is_null = |p: &ParamValue| matches!(p.value, CachedValue::Null);
-    if types.len() == params.len() && params.iter_mut().zip(&types).all(|(p, t)| is_null(p) || fits(p, t)) {
+    let mut all_fit = types.len() == params.len();
+    for (param, to) in params.iter_mut().zip(&types) {
+        all_fit &= fits(param, to);
+    }
+    if all_fit {
         for (param, to) in params.iter_mut().zip(&types) {
-            param.derived = Some(Box::new(to.clone()));
+            param.derived = Some(Box::new(to.base.clone()));
         }
     }
     if is_command {
@@ -593,7 +696,8 @@ fn execute(thd: &mut Thd, protocol: &mut Protocol, place: usize, mut params: Vec
     let types = std::mem::take(&mut all.types);
     if let Some(statement) = all.by_id(id) {
         statement.in_use = false;
-        if !types.is_empty() {
+        // Those that were used stay, with what resolving said of them the first time.
+        if !types.is_empty() && !all_fit {
             statement.types = types;
         }
     }
@@ -659,24 +763,13 @@ pub fn sql_execute(command: Command, name: &[u8], names: &[parser::LexString]) -
     if thd.slot::<PreparedStatements>().statements[place].params.len() != names.len() {
         return Err(thd.my_error(ER_WRONG_ARGUMENTS, &["EXECUTE".into()]));
     }
-    let connection = thd.variables.collation_connection.get().expect("it cannot be NULL");
     let mut params = Vec::with_capacity(names.len());
     for name in names {
         let var = thd.slot::<UserVars>().get(name);
-        params.push(var.map_or(ParamValue::null(), |var| {
-            let value = match &var.value {
-                CachedValue::String(s) if s.charset() != connection => {
-                    let mut text = SqlString::default();
-                    text.copy_converted(s.as_bytes(), s.charset(), connection);
-                    CachedValue::String(SqlString::from_vec(text.into_vec(), connection))
-                }
-                value => value.clone(),
-            };
-            ParamValue {
-                value,
-                unsigned: var.unsigned_flag,
-                derived: None,
-            }
+        params.push(var.map_or(ParamValue::null(), |var| ParamValue {
+            value: var.value.clone(),
+            unsigned: var.unsigned_flag,
+            derived: None,
         }));
     }
     execute(thd, protocol, place, params)?;
@@ -843,16 +936,11 @@ fn set_parameter(thd: &mut Thd, sent: &PsParam, long: Option<Vec<u8>>) -> Result
             CachedValue::Datetime(binary_datetime(bytes, TimestampType::Datetime))
         }
         _ => {
-            let is_binary = sent.field_type.is_blob();
-            let client = client_charset(thd);
-            let connection = thd.variables.collation_connection.get().expect("it cannot be NULL");
-            let (from, to) = match is_binary {
-                true => (strings::my_charset_bin, strings::my_charset_bin),
-                false => (client, connection),
+            let source = match sent.field_type.is_blob() {
+                true => strings::my_charset_bin,
+                false => client_charset(thd),
             };
-            let mut text = SqlString::default();
-            text.copy_converted(bytes, from, to);
-            CachedValue::String(SqlString::from_vec(text.into_vec(), to))
+            CachedValue::String(SqlString::from_bytes(bytes, source))
         }
     };
     let is_date = matches!(&value, CachedValue::Date(_) | CachedValue::Datetime(_));

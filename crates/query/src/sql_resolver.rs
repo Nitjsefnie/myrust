@@ -290,7 +290,7 @@ impl Resolver<'_> {
                 self.fix_fields(item)?;
                 self.check_cols(*item, 1)?;
                 if self.items[*item].base.data_type == FieldType::Invalid {
-                    self.items_context().propagate_default_type(*item, FieldType::Varchar)?;
+                    self.items_context().propagate_own_type(*item)?;
                 }
             }
         }
@@ -536,7 +536,7 @@ impl Resolver<'_> {
             self.items.set_slot(slot, item);
             self.lex[block].resolved_fields = i + 1;
             if self.items[item].base.data_type == FieldType::Invalid {
-                self.items_context().propagate_default_type(item, FieldType::Varchar)?;
+                self.items_context().propagate_own_type(item)?;
             }
             let base = &self.items[item].base;
             let is_aggregate = matches!(&self.items[item].kind, ItemKind::Sum(s) if s.window.is_none());
@@ -573,7 +573,7 @@ impl Resolver<'_> {
                         let to = TypeProperties::from(&self.items[column].base);
                         self.items_context().propagate_type(*item, to)?;
                     }
-                    None => self.items_context().propagate_default_type(*item, FieldType::Varchar)?,
+                    None => self.items_context().propagate_own_type(*item)?,
                 }
             }
             let used = self.items[*item].base.used_tables;
@@ -767,10 +767,11 @@ impl Resolver<'_> {
         let visible = |r: &Self| r.lex[block].fields.iter().filter(|&&i| !r.items[i].base.hidden).count();
         if let ItemKind::Literal(Literal {
             value: CachedValue::Int(position),
+            typed: false,
             ..
         }) = self.items[item].kind
         {
-            // Item::INT_ITEM: a position.
+            // Item::INT_ITEM: a position, which TRUE and FALSE are not.
             if position < 1 || position as usize > visible(self) {
                 let name = item_full_name(self.items, item);
                 return Err(self.bad_field(&name));

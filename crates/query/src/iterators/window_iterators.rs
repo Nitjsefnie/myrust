@@ -70,6 +70,12 @@ fn fill_cache(cx: &mut EvalContext, cache: ItemId) -> Result<(), Reported> {
     Ok(())
 }
 
+/// The value of an argument, and in `of` that it is one.
+fn kept(cx: &mut EvalContext, arg: ItemId, of: &mut Option<ItemId>) -> Result<CachedValue, Reported> {
+    *of = Some(arg);
+    cx.val_native(arg)
+}
+
 impl WindowIterator {
     pub fn new(
         source: Box<dyn RowIterator>,
@@ -172,6 +178,7 @@ impl WindowIterator {
         for id in self.functions.clone() {
             use WindowFunctionKind::*;
             let (sum, own) = Self::function(cx.items, id);
+            let mut of = None;
             let value = match own.map(|f| f.kind) {
                 None => {
                     cx.add_row(id)?;
@@ -181,18 +188,21 @@ impl WindowIterator {
                 Some(Rank) => CachedValue::Int(self.first_peer as i64),
                 Some(DenseRank) => CachedValue::Int(self.dense_rank),
                 Some(FirstLastValue { is_first: true }) if self.current > 1 => continue,
-                Some(FirstLastValue { .. }) => cx.val_native(sum.args[0])?,
+                Some(FirstLastValue { .. }) => kept(cx, sum.args[0], &mut of)?,
                 Some(NthValue { .. }) => {
                     let n = cx.val_int(sum.args[1])?;
                     match n == Some(self.current as i64) {
-                        true => cx.val_native(sum.args[0])?,
+                        true => kept(cx, sum.args[0], &mut of)?,
                         false if self.current == 1 => CachedValue::Null,
                         false => continue,
                     }
                 }
                 Some(_) => unreachable!("it needs a buffer"),
             };
-            sum.hold(Some(value));
+            match of {
+                Some(argument) => sum.hold_argument(value, argument),
+                None => sum.hold(Some(value)),
+            }
         }
         self.store_functions(cx)?;
         Ok(true)
@@ -351,9 +361,15 @@ impl WindowIterator {
     }
 
     /// The value of an argument in a row of the partition.
-    fn value_at(&self, cx: &mut EvalContext, arg: ItemId, row: usize) -> Result<CachedValue, Reported> {
+    fn value_at(
+        &self,
+        cx: &mut EvalContext,
+        arg: ItemId,
+        row: usize,
+        of: &mut Option<ItemId>,
+    ) -> Result<CachedValue, Reported> {
         self.load(cx, row);
-        cx.val_native(arg)
+        kept(cx, arg, of)
     }
 
     fn aggregate_frame(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
@@ -404,6 +420,7 @@ impl WindowIterator {
                 continue;
             };
             let in_frame = first <= last;
+            let mut of = None;
             let value = match own.kind {
                 RowNumber => CachedValue::Int(self.current as i64),
                 Rank => CachedValue::Int(self.first_peer as i64),
@@ -416,12 +433,12 @@ impl WindowIterator {
                     CachedValue::Int(ntile(self.current - 1, count, buckets) as i64)
                 }
                 FirstLastValue { is_first } if in_frame => {
-                    self.value_at(cx, sum.args[0], if is_first { first } else { last })?
+                    self.value_at(cx, sum.args[0], if is_first { first } else { last }, &mut of)?
                 }
                 NthValue { .. } if in_frame => {
                     let n = cx.val_int(sum.args[1])?.unwrap_or(0) as usize;
                     match n >= 1 && first + n - 1 <= last {
-                        true => self.value_at(cx, sum.args[0], first + n - 1)?,
+                        true => self.value_at(cx, sum.args[0], first + n - 1, &mut of)?,
                         false => CachedValue::Null,
                     }
                 }
@@ -436,13 +453,16 @@ impl WindowIterator {
                         false => self.current.checked_sub(n).filter(|&r| r >= 1),
                     };
                     match (row, sum.args.get(2)) {
-                        (Some(row), _) => self.value_at(cx, sum.args[0], row)?,
-                        (None, Some(&default)) => self.value_at(cx, default, self.current)?,
+                        (Some(row), _) => self.value_at(cx, sum.args[0], row, &mut of)?,
+                        (None, Some(&default)) => self.value_at(cx, default, self.current, &mut of)?,
                         (None, None) => CachedValue::Null,
                     }
                 }
             };
-            sum.hold(Some(value));
+            match of {
+                Some(argument) => sum.hold_argument(value, argument),
+                None => sum.hold(Some(value)),
+            }
         }
         self.load(cx, self.current);
         self.store_functions(cx)?;
@@ -504,6 +524,7 @@ impl WindowIterator {
                     None => false,
                 })
             };
+            let mut of = None;
             let value = match own.map(|f| f.kind) {
                 None => {
                     cx.add_row(id)?;
@@ -512,18 +533,21 @@ impl WindowIterator {
                 Some(RowNumber | Rank | DenseRank | Ntile) => CachedValue::Int(1),
                 Some(CumeDist) => CachedValue::Real(1.0),
                 Some(PercentRank) => CachedValue::Real(0.0),
-                Some(FirstLastValue { .. }) => cx.val_native(sum.args[0])?,
+                Some(FirstLastValue { .. }) => kept(cx, sum.args[0], &mut of)?,
                 Some(NthValue { .. }) => match cx.val_int(sum.args[1])? {
-                    Some(1) => cx.val_native(sum.args[0])?,
+                    Some(1) => kept(cx, sum.args[0], &mut of)?,
                     _ => CachedValue::Null,
                 },
                 Some(LeadLag { .. }) => match (zero(cx, sum.args.get(1))?, sum.args.get(2)) {
-                    (true, _) => cx.val_native(sum.args[0])?,
-                    (false, Some(&default)) => cx.val_native(default)?,
+                    (true, _) => kept(cx, sum.args[0], &mut of)?,
+                    (false, Some(&default)) => kept(cx, default, &mut of)?,
                     (false, None) => CachedValue::Null,
                 },
             };
-            sum.hold(Some(value));
+            match of {
+                Some(argument) => sum.hold_argument(value, argument),
+                None => sum.hold(Some(value)),
+            }
         }
         cx.thd.check_error()?;
         Ok(true)

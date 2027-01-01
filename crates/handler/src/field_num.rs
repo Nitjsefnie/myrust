@@ -273,8 +273,15 @@ impl Field {
         }
         if !not_fixed {
             let dec = self.dec as usize;
-            let mut order = self.field_length as usize - dec;
             let mut max = 1.0;
+            // With more decimals than digits MySQL's 32 bits wrap around, and the range is that of the type.
+            let mut order = match (self.field_length as usize).checked_sub(dec) {
+                Some(order) => order,
+                None => {
+                    max = f64::INFINITY;
+                    0
+                }
+            };
             while order > LOG_10.len() - 1 {
                 max *= LOG_10[LOG_10.len() - 1];
                 order -= LOG_10.len() - 1;

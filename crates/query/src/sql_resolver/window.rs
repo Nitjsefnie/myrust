@@ -231,6 +231,7 @@ impl Resolver<'_> {
                 &self.items[item].kind,
                 ItemKind::Literal(Literal {
                     value: CachedValue::Int(_),
+                    typed: false,
                     ..
                 })
             ) {

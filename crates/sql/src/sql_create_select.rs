@@ -62,6 +62,8 @@ impl CreateSelect<'_> {
         r.finalize_query_expression(&mut pc)?;
         let mut created = false;
         let ignore = r.lex.ignore;
+        // Constants are converted while the query is resolved, and only warn.
+        r.thd.strict_error_handler = false;
         let done = self.prepare(&mut r).and_then(|exists| {
             if exists {
                 r.thd.my_ok(0, 0, b"");
@@ -231,7 +233,11 @@ fn tmp_column(r: &Resolver, item: ItemId, field_type: FieldType, length: u32, de
 /// `Item::make_string_field`
 fn make_string_field(r: &Resolver, item: ItemId) -> CreateField {
     let base = &r.items[item].base;
-    let (length, mbmaxlen) = (base.max_length, base.collation.collation.mbmaxlen);
+    let mbmaxlen = base.collation.collation.mbmaxlen;
+    let length = match &r.items[item].kind {
+        ItemKind::Sum(sum) => sum.imp.string_field_length(base).unwrap_or(base.max_length),
+        _ => base.max_length,
+    };
     let is_type_holder = matches!(r.items[item].kind, ItemKind::TypeHolder(_));
     match base.data_type {
         FieldType::Json => tmp_column(r, item, FieldType::Json, length, 0),
@@ -321,6 +327,9 @@ fn with_fraction(r: &Resolver, item: ItemId, field_type: FieldType, width: u32) 
 /// `Item_func::tmp_table_field`
 fn from_func(r: &Resolver, item: ItemId) -> CreateField {
     let base = &r.items[item].base;
+    if matches!(&r.items[item].kind, ItemKind::Func(f) if f.imp.keeps_data_type()) {
+        return from_field_type(r, item, false);
+    }
     match r.items[item].result_type() {
         ItemResult::Int if base.data_type == FieldType::Year => tmp_column(r, item, FieldType::Year, 4, 0),
         ItemResult::Int if base.max_length > MY_INT32_NUM_DECIMAL_DIGITS => {

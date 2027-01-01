@@ -84,7 +84,11 @@ fn made(definition: &FieldDefinition) -> Field {
 
 /// `Field_blob(max_length, …, set_packlength)`
 fn blob_field(items: &Items, item: ItemId, name: &str, set_packlength: bool) -> Field {
-    let length = items[item].base.max_length;
+    let base = &items[item].base;
+    let length = match &items[item].kind {
+        ItemKind::Sum(sum) => sum.imp.string_field_length(base).unwrap_or(base.max_length),
+        _ => base.max_length,
+    };
     let field_type = match length {
         _ if !set_packlength => FieldType::LongBlob,
         0..=255 => FieldType::TinyBlob,

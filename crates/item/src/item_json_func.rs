@@ -609,6 +609,9 @@ impl FuncImpl for ItemFuncJsonInt {
             _ => 0..1,
         };
         cx.json_param_types(args, json)?;
+        if self.kind == JsonIntKind::MemberOf {
+            cx.mark_json_as_scalar(args[0]);
+        }
         if !matches!(self.kind, JsonIntKind::StorageFree | JsonIntKind::MemberOf) {
             me.nullable = true;
         }
@@ -625,7 +628,7 @@ impl FuncImpl for ItemFuncJsonInt {
                 // A text that is no JSON is no error here, but one that is nested too deeply is.
                 let mut text = Buf::new();
                 if !cx.items.is_convertible_to_json(args[0]) {
-                    return Ok(if cx.is_null(args[0])? { None } else { Some(0) });
+                    return Ok(Some(0));
                 }
                 if cx.val_str(args[0], &mut text)?.is_none() {
                     return Ok(None);

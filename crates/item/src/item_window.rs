@@ -101,7 +101,7 @@ impl SumImpl for ItemWindowFunction {
             }
             NthValue { .. } => {
                 cx.propagate_default_type(args[0], FieldType::Varchar)?;
-                cx.propagate_default_type(args[1], FieldType::Longlong)?;
+                cx.propagate_pinned_type(args[1], FieldType::Longlong)?;
                 me.set_data_type_from_item(cx.base(args[0]));
                 me.nullable = true;
             }
@@ -117,7 +117,7 @@ impl SumImpl for ItemWindowFunction {
                 }
                 me.nullable = values.len() < 2 || values.iter().any(|&v| cx.base(v).nullable);
                 if args.len() > 1 {
-                    cx.propagate_default_type(args[1], FieldType::Longlong)?;
+                    cx.propagate_pinned_type(args[1], FieldType::Longlong)?;
                 }
             }
         }

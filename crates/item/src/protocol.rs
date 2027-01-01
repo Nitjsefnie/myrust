@@ -6,7 +6,7 @@
 use crate::eval::column;
 use crate::*;
 use ::protocol::{Protocol, SendField, make_send_field};
-use handler::{BINARY_FLAG, BLOB_FLAG, FieldType, ItemResult, NOT_NULL_FLAG, UNSIGNED_FLAG};
+use handler::{BINARY_FLAG, FieldType, ItemResult, NOT_NULL_FLAG, UNSIGNED_FLAG};
 use session::{Reported, Thd};
 use strings::{CharsetInfo, MY_CS_BINSORT};
 
@@ -84,27 +84,6 @@ impl Items {
                 ..make_send_field(f.field())
             };
         }
-        if let ItemKind::SpLocal { name, .. } = &item.kind {
-            // As the field that holds it, whose flags tell a number from a binary text
-            let is_text = base.result_type() == ItemResult::String;
-            let is_binary = is_text && item.charset_for_protocol().state & MY_CS_BINSORT != 0;
-            return SendField {
-                db_name: b"",
-                table_name: b"",
-                org_table_name: b"",
-                col_name: base.item_name.as_bytes(),
-                org_col_name: name,
-                length: base.max_length,
-                flags: if is_binary { BINARY_FLAG } else { 0 }
-                    | if base.unsigned_flag { UNSIGNED_FLAG } else { 0 }
-                    | if base.data_type.is_blob() { BLOB_FLAG } else { 0 },
-                decimals: match is_text && !base.is_temporal() {
-                    true => 0,
-                    false => base.decimals.into(),
-                },
-                field_type: base.data_type,
-            };
-        }
         let mut flags = if base.nullable { 0 } else { NOT_NULL_FLAG };
         if base.data_type != FieldType::Bit && item.charset_for_protocol().state & MY_CS_BINSORT != 0 {
             flags |= BINARY_FLAG;
@@ -134,9 +113,22 @@ impl Items {
         flags: u32,
     ) -> Result<(), Reported> {
         let visible: Vec<ItemId> = fields.iter().copied().filter(|&f| !self[f].base.hidden).collect();
-        let columns = visible
-            .iter()
-            .map(|&f| (self.make_field(f), self.charset_for_protocol(f)));
+        let frame = SpFrame::of(thd);
+        let columns = visible.iter().map(|&f| {
+            let field = match (&self[f].kind, &frame) {
+                // `Item_sp_variable::make_field`: as the field that holds it.
+                (ItemKind::SpLocal { name, offset }, Some(frame)) => SendField {
+                    db_name: b"",
+                    table_name: b"",
+                    org_table_name: b"",
+                    col_name: self[f].base.item_name.as_bytes(),
+                    org_col_name: name,
+                    ..make_send_field(&frame.share.fields[*offset as usize])
+                },
+                _ => self.make_field(f),
+            };
+            (field, self.charset_for_protocol(f))
+        });
         protocol.send_result_metadata(thd, columns, flags)
     }
 }
@@ -170,6 +162,13 @@ impl EvalContext<'_> {
                 Some((field, row)) => protocol.store_field(self.thd, field, row)?,
                 None => protocol.store_null(),
             }
+            return self.thd.check_error();
+        }
+        if let ItemKind::SpLocal { .. } = kind {
+            // `Item_sp_variable::send`: the field has the zeros of ZEROFILL.
+            let frame = SpFrame::of(self.thd).expect("a stored program runs");
+            let (field, row) = frame.column(kind);
+            protocol.store_field(self.thd, field, &row)?;
             return self.thd.check_error();
         }
         if let ItemKind::Ref(r) = kind {

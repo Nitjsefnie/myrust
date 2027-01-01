@@ -1348,6 +1348,9 @@ impl FuncImpl for ItemFuncCoalesce {
             _ => Functype::Coalesce,
         }
     }
+    fn keeps_data_type(&self) -> bool {
+        self.0 == "ifnull"
+    }
     fn base(&self) -> Base {
         Base::Numhybrid
     }

@@ -115,6 +115,10 @@ pub trait FuncImpl: Send {
     ) -> Result<Option<Item>, Reported> {
         Ok(None)
     }
+    /// `tmp_table_field` of IFNULL: a column made for it has its type, whatever its length.
+    fn keeps_data_type(&self) -> bool {
+        false
+    }
     /// `default_data_type`: what a parameter in its place becomes.
     fn default_data_type(&self) -> FieldType {
         if self.base() == Base::Numhybrid {

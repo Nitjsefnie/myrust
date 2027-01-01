@@ -489,7 +489,7 @@ impl FuncImpl for ItemTypecastYear {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.reject_geometry_vector("cast_as_year", args)?;
-        cx.propagate_pinned_type(args[0], FieldType::Year)?;
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Year))?;
         me.nullable = true;
         Ok(())
     }
@@ -1813,7 +1813,7 @@ impl FuncImpl for ItemTypecastDatetime {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.reject_vector_in("cast_as_datetime", args)?;
-        cx.propagate_pinned_type(args[0], FieldType::Datetime)?;
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Datetime))?;
         let decimals = match self.decimals {
             Some(decimals) => decimals,
             None => cx.datetime_precision(args[0])?,
@@ -1871,7 +1871,7 @@ impl FuncImpl for ItemTypecastTime {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.reject_vector_in("cast_as_time", args)?;
-        cx.propagate_pinned_type(args[0], FieldType::Datetime)?;
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Datetime))?;
         let decimals = match self.decimals {
             Some(decimals) => decimals,
             None => cx.time_precision(args[0])?,
@@ -1916,7 +1916,7 @@ impl FuncImpl for ItemTypecastDate {
         me: &mut ItemBase,
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
-        cx.propagate_pinned_type(args[0], FieldType::Date)?;
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Date))?;
         cx.reject_vector_in("cast_as_date", args)?;
         me.nullable = true;
         Ok(())

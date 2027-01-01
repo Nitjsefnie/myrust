@@ -191,6 +191,8 @@ impl ArgComparator {
         let (a, b) = (&cx.items[*left], &cx.items[*right]);
         let types = (a.base.data_type, b.base.data_type);
         if types.0 == FieldType::Json || types.1 == FieldType::Json {
+            cx.mark_json_as_scalar(*left);
+            cx.mark_json_as_scalar(*right);
             return done(Compare::Json);
         }
         if types == (FieldType::Time, FieldType::Time) {

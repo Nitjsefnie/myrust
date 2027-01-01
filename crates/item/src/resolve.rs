@@ -445,20 +445,43 @@ impl ResolveContext<'_> {
         }
     }
 
-    /// `propagate_type(thd, type, pin = true)`: as `propagate_default_type`; a parameter keeps this type whatever value it is given.
+    /// `propagate_type(thd, type, pin = true)`: as `propagate_default_type`; a parameter takes only numbers of this type from now on.
     pub fn propagate_pinned_type(&mut self, id: ItemId, data_type: FieldType) -> Result<(), Reported> {
-        let untyped = self.base(id).data_type == FieldType::Invalid;
         self.propagate_default_type(id, data_type)?;
-        if let ItemKind::Param(p) = &mut self.items[id].kind
-            && untyped
-        {
+        if let ItemKind::Param(p) = &mut self.items[id].kind {
             p.type_pinned = true;
         }
         Ok(())
     }
 
+    /// `propagate_type(thd, type, pin = false, inherit = true)`: a parameter that is cast takes any value.
+    pub fn propagate_inherited_type(&mut self, id: ItemId, to: TypeProperties) -> Result<(), Reported> {
+        let untyped = self.base(id).data_type == FieldType::Invalid;
+        self.propagate_type(id, to)?;
+        if let ItemKind::Param(p) = &mut self.items[id].kind
+            && untyped
+        {
+            p.type_inherited = true;
+        }
+        Ok(())
+    }
+
+    /// `propagate_type(thd, item->default_data_type())`
+    pub fn propagate_own_type(&mut self, id: ItemId) -> Result<(), Reported> {
+        let data_type = match &self.items[id].kind {
+            ItemKind::Func(f) => f.imp.default_data_type(),
+            _ => FieldType::Varchar,
+        };
+        self.propagate_default_type(id, data_type)
+    }
+
     /// `propagate_type(thd, default type)`
     pub fn propagate_default_type(&mut self, id: ItemId, data_type: FieldType) -> Result<(), Reported> {
+        self.propagate_type(id, self.type_properties(data_type))
+    }
+
+    /// `Type_properties(type)`, with the collation that the wrapper of `propagate_type` gives it.
+    pub(crate) fn type_properties(&self, data_type: FieldType) -> TypeProperties {
         let collation = match data_type {
             FieldType::Varchar => self.default_charset(),
             FieldType::Json => strings::my_charset_utf8mb4_bin,
@@ -469,12 +492,11 @@ impl ResolveContext<'_> {
         } else {
             Derivation::Numeric
         };
-        let to = TypeProperties {
+        TypeProperties {
             data_type,
             unsigned_flag: false,
             collation: DTCollation::new(collation, derivation),
-        };
-        self.propagate_type(id, to)
+        }
     }
 
     /// `param_type_is_default`

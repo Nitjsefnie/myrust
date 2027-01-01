@@ -102,6 +102,10 @@ pub trait SumImpl: Send + std::any::Any {
     fn keep_field_type(&self) -> bool {
         false
     }
+    /// `make_string_field` of GROUP_CONCAT: how long its column is, in bytes, if not as long as its value is announced.
+    fn string_field_length(&self, _me: &ItemBase) -> Option<u32> {
+        None
+    }
     /// How it keeps a group in a row of a temporary table, if it can.
     fn in_field(&self) -> Option<&dyn SumField> {
         None
@@ -148,6 +152,8 @@ impl Item {
 pub struct HeldValue {
     functype: Sumfunctype,
     value: CachedValue,
+    /// Whose value it is, if not its own: `m_value` and `m_default` of a window function are caches of the type of an argument.
+    of: Option<ItemId>,
 }
 
 impl SumImpl for HeldValue {
@@ -170,13 +176,71 @@ impl SumImpl for HeldValue {
     fn value(&self, _: &mut EvalContext, _: &ItemBase) -> Result<CachedValue, Reported> {
         Ok(self.value.clone())
     }
+    fn val_int(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Val<i64> {
+        match (&self.value, self.of) {
+            (CachedValue::Real(v), None) => round_to_i64(*v)
+                .map(Some)
+                .ok_or_else(|| raise_sum_overflow(cx, me, sum, "BIGINT")),
+            (v, None) => v.cached_to_int(cx, me),
+            (v, Some(id)) => v.cached_to_int(cx, &cx.items[id].base),
+        }
+    }
+    fn val_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<f64> {
+        let base = self.of.map_or(me, |id| &cx.items[id].base);
+        Ok(self.value.cached_to_real(cx, base))
+    }
+    fn val_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<MyDecimal> {
+        let base = self.of.map_or(me, |id| &cx.items[id].base);
+        Ok(self.value.cached_to_decimal(cx, base))
+    }
+    fn val_str(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Val<()> {
+        let Some(id) = self.of else {
+            return match &self.value {
+                CachedValue::Real(v) => {
+                    real_to_string(*v, me.data_type, out);
+                    Ok(Some(()))
+                }
+                v => Ok(v.cached_write(cx, me, out)),
+            };
+        };
+        if self.value.cached_write(cx, &cx.items[id].base, out).is_none() {
+            return Ok(None);
+        }
+        // `Item_lead_lag::val_str`: `eval_string_arg` with the character set of both arguments.
+        let to = me.collation.collation;
+        if strings::needs_conversion(0, out.charset(), Some(to)).0 {
+            let text = std::mem::take(out);
+            if out.copy_converted(text.as_bytes(), text.charset(), to) != 0 {
+                return Err(cx.report_conversion_error(&text, to));
+            }
+        }
+        out.set_charset(to);
+        Ok(Some(()))
+    }
 }
 
 impl ItemSum {
     /// Lets the aggregate have this value, or, with `None`, that of its rows again.
     pub fn hold(&self, value: Option<CachedValue>) {
         let functype = self.functype;
-        *self.held.borrow_mut() = value.map(|value| Box::new(HeldValue { functype, value }));
+        let held = |value| {
+            Box::new(HeldValue {
+                functype,
+                value,
+                of: None,
+            })
+        };
+        *self.held.borrow_mut() = value.map(held);
+    }
+
+    /// Lets a window function have the value of this argument.
+    pub fn hold_argument(&self, value: CachedValue, argument: ItemId) {
+        let functype = self.functype;
+        *self.held.borrow_mut() = Some(Box::new(HeldValue {
+            functype,
+            value,
+            of: Some(argument),
+        }));
     }
 }
 
@@ -1132,15 +1196,22 @@ impl ItemFuncGroupConcat {
     }
 }
 
+/// The bytes of a JSON column. A document too large for one has none.
+fn stored_json(value: &JsonDom) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let _ = json::JsonRef::Dom(value).to_binary(&mut bytes);
+    bytes
+}
+
 /// `Field::cmp` of two values of one column; NULL has the bytes of an empty value there.
 fn compare_stored(a: &CachedValue, b: &CachedValue) -> Ordering {
     use CachedValue::*;
     match (a, b) {
         (Null, Null) => Ordering::Equal,
         (Null, b) => compare_stored(b, a).reverse(),
-        (Json(a), Json(b)) => json::JsonRef::Dom(a).compare(json::JsonRef::Dom(b), None),
-        // An empty document counts as null.
-        (Json(a), _) => json::JsonRef::Dom(a).compare(json::JsonRef::Dom(&JsonDom::Null), None),
+        // `Field_blob::cmp`: by the bytes that are stored, not by what they mean.
+        (Json(a), Json(b)) => stored_json(a).cmp(&stored_json(b)),
+        (Json(_), _) => Ordering::Greater,
         (Int(a), b) => a.cmp(&if let Int(b) = b { *b } else { 0 }),
         (Real(a), b) => a.total_cmp(&if let Real(b) = b { *b } else { 0.0 }),
         (Decimal(a), Decimal(b)) => my_decimal_cmp(a, b),
@@ -1173,6 +1244,12 @@ impl SumImpl for ItemFuncGroupConcat {
     fn func_name(&self) -> &'static str {
         "group_concat"
     }
+    fn string_field_length(&self, me: &ItemBase) -> Option<u32> {
+        let cs = me.collation.collation;
+        let max_chars = self.group_concat_max_len as u64 / u64::from(cs.mbminlen);
+        let length = max_chars * u64::from(cs.mbmaxlen);
+        Some(length.min(u32::MAX.into()) as u32)
+    }
     fn functype(&self) -> Sumfunctype {
         Sumfunctype::GroupConcat
     }
@@ -1204,6 +1281,7 @@ impl SumImpl for ItemFuncGroupConcat {
             let item = &cx.items[args[*arg]];
             if let ItemKind::Literal(Literal {
                 value: CachedValue::Int(position),
+                typed: false,
                 ..
             }) = item.kind
             {
@@ -1273,8 +1351,10 @@ impl SumImpl for ItemFuncGroupConcat {
                 for (key, _) in keys.iter_mut().zip(&by).filter(|(_, (_, by))| *by == i) {
                     *key = self.sort_value(cx, arg, &native)?;
                 }
-                if self.distinct && !base.const_item() {
-                    distinct_key(cx, base, &native, &mut distinct);
+                match &native {
+                    _ if !self.distinct || base.const_item() => {}
+                    CachedValue::Json(v) => distinct.extend(stored_json(v)),
+                    native => distinct_key(cx, base, native, &mut distinct),
                 }
             }
             if !has_null {

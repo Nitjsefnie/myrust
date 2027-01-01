@@ -338,6 +338,11 @@ impl CachedValue {
         let cs = me.collation.collation;
         match self {
             CachedValue::Null => return None,
+            // `Item_cache_bit::val_str`
+            CachedValue::Int(v) if me.data_type == FieldType::Bit => {
+                let length = (me.max_length as usize).div_ceil(8).min(8);
+                out.copy_from(&v.to_be_bytes()[8 - length..], cs);
+            }
             CachedValue::Int(v) => out.set_int(*v, me.unsigned_flag, cs),
             CachedValue::Real(v) => out.set_real(*v, me.decimals as u32, my_charset_bin),
             CachedValue::Decimal(v) => {
@@ -357,35 +362,32 @@ impl CachedValue {
     // The methods of `Item_cache_…` where they differ: a kept string is read as a number without a warning, and text is in the character
     // set of the connection.
 
-    fn cached_to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
+    pub(crate) fn cached_to_int(&self, cx: &mut EvalContext, me: &ItemBase) -> Val<i64> {
         match self {
             CachedValue::String(s) => Ok(Some(s.charset().strntoll(s.as_bytes(), 10).value)),
             _ => self.to_int(cx, me),
         }
     }
 
-    fn cached_to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
+    pub(crate) fn cached_to_real(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<f64> {
         match self {
             CachedValue::String(s) => Some(cx.string_to_double(s, false)),
             _ => self.to_real(cx, me),
         }
     }
 
-    fn cached_to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
+    pub(crate) fn cached_to_decimal(&self, cx: &mut EvalContext, me: &ItemBase) -> Option<MyDecimal> {
         match self {
             CachedValue::String(s) => Some(cx.func_string_to_decimal(s)),
             _ => self.to_decimal(cx, me),
         }
     }
 
-    fn cached_write(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Option<()> {
+    pub(crate) fn cached_write(&self, cx: &mut EvalContext, me: &ItemBase, out: &mut SqlString) -> Option<()> {
         match self {
-            // `Item_cache_bit::val_str`
-            CachedValue::Int(v) if me.data_type == FieldType::Bit => {
-                let length = (me.max_length as usize).div_ceil(8);
-                out.copy_from(&v.to_be_bytes()[8 - length..], me.collation.collation);
+            CachedValue::Int(v) if me.data_type != FieldType::Bit => {
+                out.set_int(*v, me.unsigned_flag, cx.default_charset());
             }
-            CachedValue::Int(v) => out.set_int(*v, me.unsigned_flag, cx.default_charset()),
             CachedValue::Real(v) => out.set_real(*v, me.decimals as u32, cx.default_charset()),
             CachedValue::Decimal(v) => cx.decimal_to_string(v, me.decimals, my_charset_numeric, out),
             _ => return self.write(cx, me, out),
@@ -510,21 +512,33 @@ macro_rules! by_class {
                 let held = p.value.borrow();
                 let signed;
                 #[allow(unused_variables)]
-                let $base =
-                    if matches!(&*held, Some(CachedValue::Int(_))) && p.unsigned_actual.get() != $base.unsigned_flag {
-                        signed = ItemBase {
-                            unsigned_flag: p.unsigned_actual.get(),
-                            ..$base.clone()
-                        };
-                        &signed
-                    } else {
-                        $base
+                let $base = if matches!(&*held, Some(CachedValue::Int(_)))
+                    && (p.unsigned_actual.get() != $base.unsigned_flag || $base.data_type == FieldType::Bit)
+                {
+                    signed = ItemBase {
+                        unsigned_flag: p.unsigned_actual.get(),
+                        data_type: FieldType::Longlong,
+                        ..$base.clone()
                     };
+                    &signed
+                } else {
+                    $base
+                };
                 let $v = held.as_ref().unwrap_or(&CachedValue::Null);
                 $value
             }
             ItemKind::Null => Ok(None),
-            ItemKind::Subselect(_) | ItemKind::CaseExpr { .. } | ItemKind::Cond(_) => {
+            // Both read an `Item_cache_…`.
+            ItemKind::Subselect(ItemSubselect {
+                kind: SubselectKind::SingleRow,
+                ..
+            })
+            | ItemKind::CaseExpr { .. } => {
+                let v = $cx.computed_value($id)?;
+                let $kept = &v;
+                $cached
+            }
+            ItemKind::Subselect(_) | ItemKind::Cond(_) => {
                 let v = $cx.computed_value($id)?;
                 let $v = &v;
                 $value
@@ -622,10 +636,9 @@ impl EvalContext<'_> {
                 return Ok(column(self.tables, self.services, items, kind)
                     .map(|(field, row)| field.val_date_temporal(self.thd, row, false)));
             }
-            // `Item_datetime_with_ref`: whatever dates the SQL mode allows.
+            // `Item_datetime_literal`, `Item_datetime_with_ref`: whatever dates the SQL mode allows.
             ItemKind::Literal(Literal {
                 value: CachedValue::Datetime(dt),
-                converted_from: Some(_),
                 ..
             }) => return Ok(Some(TIME_to_longlong_datetime_packed(dt))),
             ItemKind::Ref(r) if !self.is_null_row(r) => return self.val_date_temporal(items.ref_item(r)),
@@ -699,11 +712,8 @@ impl EvalContext<'_> {
         Ok(())
     }
 
-    /// The value as the cache of this type keeps it: a BIT as a number.
+    /// The value as the cache of this type keeps it.
     pub fn value_to_cache(&mut self, id: ItemId, cache: &ItemBase) -> Result<CachedValue, Reported> {
-        if cache.data_type == FieldType::Bit {
-            return Ok(self.val_int(id)?.map_or(CachedValue::Null, CachedValue::Int));
-        }
         self.val_as(id, cache.data_type, cache.result_type())
     }
 
@@ -794,7 +804,7 @@ impl EvalContext<'_> {
         }
     }
 
-    /// `Item::evaluate`: the value in the type of the item.
+    /// `Item::evaluate`: the value in the type of the item, a BIT as a number (`Item_cache_bit`).
     pub fn val_native(&mut self, id: ItemId) -> Result<CachedValue, Reported> {
         let item = &self.items[id];
         self.val_as(id, item.base.data_type, item.result_type())
@@ -806,7 +816,7 @@ impl EvalContext<'_> {
             FieldType::Date | FieldType::Newdate => self.val_date(id, 0)?.map(CachedValue::Date),
             FieldType::Time => self.val_time(id)?.map(CachedValue::Time),
             FieldType::Datetime | FieldType::Timestamp => self.val_datetime(id, 0)?.map(CachedValue::Datetime),
-            FieldType::Bit => self.val_native_string(id)?,
+            FieldType::Bit => self.val_int(id)?.map(CachedValue::Int),
             FieldType::Json => {
                 let mut buf = Buf::new();
                 let value = self.val_json(id, &mut buf)?;
@@ -837,15 +847,22 @@ impl EvalContext<'_> {
             ItemKind::Ref(r) => return self.val_json(items.ref_item(r), buf),
             ItemKind::NameConst { value: r, .. } | ItemKind::ValuesColumn(r) => return self.val_json(*r, buf),
             ItemKind::Null => return Ok(None),
-            ItemKind::Field(_)
-            | ItemKind::DefaultValue(Some(_))
-            | ItemKind::InsertValue(_)
-            | ItemKind::TriggerField { .. } => {
+            ItemKind::Field(_) | ItemKind::DefaultValue(Some(_)) | ItemKind::InsertValue(_) => {
                 let Some((field, row)) = column(self.tables, self.services, items, kind) else {
                     return Ok(None);
                 };
                 field.val_json(self.thd, row)?;
                 buf.copy_from(field.blob_data(row), my_charset_bin);
+                return Ok(Some(json::parse_binary(buf.as_bytes()).into()));
+            }
+            ItemKind::SpLocal { .. } | ItemKind::TriggerField { .. } => {
+                let frame = SpFrame::of(self.thd).expect("a stored program runs");
+                let (field, row) = frame.column(kind);
+                if field.is_null(&row) {
+                    return Ok(None);
+                }
+                field.val_json(self.thd, &row)?;
+                buf.copy_from(field.blob_data(&row), my_charset_bin);
                 return Ok(Some(json::parse_binary(buf.as_bytes()).into()));
             }
             ItemKind::Cache(c) => {

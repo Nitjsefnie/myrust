@@ -2213,7 +2213,7 @@ impl FuncImpl for ItemCharsetConversion {
             unsigned_flag: false,
             collation: DTCollation::new(to, Derivation::Coercible),
         };
-        cx.propagate_type(args[0], text)?;
+        cx.propagate_inherited_type(args[0], text)?;
         me.collation = DTCollation::new(to, Derivation::Implicit);
         let from = cx.base(args[0]);
         let from_cs = from.collation.collation;

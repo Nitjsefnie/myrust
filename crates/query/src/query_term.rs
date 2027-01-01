@@ -349,9 +349,15 @@ impl Resolver<'_> {
             let name = term_type.operator_string().to_uppercase();
             self.items_context().aggregate_type(&mut base, &name, &mut of_column)?;
             base.nullable = nullable;
+            // `set_typelib`: an ENUM or SET is that of the one branch that is not NULL.
+            let with_values = of_column.iter().find(|&&item| self.items.typelib(item).is_some());
+            let like = match base.data_type {
+                handler::FieldType::Enum | handler::FieldType::Set => *with_values.unwrap_or(&of_column[0]),
+                _ => of_column[0],
+            };
             types.push(self.items.add(Item {
                 base,
-                kind: ItemKind::TypeHolder(of_column[0]),
+                kind: ItemKind::TypeHolder(like),
             }));
         }
         self.lex[term].types = types;

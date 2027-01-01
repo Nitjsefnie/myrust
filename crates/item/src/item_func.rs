@@ -985,7 +985,8 @@ impl FuncImpl for ItemFuncBit {
             let length = second
                 .map_or(0, |b| cx.base(b).max_length)
                 .max(cx.base(args[0]).max_length);
-            me.collation.collation = strings::my_charset_bin;
+            // `Item_func_bit` is no `Item_func_numhybrid`: its derivation is that of any item.
+            me.collation = DTCollation::new(strings::my_charset_bin, Derivation::Coercible);
             me.set_data_type_string_32(length);
         } else {
             me.set_data_type_longlong();
@@ -1883,7 +1884,7 @@ impl FuncImpl for ItemTypecastInt {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.reject_geometry_vector(self.func_name(), args)?;
-        cx.propagate_default_type(args[0], FieldType::Longlong)
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Longlong))
     }
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
         let from = cx.items.cast_to_int_type(args[0]);

@@ -536,6 +536,8 @@ impl Resolver<'_> {
             alias: name[..].into(),
             table_name: name[..].into(),
             derived: Some(query),
+            // Without a bit its columns would be constants.
+            map: 1,
             ..Default::default()
         });
         let mut param = TempTableParam {

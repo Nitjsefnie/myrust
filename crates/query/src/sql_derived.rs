@@ -845,6 +845,8 @@ impl Resolver<'_> {
             || base.has(PROP_AGGREGATION)
             || base.used_tables & !pseudo != self.lex[table].map && !base.const_for_execution()
             || base.used_tables & RAND_TABLE_BIT != 0
+            // Materialization takes it out again, which it could not in there.
+            || self.items.created_by_in2exists(cond)
         {
             return false;
         }
