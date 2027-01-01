@@ -27,6 +27,8 @@ pub mod sql_base;
 pub mod sql_cmd_ddl;
 pub mod sql_db;
 
+mod rpl_gtid_persist;
+pub mod rpl_source;
 mod sp;
 mod sp_check;
 mod sp_head;
@@ -66,6 +68,8 @@ mod xa;
 pub fn init() {
     item::item_func_sp::set_stored_functions(&sp::Functions);
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
+    binlog::sys_vars::init();
+    let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);
 }
 

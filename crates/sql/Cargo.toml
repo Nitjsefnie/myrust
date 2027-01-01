@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 auth.workspace = true
+binlog.workspace = true
+binlog_event.workspace = true
 dd.workspace = true
 error_log.workspace = true
 errors.workspace = true

@@ -67,7 +67,7 @@ impl ServerHooks for Hooks {
         let find = |id| dd::cache::dictionary().table_by_se_private_id("InnoDB", id);
         hton.dict_recover(&cfg, find).map_err(innodb_failed)?;
         sql::system_tables::init(initialize);
-        Ok(())
+        sql::rpl_source::init_gtid_state(initialize)
     }
 
     fn init_system_views(&self) -> Result<(), Logged> {

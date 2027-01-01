@@ -32,6 +32,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "binlog"
+version = "0.0.0"
+dependencies = [
+ "binlog_event",
+ "error_log",
+ "errors",
+ "parking_lot",
+ "session",
+]
+
+[[package]]
+name = "binlog_event"
+version = "0.0.0"
+dependencies = [
+ "mysys",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -236,6 +254,8 @@ dependencies = [
 name = "item"
 version = "0.0.0"
 dependencies = [
+ "binlog",
+ "binlog_event",
  "errors",
  "handler",
  "json",
@@ -438,6 +458,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "session"
 version = "0.0.0"
 dependencies = [
+ "binlog_event",
  "error_log",
  "errors",
  "libc",
@@ -473,6 +494,8 @@ name = "sql"
 version = "0.0.0"
 dependencies = [
  "auth",
+ "binlog",
+ "binlog_event",
  "dd",
  "error_log",
  "errors",

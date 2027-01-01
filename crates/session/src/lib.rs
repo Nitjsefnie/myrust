@@ -6,7 +6,6 @@
 pub mod auth_acls;
 pub mod charset;
 pub mod command;
-pub mod gtid_text;
 mod innodb_sys_vars;
 pub mod io_cache;
 pub mod keycaches;

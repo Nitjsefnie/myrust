@@ -9,13 +9,17 @@ use crate::lock::check_readonly;
 use crate::lock_tables::unlock_locked_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::xa::{check_in_xa, note_rollback};
+use binlog::rpl_gtid_state;
+use binlog_event::gtid::OwnedGtid;
 use dd::DictionaryClient;
 use errors::{ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG, ER_SP_DOES_NOT_EXIST, ER_WARNING_NOT_COMPLETE_ROLLBACK};
 use handler::*;
 use parser::{Statement, TableType};
 use session::query_options::{OPTION_BEGIN, OPTION_TABLE_LOCK};
 use session::sys_vars_hooks::register_update;
-use session::{KilledState, Reported, SERVER_STATUS_IN_TRANS, SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Thd};
+use session::{
+    KilledState, Reported, SERVER_STATUS_IN_TRANS, SERVER_STATUS_IN_TRANS_READONLY, Severity, Slot, Sqlcom, Thd,
+};
 
 /// `MYSQL_START_TRANS_OPT_…`
 const WITH_CONS_SNAPSHOT: u32 = 1;
@@ -78,6 +82,9 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
             result = check_readonly(thd);
         }
     }
+    if is_real_trans && result.is_ok() {
+        result = rpl_gtid_state::save_owned_gtid(thd);
+    }
     let result = result.and_then(|()| ha_commit_low(thd, all));
     if result.is_err() {
         let _ = ha_rollback_trans(thd, all);
@@ -87,6 +94,7 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     }
     if is_real_trans {
         thd.slot::<TransactionCtx>().cleanup();
+        rpl_gtid_state::update_on_end(thd, result.is_ok());
     }
     result
 }
@@ -104,6 +112,9 @@ fn ha_rollback_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     }
     if all {
         trx.rollback_request = false;
+    }
+    if is_real_trans {
+        rpl_gtid_state::update_on_end(thd, false);
     }
     if is_real_trans && thd.slot::<UnsafeRollback>().0 && thd.shared.killed() != KilledState::KillConnection {
         thd.push_warning(Severity::Warning, ER_WARNING_NOT_COMPLETE_ROLLBACK, &[]);
@@ -216,10 +227,18 @@ pub fn trans_commit_stmt(thd: &mut Thd) -> Result<(), Reported> {
 /// `trans_rollback_stmt`
 pub fn trans_rollback_stmt(thd: &mut Thd) {
     merge_unsafe_rollback_flags(thd);
-    if !thd.slot::<TransactionCtx>().is_active(false) {
+    let active = thd.slot::<TransactionCtx>().is_active(false);
+    if active {
+        let _ = ha_rollback_trans(thd, false);
+    }
+    if thd.owned_gtid != OwnedGtid::None && !thd.in_active_multi_stmt_transaction() {
+        // What a table without transactions keeps of the statement is what the GTID stands for.
+        let keeps = thd.cannot_safely_rollback_stmt && rpl_gtid_state::save_owned_gtid(thd).is_ok();
+        rpl_gtid_state::update_on_end(thd, keeps);
+    }
+    if !active {
         return;
     }
-    let _ = ha_rollback_trans(thd, false);
     if !thd.in_active_multi_stmt_transaction() {
         thd.trans_reset_one_shot_chistics();
     }
@@ -293,7 +312,7 @@ pub fn stmt_causes_implicit_commit(statement: &Statement) -> bool {
     match statement {
         Statement::CreateTable(stmt) => stmt.table_type != TableType::Temporary,
         Statement::DropTable { drop_temporary, .. } => !drop_temporary,
-        Statement::Flush { .. } | Statement::CheckTable { .. } => true,
+        Statement::Flush { .. } | Statement::Reset { .. } | Statement::CheckTable { .. } => true,
         ddl => is_disallowed_in_ro_trans(ddl),
     }
 }
@@ -357,6 +376,16 @@ pub fn after_statement(
         MdlContext::release_transactional_locks(thd);
     } else {
         MdlContext::release_statement_locks(thd);
+    }
+    // `binlog_gtid_end_transaction`
+    let ends = match thd.sql_command {
+        _ if thd.owned_gtid == OwnedGtid::None => false,
+        Sqlcom::Commit => true,
+        Sqlcom::CreateTable | Sqlcom::DropTable if !thd.in_multi_stmt_transaction_mode() => true,
+        _ => causes_implicit_commit,
+    };
+    if ends && result.is_ok() {
+        result = rpl_gtid_state::gtid_end_transaction(thd);
     }
     result
 }

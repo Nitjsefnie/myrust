@@ -10,6 +10,7 @@ use crate::sql_mode::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES};
 use crate::stages::Stage;
 use crate::status_vars::SessionStatus;
 use crate::system_variables::SystemVariables;
+use binlog_event::gtid::{GtidSpecification, OwnedGtid};
 use errors::Arg;
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -293,8 +294,13 @@ pub struct Thd {
     pub cannot_safely_rollback_stmt: bool,
     /// `Strict_error_handler`: strict mode makes errors of the warnings about values while it is set. It works behind all handlers.
     pub strict_error_handler: bool,
+    /// `m_skip_readonly_check`: the server writes its own tables, whatever `read_only` says.
+    pub skip_readonly_check: bool,
     /// The `CLIENT_…` flags of the connection; 0 without one.
     pub client_capabilities: u32,
+    /// `variables.gtid_next` as the text there says it, but for the end of a transaction with an assigned one.
+    pub gtid_next: GtidSpecification,
+    pub owned_gtid: OwnedGtid,
     /// `m_connection_attributes`: names and values, each with its length before it.
     pub connection_attributes: Vec<u8>,
 }
@@ -398,7 +404,10 @@ impl Thd {
             prelocked: false,
             cannot_safely_rollback_stmt: false,
             strict_error_handler: false,
+            skip_readonly_check: false,
             client_capabilities: 0,
+            gtid_next: GtidSpecification::default(),
+            owned_gtid: OwnedGtid::None,
             connection_attributes: Vec::new(),
             variables,
         }

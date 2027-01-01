@@ -6,7 +6,6 @@
 //! setting it changes the value only. `unported_hooks` lists them.
 
 use crate::charset::*;
-use crate::gtid_text::{gtid_specification_is_tagged, is_valid_gtid_set};
 use crate::query_options::*;
 use crate::security_ctx::SUPER_ACL;
 use crate::set_var::{Refusal, SetValue, SetVar, VarType, double_text, err_conv_string, throw_bounds_warning};
@@ -20,6 +19,7 @@ use crate::system_variables::{
 };
 use crate::thd::*;
 use crate::{innodb_sys_vars, keycaches};
+use binlog_event::gtid::{GtidSet, GtidSpecification, OwnedGtid};
 use errors::*;
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
@@ -29,6 +29,7 @@ use std::sync::{Mutex, RwLock};
 type Checked = Result<(), Refusal>;
 pub type CheckFn = fn(&mut Thd, &mut SetVar) -> Checked;
 pub type UpdateFn = fn(&mut Thd, &SetVar, VarType) -> Result<(), Reported>;
+pub type PreUpdateFn = fn(&mut Thd, &SetVar) -> Result<(), Reported>;
 pub type ReadFn = fn(&mut Thd, bool) -> Value;
 pub type TimeZoneFn = fn(&mut Thd, &[u8]) -> Option<Str>;
 
@@ -44,6 +45,8 @@ struct Hooks {
     check: HashMap<&'static str, CheckFn>,
     update: HashMap<&'static str, UpdateFn>,
     read: HashMap<&'static str, ReadFn>,
+    /// What comes before the value is stored, and can keep it from being so.
+    pre_update: HashMap<&'static str, PreUpdateFn>,
     /// Named time zones, from the tables in `mysql`: the canonical name, if there is one.
     time_zones: Option<TimeZoneFn>,
 }
@@ -69,6 +72,13 @@ pub fn register_check(name: &'static str, f: CheckFn) {
 pub fn register_update(name: &'static str, f: UpdateFn) {
     with_hooks(|h| {
         h.update.insert(name, f);
+    });
+}
+
+/// Brings what a variable asks before it is stored, by the variable's name.
+pub fn register_pre_update(name: &'static str, f: PreUpdateFn) {
+    with_hooks(|h| {
+        h.pre_update.insert(name, f);
     });
 }
 
@@ -123,6 +133,9 @@ pub(crate) fn on_check(thd: &mut Thd, set: &mut SetVar) -> Checked {
 /// classes that have one of their own.
 pub(crate) fn pre_update(thd: &mut Thd, set: &SetVar) -> Result<(), Reported> {
     let new = set.save.as_u64();
+    if let Some(ask) = hook(|h| h.pre_update.get(set.var.name).copied()) {
+        ask(thd, set)?;
+    }
     match set.var.name {
         // `pre_autocommit`: leaving a transaction by `SET autocommit = 1` commits it, before the bit changes.
         "autocommit" => {
@@ -265,10 +278,14 @@ fn not_settable(thd: &mut Thd, set: &SetVar, code: u32) -> Checked {
     Err(thd.my_error(code, &[set.var.name.into()]).into())
 }
 
-/// Whether the session owns a GTID is the binary log's to add.
 fn check_outside_trx(thd: &mut Thd, set: &mut SetVar) -> Checked {
     if thd.in_active_multi_stmt_transaction() {
         return not_settable(thd, set, ER_VARIABLE_NOT_SETTABLE_IN_TRANSACTION);
+    }
+    if thd.owned_gtid != OwnedGtid::None {
+        let owned = thd.owned_gtid.to_string();
+        let args = [set.var.name.into(), (&owned).into()];
+        return Err(thd.my_error(ER_CANT_SET_VARIABLE_WHEN_OWNING_GTID, &args).into());
     }
     Ok(())
 }
@@ -1088,8 +1105,8 @@ fn check_gtid_next(thd: &mut Thd, set: &mut SetVar) -> Checked {
         return Err(Refusal::WrongValue);
     }
     let text = text.unwrap_or_default();
-    let tagged = gtid_specification_is_tagged(&text);
-    if tagged == Some(true) {
+    let spec = GtidSpecification::parse(&text);
+    if spec.as_ref().is_ok_and(GtidSpecification::is_tagged) {
         let may = (session_admin(thd, set) || has(thd, "REPLICATION_APPLIER")) && has(thd, "TRANSACTION_GTID_TAG");
         let what = "the TRANSACTION_GTID_TAG and at least one of the: SYSTEM_VARIABLES_ADMIN, SESSION_VARIABLES_ADMIN or \
                     REPLICATION_APPLIER";
@@ -1100,13 +1117,11 @@ fn check_gtid_next(thd: &mut Thd, set: &mut SetVar) -> Checked {
         check_session_admin_or_replication_applier(thd, set)?;
     }
     // Gtid_specification::parse, in the update there.
-    if text.eq_ignore_ascii_case(b"AUTOMATIC") || text.eq_ignore_ascii_case(b"ANONYMOUS") {
-        set.save = Value::Str(text.to_ascii_uppercase().as_slice().into());
-    }
-    if tagged.is_none() {
+    let Ok(spec) = spec else {
         let args = [(&text).into()];
         return Err(thd.my_error(ER_MALFORMED_GTID_SPECIFICATION, &args).into());
-    }
+    };
+    set.save = Value::Str(spec.to_string().as_bytes().into());
     Ok(())
 }
 
@@ -1115,7 +1130,7 @@ fn check_gtid_purged(thd: &mut Thd, set: &mut SetVar) -> Checked {
     if set.value == SetValue::Default {
         return Err(thd.my_error(ER_NO_DEFAULT, &[set.var.name.into()]).into());
     }
-    let valid = set.save.as_bytes().is_some_and(is_valid_gtid_set);
+    let valid = set.save.as_bytes().is_some_and(|text| GtidSet::parse(text).is_ok());
     if !valid {
         return Err(Refusal::WrongValue);
     }

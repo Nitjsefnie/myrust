@@ -3,13 +3,16 @@
 
 //! KILL, SHUTDOWN, FLUSH and RESET PERSIST: statements to the server itself.
 
+use crate::rpl_source;
 use crate::sql_base::{close_cached_tables, tdc_remove_table};
 use crate::sql_parse::Command;
 use crate::table::table_name;
+use ::auth::check_global_access;
 use errors::*;
 use item::{Items, OpenTables};
 use parser::*;
 use query::{Lex, ParseContext, Resolver};
+use session::auth_acls::RELOAD_ACL;
 use session::security_ctx::SUPER_ACL;
 use session::status_vars::flush_global_status;
 use session::thd_manager::THD_MANAGER;
@@ -23,7 +26,13 @@ pub static KILL_MYSQL: OnceLock<fn()> = OnceLock::new();
 pub fn is_reload(statement: &Statement) -> bool {
     matches!(
         statement,
-        Statement::Kill { .. } | Statement::Shutdown | Statement::Flush { .. } | Statement::ResetPersist { .. }
+        Statement::Kill { .. }
+            | Statement::Shutdown
+            | Statement::Flush { .. }
+            | Statement::ResetPersist { .. }
+            | Statement::Reset { .. }
+            | Statement::PurgeTo { .. }
+            | Statement::PurgeBefore(_)
     )
 }
 
@@ -38,6 +47,20 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
             command.thd.my_ok(0, 0, b"");
             Ok(())
         }
+        Statement::Reset {
+            type_,
+            opt_channel_name,
+            ..
+        } => {
+            check_global_access(command.thd, RELOAD_ACL)?;
+            // `reset_slave_cmd`: no channel but the one without a name is there, and it has no source yet.
+            if let Some(name) = opt_channel_name.filter(|name| !name.is_empty()) {
+                let args = [(&name[..]).into()];
+                return Err(command.thd.my_error(ER_REPLICA_CHANNEL_DOES_NOT_EXIST, &args));
+            }
+            flush(command.thd, type_, &[])
+        }
+        Statement::PurgeTo { .. } | Statement::PurgeBefore(_) => rpl_source::purge_source_logs(command.thd),
         _ => unreachable!("`is_reload` knows only the ones above"),
     }
 }
@@ -122,6 +145,9 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
         thd.shared.status.clear();
         THD_MANAGER.clear_finished();
         flush_global_status();
+    }
+    if type_ & REFRESH_SOURCE != 0 {
+        rpl_source::reset_binary_logs_and_gtids(thd)?;
     }
     thd.my_ok(0, 0, b"");
     Ok(())

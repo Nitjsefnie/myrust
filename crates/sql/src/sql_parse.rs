@@ -12,7 +12,12 @@ use crate::{
     sql_reload, sql_select, sql_show, sql_table, sql_update, transaction,
 };
 use crate::{events, sp, sql_get_diagnostics, sql_signal, sql_trigger};
-use errors::{ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_NOT_SUPPORTED_YET};
+use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
+use binlog_event::gtid::GtidSpecification;
+use errors::{
+    ER_CANT_DO_IMPLICIT_COMMIT_IN_TRX_WHEN_GTID_NEXT_IS_SET, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION,
+    ER_NOT_SUPPORTED_YET,
+};
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::EnumSpType;
@@ -165,7 +170,9 @@ fn create_program(
     statement: Statement,
     keep_conditions: bool,
 ) -> Result<(), Reported> {
-    begin_statement(thd, &statement, keep_conditions)?;
+    if begin_statement(thd, &statement, keep_conditions)?.is_none() {
+        return Ok(());
+    }
     let result = match statement {
         Statement::CreateRoutine(create) => sp::create_routine(thd, raw, text, *create),
         Statement::CreateTrigger(create) => sql_trigger::create_trigger(thd, raw, text, *create),
@@ -177,8 +184,9 @@ fn create_program(
     transaction::after_statement(thd, true, result)
 }
 
-/// The start of `mysql_execute_command`. Tells whether the statement commits what it meets.
-fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) -> Result<bool, Reported> {
+/// The start of `mysql_execute_command`. Tells whether the statement commits what it meets; `None` when it is not to run, since its transaction has been
+/// here already.
+fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) -> Result<Option<bool>, Reported> {
     thd.da().reset_status();
     // `DA_KEEP_DIAGNOSTICS`: these show the conditions of the statement before.
     let shows_conditions = match statement {
@@ -199,6 +207,10 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
     }
     thd.sql_command = sql_command.unwrap_or_default();
     let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
+    if !thd.gtid_next.is_automatic() && !gtid_allows(thd, statement, causes_implicit_commit)? {
+        thd.my_ok(0, 0, b"");
+        return Ok(None);
+    }
     if causes_implicit_commit {
         transaction::trans_commit_implicit(thd)?;
         MdlContext::release_transactional_locks(thd);
@@ -206,14 +218,46 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
     if thd.tx_read_only && transaction::is_disallowed_in_ro_trans(statement) {
         return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
     }
-    Ok(causes_implicit_commit)
+    Ok(Some(causes_implicit_commit))
+}
+
+/// `gtid_pre_statement_checks`, of a session that has said what its next transaction is. `false`: the statement is passed over.
+fn gtid_allows(thd: &mut Thd, statement: &Statement, causes_implicit_commit: bool) -> Result<bool, Reported> {
+    let begins = matches!(statement, Statement::Begin { .. });
+    let assigned = matches!(thd.gtid_next, GtidSpecification::Assigned(_));
+    if (begins || causes_implicit_commit) && assigned && thd.in_active_multi_stmt_transaction() {
+        return Err(thd.my_error(ER_CANT_DO_IMPLICIT_COMMIT_IN_TRX_WHEN_GTID_NEXT_IS_SET, &[]));
+    }
+    // `is_stmt_innocent`. shortcut: a query that locks rows or calls a function is taken for one that changes nothing.
+    let innocent = matches!(
+        statement,
+        Statement::Commit { .. }
+            | Statement::Rollback { .. }
+            | Statement::Set(_)
+            | Statement::SetRole { .. }
+            | Statement::Select(_)
+            | Statement::Do(_)
+            | Statement::Show(_)
+            | Statement::Empty
+            | Statement::ChangeDb { .. }
+    );
+    if begins || innocent || thd.in_sub_stmt != 0 {
+        return Ok(true);
+    }
+    if gtid_pre_statement_checks(thd)? == GtidStatementStatus::Skip {
+        return Ok(false);
+    }
+    gtid_reacquire_ownership_if_anonymous(thd)?;
+    Ok(true)
 }
 
 /// `mysql_execute_command` of a statement of the client or of a stored program.
 pub(crate) fn execute_command(command: Command, statement: Statement, keep_conditions: bool) -> Result<(), Reported> {
     let thd = command.thd;
     let outer_command = thd.sql_command;
-    let causes_implicit_commit = begin_statement(thd, &statement, keep_conditions)?;
+    let Some(causes_implicit_commit) = begin_statement(thd, &statement, keep_conditions)? else {
+        return Ok(());
+    };
     let command = Command {
         thd: &mut *thd,
         ..command
@@ -397,7 +441,9 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::Kill { .. } => Sqlcom::Kill,
         Statement::Shutdown => Sqlcom::Shutdown,
         Statement::Flush { .. } => Sqlcom::Flush,
-        Statement::ResetPersist { .. } => Sqlcom::Reset,
+        Statement::ResetPersist { .. } | Statement::Reset { .. } => Sqlcom::Reset,
+        Statement::PurgeTo { .. } => Sqlcom::Purge,
+        Statement::PurgeBefore(_) => Sqlcom::PurgeBefore,
         Statement::ChecksumTable { .. } => Sqlcom::Checksum,
         Statement::Call { .. } => Sqlcom::Call,
         Statement::CreateRoutine(create) => match create.type_ {

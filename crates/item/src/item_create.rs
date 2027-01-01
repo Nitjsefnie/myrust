@@ -6,6 +6,7 @@
 use crate::item_cmpfunc::*;
 use crate::item_func::*;
 use crate::item_func_var::*;
+use crate::item_gtid_func::*;
 use crate::item_inetfunc::*;
 use crate::item_json_func::*;
 use crate::item_pfs_func::*;
@@ -133,8 +134,8 @@ static FUNC_ARRAY: &[Builder] = &[
     line("get_jdv_property_key_value", 4, 4, Args::Internal, None),
     line("get_lock", 2, 2, Args::Any, Some(|| Box::new(ItemFuncUserLock("get_lock")))),
     line("greatest", 2, MANY, Args::Any, Some(|| Box::new(ItemFuncMinMax::greatest()))),
-    line("gtid_subset", 2, 2, Args::Any, None),
-    line("gtid_subtract", 2, 2, Args::Any, None),
+    line("gtid_subset", 2, 2, Args::Any, Some(|| Box::new(ItemFuncGtidSubset))),
+    line("gtid_subtract", 2, 2, Args::Any, Some(|| Box::new(ItemFuncGtidSubtract))),
     line("hex", 1, 1, Args::Any, Some(|| Box::new(ItemFuncHex))),
     line("icu_version", 0, 0, Args::Any, None),
     line("ifnull", 2, 2, Args::Any, Some(|| Box::new(ItemFuncCoalesce("ifnull")))),
@@ -407,7 +408,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("vector_to_string", 1, 1, Args::Any, None),
     line("version", 0, 0, Args::Any, None),
     line("version_with_update", 0, 0, Args::Any, None),
-    line("wait_for_executed_gtid_set", 1, 2, Args::Any, None),
+    line("wait_for_executed_gtid_set", 1, 2, Args::Any, Some(|| Box::new(ItemWaitForExecutedGtidSet))),
     line("weekday", 1, 1, Args::Any, Some(|| Box::new(ItemFuncWeekday { odbc_type: false }))),
     line("weekofyear", 1, 1, Args::Any, Some(|| Box::new(ItemFuncWeek { with_year: false }))),
     line("yearweek", 1, 2, Args::Any, Some(|| Box::new(ItemFuncWeek { with_year: true }))),

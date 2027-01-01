@@ -165,6 +165,8 @@ impl SysVar {
     /// `global_value_ptr`, as it is stored.
     pub fn global_value(&'static self, thd: &mut Thd) -> Value {
         match self.access {
+            // `gtid_purged`: the binary log knows it.
+            Access::Global { .. } if matches!(self.kind, Kind::Gtid()) => read_special(self, thd, true),
             Access::Global { .. } | Access::Session { .. } => self.stored_global_value(),
             Access::Special => read_special(self, thd, true),
         }
@@ -183,7 +185,7 @@ impl SysVar {
     pub fn session_value(&'static self, thd: &mut Thd) -> Value {
         match self.access {
             Access::Session { get, .. } => self.unpack(get(&thd.variables)),
-            Access::Global { get, .. } => get(),
+            Access::Global { .. } => self.global_value(thd),
             Access::Special => read_special(self, thd, false),
         }
     }

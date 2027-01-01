@@ -11,7 +11,7 @@ pub use create::{ha_row_type, show_create, show_create_database, store_create_in
 
 use crate::sql_error;
 use crate::sql_parse::Command;
-use crate::{sp, sql_trigger};
+use crate::{rpl_source, sp, sql_trigger};
 use errors::ER_NOT_SUPPORTED_YET;
 use handler::FieldType;
 use item::{Items, Printer, QT_ORDINARY};
@@ -181,6 +181,8 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::ReplicaStatus { opt_channel_name } => {
             replication::show_replica_status(command, opt_channel_name.as_ref().map(|name| &name[..]))
         }
+        PtShow::BinaryLogStatus => rpl_source::show_binary_log_status(command),
+        PtShow::Binlogs => rpl_source::show_binlogs(command),
         PtShow::CountWarnings | PtShow::CountErrors => {
             let count = if matches!(show, PtShow::CountErrors) {
                 "errors"

@@ -59,6 +59,7 @@ pub mod item_create;
 pub mod item_func;
 pub mod item_func_sp;
 pub mod item_func_var;
+pub mod item_gtid_func;
 pub mod item_inetfunc;
 pub mod item_json_func;
 pub mod item_json_value;

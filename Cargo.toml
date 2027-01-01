@@ -11,6 +11,8 @@ publish = false
 
 [workspace.dependencies]
 auth = { path = "crates/auth" }
+binlog = { path = "crates/binlog" }
+binlog_event = { path = "crates/binlog_event" }
 blackhole = { path = "crates/blackhole" }
 csv = { path = "crates/csv" }
 dd = { path = "crates/dd" }

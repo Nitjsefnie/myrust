@@ -14,7 +14,7 @@ use session::{GLOBAL, Reported, Thd};
 
 /// `check_readonly`: `read_only` and `super_read_only`.
 pub fn check_readonly(thd: &mut Thd) -> Result<(), Reported> {
-    if !GLOBAL.read_only.get() || thd.is_bootstrap_system_thread() {
+    if !GLOBAL.read_only.get() || thd.skip_readonly_check || thd.is_bootstrap_system_thread() {
         return Ok(());
     }
     let ctx = &thd.security_ctx;
