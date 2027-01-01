@@ -49,9 +49,14 @@ pub fn unlock_global_read_lock(thd: &mut Thd) {
     }
 }
 
+/// `Global_read_lock::is_acquired`
+pub fn is_acquired(thd: &mut Thd) -> bool {
+    thd.slot::<GlobalLocks>().read_lock
+}
+
 /// `can_acquire_protection`: who has the lock changes nothing either.
 pub fn can_acquire_protection(thd: &mut Thd) -> Result<(), Reported> {
-    match thd.slot::<GlobalLocks>().read_lock {
+    match is_acquired(thd) {
         true => Err(thd.my_error(ER_CANT_UPDATE_WITH_READLOCK, &[])),
         false => Ok(()),
     }
@@ -59,6 +64,9 @@ pub fn can_acquire_protection(thd: &mut Thd) -> Result<(), Reported> {
 
 /// The lock of who changes tables, for the statement.
 pub fn acquire_protection(thd: &mut Thd) -> Result<(), Reported> {
+    if thd.ignore_global_read_lock {
+        return Ok(());
+    }
     can_acquire_protection(thd)?;
     let (ix, statement) = (MdlType::IntentionExclusive, MdlDuration::Statement);
     MdlContext::acquire_lock(thd, &MdlRequest::new(Namespace::Global, "", "", ix, statement))

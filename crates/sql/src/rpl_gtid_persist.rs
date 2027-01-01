@@ -70,7 +70,10 @@ fn with_table<T>(
         db: "mysql".into(),
         table_name: "gtid_executed".into(),
     };
-    let mut tables = open_and_lock_tables(thd, &[name], write)?;
+    let ignored = std::mem::replace(&mut thd.ignore_global_read_lock, true);
+    let tables = open_and_lock_tables(thd, &[name], write);
+    thd.ignore_global_read_lock = ignored;
+    let mut tables = tables?;
     let result = work(thd, &mut tables[0]);
     close_locked_tables(thd, tables);
     result
@@ -85,6 +88,7 @@ fn in_own_transaction<T>(
     let thd = &mut thd;
     thd.system_thread = ThreadType::Background;
     thd.skip_readonly_check = true;
+    thd.ignore_global_read_lock = true;
     thd.variables.option_bits &= !session::query_options::OPTION_BIN_LOG;
     thd.variables.sql_mode = 0;
     thd.tx_read_only = false;

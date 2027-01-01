@@ -263,3 +263,7 @@
 1: SET GLOBAL gtid_mode = OFF_PERMISSIVE	OK 0 0 0 ''
 1: SET GLOBAL gtid_mode = ON_PERMISSIVE	OK 0 0 0 ''
 1: SET GLOBAL gtid_mode = ON	OK 0 0 0 ''
+== the reset under the lock that it would wait for
+1: FLUSH TABLES WITH READ LOCK	OK 0 0 0 ''
+1: RESET BINARY LOGS AND GTIDS	OK 0 0 0 ''
+1: UNLOCK TABLES	OK 0 0 0 ''
