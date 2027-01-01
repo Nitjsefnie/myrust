@@ -10,6 +10,7 @@ publish.workspace = true
 auth.workspace = true
 blackhole.workspace = true
 csv.workspace = true
+myisam.workspace = true
 dd.workspace = true
 error_log.workspace = true
 errors.workspace = true

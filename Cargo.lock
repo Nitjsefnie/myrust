@@ -285,6 +285,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "myisam"
+version = "0.0.0"
+dependencies = [
+ "error_log",
+ "errors",
+ "handler",
+ "libc",
+ "parking_lot",
+ "session",
+ "strings",
+]
+
+[[package]]
 name = "mysqld"
 version = "0.0.0"
 dependencies = [
@@ -299,6 +312,7 @@ dependencies = [
  "heap",
  "innodb",
  "libc",
+ "myisam",
  "mysys",
  "perfschema",
  "protocol",

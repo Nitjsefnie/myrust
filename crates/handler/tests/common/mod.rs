@@ -180,7 +180,8 @@ pub fn table_of(
                 "UNIQUE" => (IndexType::Unique, rest.split_once(' ').unwrap()),
                 _ => (IndexType::Multiple, rest.split_once(' ').unwrap()),
             };
-            let elements = parts.split(',').map(|part| {
+            let mut flags = 0;
+            let elements = parts.split(',').enumerate().map(|(place, part)| {
                 let (part, descending) = match part.strip_suffix(" DESC") {
                     Some(part) => (part, true),
                     None => (part, false),
@@ -196,18 +197,30 @@ pub fn table_of(
                 }
                 let blob = column.sql_type.is_blob();
                 let length = prefix.map_or(whole, |n| n * column.charset.mbmaxlen);
+                let length = if blob { length } else { length.min(whole) };
+                // `prepare_key_column`: an engine that can packs long texts.
+                let is_varchar = column.sql_type == FieldType::Varchar;
+                // `f_is_blob` takes the decimals of a number for the flag of a blob.
+                let phony = matches!(column.sql_type, FieldType::Newdecimal | FieldType::Double);
+                let blob = blob || (phony && column.decimals & 4 != 0);
+                if length >= 8 && (blob || is_varchar || column.sql_type == FieldType::String) {
+                    let whole = is_varchar || (blob && place == 0);
+                    flags |= if whole { HA_BINARY_PACK_KEY } else { HA_PACK_KEY };
+                }
                 KeyElement {
                     column: number,
-                    length: if blob { length } else { length.min(whole) },
+                    length,
                     descending,
                 }
             });
+            let elements = elements.collect();
             KeyDefinition {
                 name: name.to_owned(),
                 index_type,
                 algorithm,
                 is_visible: true,
-                elements: elements.collect(),
+                elements,
+                flags,
                 ..KeyDefinition::default()
             }
         })

@@ -37,17 +37,23 @@ def quoted(value: str | None) -> str:
 class Case:
     """A table and what happens to it."""
 
+    engine = "MEMORY"
+    algorithms = ["HASH", "BTREE"]
+    auto_keys = ["KEY a c1 USING HASH", "UNIQUE a c1 USING BTREE"]
+    values = VALUES
+    operations = OPERATIONS
+
     def __init__(self, connection: Connection, rng: random.Random) -> None:
         self.connection = connection
         self.rng = rng
-        self.types = ["int not null", *rng.sample(list(VALUES), rng.randint(2, 6))]
+        self.types = ["int not null", *rng.sample(list(self.values), rng.randint(2, 6))]
         self.nullable = [False, *(rng.random() < 0.5 for _ in self.types[1:])]
         self.auto = rng.random() < 0.3
         if self.auto:
             self.types[1], self.nullable[1] = rng.choice(["int", "smallint unsigned", "bigint", "tinyint"]), False
         self.keys = [self.random_key(i) for i in range(rng.randint(1, 3))]
         if self.auto:
-            self.keys.append(rng.choice(["KEY a c1 USING HASH", "UNIQUE a c1 USING BTREE"]))
+            self.keys.append(rng.choice(self.auto_keys))
         self.heap_size = rng.choice([16384, 65536, 16777216])
         self.next_id = 0
         self.ids: list[int] = []
@@ -62,14 +68,23 @@ class Case:
         for key in self.keys:
             kind, name, rest = key.split(" ", 2)
             parts.append(f"{'UNIQUE ' if kind == 'UNIQUE' else ''}KEY {name}({rest.replace(' USING', ') USING')}")
-        connection.run(f"SET max_heap_table_size={self.heap_size}", "DROP TABLE IF EXISTS t", f"CREATE TABLE t({','.join(parts)}) ENGINE=MEMORY")
+        connection.run(f"SET max_heap_table_size={self.heap_size}", "DROP TABLE IF EXISTS t")
+        connection.run(f"CREATE TABLE t({','.join(parts)}) ENGINE={self.engine} {self.options()}")
+
+    def options(self) -> str:
+        """Options of the table, and the line that says so."""
+        return ""
+
+    def part(self, column: int) -> str:
+        """A column in a key, now and then with a prefix."""
+        return f"c{column}{'(2)' if 'char' in self.types[column] and self.rng.random() < 0.3 else ''}"
 
     def random_key(self, number: int) -> str:
-        """One of one or two columns, now and then with a prefix."""
+        """One of one or two columns."""
         columns = self.rng.sample(range(1, len(self.types)), self.rng.randint(1, 2))
-        parts = [f"c{c}{'(2)' if 'char' in self.types[c] and self.rng.random() < 0.3 else ''}" for c in columns]
+        parts = [self.part(c) for c in columns]
         kind = self.rng.choice(["UNIQUE", "KEY", "KEY"])
-        return f"{kind} k{number} {','.join(parts)} USING {self.rng.choice(['HASH', 'BTREE'])}"
+        return f"{kind} k{number} {','.join(parts)} USING {self.rng.choice(self.algorithms)}"
 
     def value(self, column: int) -> str | None:
         """A value that fits."""
@@ -77,7 +92,7 @@ class Case:
             return None
         if self.auto and column == 1:
             return self.rng.choice(["0", "0", "0", str(self.rng.randint(1, 120))])
-        return self.rng.choice(VALUES[self.types[column]].split(" "))
+        return self.rng.choice(self.values[self.types[column]].split(" "))
 
     def literal(self, column: int, value: str | None) -> str:
         """A value for a column: bits as a number, since the server compares them as numbers."""
@@ -147,7 +162,7 @@ class Case:
         name, first = key.split(" ")[1], key.split(" ")[2].split(",")[0]
         if "BTREE" not in key or "(" in first:
             return
-        value = self.value(int(first[1:])) or VALUES[self.types[int(first[1:])]].split(" ", maxsplit=1)[0]
+        value = self.value(int(first[1:])) or self.values[self.types[int(first[1:])]].split(" ", maxsplit=1)[0]
         # ENUM and SET are compared as text, which is not the order of the index.
         named = self.types[int(first[1:])].startswith(("enum", "set"))
         operator = "all" if named else self.rng.choice([">=", ">", "<=", "<", "all"])
@@ -172,7 +187,7 @@ class Case:
 
     def run(self) -> list[str]:
         """All operations."""
-        for _ in range(OPERATIONS):
+        for _ in range(self.operations):
             chosen = self.rng.random()
             if chosen < 0.45 or not self.ids:
                 self.insert()

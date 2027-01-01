@@ -308,7 +308,7 @@ impl Resolver<'_> {
     /// `Table_ref::process_index_hints`: the keys that may be used to read the table, to sort and to group.
     fn process_index_hints(&mut self, t: TableId) -> Result<(), Reported> {
         let share = self.table(t).share.clone();
-        let keys = share.keys_in_use & share.visible_indexes;
+        let keys = share.keys_in_use & share.visible_indexes & self.table(t).file.keys_in_use();
         // By the clauses join, group and order: what USE, FORCE and IGNORE name.
         let (mut used, mut forced, mut ignored) = ([0u64; 3], [0u64; 3], [0u64; 3]);
         let mut uses_none = [false; 3];

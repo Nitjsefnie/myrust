@@ -22,6 +22,7 @@ handler = { path = "crates/handler" }
 heap = { path = "crates/heap" }
 innodb = { path = "crates/innodb" }
 libc = "0.2"
+myisam = { path = "crates/myisam" }
 mysys = { path = "crates/mysys" }
 parking_lot = "0.13"
 parser = { path = "crates/parser" }

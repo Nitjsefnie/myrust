@@ -40,6 +40,7 @@ impl ServerHooks for Hooks {
         ha_initialize_handlerton(Arc::new(heap::HeapHton));
         ha_initialize_handlerton(Arc::new(temptable::TemptableHton));
         ha_initialize_handlerton(Arc::new(csv::TinaHton));
+        ha_initialize_handlerton(Arc::new(myisam::MyisamHton));
         ha_initialize_handlerton(Arc::new(blackhole::BlackholeHton));
         ha_initialize_handlerton(Arc::new(perfschema::PERFORMANCE_SCHEMA));
         sql::transaction::init();
@@ -74,6 +75,7 @@ impl ServerHooks for Hooks {
     }
 
     fn clean_up(&self) {
+        let _ = handler::Handlerton::panic(&myisam::MyisamHton);
         if mysqld::options::opt_initialize() {
             self.shutdown_innodb();
         }

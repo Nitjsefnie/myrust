@@ -4,11 +4,12 @@
 //! Locks on whole tables, for engines that lock no rows. Of two kinds, for reading and for writing; who writes goes before who reads, but for
 //! `LOW_PRIORITY` and `HIGH_PRIORITY`.
 //!
-//! Without the hooks of MyISAM for rows that are added while others read (`check_status`, `get_status`): a concurrent insert is a write, as
-//! MySQL has it for an engine that lacks them.
+//! An engine may let rows be added at the end of a table while others read (`WriteConcurrentInsert`): who has the lock then sees as much of the
+//! table as there was when he got it (`ThrLockStatus`).
 
 use crate::ThrLockType;
 use session::{KilledState, Thd, stages};
+use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -47,11 +48,25 @@ struct Queues {
     read_no_write_count: u32,
 }
 
+/// What an engine remembers of a table for one opening of it: how many rows there are, how long the files.
+pub type LockedStatus = Arc<dyn Any + Send + Sync>;
+
+/// `THR_LOCK::check_status`, `get_status`, `update_status`: the table's side of a concurrent insert, asked while the lock's own mutex is held.
+pub trait ThrLockStatus: Send + Sync + std::fmt::Debug {
+    /// Rows cannot be added at the end now: a concurrent insert becomes a write.
+    fn check_status(&self) -> bool;
+    /// A copy of what the table has.
+    fn get_status(&self) -> LockedStatus;
+    /// The table takes over what the writer's copy has become.
+    fn update_status(&self, status: &LockedStatus);
+}
+
 /// `THR_LOCK`: the lock of a table, one for all who have it open.
 #[derive(Debug, Default)]
 pub struct ThrLock {
     queues: Mutex<Queues>,
     changed: Condvar,
+    status: Option<Box<dyn ThrLockStatus>>,
 }
 
 /// `THR_LOCK_DATA`: the lock as one opening of the table holds it.
@@ -61,6 +76,12 @@ pub struct ThrLockData {
     id: u64,
     /// What is wanted, or held.
     pub lock_type: ThrLockType,
+    /// What the holder sees of the table; `None`: the table as it is.
+    pub status: Option<LockedStatus>,
+    /// The holder adds rows at the end only.
+    pub concurrent_insert: bool,
+    /// `status` is another than the engine knows; it sets this back.
+    pub status_changed: bool,
 }
 
 fn owned_by(list: &[Holder], owner: u32) -> bool {
@@ -75,6 +96,18 @@ fn take(list: &mut VecDeque<Holder>, id: u64) -> bool {
 impl ThrLock {
     pub fn new() -> Arc<ThrLock> {
         Arc::default()
+    }
+
+    /// A lock whose table can have rows added while it is read.
+    pub fn with_status(status: Box<dyn ThrLockStatus>) -> Arc<ThrLock> {
+        Arc::new(ThrLock {
+            status: Some(status),
+            ..ThrLock::default()
+        })
+    }
+
+    fn check_status(&self) -> bool {
+        self.status.as_ref().is_none_or(|status| status.check_status())
     }
 
     fn queues(&self) -> MutexGuard<'_, Queues> {
@@ -151,7 +184,7 @@ impl Queues {
     }
 
     /// `wake_up_waiters`: a lock has been given back.
-    fn wake_up_waiters(&mut self) {
+    fn wake_up_waiters(&mut self, lock: &ThrLock) {
         use ThrLockType::*;
         if !self.write.is_empty() {
             return;
@@ -170,7 +203,10 @@ impl Queues {
                         return self.free_all_read_locks(false);
                     }
                 }
-                while let Some(holder) = self.write_wait.pop_front() {
+                while let Some(mut holder) = self.write_wait.pop_front() {
+                    if holder.lock_type == WriteConcurrentInsert && lock.check_status() {
+                        holder.lock_type = Write;
+                    }
                     self.write.push(holder);
                     next = Some(holder.lock_type);
                     let another = self.write_wait.front().is_some_and(|w| w.lock_type == WriteAllowWrite);
@@ -187,6 +223,13 @@ impl Queues {
             }
         } else if let Some(lock_type) = next {
             if lock_type > WriteConcurrentInsert || !self.may_write_beside_readers(lock_type) {
+                return;
+            }
+            if lock_type == WriteConcurrentInsert && lock.check_status() {
+                self.write_wait[0].lock_type = Write;
+                if !self.read_wait.is_empty() {
+                    self.free_all_read_locks(false);
+                }
                 return;
             }
             while let Some(holder) = self.write_wait.pop_front() {
@@ -213,12 +256,29 @@ impl ThrLockData {
             lock,
             id: NEXT.fetch_add(1, Relaxed),
             lock_type: ThrLockType::Unlock,
+            status: None,
+            concurrent_insert: false,
+            status_changed: false,
+        }
+    }
+
+    /// `get_status`: under the mutex of the lock.
+    fn get_status(&mut self, concurrent_insert: bool) {
+        if let Some(hooks) = &self.lock.status {
+            self.status = Some(hooks.get_status());
+            self.concurrent_insert = concurrent_insert;
+            self.status_changed = true;
         }
     }
 
     /// `thr_lock`: takes the lock of type `self.lock_type`, or waits for it. Without success it is `Unlock` then.
     pub fn lock(&mut self, thd: &mut Thd, lock_wait_timeout: u64) -> ThrLockResult {
-        if self.lock_type == ThrLockType::WriteConcurrentInsert {
+        let lock = self.lock.clone();
+        let mut queues = lock.queues();
+        if self.lock_type == ThrLockType::WriteConcurrentInsert
+            && (lock.status.is_none()
+                || (queues.write.is_empty() && queues.write_wait.is_empty() && lock.check_status()))
+        {
             // `thr_upgraded_concurrent_insert_lock`
             self.lock_type = if thd.variables.low_priority_updates {
                 ThrLockType::WriteLowPriority
@@ -231,10 +291,10 @@ impl ThrLockData {
             owner: thd.shared.thread_id,
             lock_type: self.lock_type,
         };
-        let lock = self.lock.clone();
-        let mut queues = lock.queues();
+        let is_alone = queues.write.is_empty();
         let result = match queues.try_lock(holder) {
             Some(true) => {
+                self.get_status(is_alone && self.lock_type == ThrLockType::WriteConcurrentInsert);
                 LOCKS_IMMEDIATE.fetch_add(1, Relaxed);
                 return ThrLockResult::Success;
             }
@@ -257,7 +317,7 @@ impl ThrLockData {
 
     /// `wait_for_lock`
     fn wait_for_lock(
-        &self,
+        &mut self,
         thd: &mut Thd,
         lock: &Arc<ThrLock>,
         mut queues: MutexGuard<Queues>,
@@ -277,10 +337,13 @@ impl ThrLockData {
             if !wait.iter().any(|h| h.id == self.id) {
                 let held = if reads { &queues.read } else { &queues.write };
                 // `thr_abort_locks_for_thread` has taken it from the queue and given it nothing.
-                break if held.iter().any(|h| h.id == self.id) {
-                    ThrLockResult::Success
-                } else {
-                    ThrLockResult::Aborted
+                break match held.iter().find(|h| h.id == self.id) {
+                    Some(holder) => {
+                        self.lock_type = holder.lock_type;
+                        self.get_status(false);
+                        ThrLockResult::Success
+                    }
+                    None => ThrLockResult::Aborted,
                 };
             }
             if thd.shared.killed() != KilledState::NotKilled {
@@ -300,7 +363,7 @@ impl ThrLockData {
             &mut queues.write_wait
         };
         if result != ThrLockResult::Success && take(wait, self.id) {
-            queues.wake_up_waiters();
+            queues.wake_up_waiters(lock);
             lock.changed.notify_all();
         }
         drop(queues);
@@ -323,7 +386,14 @@ impl ThrLockData {
         };
         held.retain(|h| h.id != self.id);
         q.read_no_write_count -= u32::from(self.lock_type == ThrLockType::ReadNoInsert);
-        q.wake_up_waiters();
+        if let (Some(hooks), Some(status)) = (&self.lock.status, self.status.take()) {
+            if self.lock_type >= ThrLockType::WriteConcurrentInsert {
+                hooks.update_status(&status);
+            }
+            self.concurrent_insert = false;
+            self.status_changed = true;
+        }
+        q.wake_up_waiters(&self.lock);
         self.lock.changed.notify_all();
         self.lock_type = ThrLockType::Unlock;
     }
@@ -340,7 +410,32 @@ pub fn thr_multi_lock(thd: &mut Thd, data: &mut [&mut ThrLockData], lock_wait_ti
             return result;
         }
     }
+    thr_lock_merge_status(data);
     ThrLockResult::Success
+}
+
+/// `thr_lock_merge_status`: a table that a statement has locked more than once has one status for all of them, that of the writer.
+fn thr_lock_merge_status(data: &mut [&mut ThrLockData]) {
+    let mut start = 0;
+    while start < data.len() {
+        let lock = Arc::as_ptr(&data[start].lock);
+        let count = data[start..]
+            .iter()
+            .take_while(|d| Arc::as_ptr(&d.lock) == lock)
+            .count();
+        let same = &mut data[start..start + count];
+        start += count;
+        if count == 1 || same[0].status.is_none() {
+            continue;
+        }
+        // The strongest lock comes first. Readers take over its status; of several writers the last one's counts.
+        let writers = same.iter().filter(|d| d.lock_type > ThrLockType::ReadNoInsert).count();
+        let status = same[writers.max(1) - 1].status.clone();
+        for data in same {
+            data.status = status.clone();
+            data.status_changed = true;
+        }
+    }
 }
 
 /// `thr_abort_locks_for_thread`: whoever waits in this session gets no lock.
@@ -348,7 +443,7 @@ pub fn thr_abort_locks_for_thread(lock: &ThrLock, thread_id: u32) {
     let mut queues = lock.queues();
     queues.read_wait.retain(|h| h.owner != thread_id);
     queues.write_wait.retain(|h| h.owner != thread_id);
-    queues.wake_up_waiters();
+    queues.wake_up_waiters(lock);
     lock.changed.notify_all();
 }
 

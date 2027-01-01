@@ -417,6 +417,10 @@ pub trait Handler: Send {
     /// `info(HA_STATUS_…)`: brings `stats` up to date.
     fn info(&mut self, cx: &mut HaContext, flag: u32) -> HaResult<()>;
     fn stats(&self) -> &HaStatistics;
+    /// The keys that are kept up to date, bit by key number: ALTER TABLE … DISABLE KEYS takes some out.
+    fn keys_in_use(&self) -> u64 {
+        u64::MAX
+    }
     /// `records`: counts all rows. `buf` is only used for it.
     fn records(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<u64> {
         let mut rows = 0;

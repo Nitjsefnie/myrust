@@ -133,7 +133,8 @@ impl Resolver<'_> {
             MarkColumns::Read => {
                 t.read_set.set(field_index as u32);
                 let r = &mut self.lex[table];
-                r.covering_keys &= field.part_of_key | field.part_of_prefixkey;
+                // shortcut: a key with a part of the column never covers it; MySQL lets it for `LIKE 'abc%'` (`check_covering_prefix_keys`).
+                r.covering_keys &= field.part_of_key;
                 r.merge_keys |= field.part_of_key;
             }
             MarkColumns::Write => t.write_set.set(field_index as u32),
