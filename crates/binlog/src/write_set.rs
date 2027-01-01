@@ -7,7 +7,8 @@
 
 use handler::{HA_NOSAME, Record, Table, TableShare};
 use session::{GLOBAL, Thd, query_options::OPTION_NO_FOREIGN_KEY_CHECKS};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::OnceLock;
 use xxhash_rust::xxh64::xxh64;
 
@@ -200,13 +201,29 @@ pub struct Dependencies {
     pub is_empty: bool,
 }
 
+/// A row is known by a hash already.
+#[derive(Default)]
+struct IsHash(u64);
+
+impl Hasher for IsHash {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = xxh64(bytes, self.0);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// `Transaction_dependency_tracker`, of one file of the log. Numbers count from the last transaction of the file before.
 #[derive(Default)]
 pub struct DependencyTracker {
     offset: i64,
     /// `m_last_blocking_transaction`, with the offset in it
     last_blocking: i64,
-    history: HashMap<u64, i64>,
+    history: HashMap<u64, i64, BuildHasherDefault<IsHash>>,
     history_start: i64,
 }
 
@@ -233,15 +250,23 @@ impl DependencyTracker {
             && !(t.has_statements || set.has_related_foreign_keys || set.limit_is_reached);
         let exceeds = knows_rows && self.history.len() + set.hashes.len() > history_size();
         if knows_rows {
+            if self.history.capacity() == 0 {
+                // What the default lets in, so that it does not grow step by step
+                self.history.reserve(history_size().min(25_000));
+            }
             let mut last_parent = self.history_start;
             for hash in &set.hashes {
-                if let Some(last) = self.history.get_mut(hash) {
-                    if *last > last_parent && *last < sequence_number {
-                        last_parent = *last;
+                match self.history.entry(*hash) {
+                    hash_map::Entry::Occupied(mut last) => {
+                        let last = last.insert(sequence_number);
+                        if last > last_parent && last < sequence_number {
+                            last_parent = last;
+                        }
                     }
-                    *last = sequence_number;
-                } else if !exceeds {
-                    self.history.insert(*hash, sequence_number);
+                    hash_map::Entry::Vacant(place) if !exceeds => {
+                        place.insert(sequence_number);
+                    }
+                    hash_map::Entry::Vacant(_) => {}
                 }
             }
             if !set.has_missing_keys {

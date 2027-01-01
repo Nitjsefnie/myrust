@@ -318,20 +318,26 @@ impl FieldImage {
 
 /// `pack_row`: which of the columns are NULL, then the values of the others
 pub fn pack_row(share: &TableShare, record: &Record, present: &[u8], out: &mut Vec<u8>) {
-    let is_present = |i: usize| present[i / 8] >> (i % 8) & 1 != 0;
     let count: u32 = present.iter().map(|b| b.count_ones()).sum();
-    let nulls = out.len();
+    let mut nulls = out.len();
     out.resize(nulls + (count as usize).div_ceil(8), 0);
-    let mut n = 0;
+    let (mut place, mut bit) = (0, 1u8);
     for (i, field) in columns(share).enumerate() {
-        if !is_present(i) {
+        if present[i / 8] >> (i % 8) & 1 == 0 {
             continue;
         }
         if field.is_null(record) {
-            out[nulls + n / 8] |= 1 << (n % 8);
+            place |= bit;
         } else {
             field.pack(record, out, usize::MAX);
         }
-        n += 1;
+        bit = bit.rotate_left(1);
+        if bit == 1 {
+            out[nulls] = std::mem::take(&mut place);
+            nulls += 1;
+        }
+    }
+    if bit != 1 {
+        out[nulls] = place;
     }
 }
