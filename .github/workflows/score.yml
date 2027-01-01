@@ -47,7 +47,7 @@ jobs:
           name: mysqld
           path: built
       - run: python3 score/score.py prepare "$RUNNER_TEMP/base" --mysqld built/mysqld
-      # A test that hangs costs its whole limit, and is tried again.
+      # A test that hangs costs its whole limit, once more if it passed before.
       - run: python3 score/score.py run "$RUNNER_TEMP/base" "out/$MYRUST_SHARD.tsv" --scored --shard "$MYRUST_SHARD/20" --timeout 3 --minutes 45
         env:
           MYRUST_SHARD: ${{ matrix.shard }}

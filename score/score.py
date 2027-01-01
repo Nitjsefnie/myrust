@@ -168,6 +168,10 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout, minutes):
         tests = share(passing if scored else every_test(base), times, *map(int, shard.split("/")))
         results = {k: r for k, r in stopped.items() if k[0] in tests}
         tests = [t for t in tests if not any(t == k[0] for k in results)]
+    # Most tests that fail do so every time. Those that count are tried once, and once more at the end if they passed in the last record.
+    tries, once_more = ["--retry=1"] * scored, set()
+    if scored:
+        once_more = {line.split("\t")[0] for line in (HERE / "passed.txt").read_text().splitlines()}
     out = out.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     lists = out.parent / f"{out.name}.lists"
@@ -184,7 +188,7 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout, minutes):
                 p = mtr(base, lists, memory, on_disk, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
                         # What it keeps of failed tests fills the memory that the servers need.
                         "--max-save-datadir=1", "--max-save-core=0",
-                        f"--parallel={parallel}", f"--testcase-timeout={timeout}", f"--suite-timeout={rest}")
+                        f"--parallel={parallel}", f"--testcase-timeout={timeout}", f"--suite-timeout={rest}", *tries)
                 assert p.stdout  # a pipe, as mtr() asks for one
                 start, ended = time.monotonic(), {}
                 for line in p.stdout:
@@ -224,9 +228,13 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout, minutes):
                 # What fails on MySQL every time has had its run on the disk already.
                 on_disk = True
                 left = sorted({*left, *(k[0] for k, r in results.items() if r[0] == "fail" and k not in failed)} & {*tests})
-            elif len(results) == before:
-                break
-    for t in {*left} - {test for test, _ in results}:
+                continue
+            if len(results) == before:
+                left = []
+            if not left:
+                left = sorted({k[0] for k, r in results.items() if r[0] == "fail"} & once_more & {*tests})
+                once_more = set()
+    for t in {*tests} - {test for test, _ in results}:
         results[t, ""] = "fail", 0, NO_RESULT
     with open(out, "w") as f:
         for (test, combination), rest in sorted(results.items()):
