@@ -149,7 +149,7 @@ fn run_bootstrap_thread(
     let builder = thread::Builder::new()
         .name("bootstrap".into())
         .stack_size(GLOBAL.thread_stack.get() as usize);
-    let done = match builder.spawn(run) {
+    let done = match builder.spawn(move || psi::run_session("thread/sql/bootstrap", id, run)) {
         Ok(handle) => handle.join().unwrap_or(false),
         Err(e) => {
             log_err!(WARNING_LEVEL, ER_BOOTSTRAP_CANT_THREAD, e.raw_os_error().unwrap_or(0));

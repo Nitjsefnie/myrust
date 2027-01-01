@@ -42,7 +42,7 @@ pub fn show_create(command: Command, ident: &TableIdent, only_view: bool) -> Res
         let args = [(&name.db).into(), (&name.table_name).into(), "VIEW".into()];
         Err(thd.my_error(ER_WRONG_OBJECT, &args))
     } else {
-        store_create_info(thd, &mut table, true, true)
+        store_create_info(thd, &mut table, false, true)
     };
     close_table(thd, table);
     let text = created?;

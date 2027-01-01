@@ -71,6 +71,11 @@ fn spawn(
         THD_MANAGER.release_thread_id(id);
         THD_MANAGER.remove_thd(&own);
     };
+    let class = match type_ {
+        ThreadType::EventScheduler => "thread/sql/event_scheduler",
+        _ => "thread/sql/event_worker",
+    };
+    let body = move || psi::run_session(class, id, body);
     let builder = thread::Builder::new().name(name.into());
     let stack_size = GLOBAL.thread_stack.get() as usize;
     builder.stack_size(stack_size).spawn(body)?;

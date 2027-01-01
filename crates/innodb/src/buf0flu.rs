@@ -264,7 +264,10 @@ impl buf_flush_page_cleaner {
         let thread = std::thread::Builder::new()
             .name("ib_pg_flush_co".into())
             .stack_size(256 * 1024)
-            .spawn(move || page_cleaner_coordinator(pool, &s))?;
+            .spawn(move || {
+                let class = "thread/innodb/page_flush_coordinator_thread";
+                psi::run_thread(class, || page_cleaner_coordinator(pool, &s))
+            })?;
         Ok(buf_flush_page_cleaner {
             shared,
             thread: Some(thread),

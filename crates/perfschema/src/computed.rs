@@ -3,7 +3,7 @@
 //! The engine of the tables that the server computes. The rows are made when a statement reads the table. Every key is an order of the
 //! rows, found when it is first asked for.
 
-use errors::{ER_NOT_SUPPORTED_YET, HaError};
+use errors::{ER_NOT_SUPPORTED_YET, ER_WRONG_PERFSCHEMA_USAGE, HaError};
 use handler::*;
 use mysys::tztime::TimeZone;
 use parking_lot::RwLock;
@@ -35,9 +35,14 @@ pub fn text(s: impl AsRef<[u8]>) -> Value {
     Value::Text(s.as_ref().to_vec())
 }
 
+/// The value of an ENUM of YES and NO
+pub(crate) fn yes_or_no(on: bool) -> Value {
+    text(if on { "YES" } else { "NO" })
+}
+
 /// The columns of a row as texts
 pub type Texts = Vec<Option<Vec<u8>>>;
-type Change = fn(&mut Thd, Option<&Texts>, Option<&Texts>) -> HaResult<()>;
+pub(crate) type Change = fn(&mut Thd, Option<&Texts>, Option<&Texts>) -> HaResult<()>;
 
 /// What a table shows, and what may be done to it. A statement is told of an error.
 #[derive(Clone, Copy)]
@@ -107,6 +112,8 @@ struct Contents {
 
 #[derive(Default)]
 struct ComputedHandler {
+    /// It is of `performance_schema`, where a key finds only what is equal to it.
+    is_pfs: bool,
     contents: Option<Arc<Contents>>,
     /// The place of the last row that was read, in the rows or in the order of the index.
     place: Option<usize>,
@@ -217,7 +224,14 @@ fn change(cx: &mut HaContext, old: Option<&Record>, new: Option<&Record>) -> HaR
         all.map_err(|_| HaError::GENERIC)
     };
     let (old, new) = (old.map(&mut texts).transpose()?, new.map(&mut texts).transpose()?);
-    change(cx.thd, old.as_ref(), new.as_ref())
+    // `ha_perfschema::print_error`
+    change(cx.thd, old.as_ref(), new.as_ref()).map_err(|error| match error {
+        HaError::WRONG_COMMAND => {
+            cx.thd.my_error(ER_WRONG_PERFSCHEMA_USAGE, &[]);
+            HaError::GENERIC
+        }
+        error => error,
+    })
 }
 
 impl ComputedHandler {
@@ -251,9 +265,12 @@ impl ComputedHandler {
 
 impl Handler for ComputedHandler {
     fn table_type(&self) -> &'static str {
-        "MEMORY"
+        if self.is_pfs { PERFORMANCE_SCHEMA.name } else { "MEMORY" }
     }
     fn table_flags(&self, _: &Thd) -> TableFlags {
+        if self.is_pfs {
+            return HA_NO_TRANSACTIONS | HA_NO_AUTO_INCREMENT | HA_PRIMARY_KEY_REQUIRED_FOR_DELETE | HA_NULL_IN_KEY;
+        }
         HA_NO_TRANSACTIONS
             | HA_CAN_GEOMETRY
             | HA_FAST_KEY_READ
@@ -268,7 +285,10 @@ impl Handler for ComputedHandler {
         algorithm == KeyAlgorithm::Hash
     }
     fn index_flags(&self, _: &TableShare, _: u32, _: u32, _: bool) -> IndexFlags {
-        HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE | HA_KEY_SCAN_NOT_ROR
+        match self.is_pfs {
+            true => HA_KEY_SCAN_NOT_ROR,
+            false => HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE | HA_KEY_SCAN_NOT_ROR,
+        }
     }
     fn max_supported_keys(&self) -> u32 {
         MAX_KEY
@@ -422,7 +442,10 @@ impl Handlerton for ComputedHton {
         self.flags
     }
     fn create_handler(&self, _: bool) -> Box<dyn Handler> {
-        Box::new(ComputedHandler::default())
+        Box::new(ComputedHandler {
+            is_pfs: self.db_type == PERFORMANCE_SCHEMA.db_type,
+            ..ComputedHandler::default()
+        })
     }
     /// Only the tables that there are can be made, and nothing has to be done for them.
     fn create_table(

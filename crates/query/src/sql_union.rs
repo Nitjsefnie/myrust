@@ -207,6 +207,9 @@ impl Executor<'_> {
 }
 
 impl ExprServices for Executor<'_> {
+    fn pfs_thread_id(&self, processlist_id: i64) -> Option<i64> {
+        psi::find_session(processlist_id as u64).map(|thread| thread.thread_internal_id as i64)
+    }
     /// `Item_subselect::exec` with the query results that belong to it (`Query_result_scalar_subquery`,
     /// `Query_result_exists_subquery`).
     fn exec_subquery(&self, cx: &mut EvalContext, query: QueryExpressionId, item: ItemId) -> Result<bool, Reported> {

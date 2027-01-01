@@ -1,0 +1,57 @@
+thread/performance_schema/setup	YES	YES	singleton	0	\N
+thread/sql/bootstrap	YES	YES	singleton	0	\N
+thread/sql/manager	YES	YES	singleton	0	\N
+thread/sql/main	YES	YES	singleton	0	\N
+thread/sql/one_connection	YES	YES	user	0	\N
+thread/sql/signal_handler	YES	YES	singleton	0	\N
+thread/sql/compress_gtid_table	YES	YES	singleton	0	\N
+thread/sql/rpl_opt_tracker	YES	YES	singleton	0	\N
+thread/sql/parser_service	YES	YES	singleton	0	\N
+thread/sql/admin_interface	YES	YES	user	0	\N
+thread/mysys/thread_timer_notifier	YES	YES	singleton	0	\N
+thread/sql/event_scheduler	YES	YES	singleton	0	\N
+thread/sql/event_worker	YES	YES		0	\N
+thread/innodb/log_archiver_thread	YES	YES	singleton	0	\N
+thread/innodb/page_archiver_thread	YES	YES	singleton	0	\N
+thread/innodb/buf_pool_create_thread	YES	YES	singleton	0	\N
+thread/innodb/buf_dump_thread	YES	YES	singleton	0	\N
+thread/innodb/clone_ddl_thread	YES	YES	singleton	0	\N
+thread/innodb/clone_gtid_thread	YES	YES	singleton	0	\N
+thread/innodb/ddl_thread	YES	YES		0	\N
+thread/innodb/dict_stats_thread	YES	YES	singleton	0	\N
+thread/innodb/io_ibuf_thread	YES	YES	singleton	0	\N
+thread/innodb/io_read_thread	YES	YES		0	\N
+thread/innodb/io_write_thread	YES	YES		0	\N
+thread/innodb/buf_resize_thread	YES	YES	singleton	0	\N
+thread/innodb/log_files_governor_thread	YES	YES	singleton	0	\N
+thread/innodb/log_writer_thread	YES	YES	singleton	0	\N
+thread/innodb/log_checkpointer_thread	YES	YES	singleton	0	\N
+thread/innodb/log_flusher_thread	YES	YES	singleton	0	\N
+thread/innodb/log_write_notifier_thread	YES	YES	singleton	0	\N
+thread/innodb/log_flush_notifier_thread	YES	YES	singleton	0	\N
+thread/innodb/recv_writer_thread	YES	YES	singleton	0	\N
+thread/innodb/srv_error_monitor_thread	YES	YES	singleton	0	\N
+thread/innodb/srv_lock_timeout_thread	YES	YES	singleton	0	\N
+thread/innodb/srv_master_thread	YES	YES	singleton	0	\N
+thread/innodb/srv_monitor_thread	YES	YES	singleton	0	\N
+thread/innodb/srv_purge_thread	YES	YES	singleton	0	\N
+thread/innodb/srv_worker_thread	YES	YES		0	\N
+thread/innodb/trx_recovery_rollback_thread	YES	YES		0	\N
+thread/innodb/page_flush_thread	YES	YES		0	\N
+thread/innodb/page_flush_coordinator_thread	YES	YES	singleton	0	\N
+thread/innodb/fts_optimize_thread	YES	YES	singleton	0	\N
+thread/innodb/fts_parallel_merge_thread	YES	YES		0	\N
+thread/innodb/fts_parallel_tokenization_thread	YES	YES		0	\N
+thread/innodb/srv_ts_alter_encrypt_thread	YES	YES	singleton	0	\N
+thread/innodb/parallel_read_thread	YES	YES		0	\N
+thread/innodb/parallel_rseg_init_thread	YES	YES		0	\N
+thread/innodb/meb::redo_log_archive_consumer_thread	YES	YES	singleton	0	\N
+thread/innodb/bulk_flusher_thread	YES	YES		0	\N
+thread/innodb/bulk_alloc_thread	YES	YES	singleton	0	\N
+thread/myisam/find_all_keys	YES	YES		0	\N
+thread/mysqlx/acceptor_network	YES	YES		0	\N
+thread/mysqlx/worker	YES	YES	user	0	\N
+thread/sql/replica_io	YES	YES		0	\N
+thread/sql/replica_sql	YES	YES		0	\N
+thread/sql/replica_worker	YES	YES		0	\N
+thread/sql/replica_monitor	YES	YES	singleton	0	\N

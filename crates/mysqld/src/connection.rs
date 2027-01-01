@@ -61,7 +61,10 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
             }
         }
     };
-    if let Err(e) = thread::Builder::new().name("signal_hand".into()).spawn(signal_hand) {
+    if let Err(e) = thread::Builder::new()
+        .name("signal_hand".into())
+        .spawn(move || psi::run_thread("thread/sql/signal_handler", signal_hand))
+    {
         let errno = e.raw_os_error().unwrap_or(0);
         log_err!(ERROR_LEVEL, ER_CANT_CREATE_INTERRUPT_THREAD, errno, errno);
         return;
@@ -107,7 +110,10 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
     let own_server = server.clone();
     THD_MANAGER.add_thd(shared.clone());
     let own_shared = shared.clone();
+    let pfs = psi::new_thread("thread/sql/one_connection", Some(thread_id.into()));
+    let own_pfs = pfs.clone();
     let run = move || {
+        psi::set_thread(Some(own_pfs.clone()));
         // One statement that fails unforeseen ends its session, not the server.
         let done = catch_unwind(AssertUnwindSafe(|| {
             let mut thd = Thd::from_shared(own_shared.clone());
@@ -120,6 +126,8 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
         GLOBAL_STATUS.connection_count.sub(1);
         THD_MANAGER.release_thread_id(thread_id);
         THD_MANAGER.remove_thd(&own_shared);
+        psi::set_thread(None);
+        own_pfs.delete();
     };
     let builder = thread::Builder::new()
         .name("connection".into())
@@ -132,13 +140,15 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
             GLOBAL_STATUS.connection_count.sub(1);
             THD_MANAGER.release_thread_id(thread_id);
             THD_MANAGER.remove_thd(&shared);
+            pfs.delete();
         }
     }
 }
 
 type Peer = Option<std::io::Result<(String, u16)>>;
 
-/// `handle_connection`
+/// `handle_connection`. Profiles and `benchmarks/instructions.py` know the threads that serve a client by it.
+#[inline(never)]
 fn handle_connection(thd: &mut Thd, protocol: &mut Protocol, peer: Peer, server: &Server) {
     thd.variables.pseudo_thread_id = thd.shared.thread_id;
     if thd_prepare_connection(thd, protocol, peer, server) {

@@ -4,10 +4,14 @@
 
 //! The tables whose rows come from the sessions and from the system variables, and those that are empty.
 
-use crate::{Row, StateTable, Value, register, text};
+use crate::setup::{name_of, only};
+use crate::{Row, StateTable, Texts, Value, register, text, yes_or_no};
+use errors::HaError;
+use handler::HaResult;
 use session::system_variables::enumerate_sys_vars;
 use session::thd_manager::THD_MANAGER;
 use session::{Reported, Thd, status_vars};
+use std::collections::HashMap;
 
 type Rows = Result<Vec<Row>, Reported>;
 
@@ -18,11 +22,18 @@ pub fn init() {
         ("global_variables", global_variables),
         ("session_variables", session_variables),
         ("persisted_variables", persisted_variables),
-        ("threads", threads),
         ("processlist", processlist),
     ] {
         register(name, StateTable::readonly(rows));
     }
+    let table = StateTable::readonly(threads);
+    register(
+        "threads",
+        StateTable {
+            change: Some(change_thread),
+            ..table
+        },
+    );
     let known = crate::pfs_tables().map(|t| t.name);
     let empty = StateTable {
         truncate: Some(|_| Ok(())),
@@ -51,27 +62,57 @@ fn seconds(start_time: u64) -> Value {
     }
 }
 
-/// `table_threads`. The sessions alone: no other thread is known yet, and a session has one number for both.
+/// `table_threads`
 fn threads(_: &mut Thd) -> Rows {
-    let mut all = THD_MANAGER.all_thds();
-    all.sort_by_key(|t| t.thread_id);
-    let row = |t: &std::sync::Arc<session::ThdShared>| {
-        let data = t.data();
-        let id = Value::Uint(t.thread_id.into());
-        let connection = if data.peer_port != 0 { "TCP/IP" } else { "Socket" };
-        let mut row = vec![id.clone(), text("thread/sql/one_connection"), text("FOREGROUND"), id];
-        row.extend([or_null(&data.user), or_null(&data.host)]);
-        row.push(data.db.as_ref().map_or(Value::Null, text));
-        row.extend([text(t.command().name(false)), seconds(t.start_time())]);
-        row.push(t.stage().name().map_or(Value::Null, text));
-        row.push(data.query.as_ref().map_or(Value::Null, text));
-        row.extend([Value::Null, Value::Null, text("YES"), text("YES"), text(connection)]);
-        row.extend([Value::Null, text("USR_default"), text("PRIMARY")]);
+    let sessions = THD_MANAGER.all_thds().into_iter();
+    let sessions: HashMap<u64, _> = sessions.map(|t| (t.thread_id.into(), t)).collect();
+    let row = |pfs: &std::sync::Arc<psi::PfsThread>| {
+        let optional = |id: Option<u64>| id.map_or(Value::Null, Value::Uint);
+        let is_foreground = pfs.processlist_id.is_some();
+        let mut row = vec![
+            Value::Uint(pfs.thread_internal_id),
+            text(pfs.class.map_or("", |class| class.name)),
+            text(if is_foreground { "FOREGROUND" } else { "BACKGROUND" }),
+            optional(pfs.processlist_id),
+        ];
+        let mut connection = Value::Null;
+        match pfs.processlist_id.and_then(|id| sessions.get(&id)) {
+            None => row.extend([const { Value::Null }; 7]),
+            Some(t) => {
+                let data = t.data();
+                let is_client = pfs.class.is_some_and(psi::ThreadClass::is_user);
+                if is_client {
+                    connection = text(if data.peer_port != 0 { "TCP/IP" } else { "Socket" });
+                }
+                row.extend([or_null(&data.user), or_null(&data.host)]);
+                row.push(data.db.as_ref().map_or(Value::Null, text));
+                row.extend([text(t.command().name(false)), seconds(t.start_time())]);
+                row.push(t.stage().name().map_or(Value::Null, text));
+                row.push(data.query.as_ref().map_or(Value::Null, text));
+            }
+        }
+        row.extend([optional(pfs.parent_thread_internal_id), Value::Null]);
+        row.extend([yes_or_no(pfs.is_enabled()), yes_or_no(pfs.has_history()), connection]);
+        row.push(optional(Some(pfs.thread_os_id()).filter(|&id| id != 0)));
+        row.push(text(if is_foreground { "USR_default" } else { "SYS_default" }));
+        row.push(text("PRIMARY"));
         row.extend([const { Value::Uint(0) }; 4]);
         row.push(text("NO"));
         row
     };
-    Ok(all.iter().map(row).collect())
+    Ok(psi::threads().iter().map(row).collect())
+}
+
+/// INSTRUMENTED and HISTORY
+fn change_thread(_: &mut Thd, old: Option<&Texts>, new: Option<&Texts>) -> HaResult<()> {
+    let new = only(old, new, &[13, 14])?;
+    let id: u64 = name_of(new).parse().unwrap_or(0);
+    let all = psi::threads();
+    let thread = all.iter().find(|t| t.thread_internal_id == id);
+    let thread = thread.ok_or(HaError::RECORD_DELETED)?;
+    thread.set_enabled(new[13].as_deref() == Some(b"YES"));
+    thread.set_history(new[14].as_deref() == Some(b"YES"));
+    Ok(())
 }
 
 /// `table_processlist`

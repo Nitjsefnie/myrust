@@ -11,6 +11,7 @@ publish.workspace = true
 libc.workspace = true
 miniz_oxide.workspace = true
 parking_lot.workspace = true
+psi.workspace = true
 
 [lints]
 workspace = true

@@ -33,6 +33,7 @@ smallvec = "2.0"
 item = { path = "crates/item" }
 json = { path = "crates/json" }
 perfschema = { path = "crates/perfschema" }
+psi = { path = "crates/psi" }
 protocol = { path = "crates/protocol" }
 query = { path = "crates/query" }
 sql = { path = "crates/sql" }

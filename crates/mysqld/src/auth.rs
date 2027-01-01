@@ -122,6 +122,14 @@ fn is_password_too_old(thd: &mut Thd, user: &AclUser) -> bool {
     day(&now) - day(&changed) >= i64::from(days)
 }
 
+/// What `setup_actors` says of the session
+fn set_thread_account(thd: &Thd) {
+    if let Some(thread) = psi::current_thread() {
+        let ctx = &thd.security_ctx;
+        thread.set_account(&ctx.user, ctx.host_or_ip());
+    }
+}
+
 /// The second half of `acl_authenticate`: the session gets the privileges and roles of the account, unless something is against it.
 /// Without accounts (`--skip-grant-tables`) everybody may do everything.
 fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) -> Result<(), Reported> {
@@ -129,6 +137,7 @@ fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) 
         thd.security_ctx.skip_grants = true;
         thd.security_ctx.master_access = session::auth_acls::ALL_ACCESS;
         thd.publish_security_ctx();
+        set_thread_account(thd);
         return Ok(());
     };
     let ctx = &mut thd.security_ctx;
@@ -162,6 +171,7 @@ fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) 
     let admin = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
     let host = ctx.host_or_ip().to_vec();
     thd.publish_security_ctx();
+    set_thread_account(thd);
     if GLOBAL.offline_mode.get() && !admin {
         return Err(thd.my_error(ER_SERVER_OFFLINE_MODE, &[]));
     }

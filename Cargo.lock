@@ -239,6 +239,7 @@ dependencies = [
  "libc",
  "miniz_oxide",
  "parking_lot",
+ "psi",
 ]
 
 [[package]]
@@ -337,6 +338,7 @@ dependencies = [
  "mysys",
  "perfschema",
  "protocol",
+ "psi",
  "session",
  "sha2",
  "sql",
@@ -394,6 +396,7 @@ dependencies = [
  "handler",
  "mysys",
  "parking_lot",
+ "psi",
  "session",
  "strings",
 ]
@@ -413,6 +416,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "psi"
+version = "0.0.0"
+dependencies = [
+ "parking_lot",
+]
+
+[[package]]
 name = "query"
 version = "0.0.0"
 dependencies = [
@@ -425,6 +435,7 @@ dependencies = [
  "mysys",
  "parser",
  "protocol",
+ "psi",
  "session",
  "strings",
  "temptable",
@@ -508,6 +519,7 @@ dependencies = [
  "parser",
  "perfschema",
  "protocol",
+ "psi",
  "query",
  "session",
  "sha2",

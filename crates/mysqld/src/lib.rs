@@ -15,6 +15,7 @@ pub mod my_default;
 pub mod my_getopt;
 mod my_path;
 pub mod options;
+mod performance_schema;
 mod rnd;
 mod sha2_password;
 pub mod socket_connection;
@@ -283,6 +284,7 @@ fn start_and_serve(
     ::auth::dynamic_privilege_init();
     sha2_password::init();
     connection::register_status_readers();
+    performance_schema::configure();
     server.hooks.init_server_components(opt_initialize()).map_err(abort)?;
     if !is_specified("server_id") {
         log_err!(INFORMATION_LEVEL, ER_WARN_NO_SERVERID_SPECIFIED);

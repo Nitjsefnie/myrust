@@ -592,15 +592,17 @@ impl log_checkpointer {
             .name("ib_log_checkpt".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                while !s.load(Acquire) {
-                    log.checkpoint_event.wait_for(Duration::from_secs(1));
-                    log.flush_to_disk();
-                    // The oldest pages go first, so that the log does not fill up.
-                    if log.age() > log.capacity / 2 {
-                        buf_pool().flush_lists(usize::MAX, log.get_lsn() - log.capacity / 4);
+                psi::run_thread("thread/innodb/log_checkpointer_thread", || {
+                    while !s.load(Acquire) {
+                        log.checkpoint_event.wait_for(Duration::from_secs(1));
+                        log.flush_to_disk();
+                        // The oldest pages go first, so that the log does not fill up.
+                        if log.age() > log.capacity / 2 {
+                            buf_pool().flush_lists(usize::MAX, log.get_lsn() - log.capacity / 4);
+                        }
+                        log.checkpoint();
                     }
-                    log.checkpoint();
-                }
+                })
             })?;
         Ok(log_checkpointer {
             stop,

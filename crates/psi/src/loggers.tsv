@@ -1,0 +1,3 @@
+logger/sql/error_log	info	MySQL error logger
+logger/sql/slow_log	info	MySQL slow query logger
+logger/sql/general_log	info	MySQL general logger

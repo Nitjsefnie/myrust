@@ -454,7 +454,9 @@ impl srv_purge_thread {
                 }
             }
         };
-        let thread = std::thread::Builder::new().name("ib_srv_purge".into()).spawn(run)?;
+        let thread = std::thread::Builder::new()
+            .name("ib_srv_purge".into())
+            .spawn(|| psi::run_thread("thread/innodb/srv_purge_thread", run))?;
         Ok(srv_purge_thread {
             stop,
             thread: Some(thread),

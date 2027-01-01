@@ -31,6 +31,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `json` | `sql-common/json_*.cc` | JSON values, the binary format, paths, schema |
 | `gis` | `sql/gis/` | geometries and reference systems |
 | `parser` | `sql/sql_yacc.yy`, `sql/sql_lex.cc` (the scanner), `sql/lex.h`, `sql/parse_tree_*.h` | text to parse tree (`PT_*`), no knowledge of tables or sessions |
+| `psi` | `include/mysql/psi/`, `storage/perfschema/pfs*.cc` | what the server measures of itself: instruments, what is to be measured, threads, their events and sums; every crate with something to measure is above it |
 | `session` | `sql/sql_class.h`, `sql/sql_error.cc`, `sql/sys_vars.cc`, `sql/tztime.cc` | `Thd`, diagnostics area, system and status variables, time zones |
 | `auth` | `sql/auth/sql_auth_cache.cc`, `sql/auth/sql_authorization.cc` (the checks), `sql/auth/roles.cc` | accounts, privileges and roles in memory, and the checks that `query`, `item` and `sql` ask |
 | `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h`, `sql/sql_tmp_table.cc` | `Field`, the record format, temporary tables without their items, `TableShare`, `Table`, the traits a storage engine implements |

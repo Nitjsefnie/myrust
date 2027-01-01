@@ -1,0 +1,1277 @@
+wait/synch/mutex/pfs/LOCK_pfs_share_list	NO	NO	singleton	\N	1	Components can provide their own performance_schema tables. This lock protects the list of such tables definitions.
+wait/synch/mutex/pfs/LOCK_pfs_logging_callback	NO	NO	singleton	\N	1	This lock protects telemetry logs callback function.
+wait/synch/mutex/pfs/LOCK_pfs_tracing_callback	NO	NO	singleton	\N	1	This lock protects telemetry trace callback functions.
+wait/synch/mutex/sql/TC_LOG_MMAP::LOCK_tc	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_commit	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_commit_queue	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_done	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_flush_queue	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_index	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_log	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_binlog_end_pos	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_sync	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_sync_queue	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_xids	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_wait_for_group_turn	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_after_commit	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_BIN_LOG::LOCK_after_commit_queue	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_RELAY_LOG::LOCK_commit	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_RELAY_LOG::LOCK_index	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_RELAY_LOG::LOCK_log	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_RELAY_LOG::LOCK_log_end_pos	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_RELAY_LOG::LOCK_sync	NO	NO		\N	0	\N
+wait/synch/mutex/sql/MYSQL_RELAY_LOG::LOCK_xids	NO	NO		\N	0	\N
+wait/synch/mutex/sql/hash_filo::lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Gtid_set::gtid_executed::free_intervals_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_crypt	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_error_log	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_global_system_variables	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_manager	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_prepared_stmt_count	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_replica_list	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_sql_replica_skip_counter	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_replica_net_timeout	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_replica_trans_dep_tracker	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_server_started	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_socket_listener_active	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_start_signal_handler	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_status	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/THD::LOCK_thd_data	NO	NO		\N	5	\N
+wait/synch/mutex/sql/THD::LOCK_thd_query	NO	NO		\N	5	\N
+wait/synch/mutex/sql/THD::LOCK_thd_sysvar	NO	NO		\N	5	\N
+wait/synch/mutex/sql/THD::LOCK_thd_protocol	NO	NO		\N	5	\N
+wait/synch/mutex/sql/THD::LOCK_thd_security_ctx	NO	NO		\N	5	A lock to control access to a THD's security context
+wait/synch/mutex/sql/LOCK_user_conn	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_uuid_generator	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_sql_rand	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOG::LOCK_log	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Source_info::data_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Source_info::run_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Source_info::sleep_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Source_info::info_thd_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Source_info::rotate_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Replica_reporting_capability::err_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::data_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::sleep_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::info_thd_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::log_space_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::run_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::pending_jobs_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Relay_log_info::exit_count_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Worker_info::jobs_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/TABLE_SHARE::LOCK_ha_data	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_error_messages	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_log_throttle_qni	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/Gtid_state	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/THD::LOCK_query_plan	NO	NO		\N	5	\N
+wait/synch/mutex/sql/Cost_constant_cache::LOCK_cost_const	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/THD::LOCK_current_cond	NO	NO		\N	5	\N
+wait/synch/mutex/sql/key_mta_temp_table_LOCK	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_reset_gtid_table	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_compress_gtid_table	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_collect_instance_log	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_rpl_opt_tracker	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/key_mta_gaq_LOCK	NO	NO		\N	0	\N
+wait/synch/mutex/sql/thd_timer_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Commit_order_manager::m_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_default_password_lifetime	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_mandatory_roles	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_password_history	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_password_reuse_interval	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_keyring_operations	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_tls_ctx_options	NO	NO		\N	0	A lock to control all of the --ssl-* CTX related command line options for client server connection port
+wait/synch/mutex/sql/LOCK_admin_tls_ctx_options	NO	NO		\N	0	A lock to control all of the --ssl-* CTX related command line options for administrative connection port
+wait/synch/mutex/sql/LOCK_rotate_binlog_master_key	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/Source_IO_monitor::run_lock	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_delegate_connection_mutex	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_group_replication_connection_mutex	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_authentication_policy	NO	NO	singleton	\N	0	A lock to ensure execution of CREATE USER or ALTER USER sql and SET @@global.authentication_policy variable are serialized
+wait/synch/mutex/sql/LOCK_global_conn_mem_limit	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/IO_CACHE::append_buffer_lock	NO	NO		\N	0	\N
+wait/synch/mutex/mysys/IO_CACHE::SHARE_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/mysys/KEY_CACHE::cache_lock	NO	NO		\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_heap	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_lock	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_malloc	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK::mutex	NO	NO		\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_myisam	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_net	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_open	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_threads	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/TMPDIR_mutex	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysys/THR_LOCK_myisam_mmap	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_audit_mask	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/session/LOCK_srv_session_threads	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_event_queue	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/Event_scheduler::LOCK_scheduler_state	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_thread_cache	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_connection_count	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_thd_list	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_thd_remove	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_thread_ids	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_load_client_plugin	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_item_func_sleep	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/MDL_wait::LOCK_wait_status	NO	NO		\N	0	\N
+wait/synch/mutex/sql/Partition_share::auto_inc_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_open	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_table_cache	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_transaction_cache	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_mdl_context_backup_manager	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_plugin	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_plugin_delete	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/sql/LOCK_plugin_install	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/csv/tina	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/csv/TINA_SHARE::mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/commit_cond_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/innobase_share_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/resume_encryption_cond_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/alter_stage_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/autoinc_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/autoinc_persisted_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_chunks_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_flush_state_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_LRU_list_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_free_list_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_zip_free_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_zip_hash_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/buf_pool_zip_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/clone_snapshot_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/clone_sys_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/clone_task_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/ddl_autoinc_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/dict_foreign_err_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/dict_persist_dirty_tables_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/dict_sys_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/dict_table_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/parser_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/recalc_pool_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/fil_system_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/file_open_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/flush_list_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/fts_bg_threads_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/fts_delete_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/fts_optimize_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/fts_doc_id_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/fts_pll_tokenize_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/hash_table_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/ibuf_bitmap_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/ibuf_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/ibuf_pessimistic_insert_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/lock_free_hash_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_limits_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_files_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_checkpointer_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_closer_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_writer_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_flusher_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_write_notifier_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_flush_notifier_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_governor_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_sys_arch_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_cmdq_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/log_sn_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/mutex_list_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/page_sys_arch_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/page_sys_arch_oper_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/page_sys_arch_client_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/page_zip_stat_per_index_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/page_cleaner_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/parallel_read_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/dblwr_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/purge_sys_pq_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/recv_sys_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/recv_writer_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/temp_space_rseg_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/undo_space_rseg_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/rw_lock_list_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/rw_lock_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/srv_innodb_monitor_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/srv_misc_tmpfile_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/srv_monitor_file_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_undo_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_pool_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_pool_manager_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/temp_pool_manager_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/srv_sys_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/lock_sys_page_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/lock_sys_table_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/lock_wait_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/srv_threads_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/rtr_active_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/rtr_match_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/rtr_path_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/rtr_ssn_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_sys_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_sys_shard_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/trx_sys_serialisation_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/zip_pad_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/master_key_id_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/sync_array_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/row_drop_list_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/innodb/ahi_enabled_mutex	NO	NO		\N	0	Mutex used for AHI disabling and enabling.
+wait/synch/mutex/innodb/dict_table_stats_compute_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/myisam/MYISAM_SHARE::intern_lock	NO	NO		\N	0	\N
+wait/synch/mutex/myisammrg/MYRG_INFO::mutex	NO	NO		\N	0	\N
+wait/synch/mutex/archive/Archive_share::mutex	NO	NO		\N	0	\N
+wait/synch/mutex/blackhole/blackhole	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/mysqlx/lock_list_access	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/scheduler_dynamic_worker_pending	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/scheduler_dynamic_thread_exit	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/document_id_generate	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/notice_output_queue	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/client_session_exit	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/socket_events_timers	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/scheduler_post	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/server_client_exit	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/vio_shutdown	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/page_pool	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/listener_tcp_sync	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/listener_unix_socket_sync	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/broker_context_sync	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/server_state_sync	NO	NO		\N	0	\N
+wait/synch/mutex/mysqlx/socket_acceptors_sync	NO	NO		\N	0	\N
+wait/synch/mutex/sql/tz_LOCK	NO	NO	singleton	\N	0	\N
+wait/synch/mutex/p_dyn_loader/key_component_id_by_urn_mutex	NO	NO		\N	0	\N
+wait/synch/mutex/sql/LOCK_acl_cache_flush	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/pfs/LOCK_pfs_tls_channels	NO	NO	singleton	\N	0	This lock protects list of instrumented TLS channels.
+wait/synch/rwlock/pfs/LOCK_pfs_metrics	NO	NO	singleton	\N	0	This lock protects list of instrumented metrics.
+wait/synch/rwlock/pfs/LOCK_pfs_meter_notify	NO	NO	singleton	\N	0	This lock protects meter change notification callback.
+wait/synch/rwlock/sql/Binlog_transmit_delegate::lock	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/Binlog_relay_IO_delegate::lock	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/LOGGER::LOCK_logger	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/LOCK_sys_init_connect	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/LOCK_sys_init_replica	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/LOCK_system_variables_hash	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/gtid_commit_rollback	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/gtid_mode_lock	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/channel_map_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/channel_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/Trans_delegate::lock	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/Server_state_delegate::lock	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/Binlog_storage_delegate::lock	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/gtid_retrieved	NO	NO	singleton	\N	0	\N
+wait/synch/rwlock/sql/rpl_filter_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/channel_to_filter_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/Resource_group_mgr::m_map_rwlock	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/server_shutting_down	NO	NO		\N	0	This lock protects server shutting down flag.
+wait/synch/rwlock/mysys/SAFE_HASH::lock	NO	NO		\N	0	\N
+wait/synch/rwlock/session/LOCK_srv_session_collection	NO	NO	singleton	\N	0	\N
+wait/synch/prlock/sql/MDL_lock::rwlock	NO	NO		\N	0	\N
+wait/synch/prlock/sql/MDL_context::LOCK_waiting_for	NO	NO		\N	0	\N
+wait/synch/rwlock/refcache/refcache_channel_rw_lock	NO	NO		\N	0	A RW lock to guard access to the channels list
+wait/synch/rwlock/sql/THR_LOCK_udf	NO	NO	singleton	\N	0	\N
+wait/synch/sxlock/innodb/btr_search_latch	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/dict_operation_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/fil_space_latch	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/log_sn_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/undo_spaces_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/rsegs_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/lock_sys_global_rw_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/fts_cache_rw_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/fts_cache_init_rw_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/trx_i_s_cache_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/trx_purge_latch	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/index_tree_rw_lock	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/index_online_log	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/dict_table_stats	NO	NO		\N	0	\N
+wait/synch/sxlock/innodb/hash_table_locks	NO	NO		\N	0	\N
+wait/synch/rwlock/myisam/MYISAM_SHARE::key_root_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/myisam/MYISAM_SHARE::mmap_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/sha2_auth/key_m_cache_lock	NO	NO		\N	0	\N
+wait/synch/rwlock/mysqlx/client_list_clients	NO	NO		\N	0	\N
+wait/synch/rwlock/mysqlx/sha256_password_cache	NO	NO		\N	0	\N
+wait/synch/rwlock/mysqlx/xpl_server_instance	NO	NO		\N	0	\N
+wait/synch/rwlock/sql/LOCK_thd_store_data	NO	NO	singleton	\N	0	RW Lock protecting structure required for THD store service
+wait/synch/rwlock/sql/THR_LOCK_servers	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/PAGE::cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/TC_LOG_MMAP::COND_active	NO	NO		\N	0	\N
+wait/synch/cond/sql/TC_LOG_MMAP::COND_pool	NO	NO		\N	0	\N
+wait/synch/cond/sql/MYSQL_BIN_LOG::COND_done	NO	NO		\N	0	\N
+wait/synch/cond/sql/MYSQL_BIN_LOG::COND_flush_queue	NO	NO		\N	0	\N
+wait/synch/cond/sql/MYSQL_BIN_LOG::update_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/MYSQL_BIN_LOG::prep_xids_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/MYSQL_BIN_LOG::COND_wait_for_group_turn	NO	NO		\N	0	\N
+wait/synch/cond/sql/MYSQL_RELAY_LOG::update_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/COND_manager	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_server_started	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_socket_listener_active	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_start_signal_handler	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_thr_lock	NO	NO		\N	0	\N
+wait/synch/cond/sql/Item_func_sleep::cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Source_info::data_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Source_info::start_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Source_info::stop_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Source_info::sleep_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Source_info::rotate_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::data_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::log_space_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::start_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::stop_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::sleep_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::pending_jobs_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Worker_info::jobs_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Relay_log_info::mta_gaq_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Gtid_state	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_compress_gtid_table	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_rpl_opt_tracker	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/Commit_order_manager::m_workers.cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/Source_IO_monitor::run_cond	NO	NO		\N	0	\N
+wait/synch/cond/sql/THD::COND_delegate_connection_cond_var	NO	NO		\N	0	\N
+wait/synch/cond/sql/THD::COND_group_replication_connection_cond_var	NO	NO		\N	0	\N
+wait/synch/cond/mysys/IO_CACHE_SHARE::cond	NO	NO		\N	0	\N
+wait/synch/cond/mysys/IO_CACHE_SHARE::cond_writer	NO	NO		\N	0	\N
+wait/synch/cond/mysys/THR_COND_threads	NO	NO		\N	0	\N
+wait/synch/cond/sql/Event_scheduler::COND_state	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_queue_state	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_thread_cache	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_flush_thread_cache	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_connection_count	NO	NO	singleton	\N	0	\N
+wait/synch/cond/sql/COND_thd_list	NO	NO		\N	0	\N
+wait/synch/cond/sql/MDL_context::COND_wait_status	NO	NO		\N	0	\N
+wait/synch/cond/sql/COND_open	NO	NO		\N	0	\N
+wait/synch/cond/innodb/commit_cond	NO	NO		\N	0	\N
+wait/synch/cond/innodb/resume_encryption_cond	NO	NO		\N	0	\N
+wait/synch/cond/myisam/keycache_thread_var::suspend	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/scheduler_dynamic_worker_pending	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/scheduler_dynamic_thread_exit	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/listener_tcp_sync	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/listener_unix_socket_sync	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/broker_context_sync	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/server_state_sync	NO	NO		\N	0	\N
+wait/synch/cond/mysqlx/socket_acceptors_sync	NO	NO		\N	0	\N
+wait/io/file/sql/binlog	YES	YES		\N	0	\N
+wait/io/file/sql/binlog_cache	YES	YES		\N	0	\N
+wait/io/file/sql/binlog_index	YES	YES		\N	0	\N
+wait/io/file/sql/binlog_index_cache	YES	YES		\N	0	\N
+wait/io/file/sql/relaylog	YES	YES		\N	0	\N
+wait/io/file/sql/relaylog_cache	YES	YES		\N	0	\N
+wait/io/file/sql/relaylog_index	YES	YES		\N	0	\N
+wait/io/file/sql/relaylog_index_cache	YES	YES		\N	0	\N
+wait/io/file/sql/io_cache	YES	YES		\N	0	\N
+wait/io/file/sql/casetest	YES	YES		\N	0	\N
+wait/io/file/sql/dbopt	YES	YES		\N	0	\N
+wait/io/file/sql/ERRMSG	YES	YES		\N	0	\N
+wait/io/file/sql/select_to_file	YES	YES		\N	0	\N
+wait/io/file/sql/file_parser	YES	YES		\N	0	\N
+wait/io/file/sql/FRM	YES	YES		\N	0	\N
+wait/io/file/sql/load	YES	YES		\N	0	\N
+wait/io/file/sql/LOAD_FILE	YES	YES		\N	0	\N
+wait/io/file/sql/log_event_data	YES	YES		\N	0	\N
+wait/io/file/sql/log_event_info	YES	YES		\N	0	\N
+wait/io/file/sql/misc	YES	YES		\N	0	\N
+wait/io/file/sql/pid	YES	YES		\N	0	\N
+wait/io/file/sql/query_log	YES	YES		\N	0	\N
+wait/io/file/sql/slow_log	YES	YES		\N	0	\N
+wait/io/file/sql/tclog	YES	YES		\N	0	\N
+wait/io/file/sql/trigger_name	YES	YES		\N	0	\N
+wait/io/file/sql/trigger	YES	YES		\N	0	\N
+wait/io/file/sql/init	YES	YES		\N	0	\N
+wait/io/file/sql/SDI	YES	YES		\N	0	\N
+wait/io/file/sql/hash_join	YES	YES		\N	0	\N
+wait/io/file/mysys/proc_meminfo	YES	YES		\N	0	\N
+wait/io/file/mysys/charset	YES	YES		\N	0	\N
+wait/io/file/mysys/cnf	YES	YES		\N	0	\N
+wait/io/file/csv/metadata	YES	YES		\N	0	\N
+wait/io/file/csv/data	YES	YES		\N	0	\N
+wait/io/file/csv/update	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_dblwr_file	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_tablespace_open_file	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_data_file	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_log_file	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_temp_file	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_arch_file	YES	YES		\N	0	\N
+wait/io/file/innodb/innodb_clone_file	YES	YES		\N	0	\N
+wait/io/file/innodb/meb::redo_log_archive_file	YES	YES		\N	0	\N
+wait/io/file/myisam/data_tmp	YES	YES		\N	0	\N
+wait/io/file/myisam/dfile	YES	YES		\N	0	\N
+wait/io/file/myisam/kfile	YES	YES		\N	0	\N
+wait/io/file/myisam/log	YES	YES		\N	0	\N
+wait/io/file/myisammrg/MRG	YES	YES		\N	0	\N
+wait/io/file/archive/metadata	YES	YES		\N	0	\N
+wait/io/file/archive/data	YES	YES		\N	0	\N
+wait/io/file/archive/FRM	YES	YES		\N	0	\N
+wait/io/table/sql/handler	YES	YES		\N	0	\N
+wait/lock/table/sql/handler	YES	YES		\N	0	\N
+wait/io/socket/sql/server_tcpip_socket	NO	NO	singleton	\N	0	\N
+wait/io/socket/sql/server_unix_socket	NO	NO	singleton	\N	0	\N
+wait/io/socket/sql/client_connection	NO	NO	user	\N	0	\N
+wait/io/socket/mysqlx/tcpip_socket	NO	NO		\N	0	\N
+wait/io/socket/mysqlx/diagnostics_socket	NO	NO		\N	0	\N
+wait/io/socket/mysqlx/unix_socket	NO	NO		\N	0	\N
+wait/io/socket/mysqlx/client_connection	NO	NO		\N	0	\N
+idle	YES	YES	user	\N	0	\N
+wait/lock/metadata/sql/mdl	YES	YES		\N	0	\N
+stage/sql/After create	NO	NO		\N	0	\N
+stage/sql/preparing for alter table	NO	NO		\N	0	\N
+stage/sql/altering table	NO	NO		\N	0	\N
+stage/sql/committing alter table to storage engine	NO	NO		\N	0	\N
+stage/sql/Changing replication source	NO	NO		\N	0	\N
+stage/sql/Checking source version	NO	NO		\N	0	\N
+stage/sql/checking permissions	NO	NO		\N	0	\N
+stage/sql/cleaning up	NO	NO		\N	0	\N
+stage/sql/closing tables	NO	NO		\N	0	\N
+stage/sql/Compressing gtid_executed table	NO	NO		\N	0	\N
+stage/sql/Connecting to source	NO	NO		\N	0	\N
+stage/sql/converting HEAP to ondisk	NO	NO		\N	0	\N
+stage/sql/copy to tmp table	YES	YES	progress	\N	0	\N
+stage/sql/creating table	NO	NO		\N	0	\N
+stage/sql/Creating tmp table	NO	NO		\N	0	\N
+stage/sql/deleting from main table	NO	NO		\N	0	\N
+stage/sql/deleting from reference tables	NO	NO		\N	0	\N
+stage/sql/discard_or_import_tablespace	NO	NO		\N	0	\N
+stage/sql/end	NO	NO		\N	0	\N
+stage/sql/executing	NO	NO		\N	0	\N
+stage/sql/Execution of init_command	NO	NO		\N	0	\N
+stage/sql/explaining	NO	NO		\N	0	\N
+stage/sql/Finished reading one binlog; switching to next binlog	NO	NO		\N	0	\N
+stage/sql/Flushing relay log and source info repository.	NO	NO		\N	0	\N
+stage/sql/Flushing relay-log info file.	NO	NO		\N	0	\N
+stage/sql/freeing items	NO	NO		\N	0	\N
+stage/sql/FULLTEXT initialization	NO	NO		\N	0	\N
+stage/sql/init	NO	NO		\N	0	\N
+stage/sql/Killing replica	NO	NO		\N	0	\N
+stage/sql/logging slow query	NO	NO		\N	0	\N
+stage/sql/Making temporary file (append) before replaying LOAD DATA INFILE	NO	NO		\N	0	\N
+stage/sql/manage keys	NO	NO		\N	0	\N
+stage/sql/Source has sent all binlog to replica; waiting for more updates	NO	NO		\N	0	\N
+stage/sql/Opening tables	NO	NO		\N	0	\N
+stage/sql/optimizing	NO	NO		\N	0	\N
+stage/sql/preparing	NO	NO		\N	0	\N
+stage/sql/Purging old relay logs	NO	NO		\N	0	\N
+stage/sql/query end	NO	NO		\N	0	\N
+stage/sql/Queueing source event to the relay log	NO	NO		\N	0	\N
+stage/sql/Reading event from the relay log	NO	NO		\N	0	\N
+stage/sql/Registering replica on source	NO	NO		\N	0	\N
+stage/sql/removing tmp table	NO	NO		\N	0	\N
+stage/sql/rename	NO	NO		\N	0	\N
+stage/sql/rename result table	NO	NO		\N	0	\N
+stage/sql/Requesting binlog dump	NO	NO		\N	0	\N
+stage/sql/Searching rows for update	NO	NO		\N	0	\N
+stage/sql/Sending binlog event to replica	NO	NO		\N	0	\N
+stage/sql/setup	NO	NO		\N	0	\N
+stage/sql/Replica has read all relay log; waiting for more updates	NO	NO		\N	0	\N
+stage/sql/Reconnecting after a failed binlog dump request	NO	NO		\N	0	\N
+stage/sql/Reconnecting after a failed source event read	NO	NO		\N	0	\N
+stage/sql/Reconnecting after a failed registration on source	NO	NO		\N	0	\N
+stage/sql/Waiting for an event from Coordinator	NO	NO		\N	0	\N
+stage/sql/Waiting for replica workers to process their queues	NO	NO		\N	0	\N
+stage/sql/Waiting for Replica Worker queue	NO	NO		\N	0	\N
+stage/sql/Waiting to reconnect after a failed binlog dump request	NO	NO		\N	0	\N
+stage/sql/Waiting to reconnect after a failed source event read	NO	NO		\N	0	\N
+stage/sql/Waiting to reconnect after a failed registration on source	NO	NO		\N	0	\N
+stage/sql/Waiting for Replica Workers to free pending events	NO	NO		\N	0	\N
+stage/sql/Waiting for Replica Worker to release partition	NO	NO		\N	0	\N
+stage/sql/Waiting for workers to exit	NO	NO		\N	0	\N
+stage/sql/Applying batch of row changes (write)	YES	YES	progress	\N	0	\N
+stage/sql/Applying batch of row changes (update)	YES	YES	progress	\N	0	\N
+stage/sql/Applying batch of row changes (delete)	YES	YES	progress	\N	0	\N
+stage/sql/Waiting until SOURCE_DELAY seconds after source executed event	NO	NO		\N	0	\N
+stage/sql/statistics	NO	NO		\N	0	\N
+stage/sql/System lock	NO	NO		\N	0	\N
+stage/sql/update	NO	NO		\N	0	\N
+stage/sql/updating	NO	NO		\N	0	\N
+stage/sql/updating main table	NO	NO		\N	0	\N
+stage/sql/updating reference tables	NO	NO		\N	0	\N
+stage/sql/User sleep	NO	NO		\N	0	\N
+stage/sql/verifying table	NO	NO		\N	0	\N
+stage/sql/Waiting for GTID to be committed	NO	NO		\N	0	\N
+stage/sql/waiting for handler commit	NO	NO		\N	0	\N
+stage/sql/Waiting for source to send event	NO	NO		\N	0	\N
+stage/sql/Waiting for source update	NO	NO		\N	0	\N
+stage/sql/Waiting for the replica SQL thread to free relay log space	NO	NO		\N	0	\N
+stage/sql/Waiting for replica mutex on exit	NO	NO		\N	0	\N
+stage/sql/Waiting for replica thread to start	NO	NO		\N	0	\N
+stage/sql/Waiting for table flush	NO	NO		\N	0	\N
+stage/sql/Waiting for the next event in relay log	NO	NO		\N	0	\N
+stage/sql/Waiting for the replica SQL thread to advance position	NO	NO		\N	0	\N
+stage/sql/Waiting to finalize termination	NO	NO		\N	0	\N
+stage/sql/Waiting for preceding transaction to commit	NO	NO		\N	0	\N
+stage/sql/Waiting for dependent transaction to commit	NO	NO		\N	0	\N
+stage/sql/Suspending	NO	NO		\N	0	\N
+stage/sql/starting	NO	NO		\N	0	\N
+stage/sql/Waiting for no channel reference.	NO	NO		\N	0	\N
+stage/sql/Executing hook on transaction begin.	NO	NO		\N	0	\N
+stage/sql/Waiting for disk space	NO	NO		\N	0	\N
+stage/sql/Compressing transaction changes.	NO	NO		\N	0	\N
+stage/sql/Decompressing transaction changes.	NO	NO		\N	0	\N
+stage/sql/Fetching source member details from connected source	NO	NO		\N	0	\N
+stage/sql/Updating fetched source member details on receiver	NO	NO		\N	0	\N
+stage/sql/Wait before trying to fetch next membership changes from source	NO	NO		\N	0	\N
+stage/sql/Connection delegated to Group Replication	NO	NO		\N	0	\N
+stage/sql/Waiting for Binlog Group Commit ticket	NO	NO		\N	0	\N
+stage/mysys/Waiting for table level lock	NO	NO		\N	0	\N
+stage/sql/Waiting on empty queue	NO	NO		\N	0	\N
+stage/sql/Waiting for next activation	NO	NO		\N	0	\N
+stage/sql/Waiting for the scheduler to stop	NO	NO		\N	0	\N
+stage/sql/Waiting for global read lock	NO	NO		\N	0	\N
+stage/sql/Waiting for backup lock	NO	NO		\N	0	\N
+stage/sql/Waiting for tablespace metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for schema metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for table metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for stored function metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for stored procedure metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for trigger metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for event metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for commit lock	NO	NO		\N	0	\N
+stage/sql/User lock	NO	NO		\N	0	\N
+stage/sql/Waiting for locking service lock	NO	NO		\N	0	\N
+stage/sql/Waiting for spatial reference system lock	NO	NO		\N	0	\N
+stage/sql/Waiting for acl cache lock	NO	NO		\N	0	\N
+stage/sql/Waiting for column statistics lock	NO	NO		\N	0	\N
+stage/sql/Waiting for resource groups metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for foreign key metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for check constraint metadata lock	NO	NO		\N	0	\N
+stage/sql/Waiting for library metadata lock	NO	NO		\N	0	\N
+stage/innodb/alter table (end)	YES	YES	progress	\N	0	\N
+stage/innodb/alter table (flush)	YES	YES	progress	\N	0	\N
+stage/innodb/alter table (insert)	YES	YES	progress	\N	0	\N
+stage/innodb/alter table (log apply index)	YES	YES	progress	\N	0	\N
+stage/innodb/alter table (log apply table)	YES	YES	progress	\N	0	\N
+stage/innodb/alter table (merge sort)	YES	YES	progress	\N	0	\N
+stage/innodb/alter table (read PK and internal sort)	YES	YES	progress	\N	0	\N
+stage/innodb/alter tablespace (encryption)	YES	YES	progress	\N	0	\N
+stage/innodb/buffer pool load	YES	YES	progress	\N	0	\N
+stage/innodb/clone (file copy)	YES	YES	progress	\N	0	\N
+stage/innodb/clone (redo copy)	YES	YES	progress	\N	0	\N
+stage/innodb/clone (page copy)	YES	YES	progress	\N	0	\N
+statement/sql/select	YES	YES		\N	0	\N
+statement/sql/create_table	YES	YES		\N	0	\N
+statement/sql/create_index	YES	YES		\N	0	\N
+statement/sql/alter_table	YES	YES		\N	0	\N
+statement/sql/update	YES	YES		\N	0	\N
+statement/sql/insert	YES	YES		\N	0	\N
+statement/sql/insert_select	YES	YES		\N	0	\N
+statement/sql/delete	YES	YES		\N	0	\N
+statement/sql/truncate	YES	YES		\N	0	\N
+statement/sql/drop_table	YES	YES		\N	0	\N
+statement/sql/drop_index	YES	YES		\N	0	\N
+statement/sql/show_databases	YES	YES		\N	0	\N
+statement/sql/show_tables	YES	YES		\N	0	\N
+statement/sql/show_fields	YES	YES		\N	0	\N
+statement/sql/show_keys	YES	YES		\N	0	\N
+statement/sql/show_variables	YES	YES		\N	0	\N
+statement/sql/show_status	YES	YES		\N	0	\N
+statement/sql/show_engine_logs	YES	YES		\N	0	\N
+statement/sql/show_engine_status	YES	YES		\N	0	\N
+statement/sql/show_engine_mutex	YES	YES		\N	0	\N
+statement/sql/show_processlist	YES	YES		\N	0	\N
+statement/sql/show_binary_log_status	YES	YES		\N	0	\N
+statement/sql/show_replica_status	YES	YES		\N	0	\N
+statement/sql/show_grants	YES	YES		\N	0	\N
+statement/sql/show_create_table	YES	YES		\N	0	\N
+statement/sql/show_charsets	YES	YES		\N	0	\N
+statement/sql/show_collations	YES	YES		\N	0	\N
+statement/sql/show_create_db	YES	YES		\N	0	\N
+statement/sql/show_table_status	YES	YES		\N	0	\N
+statement/sql/show_triggers	YES	YES		\N	0	\N
+statement/sql/load	YES	YES		\N	0	\N
+statement/sql/set_option	YES	YES		\N	0	\N
+statement/sql/lock_tables	YES	YES		\N	0	\N
+statement/sql/unlock_tables	YES	YES		\N	0	\N
+statement/sql/grant	YES	YES		\N	0	\N
+statement/sql/change_db	YES	YES		\N	0	\N
+statement/sql/create_db	YES	YES		\N	0	\N
+statement/sql/drop_db	YES	YES		\N	0	\N
+statement/sql/alter_db	YES	YES		\N	0	\N
+statement/sql/repair	YES	YES		\N	0	\N
+statement/sql/replace	YES	YES		\N	0	\N
+statement/sql/replace_select	YES	YES		\N	0	\N
+statement/sql/create_udf	YES	YES		\N	0	\N
+statement/sql/drop_function	YES	YES		\N	0	\N
+statement/sql/revoke	YES	YES		\N	0	\N
+statement/sql/optimize	YES	YES		\N	0	\N
+statement/sql/check	YES	YES		\N	0	\N
+statement/sql/assign_to_keycache	YES	YES		\N	0	\N
+statement/sql/preload_keys	YES	YES		\N	0	\N
+statement/sql/flush	YES	YES		\N	0	\N
+statement/sql/kill	YES	YES		\N	0	\N
+statement/sql/analyze	YES	YES		\N	0	\N
+statement/sql/rollback	YES	YES		\N	0	\N
+statement/sql/rollback_to_savepoint	YES	YES		\N	0	\N
+statement/sql/commit	YES	YES		\N	0	\N
+statement/sql/savepoint	YES	YES		\N	0	\N
+statement/sql/release_savepoint	YES	YES		\N	0	\N
+statement/sql/replica_start	YES	YES		\N	0	\N
+statement/sql/replica_stop	YES	YES		\N	0	\N
+statement/sql/group_replication_start	YES	YES		\N	0	\N
+statement/sql/group_replication_stop	YES	YES		\N	0	\N
+statement/sql/begin	YES	YES		\N	0	\N
+statement/sql/change_replication_source	YES	YES		\N	0	\N
+statement/sql/change_repl_filter	YES	YES		\N	0	\N
+statement/sql/rename_table	YES	YES		\N	0	\N
+statement/sql/reset	YES	YES		\N	0	\N
+statement/sql/purge	YES	YES		\N	0	\N
+statement/sql/purge_before_date	YES	YES		\N	0	\N
+statement/sql/show_binlogs	YES	YES		\N	0	\N
+statement/sql/show_open_tables	YES	YES		\N	0	\N
+statement/sql/ha_open	YES	YES		\N	0	\N
+statement/sql/ha_close	YES	YES		\N	0	\N
+statement/sql/ha_read	YES	YES		\N	0	\N
+statement/sql/show_replicas	YES	YES		\N	0	\N
+statement/sql/delete_multi	YES	YES		\N	0	\N
+statement/sql/update_multi	YES	YES		\N	0	\N
+statement/sql/show_binlog_events	YES	YES		\N	0	\N
+statement/sql/do	YES	YES		\N	0	\N
+statement/sql/show_warnings	YES	YES		\N	0	\N
+statement/sql/empty_query	YES	YES		\N	0	\N
+statement/sql/show_errors	YES	YES		\N	0	\N
+statement/sql/show_storage_engines	YES	YES		\N	0	\N
+statement/sql/show_privileges	YES	YES		\N	0	\N
+statement/sql/help	YES	YES		\N	0	\N
+statement/sql/create_user	YES	YES		\N	0	\N
+statement/sql/drop_user	YES	YES		\N	0	\N
+statement/sql/rename_user	YES	YES		\N	0	\N
+statement/sql/revoke_all	YES	YES		\N	0	\N
+statement/sql/checksum	YES	YES		\N	0	\N
+statement/sql/create_procedure	YES	YES		\N	0	\N
+statement/sql/create_function	YES	YES		\N	0	\N
+statement/sql/call_procedure	YES	YES		\N	0	\N
+statement/sql/drop_procedure	YES	YES		\N	0	\N
+statement/sql/alter_procedure	YES	YES		\N	0	\N
+statement/sql/alter_function	YES	YES		\N	0	\N
+statement/sql/show_create_proc	YES	YES		\N	0	\N
+statement/sql/show_create_func	YES	YES		\N	0	\N
+statement/sql/show_procedure_status	YES	YES		\N	0	\N
+statement/sql/show_function_status	YES	YES		\N	0	\N
+statement/sql/prepare_sql	YES	YES		\N	0	\N
+statement/sql/execute_sql	YES	YES		\N	0	\N
+statement/sql/dealloc_sql	YES	YES		\N	0	\N
+statement/sql/create_view	YES	YES		\N	0	\N
+statement/sql/drop_view	YES	YES		\N	0	\N
+statement/sql/create_trigger	YES	YES		\N	0	\N
+statement/sql/drop_trigger	YES	YES		\N	0	\N
+statement/sql/xa_start	YES	YES		\N	0	\N
+statement/sql/xa_end	YES	YES		\N	0	\N
+statement/sql/xa_prepare	YES	YES		\N	0	\N
+statement/sql/xa_commit	YES	YES		\N	0	\N
+statement/sql/xa_rollback	YES	YES		\N	0	\N
+statement/sql/xa_recover	YES	YES		\N	0	\N
+statement/sql/show_procedure_code	YES	YES		\N	0	\N
+statement/sql/show_function_code	YES	YES		\N	0	\N
+statement/sql/alter_tablespace	YES	YES		\N	0	\N
+statement/sql/install_plugin	YES	YES		\N	0	\N
+statement/sql/uninstall_plugin	YES	YES		\N	0	\N
+statement/sql/binlog	YES	YES		\N	0	\N
+statement/sql/show_plugins	YES	YES		\N	0	\N
+statement/sql/create_server	YES	YES		\N	0	\N
+statement/sql/drop_server	YES	YES		\N	0	\N
+statement/sql/alter_server	YES	YES		\N	0	\N
+statement/sql/create_event	YES	YES		\N	0	\N
+statement/sql/alter_event	YES	YES		\N	0	\N
+statement/sql/drop_event	YES	YES		\N	0	\N
+statement/sql/show_create_event	YES	YES		\N	0	\N
+statement/sql/show_events	YES	YES		\N	0	\N
+statement/sql/show_create_trigger	YES	YES		\N	0	\N
+statement/sql/show_profile	YES	YES		\N	0	\N
+statement/sql/show_profiles	YES	YES		\N	0	\N
+statement/sql/signal	YES	YES		\N	0	\N
+statement/sql/resignal	YES	YES		\N	0	\N
+statement/sql/show_relaylog_events	YES	YES		\N	0	\N
+statement/sql/get_diagnostics	YES	YES		\N	0	\N
+statement/sql/alter_user	YES	YES		\N	0	\N
+statement/sql/explain_other	YES	YES		\N	0	\N
+statement/sql/show_create_user	YES	YES		\N	0	\N
+statement/sql/shutdown	YES	YES		\N	0	\N
+statement/sql/set_password	YES	YES		\N	0	\N
+statement/sql/alter_instance	YES	YES		\N	0	\N
+statement/sql/install_component	YES	YES		\N	0	\N
+statement/sql/uninstall_component	YES	YES		\N	0	\N
+statement/sql/create_role	YES	YES		\N	0	\N
+statement/sql/drop_role	YES	YES		\N	0	\N
+statement/sql/set_role	YES	YES		\N	0	\N
+statement/sql/grant_roles	YES	YES		\N	0	\N
+statement/sql/revoke_roles	YES	YES		\N	0	\N
+statement/sql/alter_user_default_role	YES	YES		\N	0	\N
+statement/sql/import	YES	YES		\N	0	\N
+statement/sql/create_resource_group	YES	YES		\N	0	\N
+statement/sql/alter_resource_group	YES	YES		\N	0	\N
+statement/sql/drop_resource_group	YES	YES		\N	0	\N
+statement/sql/set_resource_group	YES	YES		\N	0	\N
+statement/sql/lock_instance	YES	YES		\N	0	\N
+statement/sql/unlock_instance	YES	YES		\N	0	\N
+statement/sql/restart	YES	YES		\N	0	\N
+statement/sql/create_spatial_reference_system	YES	YES		\N	0	\N
+statement/sql/drop_spatial_reference_system	YES	YES		\N	0	\N
+statement/sql/show_parse_tree	YES	YES		\N	0	\N
+statement/sql/create_library	YES	YES		\N	0	\N
+statement/sql/drop_library	YES	YES		\N	0	\N
+statement/sql/show_create_library	YES	YES		\N	0	\N
+statement/sql/alter_library	YES	YES		\N	0	\N
+statement/sql/show_library_status	YES	YES		\N	0	\N
+statement/sql/create_masking_policy	YES	YES		\N	0	\N
+statement/sql/drop_masking_policy	YES	YES		\N	0	\N
+statement/sql/show_create_masking_policy	YES	YES		\N	0	\N
+statement/sql/error	YES	YES		\N	0	Invalid SQL queries (syntax error).
+statement/abstract/clone	YES	YES	mutable	\N	0	\N
+statement/sp/stmt	YES	YES		\N	0	Stored Program: SQL statement
+statement/sp/set	NO	NO		\N	0	Stored Program: SET statement
+statement/sp/set_trigger_field	NO	NO		\N	0	Stored Program: SET NEW.<field> in TRIGGER
+statement/sp/jump	NO	NO		\N	0	Stored Program: jump microcode instruction
+statement/sp/jump_if_not	NO	NO		\N	0	Stored Program: jump if false microcode instruction
+statement/sp/freturn	NO	NO		\N	0	Stored Program: RETURN from STORED FUNCTION
+statement/sp/hpush_jump	NO	NO		\N	0	Stored Program: install a DECLARE HANDLER microcode instruction
+statement/sp/hpop	NO	NO		\N	0	Stored Program: uninstall a DECLARE HANDLER microcode instruction
+statement/sp/hreturn	NO	NO		\N	0	Stored Program: return from a DECLARE HANDLER microcode instruction
+statement/sp/cpush	NO	NO		\N	0	Stored Program: install a DECLARE CURSOR microcode instruction
+statement/sp/cpop	NO	NO		\N	0	Stored Program: uninstall a DECLARE CURSOR microcode instruction
+statement/sp/copen	NO	NO		\N	0	Stored Program: OPEN cursor
+statement/sp/cclose	NO	NO		\N	0	Stored Program: CLOSE cursor
+statement/sp/cfetch	NO	NO		\N	0	Stored Program: FETCH cursor
+statement/sp/error	NO	NO		\N	0	Stored Program: CASE WHEN not found microcode instruction
+statement/sp/set_case_expr	NO	NO		\N	0	Stored Program: CASE microcode instruction
+statement/scheduler/event	YES	YES		\N	0	\N
+statement/com/Sleep	YES	YES		\N	0	\N
+statement/com/Quit	YES	YES		\N	0	\N
+statement/com/Init DB	YES	YES		\N	0	\N
+statement/com/Field List	YES	YES		\N	0	\N
+statement/com/Create DB	YES	YES		\N	0	\N
+statement/com/Drop DB	YES	YES		\N	0	\N
+statement/com/Refresh	YES	YES		\N	0	\N
+statement/com/Shutdown	YES	YES		\N	0	\N
+statement/com/Statistics	YES	YES		\N	0	\N
+statement/com/Processlist	YES	YES		\N	0	\N
+statement/com/Connect	YES	YES		\N	0	\N
+statement/com/Kill	YES	YES		\N	0	\N
+statement/com/Debug	YES	YES		\N	0	\N
+statement/com/Ping	YES	YES		\N	0	\N
+statement/com/Time	YES	YES		\N	0	\N
+statement/com/Delayed insert	YES	YES		\N	0	\N
+statement/com/Change user	YES	YES		\N	0	\N
+statement/com/Binlog Dump	YES	YES		\N	0	\N
+statement/com/Table Dump	YES	YES		\N	0	\N
+statement/com/Connect Out	YES	YES		\N	0	\N
+statement/com/Register Replica	YES	YES		\N	0	\N
+statement/com/Prepare	YES	YES		\N	0	\N
+statement/com/Execute	YES	YES		\N	0	\N
+statement/com/Long Data	YES	YES		\N	0	\N
+statement/com/Close stmt	YES	YES		\N	0	\N
+statement/com/Reset stmt	YES	YES		\N	0	\N
+statement/com/Set option	YES	YES		\N	0	\N
+statement/com/Fetch	YES	YES		\N	0	\N
+statement/com/Daemon	YES	YES		\N	0	\N
+statement/com/Binlog Dump GTID	YES	YES		\N	0	\N
+statement/com/Reset Connection	YES	YES		\N	0	\N
+statement/com/Group Replication Data Stream subscription	YES	YES		\N	0	\N
+statement/com/Error	YES	YES		\N	0	\N
+statement/abstract/Query	YES	YES	mutable	\N	0	SQL query just received from the network. At this point, the real statement type is unknown, the type will be refined after SQL parsing.
+statement/abstract/new_packet	YES	YES	mutable	\N	0	New packet just received from the network. At this point, the real command type is unknown, the type will be refined after reading the packet header.
+statement/abstract/relay_log	YES	YES	mutable	\N	0	New event just read from the relay log. At this point, the real statement type is unknown, the type will be refined after parsing the event.
+statement/stmt_handle/regular	YES	YES		\N	0	Regular Statement Handle: SQL Statement
+statement/stmt_handle/prepare	YES	YES		\N	0	Prepared Statement Handle: PREPARE Statement
+statement/stmt_handle/execute	YES	YES		\N	0	Prepared Statement Handle: EXECUTE Statement
+statement/stmt_handle/fetch	YES	YES		\N	0	Prepared Statement Handle: FETCH cursor
+statement/stmt_handle/reset	YES	YES		\N	0	Prepared Statement Handle: RESET Statement
+statement/stmt_handle/close	YES	YES		\N	0	Prepared Statement Handle: CLOSE Statement
+transaction	YES	YES		\N	0	\N
+memory/performance_schema/mutex_instances	YES	\N	global_statistics		1	Memory used for table performance_schema.mutex_instances
+memory/performance_schema/rwlock_instances	YES	\N	global_statistics		1	Memory used for table performance_schema.rwlock_instances
+memory/performance_schema/cond_instances	YES	\N	global_statistics		1	Memory used for table performance_schema.cond_instances
+memory/performance_schema/file_instances	YES	\N	global_statistics		1	Memory used for table performance_schema.file_instances
+memory/performance_schema/socket_instances	YES	\N	global_statistics		1	Memory used for table performance_schema.socket_instances
+memory/performance_schema/metadata_locks	YES	\N	global_statistics		1	Memory used for table performance_schema.metadata_locks
+memory/performance_schema/file_handle	YES	\N	global_statistics		1	Memory used for table performance_schema.file_handle
+memory/performance_schema/accounts	YES	\N	global_statistics		1	Memory used for table performance_schema.accounts
+memory/performance_schema/events_waits_summary_by_account_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_waits_summary_by_account_by_event_name
+memory/performance_schema/events_stages_summary_by_account_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_summary_by_account_by_event_name
+memory/performance_schema/events_statements_summary_by_account_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_account_by_event_name
+memory/performance_schema/events_transactions_summary_by_account_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_transactions_summary_by_account_by_event_name
+memory/performance_schema/events_errors_summary_by_account_by_error	YES	\N	global_statistics		1	Memory used for table performance_schema.events_errors_summary_by_account_by_error
+memory/performance_schema/memory_summary_by_account_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.memory_summary_by_account_by_event_name
+memory/performance_schema/events_stages_summary_global_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_summary_global_by_event_name
+memory/performance_schema/events_statements_summary_global_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_global_by_event_name
+memory/performance_schema/memory_summary_global_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.memory_summary_global_by_event_name
+memory/performance_schema/events_errors_summary_global_by_error	YES	\N	global_statistics		1	Memory used for table performance_schema.events_errors_summary_global_by_error
+memory/performance_schema/hosts	YES	\N	global_statistics		1	Memory used for table performance_schema.hosts
+memory/performance_schema/events_waits_summary_by_host_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_waits_summary_by_host_by_event_name
+memory/performance_schema/events_stages_summary_by_host_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_summary_by_host_by_event_name
+memory/performance_schema/events_statements_summary_by_host_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_host_by_event_name
+memory/performance_schema/events_transactions_summary_by_host_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_transactions_summary_by_host_by_event_name
+memory/performance_schema/events_errors_summary_by_host_by_error	YES	\N	global_statistics		1	Memory used for table performance_schema.events_errors_summary_by_host_by_error
+memory/performance_schema/memory_summary_by_host_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.memory_summary_by_host_by_event_name
+memory/performance_schema/threads	YES	\N	global_statistics		1	Memory used for table performance_schema.threads
+memory/performance_schema/events_waits_summary_by_thread_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_waits_summary_by_thread_by_event_name
+memory/performance_schema/events_stages_summary_by_thread_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_summary_by_thread_by_event_name
+memory/performance_schema/events_statements_summary_by_thread_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_thread_by_event_name
+memory/performance_schema/events_transactions_summary_by_thread_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_transactions_summary_by_thread_by_event_name
+memory/performance_schema/events_errors_summary_by_thread_by_error	YES	\N	global_statistics		1	Memory used for table performance_schema.events_errors_summary_by_thread_by_error
+memory/performance_schema/memory_summary_by_thread_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.memory_summary_by_thread_by_event_name
+memory/performance_schema/events_waits_history	YES	\N	global_statistics		1	Memory used for table performance_schema.events_waits_history
+memory/performance_schema/events_stages_history	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_history
+memory/performance_schema/events_statements_history	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_history
+memory/performance_schema/events_statements_history.digest_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_history, column digest_text
+memory/performance_schema/events_statements_history.sql_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_history, column sql_text
+memory/performance_schema/events_statements_current	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_current
+memory/performance_schema/events_statements_current.digest_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_current, column digest_text
+memory/performance_schema/events_statements_current.sql_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_current, column sql_text
+memory/performance_schema/events_transactions_history	YES	\N	global_statistics		1	Memory used for table performance_schema.events_transactions_history
+memory/performance_schema/session_connect_attrs	YES	\N	global_statistics		1	Memory used for table performance_schema.session_connect_attrs
+memory/performance_schema/users	YES	\N	global_statistics		1	Memory used for table performance_schema.users
+memory/performance_schema/events_waits_summary_by_user_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_waits_summary_by_user_by_event_name
+memory/performance_schema/events_stages_summary_by_user_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_summary_by_user_by_event_name
+memory/performance_schema/events_statements_summary_by_user_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_user_by_event_name
+memory/performance_schema/events_transactions_summary_by_user_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.events_transactions_summary_by_user_by_event_name
+memory/performance_schema/events_errors_summary_by_user_by_error	YES	\N	global_statistics		1	Memory used for table performance_schema.events_errors_summary_by_user_by_error
+memory/performance_schema/memory_summary_by_user_by_event_name	YES	\N	global_statistics		1	Memory used for table performance_schema.memory_summary_by_user_by_event_name
+memory/performance_schema/mutex_class	YES	\N	global_statistics		1	Memory used for mutex instrument classes
+memory/performance_schema/rwlock_class	YES	\N	global_statistics		1	Memory used for rwlock instrument classes
+memory/performance_schema/cond_class	YES	\N	global_statistics		1	Memory used for cond instrument classes
+memory/performance_schema/thread_class	YES	\N	global_statistics		1	Memory used for thread instrument classes
+memory/performance_schema/file_class	YES	\N	global_statistics		1	Memory used for file instrument classes
+memory/performance_schema/socket_class	YES	\N	global_statistics		1	Memory used for socket instrument classes
+memory/performance_schema/stage_class	YES	\N	global_statistics		1	Memory used for stage instrument classes
+memory/performance_schema/statement_class	YES	\N	global_statistics		1	Memory used for statement instrument classes
+memory/performance_schema/memory_class	YES	\N	global_statistics		1	Memory used for memory instrument classes
+memory/performance_schema/meter_class	YES	\N	global_statistics		1	Memory used for meter instrument classes
+memory/performance_schema/metric_class	YES	\N	global_statistics		1	Memory used for metric instrument classes
+memory/performance_schema/logger_class	YES	\N	global_statistics		1	Memory used for logger instrument classes
+memory/performance_schema/setup_actors	YES	\N	global_statistics		1	Memory used for table performance_schema.setup_actors
+memory/performance_schema/setup_objects	YES	\N	global_statistics		1	Memory used for table performance_schema.setup_objects
+memory/performance_schema/events_statements_summary_by_digest	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_digest
+memory/performance_schema/events_statements_summary_by_digest.digest_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_digest, column digest_text
+memory/performance_schema/events_stages_history_long	YES	\N	global_statistics		1	Memory used for table performance_schema.events_stages_history_long
+memory/performance_schema/events_statements_history_long	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_history_long
+memory/performance_schema/events_statements_history_long.digest_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_history_long, column digest_text
+memory/performance_schema/events_statements_history_long.sql_text	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_history_long, column sql_text
+memory/performance_schema/events_transactions_history_long	YES	\N	global_statistics		1	Memory used for table performance_schema.events_transactions_history_long
+memory/performance_schema/events_waits_history_long	YES	\N	global_statistics		1	Memory used for table performance_schema.events_waits_history_long
+memory/performance_schema/table_handles	YES	\N	global_statistics		1	Memory used for table performance_schema.table_handles
+memory/performance_schema/table_shares	YES	\N	global_statistics		1	Memory used for table performance_schema.table_shares
+memory/performance_schema/table_io_waits_summary_by_index_usage	YES	\N	global_statistics		1	Memory used for table performance_schema.table_io_waits_summary_by_index_usage
+memory/performance_schema/table_lock_waits_summary_by_table	YES	\N	global_statistics		1	Memory used for table performance_schema.table_lock_waits_summary_by_table
+memory/performance_schema/events_statements_summary_by_program	YES	\N	global_statistics		1	Memory used for table performance_schema.events_statements_summary_by_program
+memory/performance_schema/prepared_statements_instances	YES	\N	global_statistics		1	Memory used for table performance_schema.prepared_statements_instances
+memory/performance_schema/scalable_buffer	YES	\N	global_statistics		1	Memory used for scalable buffers
+memory/performance_schema/data_container	YES	\N	global_statistics		8	Memory used during queries on tables performance_schema.data_locks or performance_schema.data_lock_waits
+memory/sql/Locked_tables_list::m_locked_tables_root	YES	\N			0	Memroot for list of locked tables.
+memory/sql/display_table_locks	YES	\N			0	Debug utility.
+memory/sql/THD::transactions::mem_root	YES	\N			0	Transaction context information per session.
+memory/sql/Delegate::memroot	YES	\N			0	\N
+memory/sql/sql_acl_mem	YES	\N	global_statistics		0	\N
+memory/sql/sql_acl_memex	YES	\N	global_statistics		0	\N
+memory/sql/acl_cache	YES	\N	global_statistics		0	\N
+memory/sql/acl_map_cache	YES	\N	global_statistics		0	\N
+memory/sql/THD::main_mem_root	YES	\N	controlled_by_default	controlled	0	Main mem root used for e.g. the query arena.
+memory/sql/help	YES	\N			0	Temporary memroot used to print help texts as part of usage description.
+memory/sql/TABLE_SHARE::mem_root	YES	\N	global_statistics		0	Cache infrastructure and individual table shares.
+memory/sql/Prepared_statement::infrastructure	YES	\N	controlled_by_default	controlled	0	Map infrastructure for prepared statements per session.
+memory/sql/Prepared_statement::main_mem_root	YES	\N	controlled_by_default	controlled	0	Mem root for each prepared statement for items etc.
+memory/sql/THD::sp_cache	YES	\N	controlled_by_default	controlled	0	Per session cache for stored programs.
+memory/sql/sp_head::main_mem_root	YES	\N			0	Mem root for parsing and representation of stored programs.
+memory/sql/sp_head::execute_mem_root	YES	\N	controlled_by_default	controlled	0	Mem root per instruction.
+memory/sql/sp_head::call_mem_root	YES	\N	controlled_by_default	controlled	0	Mem root for objects with same life time as stored program call.
+memory/sql/table_mapping::m_mem_root	YES	\N			0	\N
+memory/sql/test_quick_select	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/Partition::prune_exec	YES	\N	controlled_by_default	controlled	0	Mem root used temporarily while pruning partitions.
+memory/sql/MYSQL_BIN_LOG::recover	YES	\N			0	\N
+memory/sql/Blob_mem_storage::storage	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/String::value	YES	\N			0	\N
+memory/sql/Sys_var_charptr::value	YES	\N			0	\N
+memory/sql/Queue::queue_item	YES	\N			0	\N
+memory/sql/THD::db	YES	\N			0	Name of currently used schema.
+memory/sql/user_var_entry	YES	\N			0	\N
+memory/sql/Replica_job_group::group_relay_log_name	YES	\N			0	\N
+memory/sql/binlog_cache_mngr	YES	\N			0	\N
+memory/sql/Row_data_memory::memory	YES	\N			0	\N
+memory/sql/Gtid_set::to_string	YES	\N			0	\N
+memory/sql/Gtid_state::to_string	YES	\N			0	\N
+memory/sql/Owned_gtids::to_string	YES	\N			0	\N
+memory/sql/Log_event	YES	\N			0	\N
+memory/sql/Filesort_info::merge	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/Filesort_info::record_pointers	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/Filesort_buffer::sort_keys	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/errmsgs::handler	YES	\N	global_statistics		0	Handler error messages (HA_ERR_...).
+memory/sql/handlerton::objects	YES	\N	global_statistics		0	Handlerton objects.
+memory/sql/XA::transaction_contexts	YES	\N			0	Shared cache of XA transaction contexts.
+memory/sql/host_cache::hostname	YES	\N	global_statistics		0	Hostname keys in the host_cache map.
+memory/sql/user_var_entry::value	YES	\N			0	\N
+memory/sql/User_level_lock	YES	\N			0	Per session storage of user level locks.
+memory/sql/MYSQL_LOG::name	YES	\N	global_statistics		0	\N
+memory/sql/TC_LOG_MMAP::pages	YES	\N			0	In-memory transaction coordinator log.
+memory/sql/IndexRangeScanIterator::mrr_buf_desc	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/Event_queue_element_for_exec::names	YES	\N			0	Copy of schema- and event name in exec queue element.
+memory/sql/my_str_malloc	YES	\N			0	\N
+memory/sql/MYSQL_BIN_LOG::basename	YES	\N	global_statistics		0	\N
+memory/sql/MYSQL_BIN_LOG::index	YES	\N	global_statistics		0	\N
+memory/sql/MYSQL_RELAY_LOG::basename	YES	\N	global_statistics		0	\N
+memory/sql/MYSQL_RELAY_LOG::index	YES	\N	global_statistics		0	\N
+memory/sql/rpl_filter memory	YES	\N			0	\N
+memory/sql/errmsgs::server	YES	\N	global_statistics		0	In-memory representation of server error messages.
+memory/sql/Gis_read_stream::err_msg	YES	\N			0	\N
+memory/sql/Geometry::ptr_and_wkb_data	YES	\N			0	\N
+memory/sql/MYSQL_LOCK	YES	\N			0	Table locks per session.
+memory/sql/NET::buff	YES	\N			0	Buffer in the client protocol communications layer.
+memory/sql/NET::compress_packet	YES	\N			0	Buffer used when compressing a packet.
+memory/sql/Event_scheduler::scheduler_param	YES	\N	global_statistics		0	Infrastructure of the priority queue of events.
+memory/sql/Gtid_set::Interval_chunk	YES	\N			0	\N
+memory/sql/Owned_gtids::sidno_to_hash	YES	\N			0	\N
+memory/sql/Tsid_map::Node	YES	\N			0	\N
+memory/sql/Gtid_state::group_commit_sidno_locks	YES	\N			0	\N
+memory/sql/Mutex_cond_array::Mutex_cond	YES	\N			0	\N
+memory/sql/TABLE_RULE_ENT	YES	\N			0	\N
+memory/sql/Rpl_info_table	YES	\N			0	\N
+memory/sql/Rpl_info_file::buffer	YES	\N			0	\N
+memory/sql/db_worker_hash_entry	YES	\N			0	\N
+memory/sql/rpl_replica::check_temp_dir	YES	\N			0	\N
+memory/sql/REPLICA_INFO	YES	\N			0	\N
+memory/sql/HASH_ROW_ENTRY	YES	\N			0	\N
+memory/sql/binlog_statement_buffer	YES	\N			0	\N
+memory/sql/Partition::syntax_buffer	YES	\N			0	Buffer used for formatting the partition expression.
+memory/sql/READ_INFO	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/JOIN_CACHE	YES	\N			0	\N
+memory/sql/TABLE::sort_io_cache	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/dd::infrastructure	YES	\N			0	Infrastructure of the data dictionary structures.
+memory/sql/dd::column_statistics	YES	\N			0	Column statistics histograms allocated.
+memory/sql/dd::default_values	YES	\N			0	Temporary buffer for preparing column default values.
+memory/sql/dd::import	YES	\N			0	File name handling while importing MyISAM tables.
+memory/sql/dd::objects	YES	\N			0	Memory occupied by the data dictionary objects.
+memory/sql/Unique::sort_buffer	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/Unique::merge_buffer	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/TABLE	YES	\N	global_statistics		0	Memory used by TABLE objects and their mem root.
+memory/sql/LOG::file_name	YES	\N			0	File name of slow log and general log.
+memory/sql/dd::String_type	YES	\N			0	Character strings used by data dictionary objects.
+memory/sql/ST_SCHEMA_TABLE	YES	\N			0	Structure describing an information schema table implemented by a plugin.
+memory/sql/PROFILE	YES	\N			0	\N
+memory/sql/global_system_variables	YES	\N	global_statistics		0	\N
+memory/sql/THD::variables	YES	\N			0	Per session copy of global dynamic variables.
+memory/sql/Shared_memory_name	YES	\N			0	Communication through shared memory (windows).
+memory/sql/bison_stack	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/THD::handler_tables_hash	YES	\N			0	Hash map of tables used by HANDLER statements.
+memory/sql/hash_index_key_buffer	YES	\N			0	\N
+memory/sql/user_conn	YES	\N			0	Objects describing user connections.
+memory/sql/LOG_POS_COORD	YES	\N			0	\N
+memory/sql/MPVIO_EXT::auth_info	YES	\N			0	\N
+memory/sql/opt_bin_logname	YES	\N	global_statistics		0	\N
+memory/sql/READ_RECORD_cache	YES	\N			0	\N
+memory/sql/XA::recovered_transactions	YES	\N			0	List infrastructure for recovered XA transactions.
+memory/sql/File_query_log::name	YES	\N	global_statistics		0	\N
+memory/sql/thd_timer	YES	\N			0	Thread timer object.
+memory/sql/THD::Session_tracker	YES	\N			0	\N
+memory/sql/THD::Session_sysvar_resource_manager	YES	\N			0	\N
+memory/sql/show_replica_status_io_gtid_set	YES	\N			0	\N
+memory/sql/write_set_extraction	YES	\N			0	\N
+memory/sql/JSON	YES	\N			0	\N
+memory/sql/log_error::loaded_services	YES	\N			0	Memory allocated for duplicate log events.
+memory/sql/log_error::stack	YES	\N	global_statistics		0	Log events for the error log.
+memory/sql/log_sink_pfs	YES	\N	global_statistics		0	\N
+memory/sql/histograms	YES	\N			0	\N
+memory/sql/hashed_operation	YES	\N	controlled_by_default	controlled	0	\N
+memory/sql/rm_table::foreach_root	YES	\N			0	Mem root for temporary objects allocated while dropping tables or the whole database.
+memory/sql/rm_db::mdl_reqs_root	YES	\N			0	Mem root for allocating MDL requests while dropping datbase.
+memory/sql/Persisted_variables::memroot	YES	\N	global_statistics		0	Memory allocated to process persisted variables during server start-up and plugin/component initialization.
+memory/sql/Persisted_variables::unordered_map	YES	\N	global_statistics		0	Memory allocated for in-memory maps for persisted variables
+memory/sql/Persisted_variables::unordered_set	YES	\N	global_statistics		0	Memory allocated for in-memory sets for persisted variables
+memory/sql/Rpl_thd_context	YES	\N			0	\N
+memory/sql/Mts_submode_database::set_multi_threaded_applier_context	YES	\N			0	\N
+memory/sql/Binlog_recovery::recover	YES	\N			0	\N
+memory/sql/show_binlog_events	YES	\N			0	\N
+memory/sql/Relay_log_sanitizer::analyze_logs	YES	\N			0	\N
+memory/sql/Applier_metrics_service_handler	YES	\N			0	\N
+memory/client/mysql_options	YES	\N			0	\N
+memory/client/MYSQL_DATA	YES	\N			0	\N
+memory/client/MYSQL	YES	\N			0	\N
+memory/client/MYSQL_RES	YES	\N			0	\N
+memory/client/MYSQL_ROW	YES	\N			0	\N
+memory/client/MYSQL_STATE_CHANGE_INFO	YES	\N			0	\N
+memory/client/MYSQL_HANDSHAKE	YES	\N			0	\N
+memory/client/MYSQL_SSL_session	YES	\N			0	Saved SSL sessions
+memory/vio/ssl_fd	YES	\N			0	\N
+memory/vio/vio	YES	\N			0	\N
+memory/vio/read_buffer	YES	\N			0	\N
+memory/mysys/max_alloca	YES	\N	global_statistics		0	\N
+memory/mysys/charset_loader	YES	\N	global_statistics		0	\N
+memory/mysys/lf_node	YES	\N	global_statistics		0	\N
+memory/mysys/lf_dynarray	YES	\N	global_statistics		0	\N
+memory/mysys/lf_slist	YES	\N	global_statistics		0	\N
+memory/mysys/LIST	YES	\N			0	\N
+memory/mysys/IO_CACHE	YES	\N	global_statistics		0	\N
+memory/mysys/KEY_CACHE	YES	\N	global_statistics		0	\N
+memory/mysys/SAFE_HASH_ENTRY	YES	\N			0	\N
+memory/mysys/MY_TMPDIR::full_list	YES	\N			0	\N
+memory/mysys/MY_BITMAP::bitmap	YES	\N			0	\N
+memory/mysys/my_compress_alloc	YES	\N			0	\N
+memory/mysys/my_err_head	YES	\N	global_statistics		0	\N
+memory/mysys/my_file_info	YES	\N	global_statistics		0	\N
+memory/mysys/MY_DIR	YES	\N			0	\N
+memory/mysys/DYNAMIC_STRING	YES	\N			0	\N
+memory/mysys/TREE	YES	\N			0	\N
+memory/mysqld_openssl/openssl_malloc	YES	\N			0	All memory used by openSSL
+memory/sql/Event_basic::mem_root	YES	\N	global_statistics		0	Event base class with root used for definiton etc.
+memory/sql/root	YES	\N	global_statistics		0	\N
+memory/sql/load_env_plugins	YES	\N	global_statistics		0	\N
+memory/sql/MDL_context::acquire_locks	YES	\N			0	Buffer for sorting lock requests.
+memory/sql/Partition::share	YES	\N			0	Partition name and auto increment mutex.
+memory/sql/Partition::sort_buffer	YES	\N			0	Record buffer for a partition.
+memory/sql/Partition::admin	YES	\N			0	Buffer for printing messages into the client protocol.
+memory/refcache/reference_cache_mem	YES	\N			0	All the memory allocations for the reference cache component
+memory/sql/MDL_context::backup_manager	YES	\N			0	MDL for prepared XA trans with disconnected client.
+memory/sql/udf_mem	YES	\N	global_statistics		0	Shared structure of UDFs.
+memory/sql/plugin_mem_root	YES	\N	global_statistics		0	\N
+memory/sql/plugin_init_tmp	YES	\N			0	\N
+memory/sql/plugin_int_mem_root	YES	\N			0	\N
+memory/sql/mysql_plugin_dl	YES	\N	global_statistics		0	\N
+memory/sql/mysql_plugin	YES	\N	global_statistics		0	\N
+memory/sql/plugin_bookmark	YES	\N	global_statistics		0	\N
+memory/csv/TINA_SHARE	YES	\N	global_statistics		0	\N
+memory/csv/blobroot	YES	\N			0	\N
+memory/csv/tina_set	YES	\N			0	\N
+memory/csv/row	YES	\N			0	\N
+memory/csv/Transparent_file	YES	\N			0	\N
+memory/innodb/adaptive hash index	YES	\N			0	\N
+memory/innodb/log and page archiver	YES	\N			0	\N
+memory/innodb/buf_buf_pool	YES	\N	global_statistics		0	\N
+memory/innodb/buf_stat_per_index_t	YES	\N			0	\N
+memory/innodb/clone	YES	\N			0	\N
+memory/innodb/dict_stats_bg_recalc_pool_t	YES	\N			0	\N
+memory/innodb/dict_stats_index_map_t	YES	\N			0	\N
+memory/innodb/dict_stats_n_diff_on_level	YES	\N			0	\N
+memory/innodb/fil_space_t	YES	\N			0	\N
+memory/innodb/lock_sys	YES	\N			0	\N
+memory/innodb/other	YES	\N			0	\N
+memory/innodb/partitioning	YES	\N			0	\N
+memory/innodb/row_log_buf	YES	\N			0	\N
+memory/innodb/ddl	YES	\N			0	\N
+memory/innodb/std	YES	\N			0	\N
+memory/innodb/trx_sys_t::rw_trx_ids	YES	\N			0	\N
+memory/innodb/undo::Tablespaces	YES	\N			0	\N
+memory/innodb/ut_lock_free_hash_t	YES	\N			0	\N
+memory/innodb/api0api	YES	\N			0	\N
+memory/innodb/api0misc	YES	\N			0	\N
+memory/innodb/btr0btr	YES	\N			0	\N
+memory/innodb/btr0cur	YES	\N			0	\N
+memory/innodb/btr0load	YES	\N			0	\N
+memory/innodb/btr0pcur	YES	\N			0	\N
+memory/innodb/btr0sea	YES	\N			0	\N
+memory/innodb/btr0types	YES	\N			0	\N
+memory/innodb/buf	YES	\N			0	\N
+memory/innodb/buf0buddy	YES	\N			0	\N
+memory/innodb/buf0buf	YES	\N			0	\N
+memory/innodb/buf0checksum	YES	\N			0	\N
+memory/innodb/buf0dblwr	YES	\N			0	\N
+memory/innodb/buf0dump	YES	\N			0	\N
+memory/innodb/buf0flu	YES	\N			0	\N
+memory/innodb/buf0lru	YES	\N			0	\N
+memory/innodb/buf0rea	YES	\N			0	\N
+memory/innodb/buf0stats	YES	\N			0	\N
+memory/innodb/buf0types	YES	\N			0	\N
+memory/innodb/checksum	YES	\N			0	\N
+memory/innodb/crc32	YES	\N			0	\N
+memory/innodb/create	YES	\N			0	\N
+memory/innodb/data0data	YES	\N			0	\N
+memory/innodb/data0type	YES	\N			0	\N
+memory/innodb/data0types	YES	\N			0	\N
+memory/innodb/db0err	YES	\N			0	\N
+memory/innodb/ddl0buffer	YES	\N			0	\N
+memory/innodb/ddl0builder	YES	\N			0	\N
+memory/innodb/ddl0ctx	YES	\N			0	\N
+memory/innodb/ddl0ddl	YES	\N			0	\N
+memory/innodb/ddl0file-reader	YES	\N			0	\N
+memory/innodb/ddl0loader	YES	\N			0	\N
+memory/innodb/ddl0merge	YES	\N			0	\N
+memory/innodb/ddl0rtree	YES	\N			0	\N
+memory/innodb/ddl0par-scan	YES	\N			0	\N
+memory/innodb/dict	YES	\N			0	\N
+memory/innodb/dict0boot	YES	\N			0	\N
+memory/innodb/dict0crea	YES	\N			0	\N
+memory/innodb/dict0dd	YES	\N			0	\N
+memory/innodb/dict0dict	YES	\N			0	\N
+memory/innodb/dict0load	YES	\N			0	\N
+memory/innodb/dict0mem	YES	\N			0	\N
+memory/innodb/dict0priv	YES	\N			0	\N
+memory/innodb/dict0sdi	YES	\N			0	\N
+memory/innodb/dict0stats	YES	\N			0	\N
+memory/innodb/dict0stats_bg	YES	\N			0	\N
+memory/innodb/dict0types	YES	\N			0	\N
+memory/innodb/dyn0buf	YES	\N			0	\N
+memory/innodb/dyn0types	YES	\N			0	\N
+memory/innodb/eval0eval	YES	\N			0	\N
+memory/innodb/eval0proc	YES	\N			0	\N
+memory/innodb/fil0fil	YES	\N			0	\N
+memory/innodb/fil0types	YES	\N			0	\N
+memory/innodb/file	YES	\N			0	\N
+memory/innodb/fsp0file	YES	\N			0	\N
+memory/innodb/fsp0fsp	YES	\N			0	\N
+memory/innodb/fsp0space	YES	\N			0	\N
+memory/innodb/fsp0sysspace	YES	\N			0	\N
+memory/innodb/fsp0types	YES	\N			0	\N
+memory/innodb/fts0ast	YES	\N			0	\N
+memory/innodb/fts0blex	YES	\N			0	\N
+memory/innodb/fts0config	YES	\N			0	\N
+memory/innodb/fts0fts	YES	\N			0	\N
+memory/innodb/fts0opt	YES	\N			0	\N
+memory/innodb/fts0pars	YES	\N			0	\N
+memory/innodb/fts0plugin	YES	\N			0	\N
+memory/innodb/fts0priv	YES	\N			0	\N
+memory/innodb/fts0que	YES	\N			0	\N
+memory/innodb/fts0sql	YES	\N			0	\N
+memory/innodb/fts0tlex	YES	\N			0	\N
+memory/innodb/fts0tokenize	YES	\N			0	\N
+memory/innodb/fts0types	YES	\N			0	\N
+memory/innodb/fts0vlc	YES	\N			0	\N
+memory/innodb/fut0fut	YES	\N			0	\N
+memory/innodb/fut0lst	YES	\N			0	\N
+memory/innodb/gis0geo	YES	\N			0	\N
+memory/innodb/gis0rtree	YES	\N			0	\N
+memory/innodb/gis0sea	YES	\N			0	\N
+memory/innodb/gis0type	YES	\N			0	\N
+memory/innodb/ha0ha	YES	\N			0	\N
+memory/innodb/ha0storage	YES	\N			0	\N
+memory/innodb/ha_innodb	YES	\N			0	\N
+memory/innodb/ha_innopart	YES	\N			0	\N
+memory/innodb/ha_prototypes	YES	\N			0	\N
+memory/innodb/handler0alter	YES	\N			0	\N
+memory/innodb/hash0hash	YES	\N			0	\N
+memory/innodb/i_s	YES	\N			0	\N
+memory/innodb/ib0mutex	YES	\N			0	\N
+memory/innodb/ibuf0ibuf	YES	\N			0	\N
+memory/innodb/ibuf0types	YES	\N			0	\N
+memory/innodb/lexyy	YES	\N			0	\N
+memory/innodb/lob0lob	YES	\N			0	\N
+memory/innodb/lock0iter	YES	\N			0	\N
+memory/innodb/lock0lock	YES	\N			0	\N
+memory/innodb/lock0prdt	YES	\N			0	\N
+memory/innodb/lock0priv	YES	\N			0	\N
+memory/innodb/lock0types	YES	\N			0	\N
+memory/innodb/lock0wait	YES	\N			0	\N
+memory/innodb/log0log	YES	\N			0	\N
+memory/innodb/log0recv	YES	\N			0	\N
+memory/innodb/log0write	YES	\N			0	\N
+memory/innodb/mach0data	YES	\N			0	\N
+memory/innodb/mem	YES	\N			0	\N
+memory/innodb/mem0mem	YES	\N			0	\N
+memory/innodb/memory	YES	\N			0	\N
+memory/innodb/mtr0log	YES	\N			0	\N
+memory/innodb/mtr0mtr	YES	\N			0	\N
+memory/innodb/mtr0types	YES	\N			0	\N
+memory/innodb/os0atomic	YES	\N			0	\N
+memory/innodb/os0event	YES	\N			0	\N
+memory/innodb/os0file	YES	\N			0	\N
+memory/innodb/os0numa	YES	\N			0	\N
+memory/innodb/os0once	YES	\N			0	\N
+memory/innodb/os0proc	YES	\N			0	\N
+memory/innodb/os0thread	YES	\N			0	\N
+memory/innodb/page	YES	\N			0	\N
+memory/innodb/page0cur	YES	\N			0	\N
+memory/innodb/page0page	YES	\N			0	\N
+memory/innodb/page0size	YES	\N			0	\N
+memory/innodb/page0types	YES	\N			0	\N
+memory/innodb/page0zip	YES	\N			0	\N
+memory/innodb/pars0grm	YES	\N			0	\N
+memory/innodb/pars0lex	YES	\N			0	\N
+memory/innodb/pars0opt	YES	\N			0	\N
+memory/innodb/pars0pars	YES	\N			0	\N
+memory/innodb/pars0sym	YES	\N			0	\N
+memory/innodb/pars0types	YES	\N			0	\N
+memory/innodb/que0que	YES	\N			0	\N
+memory/innodb/que0types	YES	\N			0	\N
+memory/innodb/read0read	YES	\N			0	\N
+memory/innodb/read0types	YES	\N			0	\N
+memory/innodb/rec	YES	\N			0	\N
+memory/innodb/rem0cmp	YES	\N			0	\N
+memory/innodb/rem0rec	YES	\N			0	\N
+memory/innodb/rem0types	YES	\N			0	\N
+memory/innodb/row0ext	YES	\N			0	\N
+memory/innodb/row0ft	YES	\N			0	\N
+memory/innodb/row0import	YES	\N			0	\N
+memory/innodb/row0ins	YES	\N			0	\N
+memory/innodb/row0log	YES	\N			0	\N
+memory/innodb/row0mysql	YES	\N			0	\N
+memory/innodb/row0purge	YES	\N			0	\N
+memory/innodb/row0quiesce	YES	\N			0	\N
+memory/innodb/row0row	YES	\N			0	\N
+memory/innodb/row0sel	YES	\N			0	\N
+memory/innodb/row0types	YES	\N			0	\N
+memory/innodb/row0uins	YES	\N			0	\N
+memory/innodb/row0umod	YES	\N			0	\N
+memory/innodb/row0undo	YES	\N			0	\N
+memory/innodb/row0upd	YES	\N			0	\N
+memory/innodb/row0vers	YES	\N			0	\N
+memory/innodb/sess0sess	YES	\N			0	\N
+memory/innodb/srv0conc	YES	\N			0	\N
+memory/innodb/srv0mon	YES	\N			0	\N
+memory/innodb/srv0srv	YES	\N			0	\N
+memory/innodb/srv0start	YES	\N			0	\N
+memory/innodb/srv0tmp	YES	\N			0	\N
+memory/innodb/sync0arr	YES	\N			0	\N
+memory/innodb/sync0debug	YES	\N			0	\N
+memory/innodb/sync0policy	YES	\N			0	\N
+memory/innodb/sync0sharded_rw	YES	\N			0	\N
+memory/innodb/sync0rw	YES	\N			0	\N
+memory/innodb/sync0sync	YES	\N			0	\N
+memory/innodb/sync0types	YES	\N			0	\N
+memory/innodb/trx0i_s	YES	\N			0	\N
+memory/innodb/trx0purge	YES	\N			0	\N
+memory/innodb/trx0rec	YES	\N			0	\N
+memory/innodb/trx0roll	YES	\N			0	\N
+memory/innodb/trx0rseg	YES	\N			0	\N
+memory/innodb/trx0sys	YES	\N			0	\N
+memory/innodb/trx0trx	YES	\N			0	\N
+memory/innodb/trx0types	YES	\N			0	\N
+memory/innodb/trx0undo	YES	\N			0	\N
+memory/innodb/trx0xa	YES	\N			0	\N
+memory/innodb/usr0sess	YES	\N			0	\N
+memory/innodb/usr0types	YES	\N			0	\N
+memory/innodb/ut	YES	\N			0	\N
+memory/innodb/ut0byte	YES	\N			0	\N
+memory/innodb/ut0counter	YES	\N			0	\N
+memory/innodb/ut0crc32	YES	\N			0	\N
+memory/innodb/ut0dbg	YES	\N			0	\N
+memory/innodb/ut0link_buf	YES	\N			0	\N
+memory/innodb/ut0list	YES	\N			0	\N
+memory/innodb/ut0lock_free_hash	YES	\N			0	\N
+memory/innodb/ut0lst	YES	\N			0	\N
+memory/innodb/ut0mem	YES	\N			0	\N
+memory/innodb/ut0mutex	YES	\N			0	\N
+memory/innodb/ut0new	YES	\N			0	\N
+memory/innodb/ut0object_cache	YES	\N			0	\N
+memory/innodb/ut0pool	YES	\N			0	\N
+memory/innodb/ut0rbt	YES	\N			0	\N
+memory/innodb/ut0rnd	YES	\N			0	\N
+memory/innodb/ut0sort	YES	\N			0	\N
+memory/innodb/ut0stage	YES	\N			0	\N
+memory/innodb/ut0ut	YES	\N			0	\N
+memory/innodb/ut0vec	YES	\N			0	\N
+memory/innodb/ut0wqueue	YES	\N			0	\N
+memory/innodb/zipdecompress	YES	\N			0	\N
+memory/innodb/log_buffer_memory	YES	\N			0	Redo log buffer
+memory/myisam/MYISAM_SHARE	YES	\N	global_statistics		0	\N
+memory/myisam/MI_INFO	YES	\N			0	\N
+memory/myisam/MI_INFO::ft1_to_ft2	YES	\N			0	\N
+memory/myisam/MI_INFO::bulk_insert	YES	\N			0	\N
+memory/myisam/record_buffer	YES	\N			0	\N
+memory/myisam/FTB	YES	\N			0	\N
+memory/myisam/FT_INFO	YES	\N			0	\N
+memory/myisam/FTPARSER_PARAM	YES	\N			0	\N
+memory/myisam/ft_memroot	YES	\N			0	\N
+memory/myisam/ft_stopwords	YES	\N			0	\N
+memory/myisam/MI_SORT_PARAM	YES	\N			0	\N
+memory/myisam/MI_SORT_PARAM::wordroot	YES	\N			0	\N
+memory/myisam/SORT_FT_BUF	YES	\N			0	\N
+memory/myisam/SORT_KEY_BLOCKS	YES	\N			0	\N
+memory/myisam/filecopy	YES	\N			0	\N
+memory/myisam/SORT_INFO::buffer	YES	\N			0	\N
+memory/myisam/MI_DECODE_TREE	YES	\N			0	\N
+memory/myisam/MYISAM_SHARE::decode_tables	YES	\N			0	\N
+memory/myisam/preload_buffer	YES	\N			0	\N
+memory/myisam/stPageList::pages	YES	\N			0	\N
+memory/myisam/keycache_thread_var	YES	\N			0	\N
+memory/myisam/QUEUE	YES	\N			0	\N
+memory/memory/HP_SHARE	YES	\N			0	\N
+memory/memory/HP_INFO	YES	\N			0	\N
+memory/memory/HP_PTRS	YES	\N			0	\N
+memory/memory/HP_KEYDEF	YES	\N			0	\N
+memory/myisammrg/MYRG_INFO	YES	\N			0	\N
+memory/myisammrg/children	YES	\N			0	\N
+memory/temptable/physical_disk	YES	\N	controlled_by_default	controlled	0	\N
+memory/temptable/physical_ram	YES	\N	controlled_by_default	controlled	0	\N
+memory/archive/FRM	YES	\N			0	\N
+memory/archive/record_buffer	YES	\N			0	\N
+memory/blackhole/blackhole_share	YES	\N	global_statistics		0	\N
+memory/mysqlx/objects	YES	\N	global_statistics		0	\N
+memory/mysqlx/recv_buffer	YES	\N	global_statistics		0	\N
+memory/mysqlx/send_buffer	YES	\N	global_statistics		0	\N
+memory/sql/tz_storage	YES	\N	global_statistics		0	Shared time zone data.
+memory/component_sys_vars/component_system_variables	YES	\N			0	\N
+memory/sql/servers_cache	YES	\N	global_statistics		0	Cache infrastructure and mem root for servers cache.
+memory/sql/Relay_log_info::mta_coor	YES	\N			0	\N
+error	YES	\N		\N	0	\N
