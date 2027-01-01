@@ -95,21 +95,21 @@ pub(crate) fn get_real_row_type(info: &HaCreateInfo) -> RowType {
 
 const MIB: u64 = 1 << 20;
 
-/// `validate_autoextend_size_value`: whether it is one; the error is told otherwise.
-pub(crate) fn validate_autoextend_size_value(thd: &mut Thd, size: u64) -> bool {
+/// `validate_autoextend_size_value`. The error is told, and its number given back.
+pub(crate) fn validate_autoextend_size_value(thd: &mut Thd, size: u64) -> Result<(), u32> {
     // `FSP_FREE_ADD` extents
     let step = 4 * u64::from(fsp_extent_size(srv_page_size())) * srv_page_size() as u64;
     let max = 4096 * MIB;
     if !(step..=max).contains(&size) {
         let args = [(step / MIB).into(), (max / MIB).into()];
         let _ = thd.my_error(ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, &args);
-        return false;
+        return Err(ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE);
     }
     if size % step != 0 {
         let _ = thd.my_error(ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE, &[(step / MIB).into()]);
-        return false;
+        return Err(ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE);
     }
-    true
+    Ok(())
 }
 
 /// `my_printf_error`
@@ -241,7 +241,7 @@ impl<'a> create_table_info_t<'a> {
                 .my_error(ER_INNODB_INCOMPATIBLE_WITH_TABLESPACE, &["AUTOEXTEND_SIZE".into()]);
             return false;
         }
-        if info.autoextend_size > 0 && !validate_autoextend_size_value(self.thd, info.autoextend_size) {
+        if info.autoextend_size > 0 && validate_autoextend_size_value(self.thd, info.autoextend_size).is_err() {
             return false;
         }
         if !self.use_shared_space {

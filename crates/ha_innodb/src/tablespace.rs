@@ -78,7 +78,7 @@ fn validate_create(thd: &mut Thd, info: &AlterTablespace, file: &str) -> HaResul
         }
     }
     if let Some(size) = info.autoextend_size.filter(|s| *s > 0)
-        && !validate_autoextend_size_value(thd, size)
+        && validate_autoextend_size_value(thd, size).is_err()
     {
         error = Some(HaError::WRONG_CREATE_OPTION);
     }
@@ -210,24 +210,15 @@ fn alter(thd: &mut Thd, info: &AlterTablespace, old: &Tablespace, new: &Tablespa
         return Err(HaError::NOT_ALLOWED_COMMAND);
     }
     if info.command == TsCommand::AlterTablespaceOptions {
-        if let Some(e) = &info.encryption {
-            let is_encrypted = old
-                .options
-                .get_str("encryption")
-                .is_some_and(|e| !encryption_is_none(e.as_bytes()));
-            if is_encrypted == encryption_is_none(e.as_bytes()) {
-                let _ = thd.my_error(ER_CANNOT_FIND_KEY_IN_KEYRING, &[]);
-                return Err(convert_error(dberr_t::DB_ERROR));
-            }
+        if info.encryption.is_some() {
+            // `Encryption::check_keyring`: there is none.
+            let _ = thd.my_error(ER_CANNOT_FIND_KEY_IN_KEYRING, &[]);
+            return Err(convert_error(dberr_t::DB_ERROR));
         }
         if let Some(size) = info.autoextend_size {
-            if size > 0 && !validate_autoextend_size_value(thd, size) {
+            if size > 0 {
                 // The engine gives the number of the error back.
-                let code = match size % (4 << 20) {
-                    0 => ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE,
-                    _ => ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE,
-                };
-                return Err(HaError(code as i32));
+                validate_autoextend_size_value(thd, size).map_err(|code| HaError(code as i32))?;
             }
             space
                 .autoextend_size_in_bytes
