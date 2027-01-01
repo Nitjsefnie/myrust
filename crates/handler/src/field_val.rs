@@ -804,6 +804,18 @@ impl Field {
 
     /// `pack`: appends the value without what it does not need, `max_length` bytes of it at most.
     pub fn pack(&self, row: &Record, to: &mut Vec<u8>, max_length: usize) {
+        match self.kind {
+            // The common kinds need no place made before.
+            FieldKind::Varstring { length_bytes } if max_length == usize::MAX => {
+                let value = self.string_data(row);
+                to.extend_from_slice(&(value.len() as u16).to_le_bytes()[..length_bytes.into()]);
+                return to.extend_from_slice(value);
+            }
+            _ if max_length == usize::MAX && (self.is_num() || self.is_temporal()) => {
+                return to.extend_from_slice(&self.ptr(row)[..self.pack_length() as usize]);
+            }
+            _ => {}
+        }
         let at = to.len();
         let most = if self.is_blob() {
             self.blob_packlength() + self.blob_data(row).len()
