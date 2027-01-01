@@ -3,8 +3,8 @@
 
 //! The events that say something of the log or of a transaction, not of data.
 
-use crate::binlog_event::*;
 use crate::gtid::{GNO_END, Gtid, GtidSet, Tsid, UUID_BYTE_LENGTH, Uuid};
+use crate::*;
 
 pub const ST_SERVER_VER_LEN: usize = 50;
 const FN_REFLEN: usize = 512;

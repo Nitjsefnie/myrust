@@ -2,9 +2,9 @@
 
 //! `dump FILE`: the events of a log, one on a line, without what differs from run to run: times and the numbers of tables and transactions.
 
-use binlog_event::binlog_event::*;
 use binlog_event::control_events::FormatDescriptionEvent;
 use binlog_event::log_event::{Body, LogEvent};
+use binlog_event::*;
 
 fn main() {
     let name = std::env::args().nth(1).expect("the name of a log");

@@ -3,9 +3,9 @@
 //! A log that MySQL 9.7.4 wrote is read and written again: the same bytes. Its statements: every type of column, transactions with and without tag, XA,
 //! statements with variables, parts of rows, a compressed transaction.
 
-use binlog_event::binlog_event::*;
 use binlog_event::control_events::*;
 use binlog_event::log_event::{Body, LogEvent};
+use binlog_event::*;
 use std::collections::BTreeMap;
 
 const LOG: &[u8] = include_bytes!("mysql-9.7.4.binlog");

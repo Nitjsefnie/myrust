@@ -3,7 +3,8 @@
 
 //! The variables whose values are the binary log's.
 
-use crate::rpl_gtid_state::{add_lost_gtids, gtid_state, opt_bin_log, set_gtid_next};
+use crate::opt_bin_log;
+use crate::rpl_gtid_state::{add_lost_gtids, gtid_state, set_gtid_next};
 use binlog_event::gtid::{GtidSet, GtidSpecification};
 use errors::ER_MALFORMED_GTID_SPECIFICATION;
 use session::set_var::SetVar;

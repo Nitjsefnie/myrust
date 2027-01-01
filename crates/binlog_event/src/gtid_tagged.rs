@@ -4,9 +4,9 @@
 
 //! The body of an event of a GTID with a tag: numbered fields, each number of it in as many bytes as it needs.
 
-use crate::binlog_event::{EventError, EventResult, Reader};
 use crate::control_events::GtidEvent;
 use crate::gtid::{Gtid, Tsid, UUID_BYTE_LENGTH, Uuid};
+use crate::{EventError, EventResult, Reader};
 
 /// How many more bytes come is told by the ones at the low end of the first, ended by a zero.
 pub fn put_varlen(out: &mut Vec<u8>, n: u64) {
