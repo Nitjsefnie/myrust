@@ -185,8 +185,9 @@ fn auto_repair_table(thd: &mut Thd, name: &TableName) -> Result<(), Reported> {
     thd.da().reset_status();
     let savepoint = MdlContext::mdl_savepoint(thd);
     let repaired = lock_table_names(thd, std::slice::from_ref(name), false, true).and_then(|()| {
+        // Before the lock was there somebody may have put a view in its place: the open that follows sees what it is now.
         let Ok(share) = get_table_share(thd, name)? else {
-            unreachable!("it is a table")
+            return Ok(());
         };
         let opened = Table::open(thd, share, HA_OPEN_FOR_REPAIR);
         let is_good = opened.is_ok_and(|mut table| {
