@@ -22,6 +22,7 @@ pub mod socket_connection;
 mod sql_bootstrap;
 pub mod sql_initialize;
 pub mod sql_parse;
+pub mod srv_session;
 mod sys;
 
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
@@ -309,6 +310,7 @@ fn start_and_serve(
     if connection::MUST_END.load(Relaxed) {
         return Err(Exit::SUCCESS);
     }
+    server.hooks.start_plugins(server);
     let (version, comment) = (text_of(GLOBAL.version.get()), text_of(GLOBAL.version_comment.get()));
     let (socket, port) = (text_of(GLOBAL.socket.get()), GLOBAL.port.get());
     log_err!(

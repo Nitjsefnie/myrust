@@ -375,7 +375,7 @@ impl Handshake<'_> {
         let Some((charset, reply, plugin, level)) = self.take_apart(packet) else {
             return Err(self.handshake_error());
         };
-        self.thd_init_client_charset(charset)?;
+        thd_init_client_charset(self.thd, charset)?;
         self.pick_compression(level)?;
         if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
             return Err(self.thd.my_error(ER_NOT_SUPPORTED_AUTH_MODE, &[]).into());
@@ -456,29 +456,29 @@ impl Handshake<'_> {
         }
         Ok(())
     }
+}
 
-    /// `thd_init_client_charset`
-    fn thd_init_client_charset(&mut self, number: u16) -> Result<(), Failed> {
-        let vars = global_system_variables();
-        let (client, connection, results) = (
-            vars.character_set_client,
-            vars.collation_connection,
-            vars.character_set_results,
-        );
-        drop(vars);
-        let given = CollationId(number);
-        let own = given.get().is_none() || given == client;
-        let used = if own { client } else { given };
-        if let Some(cs) = used.get()
-            && cs.mbminlen != 1
-        {
-            let args = ["character_set_client".into(), cs.csname.into()];
-            return Err(self.thd.my_error(ER_WRONG_VALUE_FOR_VAR, &args).into());
-        }
-        let vars = &mut self.thd.variables;
-        vars.character_set_client = used;
-        vars.collation_connection = if own { connection } else { given };
-        vars.character_set_results = if own { results } else { given };
-        Ok(())
+/// `thd_init_client_charset`
+pub(crate) fn thd_init_client_charset(thd: &mut Thd, number: u16) -> Result<(), Reported> {
+    let vars = global_system_variables();
+    let (client, connection, results) = (
+        vars.character_set_client,
+        vars.collation_connection,
+        vars.character_set_results,
+    );
+    drop(vars);
+    let given = CollationId(number);
+    let own = given.get().is_none() || given == client;
+    let used = if own { client } else { given };
+    if let Some(cs) = used.get()
+        && cs.mbminlen != 1
+    {
+        let args = ["character_set_client".into(), cs.csname.into()];
+        return Err(thd.my_error(ER_WRONG_VALUE_FOR_VAR, &args));
     }
+    let vars = &mut thd.variables;
+    vars.character_set_client = used;
+    vars.collation_connection = if own { connection } else { given };
+    vars.character_set_results = if own { results } else { given };
+    Ok(())
 }

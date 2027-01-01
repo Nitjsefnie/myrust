@@ -6,8 +6,10 @@ use errors::{ER_IB_MSG_INNODB_END_INITIALIZE, ER_IB_MSG_INNODB_START_INITIALIZE,
 use ha_innodb::InnobaseHton;
 
 use mysqld::sql_initialize::SystemScript;
-use mysqld::{Server, ServerHooks, mysqld_main};
-use session::GLOBAL;
+use mysqld::{Server, ServerHooks, mysqld_main, srv_session};
+use protocol::{ComData, CommandCallbacks};
+use session::sql_plugin::find_plugin;
+use session::{EnumServerCommand, GLOBAL, Thd};
 use sql::handler::ha_initialize_handlerton;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -31,6 +33,29 @@ impl Hooks {
         {
             innodb_failed(e);
         }
+    }
+}
+
+/// The sessions of the X plugin
+struct PluginSessions(Arc<Server>);
+
+impl xplugin::SessionService for PluginSessions {
+    fn open(&self, client_port: u16) -> Result<Thd, (u32, Vec<u8>)> {
+        srv_session::open(client_port)
+    }
+
+    fn run_command(
+        &self,
+        thd: &mut Thd,
+        command: EnumServerCommand,
+        data: ComData<'_>,
+        callbacks: Box<dyn CommandCallbacks>,
+    ) -> (bool, Box<dyn CommandCallbacks>) {
+        srv_session::execute_command(&self.0, thd, command, data, callbacks)
+    }
+
+    fn close(&self, thd: Thd) {
+        srv_session::close(&self.0, thd);
     }
 }
 
@@ -68,7 +93,11 @@ impl ServerHooks for Hooks {
         let find = |id| dd::cache::dictionary().table_by_se_private_id("InnoDB", id);
         hton.dict_recover(&cfg, find).map_err(innodb_failed)?;
         sql::system_tables::init(initialize);
-        sql::rpl_source::init_gtid_state(initialize)
+        sql::rpl_source::init_gtid_state(initialize)?;
+        if !initialize && find_plugin("mysqlx").is_some_and(|plugin| plugin.is_active()) {
+            xplugin::prepare();
+        }
+        Ok(())
     }
 
     fn init_system_views(&self) -> Result<(), Logged> {
@@ -96,8 +125,17 @@ impl ServerHooks for Hooks {
         Ok(())
     }
 
+    fn start_plugins(&self, server: &Arc<Server>) {
+        xplugin::start(Box::new(PluginSessions(server.clone())));
+    }
+
+    fn shut_down_plugins(&self) {
+        xplugin::shut_down();
+    }
+
     fn end_background_sessions(&self) {
         sql::events::deinit();
+        xplugin::stop();
     }
 
     fn script(&self, script: SystemScript) -> &'static [u8] {

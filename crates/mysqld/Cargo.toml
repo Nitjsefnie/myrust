@@ -27,6 +27,7 @@ session.workspace = true
 sha2.workspace = true
 sql.workspace = true
 temptable.workspace = true
+xplugin.workspace = true
 
 [dev-dependencies]
 strings.workspace = true

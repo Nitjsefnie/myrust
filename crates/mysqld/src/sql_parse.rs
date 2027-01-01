@@ -66,7 +66,13 @@ fn count_com(thd: &Thd, index: usize) {
 }
 
 /// `dispatch_command`. Returns `true` when the connection has to end.
-fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, command: Com, data: ComData<'_>) -> bool {
+pub(crate) fn dispatch_command(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    server: &Server,
+    command: Com,
+    data: ComData<'_>,
+) -> bool {
     let sql = &server.dispatcher;
     thd.shared.set_command(command);
     if thd.shared.killed() == KilledState::KillQuery {

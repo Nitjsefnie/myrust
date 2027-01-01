@@ -6,12 +6,13 @@
 
 use crate::Server;
 use crate::auth::acl_authenticate;
-use crate::socket_connection::{MysqldSocketListener, SocketVio};
+use crate::socket_connection::MysqldSocketListener;
 use crate::sql_parse::do_command;
 use crate::sys::wait_for_signal;
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, SYSTEM_LEVEL, log_err, my_strerror, reopen_error_log};
 use errors::*;
 use protocol::mysql_com::*;
+use protocol::viosocket::SocketVio;
 use protocol::{CompressContext, CompressionAlgorithm, Net, NetErrorState, Protocol, Vio};
 use session::status_vars::GLOBAL_STATUS;
 use session::sys_vars_hooks::text_of;
@@ -74,6 +75,7 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
     }
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_START);
     drop(listener);
+    server.hooks.shut_down_plugins();
     log_err!(INFORMATION_LEVEL, ER_DEPART_WITH_GRACE, THD_MANAGER.get_thd_count());
     for thd in THD_MANAGER.all_thds() {
         thd.disconnect();
@@ -84,7 +86,7 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
 }
 
 /// `check_and_incr_conn_count`: one more than `max_connections` may come in, which has to be an administrator.
-fn check_and_incr_conn_count() -> bool {
+pub(crate) fn check_and_incr_conn_count() -> bool {
     let count = &GLOBAL_STATUS.connection_count;
     if count.get() > GLOBAL.max_connections.get() {
         return false;

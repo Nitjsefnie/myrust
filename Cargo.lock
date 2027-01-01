@@ -344,6 +344,7 @@ dependencies = [
  "sql",
  "strings",
  "temptable",
+ "xplugin",
 ]
 
 [[package]]
@@ -408,6 +409,7 @@ dependencies = [
  "error_log",
  "errors",
  "handler",
+ "libc",
  "miniz_oxide",
  "mysys",
  "ruzstd",
@@ -563,6 +565,24 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "xplugin"
+version = "0.0.0"
+dependencies = [
+ "auth",
+ "error_log",
+ "errors",
+ "handler",
+ "libc",
+ "mysys",
+ "parking_lot",
+ "protocol",
+ "psi",
+ "session",
+ "sha2",
+ "strings",
+]
 
 [[package]]
 name = "xxhash-rust"
