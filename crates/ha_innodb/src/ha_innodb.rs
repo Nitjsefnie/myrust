@@ -622,6 +622,10 @@ impl Handler for HaInnobase {
         self.table = Some(table);
         self.stats.block_size = innodb::univ::srv_page_size() as u32;
         self.initialize_autoinc(cx)?;
+        // Who looks an object of the dictionary up plans nothing; a query asks for what it needs itself.
+        if cx.share.category == TableCategory::Dictionary {
+            return Ok(());
+        }
         self.info(cx, HA_STATUS_VARIABLE | HA_STATUS_CONST | HA_STATUS_NO_LOCK)
     }
 
@@ -1026,6 +1030,35 @@ impl Handler for HaInnobase {
             self.stats.auto_increment_value = *table.state.autoinc.enter();
         }
         Ok(())
+    }
+
+    fn analyze(&mut self, _: &mut HaContext, _: u32) -> HaAdmin {
+        match self.table().map(|table| dict_stats_update(table)) {
+            Ok(Ok(())) => HaAdmin::Ok,
+            _ => HaAdmin::Failed,
+        }
+    }
+
+    /// `ha_innobase::optimize`: the table is made again.
+    fn optimize(&mut self, _: &mut HaContext, _: u32) -> HaAdmin {
+        HaAdmin::TryAlter
+    }
+
+    /// `ha_innobase::check`
+    ///
+    /// shortcut: every row is read by the clustered index; the other indexes and the order of the keys are not held against it.
+    fn check(&mut self, cx: &mut HaContext, _: u32) -> HaAdmin {
+        let mut row = cx.share.new_record();
+        if self.rnd_init(cx, true).is_err() {
+            return HaAdmin::Corrupt;
+        }
+        loop {
+            match self.rnd_next(cx, &mut row) {
+                Ok(()) => {}
+                Err(HaError::END_OF_FILE) => return HaAdmin::Ok,
+                Err(_) => return HaAdmin::Corrupt,
+            }
+        }
     }
 
     fn stats(&self) -> &HaStatistics {

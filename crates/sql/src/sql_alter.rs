@@ -17,6 +17,7 @@ use parser::{
     PtCheckConstraint, PtColumnDef, PtCreateTableOption, PtFieldDef, PtForeignKeyDefinition, PtIndexOption,
     PtInlineIndexDefinition, PtKeyPartSpecification, PtTableConstraintDef, PtTableElement, StorageMedia, TernaryOption,
 };
+use query::create_field::{field_type, geometry_type};
 use session::sql_mode::MODE_NO_ENGINE_SUBSTITUTION;
 use session::{GLOBAL, Reported, Severity, Thd};
 use strings::{CharsetInfo, SqlString};
@@ -293,49 +294,6 @@ fn algorithm(alg: HaKeyAlg) -> KeyAlgorithm {
         HaKeyAlg::Btree => KeyAlgorithm::Btree,
         HaKeyAlg::Rtree => KeyAlgorithm::Rtree,
         HaKeyAlg::Hash => KeyAlgorithm::Hash,
-    }
-}
-
-pub(crate) fn field_type(t: FieldTypes) -> FieldType {
-    match t {
-        FieldTypes::Tiny => FieldType::Tiny,
-        FieldTypes::Short => FieldType::Short,
-        FieldTypes::Long => FieldType::Long,
-        FieldTypes::Float => FieldType::Float,
-        FieldTypes::Double => FieldType::Double,
-        FieldTypes::Longlong => FieldType::Longlong,
-        FieldTypes::Int24 => FieldType::Int24,
-        FieldTypes::Date => FieldType::Date,
-        FieldTypes::Year => FieldType::Year,
-        FieldTypes::Varchar => FieldType::Varchar,
-        FieldTypes::Bit => FieldType::Bit,
-        FieldTypes::Timestamp2 => FieldType::Timestamp2,
-        FieldTypes::Datetime2 => FieldType::Datetime2,
-        FieldTypes::Time2 => FieldType::Time2,
-        FieldTypes::Vector => FieldType::Vector,
-        FieldTypes::Json => FieldType::Json,
-        FieldTypes::Newdecimal => FieldType::Newdecimal,
-        FieldTypes::Enum => FieldType::Enum,
-        FieldTypes::Set => FieldType::Set,
-        FieldTypes::TinyBlob => FieldType::TinyBlob,
-        FieldTypes::MediumBlob => FieldType::MediumBlob,
-        FieldTypes::LongBlob => FieldType::LongBlob,
-        FieldTypes::Blob => FieldType::Blob,
-        FieldTypes::String => FieldType::String,
-        FieldTypes::Geometry => FieldType::Geometry,
-    }
-}
-
-pub(crate) fn geometry_type(t: parser::GeometryType) -> GeometryType {
-    match t {
-        parser::GeometryType::Geometry => GeometryType::Geometry,
-        parser::GeometryType::Point => GeometryType::Point,
-        parser::GeometryType::Linestring => GeometryType::Linestring,
-        parser::GeometryType::Polygon => GeometryType::Polygon,
-        parser::GeometryType::Multipoint => GeometryType::Multipoint,
-        parser::GeometryType::Multilinestring => GeometryType::Multilinestring,
-        parser::GeometryType::Multipolygon => GeometryType::Multipolygon,
-        parser::GeometryType::Geometrycollection => GeometryType::Geometrycollection,
     }
 }
 

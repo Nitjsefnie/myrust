@@ -46,6 +46,7 @@ impl ServerHooks for Hooks {
         let cfg = ha_innodb::innodb_init_params();
         innodb::univ::srv_page_size_set(GLOBAL.innodb_page_size.get() as usize);
         ha_innodb::charsets_init();
+        ha_innodb::srv0mon::init();
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_START_INITIALIZE);
         let hton = InnobaseHton::start(&cfg).map_err(innodb_failed)?;
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_END_INITIALIZE);

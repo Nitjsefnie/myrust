@@ -390,7 +390,7 @@ impl GroupCheck {
     }
 
     fn is_materialized(table: &TableRef) -> bool {
-        table.uses_materialization() && !table.is_table_function
+        table.uses_materialization() && table.table_function.is_none()
     }
 
     /// `find_group_in_fd`: which expressions of GROUP BY are determined now, `item` being one more that is.

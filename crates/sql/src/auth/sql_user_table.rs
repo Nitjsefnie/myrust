@@ -6,8 +6,7 @@
 //!
 //! A statement changes rows only; what is in memory is then read again from the rows of the accounts it touched. MySQL changes both.
 
-use crate::mdl::MdlType;
-use crate::sql_base::{OpenedTable, close_table, open_table};
+use crate::locked_tables::{LockedTables, close_locked_tables, open_and_lock_tables};
 use crate::table::TableName;
 use auth::*;
 use error_log::{WARNING_LEVEL, log_err, my_strerror};
@@ -47,13 +46,9 @@ const ACL_TABLES: [(AclTable, &str); 10] = [
     (PasswordHistory, "password_history"),
 ];
 
-/// In the boxes in which the cache of open tables has them, so that none is copied.
-#[allow(clippy::vec_box)]
-pub type OpenSystemTables = Vec<Box<Table>>;
-
 /// All of them, open and locked.
 pub struct GrantTables {
-    tables: OpenSystemTables,
+    tables: LockedTables,
     sql_mode: SqlMode,
 }
 
@@ -151,79 +146,6 @@ fn put_access(thd: &mut Thd, table: &mut Table, first: usize, access: u64, revok
     let columns: Vec<_> = privilege_columns(table, first).enumerate().collect();
     for (_, field) in columns.into_iter().filter(|(bit, _)| access >> bit & 1 != 0) {
         put_field(thd, table, field, if revoke { b"N" } else { b"Y" });
-    }
-}
-
-/// Opens and locks tables of the server for itself: `open_and_lock_tables`. One that is missing is an error.
-pub fn open_system_tables(thd: &mut Thd, names: &[&str], write: bool) -> Result<OpenSystemTables, Reported> {
-    let (mdl_type, lock, how) = match write {
-        true => (MdlType::SharedWrite, ThrLockType::Write, ExternalLock::Write),
-        false => (MdlType::SharedReadOnly, ThrLockType::Read, ExternalLock::Read),
-    };
-    let mut tables = Vec::with_capacity(names.len());
-    let mut opened = Ok(());
-    for name in names {
-        let name = TableName {
-            db: "mysql".into(),
-            table_name: name.to_string(),
-        };
-        match open_table(thd, &name, mdl_type) {
-            Ok(OpenedTable::Table(table)) => tables.push(table),
-            Ok(OpenedTable::View(_)) => {
-                let args = [(&name.db).into(), (&name.table_name).into(), "BASE TABLE".into()];
-                opened = Err(thd.my_error(ER_WRONG_OBJECT, &args));
-            }
-            Err(e) => opened = Err(e),
-        }
-        if opened.is_err() {
-            break;
-        }
-    }
-    let opened = opened.and_then(|()| lock_all(thd, &mut tables, lock, how));
-    match opened {
-        Ok(()) => Ok(tables),
-        Err(e) => {
-            close_system_tables(thd, tables);
-            Err(e)
-        }
-    }
-}
-
-fn lock_all(thd: &mut Thd, tables: &mut [Box<Table>], lock: ThrLockType, how: ExternalLock) -> Result<(), Reported> {
-    for table in tables.iter_mut() {
-        table.lock_type = lock;
-        // An engine that locks rows hears what is wanted before the statement begins (`get_lock_data`).
-        table.file.store_lock(thd, lock);
-        if let Err(error) = table.ha_external_lock(thd, how) {
-            return Err(table.print_error(thd, error));
-        }
-        table.use_all_columns();
-    }
-    let mut data: Vec<_> = tables
-        .iter_mut()
-        .filter_map(|t| t.file.store_lock(thd, ThrLockType::Ignore))
-        .collect();
-    // `MYSQL_LOCK_IGNORE_TIMEOUT`
-    match thr_multi_lock(thd, &mut data, u64::MAX) {
-        ThrLockResult::Success => Ok(()),
-        _ => {
-            data.iter_mut().for_each(|d| d.lock_type = ThrLockType::Unlock);
-            thd.check_killed()?;
-            Err(thd.my_error(ER_LOCK_ABORTED, &[]))
-        }
-    }
-}
-
-pub fn close_system_tables(thd: &mut Thd, tables: OpenSystemTables) {
-    for mut table in tables {
-        let _ = table.ha_index_or_rnd_end();
-        if table.state.lock_type != ExternalLock::Unlock {
-            if let Some(lock) = table.file.store_lock(thd, ThrLockType::Ignore) {
-                lock.unlock();
-            }
-            let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
-        }
-        close_table(thd, table);
     }
 }
 
@@ -347,7 +269,11 @@ impl GrantTables {
             return Err(thd.my_error(ER_OPTION_PREVENTS_STATEMENT, &["--skip-grant-tables".into()]));
         }
         let names = ACL_TABLES.map(|(_, name)| name);
-        let tables = open_system_tables(thd, &names, write)?;
+        let names = names.map(|name| TableName {
+            db: "mysql".into(),
+            table_name: name.into(),
+        });
+        let tables = open_and_lock_tables(thd, &names, write)?;
         let sql_mode = thd.variables.sql_mode;
         thd.variables.sql_mode &= !MODE_PAD_CHAR_TO_FULL_LENGTH;
         Ok(GrantTables { tables, sql_mode })
@@ -355,7 +281,7 @@ impl GrantTables {
 
     pub fn close(self, thd: &mut Thd) {
         thd.variables.sql_mode = self.sql_mode;
-        close_system_tables(thd, self.tables);
+        close_locked_tables(thd, self.tables);
     }
 
     pub fn get(&mut self, table: AclTable) -> &mut Table {

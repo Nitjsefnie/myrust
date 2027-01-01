@@ -604,14 +604,15 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
 
     /// `cache_record_length`: bytes of a row in the join buffer.
     fn cache_record_length(&mut self, idx: usize) -> u32 {
-        let mut length = 0;
+        let mut length = 0u32;
         for i in self.o.j.const_tables..idx {
             let tab = self.o.j.best_ref[i];
             if self.o.j.tabs[tab].used_fieldlength == 0 {
                 let table = &self.o.r.tables[self.o.j.tabs[tab].table()];
                 self.o.j.tabs[tab].used_fieldlength = calc_used_field_length(table);
             }
-            length += self.o.j.tabs[tab].used_fieldlength;
+            // Wraps as MySQL's does: that of a blob can be almost 4 GiB.
+            length = length.wrapping_add(self.o.j.tabs[tab].used_fieldlength);
         }
         length
     }

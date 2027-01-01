@@ -28,13 +28,12 @@ impl SqlCmdDml for SqlCmdExplain {
         let unit = r.lex.unit.expect("a query was made");
         r.optimize_expression(unit)?;
         let rows = explain_traditional(r.lex, r.items, r.tables);
-        send(r, protocol, &rows)?;
         let mut text = Vec::new();
         let query_type = QT_TO_ARGUMENT_CHARSET | QT_SHOW_SELECT_NUMBER;
         let mut p = Printer::new(r.items, r.thd, &mut text, query_type);
         r.lex.print(&mut p, unit);
         r.thd.push_warning_text(Severity::Note, ER_YES, text);
-        Ok(())
+        send(r, protocol, &rows)
     }
 }
 

@@ -2759,14 +2759,6 @@ impl FuncImpl for ItemFuncQuote {
 #[derive(Clone)]
 pub struct ItemFuncCrc32;
 
-/// `my_checksum`: zlib's.
-pub fn my_checksum(data: &[u8]) -> u32 {
-    static TABLE: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
-        std::array::from_fn(|i| (0..8).fold(i as u32, |c, _| if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }))
-    });
-    !data.iter().fold(!0, |c, &b| TABLE[(c as u8 ^ b) as usize] ^ c >> 8)
-}
-
 impl FuncImpl for ItemFuncCrc32 {
     fn func_name(&self) -> &'static str {
         "crc32"
@@ -2792,7 +2784,7 @@ impl FuncImpl for ItemFuncCrc32 {
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
         let mut value = Buf::new();
         let some = cx.val_str(args[0], &mut value)?;
-        Ok(some.map(|()| my_checksum(value.as_bytes()) as i64))
+        Ok(some.map(|()| mysys::my_checksum(0, value.as_bytes()) as i64))
     }
 }
 

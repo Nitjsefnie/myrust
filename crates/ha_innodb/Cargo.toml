@@ -8,11 +8,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+auth.workspace = true
 dd.workspace = true
 errors.workspace = true
 handler.workspace = true
 innodb.workspace = true
 parking_lot.workspace = true
+perfschema.workspace = true
 session.workspace = true
 strings.workspace = true
 

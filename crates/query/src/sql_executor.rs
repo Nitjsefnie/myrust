@@ -5,12 +5,14 @@
 //! Not here: semijoins, batched key access, derived tables, UPDATE and DELETE.
 
 use crate::Resolver;
+use crate::access_path::TableFunctionPath;
 use crate::access_path::*;
 use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind};
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::HA_POS_ERROR;
 use crate::sql_optimizer::Optimizer;
+use crate::table_function::TableFunctionJson;
 use item::item_cmpfunc::{ItemFuncComparison, TrigType};
 use item::*;
 use session::Reported;
@@ -149,6 +151,17 @@ impl Optimizer<'_, '_> {
         let path = self.table_access_path(tab);
         let table = self.j.tabs[tab].table();
         let t = &self.r.lex[table];
+        if let Some(function) = &t.table_function {
+            let (rows, cost) = (path.num_output_rows, path.cost);
+            let function = TableFunctionPath {
+                table,
+                function: TableFunctionJson::clone(function),
+                table_path: path,
+            };
+            let mut made = AccessPath::new(AccessPathKind::MaterializedTableFunction(Box::new(function)), rows);
+            made.cost = cost;
+            return made;
+        }
         if t.derived.is_none() || !t.uses_materialization() {
             return path;
         }

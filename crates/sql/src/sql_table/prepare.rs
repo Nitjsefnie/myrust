@@ -14,7 +14,6 @@ use session::sql_mode::MODE_NO_ZERO_DATE;
 use session::sql_time::ErrConvString;
 use session::{Reported, Severity, Thd};
 use std::cmp::Ordering;
-use std::sync::Arc;
 use strings::{CharsetInfo, SqlString, my_charset_bin};
 
 /// `parser::BINCMP_FLAG`: `BINARY` at a text type.
@@ -101,24 +100,6 @@ pub(super) fn check_column_name(name: &str) -> bool {
     name.is_empty() || name.ends_with(' ') || name.contains('\0') || name.chars().count() > NAME_CHAR_LEN
 }
 
-/// `create_typelib`: the values in the character set of the column, without spaces at their ends.
-fn create_typelib(field: &mut CreateField) {
-    if field.interval.is_some() {
-        return;
-    }
-    let cs = field.charset;
-    let name = |s: &SqlString| {
-        let mut value = SqlString::new(cs);
-        value.copy_converted(s.as_bytes(), s.charset(), cs);
-        let value = value.as_bytes();
-        value[..cs.lengthsp(value)].into()
-    };
-    field.interval = Some(Arc::new(Typelib {
-        names: field.interval_list.iter().map(name).collect(),
-    }));
-    field.interval_list.clear();
-}
-
 /// The default as a text in the character set of the column; `None` for one that is NULL.
 fn default_text(thd: &mut Thd, field: &CreateField) -> Option<Vec<u8>> {
     match field.constant_default.as_ref()? {
@@ -138,7 +119,7 @@ fn default_text(thd: &mut Thd, field: &CreateField) -> Option<Vec<u8>> {
 
 /// `prepare_set_field`, `prepare_enum_field`
 fn prepare_enum_or_set(thd: &mut Thd, field: &mut CreateField) -> Result<(), Reported> {
-    create_typelib(field);
+    field.create_typelib();
     let (cs, is_set) = (field.charset, field.sql_type == FieldType::Set);
     let typelib = field.interval.clone().expect("just made");
     if is_set && let Some(name) = typelib.names.iter().find(|name| name.contains(&b',')) {

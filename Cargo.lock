@@ -189,11 +189,13 @@ dependencies = [
 name = "ha_innodb"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "dd",
  "errors",
  "handler",
  "innodb",
  "parking_lot",
+ "perfschema",
  "session",
  "sql",
  "strings",
@@ -407,6 +409,7 @@ dependencies = [
  "handler",
  "heap",
  "item",
+ "json",
  "mysys",
  "parser",
  "protocol",

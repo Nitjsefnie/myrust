@@ -12,7 +12,7 @@ use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
-use strings::{my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
+use strings::{SqlString, my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
 
 /// The value of a column.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,14 +35,18 @@ pub fn text(s: impl AsRef<[u8]>) -> Value {
     Value::Text(s.as_ref().to_vec())
 }
 
+/// The columns of a row as texts
+pub type Texts = Vec<Option<Vec<u8>>>;
+type Change = fn(&mut Thd, Option<&Texts>, Option<&Texts>) -> HaResult<()>;
+
 /// What a table shows, and what may be done to it. A statement is told of an error.
 #[derive(Clone, Copy)]
 pub struct StateTable {
     pub rows: fn(&mut Thd) -> Result<Vec<Row>, Reported>,
     /// TRUNCATE
     pub truncate: Option<fn(&mut Thd) -> Result<(), Reported>>,
-    /// UPDATE of a row: the values of its columns before and after. Gives whether they may be so.
-    pub update: Option<fn(&mut Thd, &TableShare, &Record, &Record) -> HaResult<()>>,
+    /// A row that UPDATE, INSERT (without the one before) or DELETE (without the one after) changes
+    pub change: Option<Change>,
 }
 
 impl StateTable {
@@ -50,7 +54,7 @@ impl StateTable {
         StateTable {
             rows,
             truncate: None,
-            update: None,
+            change: None,
         }
     }
 }
@@ -60,6 +64,10 @@ static TABLES: RwLock<Option<HashMap<&'static str, StateTable>>> = RwLock::new(N
 /// A crate says how a table of its is filled: those of `information_schema` have names in upper case, those of `performance_schema` in lower.
 pub fn register(name: &'static str, table: StateTable) {
     TABLES.write().get_or_insert_default().insert(name, table);
+}
+
+pub(crate) fn is_registered(name: &str) -> bool {
+    find(name).is_some()
 }
 
 fn find(name: &str) -> Option<StateTable> {
@@ -191,6 +199,25 @@ impl Contents {
         let end = order.partition_point(|i| compare(i) != Ordering::Greater);
         (first, end)
     }
+}
+
+fn change(cx: &mut HaContext, old: Option<&Record>, new: Option<&Record>) -> HaResult<()> {
+    let change = find(&cx.share.table_name).and_then(|t| t.change);
+    let change = change.ok_or(HaError::WRONG_COMMAND)?;
+    let mut texts = |row: &Record| -> HaResult<Texts> {
+        let mut text = |field: &Field| {
+            if field.is_null(row) {
+                return Ok(None);
+            }
+            let mut text = SqlString::default();
+            field.val_str_into(cx.thd, row, &mut text)?;
+            Ok::<_, Reported>(Some(text.into_vec()))
+        };
+        let all: Result<Texts, Reported> = cx.share.fields.iter().map(&mut text).collect();
+        all.map_err(|_| HaError::GENERIC)
+    };
+    let (old, new) = (old.map(&mut texts).transpose()?, new.map(&mut texts).transpose()?);
+    change(cx.thd, old.as_ref(), new.as_ref())
 }
 
 impl ComputedHandler {
@@ -329,9 +356,14 @@ impl Handler for ComputedHandler {
         let last = self.contents(cx)?.rows.len().checked_sub(1);
         self.give(cx, buf, last)
     }
+    fn write_row(&mut self, cx: &mut HaContext, new: &mut Record) -> HaResult<()> {
+        change(cx, None, Some(new))
+    }
     fn update_row(&mut self, cx: &mut HaContext, old: &Record, new: &mut Record) -> HaResult<()> {
-        let update = find(&cx.share.table_name).and_then(|t| t.update);
-        update.map_or(Err(HaError::WRONG_COMMAND), |update| update(cx.thd, cx.share, old, new))
+        change(cx, Some(old), Some(new))
+    }
+    fn delete_row(&mut self, cx: &mut HaContext, old: &Record) -> HaResult<()> {
+        change(cx, Some(old), None)
     }
     fn delete_all_rows(&mut self, cx: &mut HaContext) -> HaResult<()> {
         let truncate = find(&cx.share.table_name).and_then(|t| t.truncate);

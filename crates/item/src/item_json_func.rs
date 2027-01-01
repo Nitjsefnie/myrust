@@ -63,7 +63,7 @@ impl EvalContext<'_> {
 
     /// `JsonParseDefaultErrorHandler`
     #[cold]
-    pub(crate) fn json_parse_error(&mut self, e: &ParseError, arg_idx: usize, func_name: &str) -> Reported {
+    pub fn json_parse_error(&mut self, e: &ParseError, arg_idx: usize, func_name: &str) -> Reported {
         json_too_deep(self.thd, e);
         let args = [
             (arg_idx as u32 + 1).into(),

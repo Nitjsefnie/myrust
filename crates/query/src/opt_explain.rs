@@ -258,6 +258,10 @@ impl Explain<'_> {
         if key.is_some_and(|k| self.lex[id].covering_keys >> k & 1 != 0) && !self.lex[id].uses_materialization() {
             extra.push("Using index".into());
         }
+        if self.lex[id].table_function.is_some() {
+            extra.push("Table function: json_table".into());
+            extra.push("Using temporary".into());
+        }
         if i == join.const_tables {
             let has = |p: SortProperty| join.explain_flags.iter().any(|(_, q)| *q == p);
             if has(SortProperty::UsingTmptable) {

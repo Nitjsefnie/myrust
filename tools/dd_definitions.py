@@ -186,13 +186,38 @@ def definitions(directory):
         yield from (new for new in made.values() if new.name)
 
 
+def keywords(source):
+    """`keyword_list` of sql/gen_keyword_list.cc as the table of KEYWORDS."""
+    lex = read(os.path.join(source, 'sql', 'lex.h'))
+    grammar = read(os.path.join(source, 'sql', 'sql_yacc.yy'))
+    free = set(re.findall(r'^%token\s*<lexer\.keyword>\s*(\w+)', grammar, flags=re.M))
+    words = {word: int(token not in free) for word, token in re.findall(r'SYM(?:_HK)?\("([A-Z]\w*)",\s*(\w+)\)', lex)}
+    rows = ','.join(f'["{word}",{reserved}]' for word, reserved in sorted(words.items()))
+    return (f"JSON_TABLE('[{rows}]', '$[*]' COLUMNS(word VARCHAR(128) CHARSET utf8mb4 PATH '$[0]',"
+            "reserved INT PATH '$[1]')) AS j")
+
+
+def units(source):
+    """`gis::units` as the table of ST_UNITS_OF_MEASURE."""
+    text = read(os.path.join(source, 'sql', 'gis', 'st_units_of_measure.cc'))
+    all_units = re.findall(r'units\[std::string\("([^"]*)"\)\]\s*=\s*Unit\(Unit_Type::k(\w+),\s*([^)]*)\)', text)
+    rows = ','.join('["{}","{}","",{}]'.format(name.replace("'", "''"), kind.upper(), factor.strip())
+                    for name, kind, factor in all_units)
+    return (f"JSON_TABLE('[{rows}]', '$[*]' COLUMNS(UNIT_NAME VARCHAR(255) CHARSET utf8mb4 PATH '$[0]', "
+            "UNIT_TYPE VARCHAR(7) CHARSET utf8mb4 PATH '$[1]', DESCRIPTION VARCHAR(255) CHARSET utf8mb4 PATH '$[2]', "
+            "CONVERSION_FACTOR DOUBLE PRECISION PATH '$[3]')) AS ST_UNITS_OF_MEASURE")
+
+
 def main():
     """The file."""
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     directory = os.path.join(sys.argv[1], 'sql', 'dd', 'impl', 'system_views')
     with open(os.path.join(OUT, 'system_views.sql'), 'w', encoding='utf-8') as out:
-        out.write('\n\n'.join(d.statement() for d in definitions(directory)) + '\n')
+        for d in definitions(directory):
+            table = {'KEYWORDS': keywords, 'ST_UNITS_OF_MEASURE': units}.get(d.name)
+            statement = d.statement().replace('{json_table}', table(sys.argv[1]) if table else '')
+            out.write(('\n' if out.tell() else '') + statement + '\n')
 
 
 if __name__ == '__main__':

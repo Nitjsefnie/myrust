@@ -110,6 +110,8 @@ impl Optimizer<'_, '_> {
             let t = &self.r.lex[table];
             if let Some(expression) = t.derived.filter(|_| t.uses_materialization()) {
                 stats_records = self.r.lex[expression].estimated_rowcount;
+            } else if t.table_function.is_some() {
+                stats_records = PLACEHOLDER_TABLE_ROW_ESTIMATE;
             } else if t.is_recursive_reference {
                 let own = self.r.lex[self.block].master.expect("it is part of a query");
                 stats_records = self.r.lex[own].estimated_rowcount.max(PLACEHOLDER_TABLE_ROW_ESTIMATE);
@@ -1174,7 +1176,9 @@ impl Optimizer<'_, '_> {
         let buffered = |o: &Self, i: usize| o.j.tabs[o.j.best_ref[i]].use_join_cache != JoinCache::None;
         let t = &self.j.tabs[tab];
         // shortcut: batched key access is not used, since no engine here can read several ranges at once yet.
+        let is_lateral_function = self.r.lex[t.table()].table_function.is_some() && t.dependent != 0;
         let possible = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
+            && !is_lateral_function
             && i <= no_jbuf_after
             && t.first_inner.is_none_or(|f| f == i || buffered(self, f))
             && t.first_upper.is_none_or(|f| buffered(self, f))

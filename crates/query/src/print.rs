@@ -414,6 +414,8 @@ impl Lex {
                 p.text(")");
             }
             name = b"";
+        } else if let Some(function) = &t.table_function {
+            function.print(p);
         } else {
             let is_default = p.has(QT_NO_DEFAULT_DB) && p.default_db == Some(&t.db);
             if !t.db.is_empty() && !p.has(QT_NO_DB) && !is_default {

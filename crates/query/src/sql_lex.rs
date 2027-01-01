@@ -7,6 +7,7 @@
 
 use crate::iterators::Generation;
 use crate::sql_base::MarkColumns;
+use crate::table_function::TableFunctionJson;
 use crate::{AccessPath, Join, MaterializeOperand, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
@@ -218,7 +219,7 @@ pub struct TableRef {
     pub check_option: Option<ItemId>,
     pub check_option_processed: bool,
     pub is_recursive_reference: bool,
-    pub is_table_function: bool,
+    pub table_function: Option<Box<TableFunctionJson>>,
     pub field_translation: Option<Vec<FieldTranslator>>,
     /// `merge_underlying_list`: the tables of a merged query, in the order of `next_local`.
     pub merge_underlying_list: Vec<TableId>,
@@ -292,7 +293,7 @@ impl TableRef {
         self.is_view_or_derived() && !self.is_view
     }
     pub fn is_base_table(&self) -> bool {
-        !(self.is_view_or_derived() || self.is_table_function || self.is_recursive_reference)
+        !(self.is_view_or_derived() || self.table_function.is_some() || self.is_recursive_reference)
     }
     pub fn is_merged(&self) -> bool {
         self.effective_algorithm == ViewAlgorithm::Merge

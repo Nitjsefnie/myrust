@@ -9,6 +9,7 @@ use crate::pack_rows::TableCollection;
 use crate::range_optimizer::IndexRangeScan;
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_tmp_table::TempTableParam;
+use crate::table_function::{TableFunctionIterator, TableFunctionJson};
 use item::{ItemId, OpenTables, QueryBlockId, QueryExpressionId, TableId};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -72,6 +73,8 @@ pub enum AccessPathKind {
     Append {
         children: Vec<(AccessPath, QueryBlockId)>,
     },
+    /// `MATERIALIZED_TABLE_FUNCTION`
+    MaterializedTableFunction(Box<TableFunctionPath>),
     /// The rows that a recursive reference has not seen yet.
     FollowTail {
         table: TableId,
@@ -111,6 +114,13 @@ pub enum AccessPathKind {
         equalities: Vec<HashJoinCondition>,
         extra_conditions: Vec<ItemId>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct TableFunctionPath {
+    pub table: TableId,
+    pub function: TableFunctionJson,
+    pub table_path: AccessPath,
 }
 
 #[derive(Clone, Debug)]
@@ -592,6 +602,11 @@ impl AccessPath {
                     .collect(),
                 current: 0,
             }),
+            AccessPathKind::MaterializedTableFunction(f) => Box::new(TableFunctionIterator {
+                table: f.table,
+                function: f.function.clone(),
+                table_iterator: make(&f.table_path),
+            }),
             AccessPathKind::FollowTail { table, stored_rows } => Box::new(FollowTailIterator {
                 table: *table,
                 stored_rows: stored_rows.clone(),
@@ -631,6 +646,7 @@ impl AccessPath {
             AccessPathKind::TemptableAggregate(a) => out.push(a.table),
             AccessPathKind::Materialize(m) => m.table_path.used_tables(out),
             AccessPathKind::Stream(s) => out.push(s.table),
+            AccessPathKind::MaterializedTableFunction(f) => out.push(f.table),
             AccessPathKind::FollowTail { table, .. } => out.push(*table),
             AccessPathKind::Append { children } => children.iter().for_each(|(c, _)| c.used_tables(out)),
         }

@@ -284,7 +284,7 @@ pub fn stmt_causes_implicit_commit(statement: &Statement) -> bool {
     match statement {
         Statement::CreateTable(stmt) => stmt.table_type != TableType::Temporary,
         Statement::DropTable { drop_temporary, .. } => !drop_temporary,
-        Statement::Flush { .. } => true,
+        Statement::Flush { .. } | Statement::CheckTable { .. } => true,
         ddl => is_disallowed_in_ro_trans(ddl),
     }
 }
@@ -299,6 +299,7 @@ pub fn is_disallowed_in_ro_trans(statement: &Statement) -> bool {
         | Statement::CreateTrigger(_)
         | Statement::DropTrigger { .. } => true,
         Statement::SetRole { .. } => false,
+        Statement::AnalyzeTable { .. } | Statement::OptimizeTable { .. } | Statement::RepairTable { .. } => true,
         ddl => crate::sql_cmd_ddl::sql_command(ddl)
             .or_else(|| crate::auth::sql_command(ddl))
             .is_some(),

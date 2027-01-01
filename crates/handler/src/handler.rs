@@ -369,6 +369,10 @@ pub trait Handler: Send {
     fn delete_row(&mut self, _cx: &mut HaContext, _row: &Record) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }
+    /// `checksum`, with `HA_HAS_CHECKSUM`
+    fn checksum(&self) -> u32 {
+        0
+    }
     fn delete_all_rows(&mut self, _cx: &mut HaContext) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }

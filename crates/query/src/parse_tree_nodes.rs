@@ -1171,7 +1171,7 @@ impl Resolver<'_> {
         let PtTableReference { kind, .. } = table.into_inner();
         match kind {
             TableReferenceKind::TableFactorTableIdent(node) => self.contextualize_table_ident(pc, node),
-            TableReferenceKind::TableFactorFunction(_) => Err(self.not_supported("JSON_TABLE")),
+            TableReferenceKind::TableFactorFunction(node) => self.contextualize_table_function(pc, node),
             TableReferenceKind::TableReferenceListParens { table_list } => {
                 let count = table_list.len();
                 for table in table_list {
@@ -1352,10 +1352,15 @@ impl Resolver<'_> {
                 None => find_cte = new.find_cte && !new.is_name_of_alias,
             }
         } else {
-            table.table_name = b"*".as_slice().into();
+            table.table_name = if new.is_table_function {
+                &b"json_table"[..]
+            } else {
+                b"*"
+            }
+            .into();
             table.alias = new.alias.expect("the grammar asks for one");
         }
-        let has_database = table.is_fqtn || new.derived.is_some();
+        let has_database = table.is_fqtn || new.derived.is_some() || new.is_table_function;
         let id = self.lex.add_table_ref(table);
         if !(has_database || find_cte && self.find_common_table_expr(block, id)?) {
             // `LEX::copy_db_to`
@@ -1365,7 +1370,7 @@ impl Resolver<'_> {
             self.lex[id].db = db[..].into();
         }
         self.lex[id].set_tableno(0);
-        if self.lex[id].is_base_table() && is_infoschema_db(&self.lex[id].db) {
+        if self.lex[id].is_base_table() && !new.is_table_function && is_infoschema_db(&self.lex[id].db) {
             if new.updating && !matches!(self.lex.sql_command, Sqlcom::Check | Sqlcom::Checksum) {
                 let ctx = &self.thd.security_ctx;
                 let (user, host) = (ctx.priv_user.clone(), ctx.priv_host.clone());
@@ -1512,4 +1517,6 @@ pub struct NewTable {
     pub is_name_of_alias: bool,
     /// A WITH clause may define it.
     pub find_cte: bool,
+    /// It has no name, as a derived table has none.
+    pub is_table_function: bool,
 }

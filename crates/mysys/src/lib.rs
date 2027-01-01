@@ -6,6 +6,7 @@
 #![allow(non_snake_case, non_upper_case_globals)] // functions and tables keep the names they have in MySQL
 
 pub mod base64;
+mod checksum;
 pub mod decimal;
 pub mod deflate;
 pub mod dtoa;
@@ -20,6 +21,7 @@ pub mod my_time;
 pub mod sql_time;
 pub mod tztime;
 
+pub use checksum::my_checksum;
 pub use my_decimal::MyDecimal;
 pub use my_temporal::{DateVal, DatetimeVal, TimeVal};
 pub use my_time::{MysqlTime, TimestampType};

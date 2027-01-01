@@ -29,7 +29,7 @@ fn with_table<R>(
 }
 
 /// `create_ondisk_from_heap` for a table and all others that read the same. `true`: the last row was a duplicate.
-fn move_to_disk(
+pub(crate) fn move_to_disk(
     cx: &mut EvalContext,
     table: TableId,
     clones: &[TableId],

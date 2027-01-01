@@ -15,7 +15,7 @@ macro_rules! stages {
         #[repr(u16)]
         enum Index { $($name),* }
         $(pub const $name: Stage = Stage(Index::$name as u16);)*
-        const NAMES: &[&str] = &[$($text),*];
+        pub const NAMES: &[&str] = &[$($text),*];
     };
 }
 

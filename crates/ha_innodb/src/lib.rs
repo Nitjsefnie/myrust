@@ -16,6 +16,7 @@ mod charsets;
 mod dict0dd;
 mod ha_innodb;
 mod hton;
+pub mod srv0mon;
 
 pub use charsets::charsets_init;
 pub use dict0dd::{dd_fill_dict_table, get_extra_columns_and_keys};

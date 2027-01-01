@@ -4,16 +4,17 @@
 usage: state_tables.py MYSQL_SOURCE
 
 Output, in crates/perfschema/src: pfs_tables.tsv, the tables of performance_schema (name, `PFS_engine_table_share::m_acl`,
-definition), from the `Plugin_table` of storage/perfschema/table_*.cc; and schema_tables.tsv, a line for each
+definition), from the `Plugin_table` of storage/perfschema/table_*.cc; schema_tables.tsv, a line for each
 `ST_FIELD_INFO` of the tables of information_schema that are no views on the dictionary: the table, the name, the
-length, the type, the flags and the old name.
+length, the type, the flags and the old name; and in crates/ha_innodb/src innodb_metrics.tsv, `innodb_counter_info` of
+storage/innobase/srv/srv0mon.cc: the name, the module, the types and what it counts.
 """
 
 import os
 import re
 import sys
 
-OUT = os.path.join(os.path.dirname(__file__), '..', 'crates', 'perfschema', 'src')
+CRATES = os.path.join(os.path.dirname(__file__), '..', 'crates')
 LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # One between arguments, not in a text
 COMMA = re.compile(r',(?=(?:[^"]*"[^"]*")*[^"]*$)')
@@ -109,19 +110,31 @@ def information_schema(source):
         yield from ((name, 'false', *field) for field in fields(lists[functions[init]]))
 
 
-def write(name, rows):
+def innodb_metrics(source):
+    """The counters, and the modules before those of each."""
+    text = read(os.path.join(source, 'storage', 'innobase', 'srv', 'srv0mon.cc'))
+    counters = re.search(r'innodb_counter_info\[\] = \{(.*?)\n\};', text, flags=re.S)
+    assert counters
+    for entry in re.findall(r'\{([^{}]*)\}', counters.group(1)):
+        name, module, comment, types, *_ = [part.strip() for part in COMMA.split(entry)]
+        flags = re.findall(r'MONITOR_(\w+)', types)
+        yield unquote(name), unquote(module), ' '.join(flag.lower() for flag in flags), unquote(comment)
+
+
+def write(crate, name, rows):
     """A file of values with tabs between them."""
-    with open(os.path.join(OUT, name), 'w', encoding='utf-8') as out:
+    with open(os.path.join(CRATES, crate, 'src', name), 'w', encoding='utf-8') as out:
         for row in rows:
             out.write('\t'.join(str(value) for value in row) + '\n')
 
 
 def main():
-    """Both files."""
+    """All files."""
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    write('pfs_tables.tsv', performance_schema(sys.argv[1]))
-    write('schema_tables.tsv', information_schema(sys.argv[1]))
+    write('perfschema', 'pfs_tables.tsv', performance_schema(sys.argv[1]))
+    write('perfschema', 'schema_tables.tsv', information_schema(sys.argv[1]))
+    write('ha_innodb', 'innodb_metrics.tsv', innodb_metrics(sys.argv[1]))
 
 
 if __name__ == '__main__':

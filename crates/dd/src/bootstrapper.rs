@@ -195,8 +195,6 @@ fn create_directory(thd: &mut Thd, datadir: &Path, name: &str) -> Result<(), Rep
 
 /// The schemas that every server has, and the tablespaces that InnoDB has beside those for the dictionary
 /// (`DICT_RECOVERY_INITIALIZE_TABLESPACES`).
-///
-/// shortcut: `sys` is made by the first statement of MySQL's `sys_schema` scripts. Until they run it is made here.
 fn populate_tables(thd: &mut Thd, datadir: &Path, ddse: &Ddse) -> Result<(), Reported> {
     for space in &ddse.later_tablespaces {
         DictionaryClient::store(thd, Arc::new(space.clone()))?;
@@ -205,10 +203,9 @@ fn populate_tables(thd: &mut Thd, datadir: &Path, ddse: &Ddse) -> Result<(), Rep
 }
 
 fn create_schemas(thd: &mut Thd, datadir: &Path) -> Result<(), Reported> {
-    let schemas: [(&str, &CharsetInfo, bool); 3] = [
+    let schemas: [(&str, &CharsetInfo, bool); 2] = [
         (INFORMATION_SCHEMA_NAME, system_charset_info, false),
         (PERFORMANCE_SCHEMA_DB_NAME, my_charset_utf8mb4_0900_ai_ci, true),
-        ("sys", my_charset_utf8mb4_0900_ai_ci, true),
     ];
     for (name, charset, has_directory) in schemas {
         if has_directory {
@@ -293,6 +290,9 @@ fn version_properties() -> Properties {
     // `DD_VERSION_MINOR_DOWNGRADE_THRESHOLD`
     p.set("MINOR_DOWNGRADE_THRESHOLD", DD_VERSION);
     p.set("SDI_VERSION", SDI_VERSION);
+    // `IS_DD_VERSION`, `PFS_DD_VERSION`: the definitions of these schemas are as old.
+    p.set("IS_VERSION", 90500);
+    p.set("PS_VERSION", 90600);
     p.set("LCTN", GLOBAL.lower_case_table_names.get());
     p.set("MYSQL_VERSION_STABILITY", "LTS");
     p.set("SERVER_DOWNGRADE_THRESHOLD", 0);

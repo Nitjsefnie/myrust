@@ -8,6 +8,7 @@
 
 mod access_path;
 mod aggregate_check;
+pub mod create_field;
 mod filtering_effect;
 mod item_buff;
 pub mod iterators;
@@ -35,6 +36,7 @@ mod sql_resolver;
 mod sql_select;
 mod sql_tmp_table;
 mod sql_union;
+mod table_function;
 mod view;
 
 pub use access_path::*;
@@ -152,6 +154,11 @@ impl Lex {
     fn expressions_of_block(&self, items: &Items, block: QueryBlockId, out: &mut Vec<ItemId>) {
         let b = &self[block];
         out.extend(b.fields.iter().filter(|&&i| !items[i].base.hidden));
+        out.extend(
+            b.leaf_tables
+                .iter()
+                .filter_map(|&t| self[t].table_function.as_ref().map(|f| f.source)),
+        );
         self.join_conditions(&b.table_nest, out);
         out.extend(b.where_cond);
         out.extend(b.group_list.iter().map(|o| items.slot(o.item)));

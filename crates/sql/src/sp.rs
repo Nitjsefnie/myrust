@@ -8,12 +8,11 @@ use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sp_check::check_program;
 use crate::sp_head::{Argument, CreationCtx, SpHead, release_locks};
 use crate::sp_rcontext::SpRcontext;
-use crate::sql_alter::field_type;
 use crate::sql_parse::Command;
 use crate::sql_table::prepare_sp_create_field;
 use crate::table::check_and_convert_db_name;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
-use ::handler::{CreateField, Field, HiddenType, Record};
+use ::handler::{CreateField, Field, Record};
 use dd::{
     Column, DictionaryClient, EnumParameterMode, EnumRoutineType, EnumSecurityType, EnumSqlDataAccess, Kind, Parameter,
     Routine,
@@ -34,7 +33,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use strings::{SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
+use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
 /// `MYSQL_STORED_ROUTINE_COMMENT_LENGTH`
 const COMMENT_LENGTH: usize = 65535;
@@ -301,31 +300,8 @@ pub fn new_trigger(
 fn create_field(thd: &mut Thd, name: &str, type_: &SpType) -> Result<CreateField, Reported> {
     let t = &type_.type_;
     let database = thd.variables.collation_database.get();
-    let string = |s: &parser::PtString| SqlString::from_bytes(&s.str, s.charset);
     let charset = type_.collation.or(t.charset).or(database);
-    let mut field = CreateField::init(
-        thd,
-        "",
-        field_type(t.field_type),
-        t.length.as_deref(),
-        t.dec.as_deref(),
-        t.type_flags,
-        None,
-        false,
-        false,
-        b"",
-        None,
-        t.interval_list.iter().map(string).collect(),
-        charset,
-        type_.collation.is_some(),
-        crate::sql_alter::geometry_type(t.uint_geom_type),
-        None,
-        None,
-        None,
-        None,
-        HiddenType::Visible,
-        false,
-    )?;
+    let mut field = query::create_field::field_of_type(thd, "", t, charset, type_.collation.is_some())?;
     prepare_sp_create_field(thd, &mut field)?;
     field.field_name = name.to_owned();
     field.is_nullable = true;

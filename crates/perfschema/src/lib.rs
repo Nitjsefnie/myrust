@@ -5,6 +5,7 @@
 //! dictionary. The crates that have the state register how each table is filled.
 
 mod computed;
+mod setup;
 mod tables;
 
 pub use computed::*;
@@ -141,5 +142,6 @@ impl StFieldInfo {
 /// The privileges on the tables of `performance_schema`, and the tables whose rows are in the sessions.
 pub fn init() {
     pfs_tables().for_each(|t| register_pfs_table(t.name, t.acl));
+    setup::init();
     tables::init();
 }

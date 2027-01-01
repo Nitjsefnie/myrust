@@ -202,10 +202,16 @@ const NON_DD_BASED: [&str; 7] = [
 /// `create_system_views`. A view that asks for something that is not ported is told of in the log.
 fn create_system_views(non_dd_based: bool) {
     let mut thd = new_bootstrap_session(true);
-    for statement in statements(dd::tables::SYSTEM_VIEWS) {
+    let name_of = |statement: &str| {
         let name = statement.split("VIEW information_schema.").nth(1);
-        let name = name.and_then(|s| s.split(' ').next()).unwrap_or_default();
-        if NON_DD_BASED.contains(&name) != non_dd_based {
+        let name = name.and_then(|s| s.split(' ').next());
+        name.unwrap_or_default().to_owned()
+    };
+    let mut all: Vec<(String, String)> = statements(dd::tables::SYSTEM_VIEWS).map(|s| (name_of(&s), s)).collect();
+    // Others read these.
+    all.sort_by_key(|(name, _)| !matches!(&name[..], "APPLICABLE_ROLES" | "ST_SPATIAL_REFERENCE_SYSTEMS"));
+    for (name, statement) in all {
+        if NON_DD_BASED.contains(&&name[..]) != non_dd_based {
             continue;
         }
         if create_system_view(&mut thd, &statement).is_err() {

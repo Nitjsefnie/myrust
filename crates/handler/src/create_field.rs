@@ -465,6 +465,24 @@ const MAX_FIELD_BLOBLENGTH: u64 = u32::MAX as u64;
 const MAX_DATETIME_COMPRESSED_WIDTH: usize = 14;
 
 impl CreateField {
+    /// `create_typelib`: the values in the character set of the column, without spaces at their ends.
+    pub fn create_typelib(&mut self) {
+        if self.interval.is_some() {
+            return;
+        }
+        let cs = self.charset;
+        let name = |s: &SqlString| {
+            let mut value = SqlString::new(cs);
+            value.copy_converted(s.as_bytes(), s.charset(), cs);
+            let value = value.as_bytes();
+            value[..cs.lengthsp(value)].into()
+        };
+        self.interval = Some(Arc::new(Typelib {
+            names: self.interval_list.iter().map(name).collect(),
+        }));
+        self.interval_list.clear();
+    }
+
     /// `Create_field(old_field, orig_field)`: the column as it is, for ALTER TABLE and CREATE TABLE … SELECT. `orig` is the column
     /// that tells the default, with the row of defaults of its table.
     pub fn from_field(thd: &mut Thd, old: &Field, orig: Option<(&Field, &Record)>) -> Result<CreateField, Reported> {

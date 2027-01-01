@@ -23,6 +23,10 @@ impl Resolver<'_> {
     /// `Query_block::resolve_placeholder_tables`
     pub(crate) fn resolve_placeholder_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         for table in self.lex[block].table_list.clone() {
+            if self.lex[table].table_function.is_some() {
+                self.setup_table_function(table)?;
+                continue;
+            }
             let t = &self.lex[table];
             if !t.is_view_or_derived() || t.is_merged() || t.uses_materialization() {
                 continue;
