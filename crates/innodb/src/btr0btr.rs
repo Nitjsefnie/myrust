@@ -650,7 +650,11 @@ pub fn btr_page_split_and_insert(
     let locks = !index.table.is_intrinsic();
     let mut n_iterations = 0;
     loop {
-        if let Some(rec) = btr_insert_into_right_sibling(mtr, index, cursor, offsets, tuple)? {
+        // Not after a split, as MySQL does: the pages above were latched for new pointers only, and the one that goes
+        // here could make its page so empty that a level higher changes too.
+        if n_iterations == 0
+            && let Some(rec) = btr_insert_into_right_sibling(mtr, index, cursor, offsets, tuple)?
+        {
             return Ok(rec);
         }
         let b = cursor.block;

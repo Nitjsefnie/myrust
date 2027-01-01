@@ -521,6 +521,15 @@ impl Descent<'_, '_> {
             } else {
                 RW_X_LATCH
             };
+            // Who reads may hold this page and wait for one below that is latched already.
+            debug_assert!(
+                mode != BTR_CONT_MODIFY_TREE
+                    || mtr
+                        .memo_contains_page(self.id(page_no))
+                        .is_none_or(|b| mtr.latch_of(b) == RW_X_LATCH),
+                "page {page_no} of index {} was not to be changed",
+                self.index.name
+            );
             let block = self.get(mtr, page_no, latch)?;
             if siblings.1 != FIL_NULL {
                 latched.push(self.get(mtr, siblings.1, RW_X_LATCH)?);
