@@ -425,8 +425,6 @@ fn alter_table(thd: &mut Thd, alter: &PtAlterTableStmt) -> Result<(), Reported> 
 /// What a statement asks for that is not ported yet, so that its error is that of MySQL for who may not run it.
 pub fn check_unported(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
     let in_mysql = |thd: &mut Thd, want| check_access(thd, want, CheckDb::Name(b"mysql"), true).map(|_| ());
-    let system_table =
-        |thd: &mut Thd, want, name: &[u8]| check_table_access(thd, want, b"mysql", name, false).map(|_| ());
     match statement {
         Statement::ChangeReplicationSource { .. }
         | Statement::ChangeReplicationFilter { .. }
@@ -484,10 +482,6 @@ pub fn check_unported(thd: &mut Thd, statement: &Statement) -> Result<(), Report
             }
             AlterInstance::ReloadKeyring => check_any_global(thd, 0, &["ENCRYPTION_KEY_ADMIN"]),
         },
-        Statement::InstallPlugin { .. } => system_table(thd, INSERT_ACL, b"plugin"),
-        Statement::UninstallPlugin { .. } => system_table(thd, DELETE_ACL, b"plugin"),
-        Statement::InstallComponent { .. } => system_table(thd, INSERT_ACL, b"component"),
-        Statement::UninstallComponent { .. } => system_table(thd, DELETE_ACL, b"component"),
         Statement::CreateUdf(_) => in_mysql(thd, INSERT_ACL),
         Statement::ImportTable { .. } => check_access(thd, FILE_ACL, CheckDb::None, true).map(|_| ()),
         Statement::Clone(clone) => {

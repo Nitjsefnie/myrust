@@ -1,0 +1,258 @@
+// Copyright (c) 2016, 2026, Oracle and/or its affiliates.
+// Ported from MySQL 9.7.4, sql/sql_component.cc, sql/server_component/persistent_dynamic_loader.cc, sql/sql_plugin.cc (mysql_install_plugin,
+// mysql_uninstall_plugin, plugin_load).
+
+//! INSTALL and UNINSTALL of components and plugins: the rows of `mysql.component` and `mysql.plugin`, which the next start reads.
+
+use crate::auth::{delete_rows_of, for_each_row, get_field, get_number, put_field, put_number};
+use crate::lock::lock_table_names;
+use crate::locked_tables::{close_locked_tables, open_and_lock_tables};
+use crate::set_var;
+use crate::sql_parse::Command;
+use crate::table::TableName;
+use crate::transaction::{trans_commit_implicit, trans_commit_stmt, trans_rollback_implicit, trans_rollback_stmt};
+use ::auth::check_table_access;
+use components::plugins;
+use error_log::{ERROR_LEVEL, log_err};
+use errors::*;
+use handler::{HaError, Table};
+use parser::{InstallComponentSetElement, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList};
+use session::auth_acls::{DELETE_ACL, INSERT_ACL};
+use session::{Reported, Severity, Thd};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+const COMPONENT_ID: usize = 0;
+const GROUP_ID: usize = 1;
+const COMPONENT_URN: usize = 2;
+
+/// `s_group_id`: the last one that was given
+static GROUP: AtomicU64 = AtomicU64::new(0);
+
+fn text(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).into_owned()
+}
+
+/// Does something with a table of `mysql` in a transaction that ends with it.
+fn with_table(
+    thd: &mut Thd,
+    table: &str,
+    work: impl FnOnce(&mut Thd, &mut Table) -> Result<(), Reported>,
+) -> Result<(), Reported> {
+    let name = TableName {
+        db: "mysql".into(),
+        table_name: table.into(),
+    };
+    let mut tables = open_and_lock_tables(thd, &[name], true)?;
+    let result = work(thd, &mut tables[0]).and_then(|()| trans_commit_stmt(thd));
+    if result.is_err() {
+        trans_rollback_stmt(thd);
+    }
+    close_locked_tables(thd, tables);
+    match result {
+        Ok(()) => trans_commit_implicit(thd),
+        Err(reported) => {
+            let _ = trans_rollback_implicit(thd);
+            Err(reported)
+        }
+    }
+}
+
+/// INSTALL COMPONENT
+pub fn install_component(
+    command: Command,
+    urns: &[LexString],
+    set: Vec<InstallComponentSetElement>,
+) -> Result<(), Reported> {
+    let thd = &mut *command.thd;
+    check_table_access(thd, INSERT_ACL, b"mysql", b"component", false)?;
+    // `acquire_shared_backup_lock`
+    lock_table_names(thd, &[], false, true)?;
+    let urns: Vec<String> = urns.iter().map(|urn| text(urn)).collect();
+    // `urns_use_explicit_scheme_service`
+    for urn in &urns {
+        if let Some((scheme, _)) = urn.split_once("://")
+            && scheme.contains('.')
+        {
+            return Err(thd.my_error(ER_COMPONENTS_NO_SCHEME_SERVICE, &[scheme.into(), urn.into()]));
+        }
+    }
+    with_table(thd, "component", |thd, table| {
+        let group = GROUP.fetch_add(1, Relaxed) + 1;
+        for urn in &urns {
+            table.restore_default_values();
+            table.next_number_field = table.share.found_next_number_field;
+            put_number(thd, table, GROUP_ID, Some(group));
+            put_field(thd, table, COMPONENT_URN, urn.as_bytes());
+            let written = table.ha_write_row(thd);
+            table.next_number_field = None;
+            written.map_err(|HaError(number)| {
+                thd.my_error(ER_COMPONENT_MANIPULATE_ROW_FAILED, &[urn.into(), number.into()])
+            })?;
+        }
+        components::load(thd, &urns)
+    })?;
+    if set.is_empty() {
+        thd.my_ok(0, 0, b"");
+        return Ok(());
+    }
+    let pos = set[0].expr.pos;
+    let value = |element: InstallComponentSetElement| PtOptionValue {
+        pos,
+        delimiter_pos: pos,
+        type_: Some(element.type_),
+        value: OptionValueKind::ScopedSystemVariable {
+            varpos: pos,
+            opt_prefix: element.opt_prefix,
+            name: element.name,
+            opt_expr: Some(element.expr),
+        },
+    };
+    let list = PtStartOptionValueList::Values(set.into_iter().map(value).collect());
+    let set = PtSet {
+        pos,
+        set_pos: pos,
+        list,
+    };
+    let (shared, protocol) = (command.thd, command.protocol);
+    let done = set_var::execute(
+        Command {
+            thd: shared,
+            protocol,
+            text: command.text,
+            param_list: command.param_list,
+            params: command.params,
+            only_prepare: None,
+        },
+        set,
+    );
+    if done.is_err() {
+        let _ = components::unload(shared, &urns);
+        let _ = forget_components(shared, &urns);
+    }
+    done
+}
+
+fn forget_components(thd: &mut Thd, urns: &[String]) -> Result<(), Reported> {
+    with_table(thd, "component", |thd, table| {
+        for urn in urns {
+            let mut ids = Vec::new();
+            for_each_row(thd, table, None, |thd, row| {
+                if get_field(thd, row, COMPONENT_URN)? == urn.as_bytes() {
+                    ids.push(get_field(thd, row, COMPONENT_ID)?);
+                }
+                Ok(())
+            })?;
+            if ids.is_empty() {
+                thd.push_warning(Severity::Warning, ER_WARN_UNLOAD_THE_NOT_PERSISTED, &[urn.into()]);
+            }
+            for id in ids {
+                delete_rows_of(thd, table, &[(COMPONENT_ID, &id)])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// UNINSTALL COMPONENT
+pub fn uninstall_component(thd: &mut Thd, urns: &[LexString]) -> Result<(), Reported> {
+    check_table_access(thd, DELETE_ACL, b"mysql", b"component", false)?;
+    lock_table_names(thd, &[], false, true)?;
+    let urns: Vec<String> = urns.iter().map(|urn| text(urn)).collect();
+    forget_components(thd, &urns)?;
+    components::unload(thd, &urns)?;
+    thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
+/// INSTALL PLUGIN
+pub fn install_plugin(thd: &mut Thd, name: &[u8], soname: &[u8]) -> Result<(), Reported> {
+    check_table_access(thd, INSERT_ACL, b"mysql", b"plugin", false)?;
+    lock_table_names(thd, &[], false, true)?;
+    plugins::install(thd, &text(name), &text(soname))?;
+    let written = with_table(thd, "plugin", |thd, table| {
+        table.restore_default_values();
+        put_field(thd, table, 0, name);
+        put_field(thd, table, 1, soname);
+        table.ha_write_row(thd).map_err(|error| table.print_error(thd, error))
+    });
+    if let Err(reported) = written {
+        let _ = plugins::uninstall(thd, &text(name));
+        return Err(reported);
+    }
+    thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
+/// UNINSTALL PLUGIN
+pub fn uninstall_plugin(thd: &mut Thd, name: &[u8]) -> Result<(), Reported> {
+    check_table_access(thd, DELETE_ACL, b"mysql", b"plugin", false)?;
+    lock_table_names(thd, &[], false, true)?;
+    plugins::uninstall(thd, &text(name))?;
+    with_table(thd, "plugin", |thd, table| delete_rows_of(thd, table, &[(0, name)]))?;
+    thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
+fn log_error(thd: &mut Thd) {
+    let told = thd.da().error().map(|e| text(&e.message_text));
+    if let Some(told) = told {
+        log_err!(ERROR_LEVEL, ER_LOG_PRINTF_MSG, &told);
+    }
+    thd.da().reset_status();
+}
+
+/// `plugin_load`, `mysql_persistent_dynamic_loader_imp::init`: what was installed when the server stopped. An error is told in the log, and
+/// the server starts without the one that has it. `plugin_load`: the values of `--plugin-load` and `--plugin-load-add`.
+pub fn init(thd: &mut Thd, plugin_load: &[String]) {
+    for item in plugin_load
+        .iter()
+        .flat_map(|list| list.split([';', ':']))
+        .filter(|item| !item.is_empty())
+    {
+        let (name, soname) = match item.split_once('=') {
+            Some((name, soname)) => (Some(name), soname),
+            None => (None, item),
+        };
+        let soname = if soname.contains('.') {
+            soname.into()
+        } else {
+            format!("{soname}.so")
+        };
+        if plugins::load(thd, name, &soname).is_err() {
+            log_error(thd);
+        }
+    }
+    let mut installed = Vec::new();
+    let mut groups: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let read = with_table(thd, "plugin", |thd, table| {
+        for_each_row(thd, table, None, |thd, row| {
+            installed.push((text(&get_field(thd, row, 0)?), text(&get_field(thd, row, 1)?)));
+            Ok(())
+        })
+    });
+    let read = read.and_then(|()| {
+        with_table(thd, "component", |thd, table| {
+            for_each_row(thd, table, None, |thd, row| {
+                let group = get_number(thd, row, GROUP_ID)?.unwrap_or(0);
+                GROUP.fetch_max(group, Relaxed);
+                let urn = text(&get_field(thd, row, COMPONENT_URN)?);
+                groups.entry(group).or_default().push(urn);
+                Ok(())
+            })
+        })
+    });
+    if read.is_err() {
+        log_error(thd);
+    }
+    for (name, soname) in installed {
+        if plugins::install(thd, &name, &soname).is_err() {
+            log_error(thd);
+        }
+    }
+    for urns in groups.values() {
+        if components::load(thd, urns).is_err() {
+            log_error(thd);
+        }
+    }
+}

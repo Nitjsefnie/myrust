@@ -16,6 +16,7 @@ use protocol::mysql_com::*;
 use protocol::{CompressContext, CompressionAlgorithm, Protocol, VioType};
 use session::charset::CollationId;
 use session::security_ctx::SUPER_ACL;
+use session::services::notify_connection;
 use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
 use session::{GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
@@ -56,6 +57,20 @@ struct Handshake<'a> {
 /// `acl_authenticate(COM_CONNECT)`: the session gets its account and database, or an error. Ends with the compression to
 /// be used from then on; the caller sends the OK packet before.
 pub fn acl_authenticate(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    server: &Server,
+) -> Result<Option<CompressContext>, Reported> {
+    let result = acl_authenticate_inner(thd, protocol, server);
+    let status = match result {
+        Ok(_) => 0,
+        Err(_) => thd.da().error().map_or(ER_ACCESS_DENIED_ERROR, |e| e.mysql_errno),
+    };
+    notify_connection(thd, status);
+    result
+}
+
+fn acl_authenticate_inner(
     thd: &mut Thd,
     protocol: &mut Protocol,
     server: &Server,

@@ -91,6 +91,9 @@ impl ServerHooks for Hooks {
 
     fn init_grant_tables(&self, no_acl: bool) -> Result<(), Logged> {
         sql::auth::acl_init(no_acl)?;
+        if !no_acl {
+            sql::init_components(&mysqld::options::collected("plugin_load"));
+        }
         // What went wrong is in the log; the server starts without events then.
         let _ = sql::events::init(no_acl);
         Ok(())
@@ -113,6 +116,7 @@ impl ServerHooks for Hooks {
 
 fn main() {
     let _ = sql::sql_reload::RELOAD_TLS.set(tls::reload);
+    components::init();
     let _ = sql::sql_reload::KILL_MYSQL.set(mysqld::connection::kill_mysql);
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {

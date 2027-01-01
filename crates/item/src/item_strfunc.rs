@@ -11,7 +11,10 @@ use session::sql_locale::{Locale, my_locale_by_name, my_locale_by_number};
 use session::sql_time::ErrConvString;
 use session::{Reported, Severity, Thd};
 use std::borrow::Cow;
-use strings::{CharsetInfo, my_charset_latin1, my_charset_same, my_charset_utf8mb3_general_ci as system_charset_info};
+use strings::{
+    CharsetInfo, my_charset_latin1, my_charset_same, my_charset_utf8mb3_general_ci,
+    my_charset_utf8mb3_general_ci as system_charset_info,
+};
 
 const INT_MAX32: i64 = i32::MAX as i64;
 const INT_MIN32: i64 = i32::MIN as i64;
@@ -3008,6 +3011,47 @@ impl FuncImpl for ItemFuncCurrentRole {
         };
         out.copy_from(&text, system_charset_info);
         Ok(Some(()))
+    }
+}
+
+/// `VALIDATE_PASSWORD_STRENGTH()`
+#[derive(Clone)]
+pub struct ItemFuncValidatePasswordStrength;
+
+impl FuncImpl for ItemFuncValidatePasswordStrength {
+    fn func_name(&self) -> &'static str {
+        "validate_password_strength"
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_is_default(args, FieldType::Varchar)?;
+        me.max_length = 10;
+        me.nullable = true;
+        Ok(())
+    }
+    /// `calculate_password_strength`
+    fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        const MIN_PASSWORD_LENGTH: usize = 4;
+        let mut given = Buf::new();
+        if cx.val_str(args[0], &mut given)?.is_none() {
+            return Ok(None);
+        }
+        let mut password = SqlString::default();
+        password.copy_converted(given.as_bytes(), given.charset(), my_charset_utf8mb3_general_ci);
+        if password.numchars() < MIN_PASSWORD_LENGTH {
+            return Ok(Some(0));
+        }
+        let strength = session::services::calculate_password_strength(cx.thd, password.as_bytes());
+        Ok(Some(strength.into()))
     }
 }
 

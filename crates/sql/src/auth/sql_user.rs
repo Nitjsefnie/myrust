@@ -14,6 +14,7 @@ use parser::{
 use protocol::Protocol;
 use protocol::{SEND_EOF, SEND_NUM_ROWS};
 use session::GLOBAL;
+use session::services::{PASSWORD_VALIDATION, validate_password_policy};
 
 /// The statement, as far as it decides what may be done with a password.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,9 +141,12 @@ fn validate_attributes(
         if !(plugin.is_password)(&password) {
             return Err(failed(thd, None));
         }
+        if !auth.has_password_generator {
+            validate_password_policy(thd, &password)?;
+        }
         text = (plugin.generate_authentication_string)(thd, &password)?;
         if let Some(old) = old {
-            validate_password_require_current(thd, id, user, old, plugin)?;
+            validate_password_require_current(thd, id, user, old, plugin, Some(&password))?;
         }
         verify_password_history(thd, tables, id, old, change, plugin, Some(&password), &text)?;
     } else if by_text {
@@ -150,7 +154,7 @@ fn validate_attributes(
             return Err(thd.my_error(ER_PASSWORD_FORMAT, &[]));
         }
         if let Some(old) = old {
-            validate_password_require_current(thd, id, user, old, plugin)?;
+            validate_password_require_current(thd, id, user, old, plugin, None)?;
         }
         verify_password_history(thd, tables, id, old, change, plugin, None, &text)?;
     }
@@ -178,6 +182,7 @@ fn validate_password_require_current(
     user: &LexUser,
     old: &AclUser,
     plugin: &plugins::Plugin,
+    new: Option<&[u8]>,
 ) -> Result<(), Reported> {
     if let Some(current) = &user.current_auth {
         let ctx = &thd.security_ctx;
@@ -190,6 +195,15 @@ fn validate_password_require_current(
         };
         if !fits {
             return Err(thd.my_error(ER_INCORRECT_CURRENT_PASSWORD, &[]));
+        }
+        let differs = PASSWORD_VALIDATION
+            .first()
+            .and_then(|service| service.changed_characters);
+        if let (Some(differs), Some(new)) = (differs, new)
+            && let Err((wanted, changed)) = differs(current, new)
+        {
+            let args = [wanted.into(), changed.into()];
+            return Err(thd.my_error(ER_VALIDATE_PASSWORD_INSUFFICIENT_CHANGED_CHARACTERS, &args));
         }
     } else if !is_privileged_user(thd)
         && old

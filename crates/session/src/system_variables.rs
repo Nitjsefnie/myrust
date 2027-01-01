@@ -88,8 +88,35 @@ struct Registry {
     states: Vec<RwLock<VarState>>,
 }
 
+/// The variables of components and plugins that INSTALL brings: known from the start, there as long as their owner is.
+static LOADABLE: RwLock<Vec<&'static [SysVar]>> = RwLock::new(Vec::new());
+
+/// Who of them is installed
+static INSTALLED: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+
+/// Before anything reads a variable.
+pub fn add_loadable(vars: &'static [SysVar]) {
+    LOADABLE.write().unwrap_or_else(|e| e.into_inner()).push(vars);
+}
+
+/// The variables of an owner appear, or go.
+pub fn set_installed(owner: &'static str, is_installed: bool) {
+    let mut installed = INSTALLED.write().unwrap_or_else(|e| e.into_inner());
+    installed.retain(|o| *o != owner);
+    if is_installed {
+        installed.push(owner);
+    }
+}
+
+/// The variables of one owner, whether it is installed or not
+pub fn variables_of(owner: &'static str) -> impl Iterator<Item = &'static SysVar> {
+    REGISTRY.vars.iter().filter(move |v| v.props.plugin == owner)
+}
+
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
     let mut vars = DEFINITIONS.to_vec();
+    let loadable = LOADABLE.read().unwrap_or_else(|e| e.into_inner());
+    vars.extend(loadable.iter().copied().flatten().cloned());
     for &(name, base) in ALIASES {
         let mut alias = vars
             .iter()
@@ -111,7 +138,10 @@ static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
 /// The variables of a plugin that is not active are options only, as those of the NDB engine, which is not here.
 fn is_active(var: &SysVar) -> bool {
     let plugin = var.props.plugin;
-    !var.is_option_only() && (plugin.is_empty() || find_plugin(plugin).is_some_and(|p| p.is_active()))
+    !var.is_option_only()
+        && (plugin.is_empty()
+            || find_plugin(plugin).is_some_and(|p| p.is_active())
+            || INSTALLED.read().unwrap_or_else(|e| e.into_inner()).contains(&plugin))
 }
 
 /// Every definition, hidden ones and options of inactive plugins too, sorted by name: for the command line.

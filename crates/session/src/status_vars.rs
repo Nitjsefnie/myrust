@@ -196,6 +196,20 @@ pub fn register_status(name: &'static str, f: StatusReadFn) {
         .insert(name, f);
 }
 
+/// A status variable that comes and goes with a component or plugin
+pub type LoadableStatus = (&'static str, fn() -> Value);
+
+static LOADED: RwLock<Vec<(&'static str, &'static [LoadableStatus])>> = RwLock::new(Vec::new());
+
+/// `register_variable`, `unregister_variable` of a component: `vars` from now on, or none any more.
+pub fn set_loadable_status(owner: &'static str, vars: &'static [LoadableStatus]) {
+    let mut loaded = LOADED.write().unwrap_or_else(|e| e.into_inner());
+    loaded.retain(|(o, _)| *o != owner);
+    if !vars.is_empty() {
+        loaded.push((owner, vars));
+    }
+}
+
 /// The status variables of a scope, in the order of SHOW STATUS. In global scope a session's counters are the ones of
 /// `sum`: the finished sessions and all that run.
 pub fn show_status(thd: &mut Thd, sum: Option<&SessionStatus>) -> Vec<(String, Value)> {
@@ -228,6 +242,9 @@ pub fn show_status(thd: &mut Thd, sum: Option<&SessionStatus>) -> Vec<(String, V
             .zip(&own.com)
             .map(|(n, c)| (format!("Com_{n}"), Value::Uint(c.get()))),
     );
+    let loaded = LOADED.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let loaded = loaded.iter().flat_map(|(_, vars)| *vars);
+    rows.extend(loaded.map(|(name, read)| (name.to_string(), read())));
     rows.sort_by_cached_key(|r| list_name(&r.0));
     rows
 }

@@ -466,3 +466,27 @@ impl Handlerton for ComputedHton {
         Err(HaError::WRONG_COMMAND)
     }
 }
+
+/// A table that a component or plugin brings. Its rows are [`register`]ed once.
+pub struct LoadableTable {
+    pub schema: &'static str,
+    pub name: &'static str,
+    /// The columns and options of CREATE TABLE
+    pub definition: &'static str,
+}
+
+static LOADED_TABLES: RwLock<Vec<&'static LoadableTable>> = RwLock::new(Vec::new());
+
+pub fn add_table(table: &'static LoadableTable) {
+    LOADED_TABLES.write().push(table);
+}
+
+pub fn remove_table(table: &'static LoadableTable) {
+    LOADED_TABLES.write().retain(|t| !std::ptr::eq(*t, table));
+}
+
+/// The table of that name, as long as its owner is installed
+pub fn loaded_table(schema: &str, name: &str) -> Option<&'static LoadableTable> {
+    let tables = LOADED_TABLES.read();
+    tables.iter().copied().find(|t| t.schema == schema && t.name == name)
+}

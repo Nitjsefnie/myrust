@@ -7,7 +7,7 @@
 use crate::set_var::{SetValue, SetVar, VarType, check_priv, set_variable};
 use crate::sql_error::{Reported, Severity};
 use crate::sys_vars::{Kind, SysVar};
-use crate::system_variables::{GLOBAL, VariableSource, all_definitions, find_sys_var};
+use crate::system_variables::{GLOBAL, VariableSource, all_definitions, find_definition, find_sys_var};
 use crate::thd::Thd;
 use error_log::{ERROR_LEVEL, Logged, WARNING_LEVEL, log_err};
 use errors::*;
@@ -448,6 +448,15 @@ fn mark_persisted(var: &'static SysVar, filename: &str, v: &PersistVar) {
 /// `set_persisted_options`: sets the dynamic variables, with a session that may, before the first client comes. What is
 /// wrong with one of them is told in the error log, and ends it.
 pub fn set_persisted_options(thd: &mut Thd) {
+    set_options(thd, None);
+}
+
+/// The same for the variables of a component or plugin that has just come
+pub fn set_persisted_options_of(thd: &mut Thd, owner: &str) {
+    set_options(thd, Some(owner));
+}
+
+fn set_options(thd: &mut Thd, owner: Option<&str>) {
     let (vars, early, filename) = {
         let cache = cache();
         if !cache.load {
@@ -465,7 +474,15 @@ pub fn set_persisted_options(thd: &mut Thd) {
         (of(&[DYNAMIC, DYNAMIC_SENSITIVE]), early, cache.filename.clone())
     };
     for (name, v) in &vars {
-        let Some(var) = find_sys_var(name.as_bytes()) else {
+        let var = find_sys_var(name.as_bytes());
+        if owner.is_some_and(|owner| var.is_none_or(|var| var.props.plugin != owner)) {
+            continue;
+        }
+        let Some(var) = var else {
+            // It waits for its component.
+            if find_definition(name).is_some_and(|var| !var.props.plugin.is_empty()) {
+                continue;
+            }
             log_err!(WARNING_LEVEL, ER_UNKNOWN_VARIABLE_IN_PERSISTED_CONFIG_FILE, name);
             continue;
         };
