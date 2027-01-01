@@ -7,7 +7,7 @@ use crate::plugins::Plugin;
 use crate::roles::Roles;
 use crate::wild::{wild_case_compare, wild_compare};
 use mysys::my_temporal::DatetimeVal;
-use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard, RecursiveRwLockWriteGuard, RwLock};
 use session::GLOBAL;
 use session::auth_acls::*;
 use session::security_ctx::{AclMap, AuthId, Restrictions, SecurityContext};
@@ -358,7 +358,7 @@ pub struct AclCaches {
     pub restrictions: BTreeMap<AuthId, Restrictions>,
 }
 
-static ACL: RwLock<Option<AclCaches>> = RwLock::new(None);
+static ACL: RecursiveRwLock<Option<AclCaches>> = RecursiveRwLock::new(None);
 
 /// Whether there are accounts: without them (`--skip-grant-tables`) everybody may do everything.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -379,13 +379,13 @@ pub fn grant_version() -> u64 {
 }
 
 /// The accounts for somebody who asks.
-pub struct AclRead(RwLockReadGuard<'static, Option<AclCaches>>);
+pub struct AclRead(RecursiveRwLockReadGuard<'static, Option<AclCaches>>);
 /// The accounts for somebody who changes them. Sessions see the change when it is given back.
-pub struct AclWrite(RwLockWriteGuard<'static, Option<AclCaches>>);
+pub struct AclWrite(RecursiveRwLockWriteGuard<'static, Option<AclCaches>>);
 
 /// `Acl_cache_lock_guard` in `READ_MODE`; may be taken again by who has it.
 pub fn acl_read() -> Option<AclRead> {
-    let guard = ACL.read_recursive();
+    let guard = ACL.read();
     guard.is_some().then_some(AclRead(guard))
 }
 
