@@ -18,6 +18,7 @@ use session::sys_vars_hooks::{text_of, validate_ciphers, validate_tls_version};
 use session::system_variables::*;
 use session::{Str, SysStr};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -184,14 +185,11 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
             );
         }
         "version" => {
-            println!("{}", server_version_line(&program_name(), GLOBAL.version.get()));
+            print_out(&(server_version_line(&program_name(), GLOBAL.version.get()) + "\n"));
             std::process::exit(0);
         }
         "version_with_update" => {
-            println!(
-                "{}",
-                server_version_line(&program_name(), GLOBAL.version_with_update.get())
-            );
+            print_out(&(server_version_line(&program_name(), GLOBAL.version_with_update.get()) + "\n"));
             std::process::exit(0);
         }
         "log_bin" => {
@@ -409,5 +407,11 @@ Starts the MySQL database server.
         out += "\nTo see what values a running MySQL server is using, type
 'mysqladmin variables' instead of 'mysqld --verbose --help'.\n";
     }
-    print!("{out}");
+    print_out(&out);
+}
+
+/// `print!` ends the program when its reader has enough, as `| head -1` does.
+fn print_out(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
