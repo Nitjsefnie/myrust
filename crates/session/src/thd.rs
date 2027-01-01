@@ -205,6 +205,23 @@ impl ThdShared {
         }
     }
 
+    /// `Set_kill_conn`: the server stops. Who is at work ends when its client has the answer, who waits for a statement at once.
+    pub fn wind_up(&self) {
+        if self.command() == EnumServerCommand::Sleep {
+            return self.disconnect();
+        }
+        let mut data = self.data();
+        match &mut data.kill_immunizer {
+            Some(saved) => *saved = Some(KilledState::KillConnection),
+            None => self.set_killed(KilledState::KillConnection),
+        }
+        let wake = data.current_cond.clone().filter(|_| data.kill_immunizer.is_none());
+        drop(data);
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
     /// `THD::disconnect`, when the server stops.
     pub fn disconnect(&self) {
         let mut data = self.data();
