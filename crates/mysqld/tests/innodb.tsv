@@ -1971,3 +1971,63 @@
 1: CREATE TABLE q AUTOEXTEND_SIZE = 4M SELECT 1 x	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
 1: SHOW CREATE TABLE q	('q','CREATE TABLE `q` (\n  `x` int NOT NULL DEFAULT '0'\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
 1: DROP TABLE a, c, p, q	OK 0 0 0 ''
+== The warnings of a rollback that leaves something behind are of its transaction alone
+1: CREATE TABLE w (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: CREATE TABLE m (a INT PRIMARY KEY) ENGINE = MyISAM	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1)	OK 1 0 0 ''
+1: CREATE TEMPORARY TABLE x (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: ROLLBACK	OK 0 0 0 ''
+1: SHOW WARNINGS	no rows
+1: INSERT INTO m VALUES (1)	OK 1 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: INSERT INTO m VALUES (2), (1)	1062 'Duplicate entry '1' for key 'm.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'm.PRIMARY'')('Warning','1196','Some non-transactional changed tables couldn't be rolled back')
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: DROP TEMPORARY TABLE x	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: BEGIN	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE x (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: ROLLBACK	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1751','The creation of some temporary tables could not be rolled back.')
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO m VALUES (3)	OK 1 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Warning','6414','Combining the storage engines InnoDB and MyISAM is deprecated, but the statement or transaction updates both the InnoDB table innodb_s.w and the MyISAM table innodb_s.m.')('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: SAVEPOINT s	OK 0 0 0 ''
+1: INSERT INTO w VALUES (2)	OK 1 0 0 ''
+1: ROLLBACK TO s	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1196','Some non-transactional changed tables couldn't be rolled back')
+1: DROP TEMPORARY TABLE x	OK 0 0 0 ''
+1: ROLLBACK	OK 0 0 2 ''
+1: SHOW WARNINGS	('Warning','1196','Some non-transactional changed tables couldn't be rolled back')('Warning','1752','Some temporary tables were dropped, but these operations could not be rolled back.')
+1: SET autocommit = 0	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE x (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: ROLLBACK	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1751','The creation of some temporary tables could not be rolled back.')
+1: COMMIT	OK 0 0 0 ''
+1: INSERT INTO m VALUES (4)	OK 1 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Warning','6414','Combining the storage engines InnoDB and MyISAM is deprecated, but the statement or transaction updates both the InnoDB table innodb_s.w and the MyISAM table innodb_s.m.')('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: COMMIT	OK 0 0 0 ''
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: ROLLBACK	OK 0 0 0 ''
+1: SHOW WARNINGS	no rows
+1: SET autocommit = 1	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE y SELECT 1 a	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: INSERT INTO w VALUES (1)	1062 'Duplicate entry '1' for key 'w.PRIMARY''
+1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
+1: SET @a = 1	OK 0 0 0 ''
+1: DROP TABLE w, m, x, y	OK 0 0 0 ''

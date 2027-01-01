@@ -267,8 +267,21 @@ fn merge_unsafe_rollback_flags(thd: &mut Thd) {
     thd.slot::<UnsafeRollback>().0 |= changed | temporary;
 }
 
+/// A statement outside a transaction leaves none of its flags to the next one.
+fn forget_unsafe_rollback_flags(thd: &mut Thd) {
+    if !thd.in_multi_stmt_transaction_mode() {
+        *thd.slot() = UnsafeRollback(0);
+    }
+}
+
 /// `trans_commit_stmt`
 pub fn trans_commit_stmt(thd: &mut Thd) -> Result<(), Reported> {
+    let result = commit_stmt(thd);
+    forget_unsafe_rollback_flags(thd);
+    result
+}
+
+fn commit_stmt(thd: &mut Thd) -> Result<(), Reported> {
     merge_unsafe_rollback_flags(thd);
     if !thd.slot::<TransactionCtx>().is_active(false) {
         return Ok(());
@@ -282,6 +295,11 @@ pub fn trans_commit_stmt(thd: &mut Thd) -> Result<(), Reported> {
 
 /// `trans_rollback_stmt`
 pub fn trans_rollback_stmt(thd: &mut Thd) {
+    rollback_stmt(thd);
+    forget_unsafe_rollback_flags(thd);
+}
+
+fn rollback_stmt(thd: &mut Thd) {
     merge_unsafe_rollback_flags(thd);
     let active = thd.slot::<TransactionCtx>().is_active(false);
     if active {
