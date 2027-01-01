@@ -1098,9 +1098,11 @@ impl Resolver<'_> {
             TextLiteralClass::UnderscoreCharset(cs) => (node.literal.to_vec(), cs, node.is_7bit),
         };
         // The name is that of the first of several strings.
-        let name = Item::string(value.clone(), charset, Derivation::Coercible)
-            .base
-            .item_name;
+        let name = (!node.tail.is_empty()).then(|| {
+            Item::string(value.clone(), charset, Derivation::Coercible)
+                .base
+                .item_name
+        });
         let mut value = value;
         let mut repertoire = if is_ascii {
             strings::MY_REPERTOIRE_ASCII
@@ -1114,7 +1116,9 @@ impl Resolver<'_> {
             }
         }
         let mut item = Item::string(value, charset, Derivation::Coercible);
-        item.base.item_name = name;
+        if let Some(name) = name {
+            item.base.item_name = name;
+        }
         item.base.collation.repertoire = repertoire;
         if matches!(node.class, TextLiteralClass::UnderscoreCharset(_)) {
             set_cs_specified(&mut item);
