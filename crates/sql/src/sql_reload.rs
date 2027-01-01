@@ -3,6 +3,7 @@
 
 //! KILL, SHUTDOWN, FLUSH and RESET PERSIST: statements to the server itself.
 
+use crate::lock_tables;
 use crate::rpl_source;
 use crate::sql_base::{close_cached_tables, tdc_remove_table};
 use crate::sql_parse::Command;
@@ -147,16 +148,24 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
         }
         match tables {
             [] => crate::global_read_lock::lock_global_read_lock(thd, close_cached_tables)?,
-            tables => crate::lock_tables::flush_and_lock(thd, tables)?,
+            tables => lock_tables::flush_and_lock(thd, tables)?,
         }
     } else if type_ & REFRESH_TABLES != 0 {
-        if tables.is_empty() {
+        let names: Result<Vec<_>, _> = tables.iter().map(|ident| table_name(thd, ident)).collect();
+        let names = names?;
+        // The tables that are locked are closed as well, and there again afterwards.
+        let of_list = match &names[..] {
+            [] => lock_tables::all_locked_for_write(thd)?,
+            names => names.to_vec(),
+        };
+        let closed = lock_tables::close_for_ddl(thd, of_list)?;
+        if names.is_empty() {
             close_cached_tables();
         }
-        for ident in tables {
-            let name = table_name(thd, ident)?;
+        for name in names {
             tdc_remove_table(&name.db, &name.table_name);
         }
+        lock_tables::reopen(thd, closed, &[]);
         crate::sql_handler::mysql_ha_flush(thd);
     }
     if type_ & REFRESH_STATUS != 0 {

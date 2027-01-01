@@ -383,6 +383,16 @@ pub fn before_ddl(thd: &mut Thd, statement: &Statement) -> Result<Vec<TableLock>
     close_for_ddl(thd, names?)
 }
 
+/// The tables of the list, if each is locked for writing.
+pub fn all_locked_for_write(thd: &mut Thd) -> Result<Vec<TableName>, Reported> {
+    let tables = &thd.slot::<LockedTables>().tables;
+    if let Some(t) = tables.iter().rev().find(|t| !t.is_write) {
+        let name = t.name.table_name.clone();
+        return Err(thd.my_error(ER_TABLE_NOT_LOCKED_FOR_WRITE, &[(&name).into()]));
+    }
+    Ok(tables.iter().map(|t| t.name.clone()).collect())
+}
+
 /// `find_table_for_mdl_upgrade` and `close_all_tables_for_name`, for the tables that DDL changes.
 pub fn close_for_ddl(thd: &mut Thd, tables: Vec<TableName>) -> Result<Vec<TableLock>, Reported> {
     if !is_under_lock_tables(thd) {
@@ -405,6 +415,12 @@ pub fn close_for_ddl(thd: &mut Thd, tables: Vec<TableName>) -> Result<Vec<TableL
         };
         return Err(thd.my_error(code, &[(&name.table_name).into()]));
     }
+    // While the table is still locked: who waits for it with a HANDLER of its own on it is a deadlock then, and gives way.
+    let exclusive = |name: &TableName| {
+        let (x, transaction) = (MdlType::Exclusive, MdlDuration::Transaction);
+        table_lock(&name.db, &name.table_name, x, transaction)
+    };
+    MdlContext::acquire_locks(thd, names.iter().map(exclusive).collect())?;
     let mut closed = Vec::new();
     for name in names {
         let tables = &mut thd.slot::<LockedTables>().tables;

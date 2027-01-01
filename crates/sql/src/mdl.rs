@@ -386,10 +386,18 @@ impl MdlContext {
     /// `acquire_lock`, waiting for it `lock_wait_timeout` seconds at most.
     pub fn acquire_lock(thd: &mut Thd, request: &MdlRequest) -> Result<(), Reported> {
         let timeout = Duration::from_secs(thd.variables.lock_wait_timeout);
-        match Self::acquire(thd, request, Some(timeout))? {
-            true => Ok(()),
-            false => unreachable!("only a trial comes back without the lock"),
+        if Self::acquire(thd, request, Some(timeout))? {
+            return Ok(());
         }
+        // `request_backoff_action`: only the end of the transaction lets go of the names that the others wait for.
+        handler::mark_transaction_to_rollback(thd, true);
+        Err(thd.my_error(ER_LOCK_DEADLOCK, &[]))
+    }
+
+    /// The same for who can make room: `false`, and no error, if the session was chosen as the victim of a deadlock.
+    pub fn acquire_lock_or_back_off(thd: &mut Thd, request: &MdlRequest) -> Result<bool, Reported> {
+        let timeout = Duration::from_secs(thd.variables.lock_wait_timeout);
+        Self::acquire(thd, request, Some(timeout))
     }
 
     /// `try_acquire_lock`: `false` if it would have to wait.
@@ -415,6 +423,7 @@ impl MdlContext {
         Ok(())
     }
 
+    /// `false`: it would have to wait and may not, or is the victim of a deadlock.
     fn acquire(thd: &mut Thd, request: &MdlRequest, timeout: Option<Duration>) -> Result<bool, Reported> {
         let MdlRequest { key, type_, duration } = request;
         let context = thd.slot::<MdlContext>();
@@ -445,8 +454,9 @@ impl MdlContext {
                 lock.waiting.push(ticket());
             }
         }
-        if me.waiting_for.lock().is_some() {
-            Self::wait(thd, &me, key, timeout.unwrap_or_default())?;
+        let waits = me.waiting_for.lock().is_some();
+        if waits && !Self::wait(thd, &me, key, timeout.unwrap_or_default())? {
+            return Ok(false);
         }
         thd.slot::<MdlContext>().held.push(Held {
             key: key.clone(),
@@ -456,8 +466,8 @@ impl MdlContext {
         Ok(true)
     }
 
-    /// Waits until the ticket is granted. Otherwise it is gone afterwards.
-    fn wait(thd: &mut Thd, me: &Arc<Waiter>, key: &MdlKey, timeout: Duration) -> Result<(), Reported> {
+    /// Waits until the ticket is granted. Otherwise it is gone afterwards; `false`: for a deadlock.
+    fn wait(thd: &mut Thd, me: &Arc<Waiter>, key: &MdlKey, timeout: Duration) -> Result<bool, Reported> {
         Self::find_deadlock(me);
         let stage = thd.enter_stage(key.namespace.wait_stage());
         let waker = me.clone();
@@ -483,7 +493,7 @@ impl MdlContext {
         let granted = *me.status.lock() == WaitStatus::Granted;
         *me.waiting_for.lock() = None;
         if granted {
-            return Ok(());
+            return Ok(true);
         }
         if let Some(lock) = shard.get_mut(key) {
             lock.waiting.retain(|t| !Arc::ptr_eq(&t.owner, me));
@@ -491,9 +501,7 @@ impl MdlContext {
         }
         drop(shard);
         if status == WaitStatus::Victim {
-            // `request_backoff_action`: only the end of the transaction lets go of the names that the others wait for.
-            handler::mark_transaction_to_rollback(thd, true);
-            return Err(thd.my_error(ER_LOCK_DEADLOCK, &[]));
+            return Ok(false);
         }
         thd.check_killed()?;
         Err(thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]))

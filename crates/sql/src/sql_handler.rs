@@ -405,8 +405,8 @@ impl Read {
         result
     }
 
-    /// The place of the handler, whose table is open then and may be read. What MySQL does after it was chosen as the victim of
-    /// a deadlock is done before the wait: the table is closed for who waits for it, and opened again.
+    /// The place of the handler, whose table is open then and may be read. For who waits for the table it is closed, before the
+    /// wait or as the victim of a deadlock, and opened again.
     fn find_open(&self, r: &mut Resolver, t: TableId) -> Result<(usize, (usize, usize)), Reported> {
         loop {
             let Some(place) = find(r.thd, &self.name) else {
@@ -439,8 +439,10 @@ impl Read {
                 MdlType::SharedRead,
                 MdlDuration::Transaction,
             );
-            MdlContext::acquire_lock(r.thd, &request)?;
-            return Ok((place, savepoint));
+            if MdlContext::acquire_lock_or_back_off(r.thd, &request)? {
+                return Ok((place, savepoint));
+            }
+            close(r.thd, place);
         }
     }
 

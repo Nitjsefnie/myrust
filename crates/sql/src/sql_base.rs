@@ -172,7 +172,8 @@ pub fn open_base_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Resul
 }
 
 fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: u32) -> Result<OpenedTable, Reported> {
-    if type_ >= MdlType::SharedWrite {
+    // `is_write_lock_request`
+    if type_ >= MdlType::SharedWrite && type_ != MdlType::SharedReadOnly {
         if thd.tx_read_only {
             return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
         }
