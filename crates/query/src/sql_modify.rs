@@ -12,7 +12,7 @@ use crate::sql_opt_exec_shared::{JoinType, Position};
 use crate::sql_optimizer::{CondResult, HA_POS_ERROR, Optimizer, Which};
 use crate::sql_select::SortClause;
 use crate::{AccessPath, AccessPathKind, Join, Order, OrderDirection, Resolver};
-use errors::ER_UPDATE_WITHOUT_KEY_IN_SAFE_MODE;
+use errors::{ER_UPDATE_WITHOUT_KEY_IN_SAFE_MODE, HaError};
 use handler::{Bitmap, HA_NOSAME, HA_PRIMARY_KEY_IN_READ_INDEX, MAX_KEY, Table};
 use item::{ItemId, TableId};
 use session::query_options::OPTION_SAFE_UPDATES;
@@ -39,6 +39,8 @@ pub struct ModificationPlan {
     pub message: Option<&'static str>,
     pub zero_result: bool,
     pub examined_rows: u64,
+    /// The engine has deleted the `examined_rows` at once.
+    pub is_done: bool,
 }
 
 impl ModificationPlan {
@@ -60,6 +62,7 @@ impl ModificationPlan {
             message: None,
             zero_result: false,
             examined_rows: 0,
+            is_done: false,
         }
     }
 
@@ -110,12 +113,12 @@ fn unique_key_range(table: &Table, range: &AccessPathKind) -> bool {
 }
 
 impl Resolver<'_> {
-    /// The plan of UPDATE or DELETE of one table; what it selects by is in the current block.
+    /// The plan of UPDATE or DELETE of one table; what it selects by is in the current block. `row_by_row`: triggers or the log want each row that is deleted.
     pub fn plan_modification(
         &mut self,
         table: TableId,
         mod_type: ModType,
-        has_triggers: bool,
+        row_by_row: bool,
     ) -> Result<ModificationPlan, Reported> {
         let block = self.lex.current();
         let expression = self.lex[block].master.expect("the statement has a query");
@@ -136,7 +139,7 @@ impl Resolver<'_> {
             ..Default::default()
         };
         let mut optimizer = Optimizer::new(self, block, expression, join);
-        let plan = optimizer.plan_modification(table, mod_type, has_triggers);
+        let plan = optimizer.plan_modification(table, mod_type, row_by_row);
         let mut join = optimizer.j;
         // MySQL prints the statement as it was before the plan.
         join.where_cond = self.lex[block].where_cond;
@@ -161,7 +164,7 @@ impl Optimizer<'_, '_> {
         &mut self,
         table: TableId,
         mod_type: ModType,
-        has_triggers: bool,
+        row_by_row: bool,
     ) -> Result<ModificationPlan, Reported> {
         let is_delete = mod_type == ModType::Delete;
         let limit = self.r.lex[self.expression].select_limit_cnt;
@@ -189,12 +192,12 @@ impl Optimizer<'_, '_> {
                 Some(_) => false,
             };
             self.r.thd.check_error()?;
-            let logs_rows = session::GLOBAL.log_bin.get() && self.r.thd.variables.sql_log_bin;
-            // Only EXPLAIN says so: the rows are deleted one by one, as MySQL does where they are logged.
-            if holds && is_explain && !has_triggers && !logs_rows {
+            if holds && !row_by_row && self.delete_all_rows(table, is_explain, safe_update)? {
                 return Ok(ModificationPlan {
                     message: Some("Deleting all rows"),
                     examined_rows: self.stats_records(0),
+                    limit: 0,
+                    is_done: !is_explain,
                     ..ModificationPlan::new(table, mod_type)
                 });
             }
@@ -300,6 +303,21 @@ impl Optimizer<'_, '_> {
             range_scan: range,
             ..ModificationPlan::new(table, mod_type)
         })
+    }
+
+    /// `ha_delete_all_rows` in place of reading the rows; not every engine has it.
+    fn delete_all_rows(&mut self, table: TableId, is_explain: bool, safe_update: bool) -> Result<bool, Reported> {
+        if is_explain {
+            return Ok(true);
+        }
+        if safe_update {
+            return Err(self.r.without_key_in_safe_mode());
+        }
+        match self.r.tables[table].ha_delete_all_rows(self.r.thd) {
+            Ok(()) => Ok(true),
+            Err(HaError::WRONG_COMMAND) => Ok(false),
+            Err(e) => Err(self.r.tables[table].print_error(self.r.thd, e)),
+        }
     }
 
     /// `TABLE::update_const_key_parts`

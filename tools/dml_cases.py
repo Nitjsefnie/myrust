@@ -2,7 +2,8 @@
 """Runs files of statements on MySQL and writes how each ended: crates/sql/tests/dml.tsv, groups.tsv, subqueries.tsv.
 
 Usage: dml_cases.py OUTPUT STATEMENTS...
-The server is that of mysql_connection.py. The statements of a file end with `;` and see a session of their own.
+The server is that of mysql_connection.py. The statements of a file end with `;` and see a session of their own, without the binary log, as
+in the test: with it DELETE takes the rows one by one, which orders a MEMORY table in another way.
 A line of OUTPUT has the statement and its answer: the error, the rows, or what an OK packet tells, which is rows changed, insert id,
 warnings and text.
 """
@@ -53,6 +54,8 @@ def main() -> None:
     with open(output, "w", encoding="utf-8") as out:
         for name in files:
             connection = Connection()
+            connection.write(b"\x03SET sql_log_bin = 0")
+            connection.read()
             print("-- new session", "", sep="\t", file=out)
             for statement in statements(pathlib.Path(name).read_text(encoding="utf-8")):
                 print(statement, answer(connection, statement), sep="\t", file=out)

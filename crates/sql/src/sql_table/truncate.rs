@@ -25,8 +25,9 @@ use std::sync::Arc;
 pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported> {
     let name = table_name(thd, ident)?;
     if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
-        if !statement_log::logs_temporary(thd) {
-            statement_log::is_not_logged(thd);
+        match statement_log::logs_temporary(thd) {
+            true => binlog::session_log::add_to_accessed_dbs(thd, name.db.as_bytes()),
+            false => statement_log::is_not_logged(thd),
         }
         let result = truncate_temporary(thd, &name, place);
         return super::create::end_statement(thd, result);
