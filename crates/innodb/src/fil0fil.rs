@@ -17,9 +17,12 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::buf0checksum::*;
 use crate::db0err::*;
+use crate::fil0path::*;
 use crate::fil0types::*;
 use crate::fsp0fsp::*;
+use crate::fsp0sysspace::sys_growth_t;
 use crate::fsp0types::*;
+use crate::ib_log;
 use crate::log0log::*;
 use crate::log0recv::*;
 use crate::mach0data::*;
@@ -31,6 +34,7 @@ use crate::sync0rw::*;
 use crate::sync0types::*;
 use crate::univ::*;
 use crate::ut0mem::*;
+use errors::*;
 
 /// Where pages come from: a file, or the buffer pool. Calls may be nested.
 pub trait PageSource {
@@ -155,6 +159,10 @@ pub struct fil_space_t {
     /// Pages by which an undo tablespace grows, and when it last did; 0 for others
     pub undo_extend: AtomicU32,
     pub last_extended: Mutex<Option<Instant>>,
+    /// How the system tablespace and the temporary one grow, which have more than one file
+    pub growth: OnceLock<sys_growth_t>,
+    /// `m_is_tablespace_full`: the log has it.
+    pub is_full: AtomicBool,
     /// The tablespace is being dropped: nothing new may be read or written.
     pub stop_new_ops: AtomicBool,
 }
@@ -196,6 +204,11 @@ impl fil_space_t {
         self.files.read()[0].init_size
     }
 
+    /// Pages of the file that grows
+    pub fn last_file_size(&self) -> page_no_t {
+        self.files.read().last().map_or(0, |f| f.size.load(Relaxed))
+    }
+
     pub fn is_temporary(&self) -> bool {
         self.purpose == FIL_TYPE_TEMPORARY
     }
@@ -220,13 +233,71 @@ pub struct fil_system_t {
     unflushed: Mutex<HashSet<space_id_t>>,
     open: Mutex<VecDeque<Arc<fil_node_t>>>,
     max_n_open: AtomicUsize,
-    /// `innodb_directories`, and where undo tablespaces are made
-    dirs: OnceLock<(Vec<String>, String)>,
+    dirs: OnceLock<scan_dirs_t>,
     /// Tablespace files found at startup; recovery opens them by number.
     scanned: Mutex<HashMap<space_id_t, String>>,
 }
 
-static fil_system_global: Global<fil_system_t> = Global::new();
+/// `Tablespace_dirs`
+struct scan_dirs_t {
+    dirs: Vec<String>,
+    /// `innodb_undo_directory`, and whether nothing else is looked for there
+    undo: String,
+    undo_is_unique: bool,
+}
+
+fn is_same_or_ancestor(dir: &str, other: &str) -> bool {
+    fil_path_is_same_as(dir, other) || fil_path_is_ancestor(dir, other)
+}
+
+/// `Tablespace_dirs::add_path`: one below another is looked through with that one.
+fn add_scan_dir(dirs: &mut Vec<String>, path: &str, is_undo_dir: bool) {
+    let ignore = |path: &str, reason: &str| ib_log!(Warning, ER_IB_MSG_IGNORE_SCAN_PATH, path, reason);
+    if path.is_empty() {
+        return;
+    }
+    if path == "/" {
+        return ignore(path, "the root directory '/' is not allowed to be scanned.");
+    }
+    if path.contains('*') {
+        return ignore(path, "it contains '*'.");
+    }
+    let path_with_end = format!("{}/", path.trim_end_matches('/'));
+    let real = |path: &str| format!("{}/", get_real_path(path).to_string_lossy());
+    if let Some(above) = dirs.iter().find(|dir| is_same_or_ancestor(dir, path)) {
+        if !is_undo_dir && !fil_path_is_same_as(above, path) {
+            let reason = format!("it is a sub-directory of '{}", real(above));
+            ignore(path, &reason);
+        }
+        return;
+    }
+    dirs.retain(|dir| {
+        let is_below = fil_path_is_ancestor(path, dir);
+        if is_below {
+            let reason = format!("it is a sub-directory of '{path_with_end}");
+            ignore(dir, &reason);
+        }
+        !is_below
+    });
+    dirs.push(path_with_end);
+}
+
+/// `Fil_path::is_undo_tablespace_name`: `undo_001`, `undo001` and every `.ibu`
+fn is_undo_tablespace_name(name: &str) -> bool {
+    let number = name.strip_prefix("undo").map(|n| n.strip_prefix('_').unwrap_or(n));
+    number.is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()))
+        || (name.ends_with(".ibu") && name.len() > 4)
+}
+
+/// `Fil_system::get_tablespace_id`: `None` if the file is none that a tablespace can have
+fn get_tablespace_id(path: &Path) -> Option<space_id_t> {
+    let mut head = vec![0; UNIV_PAGE_SIZE_MIN];
+    File::open(path).and_then(|f| f.read_exact_at(&mut head, 0)).ok()?;
+    let id = page_get_space_id(&head);
+    (id != 0 && id == fsp_header_get_space_id(&head)).then_some(id)
+}
+
+pub(crate) static fil_system_global: Global<fil_system_t> = Global::new();
 
 #[inline]
 pub fn fil_system() -> &'static fil_system_t {
@@ -263,34 +334,40 @@ impl fil_system_t {
         &self.root
     }
 
-    /// `fil_set_scan_dirs`: before the first scan
-    pub fn set_dirs(&self, directories: Vec<String>, undo: &str) {
-        let _ = self.dirs.set((directories, undo.to_owned()));
+    /// `fil_set_scan_dirs`: where tablespaces are looked for, after the data directory, and where undo tablespaces are made
+    pub fn set_dirs(&self, directories: &[String], undo: &str) {
+        let mut dirs = vec!["./".to_owned()];
+        for dir in directories {
+            add_scan_dir(&mut dirs, dir, false);
+        }
+        let undo_is_unique = !dirs.iter().any(|dir| is_same_or_ancestor(dir, undo));
+        if undo_is_unique {
+            add_scan_dir(&mut dirs, undo, true);
+        }
+        let text = format!("Directories to scan '{}'", dirs.join(";"));
+        ib_log!(Information, ER_IB_MSG_378, &text);
+        let undo = undo.to_owned();
+        let _ = self.dirs.set(scan_dirs_t {
+            dirs,
+            undo,
+            undo_is_unique,
+        });
     }
 
     /// `MySQL_undo_path`
     pub fn undo_dir(&self) -> &str {
-        self.dirs.get().map_or("./", |d| &d.1)
+        self.dirs.get().map_or("./", |d| &d.undo)
     }
 
     /// The directory of undo tablespaces, if it is for nothing else (`MySQL_undo_path_is_unique`)
     pub fn undo_dir_if_unique(&self) -> Option<&str> {
-        let is_other = |dir: &&str| {
-            !crate::fil0path::fil_path_is_same_as(dir, self.undo_dir())
-                && !crate::fil0path::fil_path_is_ancestor(dir, self.undo_dir())
-        };
-        let others = self.dirs.get().into_iter().flat_map(|d| d.0.iter().map(String::as_str));
-        std::iter::once("./")
-            .chain(others)
-            .all(|dir| is_other(&dir))
-            .then(|| self.undo_dir())
+        self.dirs.get().filter(|d| d.undo_is_unique).map(|d| d.undo.as_str())
     }
 
     /// The directories where tablespaces are looked for
     pub fn scan_dirs(&self) -> Vec<&str> {
-        let more = self.dirs.get().into_iter();
-        let more = more.flat_map(|(dirs, undo)| dirs.iter().map(String::as_str).chain([undo.as_str()]));
-        std::iter::once("./").chain(more).collect()
+        let dirs = self.dirs.get().map(|d| d.dirs.iter().map(String::as_str).collect());
+        dirs.unwrap_or_else(|| vec!["./"])
     }
 
     /// `prepare_file_for_io`
@@ -325,48 +402,54 @@ impl fil_system_t {
         Ok(f)
     }
 
-    /// `Fil_system::scan`: the tablespace files below the data directory and the others that the server knows
-    pub fn scan(&self) -> io::Result<usize> {
-        let mut found = HashMap::new();
-        let mut seen = HashSet::new();
-        let mut dirs: Vec<PathBuf> = self.scan_dirs().into_iter().map(|d| self.path(d)).collect();
-        // The data directory comes last, so that its own names are relative.
-        dirs[0].clone_from(&self.root);
-        while let Some(dir) = dirs.pop() {
-            if !seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())) || !dir.is_dir() {
-                continue;
-            }
-            for e in std::fs::read_dir(&dir)?.flatten() {
-                let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
-                if e.file_type()?.is_dir() {
-                    if !name.starts_with(['#', '.']) {
-                        dirs.push(path);
-                    }
+    /// `Tablespace_dirs::scan`: the tablespace files below the directories. Two with the same number end the start.
+    pub fn scan(&self) -> DbResult<()> {
+        let mut found: HashMap<space_id_t, Vec<String>> = HashMap::new();
+        let mut n_checked = 0;
+        for root in self.scan_dirs() {
+            ib_log!(Information, ER_IB_MSG_379, &format!("Scanning '{root}'"));
+            let mut dirs = vec![root.to_owned()];
+            while let Some(dir) = dirs.pop() {
+                let Ok(entries) = std::fs::read_dir(self.path(&dir)) else {
+                    ib_log!(Information, ER_IB_MSG_784, &format!("Failed to walk directory '{dir}'"));
                     continue;
-                }
-                let in_undo_dir = crate::fil0path::fil_path_is_same_as(&dir.to_string_lossy(), self.undo_dir());
-                let is_undo = in_undo_dir && name.starts_with("undo_") && !name.contains('.');
-                if !(name.ends_with(".ibd") || name.ends_with(".ibu") || is_undo) {
-                    continue;
-                }
-                let mut head = vec![0; UNIV_PAGE_SIZE_MIN];
-                if File::open(&path)?.read_exact_at(&mut head, 0).is_err() {
-                    continue;
-                }
-                let id = page_get_space_id(&head);
-                if id == 0 || id != fsp_header_get_space_id(&head) {
-                    continue;
-                }
-                let name = match path.strip_prefix(&self.root) {
-                    Ok(rel) => format!("./{}", rel.display()),
-                    Err(_) => path.to_string_lossy().into_owned(),
                 };
-                found.insert(id, name);
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let path = format!("{}/{name}", dir.trim_end_matches('/'));
+                    if e.path().is_dir() {
+                        if !name.starts_with('.') {
+                            dirs.push(path);
+                        }
+                    } else if (name.ends_with(".ibd") && name.len() > 4) || is_undo_tablespace_name(&name) {
+                        n_checked += 1;
+                        if let Some(id) = get_tablespace_id(&e.path()) {
+                            found.entry(id).or_default().push(path);
+                        } else {
+                            let text = format!("Ignoring '{path}' invalid tablespace ID in the header");
+                            ib_log!(Information, ER_IB_MSG_374, &text);
+                        }
+                    }
+                }
             }
         }
-        let n = found.len();
-        *self.scanned.lock() = found;
-        Ok(n)
+        let text = format!("Completed space ID check of {n_checked} files.");
+        ib_log!(Information, ER_IB_MSG_383, &text);
+        let mut duplicates: Vec<_> = found.iter_mut().filter(|(_, paths)| paths.len() > 1).collect();
+        if !duplicates.is_empty() {
+            let text = "Multiple files found for the same tablespace ID:";
+            ib_log!(Error, ER_IB_MSG_384, text);
+            duplicates.sort_unstable_by_key(|(id, _)| **id);
+            for (id, paths) in duplicates {
+                paths.sort_unstable();
+                let text = format!("Tablespace ID: {id} = ['{}']\n", paths.join("', '"));
+                ib_log!(Error, ER_IB_MSG_377, &text);
+            }
+            return Err(dberr_t::DB_FAIL);
+        }
+        let first = |(id, mut paths): (space_id_t, Vec<String>)| Some((id, paths.pop()?));
+        *self.scanned.lock() = found.into_iter().filter_map(first).collect();
+        Ok(())
     }
 
     pub fn get_scanned_filename_by_space_id(&self, id: space_id_t) -> Option<String> {
@@ -433,6 +516,8 @@ pub fn fil_space_create(name: &str, id: space_id_t, flags: u32, purpose: fil_typ
             0
         }),
         last_extended: Mutex::new(None),
+        growth: OnceLock::new(),
+        is_full: AtomicBool::new(false),
         stop_new_ops: AtomicBool::new(false),
     });
     let mut m = fil_system().spaces.write();

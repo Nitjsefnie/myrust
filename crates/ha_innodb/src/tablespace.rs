@@ -16,7 +16,7 @@ use innodb::fil0fil::*;
 use innodb::fil0path::*;
 use innodb::fsp0fsp::*;
 use innodb::fsp0types::*;
-use innodb::srv0start::DICT_SPACE_NAME;
+use innodb::srv0start::*;
 use innodb::univ::*;
 use session::Thd;
 

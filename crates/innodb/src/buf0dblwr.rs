@@ -79,8 +79,9 @@ impl dblwr_t {
         }
     }
 
-    /// `dblwr::open`: opens the files in `dir`, or makes them.
+    /// `dblwr::open`: opens the files in `dir`, or makes them and the directory.
     pub fn open(dir: &Path) -> DbResult<Self> {
+        std::fs::create_dir_all(dir).map_err(|e| os_file_error(&e))?;
         let page_size = srv_page_size();
         let open = |id: usize| -> DbResult<File> {
             let path = dir.join(file_name(page_size, id));
@@ -174,6 +175,10 @@ impl Pages {
             }
         }
         Ok(Pages { pages })
+    }
+
+    pub fn has(&self, id: page_id_t) -> bool {
+        self.pages.contains_key(&id)
     }
 
     pub fn len(&self) -> usize {

@@ -10,15 +10,18 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*}
 
 use crate::db0err::*;
 use crate::fil0fil::*;
+use crate::fil0path::fil_path_is_same_as;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
 use crate::fut0lst::flst_get_len;
+use crate::ib_log;
 use crate::log0log::*;
 use crate::mtr0mtr::*;
 use crate::os0file::*;
 use crate::trx0rseg::*;
 use crate::trx0sys::*;
 use crate::univ::*;
+use errors::*;
 
 /// `innodb_undo_log_truncate`, `innodb_max_undo_log_size`, `innodb_rollback_segments`
 pub static srv_undo_log_truncate: AtomicBool = AtomicBool::new(true);
@@ -136,6 +139,11 @@ pub fn srv_undo_tablespace_create(id: space_id_t, name: &str, path: &str) -> DbR
         false,
     );
     let size = undo_initial_size_in_pages();
+    if srv_is_being_started.load(Relaxed) {
+        ib_log!(Information, ER_IB_MSG_1071, path);
+        let mib = (u64::from(size) * srv_page_size() as u64) >> 20;
+        ib_log!(Information, ER_IB_MSG_1072, path, mib);
+    }
     fil_create_tablespace(id, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
     let mut mtr = mtr_t::start();
     fsp_header_init(&mut mtr, id, size)?;
@@ -209,7 +217,37 @@ pub fn srv_undo_tablespaces_open() -> DbResult<Vec<(space_id_t, String)>> {
     }
     found.sort_unstable_by_key(|(id, _)| undo_id2num(*id));
     for (id, path) in &found {
-        fil_ibd_open(*id, &undo_default_name(undo_id2num(*id)), path)?;
+        let num = undo_id2num(*id);
+        let default = undo_default_path(num);
+        if !fil_path_is_same_as(&default, path) {
+            if usize::from(num) <= FSP_IMPLICIT_UNDO_TABLESPACES {
+                ib_log!(Information, ER_IB_MSG_1080, &default, path, u64::from(*id));
+                return Err(dberr_t::DB_WRONG_FILE_NAME);
+            }
+            if !path.ends_with(".ibu") {
+                ib_log!(Information, ER_IB_MSG_NOT_END_WITH_IBU, path);
+                return Err(dberr_t::DB_WRONG_FILE_NAME);
+            }
+        }
+        ib_log!(Information, ER_IB_MSG_USING_UNDO_SPACE, path);
+        fil_ibd_open(*id, &undo_default_name(num), path)?;
+    }
+    if !found.is_empty() {
+        ib_log!(Information, ER_IB_MSG_OPENED_N_UNDO_TS, found.len() as u64);
+    }
+    // `srv_undo_tablespaces_create`
+    let is_there = |num: &u8| found.iter().any(|(id, _)| undo_id2num(*id) == *num);
+    let missing: Vec<u8> = (1..=FSP_IMPLICIT_UNDO_TABLESPACES as u8)
+        .filter(|n| !is_there(n))
+        .collect();
+    for &num in &missing {
+        let (id, path) = (undo_next_space_id(num), undo_default_path(num));
+        srv_undo_tablespace_create(id, &undo_default_name(num), &path)?;
+        found.push((id, path));
+    }
+    if !missing.is_empty() {
+        ib_log!(Information, ER_IB_MSG_1090, missing.len() as u64);
+        found.sort_unstable_by_key(|(id, _)| undo_id2num(*id));
     }
     Ok(found)
 }

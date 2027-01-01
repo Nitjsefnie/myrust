@@ -46,6 +46,7 @@ pub mod fil0fil;
 pub mod fil0path;
 pub mod fil0types;
 pub mod fsp0fsp;
+pub mod fsp0sysspace;
 pub mod fsp0types;
 pub mod fut0lst;
 pub mod ibuf0ibuf;
@@ -97,3 +98,6 @@ pub mod trx0undo;
 pub mod univ;
 pub mod ut0crc32;
 pub mod ut0mem;
+pub mod ut0ut;
+
+pub use {error_log, errors};

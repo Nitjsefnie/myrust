@@ -4,11 +4,15 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::fil0fil::fil_system;
+use crate::fil0fil::{fil_system, fil_system_global};
 
 /// `Fil_path::get_real_path`: absolute, without links as far as the path exists; the rest is only cleaned.
-fn get_real_path(path: &str) -> PathBuf {
-    let full = std::path::absolute(fil_system().path(path)).unwrap_or_else(|_| path.into());
+pub fn get_real_path(path: &str) -> PathBuf {
+    // Before the start the server is in its data directory already.
+    let below_root = fil_system_global
+        .try_get()
+        .map_or_else(|| path.into(), |s| s.path(path));
+    let full = std::path::absolute(below_root).unwrap_or_else(|_| path.into());
     let mut rest = Vec::new();
     let mut known = full.as_path();
     let base = loop {
@@ -68,6 +72,16 @@ pub fn fil_path_dirname(path: &str) -> &str {
 pub fn fil_path_of_table(directory: &str, name: &str) -> String {
     let directory = fil_path_normalize(directory);
     format!("{}/{}.ibd", directory.trim_end_matches('/'), name)
+}
+
+/// `Fil_path::make`, of a file whose name is given whole: one with a directory stands for itself.
+pub fn fil_path_make(directory: &str, name: &str) -> String {
+    let directory = match directory {
+        _ if ["/", "./", "../"].iter().any(|start| name.starts_with(start)) => return fil_path_normalize(name),
+        "" => ".",
+        directory => directory.trim_end_matches('/'),
+    };
+    fil_path_normalize(&format!("{directory}/{name}"))
 }
 
 /// `Fil_path::normalize`

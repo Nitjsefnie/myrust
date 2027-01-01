@@ -20,8 +20,8 @@ use dd::{
     DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
     TablespaceFile,
 };
-use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_CANNOT_FIND_KEY_IN_KEYRING, ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError};
+use error_log::{ERROR_LEVEL, Logged, log_err};
+use errors::*;
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -32,8 +32,11 @@ use innodb::dict0persist::dict_persist_load;
 use innodb::dict0sdi::dict_sdi_set;
 use innodb::dict0stats::*;
 use innodb::fil0fil::*;
+use innodb::fil0path::*;
 use innodb::fsp0fsp::fsp_seg_inodes_per_page;
+use innodb::fsp0sysspace::sys_tablespace_auto_extend_increment;
 use innodb::fsp0types::*;
+use innodb::ib_log;
 use innodb::lock0lock::*;
 use innodb::row0mysql::row_rollback_on_timeout;
 use innodb::srv0start::*;
@@ -53,9 +56,78 @@ use std::sync::atomic::Ordering::Relaxed;
 
 pub(crate) const ENGINE_NAME: &str = "InnoDB";
 
-/// `innodb_init_params`: what the options say, for the data directory that is the current one
-pub fn innodb_init_params() -> srv_config_t {
+/// The directories of `innodb_init_params`, and `SysTablespace::parse_params`. The log has what is wrong.
+fn directory_params(cfg: &mut srv_config_t) -> Result<(), Logged> {
+    let wrong = |code: u32| {
+        ib_log!(Error, code);
+        Err(Logged)
+    };
+    let or_current = |dir: String| match dir.as_str() {
+        "" => "./".into(),
+        dir => fil_path_normalize(dir),
+    };
+    cfg.data_home = or_current(text_of(GLOBAL.innodb_data_home_dir.get()));
+    cfg.undo_dir = or_current(text_of(GLOBAL.innodb_undo_directory.get()));
+    cfg.log_group_home_dir = or_current(text_of(GLOBAL.innodb_log_group_home_dir.get()));
+    if fil_path_is_ancestor(&cfg.undo_dir, "./") {
+        return wrong(ER_INNODB_INVALID_INNODB_UNDO_DIRECTORY_LOCATION);
+    }
+    if let Some(dir) = GLOBAL.innodb_temp_tablespaces_dir.get() {
+        check_temp_dir(&String::from_utf8_lossy(&dir))?;
+    }
+    if cfg.log_group_home_dir.contains(';') {
+        return wrong(ER_INNODB_INVALID_LOG_GROUP_HOME_DIR);
+    }
+    if cfg.undo_dir.contains(';') {
+        return wrong(ER_INNODB_INVALID_INNODB_UNDO_DIRECTORY);
+    }
+    let page_size = GLOBAL.innodb_page_size.get();
+    if !srv_page_size_set(page_size as usize) {
+        ib_log!(Error, ER_INNODB_INVALID_PAGE_SIZE, page_size);
+        return Err(Logged);
+    }
+    cfg.data_file_path = text_of(GLOBAL.innodb_data_file_path.get());
+    cfg.temp_data_file_path = text_of(GLOBAL.innodb_temp_data_file_path.get());
+    cfg.sys_spaces().map(|_| ()).ok_or(Logged)
+}
+
+/// `innodb_temp_tablespaces_dir`.
+/// shortcut: nothing is written there yet; InnoDB's temporary tables lie in the shared tablespace until sessions have their own.
+fn check_temp_dir(dir: &str) -> Result<(), Logged> {
+    let (code, text) = if !std::path::Path::new(dir).is_dir() {
+        let text = format!("Invalid innodb_temp_tablespaces_dir: {dir}. Directory doesn't exist or not valid");
+        (ER_IB_ERR_TEMP_TABLESPACE_DIR_DOESNT_EXIST, text)
+    } else if dir.contains(';') {
+        let text = format!("Invalid innodb_temp_tablespaces dir: {dir}. Path cannot contain ;");
+        (ER_IB_ERR_TEMP_TABLESPACE_DIR_CONTAINS_SEMICOLON, text)
+    } else if fil_path_is_ancestor("./", dir) {
+        let text = format!(
+            "Invalid innodb_temp_tablespaces_dir={dir}. This path should not be a subdirectory of the datadir."
+        );
+        (ER_IB_ERR_TEMP_TABLESPACE_DIR_SUBDIR_OF_DATADIR, text)
+    } else {
+        return Ok(());
+    };
+    ib_log!(Error, code, &text);
+    Err(Logged)
+}
+
+/// `dblwr::dir`. A name alone gets a `#`, so that it can be no schema's.
+fn doublewrite_dir() -> String {
+    let dir = text_of(GLOBAL.innodb_doublewrite_dir.get());
+    match dir.as_str() {
+        "" => ".".into(),
+        dir if dir.starts_with(['#', '.', '/']) => dir.into(),
+        dir => format!("#{dir}"),
+    }
+}
+
+/// `innodb_init_params`: what the options say, for the data directory that is the current one. The page size is set.
+pub fn innodb_init_params(initialize: bool) -> Result<srv_config_t, Logged> {
     let mut cfg = srv_config_t::new(".");
+    directory_params(&mut cfg)?;
+    cfg.create_new_db = Some(initialize);
+    cfg.doublewrite_dir = doublewrite_dir();
     cfg.buffer_pool_size = GLOBAL.innodb_buffer_pool_size.get() as usize;
     cfg.redo_log_capacity = GLOBAL.innodb_redo_log_capacity.get();
     // OFF and `DETECT_ONLY` write no copies.
@@ -68,14 +140,18 @@ pub fn innodb_init_params() -> srv_config_t {
     });
     cfg.rollback_segments = GLOBAL.innodb_rollback_segments.get() as usize;
     let list = text_of(GLOBAL.innodb_directories.get());
-    let home = text_of(GLOBAL.innodb_data_home_dir.get());
-    let directories = list.split(';').chain([home.as_str()]);
+    let directories = std::iter::once(cfg.data_home.as_str()).chain(list.split(';'));
     let directories = directories.map(|d| d.trim_matches(['"', '\'']).trim());
     cfg.directories = directories.filter(|d| !d.is_empty()).map(str::to_owned).collect();
-    let undo_dir = text_of(GLOBAL.innodb_undo_directory.get());
-    if !undo_dir.is_empty() {
-        cfg.undo_dir = undo_dir;
-    }
+    let set_increment = || {
+        let increment = GLOBAL.innodb_autoextend_increment.get();
+        sys_tablespace_auto_extend_increment.store(increment as u32, Relaxed);
+    };
+    set_increment();
+    register_update("innodb_autoextend_increment_update", move |_, _, _| {
+        set_increment();
+        Ok(())
+    });
     srv_undo_log_truncate.store(GLOBAL.innodb_undo_log_truncate.get(), Relaxed);
     srv_max_undo_tablespace_size.store(GLOBAL.innodb_max_undo_log_size.get(), Relaxed);
     register_update("innodb_undo_update", |_, _, _| {
@@ -89,7 +165,7 @@ pub fn innodb_init_params() -> srv_config_t {
         let _ = undo_add_rsegs(GLOBAL.innodb_rollback_segments.get() as u32);
         Ok(())
     });
-    cfg
+    Ok(cfg)
 }
 
 /// What a session has in InnoDB: `innodb_session_t`
@@ -234,6 +310,10 @@ pub(crate) fn is_array(t: &DdTable, e: &dd::IndexElement) -> bool {
 impl InnobaseHton {
     /// `innobase_init`, `innobase_ddse_dict_init`: opens the files, or makes them, and applies the redo log.
     pub fn start(cfg: &srv_config_t) -> DbResult<Arc<InnobaseHton>> {
+        if cfg.doublewrite && cfg.doublewrite_dir != "." {
+            let text = format!("Using {} as doublewrite directory", cfg.doublewrite_dir);
+            ib_log!(Information, ER_IB_MSG_DBLWR_1325, &text);
+        }
         let srv = srv_start(cfg)?;
         Ok(Arc::new(InnobaseHton {
             srv: Mutex::new(Some(srv)),
@@ -491,7 +571,7 @@ impl InnobaseHton {
         (table_flags, autoextend_size): (u32, u64),
         t: &mut DdTable,
     ) -> Result<(), session::Reported> {
-        let mut ts = tablespace(space, name, path, dict_tf_to_fsp_flags(table_flags), "normal");
+        let mut ts = tablespace(space, name, &[path], dict_tf_to_fsp_flags(table_flags), "normal");
         ts.options.set("autoextend_size", autoextend_size);
         ts.files[0].se_private_data.set("id", space);
         let id = DictionaryClient::store(thd, Arc::new(ts))?;
@@ -568,15 +648,16 @@ fn open_tablespace(t: &Tablespace) {
 }
 
 /// `predefine_tablespace`, `dd_create_implicit_tablespace`: what the dictionary keeps of a tablespace
-fn tablespace(id: space_id_t, name: &str, file: &str, flags: u32, state: &str) -> Tablespace {
+fn tablespace(id: space_id_t, name: &str, files: &[&str], flags: u32, state: &str) -> Tablespace {
+    let file = |(n, name): (usize, &&str)| TablespaceFile {
+        ordinal_position: n as u32 + 1,
+        filename: (*name).into(),
+        ..Default::default()
+    };
     let mut ts = Tablespace {
         name: name.into(),
         engine: ENGINE_NAME.into(),
-        files: vec![TablespaceFile {
-            ordinal_position: 1,
-            filename: file.into(),
-            ..Default::default()
-        }],
+        files: files.iter().enumerate().map(file).collect(),
         ..Default::default()
     };
     ts.options.set("encryption", "N");
@@ -587,9 +668,11 @@ fn tablespace(id: space_id_t, name: &str, file: &str, flags: u32, state: &str) -
 /// The tablespaces that the engine makes itself: those that the dictionary needs first, and the others
 pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Tablespace>) {
     let flags = predefined_flags();
+    let (sys_space, tmp_space) = cfg.sys_spaces().expect("they have been parsed before the start");
+    let sys_files: Vec<&str> = sys_space.files.iter().map(|f| f.name.as_str()).collect();
     let first = vec![
-        tablespace(DICT_SPACE_ID, DICT_SPACE_NAME, DICT_SPACE_FILE, flags, "normal"),
-        tablespace(TRX_SYS_SPACE, "innodb_system", &cfg.data_files[0], flags, "normal"),
+        tablespace(DICT_SPACE_ID, DICT_SPACE_NAME, &[DICT_SPACE_FILE], flags, "normal"),
+        tablespace(TRX_SYS_SPACE, SYS_SPACE_NAME, &sys_files, flags, "normal"),
     ];
     let mut spaces: Vec<space_id_t> = fil_space_ids();
     spaces.retain(|&id| id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id));
@@ -602,13 +685,13 @@ pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Table
     let temporary = (
         SRV_TMP_SPACE_ID,
         "innodb_temporary".into(),
-        "./ibtmp1".into(),
+        tmp_space.files[0].path.clone(),
         1 << 12,
         "normal",
     );
     let later = std::iter::once(temporary).chain(undo);
     let later = later.map(|(id, name, file, flags, state)| {
-        let mut ts = tablespace(id, &name, &file, flags, state);
+        let mut ts = tablespace(id, &name, &[&file], flags, state);
         ts.options.set("autoextend_size", 0);
         ts.files[0].se_private_data.set("id", id);
         ts

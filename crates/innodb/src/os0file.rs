@@ -9,9 +9,12 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
 
 use crate::db0err::*;
+use crate::ib_log;
+use crate::ut0ut::srv_fatal_error;
+use errors::*;
 
 /// `innodb_flush_method`
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -65,6 +68,85 @@ pub fn os_file_error(e: &io::Error) -> dberr_t {
         Some(libc::ENOENT) => dberr_t::DB_CANNOT_OPEN_FILE,
         Some(libc::ENAMETOOLONG) => dberr_t::DB_TOO_LONG_PATH,
         _ => dberr_t::DB_IO_ERROR,
+    }
+}
+
+/// `srv_is_being_started`
+pub static srv_is_being_started: AtomicBool = AtomicBool::new(false);
+
+pub const OS_FILE_NOT_FOUND: i32 = 71;
+pub const OS_FILE_DISK_FULL: i32 = 72;
+pub const OS_FILE_ALREADY_EXISTS: i32 = 73;
+pub const OS_FILE_PATH_ERROR: i32 = 74;
+pub const OS_FILE_ACCESS_VIOLATION: i32 = 81;
+pub const OS_FILE_NAME_TOO_LONG: i32 = 82;
+pub const OS_FILE_TOO_MANY_OPENED: i32 = 83;
+pub const OS_FILE_ERROR_MAX: i32 = 100;
+
+/// `os_file_get_last_error`: InnoDB's number for an error, which the log explains.
+pub fn os_file_get_last_error(e: &io::Error, report_all_errors: bool) -> i32 {
+    let err = e.raw_os_error().unwrap_or(0);
+    if report_all_errors || (err != libc::ENOSPC && err != libc::EEXIST) {
+        let text = format!("Operating system error number {err} in a file operation.");
+        ib_log!(Error, ER_IB_MSG_767, &text);
+        match err {
+            libc::ENOENT => {
+                ib_log!(
+                    Error,
+                    ER_IB_MSG_768,
+                    "The error means the system cannot find the path specified."
+                );
+                if srv_is_being_started.load(Relaxed) {
+                    let text = "If you are installing InnoDB, remember that you must create directories yourself, InnoDB does not \
+                                create them.";
+                    ib_log!(Error, ER_IB_MSG_769, text);
+                }
+            }
+            libc::EACCES => {
+                let text = "The error means mysqld does not have the access rights to the directory.";
+                ib_log!(Error, ER_IB_MSG_770, text);
+            }
+            _ => {
+                let text = format!("Error number {err} means '{}'", error_log::my_strerror(e));
+                ib_log!(Error, ER_IB_MSG_771, &text);
+                let text = "Refer to your operating system documentation for operating system error code information.";
+                ib_log!(Information, ER_IB_MSG_772, text);
+            }
+        }
+    }
+    match err {
+        libc::ENOSPC => OS_FILE_DISK_FULL,
+        libc::ENOENT => OS_FILE_NOT_FOUND,
+        libc::EEXIST => OS_FILE_ALREADY_EXISTS,
+        libc::EXDEV | libc::ENOTDIR | libc::EISDIR => OS_FILE_PATH_ERROR,
+        libc::EACCES => OS_FILE_ACCESS_VIOLATION,
+        libc::ENAMETOOLONG => OS_FILE_NAME_TOO_LONG,
+        libc::EMFILE => OS_FILE_TOO_MANY_OPENED,
+        err => OS_FILE_ERROR_MAX + err,
+    }
+}
+
+/// `os_file_handle_error`, `os_file_handle_error_no_exit`: the log tells of an error; one that nothing foresees can end the server.
+pub fn os_file_handle_error(e: &io::Error, name: &str, operation: &str, should_exit: bool) {
+    match os_file_get_last_error(e, false) {
+        OS_FILE_DISK_FULL => {
+            let text = format!("Encountered a problem with file '{name}'");
+            ib_log!(Error, ER_IB_MSG_819, &text);
+            ib_log!(
+                Error,
+                ER_IB_MSG_820,
+                "Disk is full. Try to clean the disk to free space."
+            );
+        }
+        OS_FILE_PATH_ERROR | OS_FILE_ALREADY_EXISTS | OS_FILE_ACCESS_VIOLATION | OS_FILE_NAME_TOO_LONG => {}
+        err => {
+            let end = if should_exit { " Cannot continue operation" } else { "" };
+            let text = format!("File {name}: '{operation}' returned OS error {err}.{end}");
+            ib_log!(Error, ER_IB_MSG_821, &text);
+            if should_exit {
+                srv_fatal_error();
+            }
+        }
     }
 }
 

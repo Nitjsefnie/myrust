@@ -14,8 +14,10 @@ use std::time::Duration;
 use crate::db0err::*;
 use crate::fil0fil::*;
 use crate::fil0types::*;
+use crate::fsp0sysspace::sys_space_get_increment;
 use crate::fsp0types::*;
 use crate::fut0lst::*;
+use crate::ib_log;
 use crate::ibuf0ibuf::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
@@ -24,6 +26,7 @@ use crate::mtr0types::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
 use crate::univ::*;
+use errors::{ER_IB_MSG_415, ER_IB_MSG_416};
 
 pub const FSP_HEADER_OFFSET: usize = FIL_PAGE_DATA;
 pub const FSP_SPACE_ID: usize = 0;
@@ -58,8 +61,6 @@ pub const FSEG_FREE_LIST_LIMIT: u32 = 40;
 pub const FSEG_FREE_LIST_MAX_LEN: u32 = 4;
 /// `innodb_segment_reserve_factor`: free pages of a segment, for inserts at the hinted place
 pub const FSEG_RESERVE_PCT_DFLT: f64 = 12.50;
-/// `innodb_autoextend_increment`, for the system and the temporary tablespace
-pub const SRV_AUTO_EXTEND_INCREMENT_MIB: page_no_t = 64;
 
 pub const XDES_ID: usize = 0;
 pub const XDES_FLST_NODE: usize = 8;
@@ -408,13 +409,36 @@ pub fn fsp_get_pages_to_extend_ibd(page_size: page_size_t, size: page_no_t) -> p
     }
 }
 
+/// The last file of a system tablespace has a fixed size: the log tells it once.
+fn sys_space_is_full(space: &fil_space_t) {
+    if space.is_full.swap(true, Relaxed) {
+        return;
+    }
+    let (code, option) = match space.id {
+        TRX_SYS_SPACE => (ER_IB_MSG_415, "innodb_data_file_path"),
+        _ => (ER_IB_MSG_416, "innodb_temp_data_file_path"),
+    };
+    let name = space.name();
+    let text = format!(
+        "Tablespace {name} ran out of space. Please add another file or use 'autoextend' for the last file in setting {option}."
+    );
+    ib_log!(Error, code, &text);
+}
+
 /// False if the disk is full.
 fn fsp_try_extend_data_file(mtr: &mut mtr_t, space: &fil_space_t, header: ptr_t) -> bool {
     let mut size = mtr.read_4(header.at(FSP_SIZE));
     let page_size = page_size_t::from_flags(mtr.read_4(header.at(FSP_SPACE_FLAGS)));
     let pages = |bytes: u64| (bytes / page_size.physical as u64) as page_no_t;
     let increase = if space.id == TRX_SYS_SPACE || fsp_is_system_temporary(space.id) {
-        pages((SRV_AUTO_EXTEND_INCREMENT_MIB as u64) << 20)
+        match sys_space_get_increment(space) {
+            Some(0) => return false,
+            Some(increase) => increase,
+            None => {
+                sys_space_is_full(space);
+                return false;
+            }
+        }
     } else {
         let auto = pages(space.autoextend_size_in_bytes.load(Relaxed));
         let mut n = if auto > 0 {

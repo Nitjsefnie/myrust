@@ -9,15 +9,14 @@ use innodb::dict0mem::*;
 use innodb::fil0fil::*;
 use innodb::fil0path::*;
 use innodb::fsp0types::*;
+use innodb::srv0start::{SYS_SPACE_NAME, TEMP_SPACE_NAME};
 use innodb::univ::*;
 use session::{GLOBAL, Severity, Thd};
 
 use errors::*;
 
-/// `dict_sys_t::s_file_per_table_name`, `s_sys_space_name`, `s_temp_space_name`
+/// `dict_sys_t::s_file_per_table_name`
 pub(crate) const FILE_PER_TABLE_NAME: &str = "innodb_file_per_table";
-pub(crate) const SYS_SPACE_NAME: &str = "innodb_system";
-pub(crate) const TEMP_SPACE_NAME: &str = "innodb_temporary";
 
 /// `create_table_info_t`
 pub(crate) struct create_table_info_t<'a> {
