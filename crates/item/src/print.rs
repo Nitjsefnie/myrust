@@ -79,7 +79,7 @@ impl<'a> Printer<'a> {
     /// `append_identifier`
     pub fn identifier(&mut self, name: &[u8]) {
         // `require_quotes`
-        let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+        let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
         if self.quote_only_if_needed
             && !name.is_empty()
             && name[0] != b'$'
