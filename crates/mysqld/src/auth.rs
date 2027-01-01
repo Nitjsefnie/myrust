@@ -2,9 +2,8 @@
 // Ported from MySQL 9.7.4, sql/auth/sql_authentication.cc, sql/auth/sha2_password.cc, sql/sql_connect.cc
 // (thd_init_client_charset).
 
-//! The handshake, the login by `caching_sha2_password`, and what an account needs besides its password. Missing: TLS and the RSA exchange (so a
-//! password that is not in the cache passes on the Unix socket only), the login by other plugins, further factors, proxy users, resources
-//! of an account.
+//! The handshake, the login by `caching_sha2_password` and `sha256_password`, and what an account needs besides its password. Missing: the login
+//! by other plugins, further factors, proxy users, resources of an account.
 
 use crate::Server;
 use crate::connection::default_zlib;
@@ -179,8 +178,7 @@ fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) 
     if GLOBAL.offline_mode.get() && !admin {
         return Err(thd.my_error(ER_SERVER_OFFLINE_MODE, &[]));
     }
-    // Without TLS there is neither a cipher nor a certificate.
-    if user.require != auth::Require::None {
+    if !has_required_ssl(thd, &user.require) {
         let password_used = thd.security_ctx.password_used;
         return Err(login_failed_error(thd, password_used));
     }
@@ -208,7 +206,113 @@ fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) 
     Ok(())
 }
 
+/// `acl_check_ssl`
+fn has_required_ssl(thd: &Thd, require: &auth::Require) -> bool {
+    let ssl = thd.shared.ssl();
+    let peer = ssl.as_ref().and_then(|ssl| ssl.peer.as_ref());
+    match require {
+        auth::Require::None => true,
+        auth::Require::Ssl => ssl.is_some(),
+        auth::Require::X509 => peer.is_some(),
+        auth::Require::Specified {
+            cipher,
+            issuer,
+            subject,
+        } => {
+            let is = |wanted: &[u8], got: Option<&String>| {
+                wanted.is_empty() || got.is_some_and(|got| got.as_bytes() == wanted)
+            };
+            peer.is_some()
+                && is(cipher, ssl.as_ref().map(|ssl| &ssl.cipher))
+                && is(issuer, peer.map(|peer| &peer.0))
+                && is(subject, peer.map(|peer| &peer.1))
+        }
+    }
+}
+
 impl Handshake<'_> {
+    /// The client has asked for TLS with the start of its packet; the whole one comes inside.
+    fn start_tls(&mut self, packet: Vec<u8>) -> Result<Vec<u8>, Failed> {
+        let asks = packet
+            .get(..2)
+            .is_some_and(|short| u32::from(u16::from_le_bytes([short[0], short[1]])) & CLIENT_SSL != 0);
+        if !asks {
+            return Ok(packet);
+        }
+        let (Some(channel), Some(vio)) = (tls::channel_of(self.thd.is_admin_connection), self.protocol.net.end())
+        else {
+            return Err(self.handshake_error());
+        };
+        let Ok(vio) = tls::accept(vio, &channel) else {
+            return Err(self.handshake_error());
+        };
+        self.thd.shared.data().ssl = Some(vio.info());
+        self.protocol.net.set_vio(Box::new(vio));
+        self.read()
+    }
+
+    fn transport(&self) -> Option<VioType> {
+        self.protocol.net.vio().map(|vio| vio.vio_type())
+    }
+
+    /// A password that comes in plain text if the transport is secure, and with the key of the server if not.
+    fn read_password(
+        &mut self,
+        is_secure: bool,
+        mut answer: Vec<u8>,
+        scramble: &[u8],
+        keys: Option<&tls::RsaKeys>,
+        asks_for_key: u8,
+    ) -> Result<Option<Vec<u8>>, Failed> {
+        if !is_secure {
+            let Some(keys) = keys else {
+                return Ok(None);
+            };
+            if answer == [asks_for_key] {
+                self.write(&[&[1], &keys.public_pem[..]].concat())?;
+                answer = self.read()?;
+            }
+            let Some(text) = keys.decrypt(&answer, scramble) else {
+                return Ok(None);
+            };
+            answer = text;
+        }
+        if answer.pop_if(|last| *last == 0).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(answer))
+    }
+
+    /// `sha256_password_authenticate`
+    fn prove_sha256_password(&mut self, account: &AclUser, scramble: &[u8]) -> Result<(), Failed> {
+        const ASKS_FOR_KEY: u8 = 1;
+        warn_of_sha256_password();
+        let request = [&[254], SHA256_PASSWORD.as_bytes(), b"\0", scramble, b"\0"].concat();
+        self.write(&request)?;
+        let answer = self.read()?;
+        let is_empty = matches!(answer[..], [] | [0]);
+        self.thd.security_ctx.password_used = !is_empty;
+        let denied = Failed::Denied {
+            password_used: !is_empty,
+        };
+        if is_empty {
+            return if account.auth_string.is_empty() {
+                Ok(())
+            } else {
+                Err(denied)
+            };
+        }
+        // `my_vio_is_encrypted`: a socket is not, and the client sends the password there as over TCP.
+        let is_encrypted = self.transport() == Some(VioType::Ssl);
+        let keys = tls::sha256_rsa_keys();
+        let Some(password) = self.read_password(is_encrypted, answer, scramble, keys, ASKS_FOR_KEY)? else {
+            return Err(denied);
+        };
+        let both = [&account.auth_string, &account.second_auth_string];
+        let fits = both.iter().any(|text| !text.is_empty() && sha256_fits(text, &password));
+        if fits { Ok(()) } else { Err(denied) }
+    }
+
     fn handshake_error(&mut self) -> Failed {
         self.thd.my_error(ER_HANDSHAKE_ERROR, &[]).into()
     }
@@ -220,6 +324,7 @@ impl Handshake<'_> {
         };
         self.send_server_handshake_packet(&scramble)?;
         let packet = self.read()?;
+        let packet = self.start_tls(packet)?;
         let reply = self.parse_client_handshake_packet(&packet, &scramble)?;
         let password_used = !matches!(reply[..], [] | [0]);
         self.thd.security_ctx.password_used = password_used;
@@ -288,6 +393,11 @@ impl Handshake<'_> {
         let password_used = self.thd.security_ctx.password_used;
         let denied = Failed::Denied { password_used };
         if let Some(account) = account
+            && account.plugin == SHA256_PASSWORD.as_bytes()
+        {
+            return self.prove_sha256_password(account, scramble);
+        }
+        if let Some(account) = account
             && account.plugin != CACHING_SHA2.as_bytes()
         {
             let args = [(&account.plugin).into()];
@@ -307,15 +417,13 @@ impl Handshake<'_> {
         }
         self.write(&[1, PERFORM_FULL_AUTHENTICATION])?;
         let answer = self.read()?;
-        let secure = matches!(
-            self.protocol.net.vio().map(|v| v.vio_type()),
-            Some(VioType::Socket | VioType::Ssl)
-        );
-        // Over TCP the client asks for the RSA key now, which there is none of.
-        if !secure {
+        const ASKS_FOR_KEY: u8 = 2;
+        let is_secure = matches!(self.transport(), Some(VioType::Socket | VioType::Ssl));
+        let keys = tls::caching_sha2_rsa_keys();
+        let Some(password) = self.read_password(is_secure, answer, scramble, keys, ASKS_FOR_KEY)? else {
             return Err(denied);
-        }
-        let password = answer.strip_suffix(b"\0").unwrap_or(&answer);
+        };
+        let password = &password[..];
         let both = account.map_or([&b""[..]; 2], |a| [&a.auth_string, &a.second_auth_string]);
         let fits = |i: &usize| !both[*i].is_empty() && password_fits(both[*i], password);
         let (Some(which), Some(key)) = ((0..2).find(fits), key) else {
@@ -346,6 +454,9 @@ impl Handshake<'_> {
                 "zstd" => capabilities |= CLIENT_ZSTD_COMPRESSION_ALGORITHM,
                 _ => {}
             }
+        }
+        if tls::channel_of(self.thd.is_admin_connection).is_some() {
+            capabilities |= CLIENT_SSL | CLIENT_SSL_VERIFY_SERVER_CERT;
         }
         self.protocol.set_client_capabilities(capabilities);
         let mut packet = vec![PROTOCOL_VERSION];
@@ -397,8 +508,8 @@ impl Handshake<'_> {
     fn take_apart(&mut self, packet: &[u8]) -> Option<(u16, Vec<u8>, Vec<u8>, Option<u8>)> {
         let mut p = PacketReader::new(packet);
         let short = p.u16()?;
-        // A client from before 4.1 has no plugins, and none of MySQL's own is that old. TLS is not offered.
-        if u32::from(short) & CLIENT_PROTOCOL_41 == 0 || u32::from(short) & CLIENT_SSL != 0 {
+        // A client from before 4.1 has no plugins, and none of MySQL's own is that old.
+        if u32::from(short) & CLIENT_PROTOCOL_41 == 0 {
             return None;
         }
         let capabilities = u32::from(p.u16()?) << 16 | u32::from(short);

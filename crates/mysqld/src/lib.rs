@@ -16,7 +16,6 @@ pub mod my_getopt;
 mod my_path;
 pub mod options;
 mod performance_schema;
-mod rnd;
 mod sha2_password;
 pub mod socket_connection;
 mod sql_bootstrap;
@@ -295,6 +294,7 @@ fn start_and_serve(
     }
     if opt_initialize() {
         check_remaining(words).map_err(abort)?;
+        tls::init(true).map_err(abort)?;
         server.hooks.init_grant_tables(true).map_err(abort)?;
         set_persisted();
         bootstrap::process_bootstrap(server).map_err(abort)?;
@@ -307,6 +307,7 @@ fn start_and_serve(
     let pid_file = create_pid_file();
     check_remaining(words).and(pid_file).map_err(abort)?;
     let no_acl = OPT.skip_grant_tables.get();
+    tls::init(false).map_err(abort)?;
     server.hooks.init_grant_tables(no_acl).map_err(abort)?;
     set_persisted();
     bootstrap::process_bootstrap(server).map_err(abort)?;

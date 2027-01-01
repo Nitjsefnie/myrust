@@ -5,10 +5,11 @@
 //! `sha256_password`. And those that an account has proved once, in memory.
 
 use crate::crypt_genhash::{CRYPT_SALT_LENGTH, my_crypt_genhash, sha256};
-use crate::rnd::random_bytes;
 use auth::plugins::{Plugin, register, set_forget_password};
-use errors::ER_UNKNOWN_ERROR;
+use error_log::{WARNING_LEVEL, log_plugin_message};
+use errors::{ER_SERVER_WARN_DEPRECATED, ER_UNKNOWN_ERROR};
 use mysys::base64::base64_encode;
+use mysys::random_bytes;
 use protocol::mysql_com::SCRAMBLE_LENGTH;
 use session::{GLOBAL, Reported, Thd};
 use sha2::{Digest as _, Sha512};
@@ -187,7 +188,7 @@ static CACHING_SHA2_PASSWORD: Plugin = Plugin {
 };
 
 /// `sha256_password`: `$5$`, salt, `$`, digest, of 5000 rounds.
-fn sha256_fits(auth_string: &[u8], password: &[u8]) -> bool {
+pub fn sha256_fits(auth_string: &[u8], password: &[u8]) -> bool {
     if auth_string.is_empty() {
         return password.is_empty();
     }
@@ -201,10 +202,19 @@ fn sha256_fits(auth_string: &[u8], password: &[u8]) -> bool {
     is_same(&my_crypt_genhash(password, salt, 5000), digest)
 }
 
-static SHA256_PASSWORD: Plugin = Plugin {
-    name: "sha256_password",
+pub const SHA256_PASSWORD: &str = "sha256_password";
+
+/// Said whenever the plugin is asked
+pub fn warn_of_sha256_password() {
+    let args = [SHA256_PASSWORD.into(), CACHING_SHA2.into()];
+    log_plugin_message(WARNING_LEVEL, ER_SERVER_WARN_DEPRECATED, SHA256_PASSWORD, &args);
+}
+
+static SHA256_PASSWORD_PLUGIN: Plugin = Plugin {
+    name: SHA256_PASSWORD,
     is_password: has_right_length,
     generate_authentication_string: |thd, password| {
+        warn_of_sha256_password();
         if password.is_empty() {
             return Ok(Vec::new());
         }
@@ -222,7 +232,7 @@ static SHA256_PASSWORD: Plugin = Plugin {
 /// The program's own plugins.
 pub fn init() {
     register(&CACHING_SHA2_PASSWORD);
-    register(&SHA256_PASSWORD);
+    register(&SHA256_PASSWORD_PLUGIN);
     set_forget_password(forget_password);
 }
 

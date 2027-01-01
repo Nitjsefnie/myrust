@@ -125,6 +125,9 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
     SPECIFIED.lock().unwrap_or_else(|e| e.into_inner()).push(var.name);
     let text = argument.text().unwrap_or(b"");
     let shown = String::from_utf8_lossy(text).into_owned();
+    if var.name.starts_with("admin_ssl_") || var.name.starts_with("admin_tls_") {
+        session::sys_vars_hooks::ADMIN_TLS_CONFIGURED.store(true, Relaxed);
+    }
     match var.name {
         "ansi" => {
             let mut vars = global_system_variables_mut();
@@ -179,13 +182,6 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
                 "--master-retry-count",
                 "'CHANGE REPLICATION SOURCE TO SOURCE_RETRY_COUNT = <num>'",
             );
-        }
-        "tls_version" | "admin_tls_version" => {
-            let known = |v: &str| v.eq_ignore_ascii_case("TLSv1.2") || v.eq_ignore_ascii_case("TLSv1.3");
-            if !shown.is_empty() && !shown.trim_end_matches(',').split(',').all(known) {
-                log_err!(ERROR_LEVEL, ER_INVALID_TLS_VERSION, &shown);
-                return Err(Logged);
-            }
         }
         "version" => {
             println!("{}", server_version_line(&program_name(), GLOBAL.version.get()));

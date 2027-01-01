@@ -18,6 +18,27 @@ use session::thd_manager::THD_MANAGER;
 use session::{KilledState, Reported, Severity, Thd};
 use std::sync::OnceLock;
 
+/// `handle_reload_request` of ALTER INSTANCE RELOAD TLS, which the crate with the connections has
+pub static RELOAD_TLS: OnceLock<fn(&mut Thd, &[u8], bool) -> Result<(), Reported>> = OnceLock::new();
+
+/// ALTER INSTANCE RELOAD TLS [FOR CHANNEL x] [NO ROLLBACK ON ERROR]
+pub fn reload_tls(thd: &mut Thd, channel: &[u8], rollback_on_error: bool) -> Result<(), Reported> {
+    if ![&b"mysql_main"[..], b"mysql_admin"]
+        .iter()
+        .any(|known| channel.eq_ignore_ascii_case(known))
+    {
+        return Err(thd.my_error(ER_SYNTAX_ERROR, &[]));
+    }
+    if !thd.security_ctx.skip_grants && !thd.security_ctx.has_global_grant("CONNECTION_ADMIN") {
+        return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["CONNECTION_ADMIN".into()]));
+    }
+    if let Some(reload) = RELOAD_TLS.get() {
+        reload(thd, channel, rollback_on_error)?;
+    }
+    thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
 /// `kill_mysql`: the program ends the server.
 pub static KILL_MYSQL: OnceLock<fn()> = OnceLock::new();
 

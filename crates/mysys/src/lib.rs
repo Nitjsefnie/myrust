@@ -25,3 +25,10 @@ pub use checksum::my_checksum;
 pub use my_decimal::MyDecimal;
 pub use my_temporal::{DateVal, DatetimeVal, TimeVal};
 pub use my_time::{MysqlTime, TimestampType};
+
+/// `my_rand_buffer`
+pub fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    Ok(bytes)
+}

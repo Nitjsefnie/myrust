@@ -24,6 +24,7 @@ use errors::*;
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, RwLock};
 
 type Checked = Result<(), Refusal>;
@@ -1449,6 +1450,14 @@ pub fn text_of(value: crate::sys_str::SysStr) -> String {
     String::from_utf8_lossy(value.as_deref().unwrap_or(b"")).into_owned()
 }
 
+/// `opt_admin_ssl_configured`: an option for the TLS of administrators was given.
+pub static ADMIN_TLS_CONFIGURED: AtomicBool = AtomicBool::new(false);
+
+fn admin_tls_configured(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
+    ADMIN_TLS_CONFIGURED.store(true, Relaxed);
+    Ok(())
+}
+
 /// These keep a copy that nothing here has, or a value that is computed when it is asked for.
 fn nothing_to_do(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
     Ok(())
@@ -1456,6 +1465,7 @@ fn nothing_to_do(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
 
 fn builtin_update(name: &str) -> Option<UpdateFn> {
     Some(match name {
+        "admin_tls_configured" => admin_tls_configured,
         "fix_sql_mode" => fix_sql_mode,
         "fix_autocommit" => fix_autocommit,
         "fix_max_join_size" => fix_max_join_size,

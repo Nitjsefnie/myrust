@@ -161,6 +161,13 @@ pub fn log_message(level: LogLevel, code: u32, subsystem: &'static str, args: &[
     log_text(level, code, subsystem, errors::format(errors::text(code), args));
 }
 
+/// `LogPluginErr`
+pub fn log_plugin_message(level: LogLevel, code: u32, plugin: &str, args: &[Arg]) {
+    let text = errors::format(errors::text(code), args);
+    let text = [format!("Plugin {plugin} reported: '").as_bytes(), &text, b"'"].concat();
+    log_text(level, code, "Server", text);
+}
+
 /// `LogEvent().verbatim()`: a text of its own.
 pub fn log_text(level: LogLevel, code: u32, subsystem: &'static str, message: Vec<u8>) {
     // Dropped early, unless the setting may still change.

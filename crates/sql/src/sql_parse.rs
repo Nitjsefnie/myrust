@@ -23,7 +23,7 @@ use errors::{
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::EnumSpType;
-use parser::{ExplainFormatType, Explainable, Parsed, ParserOptions, PtExplain, PtShow, Statement};
+use parser::{AlterInstance, ExplainFormatType, Explainable, Parsed, ParserOptions, PtExplain, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
@@ -448,6 +448,10 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::LockTables(tables) => {
             transaction::commit_before_lock_tables(command.thd).and_then(|()| lock_tables::execute(command, tables))
         }
+        Statement::AlterInstance(AlterInstance::ReloadTls {
+            channel_name,
+            rollback_on_error,
+        }) => sql_reload::reload_tls(command.thd, &channel_name, rollback_on_error),
         Statement::LockInstance => global_read_lock::lock_instance(command.thd),
         Statement::UnlockInstance => global_read_lock::unlock_instance(command.thd),
         Statement::UnlockTables => {

@@ -68,6 +68,10 @@ impl ServerHooks for Hooks {
         let find = |id| dd::cache::dictionary().table_by_se_private_id("InnoDB", id);
         hton.dict_recover(&cfg, find).map_err(innodb_failed)?;
         sql::system_tables::init(initialize);
+        perfschema::register(
+            "tls_channel_status",
+            perfschema::StateTable::readonly(tls_channel_status),
+        );
         sql::rpl_source::init_gtid_state(initialize)
     }
 
@@ -111,7 +115,14 @@ impl ServerHooks for Hooks {
     }
 }
 
+/// `table_tls_channel_status`
+fn tls_channel_status(_: &mut session::Thd) -> Result<Vec<perfschema::Row>, session::Reported> {
+    let rows = tls::channel_status().into_iter();
+    Ok(rows.map(|row| row.map(perfschema::text).to_vec()).collect())
+}
+
 fn main() {
+    let _ = sql::sql_reload::RELOAD_TLS.set(tls::reload);
     let _ = sql::sql_reload::KILL_MYSQL.set(mysqld::connection::kill_mysql);
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {
