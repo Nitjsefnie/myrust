@@ -206,7 +206,7 @@ fn clust_by_modify(
 /// What the leaf alone was not enough for is `DB_FAIL`.
 pub(crate) fn leaf_result(r: DbResult<()>) -> DbResult<()> {
     match r {
-        Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW) => Err(dberr_t::DB_FAIL),
+        Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW | dberr_t::DB_ZIP_OVERFLOW) => Err(dberr_t::DB_FAIL),
         r => r,
     }
 }

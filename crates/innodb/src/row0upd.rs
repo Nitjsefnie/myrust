@@ -532,7 +532,10 @@ impl upd_node_t {
         }
         let (u, c) = (&mut self.update, &mut pcur.btr_cur);
         let r = btr_cur_optimistic_update(&mut mtr, flags, index, c, offsets, u, info, Some(trx), trx_id);
-        if !matches!(r, Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW)) {
+        if !matches!(
+            r,
+            Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW | dberr_t::DB_ZIP_OVERFLOW)
+        ) {
             return r;
         }
         mtr.restart();

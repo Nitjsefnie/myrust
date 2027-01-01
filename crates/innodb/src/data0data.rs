@@ -259,7 +259,8 @@ pub fn dtuple_convert_big_rec(
     };
     let local_len = local_prefix_len + BTR_EXTERN_FIELD_REF_SIZE;
     let mut vector = big_rec_t::default();
-    while page_rec_needs_ext(rec_get_converted_size(index, entry), index.table.is_comp()) {
+    let (comp, zip_size) = (index.table.is_comp(), index.table.zip_size());
+    while page_zip_rec_needs_ext(rec_get_converted_size(index, entry), comp, entry.fields.len(), zip_size) {
         let mut longest = None;
         for i in index.n_unique_in_tree()..entry.n_fields() {
             let f = &entry.fields[i];

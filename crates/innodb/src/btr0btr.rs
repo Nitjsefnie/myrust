@@ -26,6 +26,7 @@ use crate::mtr0mtr::*;
 use crate::mtr0types::*;
 use crate::page0cur::*;
 use crate::page0page::*;
+use crate::page0zip::*;
 use crate::rem0cmp::*;
 use crate::rem0rec::*;
 use crate::sync0rw::*;
@@ -36,7 +37,8 @@ use crate::ut0mem::*;
 
 /// `btr_page_reorganize_low`: writes the records anew in key order, without garbage. The caller moves its cursor by the
 /// record's number, and counts up the block's modify clock. Returns the page as it was.
-pub fn btr_page_reorganize_low(page: &mut [u8], index: &dict_index_t, log: &mut mlog_t) -> aligned_buf_t {
+/// `None` if the page has a compressed form that it does not fit any more; then it is as it was.
+pub fn btr_page_reorganize_low(page: &mut [u8], index: &dict_index_t, log: &mut mlog_t) -> Option<aligned_buf_t> {
     let temp = aligned_copy(page);
     let sizes = |p: &[u8]| (page_get_data_size(p), page_get_max_insert_size_after_reorganize(p, 1));
     let before = sizes(page);
@@ -51,8 +53,57 @@ pub fn btr_page_reorganize_low(page: &mut [u8], index: &dict_index_t, log: &mut 
     if index.is_sec_or_ibuf() && page_is_leaf(page) && !index.table.is_temporary() {
         page_set_max_trx_id(page, page_get_max_trx_id(&temp), none);
     }
-    mlog_open_and_write_index(log, page, index, MLOG_PAGE_REORGANIZE);
-    temp
+    if let Some(zip) = log.zip.clone() {
+        let level = page_zip_level.load(Relaxed) as u32;
+        if !page_zip_compress(&mut zip.lock(), page, index, level, log) {
+            page.copy_from_slice(&temp);
+            return None;
+        }
+    } else {
+        mlog_open_and_write_index(log, page, index, MLOG_PAGE_REORGANIZE);
+    }
+    Some(temp)
+}
+
+/// Moves the locks of a page whose records [`page_cur_tuple_insert`] has moved by a reorganization.
+pub fn btr_zip_move_locks(mtr: &mut mtr_t, b: block_t, index: &dict_index_t) {
+    let Some(zip) = mtr.zip(b) else { return };
+    let pairs = std::mem::take(&mut zip.lock().reorganized);
+    for [old, new] in &pairs {
+        mtr.modify_clock_inc(b);
+        if !index.table.is_intrinsic() {
+            lock_move_reorganized(mtr, b, old, new);
+        }
+    }
+}
+
+/// `page_cur_tuple_insert` with what it means for the block: after record `rec`, which moves along. `None` if there is no room.
+pub fn btr_page_cur_tuple_insert(
+    mtr: &mut mtr_t,
+    b: block_t,
+    rec: &mut usize,
+    index: &dict_index_t,
+    tuple: &dtuple_t,
+    buf: &mut Vec<u8>,
+    offsets: &mut Offsets,
+) -> Option<usize> {
+    if index.table.zip_ssize() == 0 {
+        if !page_has_room(mtr.page(b), index, rec_get_converted_size(index, tuple)) {
+            return None;
+        }
+        let (page, log) = mtr.page_mut(b);
+        return page_cur_tuple_insert(page, *rec, index, tuple, buf, offsets, log);
+    }
+    let before = mtr.change_mark(b);
+    let (page, log) = mtr.page_mut(b);
+    let pos = page_rec_get_n_recs_before(page, *rec);
+    let inserted = page_cur_tuple_insert(page, *rec, index, tuple, buf, offsets, log);
+    *rec = page_rec_get_nth(page, pos);
+    btr_zip_move_locks(mtr, b, index);
+    if inserted.is_none() {
+        mtr.unchanged_since(b, before);
+    }
+    inserted
 }
 
 /// `btr_set_min_rec_mark`: the first record of the leftmost page of a level is smaller than every key.
@@ -71,15 +122,20 @@ pub fn btr_set_min_rec_mark(page: &mut [u8], rec: usize, log: &mut mlog_t) {
 }
 
 /// `btr_page_reorganize`: the same for a page of a mini-transaction; `rec` goes with its record.
-pub fn btr_page_reorganize(mtr: &mut mtr_t, b: block_t, rec: &mut usize, index: &dict_index_t) {
+pub fn btr_page_reorganize(mtr: &mut mtr_t, b: block_t, rec: &mut usize, index: &dict_index_t) -> bool {
+    let before = mtr.change_mark(b);
     let (page, log) = mtr.page_mut(b);
     let pos = page_rec_get_n_recs_before(page, *rec);
-    let old = btr_page_reorganize_low(page, index, log);
+    let Some(old) = btr_page_reorganize_low(page, index, log) else {
+        mtr.unchanged_since(b, before);
+        return false;
+    };
     *rec = page_rec_get_nth(page, pos);
     mtr.modify_clock_inc(b);
     if !index.table.is_intrinsic() {
         lock_move_reorganize_page(mtr, b, &old);
     }
+    true
 }
 
 /// `btr_root_block_get`
@@ -107,20 +163,41 @@ fn btr_page_type(index: &dict_index_t) -> page_type_t {
     }
 }
 
+/// Writes bytes of the header into a page with a compressed form, and into that; false if it has none.
+fn write_zip_header(page: &mut [u8], at: usize, bytes: &[u8], log: &mut mlog_t) -> bool {
+    let Some(zip) = log.zip.clone() else { return false };
+    page[at..at + bytes.len()].copy_from_slice(bytes);
+    page_zip_write_header(&mut zip.lock(), page, at, bytes.len(), log);
+    true
+}
+
 pub fn btr_page_set_level(page: &mut [u8], level: usize, log: &mut mlog_t) {
+    if write_zip_header(page, PAGE_HEADER + PAGE_LEVEL, &(level as u16).to_be_bytes(), log) {
+        return;
+    }
     mlog_write_2(page, PAGE_HEADER + PAGE_LEVEL, level, log);
 }
 
 pub fn btr_page_set_index_id(page: &mut [u8], id: index_id_t, log: &mut mlog_t) {
+    if write_zip_header(page, PAGE_HEADER + PAGE_INDEX_ID, &id.to_be_bytes(), log) {
+        return;
+    }
     mlog_write_ull(page, PAGE_HEADER + PAGE_INDEX_ID, id, log);
 }
 
+fn set_link(mtr: &mut mtr_t, b: block_t, at: usize, page_no: page_no_t) {
+    let (page, log) = mtr.page_mut(b);
+    if !write_zip_header(page, at, &page_no.to_be_bytes(), log) {
+        mlog_write_4(page, at, page_no, log);
+    }
+}
+
 pub(crate) fn btr_page_set_next(mtr: &mut mtr_t, b: block_t, next: page_no_t) {
-    mtr.write_4(ptr_t::new(b, FIL_PAGE_NEXT), next);
+    set_link(mtr, b, FIL_PAGE_NEXT, next);
 }
 
 pub(crate) fn btr_page_set_prev(mtr: &mut mtr_t, b: block_t, prev: page_no_t) {
-    mtr.write_4(ptr_t::new(b, FIL_PAGE_PREV), prev);
+    set_link(mtr, b, FIL_PAGE_PREV, prev);
 }
 
 /// `btr_page_create`
@@ -136,8 +213,12 @@ pub fn btr_page_create(mtr: &mut mtr_t, b: block_t, index: &dict_index_t, level:
 /// `btr_page_empty`
 fn btr_page_empty(mtr: &mut mtr_t, b: block_t, index: &dict_index_t, level: usize) {
     let (page, log) = mtr.page_mut(b);
-    page_create(page, index.table.is_comp(), btr_page_type(index), log);
-    btr_page_set_level(page, level, log);
+    if let Some(zip) = log.zip.clone() {
+        page_create_zip(page, &mut zip.lock(), index, level, 0, btr_page_type(index), log);
+    } else {
+        page_create(page, index.table.is_comp(), btr_page_type(index), log);
+        btr_page_set_level(page, level, log);
+    }
     mtr.modify_clock_inc(b);
 }
 
@@ -223,6 +304,11 @@ pub(crate) fn btr_node_ptr_set_child_page_no(
     let mut offsets = Offsets::new();
     cursor.get_offsets(mtr, index, &mut offsets);
     let (o, _) = offsets.nth_low(offsets.n_fields() - 1);
+    if let Some(zip) = mtr.zip(cursor.block) {
+        let (page, log) = mtr.page_mut(cursor.block);
+        let size = offsets.data_size();
+        return page_zip_write_node_ptr(&mut zip.lock(), page, cursor.rec, size, page_no, log);
+    }
     mtr.write_4(ptr_t::new(cursor.block, cursor.rec + o), page_no);
 }
 
@@ -267,13 +353,14 @@ const BTR_FREED_INDEX_ID: index_id_t = 0;
 const IBUF_HEADER: usize = PAGE_DATA;
 const IBUF_TREE_SEG_HEADER: usize = 0;
 
-/// `btr_create`: a tree of one empty page. Returns the number of the root page.
+/// `btr_create`: a tree of one empty page. `index`: in a compressed tablespace what the index will be. Returns the number of the root page.
 pub fn btr_create(
     mtr: &mut mtr_t,
     typ: u32,
     space: space_id_t,
     index_id: index_id_t,
     comp: bool,
+    index: Option<&dict_index_t>,
 ) -> DbResult<page_no_t> {
     let b = if typ & DICT_IBUF != 0 {
         let header = fseg_create_general(mtr, space, None, IBUF_HEADER + IBUF_TREE_SEG_HEADER, false)?;
@@ -301,8 +388,14 @@ pub fn btr_create(
         FIL_PAGE_INDEX
     };
     let (page, log) = mtr.page_mut(b);
-    page_create(page, comp, page_type, log);
-    btr_page_set_level(page, 0, log);
+    match (log.zip.clone(), index) {
+        (Some(zip), Some(index)) => page_create_zip(page, &mut zip.lock(), index, 0, 0, page_type, log),
+        (Some(_), None) => return Err(dberr_t::DB_UNSUPPORTED),
+        (None, _) => {
+            page_create(page, comp, page_type, log);
+            btr_page_set_level(page, 0, log);
+        }
+    }
     btr_page_set_index_id(page, index_id, log);
     btr_page_set_next(mtr, b, FIL_NULL);
     btr_page_set_prev(mtr, b, FIL_NULL);
@@ -390,7 +483,10 @@ pub fn btr_root_raise_and_insert(
     btr_page_set_next(mtr, new, FIL_NULL);
     btr_page_set_prev(mtr, new, FIL_NULL);
     let infimum = page_get_infimum_offset(mtr.page(root));
-    btr_copy_rec_list_end(mtr, new, root, infimum, index);
+    if btr_copy_rec_list_end(mtr, new, root, infimum, index).is_none() {
+        btr_zip_copy_recs(mtr, new, root, index);
+        lock_move_rec_list_end(mtr, new, root, infimum);
+    }
     if !index.table.is_intrinsic() {
         lock_update_root_raise(mtr, new, root);
     }
@@ -411,17 +507,9 @@ pub fn btr_root_raise_and_insert(
     btr_page_empty(mtr, root, index, level + 1);
     btr_page_set_next(mtr, root, FIL_NULL);
     btr_page_set_prev(mtr, root, FIL_NULL);
-    let (page, log) = mtr.page_mut(root);
-    page_cur_tuple_insert(
-        page,
-        page_get_infimum_offset(page),
-        index,
-        &node_ptr,
-        &mut Vec::new(),
-        offsets,
-        log,
-    )
-    .expect("room in an empty page");
+    let mut first = page_get_infimum_offset(mtr.page(root));
+    btr_page_cur_tuple_insert(mtr, root, &mut first, index, &node_ptr, &mut Vec::new(), offsets)
+        .expect("room in an empty page");
     if !index.is_clustered() && !index.table.is_temporary() && level == 0 {
         ibuf_reset_free_bits(mtr.id(new))?;
     }
@@ -463,7 +551,10 @@ pub fn btr_page_get_split_rec_to_right(page: &[u8], insert_point: usize) -> Opti
 /// `btr_page_get_split_rec`: where the halves are about equal, with the new record. `None`: it begins the right half.
 fn btr_page_get_split_rec(page: &[u8], index: &dict_index_t, ins_rec: usize, tuple: &dtuple_t) -> Option<usize> {
     let insert_size = rec_get_converted_size(index, tuple);
-    let free_space = page_get_free_space_of_empty(page.len(), page_is_comp(page));
+    let mut free_space = page_get_free_space_of_empty(page.len(), page_is_comp(page));
+    if index.table.zip_size() != 0 {
+        free_space = free_space.min(page_zip_empty_size(index.n_fields, index.table.zip_size()));
+    }
     let total_data = page_get_data_size(page) + insert_size;
     let total_space = total_data + page_dir_calc_reserved_space(page_get_n_recs(page) + 1);
     let (mut n, mut incl_data) = (0, 0);
@@ -541,25 +632,62 @@ fn btr_page_insert_fits(
 }
 
 /// `page_copy_rec_list_end` with the locks; returns the first record of the new page before (`orig_succ`).
-fn btr_copy_rec_list_end(mtr: &mut mtr_t, new: block_t, b: block_t, rec: usize, index: &dict_index_t) -> usize {
+/// `None` if the compressed form of the page has no room; nothing is changed then.
+fn btr_copy_rec_list_end(mtr: &mut mtr_t, new: block_t, b: block_t, rec: usize, index: &dict_index_t) -> Option<usize> {
+    let before = mtr.change_mark(new);
     let (page, new_page, log) = mtr.pages(b, new);
     let orig_succ = page_rec_get_next(new_page, page_get_infimum_offset(new_page));
-    page_copy_rec_list_end(new_page, page, rec, index, log);
+    let pos = page_rec_get_n_recs_before(new_page, orig_succ);
+    let n_before = page_get_n_recs(new_page);
+    let done = page_copy_rec_list_end(new_page, page, rec, index, log);
+    let n_moved = page_get_n_recs(new_page) - n_before;
+    let orig_succ = if log.zip.is_some() && done {
+        page_rec_get_nth(new_page, pos + n_moved)
+    } else {
+        orig_succ
+    };
+    if !done {
+        mtr.unchanged_since(new, before);
+        return None;
+    }
+    btr_zip_move_locks(mtr, new, index);
     if !index.table.is_intrinsic() {
         lock_move_rec_list_end(mtr, new, b, rec);
     }
-    orig_succ
+    Some(orig_succ)
+}
+
+/// `page_zip_copy_recs`: all records of page `b`, byte for byte, when they cannot be compressed in another way
+fn btr_zip_copy_recs(mtr: &mut mtr_t, new: block_t, b: block_t, index: &dict_index_t) {
+    let src = mtr
+        .zip(b)
+        .expect("only a compressed page has no room for what it should have");
+    let (page, new_page, log) = mtr.pages(b, new);
+    let zip = log.zip.clone().expect("both are compressed");
+    page_zip_copy_recs(&mut zip.lock(), new_page, &src.lock(), page, index, log);
 }
 
 /// `page_copy_rec_list_start` with the locks; returns the last record of the new page before (`orig_pred`).
-fn btr_copy_rec_list_start(mtr: &mut mtr_t, new: block_t, b: block_t, rec: usize, index: &dict_index_t) -> usize {
+fn btr_copy_rec_list_start(
+    mtr: &mut mtr_t,
+    new: block_t,
+    b: block_t,
+    rec: usize,
+    index: &dict_index_t,
+) -> Option<usize> {
+    let before = mtr.change_mark(new);
     let (page, new_page, log) = mtr.pages(b, new);
-    let orig_pred = page_rec_get_prev(new_page, page_get_supremum_offset(new_page));
-    page_copy_rec_list_start(new_page, page, rec, index, log);
+    let n_before = page_get_n_recs(new_page);
+    if !page_copy_rec_list_start(new_page, page, rec, index, log) {
+        mtr.unchanged_since(new, before);
+        return None;
+    }
+    let orig_pred = page_rec_get_nth(new_page, n_before);
+    btr_zip_move_locks(mtr, new, index);
     if !index.table.is_intrinsic() {
         lock_move_rec_list_start(mtr, new, b, rec, orig_pred);
     }
-    orig_pred
+    Some(orig_pred)
 }
 
 /// `btr_attach_half_pages`: `new` becomes a neighbour of `b` on its level, and gets a pointer above. `upper_ptr` is the
@@ -636,17 +764,18 @@ fn btr_insert_into_right_sibling(
     let mut father = btr_page_get_father(mtr, index, next)?;
     let page = mtr.page(next);
     let (leaf, level) = (page_is_leaf(page), page_get_level(page));
-    let after = page_cur_search(page, index, tuple, PAGE_CUR_LE);
+    let mut after = page_cur_search(page, index, tuple, PAGE_CUR_LE);
     let max_size = page_get_max_insert_size_after_reorganize(page, 1);
     if !index.table.is_intrinsic() {
         lock_update_split_point(mtr, next, b);
     }
-    let size = rec_get_converted_size(index, tuple);
-    if !page_has_room(mtr.page(next), index, size) {
+    let inserted = btr_page_cur_tuple_insert(mtr, next, &mut after, index, tuple, &mut Vec::new(), offsets);
+    let Some(rec) = inserted else {
+        if leaf && index.table.zip_ssize() != 0 && !index.is_clustered() && !index.table.is_temporary() {
+            ibuf_reset_free_bits(mtr.id(next))?;
+        }
         return Ok(None);
-    }
-    let (page, log) = mtr.page_mut(next);
-    let rec = page_cur_tuple_insert(page, after, index, tuple, &mut Vec::new(), offsets, log).expect("there is room");
+    };
     (cursor.block, cursor.rec) = (next, after);
     // The record is the first of its page now: the pointer to the page has to be its key.
     if !btr_cur_pessimistic_delete(mtr, true, index, &mut father, BTR_CREATE_FLAG, false)? {
@@ -655,7 +784,11 @@ fn btr_insert_into_right_sibling(
     let node_ptr = dict_index_build_node_ptr(index, mtr.page(next), rec, next_no, level);
     btr_insert_on_non_leaf_level(mtr, index, level + 1, node_ptr)?;
     if leaf && !index.is_clustered() && !index.table.is_temporary() {
-        ibuf_update_free_bits_if_full(mtr, next, max_size, offsets.size() + PAGE_DIR_SLOT_SIZE)?;
+        if index.table.zip_ssize() != 0 {
+            ibuf_update_free_bits_zip(mtr, next)?;
+        } else {
+            ibuf_update_free_bits_if_full(mtr, next, max_size, offsets.size() + PAGE_DIR_SLOT_SIZE)?;
+        }
     }
     Ok(Some(rec))
 }
@@ -689,8 +822,9 @@ pub fn btr_page_split_and_insert(
         let level = page_get_level(page);
         let mut insert_left = false;
         let (mut direction, mut hint) = (FSP_UP, page_no + 1);
+        let zip = index.table.zip_ssize() != 0;
         // 1. Where to split. `None`: at the new record, which goes left if `insert_left`.
-        let split_rec = if n_iterations > 0 {
+        let mut split_rec = if n_iterations > 0 {
             let r = btr_page_get_split_rec(page, index, cursor.rec, tuple);
             insert_left = r.is_none() && btr_page_tuple_smaller(page, index, tuple);
             r
@@ -717,12 +851,15 @@ pub fn btr_page_split_and_insert(
             mtr.id(new).page_no
         };
         let first_rec = |r| dict_index_build_node_ptr(index, page, r, upper_no, level);
-        let (upper_ptr, move_limit) = match split_rec {
-            Some(s) => {
-                rec_get_offsets(page, s, index, offsets, tuple.n_fields_cmp);
-                insert_left = cmp_dtuple_rec(tuple, page, s, index, offsets).is_lt();
-                (first_rec(s), s)
+        if let Some(s) = split_rec {
+            rec_get_offsets(page, s, index, offsets, tuple.n_fields_cmp);
+            insert_left = cmp_dtuple_rec(tuple, page, s, index, offsets).is_lt();
+            if !insert_left && zip && n_iterations > 0 {
+                split_rec = None;
             }
+        }
+        let (upper_ptr, move_limit) = match split_rec {
+            Some(s) => (first_rec(s), s),
             None if insert_left => (
                 first_rec(page_rec_get_next(page, page_get_infimum_offset(page))),
                 page_rec_get_next(page, cursor.rec),
@@ -738,13 +875,20 @@ pub fn btr_page_split_and_insert(
         };
         // 4. The levels above and the neighbours
         btr_attach_half_pages(mtr, index, b, upper_ptr, new, direction)?;
-        if level == 0 && locks && btr_page_insert_fits(mtr.page(b), index, cursor.rec, split_rec, tuple) {
+        if level == 0 && locks && !zip && btr_page_insert_fits(mtr.page(b), index, cursor.rec, split_rec, tuple) {
             // Nothing above changes any more.
             mtr.release_index_lock(index);
         }
         // 5. The records
         let (left, right) = if direction == FSP_DOWN {
-            btr_copy_rec_list_start(mtr, new, b, move_limit, index);
+            if btr_copy_rec_list_start(mtr, new, b, move_limit, index).is_none() {
+                btr_zip_copy_recs(mtr, new, b, index);
+                let (page, log) = mtr.page_mut(new);
+                page_delete_rec_list_end(page, move_limit, index, false, log);
+                if locks {
+                    lock_move_rec_list_start(mtr, new, b, move_limit, PAGE_NEW_INFIMUM);
+                }
+            }
             let (page, log) = mtr.page_mut(b);
             page_delete_rec_list_start(page, move_limit, index, false, log);
             if locks {
@@ -752,7 +896,14 @@ pub fn btr_page_split_and_insert(
             }
             (new, b)
         } else {
-            btr_copy_rec_list_end(mtr, new, b, move_limit, index);
+            if btr_copy_rec_list_end(mtr, new, b, move_limit, index).is_none() {
+                btr_zip_copy_recs(mtr, new, b, index);
+                let (page, log) = mtr.page_mut(new);
+                page_delete_rec_list_start(page, move_limit, index, false, log);
+                if locks {
+                    lock_move_rec_list_end(mtr, new, b, move_limit);
+                }
+            }
             let (page, log) = mtr.page_mut(b);
             page_delete_rec_list_end(page, move_limit, index, false, log);
             if locks {
@@ -764,18 +915,16 @@ pub fn btr_page_split_and_insert(
         // 6. The new one
         cursor.block = if insert_left { left } else { right };
         cursor.rec = page_cur_search(mtr.page(cursor.block), index, tuple, PAGE_CUR_LE);
-        let size = rec_get_converted_size(index, tuple);
         for reorganized in [false, true] {
-            if reorganized {
-                btr_page_reorganize(mtr, cursor.block, &mut cursor.rec, index);
+            if reorganized && (zip || !btr_page_reorganize(mtr, cursor.block, &mut cursor.rec, index)) {
+                break;
             }
-            if page_has_room(mtr.page(cursor.block), index, size) {
-                let (page, log) = mtr.page_mut(cursor.block);
-                let rec = page_cur_tuple_insert(page, cursor.rec, index, tuple, &mut Vec::new(), offsets, log);
+            let (b, buf) = (cursor.block, &mut Vec::new());
+            if let Some(rec) = btr_page_cur_tuple_insert(mtr, b, &mut cursor.rec, index, tuple, buf, offsets) {
                 if sec && level == 0 {
                     ibuf_update_free_bits_for_two_pages_low(mtr, left, right)?;
                 }
-                return Ok(rec.expect("there is room"));
+                return Ok(rec);
             }
         }
         if sec && level == 0 {
@@ -850,7 +999,10 @@ fn btr_lift_page_up(mtr: &mut mtr_t, index: &dict_index_t, orig: block_t) -> DbR
     }
     btr_page_empty(mtr, father, index, page_level);
     let infimum = page_get_infimum_offset(mtr.page(b));
-    btr_copy_rec_list_end(mtr, father, b, infimum, index);
+    if btr_copy_rec_list_end(mtr, father, b, infimum, index).is_none() {
+        btr_zip_copy_recs(mtr, father, b, index);
+        lock_move_rec_list_end(mtr, father, b, infimum);
+    }
     if !index.table.is_intrinsic() {
         lock_update_copy_and_discard(mtr, father, b);
     }
@@ -885,9 +1037,17 @@ pub(crate) fn btr_can_merge_with_page(
     if data_size > page_get_max_insert_size_after_reorganize(mpage, n_recs) {
         return Ok(None);
     }
+    if index.table.zip_ssize() != 0
+        && page_is_leaf(mpage)
+        && page_get_data_size(mpage) + data_size >= dict_index_zip_pad_optimal_page_size(index)
+    {
+        return Ok(None);
+    }
     if data_size > page_get_max_insert_size(mpage, n_recs) {
         let mut rec = page_get_infimum_offset(mpage);
-        btr_page_reorganize(mtr, m, &mut rec, index);
+        if !btr_page_reorganize(mtr, m, &mut rec, index) {
+            return Ok(None);
+        }
         if data_size > page_get_max_insert_size(mtr.page(m), n_recs) {
             return Ok(None);
         }
@@ -923,7 +1083,9 @@ pub fn btr_compress(mtr: &mut mtr_t, index: &dict_index_t, cursor: &mut btr_cur_
             }
         } else if let Some(m) = btr_can_merge_with_page(mtr, index, b, left_no)? {
             let supremum = page_get_supremum_offset(mtr.page(b));
-            let orig_pred = btr_copy_rec_list_start(mtr, m, b, supremum, index);
+            let Some(orig_pred) = btr_copy_rec_list_start(mtr, m, b, supremum, index) else {
+                return Ok(false);
+            };
             btr_level_list_remove(mtr, index, b)?;
             btr_node_ptr_delete(mtr, index, b)?;
             if locks {
@@ -936,7 +1098,9 @@ pub fn btr_compress(mtr: &mut mtr_t, index: &dict_index_t, cursor: &mut btr_cur_
         } else if let Some(m) = btr_can_merge_with_page(mtr, index, b, right_no)? {
             let mut cursor2 = btr_page_get_father(mtr, index, m)?;
             let infimum = page_get_infimum_offset(mtr.page(b));
-            let orig_succ = btr_copy_rec_list_end(mtr, m, b, infimum, index);
+            let Some(orig_succ) = btr_copy_rec_list_end(mtr, m, b, infimum, index) else {
+                return Ok(false);
+            };
             btr_level_list_remove(mtr, index, b)?;
             // The pointer of the page that goes is that of the joined one; the other one's goes.
             btr_node_ptr_set_child_page_no(mtr, index, &father, right_no);

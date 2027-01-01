@@ -15,6 +15,7 @@
 #![allow(unsafe_code)]
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::time::Instant;
 
@@ -26,6 +27,7 @@ use crate::db0err::*;
 use crate::fil0fil::*;
 use crate::fil0types::*;
 use crate::mach0data::*;
+use crate::page0zip::*;
 use crate::srv0srv::*;
 use crate::sync0debug::*;
 use crate::sync0rw::*;
@@ -67,6 +69,9 @@ pub struct buf_block_t {
     pub(crate) access_time: AtomicU32,
     pub(crate) freed_page_clock: AtomicU32,
     hash: AtomicU32,
+    /// The compressed page, if the tablespace has such pages; `has_zip` says it without the mutex.
+    zip: parking_lot::Mutex<Option<zip_ref>>,
+    has_zip: AtomicBool,
     /// Next and previous in the LRU list, guarded by its mutex
     pub(crate) LRU: [AtomicU32; 2],
     /// Next and previous in the flush list, guarded by its mutex
@@ -94,6 +99,8 @@ impl buf_block_t {
             access_time: zero(),
             freed_page_clock: zero(),
             hash: zero(),
+            zip: parking_lot::Mutex::new(None),
+            has_zip: AtomicBool::new(false),
             LRU: [zero(), zero()],
             flush: [zero(), zero()],
         }
@@ -264,6 +271,9 @@ impl buf_pool_t {
     /// `buf_block_free`: `block` is in no list and nobody else knows of it.
     pub(crate) fn block_free(&self, block: &buf_block_t) {
         block.state.store(BUF_BLOCK_NOT_USED, Release);
+        if block.has_zip.swap(false, Relaxed) {
+            *block.zip.lock() = None;
+        }
         self.free_list.enter().push(block.no);
     }
 
@@ -439,6 +449,11 @@ impl buf_pool_t {
     /// there already.
     fn page_init(&'static self, id: page_id_t, io_fix: u8) -> Option<&'static buf_block_t> {
         let block = self.get_free_block();
+        let zip_size = fil_space_get(id.space).map_or(0, |s| s.zip_size());
+        if zip_size != 0 {
+            *block.zip.lock() = Some(Arc::new(parking_lot::Mutex::new(page_zip_des_t::new(zip_size))));
+            block.has_zip.store(true, Relaxed);
+        }
         let mut LRU = self.LRU.enter();
         let lock = self.hash_lock(id);
         lock.x_lock();
@@ -471,7 +486,10 @@ impl buf_pool_t {
         // SAFETY: this thread has X on the block since it left the free list, and no guard gives the frame out before
         // the latch is free.
         let frame = unsafe { std::slice::from_raw_parts_mut(self.frame_ptr(block.no), self.page_size) };
-        let r = fil_io_read(id, frame).and_then(|()| buf_page_check(frame, id));
+        let r = match &*block.zip.lock() {
+            Some(zip) => buf_read_zip(&mut zip.lock(), frame, id),
+            None => fil_io_read(id, frame).and_then(|()| buf_page_check(frame, id)),
+        };
         self.stat.n_pages_read.fetch_add(1, Relaxed);
         if r.is_ok() {
             block
@@ -525,6 +543,28 @@ impl buf_pool_t {
         g.modified = false;
         Ok(g)
     }
+}
+
+/// `buf_zip_decompress`: reads a page of a compressed table and makes the page in memory from it.
+fn buf_read_zip(zip: &mut page_zip_des_t, frame: &mut [u8], id: page_id_t) -> DbResult<()> {
+    let mut data = aligned_buf_t::new(zip.size());
+    fil_io_read(id, &mut data)?;
+    if !page_zip_verify_checksum(&data) {
+        return Err(dberr_t::DB_CORRUPTION);
+    }
+    if page_get_page_id(&data) != id && data.iter().any(|&b| b != 0) {
+        return Err(dberr_t::DB_CORRUPTION);
+    }
+    zip.data.copy_from_slice(&data);
+    if fil_page_index_page_check(&data) {
+        if !page_zip_decompress(zip, frame, true) {
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+    } else {
+        frame[..data.len()].copy_from_slice(&data);
+        frame[data.len()..].fill(0);
+    }
+    Ok(())
 }
 
 /// Whether the page is what its place says, and whole.
@@ -602,6 +642,15 @@ impl buf_page_guard {
         unsafe { std::slice::from_raw_parts(self.pool.frame_ptr(self.block.no), self.pool.page_size) }
     }
 
+    /// `buf_block_get_page_zip`
+    #[inline]
+    pub fn zip(&self) -> Option<zip_ref> {
+        if self.block.has_zip.load(Relaxed) {
+            return self.block.zip.lock().clone();
+        }
+        None
+    }
+
     #[inline]
     pub fn data_mut(&mut self) -> &mut [u8] {
         assert_eq!(self.latch, RW_X_LATCH);
@@ -627,6 +676,11 @@ impl buf_page_guard {
 
     pub fn is_modified(&self) -> bool {
         self.modified
+    }
+
+    /// What was changed is as it was before.
+    pub fn set_unmodified(&mut self) {
+        self.modified = false;
     }
 
     /// `buf_flush_note_modification`, while the page is still latched. The log between the two positions has the

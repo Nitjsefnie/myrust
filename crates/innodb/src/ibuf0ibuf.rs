@@ -38,8 +38,27 @@ pub fn ibuf_index_page_calc_free(page: &[u8]) -> usize {
     ibuf_index_page_calc_free_bits(page.len(), page_get_max_insert_size_after_reorganize(page, 1))
 }
 
+/// The same of a page in the pool: of a compressed one, what its modification log takes (`ibuf_index_page_calc_free_zip`)
+fn calc_free(mtr: &mtr_t, b: block_t) -> usize {
+    let page = mtr.page(b);
+    let Some(zip) = mtr.zip(b) else {
+        return ibuf_index_page_calc_free(page);
+    };
+    let zip = zip.lock();
+    let room = page_zip_max_ins_size(&zip, false).max(0) as usize;
+    ibuf_index_page_calc_free_bits(zip.size(), room.min(page_get_max_insert_size(page, 1)))
+}
+
+/// `ibuf_update_free_bits_zip`
+pub fn ibuf_update_free_bits_zip(mtr: &mut mtr_t, b: block_t) -> DbResult<()> {
+    let (id, after) = (mtr.id(b), calc_free(mtr, b));
+    ibuf_set_free_bits_low(mtr, id, after)
+}
+
 fn ibuf_set_free_bits_low(mtr: &mut mtr_t, id: page_id_t, val: usize) -> DbResult<()> {
-    let size = srv_page_size() as page_no_t;
+    // Each of these pages stands for as many as it has bytes in the file.
+    let zip_size = fil_space_get(id.space).map_or(0, |s| s.zip_size());
+    let size = if zip_size == 0 { srv_page_size() } else { zip_size } as page_no_t;
     let bitmap = page_id_t::new(id.space, (id.page_no & !(size - 1)) + FSP_IBUF_BITMAP_OFFSET);
     let b = mtr.page_get(bitmap, RW_X_LATCH)?;
     let bit = (id.page_no % size) as usize * IBUF_BITS_PER_PAGE;
@@ -66,6 +85,9 @@ pub fn ibuf_reset_free_bits(id: page_id_t) -> DbResult<()> {
 
 /// `ibuf_update_free_bits_low`: after a change of a page that had room for `max_ins_size` bytes before
 pub fn ibuf_update_free_bits_low(mtr: &mut mtr_t, b: block_t, max_ins_size: usize) -> DbResult<()> {
+    if mtr.zip(b).is_some() {
+        return ibuf_update_free_bits_zip(mtr, b);
+    }
     let page = mtr.page(b);
     let before = ibuf_index_page_calc_free_bits(page.len(), max_ins_size);
     let after = ibuf_index_page_calc_free(page);
@@ -94,7 +116,7 @@ pub fn ibuf_update_free_bits_if_full(mtr: &mtr_t, b: block_t, max_ins_size: usiz
 /// `ibuf_update_free_bits_for_two_pages_low`
 pub fn ibuf_update_free_bits_for_two_pages_low(mtr: &mut mtr_t, b1: block_t, b2: block_t) -> DbResult<()> {
     for b in [b1, b2] {
-        let state = ibuf_index_page_calc_free(mtr.page(b));
+        let state = calc_free(mtr, b);
         let id = mtr.id(b);
         ibuf_set_free_bits_low(mtr, id, state)?;
     }

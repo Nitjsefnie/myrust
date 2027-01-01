@@ -13,6 +13,7 @@ use crate::fil0types::*;
 use crate::mach0data::*;
 use crate::mtr0types::*;
 use crate::page0page::*;
+use crate::page0zip::zip_ref;
 use crate::univ::*;
 
 const INDEX_LOG_VERSION_CURRENT: u8 = 1;
@@ -23,6 +24,8 @@ const INSTANT_FLAG: u8 = 4;
 /// The redo records of a mini-transaction so far
 #[derive(Debug)]
 pub struct mlog_t {
+    /// The compressed page of the page that is being changed, if it has one
+    pub zip: Option<zip_ref>,
     pub(crate) buf: Vec<u8>,
     pub(crate) n_recs: u32,
     pub mode: mtr_log_t,
@@ -31,12 +34,25 @@ pub struct mlog_t {
 impl mlog_t {
     pub(crate) fn new(mut buf: Vec<u8>, mode: mtr_log_t) -> Self {
         buf.clear();
-        mlog_t { buf, n_recs: 0, mode }
+        mlog_t {
+            zip: None,
+            buf,
+            n_recs: 0,
+            mode,
+        }
     }
 
     /// For changes that are not logged: recovery
     pub fn none() -> Self {
         Self::new(Vec::new(), MTR_LOG_NONE)
+    }
+
+    /// The same page, without a log: `mtr_set_log_mode(mtr, MTR_LOG_NONE)`
+    pub fn silent(&self) -> Self {
+        mlog_t {
+            zip: self.zip.clone(),
+            ..Self::none()
+        }
     }
 
     #[inline]

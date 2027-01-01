@@ -279,6 +279,14 @@ impl dict_table_def {
         self.flags >> DICT_TF_POS_ZIP_SSIZE & 15
     }
 
+    /// `dict_table_page_size`: bytes of a compressed page, 0 if the table is not compressed
+    pub fn zip_size(&self) -> usize {
+        match self.zip_ssize() {
+            0 => 0,
+            ssize => 512 << ssize,
+        }
+    }
+
     /// `dict_table_has_indexed_v_cols`
     pub fn has_indexed_v_cols(&self) -> bool {
         self.v_cols.iter().any(|c| c.ord_part)
@@ -356,8 +364,18 @@ impl dict_table_def {
     }
 }
 
+/// `zip_pad_info_t`: bytes of a page that stay empty, since it would not compress if it were full
+#[derive(Default)]
+pub struct zip_pad_info_t {
+    pub pad: AtomicU64,
+    /// Compressions that went well, and that failed, in this round; rounds that went well
+    pub counts: parking_lot::Mutex<(u32, u32, u32)>,
+}
+
 /// What changes of an index while it is in use. Versions of the index made by DDL share it.
 pub struct dict_index_state {
+    /// `zip_pad`: how well the pages of a compressed table compress
+    pub zip_pad: zip_pad_info_t,
     /// Guards the tree above its leaves.
     pub lock: rw_lock_t,
     /// Headers of the segments of the leaves and of the other pages, as the root page has them: so nobody needs the
@@ -376,6 +394,7 @@ pub struct dict_index_state {
 impl Default for dict_index_state {
     fn default() -> Self {
         dict_index_state {
+            zip_pad: Default::default(),
             lock: rw_lock_t::new(SYNC_INDEX_TREE),
             segs: OnceLock::new(),
             trx_id: AtomicU64::new(0),

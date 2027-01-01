@@ -210,6 +210,14 @@ impl fil_space_t {
         page_size_t::from_flags(self.flags())
     }
 
+    /// Bytes of a page in the file, if the tablespace has compressed tables, else 0
+    pub fn zip_size(&self) -> usize {
+        match FSP_FLAGS_GET_ZIP_SSIZE(self.flags()) {
+            0 => 0,
+            ssize => 512 << ssize,
+        }
+    }
+
     /// Path of the first file
     pub fn path(&self) -> String {
         self.files.read()[0].name.lock().clone()
@@ -533,7 +541,11 @@ fn fil_write_initial_pages(file: &File, size: page_no_t, space_id: space_id_t, f
     mach_write_to_4(&mut page, FIL_PAGE_SPACE_ID, space_id);
     mach_write_to_4(&mut page, FIL_PAGE_SRV_VERSION, DD_SPACE_CURRENT_SRV_VERSION);
     mach_write_to_4(&mut page, FIL_PAGE_SPACE_VERSION, DD_SPACE_CURRENT_SPACE_VERSION);
-    buf_flush_init_for_writing(&mut page, 0, srv_checksum_algorithm_t::CRC32, false);
+    if page_size.is_compressed {
+        buf_flush_init_zip_for_writing(&mut page, 0);
+    } else {
+        buf_flush_init_for_writing(&mut page, 0, srv_checksum_algorithm_t::CRC32, false);
+    }
     os_file_write(file, &page, 0)?;
     os_file_flush(file);
     Ok(())
@@ -549,7 +561,7 @@ pub fn fil_create_tablespace(
     size: page_no_t,
     typ: fil_type_t,
 ) -> DbResult<Arc<fil_space_t>> {
-    if page_size_t::from_flags(flags).is_compressed || flags & FSP_FLAGS_MASK_ENCRYPTION != 0 {
+    if flags & FSP_FLAGS_MASK_ENCRYPTION != 0 {
         return Err(dberr_t::DB_UNSUPPORTED);
     }
     let full = fil_system().path(path);
@@ -594,7 +606,7 @@ pub fn fil_ibd_open(space_id: space_id_t, name: &str, path: &str) -> DbResult<Ar
     if file.space_id != space_id {
         return Err(dberr_t::DB_TABLESPACE_NOT_FOUND);
     }
-    if file.page_size.is_compressed || file.flags & FSP_FLAGS_MASK_ENCRYPTION != 0 {
+    if file.flags & FSP_FLAGS_MASK_ENCRYPTION != 0 {
         return Err(dberr_t::DB_UNSUPPORTED);
     }
     if file.page_size.logical != srv_page_size() {

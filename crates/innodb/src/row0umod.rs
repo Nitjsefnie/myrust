@@ -48,7 +48,7 @@ fn clust_low(node: &mut undo_node_t, index: &dict_index_t, tree: bool) -> DbResu
                 trx_id,
             );
             return match r {
-                Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW) => Err(dberr_t::DB_FAIL),
+                Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW | dberr_t::DB_ZIP_OVERFLOW) => Err(dberr_t::DB_FAIL),
                 r => r,
             };
         }
@@ -193,7 +193,7 @@ fn del_unmark_sec(node: &undo_node_t, index: &dict_index_t, entry: &mut dtuple_t
     }
     let c = &mut pcur.btr_cur;
     match btr_cur_optimistic_update(&mut mtr, flags, index, c, &mut offsets, &mut update, 0, None, trx_id) {
-        Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW) => Err(dberr_t::DB_FAIL),
+        Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW | dberr_t::DB_ZIP_OVERFLOW) => Err(dberr_t::DB_FAIL),
         r => r,
     }
 }

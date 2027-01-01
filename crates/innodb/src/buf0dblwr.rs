@@ -146,6 +146,8 @@ impl dblwr_t {
 #[derive(Default)]
 pub struct Pages {
     pages: HashMap<page_id_t, Vec<u8>>,
+    /// Those that may be of a compressed table: what they are is known with their tablespace.
+    zip: HashMap<page_id_t, Vec<u8>>,
 }
 
 impl Pages {
@@ -153,7 +155,10 @@ impl Pages {
     pub fn load(dir: &Path) -> DbResult<Pages> {
         let page_size = srv_page_size();
         let prefix = format!("#ib_{page_size}_");
-        let mut pages: HashMap<page_id_t, Vec<u8>> = HashMap::new();
+        let (mut pages, mut zip) = (
+            HashMap::<page_id_t, Vec<u8>>::new(),
+            HashMap::<page_id_t, Vec<u8>>::new(),
+        );
         for e in std::fs::read_dir(dir).map_err(|e| os_file_error(&e))?.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let id = name.strip_prefix(&prefix).and_then(|n| n.strip_suffix(".dblwr"));
@@ -168,16 +173,18 @@ impl Pages {
                 os_file_read(&f, &mut buf, i * page_size as u64)?;
                 let lsn = mach_read_from_8(&buf, FIL_PAGE_LSN);
                 // A copy cut short itself never got as far as its page.
-                if buf[..] == unused[..] || buf_page_is_corrupted(&buf, srv_checksum_algorithm_t::CRC32) {
+                if buf[..] == unused[..] {
                     continue;
                 }
+                let of_zip = buf_page_is_corrupted(&buf, srv_checksum_algorithm_t::CRC32);
+                let pages = if of_zip { &mut zip } else { &mut pages };
                 let id = page_get_page_id(&buf);
                 if pages.get(&id).is_none_or(|p| mach_read_from_8(p, FIL_PAGE_LSN) < lsn) {
                     pages.insert(id, buf.to_vec());
                 }
             }
         }
-        Ok(Pages { pages })
+        Ok(Pages { pages, zip })
     }
 
     pub fn len(&self) -> usize {
@@ -185,26 +192,34 @@ impl Pages {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty()
+        self.pages.is_empty() && self.zip.is_empty()
     }
 
     /// The tablespaces that have copies
     pub fn space_ids(&self) -> std::collections::BTreeSet<space_id_t> {
-        self.pages.keys().map(|id| id.space).collect()
+        self.pages.keys().chain(self.zip.keys()).map(|id| id.space).collect()
     }
 
     /// `recv::Pages::recover`: writes the copy over each page of the tablespace that is damaged, or still zeros. Returns
     /// how many. Before the buffer pool reads any of them.
     pub fn recover(&self, space: &fil_space_t) -> DbResult<usize> {
         let mut n = 0;
-        let mut buf = aligned_buf_t::new(srv_page_size());
-        for (&id, copy) in self.pages.iter().filter(|p| p.0.space == space.id) {
+        let zip_size = space.zip_size();
+        let mut buf = aligned_buf_t::new(space.page_size().physical);
+        let is_corrupted = |buf: &[u8]| match zip_size {
+            0 => buf_page_is_corrupted(buf, srv_checksum_algorithm_t::CRC32),
+            _ => !page_zip_verify_checksum(buf),
+        };
+        let pages = if zip_size == 0 { &self.pages } else { &self.zip };
+        for (&id, copy) in pages.iter().filter(|p| p.0.space == space.id) {
+            let copy = &copy[..buf.len()];
+            if is_corrupted(copy) {
+                continue;
+            }
             if id.page_no >= space.size() {
                 continue;
             }
-            let whole = fil_io_read(id, &mut buf).is_ok()
-                && !buf_page_is_corrupted(&buf, srv_checksum_algorithm_t::CRC32)
-                && buf.iter().any(|&b| b != 0);
+            let whole = fil_io_read(id, &mut buf).is_ok() && !is_corrupted(&buf) && buf.iter().any(|&b| b != 0);
             if !whole {
                 buf.copy_from_slice(copy);
                 fil_io_write(id, &buf)?;

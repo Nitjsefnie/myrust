@@ -59,6 +59,41 @@ pub fn buf_calc_page_old_checksum(page: &[u8]) -> u32 {
     hash_binary_ib(&page[..FIL_PAGE_FILE_FLUSH_LSN])
 }
 
+/// `BlockReporter::calc_zip_checksum`, of a page of a compressed table as it lies in the file
+pub fn page_zip_calc_crc32(data: &[u8]) -> u32 {
+    let parts = [
+        &data[FIL_PAGE_OFFSET..FIL_PAGE_LSN],
+        &data[FIL_PAGE_TYPE..FIL_PAGE_TYPE + 2],
+        &data[FIL_PAGE_SPACE_ID..],
+    ];
+    parts.into_iter().fold(0, |sum, part| sum ^ ut_crc32(part))
+}
+
+/// The same as `innodb` has it: adler32
+fn page_zip_calc_adler(data: &[u8]) -> u32 {
+    let parts = [
+        &data[FIL_PAGE_OFFSET..FIL_PAGE_LSN],
+        &data[FIL_PAGE_TYPE..FIL_PAGE_TYPE + 2],
+        &data[FIL_PAGE_SPACE_ID..],
+    ];
+    // MySQL begins with 0, not with 1.
+    let (mut a, mut b) = (0u32, 0u32);
+    for &byte in parts.into_iter().flatten() {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    b << 16 | a
+}
+
+/// `BlockReporter::verify_zip_checksum`
+pub fn page_zip_verify_checksum(data: &[u8]) -> bool {
+    let stored = mach_read_from_4(data, FIL_PAGE_SPACE_OR_CHKSUM);
+    if stored == 0 && mach_read_from_8(data, FIL_PAGE_LSN) == 0 {
+        return data.iter().all(|&b| b == 0);
+    }
+    stored == page_zip_calc_crc32(data) || stored == BUF_NO_CHECKSUM_MAGIC || stored == page_zip_calc_adler(data)
+}
+
 /// Whether a page as read from its file is damaged. A page of zeros is a page never written.
 pub fn buf_page_is_corrupted(page: &[u8], algo: srv_checksum_algorithm_t) -> bool {
     use srv_checksum_algorithm_t::*;
@@ -90,6 +125,13 @@ pub fn buf_page_is_corrupted(page: &[u8], algo: srv_checksum_algorithm_t) -> boo
         INNODB | STRICT_INNODB => innodb() || none() || crc32() || legacy(),
         _ => crc32() || none() || innodb() || legacy(),
     }
+}
+
+/// `buf_flush_init_for_writing` of a compressed page: `frame` is what is in memory of a page that has no compressed form.
+pub fn buf_flush_init_zip_for_writing(data: &mut [u8], newest_lsn: u64) {
+    mach_write_to_8(data, FIL_PAGE_LSN, newest_lsn);
+    let checksum = page_zip_calc_crc32(data);
+    mach_write_to_4(data, FIL_PAGE_SPACE_OR_CHKSUM, checksum);
 }
 
 /// `buf_flush_init_for_writing` for an uncompressed page: the LSN and the checksums, in a copy about to be written.

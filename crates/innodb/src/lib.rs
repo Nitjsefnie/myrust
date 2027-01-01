@@ -68,6 +68,7 @@ pub mod mtr0types;
 pub mod os0file;
 pub mod page0cur;
 pub mod page0page;
+pub mod page0zip;
 pub mod read0read;
 pub mod rem0cmp;
 pub mod rem0rec;
