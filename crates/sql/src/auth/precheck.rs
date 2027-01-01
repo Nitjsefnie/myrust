@@ -48,10 +48,11 @@ fn want_of(r: &Resolver, t: TableId) -> u64 {
     }
 }
 
-/// What `i_s.cc` and the views on its tables show only to who may see the whole server
-fn shows_innodb(table: &[u8]) -> bool {
+/// `table_requires_process_priv`, and what `i_s.cc` shows only to who may see the whole server
+fn requires_process(table: &[u8]) -> bool {
     let prefix = table.get(..7).unwrap_or_default();
-    prefix.eq_ignore_ascii_case(b"INNODB_") && !table.eq_ignore_ascii_case(b"INNODB_FT_DEFAULT_STOPWORD")
+    table.eq_ignore_ascii_case(b"FILES")
+        || prefix.eq_ignore_ascii_case(b"INNODB_") && !table.eq_ignore_ascii_case(b"INNODB_FT_DEFAULT_STOPWORD")
 }
 
 /// `check_table_access` for tables of the statement: first the databases of all, then the tables.
@@ -59,7 +60,7 @@ fn check_tables(r: &mut Resolver, tables: &[(TableId, u64)]) -> Result<(), Repor
     for &(t, want) in tables {
         let db = r.lex[t].db.clone();
         let privilege = check_access(r.thd, want, CheckDb::Name(&db), false)?;
-        if db.eq_ignore_ascii_case(b"information_schema") && shows_innodb(&r.lex[t].table_name) {
+        if db.eq_ignore_ascii_case(b"information_schema") && requires_process(&r.lex[t].table_name) {
             check_global_access(r.thd, PROCESS_ACL)?;
         }
         r.lex[t].grant.privilege |= privilege;

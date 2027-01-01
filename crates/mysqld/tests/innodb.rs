@@ -1,6 +1,6 @@
 // Copyright (c) 2026, the myrust contributors.
 
-//! The server as a program, with InnoDB: the steps of innodb.tsv, taken by several sessions, have to end as on MySQL 9.7.4
+//! The server as a program, with InnoDB: the steps of innodb.tsv and privileges.tsv, taken by several sessions, have to end as on MySQL 9.7.4
 //! (tools/session_cases.py).
 
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::time::Duration;
 struct Client(UnixStream, Vec<u8>);
 
 impl Client {
-    fn connect(socket: &Path) -> Client {
+    fn connect(socket: &Path, user: &str) -> Client {
         let mut client = (0..600)
             .find_map(|_| {
                 std::thread::sleep(Duration::from_millis(50));
@@ -27,7 +27,7 @@ impl Client {
         let mut hello = [flags.to_le_bytes(), (1u32 << 30).to_le_bytes()].concat();
         hello.push(255);
         hello.extend_from_slice(&[0; 23]);
-        hello.extend_from_slice(b"root\0\0caching_sha2_password\0");
+        hello.extend_from_slice(format!("{user}\0\0caching_sha2_password\0").as_bytes());
         client.write(1, &hello);
         while !matches!(client.read().first(), Some(0 | 255) | None) {}
         client
@@ -191,7 +191,7 @@ impl Server {
         let Some(mut child) = self.child.take() else {
             return true;
         };
-        Client::connect(&self.base.join("s")).run("SHUTDOWN");
+        Client::connect(&self.base.join("s"), "root").run("SHUTDOWN");
         child.wait().unwrap().success()
     }
 }
@@ -212,7 +212,11 @@ struct Sessions<'a> {
 impl Sessions<'_> {
     fn get(&mut self, name: u8) -> &mut (Client, String) {
         self.open.entry(name).or_insert_with(|| {
-            let mut client = Client::connect(self.socket);
+            let user = match name.is_ascii_alphabetic() {
+                true => format!("s_{}", name as char),
+                false => "root".into(),
+            };
+            let mut client = Client::connect(self.socket, &user);
             let id = client.run("SELECT CONNECTION_ID()");
             client.run("USE innodb_s");
             client.run("SET SESSION default_storage_engine = InnoDB");
@@ -248,13 +252,14 @@ impl Sessions<'_> {
 fn sessions_end_as_on_mysql() {
     let mut server = Server::start();
     let socket = server.base.join("s");
-    Client::connect(&socket).run("CREATE DATABASE innodb_s");
+    Client::connect(&socket, "root").run("CREATE DATABASE innodb_s");
     let new = || Sessions {
         socket: &socket,
         open: HashMap::new(),
     };
     let (mut sessions, mut case, mut wrong) = (new(), "", Vec::new());
-    for line in include_str!("innodb.tsv").lines() {
+    let files = [include_str!("innodb.tsv"), include_str!("privileges.tsv")];
+    for line in files.iter().flat_map(|file| file.lines()) {
         let Some((step, expected)) = line.split_once('\t') else {
             (sessions, case) = (new(), line);
             continue;

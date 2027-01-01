@@ -7,12 +7,10 @@ use crate::rpl_source;
 use crate::sql_base::{close_cached_tables, tdc_remove_table};
 use crate::sql_parse::Command;
 use crate::table::table_name;
-use ::auth::check_global_access;
 use errors::*;
 use item::{Items, OpenTables};
 use parser::*;
 use query::{Lex, ParseContext, Resolver};
-use session::auth_acls::RELOAD_ACL;
 use session::security_ctx::SUPER_ACL;
 use session::status_vars::flush_global_status;
 use session::thd_manager::THD_MANAGER;
@@ -52,7 +50,12 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
             opt_channel_name,
             ..
         } => {
-            check_global_access(command.thd, RELOAD_ACL)?;
+            // RESET BINARY LOGS AND GTIDS holds the global read lock, which is asked for like that of FLUSH TABLES.
+            let locks = match type_ & REFRESH_SOURCE {
+                0 => 0,
+                _ => REFRESH_TABLES | REFRESH_READ_LOCK,
+            };
+            crate::auth::precheck::check_reload(command.thd, type_ | locks)?;
             // `reset_slave_cmd`: no channel but the one without a name is there, and it has no source yet.
             if let Some(name) = opt_channel_name.filter(|name| !name.is_empty()) {
                 let args = [(&name[..]).into()];
