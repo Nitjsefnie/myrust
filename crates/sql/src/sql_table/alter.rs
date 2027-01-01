@@ -911,7 +911,7 @@ fn mysql_alter_table(
     {
         check_is_locked(thd, parent)?;
     }
-    lock_fk_tables(thd, &names, parents)?;
+    lock_fk_tables(thd, &names, parents.clone())?;
     let db_and_name = [(&table.db).into(), (&table.table_name).into()];
     let old = match DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)? {
         Some(AbstractTable::Table(def)) => {
@@ -927,6 +927,9 @@ fn mysql_alter_table(
     };
     if is_renamed && DictionaryClient::acquire_abstract_table(thd, &target.db, &target.table_name)?.is_some() {
         return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&target.table_name).into()]));
+    }
+    for parent in &parents {
+        crate::auth::precheck::check_parent(thd, parent)?;
     }
     super::rename::check_trigger_schema(thd, &old, table, &target)?;
     let schema = DictionaryClient::acquire_schema(thd, &target.db)?.expect("its name is locked, and it was there");

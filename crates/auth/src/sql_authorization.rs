@@ -353,6 +353,17 @@ pub fn may_access_table(thd: &Thd, want: u64, db: &[u8], table: &[u8], any_combi
     Some(grant)
 }
 
+/// Whether the privilege for LOCK TABLES can be had on the table: on those that the server makes up itself mostly not.
+pub fn is_lock_granted_by_acl(db: &[u8], table: &[u8]) -> bool {
+    matches!(
+        check_internal_schema(db, LOCK_TABLES_ACL, false),
+        Internal::CheckGrant(_)
+    ) && matches!(
+        check_internal_table(db, table, LOCK_TABLES_ACL, false),
+        Internal::CheckGrant(_)
+    )
+}
+
 /// `check_some_access`: one of the privileges on the table, or `None`.
 pub fn check_some_access(thd: &Thd, want: u64, db: &[u8], table: &[u8]) -> bool {
     let bits = (0..31).map(|i| 1 << i).filter(|bit| want & bit != 0);

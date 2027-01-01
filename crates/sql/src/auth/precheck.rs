@@ -12,8 +12,14 @@ use errors::*;
 use handler::ThrLockType;
 use item::{ItemKind, TableId};
 use parser::TableType;
-use parser::{AlterInstance, CloneStatement, IntoDestinationKind, PtShow, PtTableConstraintDef, Statement, TableIdent};
-use parser::{CreateTableDefinition, PtAlterTableStmt, PtCreateTableStmt, PtDdlTableOption, PtTableElement};
+use parser::{
+    AlterInstance, AlterTableActions, CloneStatement, IntoDestinationKind, PtShow, PtTableConstraintDef, Statement,
+    TableIdent,
+};
+use parser::{
+    CreateTableDefinition, PtAlterTableStandaloneAction as Action, PtAlterTableStmt, PtCreateTableOption,
+    PtCreateTableStmt, PtDdlTableOption, PtPartDefinition, PtPartitionOption, PtTableElement,
+};
 use parser::{
     REFRESH_FOR_EXPORT, REFRESH_GRANT, REFRESH_OPTIMIZER_COSTS, REFRESH_READ_LOCK, REFRESH_STATUS, REFRESH_TABLES,
     REFRESH_USER_RESOURCES,
@@ -209,6 +215,10 @@ pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
         if describes || !r.lex.query_tables.contains(&t) {
             continue;
         }
+        if r.lex.sql_command == Sqlcom::LockTables {
+            check_lock_below(r, (view, t), &ctx)?;
+            continue;
+        }
         let handler = view_error_handler(r.thd, r.lex, view);
         r.thd.push_internal_handler(handler);
         let checked = with_ctx(r.thd, &ctx, |thd| check_table_access(thd, want, &db, &name, false));
@@ -216,6 +226,26 @@ pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
         checked?;
     }
     Ok(())
+}
+
+/// `check_lock_view_underlying_table_access`: mysqldump locks a view only to show it, so that it is enough if who asks may lock the table.
+fn check_lock_below(
+    r: &mut Resolver,
+    (view, t): (TableId, TableId),
+    ctx: &Option<Arc<SecurityContext>>,
+) -> Result<(), Reported> {
+    let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
+    let want = match is_lock_granted_by_acl(&db, &name) {
+        true => LOCK_TABLES_ACL | SELECT_ACL,
+        false => SELECT_ACL,
+    };
+    let may = |thd: &mut Thd| may_access_table(thd, want, &db, &name, false).is_some();
+    if with_ctx(r.thd, ctx, may) || may(r.thd) {
+        return Ok(());
+    }
+    let view = r.lex[t].belong_to_view.unwrap_or(view);
+    let (db, name) = (r.lex[view].db.clone(), r.lex[view].table_name.clone());
+    Err(r.thd.my_error(ER_VIEW_INVALID, &[(&db[..]).into(), (&name[..]).into()]))
 }
 
 /// A privilege on a table that is no temporary one.
@@ -247,15 +277,43 @@ fn check_parents<'a>(
             parent.db = child.db.clone();
         }
         let name = table_name(thd, &parent)?;
-        let (db, table) = (name.db.as_bytes(), name.table_name.as_bytes());
-        // ER_TABLEACCESS_DENIED_ERROR or that of the database, which comes first.
-        check_access(thd, FK_ACLS, CheckDb::Name(db), false)?;
-        if !check_some_access(thd, FK_ACLS, db, table) {
-            let full = [db, b".", table].concat();
-            return Err(table_access_denied(thd, REFERENCES_ACL, &full));
-        }
+        check_parent(thd, &name)?;
     }
     Ok(())
+}
+
+/// The same for one parent; ALTER TABLE asks only once it has its own table.
+pub fn check_parent(thd: &mut Thd, parent: &TableName) -> Result<(), Reported> {
+    let (db, table) = (parent.db.as_bytes(), parent.table_name.as_bytes());
+    // ER_TABLEACCESS_DENIED_ERROR or that of the database, which comes first.
+    check_access(thd, FK_ACLS, CheckDb::Name(db), false)?;
+    if thd.security_ctx.skip_grants || check_some_access(thd, FK_ACLS, db, table) {
+        return Ok(());
+    }
+    let full = [db, b".", table].concat();
+    Err(table_access_denied(thd, REFERENCES_ACL, &full))
+}
+
+/// `has_external_data_or_index_dir`, of partitions that are named
+fn has_external_dir(partitions: &[PtPartDefinition]) -> bool {
+    let is_dir = |o: &PtPartitionOption| {
+        matches!(
+            o,
+            PtPartitionOption::DataDirectory(_) | PtPartitionOption::IndexDirectory(_)
+        )
+    };
+    partitions.iter().any(|p| {
+        let below = p.opt_sub_partitions.iter().flatten();
+        p.opt_part_options.iter().any(is_dir) || below.flat_map(|s| &s.options).any(is_dir)
+    })
+}
+
+/// Who says where files lie has the privilege for files.
+fn check_file(thd: &mut Thd, is_needed: bool) -> Result<(), Reported> {
+    match is_needed {
+        true => check_access(thd, FILE_ACL, CheckDb::Any, false).map(|_| ()),
+        false => Ok(()),
+    }
 }
 
 const FK_ACLS: u64 = REFERENCES_ACL;
@@ -381,6 +439,15 @@ pub fn check_reload(thd: &mut Thd, op_type: u32) -> Result<(), Reported> {
 
 /// `create_table_precheck`; the tables of the query are checked when they are opened.
 fn create_table(thd: &mut Thd, create: &PtCreateTableStmt) -> Result<(), Reported> {
+    if let CreateTableDefinition::Elements(e) = &create.definition {
+        let is_dir = |o: &PtCreateTableOption| {
+            matches!(
+                o,
+                PtCreateTableOption::DataDirectory(_) | PtCreateTableOption::IndexDirectory(_)
+            )
+        };
+        check_file(thd, e.opt_create_table_options.iter().any(is_dir))?;
+    }
     let name = table_name(thd, &create.table_name)?;
     let (db, table) = (name.db.as_bytes(), name.table_name.as_bytes());
     let has_query =
@@ -398,16 +465,44 @@ fn create_table(thd: &mut Thd, create: &PtCreateTableStmt) -> Result<(), Reporte
         CreateTableDefinition::Like(source) => check_table(thd, SELECT_ACL, source, false),
         CreateTableDefinition::Elements(e) => {
             let elements = e.opt_table_element_list.iter().flatten();
-            check_parents(thd, &create.table_name, elements)
+            check_parents(thd, &create.table_name, elements)?;
+            let partitions = e.opt_partitioning.as_ref().and_then(|p| p.part_defs.as_deref());
+            check_file(thd, has_external_dir(partitions.unwrap_or_default()))
         }
     }
 }
 
+/// What `Sql_cmd_alter_table_exchange_partition`, `_truncate_partition` and ALTER TABLE ask for a change of partitions. ANALYZE PARTITION and
+/// the like ask as the statements without partitions do.
+fn alter_partitions(thd: &mut Thd, table: &TableIdent, action: &Action) -> Result<(), Reported> {
+    let want = match action {
+        Action::ExchangePartition { table_name, .. } => {
+            let want = ALTER_ACL | DROP_ACL | INSERT_ACL | CREATE_ACL;
+            check_table(thd, want, table, false)?;
+            return check_table(thd, want, table_name, false);
+        }
+        Action::TruncatePartition { .. } => DROP_ACL,
+        Action::DropPartition { .. } => ALTER_ACL | DROP_ACL,
+        Action::AddPartitionDefList { def_list, .. } | Action::ReorganizePartitionInto { into: def_list, .. } => {
+            check_file(thd, has_external_dir(def_list))?;
+            ALTER_ACL
+        }
+        _ => ALTER_ACL,
+    };
+    check_table(thd, want, table, false)
+}
+
 /// `Sql_cmd_alter_table::execute`
 fn alter_table(thd: &mut Thd, alter: &PtAlterTableStmt) -> Result<(), Reported> {
-    let parser::AlterTableActions::List(list) = &alter.actions else {
-        return check_table(thd, ALTER_ACL, &alter.table_name, false);
+    let list = match &alter.actions {
+        AlterTableActions::List(list) => list,
+        AlterTableActions::Standalone(action) => return alter_partitions(thd, &alter.table_name, action),
     };
+    let partitions = list.iter().find_map(|option| match option {
+        PtDdlTableOption::PartitionBy(p) => p.part_defs.as_deref(),
+        _ => None,
+    });
+    check_file(thd, has_external_dir(partitions.unwrap_or_default()))?;
     let new_name = list.iter().find_map(|option| match option {
         PtDdlTableOption::Rename(name) => Some(name),
         _ => None,

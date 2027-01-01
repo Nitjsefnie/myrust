@@ -51,6 +51,11 @@ fn enforced_checks(share: &TableShare) -> impl Iterator<Item = (&str, &[u8])> {
     enforced.map(|c| (c.name.as_str(), c.check_clause_utf8.as_bytes()))
 }
 
+/// Whether `verify_data_with_check_constraints` has anything to look at.
+pub fn has_enforced_checks(share: &TableShare) -> bool {
+    enforced_checks(share).next().is_some()
+}
+
 /// Finds out which columns the expressions of a new description read (`base_columns_map`).
 pub fn set_base_columns(thd: &mut Thd, share: TableShare) -> Result<TableShare, Reported> {
     if share.vfields == 0 && share.gen_def_field_count == 0 {

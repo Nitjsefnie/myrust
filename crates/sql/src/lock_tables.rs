@@ -83,7 +83,8 @@ pub fn take(thd: &mut Thd, name: &TableName, alias: &[u8], is_write: bool) -> Re
 pub fn check_is_locked(thd: &mut Thd, name: &TableName) -> Result<(), Reported> {
     let mut locked = thd.slot::<LockedTables>().tables.iter();
     let is_it = locked.any(|t| t.name.db == name.db && t.name.table_name == name.table_name);
-    match is_it || !is_under_lock_tables(thd) {
+    // `close_for_ddl` has emptied the list of what the statement changes, maybe of all.
+    match is_it || !thd.under_lock_tables {
         true => Ok(()),
         false => Err(thd.my_error(ER_TABLE_NOT_LOCKED, &[(&name.table_name).into()])),
     }

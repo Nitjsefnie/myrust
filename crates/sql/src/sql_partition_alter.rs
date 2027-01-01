@@ -9,7 +9,7 @@ use crate::partition_info::*;
 use crate::sql_partition::check_constants;
 use crate::sql_table::build_table_filename;
 use crate::table::{TableName, same_ident};
-use crate::table_generators::{open_generators, set_base_columns};
+use crate::table_generators::{has_enforced_checks, open_generators, set_base_columns};
 use dd::{AbstractTable, DictionaryClient, Table as DdTable};
 use errors::*;
 use handler::*;
@@ -501,6 +501,9 @@ pub fn exchange_partition(
             return Err(thd.check_error().expect_err("it was just reported"));
         }
     }
+    // Each table keeps its constraints, WITHOUT VALIDATION or not.
+    verify_data_with_check_constraints(thd, (&swap_share, None), &part_share)?;
+    verify_data_with_check_constraints(thd, (&part_share, Some(partition)), &swap_share)?;
     if validates {
         verify_data_with_partition(thd, &part_share, &swap_share, part_id)?;
     }
@@ -524,34 +527,62 @@ fn verify_data_with_partition(
 ) -> Result<(), Reported> {
     let mut part = Table::open(thd, part_share.clone(), 0)?;
     open_generators(thd, &mut part)?;
-    let mut swap = Table::open(thd, swap_share.clone(), 0)?;
-    open_generators(thd, &mut swap)?;
-    swap.use_all_columns();
-    swap.file.store_lock(thd, ThrLockType::Read);
-    let result = swap.ha_external_lock(thd, ExternalLock::Read);
-    let mut result = result
-        .and_then(|()| swap.ha_rnd_init(thd, true))
-        .map_err(|e| swap.print_error(thd, e));
-    let part_info = part.part_info.as_mut().expect("it has partitions");
-    while result.is_ok() {
-        match swap.ha_rnd_next(thd) {
-            Ok(()) => {}
-            Err(HaError::RECORD_DELETED) => continue,
-            Err(HaError::END_OF_FILE) => break,
-            Err(e) => {
-                result = Err(swap.print_error(thd, e));
-                break;
-            }
+    let mut part_info = part.part_info.take().expect("it has partitions");
+    let result = for_each_row(thd, (swap_share, None), |thd, row| {
+        match part_info.get_partition_id(thd, part_share, row) {
+            Ok(found) if found == part_id => Ok(()),
+            Ok(_) => Err(thd.my_error(ER_ROW_DOES_NOT_MATCH_PARTITION, &[])),
+            Err(_) => Err(part_info.print_no_partition_found(thd)),
         }
-        match part_info.get_partition_id(thd, part_share, &swap.record[0]) {
-            Ok(found) if found == part_id => {}
-            Ok(_) => result = Err(thd.my_error(ER_ROW_DOES_NOT_MATCH_PARTITION, &[])),
-            Err(_) => result = Err(part_info.print_no_partition_found(thd)),
+    });
+    let _ = part.close();
+    result
+}
+
+/// Every row of the one table, or of its partition, keeps the constraints of the other.
+fn verify_data_with_check_constraints(
+    thd: &mut Thd,
+    from: (&Arc<TableShare>, Option<&str>),
+    to: &Arc<TableShare>,
+) -> Result<(), Reported> {
+    if !has_enforced_checks(to) {
+        return Ok(());
+    }
+    let mut to = Table::open(thd, to.clone(), 0)?;
+    open_generators(thd, &mut to)?;
+    let mut checks = to.generators.take().expect("it has constraints");
+    let result = for_each_row(thd, from, |thd, row| checks.check_constraints(thd, row, None));
+    let _ = to.close();
+    result
+}
+
+/// Reads a table, or one partition of it, until a row is refused.
+fn for_each_row(
+    thd: &mut Thd,
+    (share, partition): (&Arc<TableShare>, Option<&str>),
+    mut check: impl FnMut(&mut Thd, &mut Record) -> Result<(), Reported>,
+) -> Result<(), Reported> {
+    let mut table = Table::open(thd, share.clone(), 0)?;
+    open_generators(thd, &mut table)?;
+    if let (Some(name), Some(part_info)) = (partition, &mut table.part_info) {
+        let _ = part_info.set_read_partitions(&[name.to_owned()]);
+    }
+    table.use_all_columns();
+    table.file.store_lock(thd, ThrLockType::Read);
+    let locked = table.ha_external_lock(thd, ExternalLock::Read);
+    let mut result = locked
+        .and_then(|()| table.ha_rnd_init(thd, true))
+        .map_err(|e| table.print_error(thd, e));
+    while result.is_ok() {
+        match table.ha_rnd_next(thd) {
+            Ok(()) => result = check(thd, &mut table.record[0]),
+            Err(HaError::RECORD_DELETED) => {}
+            Err(HaError::END_OF_FILE) => break,
+            Err(e) => result = Err(table.print_error(thd, e)),
         }
     }
-    let _ = swap.ha_rnd_end();
-    let _ = swap.ha_external_lock(thd, ExternalLock::Unlock);
-    let _ = swap.close();
-    let _ = part.close();
+    let _ = table.ha_rnd_end();
+    let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
+    let _ = table.close();
     result
 }
