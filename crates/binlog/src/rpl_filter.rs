@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 /// The names that an option has collected
 fn list(option: &session::sys_vars::CellStr) -> Vec<Vec<u8>> {
     let text = option.get();
-    let names = text.as_deref().unwrap_or_default().split(|c| *c == b',');
+    let names = text.as_deref().unwrap_or_default().split(|c| *c == 0);
     names.filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect()
 }
 

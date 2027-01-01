@@ -11,6 +11,7 @@ use binlog_event::gtid_strconv::decode_gtid_set;
 use errors::*;
 use handler::FieldType;
 use session::{Reported, Thd};
+use std::sync::OnceLock;
 
 /// Both arguments; `None` when one is NULL.
 fn two_sets(cx: &mut EvalContext, args: &[ItemId]) -> Val<Result<[GtidSet; 2], Reported>> {
@@ -159,5 +160,66 @@ impl FuncImpl for ItemWaitForExecutedGtidSet {
                 .my_error(ER_CANT_WAIT_FOR_EXECUTED_GTID_SET_WHILE_OWNING_A_GTID, &args));
         }
         wait_for_gtid_set(cx.thd, &set.set, timeout, true).map(|late| Some(late.into()))
+    }
+}
+/// The place in the log of the source, the time in seconds (0: for ever) and the channel; `None` is NULL.
+pub type WaitForPos = fn(&mut Thd, (&[u8], i64), f64, Option<&[u8]>) -> Option<i64>;
+
+/// `Relay_log_info::wait_for_pos`, brought at the start by who has the channels
+pub static WAIT_FOR_POS: OnceLock<WaitForPos> = OnceLock::new();
+
+/// `SOURCE_POS_WAIT(log, position, timeout, channel)`
+#[derive(Clone)]
+pub struct ItemSourcePosWait;
+
+impl FuncImpl for ItemSourcePosWait {
+    fn func_name(&self) -> &'static str {
+        "source_pos_wait"
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn null_on_null(&self) -> bool {
+        false
+    }
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_is_default(&args[..1], FieldType::Varchar)?;
+        cx.param_type_is_default(&args[1..2], FieldType::Longlong)?;
+        if args.len() > 2 {
+            cx.param_type_is_default(&args[2..3], FieldType::Double)?;
+            cx.param_type_is_default(&args[3..], FieldType::Varchar)?;
+        }
+        me.nullable = true;
+        Ok(())
+    }
+    fn int_op(&self, cx: &mut EvalContext, _: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        let (mut log, mut channel) = (Buf::new(), Buf::new());
+        if cx.val_str(args[0], &mut log)?.is_none() || log.as_bytes().is_empty() {
+            return Ok(None);
+        }
+        let pos = cx.val_int(args[1])?.unwrap_or(0);
+        let mut timeout = 0.0;
+        if let Some(&arg) = args.get(2) {
+            timeout = match cx.val_real(arg)? {
+                Some(timeout) if timeout >= 0.0 => timeout,
+                _ => return Err(cx.thd.my_error(ER_WRONG_ARGUMENTS, &["SOURCE_POS_WAIT.".into()])),
+            };
+        }
+        let channel = match args.get(3) {
+            Some(&arg) => cx.val_str(arg, &mut channel)?.map(|()| channel.as_bytes()),
+            None => None,
+        };
+        let waited = WAIT_FOR_POS
+            .get()
+            .and_then(|wait| wait(cx.thd, (log.as_bytes(), pos), timeout, channel));
+        cx.thd.check_killed()?;
+        Ok(waited)
     }
 }

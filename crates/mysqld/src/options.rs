@@ -128,6 +128,8 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
     if var.name.starts_with("admin_ssl_") || var.name.starts_with("admin_tls_") {
         session::sys_vars_hooks::ADMIN_TLS_CONFIGURED.store(true, Relaxed);
     }
+    // `parse_filter_arg`: a filter may begin with the channel it is for.
+    let rule = shown.split_once(':').map_or(&shown[..], |(_, rule)| rule);
     match var.name {
         "ansi" => {
             let mut vars = global_system_variables_mut();
@@ -197,8 +199,11 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
         "log_bin" => {
             let off = argument == Argument::Disabled;
             OPT_BIN_LOG.store(!off, Relaxed);
-            if off || argument == Argument::None {
+            if off {
                 OPT.log_bin.set(None);
+            } else if argument == Argument::None {
+                // Without a name: one named after the host.
+                set_text(&OPT.log_bin, "");
             }
         }
         "core_file" => CORE_FILE.set(true),
@@ -213,7 +218,7 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
         // `--skip-log-error` is as if it was not there.
         "log_error" | "log_diagnostic" if argument == Argument::Disabled => var.store_global(&Value::Null),
         "replicate_do_table" | "replicate_ignore_table" | "replicate_wild_do_table" | "replicate_wild_ignore_table"
-            if !text.contains(&b'.') =>
+            if !rule.contains('.') =>
         {
             let code = match var.name {
                 "replicate_do_table" => ER_RPL_CANT_ADD_DO_TABLE,
@@ -221,11 +226,12 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
                 "replicate_wild_do_table" => ER_RPL_FILTER_ADD_WILD_DO_TABLE_FAILED,
                 _ => ER_RPL_FILTER_ADD_WILD_IGNORE_TABLE_FAILED,
             };
-            log_err!(ERROR_LEVEL, code, &shown);
+            // MySQL has cut the channel off by then, and shows what was before it.
+            log_err!(ERROR_LEVEL, code, shown.split(':').next().unwrap_or_default());
             return Err(Logged);
         }
         "replicate_rewrite_db" => {
-            let code = match shown.split_once("->") {
+            let code = match rule.split_once("->") {
                 None => ER_RPL_REWRITEDB_MISSING_ARROW,
                 Some((from, _)) if from.trim().is_empty() => ER_RPL_REWRITEDB_EMPTY_FROM,
                 Some((_, to)) if to.trim().is_empty() => ER_RPL_REWRITEDB_EMPTY_TO,
@@ -252,7 +258,11 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
             var.name
         };
         let mut all = COLLECTED.lock().unwrap_or_else(|e| e.into_inner());
-        all.entry(name).or_default().push(text.to_vec());
+        let all = all.entry(name).or_default();
+        all.push(text.to_vec());
+        if name.ends_with("_db") || name.ends_with("_table") {
+            var.store_global(&Value::Str(all.join(&0).as_slice().into()));
+        }
     }
     Ok(())
 }

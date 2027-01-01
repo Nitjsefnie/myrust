@@ -245,6 +245,45 @@ fn log_user_var(thd: &mut Thd, name: &[u8]) {
     session_log::note_user_var(thd, UserVarEvent { name, value });
 }
 
+/// `User_var_log_event::do_apply_event`: a variable as the log of the source tells it
+pub fn set_user_var_from_log(thd: &mut Thd, event: &UserVarEvent) -> Result<(), Reported> {
+    let cs = |number: u32| strings::find_by_id(number).unwrap_or(strings::my_charset_bin);
+    let eight = |bytes: &[u8]| bytes.first_chunk().copied().unwrap_or_default();
+    let collation = event
+        .value
+        .as_ref()
+        .map_or(strings::my_charset_bin, |v| cs(v.charset_number));
+    let var = create_user_var(thd, &event.name, collation)?;
+    let Some(value) = &event.value else {
+        var.value = CachedValue::Null;
+        return Ok(());
+    };
+    var.unsigned_flag = value.unsigned;
+    var.collation = DTCollation::new(collation, Derivation::Implicit);
+    (var.result_type, var.value) = match value.type_ {
+        1 => (
+            ItemResult::Real,
+            CachedValue::Real(f64::from_le_bytes(eight(&value.val))),
+        ),
+        2 => (ItemResult::Int, CachedValue::Int(i64::from_le_bytes(eight(&value.val)))),
+        4 => {
+            let (precision, scale) = match value.val[..] {
+                [precision, scale, ..] => (precision, scale),
+                _ => (1, 0),
+            };
+            let mut decimal = mysys::MyDecimal::default();
+            let digits = value.val.get(2..).unwrap_or_default();
+            mysys::decimal::bin2decimal(digits, &mut decimal, precision.into(), scale.into(), false);
+            (ItemResult::Decimal, CachedValue::Decimal(decimal))
+        }
+        _ => {
+            let text = SqlString::from_vec(value.val.clone(), collation);
+            (ItemResult::String, CachedValue::String(text))
+        }
+    };
+    Ok(())
+}
+
 /// `Item_func_set_user_var::save_result`: what a variable is to become.
 #[derive(Debug)]
 pub struct UserVarUpdate {

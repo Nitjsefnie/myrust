@@ -65,8 +65,11 @@ pub fn ha_flush_logs() {
 /// What `init_server_components` makes of `--log-bin` and `--log-bin-index`, for the files and for the variables
 fn log_names() -> Names {
     let text = |t: Option<session::Str>| t.map(|t| String::from_utf8_lossy(&t).into_owned());
-    let given = text(OPT.log_bin.get()).filter(|n| !n.is_empty());
-    let given = given.unwrap_or_else(|| "binlog".into());
+    let given = match text(OPT.log_bin.get()) {
+        None => "binlog".into(),
+        Some(name) if name.is_empty() => text(GLOBAL.hostname.get()).unwrap_or_default() + "-bin",
+        Some(name) => name,
+    };
     // An extension is not part of the name.
     let dir_len = given.rfind('/').map_or(0, |i| i + 1);
     let base = match given[dir_len..].find('.') {

@@ -51,6 +51,7 @@ impl ServerHooks for Hooks {
         ha_innodb::srv0mon::init();
         ha_innodb::i_s::init();
         sql::rpl_source::recover_log();
+        replication::init_relay_log_names()?;
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_START_INITIALIZE);
         let hton = InnobaseHton::start(&cfg).map_err(innodb_failed)?;
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_END_INITIALIZE);
@@ -100,11 +101,15 @@ impl ServerHooks for Hooks {
         sql::tztime::init()?;
         // What went wrong is in the log; the server starts without events then.
         let _ = sql::events::init(no_acl);
+        if !mysqld::options::opt_initialize() {
+            replication::init_replica();
+        }
         Ok(())
     }
 
     fn end_background_sessions(&self) {
         sql::events::deinit();
+        replication::end_slave();
     }
 
     fn script(&self, script: SystemScript) -> &'static [u8] {

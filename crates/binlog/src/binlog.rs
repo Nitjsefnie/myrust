@@ -243,6 +243,12 @@ impl LogFile {
         self.append(&event);
     }
 
+    /// An event of another server, with its checksum, as it is
+    pub(crate) fn append_raw(&mut self, event: &[u8]) {
+        self.buf.extend_from_slice(event);
+        self.pos += event.len() as u64;
+    }
+
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         let written = (&*self.file).write_all(&self.buf);
         self.buf.clear();

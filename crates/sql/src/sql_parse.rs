@@ -7,6 +7,7 @@ use crate::auth::precheck;
 use crate::decide_logging_format::is_ddl_gtid_compatible;
 use crate::mdl::MdlContext;
 use crate::opt_explain::{self, Format, SqlCmdExplain};
+use crate::rpl_replica::passes_filters;
 use crate::sql_prepare::PreparedStatements;
 use crate::sql_rewrite::{Consumer, rewrite_query};
 use crate::sql_select::MakeCmd;
@@ -31,7 +32,9 @@ use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
 use session::query_options::OPTION_TABLE_LOCK;
-use session::{KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, next_query_id};
+use session::{
+    EnumServerCommand, KilledState, Reported, SERVER_MORE_RESULTS_EXISTS, Sqlcom, Thd, ThreadType, next_query_id,
+};
 use std::sync::Arc;
 
 /// A statement on its way: MySQL finds all of it through `thd`.
@@ -103,6 +106,13 @@ impl Dispatcher for Sql {
         sql_prepare::stmt_reset(thd, stmt_id);
     }
 
+    fn other(&self, thd: &mut Thd, protocol: &mut Protocol, command: EnumServerCommand, packet: &[u8]) -> bool {
+        match crate::rpl_replica::replication(thd) {
+            Ok(replication) => replication.other(thd, protocol, command, packet),
+            Err(_) => false,
+        }
+    }
+
     fn cleanup(&self, thd: &mut Thd) {
         thd.slot::<PreparedStatements>().clear();
         lock_tables::unlock_locked_tables(thd);
@@ -122,9 +132,14 @@ impl Dispatcher for Sql {
 
 /// `dd::execute_query`: a statement of the server itself, whose answer nobody reads
 pub fn execute_query(thd: &mut Thd, text: &str) -> Result<(), Reported> {
+    execute_query_bytes(thd, text.as_bytes())
+}
+
+/// The same with a text in `character_set_client`
+pub fn execute_query_bytes(thd: &mut Thd, text: &[u8]) -> Result<(), Reported> {
     let mut protocol = Protocol::new(Net::new(None, thd.shared.clone()));
-    thd.set_query(Some(text.as_bytes().into()));
-    dispatch_sql_command(thd, &mut protocol, text.as_bytes());
+    thd.set_query(Some(text.into()));
+    dispatch_sql_command(thd, &mut protocol, text);
     thd.check_error()
 }
 
@@ -331,6 +346,9 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
     thd.sql_command = sql_command.unwrap_or_default();
     is_ddl_gtid_compatible(thd, statement)?;
     let causes_implicit_commit = thd.in_sub_stmt == 0 && transaction::stmt_causes_implicit_commit(statement);
+    if thd.system_thread == ThreadType::SlaveSql && !passes_filters(thd, statement)? {
+        return Ok(None);
+    }
     if !thd.gtid_next.is_automatic() && !gtid_allows(thd, statement, causes_implicit_commit)? {
         thd.my_ok(0, 0, b"");
         if transaction::ends_gtid(thd, causes_implicit_commit) {
@@ -514,6 +532,15 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             events::create_or_alter_event(command.thd, &text.clone(), text, *event)
         }
         Statement::Handler(handler) => sql_handler::execute(command, *handler),
+        replication @ (Statement::ChangeReplicationSource { .. }
+        | Statement::ChangeReplicationFilter { .. }
+        | Statement::StartReplica(_)
+        | Statement::StopReplica { .. }) => {
+            crate::rpl_replica::replication(command.thd).and_then(|r| r.execute(command, replication))
+        }
+        Statement::BinlogBase64Event { binlog_stmt_arg } => {
+            crate::rpl_replica::replication(command.thd).and_then(|r| r.binlog_statement(command.thd, &binlog_stmt_arg))
+        }
         Statement::Signal(signal) => sql_signal::execute(command, *signal),
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
