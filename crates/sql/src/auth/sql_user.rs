@@ -430,7 +430,7 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
                 is_anonymous_user = true;
                 continue;
             }
-            if acl.find_user(id).is_some() {
+            if acl.find_user(id).is_some() || tables.has_account(thd, id)? {
                 if stmt.if_exists {
                     let mut name = Vec::new();
                     log_user(thd, &mut name, id, None);
@@ -648,12 +648,12 @@ pub fn rename_user(thd: &mut Thd, pairs: &[(LexUser, LexUser)]) -> Result<MadeUp
                 log_user(thd, &mut wrong, from, Some(reason));
                 continue;
             }
-            let (Some(user), None) = (acl.find_user(from), acl.find_user(to)) else {
-                log_user(thd, &mut wrong, from, None);
+            let is_taken = acl.find_user(to).is_some() || tables.has_account(thd, to)?;
+            let from = acl.find_user(from).map_or_else(|| from.clone(), |user| user.id());
+            if is_taken || !tables.move_account(thd, &from, Some(to))? {
+                log_user(thd, &mut wrong, &from, None);
                 continue;
-            };
-            let from = user.id();
-            tables.move_account(thd, &from, Some(to))?;
+            }
             tables.refresh(thd, acl, &[from.clone(), to.clone()])?;
             if is_priv_user(&thd.security_ctx, &from) {
                 (thd.security_ctx.priv_user, thd.security_ctx.priv_host) = (to.user.clone(), to.host.clone());

@@ -365,6 +365,17 @@ impl GrantTables {
         Ok(())
     }
 
+    /// Whether the account has a row, which somebody may have written without FLUSH PRIVILEGES.
+    pub fn has_account(&mut self, thd: &mut Thd, id: &AuthId) -> Result<bool, Reported> {
+        let mut is_found = false;
+        let table = &mut self.tables[User as usize];
+        for_each_row(thd, table, Some(&account_key(User, id)), |_, _| {
+            is_found = true;
+            Ok(())
+        })?;
+        Ok(is_found)
+    }
+
     /// `handle_grant_table`: the rows of an account are deleted, or with `to` become those of another. Returns whether there were any.
     pub fn move_account(&mut self, thd: &mut Thd, id: &AuthId, to: Option<&AuthId>) -> Result<bool, Reported> {
         let mut is_found = false;
