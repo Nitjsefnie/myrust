@@ -198,9 +198,9 @@ impl Dictionary {
             names.remove(kind, id);
             self.cached[Self::place(kind)].lock().objects.remove(&id);
             if let Change::Store(mut object) = change {
-                // As the next reader of the tables would find it
+                // As the next reader of the tables would find it. The storage may have the table as well, and then this copies it.
                 if let Object::Table(table) = &mut object
-                    && table.foreign_keys.len() + table.check_constraints.len() > 1
+                    && !table.has_sorted_constraints()
                 {
                     Arc::make_mut(table).sort_constraints();
                 }

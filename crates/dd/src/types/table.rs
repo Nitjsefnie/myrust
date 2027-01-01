@@ -285,6 +285,10 @@ impl Index {
     }
 }
 
+fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
+    system_charset_info.strcasecmp(a.as_bytes(), b.as_bytes()).cmp(&0)
+}
+
 impl Table {
     /// `add_column`: at the end.
     pub fn add_column(&mut self) -> &mut Column {
@@ -305,9 +309,15 @@ impl Table {
 
     /// The order in which the tables of the dictionary give foreign keys and checks: an object that is changed later has it.
     pub fn sort_constraints(&mut self) {
-        let compare = |a: &str, b: &str| system_charset_info.strcasecmp(a.as_bytes(), b.as_bytes()).cmp(&0);
-        self.foreign_keys.sort_by(|a, b| compare(&a.name, &b.name));
-        self.check_constraints.sort_by(|a, b| compare(&a.name, &b.name));
+        self.foreign_keys.sort_by(|a, b| compare_names(&a.name, &b.name));
+        self.check_constraints.sort_by(|a, b| compare_names(&a.name, &b.name));
+    }
+
+    /// Whether `sort_constraints` would change nothing
+    pub fn has_sorted_constraints(&self) -> bool {
+        self.foreign_keys
+            .is_sorted_by(|a, b| compare_names(&a.name, &b.name).is_le())
+            && (self.check_constraints).is_sorted_by(|a, b| compare_names(&a.name, &b.name).is_le())
     }
 
     pub fn get_column(&self, name: &str) -> Option<&Column> {
