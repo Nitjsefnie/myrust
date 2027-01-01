@@ -14,7 +14,7 @@ What there is so far:
 
 - The `mysql` client connects over TCP, the Unix socket and compressed, and logs in; the names, types and lengths of the columns, warnings and errors are MySQL's.
 - `CREATE`, `ALTER`, `DROP`, `RENAME` and `TRUNCATE` of databases and tables work, with the engines InnoDB, MyISAM, MEMORY, CSV and BLACKHOLE. `INSERT`, `REPLACE`, `LOAD DATA`, `UPDATE` and `DELETE` change them, of several tables too and through views; prepared statements work, in SQL and in the binary protocol.
-- InnoDB tables live in MySQL's own files, with the dictionary in `mysql.ibd`. Transactions, savepoints and recovery after a crash work, and MySQL 9.7.4 starts on a data directory that myrust made. Foreign keys, partitions, full-text and spatial keys are missing.
+- InnoDB tables live in MySQL's own files, with the dictionary in `mysql.ibd`. Transactions, savepoints and recovery after a crash work, and MySQL 9.7.4 starts on a data directory that myrust made. Foreign keys work; partitions, full-text and spatial keys are missing.
 - `SELECT` reads tables with joins, `GROUP BY`, `ORDER BY`, `DISTINCT`, subqueries, derived tables, `UNION`, recursive `WITH` and `JSON_TABLE`, by plans that are chosen with MySQL's costs; `EXPLAIN` shows them as a table, a tree or JSON, and `EXPLAIN ANALYZE` measures them. Views, `SHOW` and `information_schema` are there; window functions and `ROLLUP` are missing.
 - Stored procedures and functions, cursors, handlers, triggers and events.
 - Accounts, roles and passwords are kept and checked at the login. **Most statements do not check privileges yet: whoever can log in can read and change nearly everything.**
