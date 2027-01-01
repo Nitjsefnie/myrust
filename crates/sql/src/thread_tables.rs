@@ -4,6 +4,7 @@
 //! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
 use crate::auth::precheck;
+use crate::global_read_lock;
 use crate::lock::check_readonly;
 use crate::lock_tables;
 use crate::prelocking::{self, Prelocked};
@@ -83,12 +84,32 @@ fn deny_updates_if_read_only(r: &mut Resolver) -> Result<(), Reported> {
     Ok(())
 }
 
+/// A statement that reads one table and changes another asks for the lock that `FLUSH TABLES WITH READ LOCK` keeps back before it has any
+/// of them open, since that one waits for open tables: MySQL finds the circle, closes the tables and opens them again.
+fn protect_first(r: &mut Resolver) -> Result<(), Reported> {
+    if r.lex.query_tables.len() < 2 || r.thd.under_lock_tables || r.thd.tx_read_only {
+        return Ok(());
+    }
+    for &t in &r.lex.query_tables {
+        let table = &r.lex[t];
+        if table.mdl_type < MdlType::SharedWrite || table.mdl_type == MdlType::SharedReadOnly || !is_wanted(r.lex, t) {
+            continue;
+        }
+        let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+        if find_temporary_table(r.thd, &text(&table.db), &text(&table.table_name)).is_none() {
+            return global_read_lock::acquire_protection(r.thd);
+        }
+    }
+    Ok(())
+}
+
 /// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
 pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     check_xa_idle(resolver.thd)?;
     mysql_ha_flush(resolver.thd);
     deny_updates_if_read_only(resolver)?;
     precheck::check_statement(resolver)?;
+    protect_first(resolver)?;
     let mut next = 0;
     // A view puts its tables behind it.
     while let Some(&t) = resolver.lex.query_tables.get(next) {

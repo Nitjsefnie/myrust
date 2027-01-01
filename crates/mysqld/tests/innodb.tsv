@@ -1236,3 +1236,62 @@
 1: SET sql_big_selects = 1	OK 0 0 0 ''
 1: SELECT COUNT(*) FROM mj x, mj y	('16')
 1: DROP TABLE mj	OK 0 0 0 ''
+== FLUSH TABLES waits until the others have closed the tables, and their HANDLERs give way
+1: CREATE TABLE fw1 (a INT) ENGINE=MyISAM	OK 0 0 0 ''
+1: CREATE TABLE fw2 (a INT)	OK 0 0 0 ''
+1: INSERT INTO fw1 VALUES (1)	OK 1 0 0 ''
+1: LOCK TABLES fw1 READ	OK 0 0 0 ''
+2> FLUSH TABLES fw1	waits
+2?	waits
+3: SELECT STATE FROM information_schema.PROCESSLIST WHERE ID=$2	('Waiting for table flush')
+3> SELECT * FROM fw1	waits
+3?	waits
+4: SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE STATE='Waiting for table flush'	('2')
+4: SHOW OPEN TABLES LIKE 'fw1'	('innodb_s','fw1','1','0')
+4: FLUSH TABLES fw2	OK 0 0 0 ''
+1: UNLOCK TABLES	OK 0 0 0 ''
+2<	OK 0 0 0 ''
+3<	('1')
+1: LOCK TABLES fw2 READ	OK 0 0 0 ''
+2: SET lock_wait_timeout=1	OK 0 0 0 ''
+2: FLUSH TABLES	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: FLUSH TABLES WITH READ LOCK	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: INSERT INTO fw1 VALUES (2)	1223 'Can't execute the query because you have a conflicting read lock'
+2: UNLOCK TABLES	OK 0 0 0 ''
+2: INSERT INTO fw1 VALUES (2)	OK 1 0 0 ''
+2: SELECT * FROM fw2	1205 'Lock wait timeout exceeded; try restarting transaction'
+1: UNLOCK TABLES	OK 0 0 0 ''
+2: SET lock_wait_timeout=50	OK 0 0 0 ''
+2: FLUSH TABLES WITH READ LOCK	OK 0 0 0 ''
+2: UNLOCK TABLES	OK 0 0 0 ''
+1: HANDLER fw1 OPEN	OK 0 0 0 ''
+1: HANDLER fw1 READ FIRST	('1')
+2> FLUSH TABLES fw1	waits
+2?	waits
+1: HANDLER fw2 OPEN	OK 0 0 0 ''
+2<	OK 0 0 0 ''
+1: HANDLER fw1 READ NEXT	('1')
+1: HANDLER fw1 READ FIRST	('1')
+2> FLUSH TABLES	waits
+2?	waits
+1: SELECT 1	('1')
+2<	OK 0 0 0 ''
+1: SELECT * FROM fw2	no rows
+1: HANDLER fw1 CLOSE	OK 0 0 0 ''
+1: HANDLER fw2 CLOSE	OK 0 0 0 ''
+1: HANDLER fw1 OPEN	OK 0 0 0 ''
+2: HANDLER fw2 OPEN	OK 0 0 0 ''
+1> FLUSH TABLES fw2	waits
+2: DROP TABLE fw1	1213 'Deadlock found when trying to get lock; try restarting transaction'
+2: HANDLER fw2 CLOSE	OK 0 0 0 ''
+1<	OK 0 0 0 ''
+1: HANDLER fw1 CLOSE	OK 0 0 0 ''
+1: LOCK TABLES fw1 READ	OK 0 0 0 ''
+2> FLUSH TABLES fw1	waits
+3: KILL QUERY $2	OK 0 0 0 ''
+2<	1317 'Query execution was interrupted'
+2: SELECT 1	('1')
+1: INSERT INTO fw2 VALUES (1)	1100 'Table 'fw2' was not locked with LOCK TABLES'
+1: UNLOCK TABLES	OK 0 0 0 ''
+2: FLUSH TABLES fw1	OK 0 0 0 ''
+1: DROP TABLE fw1, fw2	OK 0 0 0 ''

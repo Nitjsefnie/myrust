@@ -207,6 +207,7 @@ dependencies = [
  "json",
  "libc",
  "mysys",
+ "parking_lot",
  "psi",
  "session",
  "smallvec 2.0.0",

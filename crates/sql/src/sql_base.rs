@@ -6,8 +6,9 @@
 
 use crate::handler::table_storage_engine;
 use crate::lock::{lock_table_names, table_lock};
-use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
+use crate::mdl::{DEADLOCK_WEIGHT_DDL, DEADLOCK_WEIGHT_DML, MdlContext, MdlDuration, MdlType};
 use crate::sql_foreign_key_constraint::fill_foreign_keys;
+use crate::sql_handler::mysql_ha_flush;
 use crate::sql_table::build_table_filename;
 use crate::system_tables;
 use crate::table::{TableName, same_ident, same_name};
@@ -17,9 +18,10 @@ use dd::dd_table_share::{OpenAs, open_table_def};
 use dd::{AbstractTable, DictionaryClient, Kind, TableHidden, View};
 use error_log::{ERROR_LEVEL, log_err};
 use errors::{
-    ER_BAD_DB_ERROR, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_CANT_REOPEN_TABLE, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE,
+    ER_BAD_DB_ERROR, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, ER_CANT_REOPEN_TABLE, ER_LOCK_DEADLOCK,
+    ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE,
 };
-use handler::{HA_OPEN_FOR_REPAIR, Table, TableCategory, TableShare, TmpTableType};
+use handler::{HA_OPEN_FOR_REPAIR, ShareUse, Table, TableCategory, TableShare, TmpTableType};
 use parking_lot::Mutex;
 use session::{GLOBAL, Reported, Slot, Thd};
 use std::collections::HashMap;
@@ -44,7 +46,33 @@ struct CachedShare {
 type ShareKey = (Vec<u8>, Vec<u8>);
 
 /// `table_def_cache`, `Table_cache_manager`
-static SHARES: LazyLock<Mutex<HashMap<ShareKey, CachedShare>>> = LazyLock::new(Mutex::default);
+#[derive(Default)]
+struct Definitions {
+    shares: HashMap<ShareKey, CachedShare>,
+    /// `has_old_version`: taken out while somebody had the table open.
+    old: Vec<(ShareKey, Arc<TableShare>)>,
+}
+
+impl Definitions {
+    fn remove(&mut self, key: &ShareKey) -> Option<CachedShare> {
+        let cached = self.shares.remove(key)?;
+        if cached.share.users.count() != 0 {
+            self.old.push((key.clone(), cached.share.clone()));
+        }
+        Some(cached)
+    }
+
+    /// One that is still in use.
+    fn old_version(&mut self, is_it: impl Fn(&ShareKey) -> bool) -> Option<Arc<TableShare>> {
+        self.old.retain(|(_, share)| share.users.count() != 0);
+        self.old
+            .iter()
+            .find(|(key, _)| is_it(key))
+            .map(|(_, share)| share.clone())
+    }
+}
+
+static DEFINITIONS: LazyLock<Mutex<Definitions>> = LazyLock::new(Mutex::default);
 /// How many openings are free, of all tables.
 static FREE_TABLES: AtomicUsize = AtomicUsize::new(0);
 
@@ -55,9 +83,8 @@ fn share_key(db: &str, table_name: &str) -> ShareKey {
 
 /// `tdc_remove_table`: the next one that opens the table reads its description again. The caller has the exclusive lock on the name.
 pub fn tdc_remove_table(db: &str, table_name: &str) {
-    if let Some(cached) = SHARES.lock().remove(&share_key(db, table_name)) {
-        close_free(cached);
-    }
+    let cached = DEFINITIONS.lock().remove(&share_key(db, table_name));
+    cached.into_iter().for_each(close_free);
 }
 
 fn close_free(mut cached: CachedShare) {
@@ -69,30 +96,70 @@ fn close_free(mut cached: CachedShare) {
 
 /// `!TABLE_SHARE::has_old_version`
 pub fn is_current(share: &Arc<TableShare>) -> bool {
-    let shares = SHARES.lock();
-    let cached = shares.get(&share_key(&share.db, &share.table_name));
+    let definitions = DEFINITIONS.lock();
+    let cached = definitions.shares.get(&share_key(&share.db, &share.table_name));
     cached.is_some_and(|c| Arc::ptr_eq(&c.share, share))
 }
 
-/// FLUSH TABLES, as far as nobody uses the tables: those in use are closed when they are given back.
-pub fn close_cached_tables() {
-    let all: Vec<CachedShare> = SHARES.lock().drain().map(|(_, cached)| cached).collect();
-    all.into_iter().for_each(close_free);
+/// `close_cached_tables`: closes these tables, or all, and waits until the other sessions have done so too.
+pub fn close_cached_tables(thd: &mut Thd, names: Option<&[TableName]>) -> Result<(), Reported> {
+    let names: Option<Vec<_>> = names.map(|names| names.iter().map(|n| share_key(&n.db, &n.table_name)).collect());
+    let cached: Vec<CachedShare> = {
+        let mut definitions = DEFINITIONS.lock();
+        let all = || definitions.shares.keys().cloned().collect();
+        let keys = names.clone().unwrap_or_else(all);
+        keys.iter().filter_map(|key| definitions.remove(key)).collect()
+    };
+    cached.into_iter().for_each(close_free);
+    let is_it = |key: &ShareKey| names.as_ref().is_none_or(|names| names.contains(key));
+    loop {
+        // Another session that flushes may wait for what a HANDLER has open here.
+        mysql_ha_flush(thd);
+        let Some(share) = DEFINITIONS.lock().old_version(is_it) else {
+            return Ok(());
+        };
+        if !wait_for_old_version(thd, &share, DEADLOCK_WEIGHT_DDL)? {
+            return Err(thd.my_error(ER_LOCK_DEADLOCK, &[]));
+        }
+    }
+}
+
+fn wait_for_old_version(thd: &mut Thd, share: &Arc<TableShare>, weight: u32) -> Result<bool, Reported> {
+    let name = table_lock(&share.db, &share.table_name, MdlType::Shared, MdlDuration::Statement).key;
+    MdlContext::wait_for_old_version(thd, name, share, weight)
+}
+
+/// `tdc_wait_for_old_version`
+fn tdc_wait_for_old_version(thd: &mut Thd, key: &ShareKey) -> Result<(), Reported> {
+    loop {
+        let old = DEFINITIONS.lock().old_version(|of| of == key);
+        // The new version does as well for who has the old one open already, or would wait in a circle: nobody has changed the table.
+        let Some(share) = old.filter(|share| !share.users.threads().contains(&thd.shared.thread_id)) else {
+            return Ok(());
+        };
+        if !wait_for_old_version(thd, &share, DEADLOCK_WEIGHT_DML)? {
+            return Ok(());
+        }
+    }
 }
 
 /// `Open_table_definitions`, `Open_tables` that wait
 pub fn cached_tables() -> (usize, usize) {
-    (SHARES.lock().len(), FREE_TABLES.load(Relaxed))
+    (DEFINITIONS.lock().shares.len(), FREE_TABLES.load(Relaxed))
 }
 
 /// `list_open_tables`: the tables that are described here, with how many have each open.
 pub fn list_open_tables() -> Vec<(String, String, u64)> {
-    let shares = SHARES.lock();
-    let row = |c: &CachedShare| {
-        let used = Arc::strong_count(&c.share) - 1 - c.free.len();
-        (c.share.db.clone(), c.share.table_name.clone(), used as u64)
+    let definitions = DEFINITIONS.lock();
+    let row = |share: &Arc<TableShare>| {
+        let used = share.users.count() as u64;
+        (share.db.clone(), share.table_name.clone(), used)
     };
-    shares.values().map(row).collect()
+    let old = definitions.old.iter().map(|(_, share)| share);
+    let all = definitions.shares.values().map(|c| &c.share);
+    all.chain(old.filter(|share| share.users.count() != 0))
+        .map(row)
+        .collect()
 }
 
 /// `get_table_category`
@@ -177,18 +244,24 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
         if thd.tx_read_only {
             return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
         }
-        crate::global_read_lock::can_acquire_protection(thd)?;
-        let ix = MdlType::IntentionExclusive;
-        let global = MdlRequest::new(Namespace::Global, "", "", ix, MdlDuration::Statement);
-        MdlContext::acquire_lock(thd, &global)?;
+        crate::global_read_lock::acquire_protection(thd)?;
     }
     let lock = table_lock(&name.db, &name.table_name, type_, MdlDuration::Transaction);
     MdlContext::acquire_lock(thd, &lock)?;
     let key = share_key(&name.db, &name.table_name);
     let mut found = None;
-    if let Some(cached) = SHARES.lock().get_mut(&key) {
+    let mut definitions = DEFINITIONS.lock();
+    // `MYSQL_OPEN_IGNORE_FLUSH`, for who only wants the description
+    if !definitions.old.is_empty() && type_ != MdlType::SharedHighPrio {
+        drop(definitions);
+        tdc_wait_for_old_version(thd, &key)?;
+        definitions = DEFINITIONS.lock();
+    }
+    if let Some(cached) = definitions.shares.get_mut(&key) {
         cached.used = next_number();
-        if let Some(table) = cached.free.pop() {
+        let in_use = ShareUse::new(cached.share.clone(), thd.shared.thread_id);
+        if let Some(mut table) = cached.free.pop() {
+            table.in_use = Some(in_use);
             FREE_TABLES.fetch_sub(1, Relaxed);
             thd.shared.status.table_open_cache_hits.add(1);
             if let Some(handle) = table.psi.handle() {
@@ -196,26 +269,28 @@ fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: 
             }
             return Ok(OpenedTable::Table(table));
         }
-        found = Some(cached.share.clone());
+        found = Some(in_use);
     }
-    let share = match found {
-        Some(share) => share,
+    drop(definitions);
+    let in_use = match found {
+        Some(in_use) => in_use,
         None => match get_table_share(thd, name)? {
-            Ok(share) => share,
+            Ok(in_use) => in_use,
             Err(view) => return Ok(OpenedTable::View(view)),
         },
     };
     thd.shared.status.table_open_cache_misses.add(1);
     let mut crashed = false;
-    let opened = Table::open_or_crashed(thd, share.clone(), flags, &mut crashed);
+    let opened = Table::open_or_crashed(thd, in_use.share().clone(), flags, &mut crashed);
     let mut table = match opened {
         Err(_) if crashed => {
-            drop(share);
+            drop(in_use);
             auto_repair_table(thd, name)?;
             return open_base_table_with(thd, name, type_, flags);
         }
         opened => opened?,
     };
+    table.in_use = Some(in_use);
     open_generators(thd, &mut table)?;
     Ok(OpenedTable::Table(Box::new(table)))
 }
@@ -226,8 +301,9 @@ fn auto_repair_table(thd: &mut Thd, name: &TableName) -> Result<(), Reported> {
     let savepoint = MdlContext::mdl_savepoint(thd);
     let repaired = lock_table_names(thd, std::slice::from_ref(name), false, true).and_then(|()| {
         // Before the lock was there somebody may have put a view in its place: the open that follows sees what it is now.
-        let Ok(share) = get_table_share(thd, name)? else {
-            return Ok(());
+        let share = match get_table_share(thd, name)? {
+            Ok(in_use) => in_use.share().clone(),
+            Err(_) => return Ok(()),
         };
         let opened = Table::open(thd, share, HA_OPEN_FOR_REPAIR);
         let is_good = opened.is_ok_and(|mut table| {
@@ -259,7 +335,7 @@ fn next_number() -> u64 {
 }
 
 /// `get_table_share`: reads the description, and keeps it for the others.
-fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableShare>, Arc<View>>, Reported> {
+fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<ShareUse, Arc<View>>, Reported> {
     let computed = system_tables::find(&name.db, &name.table_name).map(AbstractTable::Table);
     let found = match computed {
         Some(table) => Some(table),
@@ -295,12 +371,10 @@ fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableSh
     let mut share = set_base_columns(thd, share)?;
     fill_foreign_keys(thd, &mut share, None)?;
     let share = Arc::new(share);
-    let mut shares = SHARES.lock();
+    let shares = &mut DEFINITIONS.lock().shares;
     if shares.len() >= GLOBAL.table_definition_cache.get() as usize {
         // The one that nobody has used for the longest time.
-        let unused = shares
-            .iter()
-            .filter(|(_, c)| Arc::strong_count(&c.share) == 1 + c.free.len());
+        let unused = shares.iter().filter(|(_, c)| c.share.users.count() == 0);
         let oldest = unused.min_by_key(|(_, c)| c.used).map(|(key, _)| key.clone());
         oldest
             .and_then(|key| shares.remove(&key))
@@ -315,7 +389,7 @@ fn get_table_share(thd: &mut Thd, name: &TableName) -> Result<Result<Arc<TableSh
             free: Vec::new(),
             used: number,
         });
-    Ok(Ok(cached.share.clone()))
+    Ok(Ok(ShareUse::new(cached.share.clone(), thd.shared.thread_id)))
 }
 
 /// `close_thread_table`, `release_table`: the statement is done with the table.
@@ -330,13 +404,17 @@ pub fn close_table(thd: &mut Thd, mut table: Box<Table>) {
     }
     if FREE_TABLES.load(Relaxed) >= GLOBAL.table_open_cache.get() as usize {
         thd.shared.status.table_open_cache_overflows.add(1);
-    } else if let Some(cached) = SHARES.lock().get_mut(&share_key(&share.db, &share.table_name))
+    } else if let Some(cached) = DEFINITIONS
+        .lock()
+        .shares
+        .get_mut(&share_key(&share.db, &share.table_name))
         && Arc::ptr_eq(&cached.share, &share)
     {
         FREE_TABLES.fetch_add(1, Relaxed);
         if let Some(handle) = table.psi.handle() {
             handle.unbind();
         }
+        table.in_use = None;
         cached.free.push(table);
         return;
     }

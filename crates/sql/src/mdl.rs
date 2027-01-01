@@ -9,6 +9,7 @@
 //! shortcut: `max_write_lock_count` does not limit how long the many shared locks hold back a few; its default is no limit either.
 
 use errors::{ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT};
+use handler::TableShare;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use session::stages::*;
 use session::{KilledState, Reported, Slot, Thd};
@@ -191,8 +192,16 @@ struct Waiter {
     thread_id: u32,
     status: Mutex<WaitStatus>,
     cond: Condvar,
-    /// `m_waiting_for`; read and changed with the lock's shard locked.
-    waiting_for: Mutex<Option<(MdlKey, MdlType)>>,
+    /// `m_waiting_for`; for a lock read and changed with its shard locked.
+    waiting_for: Mutex<Option<WaitingFor>>,
+}
+
+/// `MDL_wait_for_subgraph`
+#[derive(Clone)]
+enum WaitingFor {
+    Lock(MdlKey, MdlType),
+    /// `Wait_for_flush`: until nobody has the table open. The key is that of its name, which each of them has locked.
+    Flush(MdlKey, Arc<TableShare>, u32),
 }
 
 struct Ticket {
@@ -268,15 +277,38 @@ impl Lock {
     }
 }
 
+pub const DEADLOCK_WEIGHT_DML: u32 = 25;
+pub const DEADLOCK_WEIGHT_DDL: u32 = 100;
+
 /// `DEADLOCK_WEIGHT_…`: who waits for a stronger lock goes on.
 fn deadlock_weight(key: &MdlKey, type_: MdlType) -> u32 {
     match key.namespace {
         Namespace::UserLevelLock => 50,
-        Namespace::Global => 100,
+        Namespace::Global => DEADLOCK_WEIGHT_DDL,
         Namespace::Commit => 0,
-        _ if type_ >= SU => 100,
-        _ => 25,
+        _ if type_ >= SU => DEADLOCK_WEIGHT_DDL,
+        _ => DEADLOCK_WEIGHT_DML,
     }
+}
+
+/// `visit_subgraph`: the sessions that the one waits for.
+fn edges(lock: &Lock, node: &Arc<Waiter>, waiting_for: &WaitingFor) -> Option<Vec<Arc<Waiter>>> {
+    let (key, type_) = match waiting_for {
+        WaitingFor::Lock(key, type_) => (key, *type_),
+        WaitingFor::Flush(_, share, _) => {
+            let users = share.users.threads();
+            let granted = lock.granted.iter().filter(|t| users.contains(&t.owner.thread_id));
+            return Some(granted.map(|t| t.owner.clone()).collect());
+        }
+    };
+    let own = lock.waiting.iter().position(|t| Arc::ptr_eq(&t.owner, node))?;
+    let blocks = |list: &[Ticket], map: u16| -> Vec<Arc<Waiter>> {
+        let blocks = |t: &&Ticket| map & 1 << t.type_ as u8 != 0 && !Arc::ptr_eq(&t.owner, node);
+        list.iter().filter(blocks).map(|t| t.owner.clone()).collect()
+    };
+    let mut edges = blocks(&lock.granted, incompatible(key.namespace, type_, false));
+    edges.extend(blocks(&lock.waiting[..own], incompatible(key.namespace, type_, true)));
+    Some(edges)
 }
 
 /// `Deadlock_detection_visitor`: the session on a circle through `start` that gives up.
@@ -293,20 +325,17 @@ fn find_victim(shards: &[MutexGuard<Shard>], start: &Arc<Waiter>) -> Option<Arc<
         if *node.status.lock() != WaitStatus::Empty {
             return None;
         }
-        let (key, type_) = node.waiting_for.lock().clone()?;
-        let me = (node.clone(), deadlock_weight(&key, type_));
+        let waiting_for = node.waiting_for.lock().clone()?;
+        let (key, weight) = match &waiting_for {
+            WaitingFor::Lock(key, type_) => (key, deadlock_weight(key, *type_)),
+            WaitingFor::Flush(key, _, weight) => (key, *weight),
+        };
+        let me = (node.clone(), weight);
         if depth >= MAX_SEARCH_DEPTH {
             return Some(me);
         }
-        let lock = shards[LOCKS.place(&key)].get(&key)?;
-        let own = lock.waiting.iter().position(|t| Arc::ptr_eq(&t.owner, node))?;
-        let blocks = |list: &[Ticket], map: u16| -> Vec<Arc<Waiter>> {
-            let blocks = |t: &&Ticket| map & 1 << t.type_ as u8 != 0 && !Arc::ptr_eq(&t.owner, node);
-            list.iter().filter(blocks).map(|t| t.owner.clone()).collect()
-        };
-        let mut edges = blocks(&lock.granted, incompatible(key.namespace, type_, false));
-        edges.extend(blocks(&lock.waiting[..own], incompatible(key.namespace, type_, true)));
-        for next in edges {
+        let lock = shards[LOCKS.place(key)].get(key)?;
+        for next in edges(lock, node, &waiting_for)? {
             if Arc::ptr_eq(&next, start) {
                 return Some(me);
             }
@@ -450,7 +479,7 @@ impl MdlContext {
                     return Ok(false);
                 }
                 *me.status.lock() = WaitStatus::Empty;
-                *me.waiting_for.lock() = Some((key.clone(), *type_));
+                *me.waiting_for.lock() = Some(WaitingFor::Lock(key.clone(), *type_));
                 lock.waiting.push(ticket());
             }
         }
@@ -468,8 +497,65 @@ impl MdlContext {
 
     /// Waits until the ticket is granted. Otherwise it is gone afterwards; `false`: for a deadlock.
     fn wait(thd: &mut Thd, me: &Arc<Waiter>, key: &MdlKey, timeout: Duration) -> Result<bool, Reported> {
+        let status = Self::timed_wait(thd, me, key.namespace.wait_stage(), timeout);
+        // Under the lock of the shard nobody grants it any more.
+        let mut shard = LOCKS.shard(key);
+        let granted = *me.status.lock() == WaitStatus::Granted;
+        *me.waiting_for.lock() = None;
+        if granted {
+            return Ok(true);
+        }
+        if let Some(lock) = shard.get_mut(key) {
+            lock.waiting.retain(|t| !Arc::ptr_eq(&t.owner, me));
+            lock.reschedule_waiters(key);
+        }
+        drop(shard);
+        if status == WaitStatus::Victim {
+            return Ok(false);
+        }
+        thd.check_killed()?;
+        Err(thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]))
+    }
+
+    /// `TABLE_SHARE::wait_for_old_version`: until nobody has the table open. `false`: it is the victim of a deadlock. `key`: of its name.
+    pub fn wait_for_old_version(
+        thd: &mut Thd,
+        key: MdlKey,
+        share: &Arc<TableShare>,
+        weight: u32,
+    ) -> Result<bool, Reported> {
+        let me = Self::waiter(thd);
+        *me.status.lock() = WaitStatus::Empty;
+        *me.waiting_for.lock() = Some(WaitingFor::Flush(key, share.clone(), weight));
+        let waker = me.clone();
+        let is_used = share.users.add_ticket(me.thread_id, move || {
+            let mut status = waker.status.lock();
+            if *status == WaitStatus::Empty {
+                *status = WaitStatus::Granted;
+                waker.cond.notify_one();
+            }
+        });
+        let timeout = Duration::from_secs(thd.variables.lock_wait_timeout);
+        let status = match is_used {
+            true => Self::timed_wait(thd, &me, stage_waiting_for_table_flush, timeout),
+            false => WaitStatus::Granted,
+        };
+        share.users.remove_ticket(me.thread_id);
+        *me.waiting_for.lock() = None;
+        match status {
+            WaitStatus::Granted => Ok(true),
+            WaitStatus::Victim => Ok(false),
+            WaitStatus::Empty => {
+                thd.check_killed()?;
+                Err(thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]))
+            }
+        }
+    }
+
+    /// `MDL_wait::timed_wait`; `Empty`: the time has run out, or the session was killed.
+    fn timed_wait(thd: &mut Thd, me: &Arc<Waiter>, stage: Stage, timeout: Duration) -> WaitStatus {
         Self::find_deadlock(me);
-        let stage = thd.enter_stage(key.namespace.wait_stage());
+        let stage = thd.enter_stage(stage);
         let waker = me.clone();
         thd.shared.enter_cond(move || {
             let _status = waker.status.lock();
@@ -488,23 +574,7 @@ impl MdlContext {
         };
         thd.shared.exit_cond();
         thd.enter_stage(stage);
-        // Under the lock of the shard nobody grants it any more.
-        let mut shard = LOCKS.shard(key);
-        let granted = *me.status.lock() == WaitStatus::Granted;
-        *me.waiting_for.lock() = None;
-        if granted {
-            return Ok(true);
-        }
-        if let Some(lock) = shard.get_mut(key) {
-            lock.waiting.retain(|t| !Arc::ptr_eq(&t.owner, me));
-            lock.reschedule_waiters(key);
-        }
-        drop(shard);
-        if status == WaitStatus::Victim {
-            return Ok(false);
-        }
-        thd.check_killed()?;
-        Err(thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]))
+        status
     }
 
     /// `find_deadlock`: ends the wait of one session on every circle that goes through this one.

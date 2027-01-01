@@ -22,20 +22,23 @@ fn request(namespace: Namespace) -> MdlRequest {
 }
 
 /// `lock_global_read_lock`, `make_global_read_lock_block_commit`; `close` is done between the two.
-pub fn lock_global_read_lock(thd: &mut Thd, close: impl FnOnce()) -> Result<(), Reported> {
+pub fn lock_global_read_lock(
+    thd: &mut Thd,
+    close: impl FnOnce(&mut Thd) -> Result<(), Reported>,
+) -> Result<(), Reported> {
     if thd.slot::<GlobalLocks>().read_lock {
-        close();
-        return Ok(());
+        return close(thd);
     }
     let (global, commit) = (request(Namespace::Global), request(Namespace::Commit));
     MdlContext::acquire_lock(thd, &global)?;
-    close();
+    let closed = close(thd);
     if let Err(reported) = MdlContext::acquire_lock(thd, &commit) {
         MdlContext::release_explicit_lock(thd, &global.key);
         return Err(reported);
     }
+    // The lock is there also when the tables could not be closed.
     thd.slot::<GlobalLocks>().read_lock = true;
-    Ok(())
+    closed
 }
 
 /// `unlock_global_read_lock`
@@ -52,6 +55,13 @@ pub fn can_acquire_protection(thd: &mut Thd) -> Result<(), Reported> {
         true => Err(thd.my_error(ER_CANT_UPDATE_WITH_READLOCK, &[])),
         false => Ok(()),
     }
+}
+
+/// The lock of who changes tables, for the statement.
+pub fn acquire_protection(thd: &mut Thd) -> Result<(), Reported> {
+    can_acquire_protection(thd)?;
+    let (ix, statement) = (MdlType::IntentionExclusive, MdlDuration::Statement);
+    MdlContext::acquire_lock(thd, &MdlRequest::new(Namespace::Global, "", "", ix, statement))
 }
 
 fn check_backup_admin(thd: &mut Thd) -> Result<(), Reported> {

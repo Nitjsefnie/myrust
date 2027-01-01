@@ -137,6 +137,7 @@ pub struct TableShare {
     pub is_distinct: bool,
     /// How many have a temporary table of the server open; the last one drops it.
     pub tmp_open_count: Arc<AtomicU32>,
+    pub users: ShareUsers,
 }
 
 impl TableShare {
@@ -207,6 +208,7 @@ impl TableShare {
             foreign_keys: None,
             is_distinct: false,
             tmp_open_count: Arc::default(),
+            users: ShareUsers::default(),
         }
     }
 
@@ -315,6 +317,8 @@ pub struct Table {
     pub group: Option<Vec<u16>>,
     /// It is filled by INTERSECT or EXCEPT.
     pub set_op: Option<SetOperation>,
+    /// `in_use`, of a table that others can open too. The last member: the engine has closed the table when this is dropped.
+    pub in_use: Option<ShareUse>,
 }
 
 /// `TABLE::set_set_op`: how INTERSECT or EXCEPT works on a temporary table.
@@ -365,6 +369,7 @@ impl Table {
             hash_field: None,
             group: None,
             set_op: None,
+            in_use: None,
             share,
         }
     }

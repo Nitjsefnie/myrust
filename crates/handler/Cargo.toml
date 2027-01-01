@@ -12,6 +12,7 @@ errors.workspace = true
 json.workspace = true
 libc.workspace = true
 mysys.workspace = true
+parking_lot.workspace = true
 psi.workspace = true
 session.workspace = true
 smallvec.workspace = true

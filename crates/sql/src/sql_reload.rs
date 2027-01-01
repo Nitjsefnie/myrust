@@ -5,7 +5,7 @@
 
 use crate::lock_tables;
 use crate::rpl_source;
-use crate::sql_base::{close_cached_tables, tdc_remove_table};
+use crate::sql_base::close_cached_tables;
 use crate::sql_parse::Command;
 use crate::table::table_name;
 use errors::*;
@@ -147,7 +147,7 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
             return Err(thd.my_error(ER_LOCK_OR_ACTIVE_TRANSACTION, &[]));
         }
         match tables {
-            [] => crate::global_read_lock::lock_global_read_lock(thd, close_cached_tables)?,
+            [] => crate::global_read_lock::lock_global_read_lock(thd, |thd| close_cached_tables(thd, None))?,
             tables => lock_tables::flush_and_lock(thd, tables)?,
         }
     } else if type_ & REFRESH_TABLES != 0 {
@@ -159,14 +159,9 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent]) -> Result<(), Reporte
             names => names.to_vec(),
         };
         let closed = lock_tables::close_for_ddl(thd, of_list)?;
-        if names.is_empty() {
-            close_cached_tables();
-        }
-        for name in names {
-            tdc_remove_table(&name.db, &name.table_name);
-        }
+        let flushed = close_cached_tables(thd, Some(&names[..]).filter(|names| !names.is_empty()));
         lock_tables::reopen(thd, closed, &[]);
-        crate::sql_handler::mysql_ha_flush(thd);
+        flushed?;
     }
     if type_ & REFRESH_STATUS != 0 {
         // The session's counters go into the sum, as if it had ended.
