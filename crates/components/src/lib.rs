@@ -167,6 +167,11 @@ pub(crate) fn cannot_open(thd: &mut Thd, file: &str) -> Reported {
     thd.my_error(ER_CANT_OPEN_LIBRARY, &[(&path).into(), 11.into(), (&text).into()])
 }
 
+/// The component in a file, loaded or not.
+pub fn find(file: &str) -> Option<&'static Component> {
+    KNOWN.read().iter().copied().find(|c| c.file == file)
+}
+
 /// `load_component_by_urn`: the component that a URN names, if it is not loaded.
 fn component_of(thd: &mut Thd, urn: &str) -> Result<&'static Component, Reported> {
     let Some((scheme, file)) = urn.split_once("://") else {
@@ -176,8 +181,7 @@ fn component_of(thd: &mut Thd, urn: &str) -> Result<&'static Component, Reported
         return Err(thd.my_error(ER_COMPONENTS_NO_SCHEME_SERVICE, &[scheme.into(), urn.into()]));
     }
     if is_file_name(file) {
-        let known = KNOWN.read().iter().copied().find(|c| c.file == file);
-        match known {
+        match find(file) {
             None => {
                 let _ = cannot_open(thd, &format!("{file}.so"));
             }

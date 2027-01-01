@@ -16,6 +16,7 @@ dd.workspace = true
 error_log.workspace = true
 errors.workspace = true
 ha_innodb.workspace = true
+json.workspace = true
 handler.workspace = true
 heap.workspace = true
 innodb.workspace = true

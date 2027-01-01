@@ -11,6 +11,7 @@ pub mod connection;
 pub mod crypt_genhash;
 mod fix_paths;
 pub mod hooks;
+mod manifest;
 pub mod my_default;
 pub mod my_getopt;
 mod my_path;
@@ -226,6 +227,7 @@ fn start_and_serve(
         adjust_related_options();
     }
     sys::set_umask();
+    manifest::load_components(words)?;
     let file = format!(
         "{}mysqld-auto.cnf",
         peek(words, "datadir").map_or(String::new(), |d| d + "/")
