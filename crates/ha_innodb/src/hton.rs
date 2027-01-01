@@ -167,6 +167,24 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
 /// `MYSQL_XID_PREFIX`: the server has named the transaction itself.
 const MYSQL_XID_PREFIX: &[u8] = b"MySQLXid";
 
+/// `XID::set(my_xid)`: the prefix, the number of the server in 8 bytes, that of the transaction
+fn server_xid(server_id: u64, number: u64) -> Xid {
+    let data = [MYSQL_XID_PREFIX, &server_id.to_le_bytes(), &number.to_le_bytes()].concat();
+    Xid {
+        format_id: 1,
+        gtrid_length: data.len(),
+        bqual_length: 0,
+        data,
+    }
+}
+
+/// `XID::get_my_xid`; the place on the page is longer than the XID.
+fn server_xid_number(x: &Xid) -> Option<u64> {
+    let (own, number) = x.data.get(..24)?.split_at(16);
+    let is_own = x.gtrid_length == 24 && x.bqual_length == 0 && own.starts_with(MYSQL_XID_PREFIX);
+    is_own.then_some(u64::from_le_bytes(number.try_into().ok()?))
+}
+
 fn to_xid(x: &XaXid) -> Xid {
     Xid {
         format_id: x.format_id,
@@ -234,12 +252,7 @@ impl InnobaseHton {
             {
                 Some(xid) => self.prepared.lock().push((xid, Box::new(trx))),
                 // What the server itself has prepared is as the binary log has it.
-                None => match trx
-                    .xid()
-                    // After the prefix and the number of the server; the place on the page is longer than the XID.
-                    .and_then(|x| x.data.get(12..)?.first_chunk())
-                    .map(|n| u64::from_le_bytes(*n))
-                {
+                None => match trx.xid().and_then(server_xid_number) {
                     Some(n) if COMMITTED_XIDS.get().is_some_and(|all| all.contains(&n)) => trx.commit()?,
                     _ => trx.rollback()?,
                 },
@@ -757,16 +770,7 @@ impl Handlerton for InnobaseHton {
             thd_to_trx(thd).mark_sql_stat_end();
             return Ok(());
         }
-        // `XID::set(my_xid)`
-        let mut data = b"MySQLXid".to_vec();
-        data.extend_from_slice(&1u32.to_le_bytes());
-        data.extend_from_slice(&thd.query_id.to_le_bytes());
-        let xid = Xid {
-            format_id: 1,
-            gtrid_length: data.len(),
-            bqual_length: 0,
-            data,
-        };
+        let xid = server_xid(GLOBAL.server_id.get(), thd.query_id);
         let trx = thd_to_trx(thd);
         trx.ignore_durability = true;
         trx.prepare(&xid).map_err(convert_error)
@@ -940,4 +944,21 @@ fn is_aux_table_name(path: &str) -> bool {
     name.len() > 20
         && !table.is_empty()
         && (common.iter().any(is_common) || is_obsolete || of_index.is_some_and(|(_, part)| is_part(part)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_names_transactions_as_mysql_does() {
+        // From an undo page that MySQL 9.7.4 left behind
+        let data = b"MySQLXid\x01\0\0\0\0\0\0\0\x10\x07\0\0\0\0\0\0";
+        let mut xid = server_xid(1, 0x710);
+        assert_eq!((&xid.data[..], xid.gtrid_length), (&data[..], 24));
+        xid.data.resize(128, 0);
+        assert_eq!(server_xid_number(&xid), Some(0x710));
+        xid.gtrid_length = 20;
+        assert_eq!(server_xid_number(&xid), None);
+    }
 }
