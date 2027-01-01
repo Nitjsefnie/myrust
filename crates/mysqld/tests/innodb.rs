@@ -22,8 +22,8 @@ impl Client {
             })
             .expect("the server listens");
         client.read();
-        // LONG_PASSWORD, LONG_FLAG, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION, PLUGIN_AUTH
-        let flags: u32 = 1 | 4 | 0x200 | 0x2000 | 0x8000 | 0x80000;
+        // LONG_PASSWORD, LONG_FLAG, LOCAL_FILES, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION, PLUGIN_AUTH
+        let flags: u32 = 1 | 4 | 0x80 | 0x200 | 0x2000 | 0x8000 | 0x80000;
         let mut hello = [flags.to_le_bytes(), (1u32 << 30).to_le_bytes()].concat();
         hello.push(255);
         hello.extend_from_slice(&[0; 23]);
@@ -31,6 +31,14 @@ impl Client {
         client.write(1, &hello);
         while !matches!(client.read().first(), Some(0 | 255) | None) {}
         client
+    }
+
+    /// COM_CHANGE_USER with an empty password, as tools/mysql_connection.py does it
+    fn change_user(&mut self, user: &str, database: &str) {
+        let names = format!("\x11{user}\0\0{database}\0");
+        self.write(0, &[names.as_bytes(), &[255, 0], b"caching_sha2_password\0"].concat());
+        assert_eq!(self.read()[0], 254);
+        self.write(2, b"");
     }
 
     fn read(&mut self) -> Vec<u8> {
@@ -50,7 +58,8 @@ impl Client {
         let mut packet = (body.len() as u32).to_le_bytes().to_vec();
         packet[3] = number;
         packet.extend_from_slice(body);
-        self.0.write_all(&packet).unwrap();
+        // Where the connection has ended, the answer tells it.
+        let _ = self.0.write_all(&packet);
     }
 
     /// Whether nothing comes for a while
@@ -83,6 +92,15 @@ impl Client {
         let first = self.read();
         if first.is_empty() {
             return "gone".into();
+        }
+        if first[0] == 251 {
+            // LOAD DATA LOCAL INFILE: the file holds its own name; pieces of three bytes part its separators.
+            let mut number = 1;
+            for part in first[1..].chunks(3).chain([&b""[..]]) {
+                number += 1;
+                self.write(number, part);
+            }
+            return self.answer();
         }
         if first[0] == 255 {
             return error(&first);
@@ -259,6 +277,10 @@ impl Sessions<'_> {
         if matches!(kind, b':' | b'>') {
             client.write(0, format!("\x03{sql}").as_bytes());
         }
+        if kind == b'=' {
+            let (user, database) = sql.split_once(' ').unwrap_or((&sql, ""));
+            client.change_user(user, database);
+        }
         if matches!(kind, b'>' | b'?') && expected == "waits" && client.waits() {
             return expected.into();
         }
@@ -341,7 +363,7 @@ fn rows_and_log_agree_after_a_kill() {
         let mut child = server.child.take().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
-        // A session that writes into the broken connection ends with a panic.
+        // A session whose answer breaks off in the midst ends with a panic.
         sessions.into_iter().for_each(|s| drop(s.join()));
         let _ = std::fs::remove_file(&socket);
         server.child = Some(server.command().spawn().unwrap());

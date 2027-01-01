@@ -10,7 +10,9 @@ The server is that of mysql_connection.py. A line of FILE has a step and, after 
   N?         whether it still waits
   N<         the answer of what waited
   N@USER     session N is a new one of USER, who has no password, without a database
+  N=USER DB  session N changes its user by COM_CHANGE_USER, with an empty password, and its database, which may be left out
 `$N` in a statement is the number of session N's connection; the host of a client is `localhost` in every answer.
+The file of a LOAD DATA LOCAL INFILE holds its own name; it is sent in pieces of three bytes.
 What an answer looks like is told in dml_cases.py.
 """
 import pathlib
@@ -38,6 +40,12 @@ def answer(connection: Connection) -> str:
     first = connection.read()
     if not first:
         return "gone"
+    if first[0] == 251:
+        number = 1
+        for part in (*(first[at:at + 3] for at in range(1, len(first), 3)), b""):
+            number += 1
+            connection.write(part, number % 256)
+        return answer(connection)
     if first[0] == 255:
         return f"{int.from_bytes(first[1:3], 'little')} {escaped(first[9:])}"
     if first[0] == 0:
@@ -80,6 +88,9 @@ class Sessions:
         if kind in ":>":
             sql = re.sub(r"\$(\d)", lambda found: self.get(found[1])[1], sql)
             connection.write(b"\x03" + sql.encode())
+        if kind == "=":
+            user, _, database = sql.partition(" ")
+            connection.change_user(user, database)
         patience = 0.5 if kind in ">?" else 60
         if not select.select([connection.socket], [], [], patience)[0]:
             return WAITS

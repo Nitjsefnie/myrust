@@ -20,6 +20,7 @@ use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
 use session::{EnumServerCommand as Com, GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
 use sql::query_logger::general_log_print;
+use strings::{copy_and_convert, my_charset_utf8mb3_general_ci as system_charset_info};
 
 const FAST_AUTH_SUCCESS: u8 = 3;
 const PERFORM_FULL_AUTHENTICATION: u8 = 4;
@@ -47,44 +48,49 @@ impl From<Reported> for Failed {
 struct Handshake<'a> {
     thd: &'a mut Thd,
     protocol: &'a mut Protocol,
-    user: Vec<u8>,
+    /// Nobody, until the packet has named one
+    user: Option<Vec<u8>>,
     db: Vec<u8>,
     compress: Option<CompressContext>,
 }
 
-/// `acl_authenticate(COM_CONNECT)`: the session gets its account and database, or an error. Ends with the compression to
-/// be used from then on; the caller sends the OK packet before.
+/// `acl_authenticate`: the session gets its account and database, or an error. Ends with the compression to be used from then on; the
+/// caller sends the OK packet before. `change_user` is the packet of COM_CHANGE_USER, without which a new client greets.
 pub fn acl_authenticate(
     thd: &mut Thd,
     protocol: &mut Protocol,
     server: &Server,
+    change_user: Option<&[u8]>,
 ) -> Result<Option<CompressContext>, Reported> {
     let mut handshake = Handshake {
         thd,
         protocol,
-        user: Vec::new(),
+        user: None,
         db: Vec::new(),
         compress: None,
     };
-    let account = handshake.authenticate();
+    let account = match change_user {
+        Some(packet) => handshake.authenticate_again(packet),
+        None => handshake.authenticate(),
+    };
     let Handshake { user, db, compress, .. } = handshake;
-    thd.security_ctx.user = user;
-    acl_log_connect(thd, protocol, &db);
+    if let Some(user) = user {
+        thd.security_ctx.user = user;
+        let command = if change_user.is_some() {
+            Com::ChangeUser
+        } else {
+            Com::Connect
+        };
+        acl_log_connect(thd, protocol, &db, command);
+    }
     let account = match account {
         Ok(account) => account,
         Err(Failed::Reported(r)) => return Err(r),
         Err(Failed::Denied { password_used }) => return Err(login_failed_error(thd, password_used)),
     };
     enter_account(thd, protocol, account.as_ref())?;
-    // check_restrictions_for_com_connect_command
-    let ctx = &thd.security_ctx;
-    let service = ctx.has_global_grant("SERVICE_CONNECTION_ADMIN");
-    if thd.is_admin_connection && !service {
-        return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["SERVICE_CONNECTION_ADMIN".into()]));
-    }
-    let admin = service || ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
-    if !admin && GLOBAL_STATUS.connection_count.get() > GLOBAL.max_connections.get() {
-        return Err(thd.my_error(ER_CON_COUNT_ERROR, &[]));
+    if change_user.is_none() {
+        check_restrictions_for_com_connect_command(thd)?;
     }
     if !db.is_empty() {
         server.dispatcher.init_db(thd, &db)?;
@@ -94,10 +100,24 @@ pub fn acl_authenticate(
     Ok(compress)
 }
 
+/// `check_restrictions_for_com_connect_command`
+fn check_restrictions_for_com_connect_command(thd: &mut Thd) -> Result<(), Reported> {
+    let ctx = &thd.security_ctx;
+    let service = ctx.has_global_grant("SERVICE_CONNECTION_ADMIN");
+    if thd.is_admin_connection && !service {
+        return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["SERVICE_CONNECTION_ADMIN".into()]));
+    }
+    let admin = service || ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
+    if !admin && GLOBAL_STATUS.connection_count.get() > GLOBAL.max_connections.get() {
+        return Err(thd.my_error(ER_CON_COUNT_ERROR, &[]));
+    }
+    Ok(())
+}
+
 /// `acl_log_connect`
-fn acl_log_connect(thd: &mut Thd, protocol: &Protocol, db: &[u8]) {
+fn acl_log_connect(thd: &mut Thd, protocol: &Protocol, db: &[u8], command: Com) {
     let transport = protocol.net.vio().map_or("", |v| v.vio_type().name());
-    general_log_print(thd, Com::Connect, |thd| {
+    general_log_print(thd, command, |thd| {
         let ctx = &thd.security_ctx;
         let using = [b" using ", transport.as_bytes()].concat();
         [&ctx.user[..], b"@", ctx.host_or_ip(), b" on ", db, &using].concat()
@@ -340,6 +360,17 @@ impl Handshake<'_> {
         self.thd.my_error(ER_HANDSHAKE_ERROR, &[]).into()
     }
 
+    fn unknown_command(&mut self) -> Failed {
+        self.thd.my_error(ER_UNKNOWN_COM_ERROR, &[]).into()
+    }
+
+    fn client_is_too_old(&mut self) -> Failed {
+        general_log_print(self.thd, Com::Connect, |_| {
+            session::message(ER_NOT_SUPPORTED_AUTH_MODE, "eng", &[])
+        });
+        self.thd.my_error(ER_NOT_SUPPORTED_AUTH_MODE, &[]).into()
+    }
+
     /// `do_auth_once`: who the client is. `Ok(None)` without accounts.
     fn authenticate(&mut self) -> Result<Option<AclUser>, Failed> {
         let Ok(scramble) = generate_user_salt() else {
@@ -349,14 +380,69 @@ impl Handshake<'_> {
         let packet = self.read()?;
         let packet = self.start_tls(packet)?;
         let reply = self.parse_client_handshake_packet(&packet, &scramble)?;
-        let password_used = !matches!(reply[..], [] | [0]);
-        self.thd.security_ctx.password_used = password_used;
+        self.thd.security_ctx.password_used = !matches!(reply[..], [] | [0]);
         if !auth::is_initialized() {
             return Ok(None);
         }
-        let ctx = &self.thd.security_ctx;
-        let account = acl_read().and_then(|acl| acl.find_user_for(&self.user, &ctx.host, &ctx.ip).cloned());
-        let proved = self.prove_password(account.as_ref(), &reply, &scramble);
+        let account = self.find_user();
+        self.judge(account, &reply, &scramble)
+    }
+
+    /// `acl_authenticate(COM_CHANGE_USER)`. What the client made of its password for an older scramble is never looked at: it is asked anew.
+    fn authenticate_again(&mut self, packet: &[u8]) -> Result<Option<AclUser>, Failed> {
+        let mut p = PacketReader::new(packet);
+        let mut names = || {
+            let user = p.c_string()?;
+            let n = p.u8()?;
+            p.bytes(n.into())?;
+            Some((user, p.c_string()?))
+        };
+        let Some((user, db)) = names() else {
+            return Err(self.unknown_command());
+        };
+        if let Some(charset) = p.u16() {
+            self.thd_init_client_charset(charset)?;
+        }
+        self.user = Some(self.user_in_utf8(user));
+        self.db = db[..db.len().min(NAME_LEN)].to_vec();
+        if !auth::is_initialized() {
+            return Ok(None);
+        }
+        let account = self.find_user();
+        if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
+            return Err(self.client_is_too_old());
+        }
+        if p.c_string().is_none() {
+            return Err(self.unknown_command());
+        }
+        if self.protocol.has_client_capability(CLIENT_CONNECT_ATTRS) {
+            let attributes = p.string().filter(|a| a.len() <= 65535);
+            let attributes = attributes.ok_or(Failed::Denied { password_used: false })?;
+            self.set_connection_attributes(attributes);
+        }
+        let Ok(scramble) = generate_user_salt() else {
+            return Err(self.handshake_error());
+        };
+        // `prove_password` asks those of the other plugins, or refuses them.
+        let is_asked_here = |a: &AclUser| a.plugin == CACHING_SHA2.as_bytes();
+        let reply = match account.as_ref().is_none_or(is_asked_here) {
+            true => self.ask_for_caching_sha2(&scramble)?,
+            false => Vec::new(),
+        };
+        self.thd.security_ctx.password_used = !matches!(reply[..], [] | [0]);
+        self.judge(account, &reply, &scramble)
+    }
+
+    /// `find_mpvio_user`
+    fn find_user(&self) -> Option<AclUser> {
+        let (user, ctx) = (self.user.as_deref().unwrap_or_default(), &self.thd.security_ctx);
+        acl_read().and_then(|acl| acl.find_user_for(user, &ctx.host, &ctx.ip).cloned())
+    }
+
+    /// Whether the client is who it says, and may try at all
+    fn judge(&mut self, account: Option<AclUser>, reply: &[u8], scramble: &[u8]) -> Result<Option<AclUser>, Failed> {
+        let password_used = self.thd.security_ctx.password_used;
+        let proved = self.prove_password(account.as_ref(), reply, scramble);
         if let Err(Failed::Reported(r)) = proved {
             return Err(Failed::Reported(r));
         }
@@ -514,17 +600,34 @@ impl Handshake<'_> {
             return Err(self.handshake_error());
         };
         self.thd_init_client_charset(charset)?;
+        self.user = self.user.take().map(|user| self.user_in_utf8(&user));
         self.pick_compression(level)?;
         if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
-            general_log_print(self.thd, Com::Connect, |_| {
-                session::message(ER_NOT_SUPPORTED_AUTH_MODE, "eng", &[])
-            });
-            return Err(self.thd.my_error(ER_NOT_SUPPORTED_AUTH_MODE, &[]).into());
+            return Err(self.client_is_too_old());
         }
         if plugin.eq_ignore_ascii_case(CACHING_SHA2.as_bytes()) {
             return Ok(reply);
         }
-        // send_plugin_request_packet: the client began with another plugin.
+        // The client began with another plugin.
+        self.ask_for_caching_sha2(scramble)
+    }
+
+    /// The name of a user is in the character set of the client.
+    fn user_in_utf8(&self, user: &[u8]) -> Vec<u8> {
+        let client = self.thd.variables.character_set_client.get();
+        let mut utf8 = Vec::new();
+        copy_and_convert(
+            &mut utf8,
+            system_charset_info,
+            user,
+            client.unwrap_or(system_charset_info),
+        );
+        utf8.truncate(USERNAME_LENGTH);
+        utf8
+    }
+
+    /// `send_plugin_request_packet`, and the answer
+    fn ask_for_caching_sha2(&mut self, scramble: &[u8]) -> Result<Vec<u8>, Failed> {
         let request = [&[254], CACHING_SHA2.as_bytes(), b"\0", scramble, b"\0"].concat();
         self.write(&request)?;
         self.read()
@@ -545,11 +648,11 @@ impl Handshake<'_> {
         p.u32()?;
         let charset = p.u8()?;
         p.bytes(23)?;
-        self.user = p.c_string()?.to_vec();
-        self.user.truncate(USERNAME_LENGTH);
-        if let [b'\'', inner @ .., b'\''] = &self.user[..] {
-            self.user = inner.to_vec();
-        }
+        let user = p.c_string()?;
+        self.user = Some(match user {
+            [b'\'', inner @ .., b'\''] => inner.to_vec(),
+            _ => user.to_vec(),
+        });
         let reply = if capabilities & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA != 0 {
             p.string()?
         } else {
@@ -563,12 +666,7 @@ impl Handshake<'_> {
         let plugin = p.c_string().unwrap_or(b"").to_vec();
         if capabilities & CLIENT_CONNECT_ATTRS != 0 {
             let attributes = p.string().filter(|a| a.len() <= 65535)?;
-            self.thd.connection_attributes = attributes.to_vec();
-            if let Some(thread) = psi::current_thread() {
-                let max = usize::try_from(GLOBAL.performance_schema_session_connect_attrs_size.get()).unwrap_or(512);
-                let attributes = attributes[..attributes.len().min(max)].to_vec();
-                *thread.connect_attrs.lock() = (attributes, self.thd.variables.character_set_client.0.into());
-            }
+            self.set_connection_attributes(attributes);
         }
         // The compression that both can.
         let both = capabilities & offered;
@@ -581,6 +679,16 @@ impl Handshake<'_> {
             () => None,
         };
         Some((charset.into(), reply.to_vec(), plugin, level))
+    }
+
+    /// `read_client_connect_attrs`
+    fn set_connection_attributes(&mut self, attributes: &[u8]) {
+        self.thd.connection_attributes = attributes.to_vec();
+        if let Some(thread) = psi::current_thread() {
+            let max = usize::try_from(GLOBAL.performance_schema_session_connect_attrs_size.get()).unwrap_or(512);
+            let attributes = attributes[..attributes.len().min(max)].to_vec();
+            *thread.connect_attrs.lock() = (attributes, self.thd.variables.character_set_client.0.into());
+        }
     }
 
     fn pick_compression(&mut self, zstd_level: Option<u8>) -> Result<(), Failed> {

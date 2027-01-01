@@ -7,11 +7,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-binlog.workspace = true
 auth.workspace = true
+binlog.workspace = true
 blackhole.workspace = true
 csv.workspace = true
-myisam.workspace = true
 dd.workspace = true
 error_log.workspace = true
 errors.workspace = true
@@ -20,6 +19,7 @@ handler.workspace = true
 heap.workspace = true
 innodb.workspace = true
 libc.workspace = true
+myisam.workspace = true
 mysys.workspace = true
 perfschema.workspace = true
 protocol.workspace = true
@@ -27,11 +27,9 @@ psi.workspace = true
 session.workspace = true
 sha2.workspace = true
 sql.workspace = true
+strings.workspace = true
 temptable.workspace = true
 tls.workspace = true
-
-[dev-dependencies]
-strings.workspace = true
 
 [lints]
 workspace = true

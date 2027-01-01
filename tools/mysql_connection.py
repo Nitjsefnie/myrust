@@ -48,14 +48,22 @@ class Connection:
         self.input = self.socket.makefile("rb")
         self.last_eof = b""
         self.read()
-        # LONG_PASSWORD, LONG_FLAG, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION, PLUGIN_AUTH
-        flags = 1 | 4 | 0x200 | 0x2000 | 0x8000 | 0x80000
+        # LONG_PASSWORD, LONG_FLAG, LOCAL_FILES, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION, PLUGIN_AUTH
+        flags = 1 | 4 | 0x80 | 0x200 | 0x2000 | 0x8000 | 0x80000
         hello = flags.to_bytes(4, "little") + (1 << 30).to_bytes(4, "little") + bytes([255]) + bytes(23)
         self.write(hello + user.encode() + b"\0\0" + b"caching_sha2_password\0", 1)
         answer = self.read()
         while answer[0] not in (0, 255):
             answer = self.read()
         assert answer[0] == 0, answer
+
+    def change_user(self, user: str, database: str) -> None:
+        """COM_CHANGE_USER to an account that has no password. Its answer is not read."""
+        names = user.encode() + b"\0\0" + database.encode() + b"\0"
+        self.write(b"\x11" + names + (255).to_bytes(2, "little") + b"caching_sha2_password\0")
+        request = self.read()
+        assert request[0] == 254, request
+        self.write(b"", 2)
 
     def read(self) -> bytes:
         """A packet."""

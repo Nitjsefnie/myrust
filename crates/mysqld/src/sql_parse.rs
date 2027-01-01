@@ -4,6 +4,7 @@
 //! Reads commands, answers those that need no statement, and hands the others to the `Dispatcher`.
 
 use crate::Server;
+use crate::auth::acl_authenticate;
 use crate::connection::set_protocol_dependent_variables;
 use errors::*;
 use protocol::mysql_com::*;
@@ -12,8 +13,8 @@ use session::security_ctx::SUPER_ACL;
 use session::status_vars::{GLOBAL_STATUS, com_index};
 use session::thd_manager::THD_MANAGER;
 use session::{
-    EnumServerCommand as Com, GLOBAL, KilledState, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CLEAR_SET, Severity,
-    SystemVariables, Thd, my_micro_time, next_query_id,
+    EnumServerCommand as Com, GLOBAL, KilledState, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CLEAR_SET, SecurityContext,
+    Severity, SystemVariables, Thd, my_micro_time, next_query_id,
 };
 use sql::query_logger::{general_log_print, general_log_write, log_slow_statement};
 use std::sync::LazyLock;
@@ -240,9 +241,28 @@ fn other_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, comman
             }
         }
         Com::ChangeUser => {
-            // The password would have to be checked: a client that goes on must not have the rights of the old user.
-            let _ = thd.my_error(ER_NOT_SUPPORTED_YET, &["COM_CHANGE_USER".into()]);
-            return true;
+            cleanup_connection(thd, protocol, server);
+            let SecurityContext { host, ip, .. } = thd.security_ctx.clone();
+            let now = SecurityContext {
+                host,
+                ip,
+                ..SecurityContext::nobody()
+            };
+            let (before, db) = (std::mem::replace(&mut thd.security_ctx, now), thd.db().cloned());
+            thd.set_db(None);
+            if acl_authenticate(thd, protocol, server, Some(packet)).is_err() {
+                let password_used = thd.security_ctx.password_used;
+                thd.security_ctx = before;
+                thd.publish_security_ctx();
+                thd.set_db(db);
+                let used = text_in(if password_used { ER_YES } else { ER_NO }, thd.message_language);
+                let (user, host) = (thd.security_ctx.user.clone(), thd.security_ctx.host_or_ip().to_vec());
+                // The client is told of the first error, why it was refused.
+                let args = [(&user).into(), (&host).into(), used.into()];
+                let _ = thd.my_error(ER_ACCESS_DENIED_CHANGE_USER_ERROR, &args);
+                thd.shared.set_killed(KilledState::KillConnection);
+                return true;
+            }
         }
         Com::BinlogDump | Com::BinlogDumpGtid | Com::RegisterSlave | Com::Clone => {
             return server.dispatcher.other(thd, protocol, command, packet);

@@ -329,3 +329,34 @@ a: SELECT * FROM innodb_s.mt	1142 'SELECT command denied to user 'm_u'@'localhos
 1: GRANT INSERT ON mysql.* TO p_u	OK 0 0 0 ''
 1: SET GLOBAL partial_revokes = OFF	OK 0 0 0 ''
 1: DROP USER p_u	OK 0 0 0 ''
+== COM_CHANGE_USER
+1: CREATE USER cu_a, cu_b IDENTIFIED BY 'x'	OK 0 0 0 ''
+1: CREATE USER cu_l ACCOUNT LOCK	OK 0 0 0 ''
+1: GRANT SELECT ON innodb_s.* TO cu_a	OK 0 0 0 ''
+1: CREATE TABLE cu (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO cu VALUES (1)	OK 1 0 0 ''
+2: SET @a = 1, SESSION sql_mode = '', autocommit = 0	OK 0 0 0 ''
+2: PREPARE p FROM 'SELECT 1'	OK 0 0 0 'Statement prepared'
+2: INSERT INTO cu VALUES (2)	OK 1 0 0 ''
+2=cu_a innodb_s	OK 0 0 0 ''
+2: SELECT CURRENT_USER(), USER(), DATABASE(), @a, @@sql_mode = '', @@autocommit, @@character_set_client, CONNECTION_ID() = $2	('cu_a@%','cu_a@localhost','innodb_s',NULL,'0','1','utf8mb4','1')
+2: EXECUTE p	1243 'Unknown prepared statement handler (p) given to EXECUTE'
+2: SELECT * FROM cu	('1')
+2: INSERT INTO cu VALUES (3)	1142 'INSERT command denied to user 'cu_a'@'localhost' for table 'cu''
+2=cu_a	OK 0 0 0 ''
+2: SELECT DATABASE(), CURRENT_USER()	(NULL,'cu_a@%')
+2=root innodb_s	OK 0 0 0 ''
+2: INSERT INTO cu VALUES (3)	OK 1 0 0 ''
+2=root nope	1049 'Unknown database 'nope''
+2: SELECT 1	gone
+3=cu_b innodb_s	1045 'Access denied for user 'cu_b'@'localhost' (using password: NO)'
+3: SELECT 1	gone
+4=nobody	1045 'Access denied for user 'nobody'@'localhost' (using password: NO)'
+4: SELECT 1	gone
+5=cu_l	3118 'Access denied for user 'cu_l'@'localhost'. Account is locked.'
+5: SELECT 1	gone
+6@cu_a	connected
+6=cu_a mysql	1044 'Access denied for user 'cu_a'@'%' to database 'mysql''
+6: SELECT 1	gone
+1: DROP USER cu_a, cu_b, cu_l	OK 0 0 0 ''
+1: DROP TABLE cu	OK 0 0 0 ''
