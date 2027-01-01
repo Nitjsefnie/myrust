@@ -24,7 +24,7 @@ pub(crate) enum AggregateEvaluated {
 
 impl Optimizer<'_, '_> {
     pub(crate) fn optimize_aggregated_query(&mut self) -> Result<AggregateEvaluated, Reported> {
-        if self.j.where_cond.is_some() {
+        if self.j.where_cond.is_some() || !self.r.lex[self.block].sj_nests.is_empty() {
             return Ok(AggregateEvaluated::Regular);
         }
         let (mut row_count, mut exact, mut tables_filled) = (1u64, true, true);

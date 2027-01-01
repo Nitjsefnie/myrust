@@ -8,7 +8,7 @@
 use crate::iterators::Generation;
 use crate::sql_base::MarkColumns;
 use crate::table_function::TableFunctionJson;
-use crate::{AccessPath, Join, MaterializeOperand, ViewRef};
+use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
@@ -148,8 +148,12 @@ pub struct NestedJoin {
     pub query_block: Option<QueryBlockId>,
     pub sj_outer_exprs: Vec<ItemId>,
     pub sj_inner_exprs: Vec<ItemId>,
+    pub sj_enabled_strategies: u64,
+    pub sjm: SemijoinMatOptimize,
     pub nj_counter: u32,
     pub nj_total: u32,
+    /// `query_block_id`: the number of the subquery that a semijoin was.
+    pub query_block_number: u32,
     /// `first_nested`: the place in the plan of the first of its tables.
     pub first_nested: usize,
     pub natural_join_processed: bool,

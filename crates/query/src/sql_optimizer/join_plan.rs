@@ -37,6 +37,10 @@ impl Optimizer<'_, '_> {
         if self.j.where_cond.is_some() || outer_join != 0 {
             sargables = self.update_ref_and_keys(self.j.where_cond, !outer_join);
         }
+        let has_semijoins = !self.r.lex[self.block].sj_nests.is_empty();
+        if has_semijoins {
+            self.pull_out_semijoin_tables();
+        }
         if self.r.lex[self.block].active_options & OPTION_NO_CONST_TABLES == 0 {
             self.extract_const_tables()?;
             self.extract_func_dependent_tables()?;
@@ -49,7 +53,10 @@ impl Optimizer<'_, '_> {
             self.optimize_keyuse();
         }
         self.j.allow_outer_refs = true;
-        TableOrder::new(self).choose_table_order()?;
+        if has_semijoins {
+            self.prepare_semijoins()?;
+        }
+        TableOrder::new(self, None).choose_table_order()?;
         self.r.thd.check_killed()?;
         self.r.thd.check_error()?;
         if !self.j.plan_is_const() {
@@ -60,7 +67,7 @@ impl Optimizer<'_, '_> {
             let limit = self.r.lex[self.expression].select_limit_cnt;
             self.j.best_rowcount = self.j.best_rowcount.min(limit);
         }
-        self.get_best_combination();
+        self.get_best_combination()?;
         if self.r.lex[self.block].materialized_derived_table_count > 0 {
             self.finalize_derived_keys();
         }
@@ -84,6 +91,12 @@ impl Optimizer<'_, '_> {
                 first_unused += 1;
             }
             let tables = nest.tables.clone();
+            // The tables of a semijoin count one by one for the outer join around it.
+            if self.r.lex[t].is_sj_nest()
+                && let Some(upper) = self.r.lex[t].embedding
+            {
+                self.r.lex[upper].nested_join.as_mut().unwrap().nj_total += tables.len() as u32 - 1;
+            }
             first_unused = self.build_bitmap_for_nested_joins(&tables, first_unused);
         }
         first_unused
@@ -602,7 +615,11 @@ impl Optimizer<'_, '_> {
     }
 
     /// `get_best_combination`: the tables in the order of the plan, and what follows from it.
-    fn get_best_combination(&mut self) {
+    fn get_best_combination(&mut self) -> Result<(), Reported> {
+        let has_materialized = self.j.best_positions.iter().any(|p| p.sj_strategy.is_materialize());
+        if has_materialized {
+            self.place_materialized_semijoins()?;
+        }
         for i in 0..self.j.tables {
             let position = self.j.best_positions[i].clone();
             let tab = position.tab;
@@ -620,6 +637,9 @@ impl Optimizer<'_, '_> {
             }
             t.position = Some(position);
         }
+        if has_materialized {
+            self.update_equalities_for_sjm();
+        }
         if !self.j.plan_is_const() {
             self.set_prefix_tables();
             self.adjust_access_methods();
@@ -627,6 +647,7 @@ impl Optimizer<'_, '_> {
         if self.r.lex[self.block].outer_join != 0 {
             self.make_outerjoin_info();
         }
+        Ok(())
     }
 
     /// `set_prefix_tables`
@@ -637,9 +658,17 @@ impl Optimizer<'_, '_> {
             } else {
                 0
             };
-        let mut previous = 0;
+        let (initial, mut previous) = (current, 0);
+        let mut nest = None;
         for i in self.j.const_tables..self.j.tables {
             let tab = self.j.best_ref[i];
+            let own = self.j.tabs[tab].materialized_in;
+            if own != nest {
+                // The tables of a semijoin that is put into a table see only each other.
+                let before = self.j.best_ref[i - 1];
+                self.j.tabs[before].add_prefix_tables(RAND_TABLE_BIT);
+                (nest, current, previous) = (own, initial, 0);
+            }
             current |= self.map_of(tab);
             self.j.tabs[tab].set_prefix_tables(current, previous);
             previous = current;
@@ -762,7 +791,16 @@ impl Optimizer<'_, '_> {
         for i in self.j.const_tables..self.j.tables {
             let tab = self.j.best_ref[i];
             let table = self.j.tabs[tab].table();
-            let embeddings = self.embeddings(table);
+            // The inner tables of a materialized semijoin know nothing of the joins around it; its table stands for all of them there.
+            let inner_of = self.j.tabs[tab].materialized_in;
+            let embeddings = self.embeddings(table).into_iter().take_while(|&n| Some(n) != inner_of);
+            let embeddings = embeddings.filter(|&n| self.r.lex[n].join_cond.is_some());
+            let embeddings: Vec<TableId> = embeddings.collect();
+            let exec = self.j.tabs[tab].sj_mat_exec.as_ref();
+            let mut weight = exec.map_or(1, |e| {
+                let nest = self.r.lex[e.sj_nest].nested_join.as_ref().unwrap();
+                nest.tables.len() as u32
+            });
             let first_nested = |o: &Self, nest: TableId| o.r.lex[nest].nested_join.as_ref().unwrap().first_nested;
             if self.r.lex[table].outer_join {
                 let upper = embeddings.first().map(|&e| first_nested(self, e));
@@ -787,7 +825,7 @@ impl Optimizer<'_, '_> {
                     }
                 }
                 self.j.tabs[tab].first_inner.get_or_insert(j.first_nested);
-                j.nj_counter += 1;
+                j.nj_counter += std::mem::replace(&mut weight, 1);
                 if j.nj_counter < j.nj_total {
                     break;
                 }
@@ -943,7 +981,8 @@ impl Optimizer<'_, '_> {
 
     /// `attach_join_conditions`: the ON conditions of the outer joins whose last inner table is number `last_tab`.
     fn attach_join_conditions(&mut self, last_tab: usize) -> Result<(), Reported> {
-        let mut first_inner = self.j.tabs[self.j.best_ref[last_tab]].first_inner;
+        let tab = self.j.best_ref[last_tab];
+        let mut first_inner = self.j.tabs[tab].first_inner;
         while let Some(first) = first_inner {
             let t = self.j.best_ref[first];
             if self.j.tabs[t].last_inner != Some(last_tab) {
@@ -973,12 +1012,45 @@ impl Optimizer<'_, '_> {
             }
             first_inner = self.j.tabs[t].first_upper;
         }
+        // The inner tables of a semijoin that fill a table: the part of the ON condition that is about them only.
+        if let Some(nest) = self.j.tabs[tab].materialized_in {
+            let is_exec = |t: &JoinTab| t.sj_mat_exec.as_ref().is_some_and(|e| e.sj_nest == nest);
+            let mat_tab = self.j.tabs.iter().position(is_exec).expect("the nest has a table");
+            let exec = self.j.tabs[mat_tab].sj_mat_exec.clone().expect("just asked");
+            let start = exec.inner_table_index;
+            if start + exec.table_count == last_tab + 1 {
+                let nests = [nest].into_iter().chain(self.embeddings(nest));
+                let cond = nests.into_iter().find_map(|n| self.r.lex[n].join_cond);
+                for i in start..=last_tab {
+                    let inner = self.j.best_ref[i];
+                    let (prefix, added) = (self.j.tabs[inner].prefix_tables, self.j.tabs[inner].added_tables);
+                    if let Some(cond) = cond
+                        && let Some(part) = self.make_cond_for_table(cond, prefix, added, false)?
+                    {
+                        self.and_with_condition(inner, Some(part));
+                    }
+                }
+            }
+        }
+        let t = &self.j.tabs[tab];
+        let table = t.table();
+        let is_anti = self.r.lex[table].embedding.is_some_and(|e| self.r.lex[e].is_aj_nest());
+        if is_anti && t.first_inner == Some(last_tab) && self.r.lex[table].join_cond.is_none() {
+            // A row with a match is none of the result; the antijoin takes the place of this condition.
+            let upper = t.first_upper;
+            let never = self.bool_item(false);
+            self.j.antijoin_conditions.push(never);
+            let cond = self.add_found_match_trig_cond(Some(last_tab), never, upper);
+            let cond = self.trig_cond(cond, last_tab, TrigType::IsNotNullCompl);
+            self.and_with_condition(tab, Some(cond));
+            self.j.not_exists_optimize.push(table);
+        }
         Ok(())
     }
 
     /// `finalize_table_conditions`: without what looking a row up by its key has made sure of.
     pub(crate) fn finalize_table_conditions(&mut self) -> Result<(), Reported> {
-        for i in self.j.const_tables..self.j.primary_tables {
+        for i in self.j.const_tables..self.j.tables {
             let tab = self.j.best_ref[i];
             let Some(cond) = self.j.tabs[tab].condition else {
                 continue;
@@ -1004,6 +1076,7 @@ impl Optimizer<'_, '_> {
         let item = &self.r.items[id];
         let real = &self.r.items[self.r.items.real_item(id)];
         let is_plain = item.basic_const_item()
+            || self.functype(id) == Some(Functype::TrigCond)
             || real.basic_const_item()
             || matches!(
                 real.kind,
@@ -1167,6 +1240,15 @@ impl Optimizer<'_, '_> {
         })
     }
 
+    /// A join buffer on an inner table of FirstMatch: only where the whole stretch has one (`setup_join_buffering`).
+    fn firstmatch_allows_buffer(&self, i: usize) -> bool {
+        let first = (self.j.const_tables..=i).rev().find(|&k| {
+            let p = &self.j.best_positions[k];
+            p.sj_strategy == SjStrategy::FirstMatch && i < k + p.n_sj_tables
+        });
+        first.is_none_or(|first| self.j.best_positions[first].n_sj_tables == 1)
+    }
+
     /// `setup_join_buffering`; `no_jbuf_after`: from this table on rows have to come in order.
     pub(crate) fn setup_join_buffering(&mut self, i: usize, no_jbuf_after: usize) {
         let tab = self.j.best_ref[i];
@@ -1181,6 +1263,9 @@ impl Optimizer<'_, '_> {
         let possible = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
             && !is_lateral_function
             && i <= no_jbuf_after
+            && t.sj_mat_exec.is_none()
+            && i != self.j.primary_tables
+            && self.firstmatch_allows_buffer(i)
             && t.first_inner.is_none_or(|f| f == i || buffered(self, f))
             && t.first_upper.is_none_or(|f| buffered(self, f))
             && matches!(
@@ -1208,7 +1293,7 @@ impl Optimizer<'_, '_> {
         let j = &self.j;
         let prep_for_pos =
             j.need_tmp_before_win || j.select_distinct || !j.group_list.is_empty() || !j.order.is_empty();
-        for i in self.j.const_tables..self.j.primary_tables {
+        for i in self.j.const_tables..self.j.tables {
             let tab = self.j.best_ref[i];
             let table = self.j.tabs[tab].table();
             if prep_for_pos {

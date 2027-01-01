@@ -150,6 +150,14 @@ impl TableCollection {
         from
     }
 
+    /// These tables have the position of their row out of a join buffer further in.
+    pub fn except_buffered(mut self, buffered: &[TableId]) -> TableCollection {
+        for packed in self.tables.iter_mut().filter(|t| buffered.contains(&t.table)) {
+            packed.wants_rowid = false;
+        }
+        self
+    }
+
     /// `RequestRowId`: every table that weedout knows tells the position of its row.
     pub fn request_row_id(&self, open: &mut OpenTables) {
         for packed in self.tables.iter().filter(|t| t.wants_rowid) {

@@ -880,6 +880,17 @@ impl<'a> ExplainPaths<'a> {
                 children.push(Child::new(&a.child));
                 format!("{what}{}", sums.join(", "))
             }
+            AccessPathKind::Weedout { child, tables } => {
+                let names: Vec<_> = tables.iter().map(|&t| self.alias(t)).collect();
+                obj.add(*b"tables", JsonDom::Array(names.iter().map(|n| string(n)).collect()));
+                obj.add(*b"semijoin_strategy", string("weedout"));
+                children.push(Child::new(child));
+                let names = match &names[..] {
+                    [one] => one.clone(),
+                    _ => format!("({})", names.join(", ")),
+                };
+                format!("Remove duplicate {names} rows using temporary table (weedout)")
+            }
             AccessPathKind::TemptableAggregate(a) => {
                 access(obj, "temp_table_aggregate");
                 table_path = Some(&a.table_path);
@@ -919,6 +930,10 @@ impl<'a> ExplainPaths<'a> {
                 access(obj, "materialize");
                 table_path = Some(&m.table_path);
                 self.materialize(m, obj, children)
+            }
+            AccessPathKind::MaterializedTableFunction(_) => {
+                access(obj, "materialized_table_function");
+                "Materialize table function".into()
             }
             AccessPathKind::Append { children: parts } => {
                 access(obj, "append");

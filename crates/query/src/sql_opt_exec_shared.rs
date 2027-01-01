@@ -3,7 +3,7 @@
 
 //! A table in the plan of a query block, and how its rows are found by a key.
 
-use crate::AccessPath;
+use crate::{AccessPath, Weedout};
 use handler::{Field, KeyPart, KeyPartMap, Record, TypeConversionStatus};
 use item::{EvalContext, INNER_TABLE_BIT, ItemId, ItemKind, Items, Place, Saving, TableId, TableMap};
 use session::{CheckFields, MODE_NO_ZERO_DATE, MODE_NO_ZERO_IN_DATE};
@@ -73,6 +73,61 @@ pub struct Position {
     pub key: Option<usize>,
     pub ref_depend_map: TableMap,
     pub use_join_buffer: bool,
+    /// How the rows of semijoins that are complete with this table are kept from giving duplicates, and how many tables that covers.
+    pub sj_strategy: SjStrategy,
+    pub n_sj_tables: usize,
+    /// Semijoined tables so far that may still give duplicates.
+    pub dups_producing_tables: TableMap,
+    pub first_firstmatch_table: Option<usize>,
+    pub first_firstmatch_rtbl: TableMap,
+    pub firstmatch_need_tables: TableMap,
+    pub first_dupsweedout_table: usize,
+    pub dupsweedout_tables: TableMap,
+    pub sjm_scan_need_tables: TableMap,
+    pub sjm_scan_last_inner: usize,
+    pub cur_embedding_map: u64,
+}
+
+/// `SJ_OPT_…`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SjStrategy {
+    #[default]
+    None,
+    DupsWeedout,
+    FirstMatch,
+    MaterializeLookup,
+    MaterializeScan,
+}
+
+impl SjStrategy {
+    /// `sj_is_materialize_strategy`
+    pub fn is_materialize(self) -> bool {
+        matches!(self, SjStrategy::MaterializeLookup | SjStrategy::MaterializeScan)
+    }
+}
+
+/// `Semijoin_mat_optimize`: what it costs to put the inner tables of a semijoin into a table of their own.
+#[derive(Clone, Debug, Default)]
+pub struct SemijoinMatOptimize {
+    /// The best plan of the inner tables; empty: it cannot be done.
+    pub positions: Vec<Position>,
+    pub lookup_allowed: bool,
+    pub scan_allowed: bool,
+    pub expected_rowcount: f64,
+    pub materialization_cost: f64,
+    pub lookup_cost: f64,
+    pub scan_cost: f64,
+    /// `mat_fields`: items for the columns of the table.
+    pub mat_fields: Vec<ItemId>,
+}
+
+/// `Semijoin_mat_exec`
+#[derive(Clone, Debug)]
+pub struct SemijoinMatExec {
+    pub sj_nest: TableId,
+    /// The inner tables stand at these places of the plan.
+    pub inner_table_index: usize,
+    pub table_count: usize,
 }
 
 /// `store_key`: writes the value of a part into the key.
@@ -268,6 +323,16 @@ pub struct JoinTab {
     /// `stats.records` as the optimizer sees it: of a table that is not filled yet it is an estimate.
     pub stats_records: u64,
     pub not_used_in_distinct: bool,
+    /// The semijoin or antijoin whose inner table it is.
+    pub emb_sj_nest: Option<TableId>,
+    pub sj_mat_exec: Option<SemijoinMatExec>,
+    /// The semijoin into whose table its rows are put.
+    pub materialized_in: Option<TableId>,
+    /// `firstmatch_return`: with the first match here the table of this number is read on; `Some(None)`: there is none before.
+    pub firstmatch_return: Option<Option<usize>>,
+    /// `flush_weedout_table`, `check_weed_out_table`: a weedout begins or ends here.
+    pub flush_weedout: Option<Weedout>,
+    pub check_weedout: Option<Weedout>,
 }
 
 impl JoinTab {

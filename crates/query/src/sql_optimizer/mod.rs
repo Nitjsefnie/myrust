@@ -7,6 +7,7 @@ mod conditions;
 mod join_plan;
 mod keyuse;
 mod order;
+mod semijoin;
 
 pub use conditions::CondResult;
 pub(crate) use join_plan::find_shortest_key;
@@ -45,10 +46,12 @@ pub enum OrderedIndexUsage {
 }
 
 /// `SJ_TMP_TABLE` as a stretch of the plan: from its first table up to `end`, which is not one of them, row positions are looked at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Weedout {
     pub first: usize,
     pub end: usize,
+    /// The places of the tables whose row positions tell the rows apart; none (`is_confluent`): one row is enough.
+    pub tabs: Vec<usize>,
 }
 
 /// `JOIN`: what the optimizer finds out about a query block.
@@ -123,6 +126,8 @@ pub struct Join {
     pub sort_by_table: Option<TableId>,
     /// `reginfo.not_exists_optimize`: outer joins of which WHERE wants the rows without a match.
     pub not_exists_optimize: Vec<TableId>,
+    /// `antijoin_null_cond`: conditions that an antijoin stands for.
+    pub antijoin_conditions: Vec<ItemId>,
     pub cond_equals: Vec<CondEqual>,
     /// The level of WHERE, of each AND, and of each ON condition.
     pub cond_equal: Option<usize>,
@@ -146,6 +151,8 @@ pub(crate) struct Optimizer<'r, 'a> {
     pub expression: QueryExpressionId,
     pub j: Join,
     pub result_fields: ResultFields,
+    /// `unhandled_duplicates`: weedouts that end elsewhere than what they stand in.
+    pub unhandled_duplicates: Vec<Weedout>,
 }
 
 impl Resolver<'_> {
@@ -222,10 +229,33 @@ impl Resolver<'_> {
             _ => self.create_access_paths(expression),
         }
         self.lex[expression].optimized = true;
+        self.compare_with_result(expression);
         if Some(expression) == self.lex.unit {
             self.accumulate_statement_cost();
         }
         Ok(())
+    }
+
+    /// IN, ANY and ALL compare with what the query gives now: its columns may be those of a temporary table.
+    fn compare_with_result(&mut self, expression: QueryExpressionId) {
+        let Some(item) = self.lex[expression].item else {
+            return;
+        };
+        let item::ItemKind::Subselect(s) = &self.items[item].kind else {
+            return;
+        };
+        if s.kind == item::SubselectKind::SingleRow {
+            return;
+        }
+        let comparisons = s.comparisons.clone();
+        let fields = self.lex.get_field_list(expression).to_vec();
+        let fields = fields.into_iter().filter(|&f| !self.items[f].base.hidden);
+        for (comparison, field) in comparisons.into_iter().zip(fields.collect::<Vec<_>>()) {
+            let old = self.items.children(comparison)[1];
+            if old != field && !self.items[old].base.const_item() {
+                self.items.set_child(comparison, 1, field);
+            }
+        }
     }
 
     /// `accumulate_statement_cost`: what `Last_query_cost` shows.
@@ -311,6 +341,7 @@ impl Resolver<'_> {
             expression,
             j: join,
             result_fields: ResultFields::default(),
+            unhandled_duplicates: Vec::new(),
         };
         let path = optimizer.optimize()?;
         let mut join = optimizer.j;
@@ -455,6 +486,9 @@ impl Optimizer<'_, '_> {
         let mut simple_sort = true;
         for i in self.j.const_tables..self.j.tables {
             self.setup_join_buffering(i, no_jbuf_after);
+            if i >= self.j.primary_tables {
+                continue;
+            }
             simple_sort &= self.j.tabs[self.j.best_ref[i]].use_join_cache == JoinCache::None;
         }
         if !simple_sort {
@@ -470,6 +504,7 @@ impl Optimizer<'_, '_> {
             self.test_skip_sort()?;
             self.finalize_table_conditions()?;
         }
+        self.setup_semijoin_dups_elimination(no_jbuf_after);
         self.make_join_readinfo();
         self.make_tmp_tables_info()?;
         if self.j.sort_cost > 0.0 && !self.uses_filesort() {

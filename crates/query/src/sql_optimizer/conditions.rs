@@ -843,7 +843,7 @@ impl Optimizer<'_, '_> {
                 return Ok(id);
             };
             let (fields, constant) = self.multi_eq(multi_eq);
-            let subst = constant.or(fields.first().copied()).unwrap_or(id);
+            let subst = constant.or(self.head_for(fields, id)).unwrap_or(id);
             if constant.is_none() && self.field_of(subst) == self.field_of(id) {
                 return Ok(id);
             }
@@ -878,6 +878,19 @@ impl Optimizer<'_, '_> {
         Ok(id)
     }
 
+    /// `get_subst_item`: the first column of a multiple equality that can stand for `field`: of the tables of one materialized semijoin only
+    /// each other's.
+    fn head_for(&self, fields: &[ItemId], field: ItemId) -> Option<ItemId> {
+        let own = self.nest_of_field(field);
+        fields.iter().copied().find(|&f| self.nest_of_field(f) == own)
+    }
+
+    /// The semijoin into whose table the rows of a column's table are put.
+    fn nest_of_field(&self, field: ItemId) -> Option<TableId> {
+        let tab = self.tab_of(self.field_pos(field).0)?;
+        self.j.tabs[tab].materialized_in
+    }
+
     /// `eliminate_item_equal`: a comparison for each column of a multiple equality, with the constant or the first column; none for what
     /// the conditions further out say already.
     fn eliminate_item_equal(
@@ -892,19 +905,20 @@ impl Optimizer<'_, '_> {
         let (fields, constant) = self.multi_eq(multi_eq);
         let fields = fields.to_vec();
         let mut list = Vec::new();
-        for (i, &field) in fields.iter().enumerate().skip(usize::from(constant.is_none())) {
+        for (i, &field) in fields.iter().enumerate() {
+            let head = constant.or(self.head_for(&fields, field)).unwrap_or(field);
+            if head == field {
+                continue;
+            }
             if let Some((above, _)) = self.find_item_equal(upper, field) {
                 if constant.is_some() && self.multi_eq(above).1.is_some() {
                     continue;
                 }
                 let same = |&&f: &&ItemId| self.find_item_equal(upper, f).map(|(m, _)| m) == Some(above);
-                if fields[..i].iter().any(|f| same(&f)) {
+                let of_group = |&&f: &&ItemId| self.nest_of_field(f) == self.nest_of_field(field);
+                if fields[..i].iter().filter(of_group).any(|f| same(&f)) {
                     continue;
                 }
-            }
-            let head = constant.unwrap_or(fields[0]);
-            if head == field {
-                continue;
             }
             if constant.is_none()
                 && let ItemKind::Field(f) = &mut self.r.items[head].kind
@@ -932,7 +946,7 @@ impl Optimizer<'_, '_> {
     /// `get_best_field`
     pub(crate) fn get_best_field(&self, field: ItemId) -> ItemId {
         match self.find_item_equal(self.j.cond_equal, field) {
-            Some((multi_eq, _)) => self.multi_eq(multi_eq).0.first().copied().unwrap_or(field),
+            Some((multi_eq, _)) => self.head_for(self.multi_eq(multi_eq).0, field).unwrap_or(field),
             None => field,
         }
     }

@@ -526,7 +526,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn repoint_join_nests(&mut self, block: QueryBlockId, nest: &[TableId]) {
+    pub(crate) fn repoint_join_nests(&mut self, block: QueryBlockId, nest: &[TableId]) {
         for &t in nest {
             self.lex[t].query_block = Some(block);
             if let Some(inner) = &self.lex[t].nested_join {
@@ -552,7 +552,7 @@ impl Resolver<'_> {
     }
 
     /// The part of `fix_tables_after_pullout` that is about the numbers of tables in nests.
-    fn shift_nests(&mut self, tables: &[TableId], table_adjust: u32, lateral_deps: TableMap) {
+    pub(crate) fn shift_nests(&mut self, tables: &[TableId], table_adjust: u32, lateral_deps: TableMap) {
         for &t in tables {
             if let Some(nest) = &mut self.lex[t].nested_join {
                 nest.sj_corr_tables = nest.sj_corr_tables << table_adjust | lateral_deps;
@@ -664,7 +664,13 @@ impl Resolver<'_> {
         self.lex[expression].subquery_used_tables = used;
         if let Some(item) = self.lex[expression].item {
             let own = self.items[item].base.used_tables & (INNER_TABLE_BIT | RAND_TABLE_BIT);
-            self.items[item].base.used_tables = own | used;
+            let mut all = own | used;
+            // The left operand of IN, ANY and ALL.
+            for left in self.items.children(item) {
+                self.items.update_used_tables(left);
+                all |= self.items[left].base.used_tables;
+            }
+            self.items[item].base.used_tables = all;
         }
         if self.lex[expression].derived_table.is_some() && self.lex[expression].m_lateral_deps != 0 {
             let deps = used & !(INNER_TABLE_BIT | OUTER_REF_TABLE_BIT | RAND_TABLE_BIT);

@@ -106,6 +106,7 @@ impl HashJoinIterator {
                 continue;
             }
             let mut row = Vec::new();
+            self.build_tables.request_row_id(cx.tables);
             self.build_tables.store(cx.tables, &mut row);
             self.rows.push((row, before));
             self.last_of_key.insert(self.key.clone(), self.rows.len() - 1);

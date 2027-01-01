@@ -159,7 +159,12 @@ impl Executor<'_> {
             decided = of_row == Some(decides);
             Ok(!decided)
         };
-        if self.lex[query].uncacheable != 0 {
+        // What an aggregate has gathered is in no row of a table.
+        let has_sums = self.lex[query].query_blocks.iter().any(|&b| {
+            let join = self.lex[b].join.as_ref();
+            join.is_some_and(|j| !j.sum_funcs.is_empty())
+        });
+        if has_sums || self.lex[query].uncacheable != 0 {
             self.each_row(cx, query, &mut compare)?;
         } else {
             // It is taken out while the rows are compared, since the left operand may be a subquery, too.
@@ -234,6 +239,11 @@ impl ExprServices for Executor<'_> {
                 if !found {
                     values.resize(subselect.columns as usize, item::CachedValue::Null);
                 }
+                for (&column, value) in subselect.comparisons.iter().zip(&values) {
+                    if let ItemKind::Cache(cache) = &items[column].kind {
+                        *cache.value.borrow_mut() = Some(value.clone());
+                    }
+                }
                 *subselect.row.borrow_mut() = values;
             }
             SubselectKind::Exists { negated } => {
@@ -245,6 +255,9 @@ impl ExprServices for Executor<'_> {
                 *subselect.row.borrow_mut() = vec![item::CachedValue::Int(value)];
             }
             SubselectKind::In { .. } | SubselectKind::AllAny { .. } => {
+                for left in items.children(item) {
+                    cx.bring_value(left)?;
+                }
                 let is_all = matches!(subselect.kind, SubselectKind::AllAny { all: true, .. });
                 let negated = matches!(subselect.kind, SubselectKind::In { negated: true, .. });
                 let decided = self.compare_with_rows(cx, query, &subselect.comparisons, !is_all)?;

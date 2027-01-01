@@ -81,7 +81,9 @@ impl ResolveContext<'_> {
 
     /// `may_evaluate_const`, while resolving.
     pub fn may_evaluate_const(&self, id: ItemId) -> bool {
-        !self.view_context_analysis && self.items[id].base.const_item()
+        // A subquery can only be run by the crate above.
+        let base = &self.items[id].base;
+        !self.view_context_analysis && base.const_item() && !base.has(PROP_SUBQUERY)
     }
 
     /// `Item::check_cols`

@@ -4,6 +4,8 @@
 
 //! Resolving a query: each clause in MySQL's order, since the order decides which error comes first.
 
+mod semijoin;
+
 use crate::Resolver;
 use crate::sql_base::*;
 use crate::sql_lex::*;
@@ -151,6 +153,7 @@ impl Resolver<'_> {
             self.split_inner_sum_func(block, sum);
         }
         self.lex[block].sj_candidates = None;
+        self.flatten_subqueries(block)?;
         let transforms = !self.lex.is_view_context_analysis() && !self.lex[block].skip_local_transforms;
         if self.lex.outer_query_block(block).is_none() && transforms {
             self.apply_local_transforms(block)?;
@@ -1092,16 +1095,21 @@ impl Resolver<'_> {
             unreachable!("the caller looked");
         };
         let (expression, kind) = (s.query, s.kind);
-        if let SubselectKind::In { left, .. } | SubselectKind::AllAny { left, .. } = kind {
-            let mut fixed = left;
-            self.fix_fields(&mut fixed)?;
-            self.items.set_child(id, 0, fixed);
+        match kind {
+            SubselectKind::SingleRow => {}
+            SubselectKind::Exists { .. } => self.lex.where_ = "EXISTS subquery",
+            _ => self.lex.where_ = "IN/ALL/ANY subquery",
         }
         let saved_where = self.lex.where_;
         if !self.lex[expression].prepared {
             self.prepare_expression(expression, session::query_options::SELECT_NO_UNLOCK, 0)?;
         }
         self.lex.where_ = saved_where;
+        if let SubselectKind::In { left, .. } | SubselectKind::AllAny { left, .. } = kind {
+            let mut fixed = left;
+            self.fix_fields(&mut fixed)?;
+            self.items.set_child(id, 0, fixed);
+        }
         let columns = {
             let global = self.lex.global_parameters(expression);
             let fields = &self.lex[global].fields;
@@ -1131,6 +1139,7 @@ impl Resolver<'_> {
             .query_blocks
             .iter()
             .any(|&b| self.guaranteed_one_row(b));
+        let mut is_row = false;
         let shown = columns.first().map(|&c| self.items[c].base.clone());
         let Item { base, kind: item_kind } = &mut self.items[id];
         let ItemKind::Subselect(s) = item_kind else {
@@ -1146,6 +1155,7 @@ impl Resolver<'_> {
                     base.nullable = column.nullable || possibly_empty;
                 } else {
                     base.nullable = possibly_empty || nullable;
+                    is_row = true;
                 }
             }
             SubselectKind::Exists { .. } => {
@@ -1160,6 +1170,13 @@ impl Resolver<'_> {
         base.used_tables |= used;
         base.accum_properties |= PROP_SUBQUERY;
         base.fixed = true;
+        if is_row {
+            let caches: Vec<ItemId> = columns.iter().map(|&c| self.items.new_cache(c)).collect();
+            if let ItemKind::Subselect(s) = &mut self.items[id].kind {
+                s.comparisons = caches;
+            }
+            return Ok(());
+        }
         if let SubselectKind::In { left, .. } | SubselectKind::AllAny { left, .. } = kind {
             let left = self.items[left].base.clone();
             let base = &mut self.items[id].base;
@@ -1168,7 +1185,11 @@ impl Resolver<'_> {
             base.accum_properties |= left.accum_properties;
             let cols = columns.len() as u32;
             let left = self.items.children(id)[0];
-            self.check_cols(left, cols)?;
+            let is_in = matches!(kind, SubselectKind::In { .. });
+            let of_left = if is_in { self.items.cols(left) } else { 1 };
+            if of_left != cols {
+                return Err(self.thd.my_error(ER_OPERAND_COLUMNS, &[of_left.into()]));
+            }
             let op = match kind {
                 SubselectKind::AllAny { op, .. } => op,
                 _ => Functype::Eq,

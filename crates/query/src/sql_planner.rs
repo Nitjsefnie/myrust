@@ -2,7 +2,11 @@
 // Ported from MySQL 9.7.4, sql/sql_planner.cc.
 
 //! The order in which the tables of a join are read, and by which key each of them: the cheapest that a search with pruning finds.
-//! Not here: semijoins, lateral derived tables, full text.
+//! Not here: LooseScan, the costs of lateral derived tables, full text.
+
+mod semijoin;
+
+pub(crate) use semijoin::tmptable_costs;
 
 use crate::filtering_effect::{COND_FILTER_ALLPASS, Filtering};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
@@ -25,6 +29,9 @@ pub(crate) struct TableOrder<'o, 'r, 'a> {
     cur_embedding_map: u64,
     excluded_tables: TableMap,
     found_plan: bool,
+    /// `emb_sjm_nest`: only the tables of this semijoin are ordered, to be put into a table.
+    sjm_nest: Option<TableId>,
+    has_sj: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
@@ -40,7 +47,7 @@ fn almost_equal(left: f64, right: f64) -> bool {
 }
 
 impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
-    pub(crate) fn new(o: &'o mut Optimizer<'r, 'a>) -> Self {
+    pub(crate) fn new(o: &'o mut Optimizer<'r, 'a>, sjm_nest: Option<TableId>) -> Self {
         let tables = (o.j.tables - o.j.const_tables) as u32;
         let v = &o.r.thd.variables;
         // `determine_search_depth`
@@ -53,12 +60,15 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             search_depth,
             prune_level: v.optimizer_prune_level,
             cur_embedding_map: 0,
-            excluded_tables: if o.j.allow_outer_refs {
-                0
-            } else {
-                item::OUTER_REF_TABLE_BIT
-            },
+            excluded_tables: sjm_nest.map_or(0, |n| o.j.all_table_map & !o.r.lex[n].sj_inner_tables)
+                | if o.j.allow_outer_refs {
+                    0
+                } else {
+                    item::OUTER_REF_TABLE_BIT
+                },
             found_plan: false,
+            has_sj: sjm_nest.is_none() && !o.r.lex[o.block].sj_nests.is_empty(),
+            sjm_nest,
             o,
         }
     }
@@ -80,17 +90,27 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         if self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_COND_FANOUT_FILTER) {
             self.o.fill_cond_sets();
         }
+        if let Some(nest) = self.sjm_nest {
+            return self.greedy_search(self.o.r.lex[nest].sj_inner_tables);
+        }
         let tables = self.o.j.all_table_map & !self.o.j.const_table_map;
         if straight {
             self.optimize_straight_join(tables);
             return Ok(());
         }
-        self.greedy_search(tables)
+        self.greedy_search(tables)?;
+        self.fix_semijoin_strategies();
+        Ok(())
     }
 
     /// `merge_sort` with `Join_tab_compare_default` or `Join_tab_compare_straight`: no table before one it depends on, the small ones first.
     fn sort_tables(&mut self, straight: bool) {
+        let in_nest = |t: usize| self.sjm_nest.is_some() && self.o.j.tabs[t].emb_sj_nest == self.sjm_nest;
         let before = |a: usize, b: usize| {
+            // `Join_tab_compare_embedded_first`
+            if in_nest(a) != in_nest(b) {
+                return in_nest(a);
+            }
             let (x, y) = (&self.o.j.tabs[a], &self.o.j.tabs[b]);
             let (map_x, map_y) = (self.o.map_of(a), self.o.map_of(b));
             if x.dependent & map_y != 0 || y.dependent & map_x != 0 {
@@ -203,13 +223,19 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
     fn consider_plan(&mut self, idx: usize) {
         let sort_cost = self.sort_adds(idx);
         let cost = self.o.j.positions[idx].prefix_cost + sort_cost;
-        if cost < self.o.j.best_read || !self.found_plan {
+        let cheaper = cost < self.o.j.best_read;
+        let allowed = !self.has_sj || self.uses_allowed_strategies(idx);
+        if if self.found_plan {
+            allowed && cheaper
+        } else {
+            allowed || cheaper
+        } {
             let n = idx + 1;
             self.o.j.best_positions[..n].clone_from_slice(&self.o.j.positions[..n]);
             self.o.j.best_read = cost - 0.001;
             self.o.j.best_rowcount = self.o.j.positions[idx].prefix_rowcount as u64;
             self.o.j.sort_cost = sort_cost;
-            self.found_plan = true;
+            self.found_plan = allowed;
         }
     }
 
@@ -242,6 +268,9 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             };
             self.best_access_path(tab, remaining, idx, prefix);
             self.set_prefix_join_cost(idx);
+            if self.has_sj {
+                self.advance_sj_state(remaining, tab, idx);
+            }
             let p = &self.o.j.positions[idx];
             let (cost, rowcount, fetched, by_key) = (p.prefix_cost, p.prefix_rowcount, p.rows_fetched, p.key.is_some());
             if cost >= self.o.j.best_read && self.found_plan {
@@ -316,6 +345,9 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                 && almost_equal(p.rows_fetched, before.rows_fetched)
             {
                 self.set_prefix_join_cost(idx);
+                if self.has_sj {
+                    self.advance_sj_state(remaining, tab, idx);
+                }
                 if self.o.j.positions[idx].prefix_cost >= self.o.j.best_read {
                     self.backout_nj_state(tab);
                     continue;
@@ -343,7 +375,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         if self.cur_embedding_map & !self.o.j.tabs[tab].embedding_map != 0 {
             return true;
         }
-        for nest in self.o.embeddings(self.o.j.tabs[tab].table()) {
+        for nest in self.nests_around(tab) {
             if self.o.r.lex[nest].join_cond.is_none() {
                 continue;
             }
@@ -358,8 +390,14 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         false
     }
 
+    /// The nests that are being ordered around a table, from the inside out.
+    fn nests_around(&self, tab: usize) -> Vec<TableId> {
+        let all = self.o.embeddings(self.o.j.tabs[tab].table()).into_iter();
+        all.take_while(|&n| Some(n) != self.sjm_nest).collect()
+    }
+
     fn backout_nj_state(&mut self, tab: usize) {
-        for nest in self.o.embeddings(self.o.j.tabs[tab].table()) {
+        for nest in self.nests_around(tab) {
             if self.o.r.lex[nest].join_cond.is_none() {
                 continue;
             }
@@ -657,8 +695,21 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
 
     /// `best_access_path`: fills `positions[idx]` with the cheapest way to read a table after those before it.
     fn best_access_path(&mut self, tab: usize, remaining: TableMap, idx: usize, prefix_rowcount: f64) {
+        self.o.j.positions[idx] = self.access_path_at(tab, remaining, idx, prefix_rowcount, false);
+    }
+
+    /// The same, for a place that is looked at again.
+    fn access_path_at(
+        &mut self,
+        tab: usize,
+        remaining: TableMap,
+        idx: usize,
+        prefix_rowcount: f64,
+        disable_jbuf: bool,
+    ) -> Position {
         let table = self.o.j.tabs[tab].table();
-        let disable_jbuf = idx == self.o.j.const_tables
+        let disable_jbuf = disable_jbuf
+            || idx == self.o.j.const_tables
             || !self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
             || self.o.has_lateral();
         let mut found_condition = false;
@@ -716,7 +767,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                 .o
                 .calculate_condition_filter(tab, Some(start), read_before, rows_fetched, false);
         }
-        self.o.j.positions[idx] = Position {
+        let position = Position {
             tab,
             rows_fetched,
             read_cost,
@@ -735,6 +786,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             // `(TABLE *)1`: the rows have to be sorted whatever the plan.
             self.o.j.sort_by_table = Some(TableId(u32::MAX));
         }
+        position
     }
 }
 

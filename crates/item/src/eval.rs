@@ -708,6 +708,19 @@ impl EvalContext<'_> {
         Ok((!null).then_some(c.is_and))
     }
 
+    /// `bring_value`: runs a subquery that is compared as a row, so that its columns (`Items::element_index`) have their values.
+    pub fn bring_value(&mut self, id: ItemId) -> Result<(), Reported> {
+        let items = self.items;
+        let id = items.real_item(id);
+        if let ItemKind::Subselect(s) = &items[id].kind
+            && !s.assigned.get()
+        {
+            let services = self.services;
+            services.exec_subquery(self, s.query, id)?;
+        }
+        Ok(())
+    }
+
     /// The value of a class that computes it as a whole: a subquery, the value of a CASE.
     fn computed_value(&mut self, id: ItemId) -> Result<CachedValue, Reported> {
         let items = self.items;

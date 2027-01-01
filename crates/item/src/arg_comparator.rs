@@ -416,6 +416,8 @@ fn compare_row(
     left: ItemId,
     right: ItemId,
 ) -> Val<Ordering> {
+    cx.bring_value(left)?;
+    cx.bring_value(right)?;
     let mut was_null = false;
     for (i, column) in columns.iter().enumerate() {
         let (a, b) = (cx.items.element_index(left, i), cx.items.element_index(right, i));
@@ -685,6 +687,7 @@ impl CmpItem {
                 }
             }
             CmpItem::Row(columns) => {
+                cx.bring_value(id)?;
                 let mut row = Vec::with_capacity(columns.len());
                 for (i, c) in columns.iter().enumerate() {
                     row.push(c.store(cx, cx.items.element_index(id, i))?);
@@ -702,6 +705,7 @@ impl CmpItem {
                     .thd
                     .my_error(errors::ER_OPERAND_COLUMNS, &[(columns.len() as u32).into()]));
             }
+            cx.bring_value(id)?;
             let mut unknown = false;
             for (i, (c, v)) in columns.iter().zip(row).enumerate() {
                 match c.eq(cx, v, cx.items.element_index(id, i))? {

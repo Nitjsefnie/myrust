@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/sql_executor.cc (the creation of access paths).
 
 //! From the order of the tables and their conditions to the tree of access paths.
-//! Not here: semijoins, batched key access, derived tables, UPDATE and DELETE.
+//! Not here: LooseScan, batched key access, UPDATE and DELETE.
 
 use crate::Resolver;
 use crate::access_path::TableFunctionPath;
@@ -12,7 +12,7 @@ use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind};
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::HA_POS_ERROR;
-use crate::sql_optimizer::Optimizer;
+use crate::sql_optimizer::{Optimizer, Weedout};
 use crate::table_function::TableFunctionJson;
 use item::item_cmpfunc::{ItemFuncComparison, TrigType};
 use item::*;
@@ -29,6 +29,30 @@ struct Pending {
 struct PendingLists {
     conditions: Vec<Pending>,
     join_conditions: Vec<Pending>,
+}
+
+/// `CallingContext`
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Calling {
+    TopLevel,
+    Semijoin,
+    OuterJoin,
+    Weedout,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Substructure {
+    None,
+    OuterJoin,
+    Semijoin,
+    Weedout,
+}
+
+struct Found {
+    kind: Substructure,
+    end: usize,
+    add_limit_1: bool,
+    weedout: Option<Weedout>,
 }
 
 /// `PickOutConditionsForTableIndex`
@@ -69,6 +93,7 @@ impl Optimizer<'_, '_> {
         below: &mut Vec<ItemId>,
         above: &mut Vec<Pending>,
         mut join_conditions: Option<&mut Vec<Pending>>,
+        semijoin: Option<usize>,
     ) {
         let mut parts = Vec::new();
         if let Some(cond) = self.j.tabs[tab].condition {
@@ -87,12 +112,22 @@ impl Optimizer<'_, '_> {
                         cond = self.args(cond)[0];
                     }
                     match (&mut join_conditions, self.trigger(inner)) {
+                        (Some(list), None) if semijoin.is_some() => list.push(Pending {
+                            cond,
+                            table: semijoin.expect("just asked"),
+                        }),
                         (Some(list), _) => list.push(Pending { cond, table: idx }),
                         (None, Some((nested, _))) => above.push(Pending { cond, table: nested }),
                         (None, None) => below.push(cond),
                     }
                 }
-                _ => below.push(item),
+                _ => match (&mut join_conditions, semijoin) {
+                    // shortcut: of several inner tables every join condition is tested with the outer rows, not with the first table it can be.
+                    (Some(list), Some(table)) if self.is_join_condition(item, tab) => {
+                        list.push(Pending { cond: item, table })
+                    }
+                    _ => below.push(item),
+                },
             }
         }
     }
@@ -148,9 +183,12 @@ impl Optimizer<'_, '_> {
     }
 
     /// `GetTableAccessPath`: a table of a query is filled first.
-    fn table_path_with_materialization(&mut self, tab: usize) -> AccessPath {
+    fn table_path_with_materialization(&mut self, tab: usize) -> Result<AccessPath, Reported> {
         let path = self.table_access_path(tab);
         let table = self.j.tabs[tab].table();
+        if let Some(exec) = self.j.tabs[tab].sj_mat_exec.clone() {
+            return self.materialized_semijoin(&exec, table, path);
+        }
         let t = &self.r.lex[table];
         if let Some(function) = &t.table_function {
             let (rows, cost) = (path.num_output_rows, path.cost);
@@ -161,10 +199,10 @@ impl Optimizer<'_, '_> {
             };
             let mut made = AccessPath::new(AccessPathKind::MaterializedTableFunction(Box::new(function)), rows);
             made.cost = cost;
-            return made;
+            return Ok(made);
         }
         if t.derived.is_none() || !t.uses_materialization() {
-            return path;
+            return Ok(path);
         }
         let rematerialize = self.j.tabs[tab].dependent != 0 && self.j.tabs[tab].invalidators.is_empty();
         let expression = t.derived.expect("just asked");
@@ -177,7 +215,7 @@ impl Optimizer<'_, '_> {
         if made.num_output_rows < 0.0 {
             (made.num_output_rows, made.cost) = (rows, cost);
         }
-        made
+        Ok(made)
     }
 
     fn set_table_cost(&self, tab: usize, after_filter: bool, path: &mut AccessPath) {
@@ -304,23 +342,128 @@ impl Optimizer<'_, '_> {
         })
     }
 
+    /// `FindSubstructure`: whether the inner side of an outer join, a semijoin or a weedout begins with table `this`, and where it ends.
+    fn find_substructure(&mut self, first: usize, this: usize, last: usize, context: Calling) -> Found {
+        let of = |o: &Self, i: usize| o.j.best_ref[i];
+        let t = &self.j.tabs[of(self, this)];
+        let mut outer_end = t.last_inner.filter(|&l| l < last).map(|l| l + 1);
+        let mut semi_end = (this..last)
+            .find(|&j| self.j.tabs[of(self, j)].firstmatch_return == Some(this.checked_sub(1)))
+            .map(|j| j + 1);
+        let mut weedout = t.flush_weedout.clone();
+        if context == Calling::Weedout && this == first {
+            weedout = None;
+        }
+        let mut add_limit_1 = false;
+        if let Some(w) = &weedout {
+            let covers = outer_end.is_some_and(|o| o <= w.end);
+            if w.end > last || semi_end.is_some_and(|s| s <= w.end) {
+                self.unhandled_duplicates.push(w.clone());
+                weedout = None;
+            } else if covers {
+                match w.tabs.is_empty() {
+                    true => add_limit_1 = true,
+                    false => self.unhandled_duplicates.push(w.clone()),
+                }
+                weedout = None;
+            } else if outer_end.or(semi_end).is_some() {
+                weedout = None;
+            }
+        }
+        if semi_end.is_some() && semi_end == outer_end {
+            add_limit_1 = true;
+            semi_end = None;
+        }
+        if context == Calling::Semijoin && this == first && semi_end == Some(last) {
+            semi_end = None;
+        } else if context == Calling::OuterJoin && this == first && outer_end == Some(last) {
+            outer_end = None;
+        }
+        if outer_end.is_some() {
+            semi_end = None;
+        }
+        let (kind, end) = match (semi_end, outer_end, &weedout) {
+            (Some(end), ..) => (Substructure::Semijoin, end),
+            (_, Some(end), _) => (Substructure::OuterJoin, end),
+            (.., Some(w)) => (Substructure::Weedout, w.end),
+            _ => (Substructure::None, 0),
+        };
+        Found {
+            kind,
+            end,
+            add_limit_1,
+            weedout,
+        }
+    }
+
+    /// `CreateWeedoutOrLimitAccessPath`
+    fn weedout_path(&self, path: AccessPath, weedout: &Weedout) -> AccessPath {
+        let tables: Vec<_> = (weedout.tabs.iter())
+            .map(|&i| self.j.tabs[self.j.best_ref[i]].table())
+            .collect();
+        let (rows, cost, init_cost) = (path.num_output_rows, path.cost, path.init_cost);
+        let mut path = match tables.is_empty() {
+            true => path.limit_offset(1, 0, false, false),
+            false => {
+                let child = Box::new(path);
+                AccessPath::new(AccessPathKind::Weedout { child, tables }, rows)
+            }
+        };
+        path.num_output_rows = rows;
+        (path.cost, path.init_cost) = (cost, init_cost);
+        path
+    }
+
+    /// The tables of a stretch of the plan, with a weedout around all of them for what could not be handled further in.
+    fn connect_top_level(&mut self, first: usize, last: usize) -> Result<AccessPath, Reported> {
+        let saved = std::mem::take(&mut self.unhandled_duplicates);
+        let mut path = self.connect_joins(first, first, last, Calling::TopLevel, None, &mut 0)?;
+        let unhandled = std::mem::replace(&mut self.unhandled_duplicates, saved);
+        if !unhandled.is_empty() {
+            // `NewWeedoutAccessPathForTables`: every table that may give duplicates is left out.
+            let gives = |i: usize| {
+                unhandled
+                    .iter()
+                    .any(|w| i >= w.first && i < w.end && !w.tabs.contains(&i))
+            };
+            let tabs: Vec<usize> = (first..last).filter(|&i| !gives(i)).collect();
+            for &i in &tabs {
+                let table = self.j.tabs[self.j.best_ref[i]].table();
+                self.r.tables[table].prepare_for_position();
+            }
+            let end = last;
+            let weedout = Weedout { first, end, tabs };
+            path = self.weedout_path(path, &weedout);
+            self.j.weedouts.push(weedout);
+        }
+        Ok(path)
+    }
+
     /// `ConnectJoins`: the tables from number `first` up to `last`, which is not one of them.
     fn connect_joins(
         &mut self,
         upper_first: usize,
         first: usize,
         last: usize,
-        under_outer_join: bool,
+        context: Calling,
         mut pending: Option<&mut PendingLists>,
         outer: &mut TableMap,
     ) -> Result<AccessPath, Reported> {
         let mut path: Option<AccessPath> = None;
         let of = |o: &Self, i: usize| o.j.best_ref[i];
         let mut top = PendingLists::default();
-        let mut top_level_outer_join = !under_outer_join && self.j.tabs[of(self, first)].last_inner.is_some();
+        let mut top_level_outer_join =
+            context == Calling::TopLevel && pending.is_none() && self.j.tabs[of(self, first)].last_inner.is_some();
         if top_level_outer_join {
             path = Some(AccessPath::fake_single_row());
         }
+        // The semijoin whose inner side this is, by its first table.
+        let semijoin = match context == Calling::Semijoin {
+            true => self.j.tabs[of(self, last - 1)]
+                .firstmatch_return
+                .map(|r| r.map_or(0, |r| r + 1)),
+            false => None,
+        };
         let mut i = first;
         while i < last {
             if top_level_outer_join && Some(i) == self.j.tabs[of(self, first)].last_inner.map(|l| l + 1) {
@@ -337,30 +480,57 @@ impl Optimizer<'_, '_> {
                 None => None,
             };
             let tab = of(self, i);
-            // `FindSubstructure`: the inner side of an outer join that begins here.
-            let end = self.outer_join_end(i, first, under_outer_join);
-            if let Some(end) = end {
+            let found = self.find_substructure(first, i, last, context);
+            let end = found.end;
+            if matches!(found.kind, Substructure::OuterJoin | Substructure::Semijoin) {
+                let is_semi = found.kind == Substructure::Semijoin;
                 let (left_tables, right_tables) = (self.tables_between(first, i), self.tables_between(i, end));
-                let mut own = PendingLists::default();
                 let has_pending = pending.is_some();
-                let mut inner_outer = 0;
+                let (mut own, mut inner_outer) = (PendingLists::default(), 0);
+                let calling = if is_semi { Calling::Semijoin } else { Calling::OuterJoin };
                 let mut subtree;
-                let (conditions, mut join_conditions);
-                {
+                let (mut conditions, mut join_conditions);
+                if is_semi {
+                    let hash = self.uses_hash_join(i);
+                    match pending {
+                        Some(lists) if !hash => {
+                            let conditions = std::mem::take(&mut lists.conditions);
+                            own.conditions = conditions;
+                            subtree = self.connect_joins(first, i, end, calling, Some(&mut own), &mut inner_outer)?;
+                            lists.conditions = std::mem::take(&mut own.conditions);
+                        }
+                        _ => subtree = self.connect_joins(first, i, end, calling, Some(&mut own), &mut inner_outer)?,
+                    }
+                    conditions = own.conditions.iter().map(|p| p.cond).collect();
+                    join_conditions = own.join_conditions.iter().map(|p| p.cond).collect::<Vec<_>>();
+                } else {
                     let lists = match pending {
                         Some(p) => p,
                         None => &mut own,
                     };
-                    subtree = self.connect_joins(first, i, end, true, Some(&mut *lists), &mut inner_outer)?;
+                    subtree = self.connect_joins(first, i, end, calling, Some(&mut *lists), &mut inner_outer)?;
                     // Those of joins further out stay for them.
                     conditions = pick_out(&mut lists.conditions, i);
                     join_conditions = pick_out(&mut lists.join_conditions, i);
                 }
                 *outer |= inner_outer;
-                let anti = !has_pending && self.j.not_exists_optimize.contains(&self.j.tabs[tab].table());
-                let kind = if anti { JoinKind::Anti } else { JoinKind::Outer };
+                let table = self.j.tabs[tab].table();
+                let marked = |o: &Self, c: &ItemId| o.j.antijoin_conditions.contains(c);
+                let mut anti = !is_semi && !has_pending && self.j.not_exists_optimize.contains(&table);
+                let before = conditions.len() + join_conditions.len();
+                conditions.retain(|c| !marked(self, c));
+                join_conditions.retain(|c| !marked(self, c));
+                anti |= conditions.len() + join_conditions.len() < before;
+                let kind = match is_semi {
+                    true => JoinKind::Semi,
+                    false if anti => JoinKind::Anti,
+                    false => JoinKind::Outer,
+                };
+                if path.is_none() || found.add_limit_1 {
+                    subtree = subtree.limit_offset(1, 0, false, false);
+                }
                 path = Some(match path {
-                    None => subtree.limit_offset(1, 0, false, false),
+                    None => subtree,
                     Some(left) if self.uses_hash_join(i) && inner_outer & left_tables == 0 => {
                         let (build, probe) = ((subtree, right_tables), (left, left_tables));
                         let joined = self.hash_join(tab, build, probe, kind, &mut join_conditions, outer);
@@ -375,8 +545,18 @@ impl Optimizer<'_, '_> {
                 i = end;
                 continue;
             }
-            let mut table_path = self.table_path_with_materialization(tab);
-            let inside = self.j.tabs[tab].first_inner.is_some();
+            if let Some(weedout) = found.weedout {
+                let subtree = self.connect_joins(first, i, end, Calling::Weedout, pending, outer)?;
+                let subtree = self.weedout_path(subtree, &weedout);
+                path = Some(match path {
+                    None => subtree,
+                    Some(left) => self.nested_loop(left, subtree, JoinKind::Inner, tab),
+                });
+                i = end;
+                continue;
+            }
+            let mut table_path = self.table_path_with_materialization(tab)?;
+            let inside = self.j.tabs[tab].last_inner.is_some() || self.j.tabs[tab].first_inner.is_some();
             let left_tables = if inside {
                 self.tables_between(upper_first, first)
             } else {
@@ -387,7 +567,7 @@ impl Optimizer<'_, '_> {
             let mut lists = pending;
             {
                 let to_join = lists.as_mut().filter(|_| hash).map(|p| &mut p.join_conditions);
-                self.split_conditions(tab, &mut below, &mut above, to_join);
+                self.split_conditions(tab, &mut below, &mut above, to_join, semijoin);
             }
             if hash {
                 let (joins, rest) = below.into_iter().partition(|&c| self.is_join_condition(c, tab));
@@ -433,12 +613,43 @@ impl Optimizer<'_, '_> {
         Ok(path)
     }
 
-    /// Where the outer join ends whose inner side begins with table `i`, unless it is the one that is being made.
-    fn outer_join_end(&self, i: usize, first: usize, under_outer_join: bool) -> Option<usize> {
-        if under_outer_join && i == first {
-            return None;
+    /// Of `GetTableAccessPath`: the inner tables of a semijoin fill a table, without rows that have a NULL.
+    fn materialized_semijoin(
+        &mut self,
+        exec: &SemijoinMatExec,
+        table: TableId,
+        reader: AccessPath,
+    ) -> Result<AccessPath, Reported> {
+        let start = exec.inner_table_index;
+        let mut subtree = self.connect_top_level(start, start + exec.table_count)?;
+        let nest = self.r.lex[exec.sj_nest].nested_join.as_ref().expect("it is a nest");
+        let fields = nest.sj_inner_exprs.clone();
+        let mut not_null = Vec::new();
+        for &field in &fields {
+            if self.r.items[field].base.nullable {
+                let is_not_null = Box::new(item::item_cmpfunc::ItemFuncIsnull::new(true));
+                let mut cond = self.r.items.add(Item::func(is_not_null, [field]));
+                self.r.fix_fields(&mut cond)?;
+                not_null.push(cond);
+            }
         }
-        Some(self.j.tabs[self.j.best_ref[i]].last_inner? + 1)
+        subtree = self.attach_filter(subtree, not_null, &mut 0);
+        let copy = self.r.convert_items_to_copy(&fields, table);
+        Ok(self.r.finish_materialization(MaterializePath {
+            operands: vec![MaterializeOperand::single(subtree, self.block, Some(copy))],
+            table,
+            table_path: reader,
+            cte: None,
+            unit: None,
+            ref_slice: None,
+            rematerialize: self.r.lex[self.block].uncacheable & crate::UNCACHEABLE_DEPENDENT != 0,
+            limit_rows: HA_POS_ERROR,
+            reject_multiple_rows: false,
+            invalidators: Vec::new(),
+            invalidator_names: Vec::new(),
+            subquery_cost: 0.0,
+            subquery_rows: 0.0,
+        }))
     }
 
     /// A temporary table of the plan as it is read.
@@ -476,7 +687,7 @@ impl Optimizer<'_, '_> {
                 path = self.materialize_tab(path, 0);
             }
         } else {
-            path = self.connect_joins(first, first, last, false, None, &mut 0)?;
+            path = self.connect_top_level(first, last)?;
         }
         let start = usize::from(first == last);
         for i in start..self.j.tmp_tabs.len() {

@@ -376,6 +376,7 @@ impl Items {
     pub fn element_index(&self, id: ItemId, i: usize) -> ItemId {
         match &self[id].kind {
             ItemKind::Row(items) => items[i],
+            ItemKind::Subselect(s) if s.kind == SubselectKind::SingleRow && s.columns > 1 => s.comparisons[i],
             ItemKind::Ref(r) if self[id].result_type() == handler::ItemResult::Row => {
                 self.element_index(self.ref_item(r), i)
             }

@@ -12,6 +12,7 @@ mod materialize;
 mod ref_row_iterators;
 mod sorting_iterator;
 mod timing_iterator;
+mod weedout_iterator;
 
 pub(crate) use basic_row_iterators::check;
 pub use basic_row_iterators::*;
@@ -23,6 +24,7 @@ pub use materialize::*;
 pub use ref_row_iterators::*;
 pub use sorting_iterator::*;
 pub use timing_iterator::*;
+pub use weedout_iterator::*;
 
 use item::EvalContext;
 use session::Reported;

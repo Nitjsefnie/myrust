@@ -94,6 +94,11 @@ pub enum AccessPathKind {
         child: Box<AccessPath>,
         filesort: Filesort,
     },
+    /// Of the rows with the same positions in these tables only the first.
+    Weedout {
+        child: Box<AccessPath>,
+        tables: Vec<TableId>,
+    },
     /// `REF`, `REF_OR_NULL`, `EQ_REF`
     IndexLookup {
         table: TableId,
@@ -350,6 +355,7 @@ impl AccessPath {
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
             | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Weedout { child, .. }
             | AccessPathKind::Sort { child, .. } => Some(child),
             AccessPathKind::Aggregate(a) => Some(&mut a.child),
             AccessPathKind::TemptableAggregate(a) => Some(&mut a.child),
@@ -544,7 +550,11 @@ impl AccessPath {
             } => Box::new(HashJoinIterator::new(
                 make(inner),
                 make(outer),
-                inner.collect_tables(lex, tables),
+                {
+                    let mut buffered = Vec::new();
+                    inner.buffered_tables(&mut buffered);
+                    inner.collect_tables(lex, tables).except_buffered(&buffered)
+                },
                 *kind,
                 equalities.clone(),
                 extra_conditions.clone(),
@@ -554,6 +564,19 @@ impl AccessPath {
                 filesort.clone(),
                 child.num_output_rows,
             )),
+            AccessPathKind::Weedout {
+                child,
+                tables: told_apart,
+            } => {
+                let mut from_buffer = Vec::new();
+                child.buffered_tables(&mut from_buffer);
+                let tables = told_apart.iter().map(|&t| (t, !from_buffer.contains(&t)));
+                Box::new(WeedoutIterator {
+                    source: make(child),
+                    tables: tables.collect(),
+                    seen: Default::default(),
+                })
+            }
             AccessPathKind::Aggregate(a) => {
                 let join = lex[block].join.as_ref().expect("the query was optimized");
                 Box::new(AggregateIterator::new(
@@ -681,6 +704,7 @@ impl AccessPath {
             AccessPathKind::Filter { child, .. }
             | AccessPathKind::LimitOffset { child, .. }
             | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Weedout { child, .. }
             | AccessPathKind::Sort { child, .. } => child.used_tables(out),
             AccessPathKind::Aggregate(a) => a.child.used_tables(out),
             AccessPathKind::TemptableAggregate(a) => out.push(a.table),
@@ -692,12 +716,42 @@ impl AccessPath {
         }
     }
 
+    /// The tables whose rows come out of a join buffer, with their positions.
+    fn buffered_tables(&self, out: &mut Vec<TableId>) {
+        match &self.kind {
+            AccessPathKind::HashJoin { outer, inner, .. } => {
+                inner.used_tables(out);
+                outer.buffered_tables(out);
+            }
+            AccessPathKind::NestedLoopJoin { outer, inner, .. } => {
+                outer.buffered_tables(out);
+                inner.buffered_tables(out);
+            }
+            AccessPathKind::Filter { child, .. }
+            | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Weedout { child, .. } => child.buffered_tables(out),
+            AccessPathKind::Sort { child, .. } => child.used_tables(out),
+            _ => {}
+        }
+    }
+
     pub(crate) fn collect_tables(&self, lex: &Lex, tables: &OpenTables) -> TableCollection {
         let mut used = Vec::new();
         self.used_tables(&mut used);
         let first = lex.unit.map(|unit| lex[unit].query_blocks[0]);
         let row_ids = lex.needs_row_ids && used.iter().all(|&t| lex[t].query_block == first);
+        // `tables_to_get_rowid_for`: what a weedout tells rows apart by.
+        let mut wanted = if row_ids { !0 } else { 0 };
+        for &t in &used {
+            let join = lex[t].query_block.and_then(|b| lex[b].join.as_ref());
+            if let Some(join) = join.filter(|j| !j.weedouts.is_empty()) {
+                let tabs = join.weedouts.iter().flat_map(|w| &w.tabs);
+                let tables = tabs.map(|&i| join.tabs[join.best_ref[i]].table());
+                wanted |= tables.fold(0, |all, t| all | lex[t].map);
+            }
+        }
         let used: Vec<_> = used.into_iter().map(|t| (t, lex[t].map, false)).collect();
-        TableCollection::new(tables, &used, row_ids, if row_ids { !0 } else { 0 })
+        TableCollection::new(tables, &used, wanted != 0, wanted)
     }
 }
