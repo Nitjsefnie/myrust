@@ -20,6 +20,9 @@
       "crates/filesort/Cargo.toml": [
         3.16
       ],
+      "crates/ha_innodb/Cargo.toml": [
+        0.83
+      ],
       "crates/handler/Cargo.toml": [
         0.05,
         1.21,
@@ -47,10 +50,15 @@
         4.31,
         5.64,
         4.3,
-        5.72
+        5.72,
+        5.61
+      ],
+      "crates/json/Cargo.toml": [
+        0.45
       ],
       "crates/mysqld/Cargo.toml": [
-        0.35
+        0.35,
+        1.41
       ],
       "crates/mysys/Cargo.toml": [
         0.09
@@ -59,7 +67,8 @@
         0.09,
         3.61,
         4.81,
-        5.24
+        5.24,
+        5.29
       ],
       "crates/protocol/Cargo.toml": [
         0.16
@@ -77,7 +86,8 @@
         0.04,
         1.98,
         2.21,
-        4.09
+        4.09,
+        5.24
       ],
       "crates/strings/Cargo.toml": [
         0.07
