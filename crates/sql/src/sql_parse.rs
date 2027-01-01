@@ -442,9 +442,8 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::Savepoint(name) => savepoint(command.thd, &name, transaction::trans_savepoint),
         Statement::RollbackToSavepoint(name) => savepoint(command.thd, &name, transaction::trans_rollback_to_savepoint),
         Statement::ReleaseSavepoint(name) => savepoint(command.thd, &name, transaction::trans_release_savepoint),
-        Statement::LoadTable(tree) => {
-            sql_select::execute(command, Sqlcom::Load, Box::new(|r| sql_load::make_cmd(r, *tree)))
-        }
+        Statement::LoadTable(tree) => sql_load::precheck(command.thd, command.protocol, &tree)
+            .and_then(|()| sql_select::execute(command, Sqlcom::Load, Box::new(|r| sql_load::make_cmd(r, *tree)))),
         Statement::LockTables(tables) => {
             transaction::commit_before_lock_tables(command.thd).and_then(|()| lock_tables::execute(command, tables))
         }

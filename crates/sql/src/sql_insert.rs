@@ -864,7 +864,7 @@ pub fn fill_record(
 }
 
 /// `validate_default_values_of_unset_fields`: a default such as '0000-00-00' may be none in the SQL mode of now.
-fn validate_default_values_of_unset_fields(thd: &mut Thd, table: &Table) -> Result<(), Reported> {
+pub fn validate_default_values_of_unset_fields(thd: &mut Thd, table: &Table) -> Result<(), Reported> {
     for field in &table.share.fields {
         if !table.write_set.is_set(field.field_index.into())
             && field.flags & NO_DEFAULT_VALUE_FLAG == 0
@@ -990,27 +990,27 @@ impl InsertTarget {
         if self.creates {
             self.info.set_function_defaults(cx, self.id)?;
             self.fill_record_n_invoke_before_triggers(cx, OperationType::Insert, values)?;
-            return self.check_and_write(cx);
+            return self.check_and_write(cx).map(|_| ());
         }
         let table = &mut cx.tables[self.id];
         table.restore_default_values();
         validate_default_values_of_unset_fields(cx.thd, table)?;
         self.fill_record_n_invoke_before_triggers(cx, OperationType::Insert, values)?;
         check_that_all_fields_are_given_values(cx.thd, &mut cx.tables[self.id])?;
-        self.check_and_write(cx)
+        self.check_and_write(cx).map(|_| ())
     }
 
-    pub fn check_and_write(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+    /// `false`: with IGNORE a row that a constraint refuses is left out.
+    pub fn check_and_write(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
         if !view_check_option(cx, self.check_option.as_ref())?
             || !check_constraints(cx.thd, &mut cx.tables[self.id], false)?
         {
-            return Ok(());
+            return Ok(false);
         }
         if check_all_parent_fk_ref(cx.thd, &mut cx.tables[self.id], FkDmlType::Insert).is_err() {
-            // With IGNORE the row is left out.
-            return cx.thd.check_error();
+            return cx.thd.check_error().map(|()| false);
         }
-        self.write_record(cx)
+        self.write_record(cx).map(|()| true)
     }
 
     /// `Query_result_insert::send_data`: a row of the query.
