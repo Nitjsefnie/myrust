@@ -108,11 +108,11 @@ impl UserAttributes {
             };
             let mut mask = 0;
             for name in names.iter() {
-                let is = |known: &&str| matches!(name, JsonDom::String(name) if **name == *known.as_bytes());
+                let is = |known: &str| matches!(name, JsonDom::String(name) if **name == *known.as_bytes());
                 mask |= 1
                     << GLOBAL_ACLS_VECTOR
                         .iter()
-                        .position(|known| is(&known))
+                        .position(|&known| is(known))
                         .ok_or(Malformed)?;
             }
             *restrictions.entry(db.to_vec()).or_default() |= mask;

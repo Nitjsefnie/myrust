@@ -26,7 +26,7 @@ pub(crate) fn init() {
         );
     };
     macro_rules! of_threads {
-        ($name:literal, $row:ident, |$events:ident| $rows:expr, |$old:ident| $truncate:expr) => {
+        ($name:literal, $row:ident, |$events:ident| $rows:expr, |$old:ident| $truncate:block) => {
             table(
                 $name,
                 |_| {
@@ -38,7 +38,7 @@ pub(crate) fn init() {
                 |_| {
                     for thread in threads() {
                         let $old = &mut *thread.events.lock();
-                        $truncate;
+                        $truncate
                     }
                     Ok(())
                 },
@@ -57,46 +57,55 @@ pub(crate) fn init() {
             )
         };
     }
-    of_threads!("events_waits_current", wait, |e| e.current_waits(), |e| e
-        .forget_waits());
-    of_threads!("events_waits_history", wait, |e| e.waits_history.iter(), |e| e
-        .waits_history
-        .clear());
+    of_threads!("events_waits_current", wait, |e| e.current_waits(), |e| {
+        e.forget_waits();
+    });
+    of_threads!("events_waits_history", wait, |e| e.waits_history.iter(), |e| {
+        e.waits_history.clear();
+    });
     long!("events_waits_history_long", wait, WAITS_LONG);
     of_threads!(
         "events_stages_current",
         stage,
         |e| e.current_stage().into_iter(),
-        |_e| ()
+        |_e| {}
     );
-    of_threads!("events_stages_history", stage, |e| e.stages_history.iter(), |e| e
-        .stages_history
-        .clear());
+    of_threads!("events_stages_history", stage, |e| e.stages_history.iter(), |e| {
+        e.stages_history.clear();
+    });
     long!("events_stages_history_long", stage, STAGES_LONG);
     of_threads!(
         "events_statements_current",
         statement,
         |e| e.current_statements(),
-        |e| e.forget_statements()
+        |e| {
+            e.forget_statements();
+        }
     );
     of_threads!(
         "events_statements_history",
         statement,
         |e| e.statements_history.iter(),
-        |e| e.statements_history.clear()
+        |e| {
+            e.statements_history.clear();
+        }
     );
     long!("events_statements_history_long", statement, STATEMENTS_LONG);
     of_threads!(
         "events_transactions_current",
         transaction,
         |e| e.current_transaction().into_iter(),
-        |e| e.forget_transaction()
+        |e| {
+            e.forget_transaction();
+        }
     );
     of_threads!(
         "events_transactions_history",
         transaction,
         |e| e.transactions_history.iter(),
-        |e| e.transactions_history.clear()
+        |e| {
+            e.transactions_history.clear();
+        }
     );
     long!("events_transactions_history_long", transaction, TRANSACTIONS_LONG);
 }
