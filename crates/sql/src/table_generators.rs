@@ -4,6 +4,7 @@
 
 //! The expressions of an opened table: its generated columns, defaults and CHECK constraints, made from their texts and computed for a row.
 
+use crate::error_handler::FunctionalIndexErrorHandler;
 use crate::handler::open_as;
 use crate::sql_partition::{open_partitioning, set_part_info};
 use crate::sql_table::build_table_filename;
@@ -217,7 +218,15 @@ impl Expressions {
 fn save(cx: &mut EvalContext, column: u16, item: ItemId) -> Result<(), Reported> {
     let share = cx.tables[TABLE].share.clone();
     let field = &share.fields[column as usize];
+    let names = FunctionalIndexErrorHandler::of_field(cx.thd, &share, field);
+    let is_hidden = names.is_some();
+    if let Some(names) = names {
+        cx.thd.push_internal_handler(names);
+    }
     let _ = cx.save_in_field(item, field, Place::Table(TABLE, 0), Saving::default());
+    if is_hidden {
+        cx.thd.pop_internal_handler();
+    }
     cx.thd.check_error()
 }
 

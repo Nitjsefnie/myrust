@@ -358,7 +358,16 @@ impl StatementItems {
             banned = match &items[id].kind {
                 ItemKind::Func(f) => match f.imp.as_any().downcast_ref::<ItemFuncSp>() {
                     Some(stored) => Some((function, stored.quoted_name())),
-                    None => banned_function(f.imp.func_name(), source).map(|n| (function, n.to_owned())),
+                    None => banned_function(f.imp.func_name(), source).map(|n| {
+                        // `Item_var_func`
+                        let is_variable = matches!(n, "get_user_var" | "set_user_var" | "get_system_var");
+                        let code = match source {
+                            _ if !is_variable => function,
+                            Source::CheckConstraint => ER_CHECK_CONSTRAINT_VARIABLES,
+                            _ => ER_DEFAULT_VAL_GENERATED_VARIABLES,
+                        };
+                        (code, n.to_owned())
+                    }),
                 },
                 ItemKind::Sum(s) => Some((function, s.imp.func_name().to_owned())),
                 ItemKind::InsertValue(_) => Some((function, "values".to_owned())),

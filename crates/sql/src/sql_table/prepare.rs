@@ -4,11 +4,13 @@
 //! The columns and keys of a new table, checked and completed.
 
 use super::PRIMARY_KEY_NAME;
+use crate::error_handler::FunctionalIndexErrorHandler;
 use crate::sql_alter::*;
 use crate::table::{NAME_CHAR_LEN, same_ident};
 use crate::value_generator::{Source, StatementItems};
 use errors::*;
 use handler::*;
+use item::ItemId;
 use parser::KeyType;
 use session::sql_mode::MODE_NO_ZERO_DATE;
 use session::sql_time::ErrConvString;
@@ -391,14 +393,12 @@ impl Prepare<'_> {
         if self.items.is_column(expression) {
             return Err(thd.my_error(ER_FUNCTIONAL_INDEX_ON_FIELD, &[]));
         }
-        self.items
-            .pre_validate(thd, expression, &key_name, Source::GeneratedColumn)?;
-        if self.items.has_default_function(expression) {
-            return Err(thd.my_error(ER_FUNCTIONAL_INDEX_FUNCTION_IS_NOT_ALLOWED, &[(&key_name).into()]));
-        }
-        let expr = self.items.print(thd, expression);
+        let names = FunctionalIndexErrorHandler::of(thd, &key_name);
+        thd.push_internal_handler(names);
+        let made = self.functional_index_field(thd, expression, &key_name);
+        thd.pop_internal_handler();
+        let (expr, mut field) = made?;
         let columns = &self.alter_info.create_list;
-        let mut field = self.items.generate_create_field(thd, expression, columns)?;
         if field.sql_type.is_blob() {
             return Err(thd.my_error(ER_FUNCTIONAL_INDEX_ON_LOB, &[]));
         }
@@ -437,6 +437,27 @@ impl Prepare<'_> {
         self.alter_info.flags |= ALTER_ADD_COLUMN;
         self.alter_info.key_list[key].columns[part].field_name = name;
         Ok(place)
+    }
+
+    /// The text of the expression, and the column for its values.
+    fn functional_index_field(
+        &mut self,
+        thd: &mut Thd,
+        expression: ItemId,
+        key_name: &str,
+    ) -> Result<(Vec<u8>, CreateField), Reported> {
+        self.items
+            .pre_validate(thd, expression, key_name, Source::GeneratedColumn)?;
+        if self.items.has_default_function(expression) {
+            return Err(thd.my_error(ER_FUNCTIONAL_INDEX_FUNCTION_IS_NOT_ALLOWED, &[key_name.into()]));
+        }
+        let expr = self.items.print(thd, expression);
+        let columns = &self.alter_info.create_list;
+        let field = self.items.generate_create_field(thd, expression, columns)?;
+        if field.sql_type == FieldType::Json && !field.is_array {
+            return Err(thd.my_error(ER_JSON_USED_AS_KEY, &[key_name.into()]));
+        }
+        Ok((expr, field))
     }
 
     /// `calculate_field_offsets`: virtual columns stand behind the others.

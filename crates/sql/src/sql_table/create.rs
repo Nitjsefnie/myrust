@@ -667,6 +667,16 @@ pub(super) fn table_definition(
     let checks = alter_info.check_constraint_spec_list.iter();
     let checks: Vec<_> = checks.map(|c| (c.name.clone(), c.check_expr)).collect();
     items.resolve_generators(thd, &alter_info.create_list, &alter_info.generators, &checks)?;
+    for key in &alter_info.key_list {
+        let expressions = key.columns.iter().filter_map(|c| c.expression);
+        let used: Vec<_> = expressions.flat_map(|e| items.columns(e)).collect();
+        let is_used = |c: &CreateField| used.iter().any(|name| same_ident(name, &c.field_name));
+        let numbered = |c: &&CreateField| c.auto_flags & NEXT_NUMBER != 0;
+        if alter_info.create_list.iter().filter(numbered).any(is_used) {
+            let name = key.name.as_deref().unwrap_or_default();
+            return Err(thd.my_error(ER_FUNCTIONAL_INDEX_REF_AUTO_INCREMENT, &[name.into()]));
+        }
+    }
     if let Some(info) = &create_info.part_info {
         if !def.foreign_keys.is_empty() {
             return Err(thd.my_error(ER_FOREIGN_KEY_ON_PARTITIONED, &[]));

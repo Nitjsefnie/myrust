@@ -605,12 +605,15 @@ impl Admin<'_> {
         text.extend(b" FORCE");
         let options = query::parser_options(thd)?;
         let (parsed, _) = query::parse_sql(thd, &text, &options)?;
+        // The table that LOCK TABLES holds makes room, as for any ALTER TABLE.
+        let closed = lock_tables::close_for_ddl(thd, vec![name.clone()])?;
         // Who may OPTIMIZE needs no right to alter the table.
         let altered = match parsed.statement {
             Statement::AlterTable(alter) => sql_table::alter_table(thd, &text, *alter),
             _ => unreachable!("the text is one"),
         };
         self.end_transaction(altered.is_ok());
+        lock_tables::reopen(self.thd, closed, &[]);
         altered?;
         // The answer is this statement's.
         self.thd.da().reset_status();
