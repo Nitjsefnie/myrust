@@ -41,9 +41,9 @@ def text_values(packet: bytes) -> list[bytes | None]:
 
 
 class Connection:
-    """A session of root without a default database."""
+    """A session without a default database, of an account that has no password."""
 
-    def __init__(self) -> None:
+    def __init__(self, user: str = "root") -> None:
         self.socket = socket.create_connection(("127.0.0.1", int(os.environ.get("MYRUST_MYSQL_PORT", "33970"))))
         self.input = self.socket.makefile("rb")
         self.last_eof = b""
@@ -51,7 +51,7 @@ class Connection:
         # LONG_PASSWORD, LONG_FLAG, PROTOCOL_41, TRANSACTIONS, SECURE_CONNECTION, PLUGIN_AUTH
         flags = 1 | 4 | 0x200 | 0x2000 | 0x8000 | 0x80000
         hello = flags.to_bytes(4, "little") + (1 << 30).to_bytes(4, "little") + bytes([255]) + bytes(23)
-        self.write(hello + b"root\0" + b"\0" + b"caching_sha2_password\0", 1)
+        self.write(hello + user.encode() + b"\0\0" + b"caching_sha2_password\0", 1)
         answer = self.read()
         while answer[0] not in (0, 255):
             answer = self.read()

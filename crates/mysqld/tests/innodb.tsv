@@ -1007,3 +1007,25 @@
 1: EXPLAIN FORMAT=TREE SELECT 1 FROM ct WHERE dt > '2020-01-01'	('-> Filter: (ct.dt > TIMESTAMP'2020-01-01 00:00:00')  (cost=0.55 rows=1)\n    -> Table scan on ct  (cost=0.55 rows=3)\n')
 1: SELECT d > 1.234, 1.234 < d, t >= 128, i = 1.5, tu <> -1 FROM ct	('0','0','0','0','1')('0','0','0','0','1')(NULL,NULL,NULL,NULL,NULL)
 1: DROP TABLE ct	OK 0 0 0 ''
+== an account that changes itself
+1: CREATE USER pw_self, pw_other, pw_require, pw_granted	OK 0 0 0 ''
+1: GRANT CREATE USER ON *.* TO pw_granted	OK 0 0 0 ''
+1: ALTER USER pw_require PASSWORD REQUIRE CURRENT	OK 0 0 0 ''
+2@pw_self	connected
+2: SET PASSWORD = 'a'	OK 0 0 0 ''
+2: SET PASSWORD = '' REPLACE 'b'	3891 'Incorrect current password. Specify the correct password which has to be replaced.'
+2: SET PASSWORD = '' REPLACE 'a'	OK 0 0 0 ''
+2: ALTER USER USER() IDENTIFIED BY 'c'	OK 0 0 0 ''
+2: ALTER USER pw_self IDENTIFIED BY ''	OK 0 0 0 ''
+2: ALTER USER pw_other IDENTIFIED BY ''	1227 'Access denied; you need (at least one of) the CREATE USER privilege(s) for this operation'
+2: SET PASSWORD FOR pw_other = 'a'	1044 'Access denied for user 'pw_self'@'%' to database 'mysql''
+3@pw_require	connected
+3: SET PASSWORD = 'a'	3892 'Current password needs to be specified in the REPLACE clause in order to change it.'
+3: ALTER USER USER() IDENTIFIED BY 'a'	3892 'Current password needs to be specified in the REPLACE clause in order to change it.'
+3: ALTER USER USER() IDENTIFIED BY 'a' REPLACE ''	OK 0 0 0 ''
+3: SET PASSWORD = ''	3892 'Current password needs to be specified in the REPLACE clause in order to change it.'
+4@pw_granted	connected
+4: GRANT BINLOG_ADMIN ON *.* TO pw_other	1227 'Access denied; you need (at least one of) the GRANT OPTION privilege(s) for this operation'
+4: ALTER USER pw_require IDENTIFIED BY 'd'	OK 0 0 0 ''
+4: SELECT CURRENT_USER()	('pw_granted@%')
+1: DROP USER pw_self, pw_other, pw_require, pw_granted	OK 0 0 0 ''

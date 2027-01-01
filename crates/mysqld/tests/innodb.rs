@@ -14,7 +14,7 @@ use std::time::Duration;
 struct Client(UnixStream, Vec<u8>);
 
 impl Client {
-    fn connect(socket: &Path) -> Client {
+    fn connect(socket: &Path, user: &str) -> Client {
         let mut client = (0..600)
             .find_map(|_| {
                 std::thread::sleep(Duration::from_millis(50));
@@ -27,7 +27,7 @@ impl Client {
         let mut hello = [flags.to_le_bytes(), (1u32 << 30).to_le_bytes()].concat();
         hello.push(255);
         hello.extend_from_slice(&[0; 23]);
-        hello.extend_from_slice(b"root\0\0caching_sha2_password\0");
+        hello.extend_from_slice(format!("{user}\0\0caching_sha2_password\0").as_bytes());
         client.write(1, &hello);
         while !matches!(client.read().first(), Some(0 | 255) | None) {}
         client
@@ -191,7 +191,7 @@ impl Server {
         let Some(mut child) = self.child.take() else {
             return true;
         };
-        Client::connect(&self.base.join("s")).run("SHUTDOWN");
+        Client::connect(&self.base.join("s"), "root").run("SHUTDOWN");
         child.wait().unwrap().success()
     }
 }
@@ -212,7 +212,7 @@ struct Sessions<'a> {
 impl Sessions<'_> {
     fn get(&mut self, name: u8) -> &mut (Client, String) {
         self.open.entry(name).or_insert_with(|| {
-            let mut client = Client::connect(self.socket);
+            let mut client = Client::connect(self.socket, "root");
             let id = client.run("SELECT CONNECTION_ID()");
             client.run("USE innodb_s");
             client.run("SET SESSION default_storage_engine = InnoDB");
@@ -224,6 +224,12 @@ impl Sessions<'_> {
     fn step(&mut self, line: &str, expected: &str) -> String {
         let (name, kind) = (line.as_bytes()[0], line.as_bytes()[1]);
         let mut sql = line[2..].trim().to_string();
+        if kind == b'@' {
+            let client = Client::connect(self.socket, &sql);
+            client.0.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            self.open.insert(name, (client, String::new()));
+            return "connected".into();
+        }
         let named = |sql: &str| {
             sql.as_bytes()
                 .windows(2)
@@ -248,7 +254,7 @@ impl Sessions<'_> {
 fn sessions_end_as_on_mysql() {
     let mut server = Server::start();
     let socket = server.base.join("s");
-    Client::connect(&socket).run("CREATE DATABASE innodb_s");
+    Client::connect(&socket, "root").run("CREATE DATABASE innodb_s");
     let new = || Sessions {
         socket: &socket,
         open: HashMap::new(),
@@ -268,7 +274,7 @@ fn sessions_end_as_on_mysql() {
     }
     drop(sessions);
     // Its text says how much of the stack was used.
-    let mut client = Client::connect(&socket);
+    let mut client = Client::connect(&socket, "root");
     client.run("SET @s = CONCAT('SELECT 1', REPEAT('+1', 50000))");
     assert!(
         client.run("PREPARE s FROM @s").starts_with("1436 "),

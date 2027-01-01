@@ -8,6 +8,7 @@ The server is that of mysql_connection.py. A line of FILE has a step and, after 
   N> SQL     session N begins it: the answer, or that it waits
   N?         whether it still waits
   N<         the answer of what waited
+  N@USER     session N is a new one of USER, who has no password, without a database
 `$N` in a statement is the number of session N's connection. What an answer looks like is told in dml_cases.py.
 """
 import pathlib
@@ -66,8 +67,11 @@ class Sessions:
 
     def step(self, line: str) -> str:
         """Takes a step and says what came of it."""
-        connection, _ = self.get(line[0])
         kind, sql = line[1], line[2:].strip()
+        if kind == "@":
+            self.open[line[0]] = Connection(sql), ""
+            return "connected"
+        connection, _ = self.get(line[0])
         if kind in ":>":
             sql = re.sub(r"\$(\d)", lambda found: self.get(found[1])[1], sql)
             connection.write(b"\x03" + sql.encode())
