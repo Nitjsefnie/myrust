@@ -282,6 +282,7 @@ fn create_new_db(size: page_no_t) -> DbResult<()> {
         TRX_SYS_SPACE,
         DICT_IBUF_ID_MIN,
         false,
+        None,
     )?;
     mtr.restart();
     trx_sysf_create(&mut mtr)?;

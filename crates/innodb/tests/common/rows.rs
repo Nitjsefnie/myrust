@@ -64,8 +64,8 @@ pub fn create_rows_table(space: space_id_t, unique: bool) -> Arc<dict_table_t> {
     create_space(space, &format!("./t/rows{space}.ibd"));
     let mut mtr = mtr_t::start();
     let id = space as u64 * 10;
-    let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, space, id + 1, true).unwrap();
-    let sec = btr_create(&mut mtr, 0, space, id + 2, true).unwrap();
+    let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, space, id + 1, true, None).unwrap();
+    let sec = btr_create(&mut mtr, 0, space, id + 2, true, None).unwrap();
     drop(mtr);
     rows_table(space, (root, sec), unique)
 }

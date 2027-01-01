@@ -27,6 +27,7 @@ use crate::mtr0types::*;
 use crate::os0file::*;
 use crate::page0cur::*;
 use crate::page0page::*;
+use crate::page0zip::*;
 use crate::sync0rw::*;
 use crate::trx0rec::*;
 use crate::trx0undo::*;
@@ -120,11 +121,14 @@ fn mlog_skip_index<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
 fn has_index(typ: mlog_id_t) -> bool {
     matches!(
         typ,
-        MLOG_REC_INSERT | MLOG_REC_CLUST_DELETE_MARK..=MLOG_LIST_START_DELETE
+        MLOG_REC_INSERT
+            | MLOG_REC_CLUST_DELETE_MARK..=MLOG_LIST_START_DELETE
+            | MLOG_ZIP_PAGE_REORGANIZE
+            | MLOG_ZIP_PAGE_COMPRESS_NO_DATA
     )
 }
 
-/// Whether the type is one of ours. Compressed pages have more.
+/// Whether the type is one of ours.
 fn is_known(typ: mlog_id_t) -> bool {
     matches!(
         typ,
@@ -141,6 +145,9 @@ fn is_known(typ: mlog_id_t) -> bool {
             | MLOG_REC_INSERT..=MLOG_PAGE_REORGANIZE
             | MLOG_LIST_END_DELETE
             | MLOG_LIST_START_DELETE
+            | MLOG_ZIP_WRITE_NODE_PTR..=MLOG_ZIP_PAGE_COMPRESS
+            | MLOG_ZIP_PAGE_REORGANIZE
+            | MLOG_ZIP_PAGE_COMPRESS_NO_DATA
     )
 }
 
@@ -152,8 +159,10 @@ fn recv_parse_or_apply_log_rec_body(
     id: page_id_t,
     page: Option<&mut [u8]>,
     index: &dict_index_t,
+    zip: Option<zip_ref>,
 ) -> Option<()> {
     let none = &mut mlog_t::none();
+    none.zip.clone_from(&zip);
     match typ {
         MLOG_1BYTE..=MLOG_8BYTES => {
             let o = Reader::at(r.buf, r.pos).u16()?;
@@ -161,16 +170,19 @@ fn recv_parse_or_apply_log_rec_body(
                 return mlog_parse_nbytes(typ, r, None);
             };
             mlog_parse_nbytes(typ, r, Some(page))?;
+            if let Some(zip) = zip.filter(|_| fil_page_index_page_check(page) && o < PAGE_DATA) {
+                zip.lock().data[o..PAGE_DATA].copy_from_slice(&page[o..PAGE_DATA]);
+            }
             if typ == MLOG_4BYTES && id.page_no == 0 {
                 recv_space_header_changed(id.space, page, o);
             }
             Some(())
         }
         MLOG_WRITE_STRING => mlog_parse_string(r, page),
-        MLOG_REC_INSERT => page_cur_parse_insert_rec(false, r, page, index),
-        MLOG_REC_CLUST_DELETE_MARK => btr_cur_parse_del_mark_set_clust_rec(r, page, index),
-        MLOG_REC_SEC_DELETE_MARK => btr_cur_parse_del_mark_set_sec_rec(r, page),
-        MLOG_REC_UPDATE_IN_PLACE => btr_cur_parse_update_in_place(r, page, index),
+        MLOG_REC_INSERT => page_cur_parse_insert_rec(false, r, page, index, zip),
+        MLOG_REC_CLUST_DELETE_MARK => btr_cur_parse_del_mark_set_clust_rec(r, page, index, zip.as_ref()),
+        MLOG_REC_SEC_DELETE_MARK => btr_cur_parse_del_mark_set_sec_rec(r, page, zip.as_ref()),
+        MLOG_REC_UPDATE_IN_PLACE => btr_cur_parse_update_in_place(r, page, index, zip.as_ref()),
         MLOG_REC_DELETE | MLOG_LIST_END_DELETE | MLOG_LIST_START_DELETE => {
             let rec = r.u16()?;
             if let Some(p) = page {
@@ -192,6 +204,27 @@ fn recv_parse_or_apply_log_rec_body(
                 btr_page_reorganize_low(p, index, none);
             }
             Some(())
+        }
+        MLOG_ZIP_PAGE_REORGANIZE => {
+            // The level of the compression
+            r.u8()?;
+            if let Some(p) = page {
+                btr_page_reorganize_low(p, index, none);
+            }
+            Some(())
+        }
+        MLOG_ZIP_WRITE_NODE_PTR..=MLOG_ZIP_PAGE_COMPRESS | MLOG_ZIP_PAGE_COMPRESS_NO_DATA => {
+            let mut lock = zip.as_ref().map(|z| z.lock());
+            if page.is_some() && lock.is_none() {
+                return None;
+            }
+            let both = page.zip(lock.as_deref_mut());
+            match typ {
+                MLOG_ZIP_WRITE_NODE_PTR | MLOG_ZIP_WRITE_BLOB_PTR => page_zip_parse_write_stored(typ, r, both),
+                MLOG_ZIP_WRITE_HEADER => page_zip_parse_write_header(r, both),
+                MLOG_ZIP_PAGE_COMPRESS => page_zip_parse_compress(r, both),
+                _ => page_zip_parse_compress_no_data(r, both, index),
+            }
         }
         MLOG_PAGE_CREATE
         | MLOG_COMP_PAGE_CREATE
@@ -338,7 +371,7 @@ impl recv_sys_t {
                     if has_index(typ) {
                         mlog_skip_index(&mut r)?;
                     }
-                    recv_parse_or_apply_log_rec_body(typ, &mut r, id, None, &self.no_index)?;
+                    recv_parse_or_apply_log_rec_body(typ, &mut r, id, None, &self.no_index, None)?;
                 }
             }
             Some(Ok((start, r.pos)))
@@ -510,7 +543,8 @@ impl recv_sys_t {
                     }
                 };
             }
-            if recv_parse_or_apply_log_rec_body(rec.typ, &mut r, id, Some(g.data_mut()), &index).is_none() {
+            let zip = g.zip();
+            if recv_parse_or_apply_log_rec_body(rec.typ, &mut r, id, Some(g.data_mut()), &index, zip).is_none() {
                 eprintln!(
                     "InnoDB: redo record of type {} at {} does not fit {id}",
                     rec.typ, rec.start_lsn
