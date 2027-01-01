@@ -207,6 +207,7 @@ dependencies = [
  "json",
  "libc",
  "mysys",
+ "psi",
  "session",
  "smallvec 2.0.0",
  "strings",
@@ -255,6 +256,7 @@ dependencies = [
 name = "item"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "binlog",
  "binlog_event",
  "errors",
@@ -396,8 +398,10 @@ dependencies = [
  "handler",
  "mysys",
  "parking_lot",
+ "parser",
  "psi",
  "session",
+ "sha2",
  "strings",
 ]
 
@@ -419,6 +423,7 @@ dependencies = [
 name = "psi"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "parking_lot",
 ]
 
@@ -426,6 +431,7 @@ dependencies = [
 name = "query"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "errors",
  "filesort",
  "handler",
@@ -474,6 +480,7 @@ dependencies = [
  "errors",
  "libc",
  "mysys",
+ "psi",
  "strings",
 ]
 
@@ -513,6 +520,7 @@ dependencies = [
  "handler",
  "heap",
  "item",
+ "json",
  "libc",
  "mysys",
  "parking_lot",

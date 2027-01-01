@@ -59,6 +59,7 @@ pub fn trans_register_ha(thd: &mut Thd, all: bool, hton: &Arc<dyn Handlerton>) {
             thd.server_status |= SERVER_STATUS_IN_TRANS_READONLY;
         }
     }
+    thd.start_transaction_psi();
     let t = thd.slot::<TransactionCtx>();
     let list = if all { &mut t.session } else { &mut t.stmt };
     if !list.iter().any(|h| Arc::ptr_eq(&h.ht, hton)) {

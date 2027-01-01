@@ -17,14 +17,25 @@ type Rows = Result<Vec<Row>, Reported>;
 
 pub fn init() {
     for (name, rows) in [
-        ("global_status", global_status as fn(&mut Thd) -> Rows),
-        ("session_status", session_status),
-        ("global_variables", global_variables),
+        ("global_variables", global_variables as fn(&mut Thd) -> Rows),
         ("session_variables", session_variables),
         ("persisted_variables", persisted_variables),
         ("processlist", processlist),
     ] {
         register(name, StateTable::readonly(rows));
+    }
+    for (name, rows) in [
+        ("global_status", global_status as fn(&mut Thd) -> Rows),
+        ("session_status", session_status),
+    ] {
+        let table = StateTable::readonly(rows);
+        register(
+            name,
+            StateTable {
+                truncate: Some(reset_status),
+                ..table
+            },
+        );
     }
     let table = StateTable::readonly(threads);
     register(
@@ -43,6 +54,16 @@ pub fn init() {
         // shortcut: what these show is not measured yet, or belongs to what is not there yet (replication, components): no rows.
         register(name, empty);
     }
+}
+
+/// `reset_pfs_status_stats`, and the counters of the server
+fn reset_status(_: &mut Thd) -> Result<(), Reported> {
+    for thd in THD_MANAGER.all_thds() {
+        thd.status.clear();
+    }
+    THD_MANAGER.clear_finished();
+    status_vars::flush_global_status();
+    Ok(())
 }
 
 fn or_null(value: &[u8]) -> Value {
@@ -146,7 +167,7 @@ fn processlist(thd: &mut Thd) -> Rows {
     Ok(rows)
 }
 
-fn status_text(value: session::Value) -> Vec<u8> {
+pub(crate) fn status_text(value: session::Value) -> Vec<u8> {
     match value {
         session::Value::Double(v) => format!("{v:.6}").into_bytes(),
         session::Value::Uint(v) => v.to_string().into_bytes(),

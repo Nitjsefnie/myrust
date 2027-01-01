@@ -1,6 +1,6 @@
 // Copyright (c) 2026, the myrust contributors.
 
-//! The server as a program, with InnoDB: the steps of innodb.tsv, taken by several sessions, have to end as on MySQL 9.7.4
+//! The server as a program, with InnoDB: the steps of innodb.tsv and privileges.tsv, taken by several sessions, have to end as on MySQL 9.7.4
 //! (tools/session_cases.py).
 
 use std::collections::HashMap;
@@ -260,7 +260,8 @@ fn sessions_end_as_on_mysql() {
         open: HashMap::new(),
     };
     let (mut sessions, mut case, mut wrong) = (new(), "", Vec::new());
-    for line in include_str!("innodb.tsv").lines() {
+    let files = [include_str!("innodb.tsv"), include_str!("privileges.tsv")];
+    for line in files.iter().flat_map(|file| file.lines()) {
         let Some((step, expected)) = line.split_once('\t') else {
             (sessions, case) = (new(), line);
             continue;

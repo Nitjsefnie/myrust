@@ -190,8 +190,13 @@ impl PasswordLockedState {
         if left > 0 {
             return Some(left);
         }
-        *self = PasswordLockedState::new(self.password_lock_time_days, self.failed_login_attempts);
+        self.reset();
         None
+    }
+
+    /// Forgets the failed logins.
+    pub fn reset(&mut self) {
+        *self = PasswordLockedState::new(self.password_lock_time_days, self.failed_login_attempts);
     }
 }
 
@@ -240,6 +245,8 @@ pub struct AclUser {
     pub password_reuse_interval: Option<u32>,
     pub password_require_current: Option<bool>,
     pub password_locked_state: PasswordLockedState,
+    /// COMMENT and ATTRIBUTE, as SHOW CREATE USER has them
+    pub metadata: Vec<u8>,
 }
 
 impl AclUser {
@@ -383,15 +390,23 @@ pub struct AclRead(RecursiveRwLockReadGuard<'static, Option<AclCaches>>);
 /// The accounts for somebody who changes them. Sessions see the change when it is given back.
 pub struct AclWrite(RecursiveRwLockWriteGuard<'static, Option<AclCaches>>);
 
-/// `Acl_cache_lock_guard` in `READ_MODE`; may be taken again by who has it.
+thread_local! {
+    /// This thread has the accounts for writing: it would wait for itself if it asked for them again.
+    static WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `Acl_cache_lock_guard` in `READ_MODE`; may be taken again by who has it, but not by who changes them.
 pub fn acl_read() -> Option<AclRead> {
+    debug_assert!(!WRITES.get(), "the accounts are held for writing");
     let guard = ACL.read();
     guard.is_some().then_some(AclRead(guard))
 }
 
 /// `Acl_cache_lock_guard` in `WRITE_MODE`
 pub fn acl_write() -> AclWrite {
+    debug_assert!(!WRITES.get(), "the accounts are held for writing");
     let mut guard = ACL.write();
+    WRITES.set(true);
     guard.get_or_insert_default();
     AclWrite(guard)
 }
@@ -418,6 +433,7 @@ impl std::ops::DerefMut for AclWrite {
 
 impl Drop for AclWrite {
     fn drop(&mut self) {
+        WRITES.set(false);
         increase_version();
     }
 }
@@ -542,6 +558,23 @@ impl AclCaches {
         self.dynamic.get(id).into_iter().flatten().map(|(p, g)| (p, *g))
     }
 
+    /// `has_global_grant` of an account; `cumulative`: with what its roles have
+    pub fn has_dynamic(&self, id: &AuthId, privilege: &str, cumulative: bool) -> bool {
+        let Some(user) = self.find_user(id) else { return false };
+        let id = user.id();
+        if self.dynamic.get(&id).is_some_and(|all| all.contains_key(privilege)) {
+            return true;
+        }
+        let roles: Vec<AuthId> = match cumulative {
+            true => self.roles.of(&id).map(|(role, _)| role.clone()).collect(),
+            false => Vec::new(),
+        };
+        !roles.is_empty()
+            && self
+                .privileges_of(&id, &roles)
+                .is_some_and(|map| map.dynamic_privileges.contains_key(privilege))
+    }
+
     /// Everybody that a proxy grant or an account names: used by the check of hosts at the login.
     pub fn allows_host(&self, host: &[u8], ip: &[u8]) -> bool {
         self.users.iter().any(|u| u.host.compare_hostname(host, ip))
@@ -588,6 +621,11 @@ pub fn db_acl(ctx: &SecurityContext, db: &[u8], use_pattern_scan: bool) -> u64 {
     };
     let all = map.db_wild_acls.iter().filter(|(pattern, _)| fits(pattern));
     ctx.filter_access(all.fold(0, |access, (_, a)| access | a), db)
+}
+
+/// `get_global_acl_cache_size`: `Acl_cache_items_count`
+pub fn acl_cache_items_count() -> u64 {
+    ACL_MAPS.read().as_ref().map_or(0, |maps| maps.len() as u64)
 }
 
 /// `checkout_access_maps`: the roles of the session take effect.
@@ -660,8 +698,8 @@ pub fn dynamic_privilege_init() {
                  CONNECTION_ADMIN XA_RECOVER_ADMIN PERSIST_RO_VARIABLES_ADMIN BACKUP_ADMIN CLONE_ADMIN RESOURCE_GROUP_ADMIN \
                  RESOURCE_GROUP_USER SESSION_VARIABLES_ADMIN BINLOG_ENCRYPTION_ADMIN SERVICE_CONNECTION_ADMIN \
                  APPLICATION_PASSWORD_ADMIN SYSTEM_USER TABLE_ENCRYPTION_ADMIN AUDIT_ADMIN TELEMETRY_LOG_ADMIN REPLICATION_APPLIER \
-                 SHOW_ROUTINE CREATE_SPATIAL_REFERENCE_SYSTEM INNODB_REDO_LOG_ENABLE FLUSH_OPTIMIZER_COSTS FLUSH_STATUS \
-                 FLUSH_USER_RESOURCES FLUSH_TABLES FLUSH_PRIVILEGES GROUP_REPLICATION_STREAM AUTHENTICATION_POLICY_ADMIN \
+                 SHOW_ROUTINE CREATE_SPATIAL_REFERENCE_SYSTEM INNODB_REDO_LOG_ENABLE INNODB_REDO_LOG_ARCHIVE \
+                 FLUSH_OPTIMIZER_COSTS FLUSH_STATUS FLUSH_USER_RESOURCES FLUSH_TABLES FLUSH_PRIVILEGES GROUP_REPLICATION_STREAM AUTHENTICATION_POLICY_ADMIN \
                  PASSWORDLESS_USER_ADMIN SENSITIVE_VARIABLES_OBSERVER SET_ANY_DEFINER ALLOW_NONEXISTENT_DEFINER TRANSACTION_GTID_TAG \
                  OPTIMIZE_LOCAL_TABLE MANAGE_DATA_MASKING_POLICY";
     DYNAMIC_PRIVILEGES

@@ -12,6 +12,7 @@ mod error_handler;
 mod event_queue;
 mod event_scheduler;
 pub mod events;
+mod global_read_lock;
 pub mod handler;
 pub mod lock;
 mod lock_tables;
@@ -50,6 +51,7 @@ mod sql_partition;
 mod sql_partition_alter;
 mod sql_prepare;
 pub mod sql_reload;
+mod sql_rewrite;
 mod sql_select;
 pub mod sql_show;
 mod sql_show_program;
@@ -75,6 +77,7 @@ pub fn init() {
     let _ = item::item_create::INTERNAL_FUNCTIONS.set(system_tables::make_function);
     binlog::sys_vars::init();
     let _ = binlog::rpl_gtid_state::GTID_TABLE_PERSISTOR.set(&rpl_gtid_persist::Persistor);
+    auth::init();
     session::sys_vars_hooks::register_update("event_scheduler_update", events::event_scheduler_update);
     status_readers::register();
 }

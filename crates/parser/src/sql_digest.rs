@@ -166,9 +166,19 @@ pub struct SqlDigestStorage {
 }
 
 impl SqlDigestStorage {
+    /// What [`SqlDigestStorage::bytes`] gave, to be read.
+    pub fn from_bytes(token_array: Vec<u8>) -> SqlDigestStorage {
+        SqlDigestStorage {
+            full: false,
+            token_array_length: token_array.len(),
+            token_array,
+        }
+    }
+
+    #[inline]
     fn read_token(&self, index: usize) -> Option<u32> {
-        let bytes = self.token_array.get(index..index + SIZE_OF_A_TOKEN)?;
-        Some(u32::from(bytes[0]) | u32::from(bytes[1]) << 8)
+        let bytes = self.token_array.get(index..)?.first_chunk()?;
+        Some(u16::from_le_bytes(*bytes).into())
     }
 
     /// Room for so many bytes; if there is none, nothing more is stored.
@@ -177,10 +187,11 @@ impl SqlDigestStorage {
         !self.full
     }
 
+    #[inline]
     fn store_token(&mut self, token: u32) {
         // A short token may still fit where a name did not.
         if self.token_array.len() + SIZE_OF_A_TOKEN <= self.token_array_length {
-            self.token_array.extend((token as u16).to_le_bytes());
+            self.token_array.extend_from_slice(&(token as u16).to_le_bytes());
         } else {
             self.full = true;
         }
@@ -188,8 +199,8 @@ impl SqlDigestStorage {
 
     fn store_token_identifier(&mut self, token: u32, name: &[u8]) {
         if self.has_room(2 * SIZE_OF_A_TOKEN + name.len()) {
-            self.token_array.extend((token as u16).to_le_bytes());
-            self.token_array.extend((name.len() as u16).to_le_bytes());
+            self.token_array.extend_from_slice(&(token as u16).to_le_bytes());
+            self.token_array.extend_from_slice(&(name.len() as u16).to_le_bytes());
             self.token_array.extend(name);
         }
     }
@@ -299,6 +310,8 @@ impl SqlDigestState {
             last_peekable_index: 0,
             digest_storage: SqlDigestStorage {
                 token_array_length: max_digest_length,
+                // Most statements fit, and it does not grow step by step.
+                token_array: Vec::with_capacity(max_digest_length.min(256)),
                 ..SqlDigestStorage::default()
             },
         }
@@ -307,13 +320,13 @@ impl SqlDigestState {
     /// `peek_last_two_tokens`, `peek_last_three_tokens`: the last token first.
     fn peek_last_tokens<const N: usize>(&self) -> [u32; N] {
         let mut tokens = [TOK_UNUSED; N];
-        let mut index = self.digest_storage.token_array.len();
+        let mut rest = &self.digest_storage.token_array[self.last_peekable_index..];
         for token in &mut tokens {
-            if self.last_peekable_index + SIZE_OF_A_TOKEN > index {
+            let Some((before, last)) = rest.split_last_chunk() else {
                 break;
-            }
-            index -= SIZE_OF_A_TOKEN;
-            *token = self.digest_storage.read_token(index).expect("it lies before the end");
+            };
+            *token = u16::from_le_bytes(*last).into();
+            rest = before;
         }
         tokens
     }

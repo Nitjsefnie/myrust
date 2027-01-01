@@ -1,0 +1,155 @@
+== what an account may do with tables and columns
+1: CREATE USER s_a, s_b	OK 0 0 0 ''
+1: CREATE TABLE t (a INT PRIMARY KEY, b INT, c INT)	OK 0 0 0 ''
+1: CREATE TABLE u (a INT)	OK 0 0 0 ''
+1: INSERT INTO t VALUES (1,2,3)	OK 1 0 0 ''
+1: GRANT SELECT (a), INSERT (a, b), UPDATE (b) ON innodb_s.t TO s_a	OK 0 0 0 ''
+a@s_a	connected
+a: USE innodb_s	OK 0 0 0 ''
+a: SHOW TABLES	('t')
+a: SELECT a FROM t	('1')
+a: SELECT * FROM t	1142 'SELECT command denied to user 's_a'@'localhost' for table 't''
+a: SELECT b FROM t	1143 'SELECT command denied to user 's_a'@'localhost' for column 'b' in table 't''
+a: SELECT a FROM t WHERE c = 3	1143 'SELECT command denied to user 's_a'@'localhost' for column 'c' in table 't''
+a: SELECT a FROM t ORDER BY b	1143 'SELECT command denied to user 's_a'@'localhost' for column 'b' in table 't''
+a: SELECT nope FROM t	1143 'SELECT command denied to user 's_a'@'localhost' for column 'nope' in table 't''
+a: SELECT COUNT(*) FROM t	('1')
+a: INSERT INTO t (a, b) VALUES (2, 2)	OK 1 0 0 ''
+a: INSERT INTO t VALUES (3, 3, 3)	1142 'INSERT command denied to user 's_a'@'localhost' for table 't''
+a: INSERT INTO t (a, b) VALUES (2, 2) ON DUPLICATE KEY UPDATE b = 7	OK 2 0 0 ''
+a: INSERT INTO t (a, b) VALUES (2, 2) ON DUPLICATE KEY UPDATE c = 7	1143 'UPDATE command denied to user 's_a'@'localhost' for column 'c' in table 't''
+a: UPDATE t SET b = 9 WHERE a = 2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+a: UPDATE t SET b = c	1143 'SELECT command denied to user 's_a'@'localhost' for column 'c' in table 't''
+a: DELETE FROM t	1142 'DELETE command denied to user 's_a'@'localhost' for table 't''
+a: REPLACE INTO t (a, b) VALUES (2, 2)	1142 'DELETE command denied to user 's_a'@'localhost' for table 't''
+a: SELECT a FROM t FOR UPDATE	('1')('2')
+a: SELECT (SELECT MAX(a) FROM u)	1142 'SELECT command denied to user 's_a'@'localhost' for table 'u''
+a: SELECT * FROM nope	1142 'SELECT command denied to user 's_a'@'localhost' for table 'nope''
+a: DESCRIBE t	('a','int','NO','PRI',NULL,'')('b','int','YES','',NULL,'')
+a: SHOW CREATE TABLE t	1142 'SHOW command denied to user 's_a'@'localhost' for table 't''
+a: EXPLAIN SELECT b FROM t	1143 'SELECT command denied to user 's_a'@'localhost' for column 'b' in table 't''
+a: PREPARE p FROM 'SELECT c FROM t'	1143 'SELECT command denied to user 's_a'@'localhost' for column 'c' in table 't''
+a: TRUNCATE TABLE t	1142 'DROP command denied to user 's_a'@'localhost' for table 't''
+a: DROP TABLE t	1142 'DROP command denied to user 's_a'@'localhost' for table 't''
+a: ALTER TABLE t ADD d INT	1142 'ALTER command denied to user 's_a'@'localhost' for table 't''
+a: CREATE INDEX i ON t (b)	1142 'INDEX command denied to user 's_a'@'localhost' for table 't''
+a: RENAME TABLE t TO v	1142 'DROP, ALTER command denied to user 's_a'@'localhost' for table 't''
+a: CREATE TABLE n (a INT)	1142 'CREATE command denied to user 's_a'@'localhost' for table 'n''
+a: CREATE TEMPORARY TABLE n (a INT)	1044 'Access denied for user 's_a'@'%' to database 'innodb_s''
+a: LOCK TABLES t READ	1044 'Access denied for user 's_a'@'%' to database 'innodb_s''
+a: CREATE DATABASE innodb_n	1044 'Access denied for user 's_a'@'%' to database 'innodb_n''
+a: DROP DATABASE innodb_s	1044 'Access denied for user 's_a'@'%' to database 'innodb_s''
+a: USE mysql	1044 'Access denied for user 's_a'@'%' to database 'mysql''
+a: SELECT COUNT(*) FROM mysql.user	1142 'SELECT command denied to user 's_a'@'localhost' for table 'user''
+a: FLUSH TABLES	1227 'Access denied; you need (at least one of) the RELOAD or FLUSH_TABLES privilege(s) for this operation'
+a: FLUSH PRIVILEGES	1227 'Access denied; you need (at least one of) the RELOAD or FLUSH_PRIVILEGES privilege(s) for this operation'
+a: SET GLOBAL max_connections = 100	1227 'Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation'
+a: SELECT COUNT(*) FROM information_schema.innodb_tables	1227 'Access denied; you need (at least one of) the PROCESS privilege(s) for this operation'
+a: SELECT COUNT(*) FROM information_schema.files	1227 'Access denied; you need (at least one of) the PROCESS privilege(s) for this operation'
+a: SELECT table_name, column_name, privileges FROM information_schema.columns WHERE table_schema = 'innodb_s'	('t','a','select,insert')('t','b','insert,update')
+a: SELECT COUNT(*) FROM performance_schema.setup_actors	1142 'SELECT command denied to user 's_a'@'localhost' for table 'setup_actors''
+a: GRANT SELECT (a) ON innodb_s.t TO s_b	1142 'GRANT command denied to user 's_a'@'localhost' for table 't''
+b@s_b	connected
+b: USE innodb_s	1044 'Access denied for user 's_b'@'%' to database 'innodb_s''
+b: SELECT 1	('1')
+b: SELECT a FROM innodb_s.t	1142 'SELECT command denied to user 's_b'@'localhost' for table 't''
+1: GRANT SELECT (a) ON innodb_s.t TO s_b	OK 0 0 0 ''
+b: SELECT a FROM innodb_s.t	('1')('2')
+b: SELECT b FROM innodb_s.t	1143 'SELECT command denied to user 's_b'@'localhost' for column 'b' in table 't''
+1: REVOKE SELECT (a) ON innodb_s.t FROM s_b	OK 0 0 0 ''
+1: GRANT SELECT, CREATE TEMPORARY TABLES ON innodb_s.* TO s_a WITH GRANT OPTION	OK 0 0 0 ''
+a: SELECT * FROM t WHERE a = 1	1142 'SELECT command denied to user 's_a'@'localhost' for table 't''
+a: USE innodb_s	OK 0 0 0 ''
+a: SELECT * FROM t WHERE a = 1	('1','2','3')
+a: CREATE TEMPORARY TABLE n (a INT)	OK 0 0 0 ''
+a: INSERT INTO n VALUES (1)	OK 1 0 0 ''
+a: GRANT SELECT ON innodb_s.t TO s_b	OK 0 0 0 ''
+a: GRANT DELETE ON innodb_s.t TO s_b	1142 'DELETE command denied to user 's_a'@'localhost' for table 't''
+1: REVOKE SELECT ON innodb_s.t FROM s_b	OK 0 0 0 ''
+1: REVOKE SELECT ON innodb_s.* FROM s_a	OK 0 0 0 ''
+a: SELECT b FROM t	('2')('9')
+== views, stored programs, triggers and their definers
+1: CREATE VIEW v AS SELECT a, c FROM t	OK 0 0 0 ''
+1: CREATE SQL SECURITY INVOKER VIEW w AS SELECT a, c FROM t	OK 0 0 0 ''
+1: CREATE PROCEDURE d() SELECT c INTO @x FROM t WHERE a = 1	OK 0 0 0 ''
+1: CREATE PROCEDURE i() SQL SECURITY INVOKER SELECT c INTO @x FROM t WHERE a = 1	OK 0 0 0 ''
+1: CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 5	OK 0 0 0 ''
+1: GRANT SELECT ON innodb_s.v TO s_b	OK 0 0 0 ''
+1: GRANT SELECT ON innodb_s.w TO s_b	OK 0 0 0 ''
+b@s_b	connected
+b: USE innodb_s	OK 0 0 0 ''
+b: SELECT c FROM v WHERE a = 1	('3')
+b: SELECT c FROM w	1356 'View 'innodb_s.w' references invalid table(s) or column(s) or function(s) or definer/invoker of view lack rights to use them'
+b: SHOW CREATE VIEW v	1142 'SHOW VIEW command denied to user 's_b'@'localhost' for table 'v''
+b: EXPLAIN SELECT * FROM v	1345 'EXPLAIN/SHOW can not be issued; lacking privileges for underlying table'
+b: UPDATE v SET c = 1	1142 'UPDATE command denied to user 's_b'@'localhost' for table 'v''
+b: CALL d()	1370 'execute command denied to user 's_b'@'%' for routine 'innodb_s.d''
+b: SELECT f()	1370 'execute command denied to user 's_b'@'%' for routine 'innodb_s.f''
+1: GRANT EXECUTE ON innodb_s.* TO s_b	OK 0 0 0 ''
+b: CALL d()	1370 'execute command denied to user 's_b'@'%' for routine 'innodb_s.d''
+b: USE innodb_s	OK 0 0 0 ''
+b: CALL d()	OK 1 0 0 ''
+b: CALL i()	1142 'SELECT command denied to user 's_b'@'localhost' for table 't''
+b: SELECT f()	('5')
+b: CREATE VIEW x AS SELECT 1	1142 'CREATE VIEW command denied to user 's_b'@'localhost' for table 'x''
+b: CREATE PROCEDURE x() SELECT 1	1044 'Access denied for user 's_b'@'%' to database 'innodb_s''
+b: DROP PROCEDURE d	1370 'alter routine command denied to user 's_b'@'%' for routine 'innodb_s.d''
+1: GRANT CREATE VIEW ON innodb_s.* TO s_b	OK 0 0 0 ''
+b: USE innodb_s	OK 0 0 0 ''
+b: CREATE DEFINER = root VIEW x AS SELECT 1	1227 'Access denied; you need (at least one of) the SUPER or SET_ANY_DEFINER privilege(s) for this operation'
+b: CREATE VIEW x AS SELECT c FROM t	1142 'ANY command denied to user 's_b'@'%' for table 't''
+b: CREATE VIEW x AS SELECT a FROM v	OK 0 0 0 ''
+== roles
+1: CREATE ROLE s_r	OK 0 0 0 ''
+1: GRANT INSERT ON innodb_s.u TO s_r	OK 0 0 0 ''
+1: GRANT s_r TO s_b	OK 0 0 0 ''
+b@s_b	connected
+b: USE innodb_s	OK 0 0 0 ''
+b: SELECT CURRENT_ROLE()	('NONE')
+b: INSERT INTO u VALUES (1)	1142 'INSERT command denied to user 's_b'@'localhost' for table 'u''
+b: SET ROLE s_r	OK 0 0 0 ''
+b: SELECT CURRENT_ROLE()	('`s_r`@`%`')
+b: INSERT INTO u VALUES (1)	OK 1 0 0 ''
+b: SELECT * FROM u	1142 'SELECT command denied to user 's_b'@'localhost' for table 'u''
+1: GRANT SELECT ON innodb_s.u TO s_r	OK 0 0 0 ''
+b: SELECT * FROM u	('1')
+b: SET ROLE s_x	3530 '`s_x`@`%` is not granted to `s_b`@`%`'
+b: SET ROLE NONE	OK 0 0 0 ''
+b: SELECT * FROM u	1142 'SELECT command denied to user 's_b'@'localhost' for table 'u''
+1: GRANT CREATE USER ON *.* TO s_a	OK 0 0 0 ''
+a@s_a	connected
+a: USE innodb_s	OK 0 0 0 ''
+a: CREATE USER s_y DEFAULT ROLE s_r	1227 'Access denied; you need (at least one of) the WITH ADMIN, ROLE_ADMIN, SUPER privilege(s) for this operation'
+a: CREATE USER s_y	OK 0 0 0 ''
+a: ALTER USER s_y IDENTIFIED BY 'x' PASSWORD EXPIRE NEVER	OK 0 0 0 ''
+a: SET PASSWORD FOR s_y = ''	1044 'Access denied for user 's_a'@'%' to database 'mysql''
+a: GRANT ROLE_ADMIN ON *.* TO s_y	1227 'Access denied; you need (at least one of) the GRANT OPTION privilege(s) for this operation'
+a: GRANT s_r TO s_y	1227 'Access denied; you need (at least one of) the WITH ADMIN, ROLE_ADMIN, SUPER privilege(s) for this operation'
+1: GRANT s_r TO s_a WITH ADMIN OPTION	OK 0 0 0 ''
+a: CREATE USER s_z DEFAULT ROLE s_r	OK 0 0 0 ''
+1: SELECT from_user, to_user, with_admin_option FROM mysql.role_edges WHERE from_user = 's_r'	('s_r','s_a','Y')('s_r','s_b','N')('s_r','s_z','N')
+a: ALTER USER s_b PASSWORD REQUIRE CURRENT	OK 0 0 0 ''
+b: ALTER USER USER() IDENTIFIED BY ''	3892 'Current password needs to be specified in the REPLACE clause in order to change it.'
+b: ALTER USER USER() IDENTIFIED BY '' REPLACE 'x'	3891 'Incorrect current password. Specify the correct password which has to be replaced.'
+b: ALTER USER USER() IDENTIFIED BY '' REPLACE ''	OK 0 0 0 ''
+b: SET PASSWORD = ''	3892 'Current password needs to be specified in the REPLACE clause in order to change it.'
+b: SET PASSWORD TO RANDOM RETAIN CURRENT PASSWORD	1227 'Access denied; you need (at least one of) the CREATE USER or APPLICATION_PASSWORD_ADMIN privilege(s) for this operation'
+a: SET PASSWORD = ''	OK 0 0 0 ''
+a: DROP USER s_y, s_z	OK 0 0 0 ''
+1: REVOKE s_r FROM s_a	OK 0 0 0 ''
+== passwords are shown to nobody
+1: SELECT 1	('1')
+1: CREATE USER IF NOT EXISTS s_b IDENTIFIED BY 'hidden' REQUIRE SSL WITH MAX_QUERIES_PER_HOUR 3 PASSWORD HISTORY 3 FAILED_LOGIN_ATTEMPTS 3 ATTRIBUTE '{"a":"it''s"}'	OK 0 0 2 ''
+1: ALTER USER s_b ACCOUNT UNLOCK	OK 0 0 0 ''
+1: CREATE USER s_b	1396 'Operation CREATE USER failed for 's_b'@'%' (User account already exists)'
+1: SET PASSWORD FOR s_b = 'hidden'	OK 0 0 0 ''
+1: PREPARE p FROM 'ALTER USER s_b IDENTIFIED BY ''hidden'' RETAIN CURRENT PASSWORD'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p	OK 0 0 0 ''
+1: GRANT SELECT, INSERT (a) ON innodb_s.t TO s_b	OK 0 0 0 ''
+1: SELECT sql_text, digest_text FROM performance_schema.events_statements_history WHERE thread_id = ps_current_thread_id() ORDER BY event_id	('USE innodb_s','USE `innodb_s`')('SET SESSION default_storage_engine = InnoDB','SET SESSION `default_storage_engine` = `InnoDB`')('SELECT 1','SELECT ?')('CREATE USER IF NOT EXISTS 's_b'@'%' IDENTIFIED BY <secret> REQUIRE SSL WITH MAX_QUERIES_PER_HOUR 3 PASSWORD HISTORY 3 FAILED_LOGIN_ATTEMPTS 3 ATTRIBUTE '{\\"a\\":\\"it\\'s\\"}'','CREATE SYSTEM_USER IF NOT EXISTS `s_b` IDENTIFIED BY ? REQUIRE SSL WITH MAX_QUERIES_PER_HOUR ? PASSWORD HISTORY ? FAILED_LOGIN_ATTEMPTS ? ATTRIBUTE ?')('ALTER USER 's_b'@'%' ACCOUNT UNLOCK','ALTER SYSTEM_USER `s_b` ACCOUNT UNLOCK')('CREATE USER s_b','CREATE SYSTEM_USER `s_b`')('SET PASSWORD FOR `s_b`@`%`=<secret>','SET PASSWORD FOR `s_b` = ?')('ALTER USER 's_b'@'%' IDENTIFIED BY <secret> RETAIN CURRENT PASSWORD','PREPARE ALTER SYSTEM_USER `s_b` IDENTIFIED BY ? RETAIN CURRENT PASSWORD')('ALTER USER 's_b'@'%' IDENTIFIED BY <secret> RETAIN CURRENT PASSWORD','EXECUTE ALTER SYSTEM_USER `s_b` IDENTIFIED BY ? RETAIN CURRENT PASSWORD')('GRANT SELECT, INSERT (`a`) ON `innodb_s`.`t` TO 's_b'@'%'','GRANT SELECT , INSERT ( `a` ) ON `innodb_s` . `t` TO `s_b`')
+1: TRUNCATE performance_schema.events_statements_summary_by_digest	OK 0 0 0 ''
+1: SELECT a FROM t WHERE a IN (1, 2)	('1')('2')
+1: SELECT a FROM t WHERE a IN (1, 2, 3)	('1')('2')
+1: SELECT digest_text, count_star, sum_rows_sent, query_sample_text LIKE 'SELECT a FROM t WHERE a IN (1, 2%', first_seen BETWEEN NOW(6) - INTERVAL 1 MINUTE AND last_seen, last_seen <= NOW(6) FROM performance_schema.events_statements_summary_by_digest WHERE schema_name = 'innodb_s' AND digest_text LIKE 'SELECT `a`%'	('SELECT `a` FROM `t` WHERE `a` IN (...)','2','4','1','1','1')
+1: DROP ROLE s_r	OK 0 0 0 ''
+1: DROP USER s_a, s_b	OK 0 0 1 ''

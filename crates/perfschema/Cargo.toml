@@ -12,8 +12,10 @@ errors.workspace = true
 handler.workspace = true
 mysys.workspace = true
 parking_lot.workspace = true
+parser.workspace = true
 psi.workspace = true
 session.workspace = true
+sha2.workspace = true
 strings.workspace = true
 
 [lints]

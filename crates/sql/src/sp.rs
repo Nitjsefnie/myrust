@@ -529,14 +529,13 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
     if is_there_already(thd, type_, &db, &name, create.if_not_exists)? {
         return Ok(());
     }
-    if type_ == EnumSpType::Function && GLOBAL.log_bin.get() && !GLOBAL.log_bin_trust_function_creators.get() {
-        let only_reads = matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData));
-        if chistics.detistic != Some(true) && !only_reads {
+    if type_ == EnumSpType::Function {
+        let is_safe = chistics.detistic == Some(true)
+            || matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData));
+        if !is_safe && GLOBAL.log_bin.get() && !GLOBAL.log_bin_trust_function_creators.get() {
             return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
         }
-        if !thd.security_ctx.check_access(SUPER_ACL) {
-            return Err(thd.my_error(ER_BINLOG_CREATE_ROUTINE_NEED_SUPER, &[]));
-        }
+        check_trust_function_creators(thd)?;
     }
     if let Some(wrong) = invalid_part(&body_utf8) {
         let csname = system_charset_info.csname;
@@ -577,7 +576,7 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         .map(|(c, name)| parameter(c, name))
         .collect();
     for (i, parameter) in parameters.iter_mut().enumerate() {
-        parameter.ordinal_position = i as u32 + (type_ != EnumSpType::Function) as u32;
+        parameter.ordinal_position = i as u32 + 1;
     }
     let language = chistics.language.as_deref().unwrap_or(b"SQL").to_ascii_uppercase();
     let mut options = dd::Properties::default();
@@ -930,6 +929,15 @@ pub fn append_definer(p: &mut Printer, definer: (&str, &str)) {
     p.text("@");
     p.identifier(definer.1.as_bytes());
     p.text(" ");
+}
+
+/// What the binary log repeats at the replica is made by who may do anything, unless `log_bin_trust_function_creators` is on.
+pub fn check_trust_function_creators(thd: &mut Thd) -> Result<(), Reported> {
+    let is_trusted = !GLOBAL.log_bin.get() || GLOBAL.log_bin_trust_function_creators.get();
+    if is_trusted || thd.security_ctx.check_access(SUPER_ACL) {
+        return Ok(());
+    }
+    Err(thd.my_error(ER_BINLOG_CREATE_ROUTINE_NEED_SUPER, &[]))
 }
 
 /// `append_unescaped`

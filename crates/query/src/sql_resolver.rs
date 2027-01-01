@@ -16,6 +16,7 @@ use errors::*;
 use handler::{FieldType, ItemResult};
 use item::*;
 use parser::IndexHintType;
+use session::auth_acls::{INSERT_ACL, SELECT_ACL, UPDATE_ACL};
 use session::{Reported, STACK_MIN_SIZE, Severity, Sqlcom};
 
 pub const DEFAULT_WHERE: &str = "field list";
@@ -87,6 +88,13 @@ impl Resolver<'_> {
 
     /// `Query_block::prepare`
     pub(crate) fn prepare_block(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+        let want_privilege = self.lex.want_privilege;
+        let result = self.prepare_block_inner(block);
+        self.lex.want_privilege = want_privilege;
+        result
+    }
+
+    fn prepare_block_inner(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         if self.lex[block].is_table_value_constructor {
             return self.prepare_values(block);
         }
@@ -101,6 +109,7 @@ impl Resolver<'_> {
         // The columns that a derived table selects are marked when they are used, or all if it is materialized.
         let marks = !self.lex.derived_tables_processing || self.lex[expression].item.is_some();
         self.lex.mark_used_columns = if marks { MarkColumns::Read } else { MarkColumns::None };
+        self.lex.want_privilege = if marks { SELECT_ACL } else { 0 };
         self.lex[block].is_item_list_lookup = false;
         self.setup_tables(block)?;
         if self.lex[block].table_func_count > 0 {
@@ -120,6 +129,7 @@ impl Resolver<'_> {
         self.setup_base_ref_items(block);
         self.setup_fields(block, true)?;
         self.lex[block].resolve_place = ResolvePlace::None;
+        self.lex.want_privilege = SELECT_ACL;
         self.lex.mark_used_columns = MarkColumns::Read;
 
         let level = 1 << self.lex[block].nest_level;
@@ -549,6 +559,7 @@ impl Resolver<'_> {
     pub fn setup_values(&mut self, typed: &[ItemId], values: &mut [ItemId]) -> Result<(), Reported> {
         let block = self.lex.current();
         let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::Read);
+        let saved_want = std::mem::replace(&mut self.lex.want_privilege, SELECT_ACL);
         let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
         self.lex.where_ = DEFAULT_WHERE;
         let mut typed = typed.iter();
@@ -569,6 +580,7 @@ impl Resolver<'_> {
             self.lex[block].select_list_tables |= used;
         }
         self.lex[block].is_item_list_lookup = saved_lookup;
+        self.lex.want_privilege = saved_want;
         self.lex.mark_used_columns = saved_mark;
         Ok(())
     }
@@ -577,6 +589,8 @@ impl Resolver<'_> {
     pub fn setup_columns(&mut self, columns: &mut [ItemId], is_insert: bool) -> Result<(), Reported> {
         let block = self.lex.current();
         let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::None);
+        let want = if is_insert { INSERT_ACL } else { UPDATE_ACL };
+        let saved_want = std::mem::replace(&mut self.lex.want_privilege, want);
         let saved_lookup = std::mem::replace(&mut self.lex[block].is_item_list_lookup, false);
         self.lex.where_ = DEFAULT_WHERE;
         for item in columns {
@@ -600,6 +614,7 @@ impl Resolver<'_> {
             self.lex[block].select_list_tables |= used;
         }
         self.lex[block].is_item_list_lookup = saved_lookup;
+        self.lex.want_privilege = saved_want;
         self.lex.mark_used_columns = saved_mark;
         Ok(())
     }

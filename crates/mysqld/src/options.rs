@@ -13,7 +13,8 @@ use session::mysqld_options::{MYSQLD_OPTIONS, OPT};
 use session::query_options::*;
 use session::sql_plugin::PLUGINS;
 use session::sys_vars::{SysVar, Value};
-use session::sys_vars_hooks::{CORE_FILE, expand_sql_mode_silently, text_of};
+use session::sys_vars_hooks::{CORE_FILE, DEFAULT_TLS12_CIPHERS, DEFAULT_TLS13_CIPHERS, expand_sql_mode_silently};
+use session::sys_vars_hooks::{text_of, validate_ciphers, validate_tls_version};
 use session::system_variables::*;
 use session::{Str, SysStr};
 use std::collections::BTreeMap;
@@ -136,6 +137,16 @@ fn mysqld_get_one_option(option: &MyOption, argument: Argument<'_>) -> Result<()
         }
         "transaction_read_only" => {
             global_system_variables_mut().transaction_read_only = OPT.transaction_read_only.get()
+        }
+        "ssl_cipher" | "admin_ssl_cipher" if !validate_ciphers(var.name, &shown, DEFAULT_TLS12_CIPHERS) => {
+            return Err(Logged);
+        }
+        "tls_ciphersuites" | "admin_tls_ciphersuites" if !validate_ciphers(var.name, &shown, DEFAULT_TLS13_CIPHERS) => {
+            return Err(Logged);
+        }
+        "tls_version" | "admin_tls_version" if !validate_tls_version(text) => {
+            log_err!(ERROR_LEVEL, ER_INVALID_TLS_VERSION, &shown);
+            return Err(Logged);
         }
         "user" => match text_of(OPT.user.get()) {
             now if now.is_empty() => set_text(&OPT.user, &shown),

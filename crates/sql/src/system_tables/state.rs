@@ -11,24 +11,97 @@ use session::{EnumServerCommand, Reported, Severity, Thd};
 
 pub fn init() {
     type Rows = fn(&mut Thd) -> Result<Vec<Row>, Reported>;
-    let tables: [(&str, Rows); 4] = [
+    let tables: [(&str, Rows); 9] = [
+        ("metadata_locks", |_| Ok(metadata_locks())),
+        ("USER_PRIVILEGES", |thd| Ok(privileges(thd, "USER_PRIVILEGES"))),
+        ("SCHEMA_PRIVILEGES", |thd| Ok(privileges(thd, "SCHEMA_PRIVILEGES"))),
+        ("TABLE_PRIVILEGES", |thd| Ok(privileges(thd, "TABLE_PRIVILEGES"))),
+        ("COLUMN_PRIVILEGES", |thd| Ok(privileges(thd, "COLUMN_PRIVILEGES"))),
         ("ENGINES", |thd| Ok(engines(thd))),
         ("PROCESSLIST", |thd| {
             warn_processlist(thd);
             Ok(processlist(thd, false))
         }),
         ("PLUGINS", |_| Ok(plugins())),
-        ("OPEN_TABLES", |_| Ok(open_tables())),
+        ("OPEN_TABLES", |thd| Ok(open_tables(thd))),
     ];
     for (name, rows) in tables {
         register(name, StateTable::readonly(rows));
     }
 }
 
+fn privileges(thd: &Thd, table: &str) -> Vec<Row> {
+    crate::auth::privilege_rows(thd, table).unwrap_or_default()
+}
+
+/// `table_metadata_locks`
+fn metadata_locks() -> Vec<Row> {
+    use crate::mdl::{MdlDuration, MdlType as T, Namespace as N, metadata_locks};
+    let threads = psi::threads();
+    let row = |(key, type_, granted, session, duration): (crate::mdl::MdlKey, T, bool, u32, MdlDuration)| {
+        let owner = threads.iter().find(|t| t.processlist_id == Some(session.into()));
+        let (kind, with_schema) = match key.namespace {
+            N::Global => ("GLOBAL", false),
+            N::BackupLock => ("BACKUP LOCK", false),
+            N::Tablespace => ("TABLESPACE", false),
+            N::Schema => ("SCHEMA", true),
+            N::Table => ("TABLE", true),
+            N::Function => ("FUNCTION", true),
+            N::Procedure => ("PROCEDURE", true),
+            N::Library => ("LIBRARY", true),
+            N::Trigger => ("TRIGGER", true),
+            N::Event => ("EVENT", true),
+            N::Commit => ("COMMIT", false),
+            N::UserLevelLock => ("USER LEVEL LOCK", false),
+            N::LockingService => ("LOCKING SERVICE", true),
+            N::Srid => ("SRID", false),
+            N::AclCache => ("ACL CACHE", false),
+            N::ColumnStatistics => ("COLUMN STATISTICS", true),
+            N::ResourceGroups => ("RESOURCE_GROUPS", false),
+            N::ForeignKey => ("FOREIGN KEY", true),
+            N::CheckConstraint => ("CHECK CONSTRAINT", true),
+        };
+        let name = |name: &str| if name.is_empty() { Value::Null } else { text(name) };
+        vec![
+            text(kind),
+            if with_schema { name(&key.db) } else { Value::Null },
+            name(&key.name),
+            Value::Null,
+            Value::Uint(0),
+            text(match type_ {
+                T::IntentionExclusive => "INTENTION_EXCLUSIVE",
+                T::Shared => "SHARED",
+                T::SharedHighPrio => "SHARED_HIGH_PRIO",
+                T::SharedRead => "SHARED_READ",
+                T::SharedWrite => "SHARED_WRITE",
+                T::SharedWriteLowPrio => "SHARED_WRITE_LOW_PRIO",
+                T::SharedUpgradable => "SHARED_UPGRADABLE",
+                T::SharedReadOnly => "SHARED_READ_ONLY",
+                T::SharedNoWrite => "SHARED_NO_WRITE",
+                T::SharedNoReadWrite => "SHARED_NO_READ_WRITE",
+                T::Exclusive => "EXCLUSIVE",
+            }),
+            text(match duration {
+                MdlDuration::Statement => "STATEMENT",
+                MdlDuration::Transaction => "TRANSACTION",
+                MdlDuration::Explicit => "EXPLICIT",
+            }),
+            text(if granted { "GRANTED" } else { "PENDING" }),
+            Value::Null,
+            owner.map_or(Value::Null, |t| Value::Uint(t.thread_internal_id)),
+            owner.map_or(Value::Null, |t| Value::Uint(t.events.lock().current_event_id())),
+        ]
+    };
+    metadata_locks().into_iter().map(row).collect()
+}
+
 /// `fill_open_tables`
-fn open_tables() -> Vec<Row> {
+fn open_tables(thd: &Thd) -> Vec<Row> {
+    use session::auth_acls::SELECT_ACL;
+    let sees = |db: &str, table: &str| ::auth::may_access_table(thd, SELECT_ACL, db.as_bytes(), table.as_bytes(), true);
     let tables = crate::sql_base::list_open_tables().into_iter();
     tables
+        .filter(|(db, table, _)| sees(db, table).is_some())
         .map(|(db, table, used)| vec![text(db), text(table), Value::Uint(used), Value::Uint(0)])
         .collect()
 }

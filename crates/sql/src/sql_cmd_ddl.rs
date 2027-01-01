@@ -54,6 +54,7 @@ pub fn execute(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), R
 }
 
 fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement) -> Result<(), Reported> {
+    crate::auth::precheck::check_ddl(thd, &statement)?;
     match statement {
         Statement::CreateDatabase {
             if_not_exists,

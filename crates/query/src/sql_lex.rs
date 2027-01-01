@@ -13,6 +13,7 @@ use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
 use session::Sqlcom;
+use session::security_ctx::SecurityContext;
 use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
@@ -278,6 +279,9 @@ pub struct TableRef {
     pub partition_names: Option<Vec<Box<[u8]>>>,
     /// `m_common_table_expr`: a WITH clause of the statement, and its element.
     pub common_table_expr: Option<(u32, u32)>,
+    pub grant: auth::GrantInfo,
+    /// In a view: who reads the table
+    pub security_ctx: Option<Arc<SecurityContext>>,
 }
 
 /// Which list of tables a `Table_ref` is in.
@@ -304,6 +308,16 @@ impl TableRef {
     pub fn is_derived(&self) -> bool {
         self.is_view_or_derived() && !self.is_view
     }
+    /// `is_internal`: nobody has granted anything on it.
+    pub fn is_internal(&self) -> bool {
+        self.is_derived()
+            || self.table_function.is_some()
+            || self.is_recursive_reference
+            || self.common_table_expr.is_some()
+            || self.internal_tmp_table
+            || self.nested_join.is_some() && !self.is_view
+    }
+
     pub fn is_base_table(&self) -> bool {
         !(self.is_view_or_derived() || self.table_function.is_some() || self.is_recursive_reference)
     }
@@ -691,6 +705,13 @@ pub struct Lex {
     pub use_only_table_context: bool,
     /// `THD::where`: the clause being resolved, for messages.
     pub where_: &'static str,
+    /// `THD::want_privilege`
+    pub want_privilege: u64,
+    /// Columns of a new view: some privilege on each will do
+    pub any_privileges: Vec<(ItemId, u64)>,
+    /// For the table that INSERT and its like write
+    pub insert_privilege: u64,
+    pub is_local_load: bool,
     /// `THD::mark_used_columns`
     pub mark_used_columns: MarkColumns,
     /// `context_analysis_only`: a view, stored program or derived table is only looked at.

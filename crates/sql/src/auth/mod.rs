@@ -4,15 +4,17 @@
 
 //! Accounts, privileges and roles: the statements that change them. Crate `auth` has them in memory.
 
+pub mod precheck;
 mod sql_grant;
 mod sql_role;
 mod sql_show_user;
 mod sql_user;
 mod sql_user_table;
+mod user_attributes;
 
 pub use sql_grant::{sp_grant_privileges, sp_revoke_privileges};
 pub use sql_role::set_role;
-pub use sql_show_user::{privilege_rows, show_create_user, show_grants};
+pub use sql_show_user::{privilege_rows, show_create_user, show_grants, show_privileges};
 pub use sql_user::{change_password, send_password_result_set};
 pub(crate) use sql_user_table::{get_field, put_field, put_number};
 
@@ -24,8 +26,36 @@ use errors::*;
 use parser::{LexString, LexUser, Statement};
 use session::auth_acls::*;
 use session::security_ctx::AuthId;
+use session::set_var::Refusal;
 use session::{Reported, Severity, Sqlcom, Thd};
 use sql_user_table::GrantTables;
+
+/// Brings what `session` asks of the accounts.
+pub fn init() {
+    session::status_vars::register_status("Acl_cache_items_count", |_| {
+        session::Value::Uint(acl_cache_items_count())
+    });
+    session::sys_vars_hooks::register_check("sysvar_check_authid_string", |thd, set| {
+        session::sys_vars_hooks::sysvar_check_authid_string(thd, set)?;
+        check_authorization_id_string(thd, set.save.as_bytes().unwrap_or_default())
+    });
+}
+
+/// `check_authorization_id_string`: a mandatory role has a name, and not the privilege SYSTEM_USER.
+fn check_authorization_id_string(thd: &mut Thd, list: &[u8]) -> Result<(), Refusal> {
+    if names_nobody(list) {
+        return Err(Refusal::WrongValue);
+    }
+    for id in auth_ids_of_list(list) {
+        let has = acl_read().is_some_and(|acl| acl.has_dynamic(&id, "SYSTEM_USER", true));
+        if has {
+            let args = [(&id.user).into(), (&id.host).into(), "SYSTEM_USER".into()];
+            let code = ER_DA_AUTH_ID_WITH_SYSTEM_USER_PRIV_IN_MANDATORY_ROLES;
+            return Err(thd.my_error(code, &args).into());
+        }
+    }
+    Ok(())
+}
 
 /// `acl_init`, `grant_init`: with `no_acl` there are no accounts, until FLUSH PRIVILEGES reads them.
 pub fn acl_init(no_acl: bool) -> Result<(), Logged> {
@@ -49,7 +79,7 @@ pub fn acl_init(no_acl: bool) -> Result<(), Logged> {
 /// `reload_acl_caches`: FLUSH PRIVILEGES
 pub fn reload(thd: &mut Thd) -> Result<(), Reported> {
     let mut tables = GrantTables::open(thd, false)?;
-    if !tables.is_intact(thd) {
+    if !tables.check_intact(thd, false)? {
         // The accounts stay as they are in memory.
         tables.close(thd);
         return Ok(());
@@ -92,6 +122,7 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
 /// Runs the statement. What it answers with, if not with an OK, is a result: the passwords that it has made up.
 pub fn execute(command: crate::sql_parse::Command, statement: Statement) -> Result<(), Reported> {
     let crate::sql_parse::Command { thd, protocol, .. } = command;
+    let shown = crate::sql_rewrite::rewrite_query(thd, &statement);
     let made_up = match statement {
         Statement::CreateUser(stmt) => sql_user::create_user(thd, *stmt)?,
         Statement::AlterUser(stmt) => sql_user::alter_user(thd, *stmt)?,
@@ -109,6 +140,10 @@ pub fn execute(command: crate::sql_parse::Command, statement: Statement) -> Resu
         Statement::Grant(grant) => sql_grant::execute(thd, *grant)?,
         _ => unreachable!("`sql_command` knows only the ones above"),
     };
+    if let Some(shown) = shown {
+        // `log_and_commit_acl_ddl`: once it has succeeded, it is shown so without a password in it, too.
+        thd.set_query_for_display(&shown.into());
+    }
     if made_up.is_empty() {
         thd.my_ok(0, 0, b"");
         return Ok(());
@@ -139,22 +174,34 @@ fn log_user(thd: &Thd, out: &mut Vec<u8>, id: &AuthId, reason: Option<&str>) {
     }
 }
 
-/// `'user'@'host'`, as `append_query_string` writes texts
-fn append_account(thd: &Thd, out: &mut Vec<u8>, id: &AuthId) {
-    for (i, name) in [&id.user, &id.host].into_iter().enumerate() {
-        out.extend(if i == 0 { &b"'"[..] } else { b"@'" });
-        match thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES != 0 {
-            true => name.iter().for_each(|&c| {
-                out.extend(if c == b'\'' {
-                    &b"''"[..]
-                } else {
-                    std::slice::from_ref(&c)
-                })
-            }),
-            false => handler::append_unescaped(out, name),
+/// `append_auth_id_string`: `'user'@'host'`
+pub(crate) fn append_account(thd: &Thd, out: &mut Vec<u8>, id: &AuthId) {
+    append_query_string(thd, out, &id.user);
+    out.push(b'@');
+    append_query_string(thd, out, &id.host);
+}
+
+/// `append_query_string`: a text in quotes, as `escape_string_for_mysql` or `escape_quotes_for_mysql` makes it
+pub(crate) fn append_query_string(thd: &Thd, out: &mut Vec<u8>, text: &[u8]) {
+    let backslash = thd.variables.sql_mode & session::sql_mode::MODE_NO_BACKSLASH_ESCAPES == 0;
+    out.push(b'\'');
+    for &c in text {
+        let escaped = match c {
+            b'\'' if !backslash => Some(c),
+            0 => Some(b'0'),
+            b'\n' => Some(b'n'),
+            b'\r' => Some(b'r'),
+            0x1A => Some(b'Z'),
+            b'\\' | b'\'' | b'"' => Some(c),
+            _ => None,
+        };
+        match escaped {
+            Some(c) if backslash => out.extend([b'\\', c]),
+            Some(b'\'') => out.extend(b"\'\'"),
+            _ => out.push(c),
         }
-        out.push(b'\'');
     }
+    out.push(b'\'');
 }
 
 /// `check_access(privilege, "mysql")` or CREATE USER, which every statement about accounts asks for.

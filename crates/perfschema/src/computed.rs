@@ -5,6 +5,7 @@
 
 use errors::{ER_NOT_SUPPORTED_YET, ER_WRONG_PERFSCHEMA_USAGE, HaError};
 use handler::*;
+use mysys::my_time::{DATETIME_MAX_DECIMALS, MyTimeval, my_timestamp_to_binary};
 use mysys::tztime::TimeZone;
 use parking_lot::RwLock;
 use session::{CheckFields, Reported, Thd};
@@ -130,10 +131,6 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, value: Value) {
         return;
     }
     field.set_notnull(row);
-    let seconds = |row: &mut Record, seconds: u32| {
-        let at = field.offset as usize;
-        row.buf[at..at + 4].copy_from_slice(&seconds.to_be_bytes());
-    };
     match value {
         Value::Null => {}
         Value::Uint(v) => {
@@ -155,10 +152,13 @@ fn store(thd: &mut Thd, field: &Field, row: &mut Record, value: Value) {
             let _ = field.store_str(thd, row, &text, cs);
         }
         Value::Micros(v) => {
-            seconds(row, (v / 1_000_000) as u32);
-            if field.dec > 0 {
-                row.buf[field.offset as usize + 4] = (v / 10_000 % 100) as u8;
-            }
+            let (dec, v) = (u32::from(field.dec), v as i64);
+            let unit = 10i64.pow(DATETIME_MAX_DECIMALS - dec);
+            let tm = MyTimeval {
+                tv_sec: v / 1_000_000,
+                tv_usec: v % 1_000_000 / unit * unit,
+            };
+            my_timestamp_to_binary(&tm, &mut row.buf[field.offset as usize..], dec);
         }
         Value::Datetime(v) => {
             let _ = field.store_datetime(thd, row, &TimeZone::Utc.gmt_sec_to_TIME(v), 0);

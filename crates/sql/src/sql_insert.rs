@@ -26,6 +26,7 @@ use query::{
     ColumnPos, ContextId, DataChange, Executor, FieldTranslator, ModType, ModificationPlan, NewTable, ParseContext,
     ParsingContext, QueryResult, Resolver, ViewAlgorithm, field_for_view_update, store_row,
 };
+use session::auth_acls::{DELETE_ACL, INSERT_ACL, UPDATE_ACL};
 use session::query_options::{OPTION_BUFFER_RESULT, OPTION_WARNINGS, SELECT_NO_UNLOCK};
 use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
 use std::cell::Cell;
@@ -163,6 +164,12 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         update_value_list = r.itemize_all(&mut pc, update.values)?;
         r.lex[block].parsing_place = ParsingContext::None;
     }
+    r.lex.insert_privilege = INSERT_ACL
+        | match duplicates {
+            Duplicates::Replace => DELETE_ACL,
+            Duplicates::Update => UPDATE_ACL,
+            _ => 0,
+        };
     Ok(Box::new(SqlCmdInsert {
         duplicates,
         table,
@@ -313,6 +320,7 @@ impl SqlCmdInsert {
         let table = self.table;
         r.lex.insert_table_leaf = Some(table);
         if self.insert_field_list.is_empty() {
+            r.check_grant_all_columns(table, INSERT_ACL)?;
             for i in 0..r.tables[table].share.fields.len() as u16 {
                 if !r.tables[table].share.fields[i as usize].is_hidden() {
                     let column = r.create_column_item(ColumnPos::Table(table, i));

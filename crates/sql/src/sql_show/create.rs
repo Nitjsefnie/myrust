@@ -4,6 +4,7 @@
 //! The statement that would make a table or a database again.
 
 use super::{append_identifier, empty_string};
+use crate::auth::precheck;
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_table};
 use crate::sql_parse::Command;
 use crate::sql_view::resolve_view;
@@ -33,6 +34,7 @@ const NAME_CHAR_LEN: u32 = crate::table::NAME_CHAR_LEN as u32;
 /// SHOW CREATE TABLE, SHOW CREATE VIEW
 pub fn show_create(command: Command, ident: &TableIdent, only_view: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
+    precheck::show_create(thd, ident, only_view)?;
     let name = table_name(thd, ident)?;
     let mut table = match open_table(thd, &name, MdlType::SharedHighPrio)? {
         OpenedTable::Table(table) => table,
@@ -79,6 +81,7 @@ impl InternalErrorHandler for ShowCreateErrorHandler {
 }
 
 fn show_create_view(thd: &mut Thd, protocol: &mut Protocol, name: &TableName, view: &View) -> Result<(), Reported> {
+    precheck::show_create_view(thd, name)?;
     let (mut items, mut tables) = (Items::default(), OpenTables::default());
     let mut lex = Lex {
         sql_command: Sqlcom::ShowCreate,
@@ -135,10 +138,8 @@ fn view_store_create_info(thd: &Thd, items: &Items, lex: &Lex, view: &View) -> V
         });
         out.text("DEFINER=");
         append_identifier(thd, &mut out, view.definer_user.as_bytes());
-        if !view.definer_host.is_empty() {
-            out.push(b'@');
-            append_identifier(thd, &mut out, view.definer_host.as_bytes());
-        }
+        out.push(b'@');
+        append_identifier(thd, &mut out, view.definer_host.as_bytes());
         out.text(match view.security_type {
             EnumSecurityType::Invoker => " SQL SECURITY INVOKER ",
             EnumSecurityType::Default | EnumSecurityType::Definer => " SQL SECURITY DEFINER ",
@@ -743,6 +744,7 @@ fn should_print_encryption_clause(thd: &mut Thd, share: &TableShare) -> Result<b
 pub fn show_create_database(command: Command, name: &LexString, if_not_exists: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
     let db = check_and_convert_db_name(thd, name)?;
+    crate::auth::precheck::show_create_database(thd, &db)?;
     let (mut charset, mut encrypted, mut read_only) = (system_charset_info, false, false);
     if !db.eq_ignore_ascii_case(dd::bootstrapper::INFORMATION_SCHEMA_NAME) {
         crate::lock::mdl_lock_schema(thd, &db, crate::mdl::MdlDuration::Transaction)?;

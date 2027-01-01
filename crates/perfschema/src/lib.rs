@@ -5,10 +5,15 @@
 //! dictionary. The crates that have the state register how each table is filled.
 
 mod computed;
+mod events;
+mod instances;
 mod setup;
+mod summaries;
 mod tables;
+mod variables;
 
 pub use computed::*;
+pub use instances::show_status;
 
 use auth::{PfsAcl, register_pfs_table};
 use handler::FieldType;
@@ -143,5 +148,9 @@ impl StFieldInfo {
 pub fn init() {
     pfs_tables().for_each(|t| register_pfs_table(t.name, t.acl));
     setup::init();
+    events::init();
+    summaries::init();
+    instances::init();
+    variables::init();
     tables::init();
 }

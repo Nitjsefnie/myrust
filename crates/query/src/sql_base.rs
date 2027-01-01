@@ -9,6 +9,7 @@ use errors::*;
 use handler::{FIELD_IS_INVISIBLE, Table};
 use item::*;
 use session::Reported;
+use session::auth_acls::{SELECT_ACL, VIEW_ANY_ACL};
 use std::sync::Arc;
 use strings::{my_charset_utf8mb3_bin, my_charset_utf8mb3_general_ci};
 
@@ -525,10 +526,14 @@ impl Resolver<'_> {
         match found {
             Found::Nothing => {}
             Found::BaseField(table, i) => {
-                self.check_column_grant(table, i)?;
+                let column = self.table(table).share.fields[usize::from(i)].field_name.clone();
+                self.check_column_grant(table, column.as_bytes())?;
                 self.mark_column_used(table, i, self.lex.mark_used_columns);
             }
             Found::ViewField(item) => {
+                if self.lex[table_ref].is_view {
+                    self.check_column_grant(table_ref, name)?;
+                }
                 self.check_column_privileges(item)?;
                 self.mark_fields_of(item, self.lex.mark_used_columns);
             }
@@ -537,18 +542,141 @@ impl Resolver<'_> {
     }
 
     /// `check_column_grant_in_table_ref`, for `Lex::want_privilege`.
-    fn check_column_grant(&mut self, _table: TableId, _field_index: u16) -> Result<(), Reported> {
-        // The grants on columns come with crate `sql`'s access checks; until then every account may read what it can open.
+    fn check_column_grant(&mut self, table: TableId, column: &[u8]) -> Result<(), Reported> {
+        let (t, want) = (&self.lex[table], self.lex.want_privilege);
+        if want & !t.grant.privilege == 0 || t.is_internal() || self.is_temporary(table) {
+            return Ok(());
+        }
+        let (db, name, grant) = (t.db.clone(), t.table_name.clone(), t.grant);
+        self.with_security_ctx(table, |thd| {
+            auth::check_grant_column(thd, want, grant, (&db, &name, column))
+        })
+    }
+
+    fn check_grant_of_missing(&mut self, table: TableId, column: &[u8]) -> Result<(), Reported> {
+        if self.lex[table].nested_join.is_some() && !self.lex[table].is_view {
+            let inner = self.lex[table].nested_join.as_ref().map(|nest| nest.tables.clone());
+            return inner
+                .into_iter()
+                .flatten()
+                .try_for_each(|t| self.check_grant_of_missing(t, column));
+        }
+        self.check_column_grant(table, column)
+    }
+
+    fn is_temporary(&self, table: TableId) -> bool {
+        self.has_table(table) && self.table(table).share.tmp_table != handler::TmpTableType::NoTmpTable
+    }
+
+    /// Runs a check as the account that the view of the table runs as.
+    fn with_security_ctx<T>(&mut self, table: TableId, f: impl FnOnce(&mut session::Thd) -> T) -> T {
+        let Some(ctx) = self.lex[table].security_ctx.clone() else {
+            return f(self.thd);
+        };
+        let own = std::mem::replace(&mut self.thd.security_ctx, (*ctx).clone());
+        let result = f(self.thd);
+        self.thd.security_ctx = own;
+        result
+    }
+
+    /// `check_grant_all_columns`, for `SELECT *` and INSERT without a list: each column of a natural join is one of its own table.
+    pub fn check_grant_all_columns(&mut self, table: TableId, want: u64) -> Result<(), Reported> {
+        let whole = &self.lex[table];
+        if whole.nested_join.is_none() && (want & !whole.grant.privilege == 0 || whole.is_internal()) {
+            return Ok(());
+        }
+        let mut some = false;
+        for (leaf, column) in self.columns_of(table) {
+            let of = match column {
+                ColumnPos::NaturalJoin(c) => self.lex[c].table_ref,
+                _ => leaf,
+            };
+            if let Some((t, i)) = self.column_field(column)
+                && self.table(t).share.fields[usize::from(i)].flags & FIELD_IS_INVISIBLE != 0
+            {
+                continue;
+            }
+            let t = &self.lex[of];
+            if want & !t.grant.privilege == 0 || t.is_internal() || self.is_temporary(of) {
+                continue;
+            }
+            let (db, name, grant) = (t.db.clone(), t.table_name.clone(), t.grant);
+            let column = self.column_name(column);
+            auth::check_grant_of_all(self.thd, want, grant, (&db, &name, &column), &mut some)?;
+        }
         Ok(())
     }
 
     /// `Item::check_column_privileges` over an expression.
-    fn check_column_privileges(&mut self, _item: ItemId) -> Result<(), Reported> {
+    fn check_column_privileges(&mut self, item: ItemId) -> Result<(), Reported> {
+        if self.lex.want_privilege == 0 || self.thd.security_ctx.skip_grants {
+            return Ok(());
+        }
+        let mut found = Vec::new();
+        self.walk_all(item, &mut |items, id| {
+            if let ItemKind::Field(f) = &items[id].kind
+                && let Some(table) = f.table
+            {
+                found.push((table, f.field_index, ContextId(f.ident.context)));
+            }
+            false
+        });
+        for (table, i, context) in found {
+            if self.has_table(table) {
+                let column = self.table(table).share.fields[usize::from(i)].field_name.clone();
+                let view = self.lex[context].view_error_handler_arg;
+                if let Some(view) = view {
+                    let handler = crate::view_error_handler(self.thd, self.lex, view);
+                    self.thd.push_internal_handler(handler);
+                }
+                let checked = self.check_column_grant(table, column.as_bytes());
+                if view.is_some() {
+                    self.thd.pop_internal_handler();
+                }
+                checked?;
+            }
+        }
         Ok(())
     }
 
     /// `find_field_in_tables`: looks for a name in the tables of a context, from `first` on, up to and with `last`.
     pub fn find_field_in_tables(
+        &mut self,
+        item: ItemId,
+        first: Option<TableId>,
+        last: Option<TableId>,
+        report: u8,
+    ) -> Result<Found, Reported> {
+        let any = self.lex.any_privileges.iter().position(|(field, _)| *field == item);
+        let Some(any) = any else {
+            return self.find_field_in_tables_inner(item, first, last, report);
+        };
+        let want = std::mem::take(&mut self.lex.want_privilege);
+        let found = self.find_field_in_tables_inner(item, first, last, report);
+        self.lex.want_privilege = want;
+        let found = found?;
+        let (table, column) = match found {
+            Found::BaseField(table, i) => (table, self.table(table).share.fields[usize::from(i)].field_name.clone()),
+            other => return Ok(other),
+        };
+        let t = &self.lex[table];
+        let (db, name, grant) = (t.db.clone(), t.table_name.clone(), t.grant);
+        let has = |thd: &mut session::Thd| {
+            let rights = auth::get_column_grant(&thd.security_ctx, grant, &db, &name, column.as_bytes());
+            match rights & VIEW_ANY_ACL {
+                0 => Err(auth::column_access_denied(thd, "ANY", &name, column.as_bytes())),
+                rights => Ok(rights),
+            }
+        };
+        let rights = match t.is_internal() || self.is_temporary(table) {
+            true => VIEW_ANY_ACL,
+            false => self.with_security_ctx(table, has)?,
+        };
+        self.lex.any_privileges[any].1 = rights;
+        Ok(found)
+    }
+
+    fn find_field_in_tables_inner(
         &mut self,
         item: ItemId,
         first: Option<TableId>,
@@ -610,6 +738,10 @@ impl Resolver<'_> {
                 .my_error(ER_UNKNOWN_TABLE, &[(&table_name[..]).into(), self.lex.where_.into()]));
         }
         if report & REPORT_BAD_FIELD != 0 {
+            // Who may not read the table is not told which columns it lacks.
+            if let Some(first) = first {
+                self.check_grant_of_missing(first, &names.field_name)?;
+            }
             return Err(self.bad_field(&full_name(&names)));
         }
         Ok(Found::Nothing)
@@ -1068,6 +1200,7 @@ impl Resolver<'_> {
                 let map = self.lex[table].map;
                 self.lex[block].select_list_tables |= map;
             }
+            self.check_grant_all_columns(table, self.lex.want_privilege & SELECT_ACL)?;
             let using = self.lex[table].join_using_fields.clone();
             for (_, column) in self.columns_of(table) {
                 let field = self.column_field(column);

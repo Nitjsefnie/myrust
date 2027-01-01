@@ -14,6 +14,7 @@ mod my_decimal;
 #[rustfmt::skip]
 pub mod mysqld_options;
 pub mod persisted_variable;
+mod psi_statement;
 pub mod query_options;
 pub mod security_ctx;
 pub mod set_var;
@@ -39,6 +40,7 @@ pub mod uuid;
 
 pub use command::EnumServerCommand;
 pub use errors;
+pub use psi_statement::*;
 pub use security_ctx::SecurityContext;
 pub use sql_command::Sqlcom;
 pub use sql_error::{DiagnosticsArea, DiagnosticsStatus, OkStatus, Reported, Severity, SqlCondition};

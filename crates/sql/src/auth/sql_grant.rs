@@ -5,6 +5,7 @@
 //! GRANT and REVOKE of privileges.
 
 use super::sql_user_table::*;
+use super::user_attributes::{AttributeChange, change_attributes};
 use super::*;
 use crate::mdl::MdlType;
 use crate::sql_base::{OpenedTable, close_table, open_table};
@@ -188,10 +189,10 @@ fn is_there(thd: &mut Thd, acl: &AclCaches, id: &AuthId, revoke: Option<RevokeOp
     Ok(false)
 }
 
-/// `Restrictions` of an account stand in its attributes, which are JSON.
+/// `Restrictions` of an account stand in its attributes.
 fn put_restrictions(
     thd: &mut Thd,
-    acl: &AclCaches,
+    (tables, acl): (&mut GrantTables, &AclCaches),
     id: &AuthId,
     new: &session::security_ctx::Restrictions,
 ) -> Result<(), Reported> {
@@ -199,7 +200,18 @@ fn put_restrictions(
     if old.map_or(new.is_empty(), |old| old == new) {
         return Ok(());
     }
-    Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["partial revokes".into()]))
+    let key = [(0, &id.host[..]), (1, &id.user)];
+    modify_row(thd, tables.get(AclTable::User), &key, |thd, row, exists| {
+        if !exists {
+            return Ok(RowChange::Nothing);
+        }
+        let change = AttributeChange {
+            restrictions: Some(new),
+            ..AttributeChange::default()
+        };
+        change_attributes(thd, row, &change)?;
+        Ok(RowChange::Update)
+    })
 }
 
 /// `replace_user_table` for privileges
@@ -355,7 +367,7 @@ fn global_grant(
                 RestrictionsOp::GlobalGrant
             };
             if let Some(new) = aggregate_restrictions(thd, acl, id, op, rights)? {
-                put_restrictions(thd, acl, id, &new.restrictions)?;
+                put_restrictions(thd, (tables, acl), id, &new.restrictions)?;
             }
             if rights != 0 {
                 replace_global_access(thd, tables, id, rights, revoke.is_some())?;
@@ -414,8 +426,11 @@ fn db_grant(
             };
             let mut rights = on.rights;
             if let Some(new) = aggregate_restrictions(thd, acl, id, op, on.rights)? {
-                put_restrictions(thd, acl, id, &new.restrictions)?;
-                let Some(left) = new.db_rights else { continue };
+                put_restrictions(thd, (tables, acl), id, &new.restrictions)?;
+                let Some(left) = new.db_rights else {
+                    tables.refresh(thd, acl, std::slice::from_ref(id))?;
+                    continue;
+                };
                 rights = left;
             }
             if rights & !DB_ACLS != 0 {
@@ -480,7 +495,7 @@ fn table_grant(
     }
     if revoke.is_none() {
         if !columns.is_empty() {
-            check_columns(thd, table, &columns)?;
+            check_columns(thd, table, &columns, own_rights)?;
         } else if rights & CREATE_ACL == 0
             && DictionaryClient::acquire_table(thd, &table.db, &table.table_name)?.is_none()
         {
@@ -514,8 +529,8 @@ fn table_grant(
     })
 }
 
-/// The columns are those of the table.
-fn check_columns(thd: &mut Thd, name: &TableName, columns: &[(Vec<u8>, u64)]) -> Result<(), Reported> {
+/// The columns are those of the table, and who grants has the privileges on them.
+fn check_columns(thd: &mut Thd, name: &TableName, columns: &[(Vec<u8>, u64)], own_rights: u64) -> Result<(), Reported> {
     let names: Vec<Vec<u8>> = match open_table(thd, name, MdlType::SharedRead)? {
         OpenedTable::Table(table) => {
             let names = table
@@ -530,11 +545,20 @@ fn check_columns(thd: &mut Thd, name: &TableName, columns: &[(Vec<u8>, u64)]) ->
         OpenedTable::View(view) => view.columns.iter().map(|c| c.name.clone().into_bytes()).collect(),
     };
     let cs = strings::my_charset_utf8mb3_general_ci;
-    let unknown = |(column, _): &&(Vec<u8>, u64)| names.iter().all(|n| cs.strcasecmp(n, column) != 0);
-    if let Some((column, _)) = columns.iter().find(unknown) {
-        return Err(thd.my_error(ER_BAD_FIELD_ERROR, &[column.into(), (&name.table_name).into()]));
+    let grant = GrantInfo { privilege: own_rights };
+    for (column, rights) in columns {
+        if names.iter().all(|n| cs.strcasecmp(n, column) != 0) {
+            return Err(thd.my_error(ER_BAD_FIELD_ERROR, &[column.into(), (&name.table_name).into()]));
+        }
+        let at = (name.db.as_bytes(), name.table_name.as_bytes(), &column[..]);
+        check_grant_column(thd, *rights, grant, at)?;
     }
     Ok(())
+}
+
+/// `compatibility_mode`: a source of an older version has let rights be revoked that were not there.
+fn is_before_8_3(thd: &Thd) -> bool {
+    thd.variables.original_server_version < 80300
 }
 
 /// `replace_table_table` and `replace_column_table`
@@ -601,7 +625,7 @@ fn replace_table_grant(
     after.retain(|_, had| *had != 0);
     let col_rights = after.values().fold(0, |all, r| all | r);
     let old_all = old.map_or(0, |o| o.privs | o.cols);
-    if is_revoke && missing_column | (!all_privileges && old_all & rights != rights) {
+    if is_revoke && !is_before_8_3(thd) && missing_column | (!all_privileges && old_all & rights != rights) {
         nonexisting(thd)?;
     }
     let old_privs = old.map_or(0, |o| o.privs);
@@ -726,7 +750,7 @@ fn replace_routine_table(
         };
         let store = get_rights_for_procedure(rights);
         if let Some(options) = revoke
-            && (!exists || !all_privileges && old | store != old)
+            && (!exists || !all_privileges && old | store != old && !is_before_8_3(thd))
         {
             missing_grant(thd, options, true, id, Some(name), ER_NONEXISTING_PROC_GRANT)?;
             if !exists {
@@ -839,7 +863,7 @@ fn revoke_all(thd: &mut Thd, users: &[AuthId], options: RevokeOptions) -> Result
                 continue;
             }
             if let Some(new) = aggregate_restrictions(thd, acl, id, RestrictionsOp::GlobalRevokeAll, GLOBAL_ACLS)? {
-                put_restrictions(thd, acl, id, &new.restrictions)?;
+                put_restrictions(thd, (tables, acl), id, &new.restrictions)?;
             }
             replace_global_access(thd, tables, id, GLOBAL_ACLS, true)?;
             for (which, user) in [

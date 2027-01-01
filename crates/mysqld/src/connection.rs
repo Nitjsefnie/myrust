@@ -131,7 +131,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
     let pfs = psi::new_thread("thread/sql/one_connection", Some(thread_id.into()));
     let own_pfs = pfs.clone();
     let run = move || {
-        psi::set_thread(Some(own_pfs.clone()));
+        psi::set_thread(own_pfs.clone());
         // One statement that fails unforeseen ends its session, not the server.
         let done = catch_unwind(AssertUnwindSafe(|| {
             let mut thd = Thd::from_shared(own_shared.clone());
@@ -146,7 +146,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
         THD_MANAGER.release_thread_id(thread_id);
         THD_MANAGER.remove_thd(&own_shared);
         psi::set_thread(None);
-        own_pfs.delete();
+        own_pfs.iter().for_each(|thread| thread.delete());
     };
     let builder = thread::Builder::new()
         .name("connection".into())
@@ -159,7 +159,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
             GLOBAL_STATUS.connection_count.sub(1);
             THD_MANAGER.release_thread_id(thread_id);
             THD_MANAGER.remove_thd(&shared);
-            pfs.delete();
+            pfs.iter().for_each(|thread| thread.delete());
         }
     }
 }

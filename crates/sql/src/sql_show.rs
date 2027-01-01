@@ -75,9 +75,13 @@ pub fn sql_command(show: &PtShow) -> Sqlcom {
 
 /// `Sql_cmd_show::execute`
 pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
+    crate::auth::precheck::check_show(command.thd, &show)?;
     match show {
         PtShow::Warnings { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, false),
         PtShow::Errors { opt_limit_clause } => sql_error::show_warnings(command, opt_limit_clause, true),
+        PtShow::EngineStatus {
+            opt_engine: Some(engine),
+        } if engine.eq_ignore_ascii_case(b"performance_schema") => show_performance_schema_status(command),
         PtShow::CreateTable(table) => show_create(command, &table, false),
         PtShow::CreateView(table) => show_create(command, &table, true),
         PtShow::CreateProcedure(name) => sp::show_create_routine(command, EnumSpType::Procedure, &name),
@@ -86,6 +90,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
         PtShow::CreateEvent(name) => crate::events::show_create_event(command, &name),
         PtShow::CreateTrigger(name) => sql_trigger::show_create_trigger(command, &name),
         PtShow::CreateDatabase { if_not_exists, name } => show_create_database(command, &name, if_not_exists),
+        PtShow::Privileges => crate::auth::show_privileges(command),
         PtShow::CreateUser(user) => crate::auth::show_create_user(command, &user),
         PtShow::Grants {
             opt_for_user,
@@ -264,6 +269,26 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
                 _ => protocol.store_null(),
             }
         }
+        protocol.end_row(thd)?;
+    }
+    thd.my_eof();
+    Ok(())
+}
+
+/// `pfs_show_status`
+fn show_performance_schema_status(command: Command) -> Result<(), Reported> {
+    let Command { thd, protocol, .. } = command;
+    let columns = [
+        empty_string(b"Type", 10),
+        empty_string(b"Name", 512),
+        empty_string(b"Status", 10),
+    ];
+    protocol.send_result_metadata(thd, columns.into_iter(), protocol::SEND_NUM_ROWS | protocol::SEND_EOF)?;
+    for (name, value) in perfschema::show_status() {
+        protocol.start_row();
+        protocol.store_string(b"performance_schema", system_charset_info);
+        protocol.store_string(name.as_bytes(), system_charset_info);
+        protocol.store_string(value.to_string().as_bytes(), system_charset_info);
         protocol.end_row(thd)?;
     }
     thd.my_eof();

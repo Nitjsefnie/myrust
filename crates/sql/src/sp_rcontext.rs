@@ -15,6 +15,8 @@ use std::rc::Rc;
 
 /// `sp_rcontext`; what expressions read of it is the `SpFrame`.
 pub struct SpRcontext {
+    /// `sp_head::m_sp_share`
+    pub psi: Option<std::sync::Arc<psi::Program>>,
     pub frame: Rc<SpFrame>,
     /// `m_visible_handlers`: declared ones, with the instruction they begin at.
     visible_handlers: Vec<(SpHandlerId, u32)>,
@@ -42,6 +44,7 @@ impl SpRcontext {
             field.set_null(thd, &mut variables);
         }
         SpRcontext {
+            psi: None,
             frame: Rc::new(SpFrame {
                 share: sp.variables.clone(),
                 variables: RefCell::new(variables),

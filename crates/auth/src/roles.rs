@@ -53,6 +53,23 @@ impl Roles {
     }
 }
 
+/// Whether an element of such a list has no name: `a,`, `,a`, `@host`.
+pub fn names_nobody(list: &[u8]) -> bool {
+    let (mut quote, mut is_named, mut in_host) = (None, false, false);
+    for &c in list {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (None, b'`' | b'\'' | b'"') => quote = Some(c),
+            (None, b',') if !is_named => return true,
+            (None, b',') => (is_named, in_host) = (false, false),
+            (None, b' ') => {}
+            (None, b'@') => in_host = true,
+            _ => is_named |= !in_host,
+        }
+    }
+    !list.is_empty() && !is_named
+}
+
 /// `iterate_comma_separated_quoted_string`, `get_authid_from_quoted_string`: accounts of a variable; `%` for a missing host.
 pub fn auth_ids_of_list(list: &[u8]) -> Vec<AuthId> {
     let (mut ids, mut quote) = (Vec::new(), None);
@@ -515,6 +532,8 @@ pub fn quoted(name: &[u8]) -> Vec<u8> {
 
 #[test]
 fn lists_of_accounts() {
+    assert!([&b"a,"[..], b",a", b"@h", b"a,,b"].into_iter().all(names_nobody));
+    assert!(![&b""[..], b"a", b"`a,`@h , b"].into_iter().any(names_nobody));
     let ids = auth_ids_of_list(b"a, `b,c`@localhost,'d'@\"%.x\" ,");
     let all: Vec<_> = ids.iter().map(|i| String::from_utf8(i.auth_str()).unwrap()).collect();
     assert_eq!(all, ["`a`@`%`", "`b,c`@`localhost`", "`d`@`%.x`"]);

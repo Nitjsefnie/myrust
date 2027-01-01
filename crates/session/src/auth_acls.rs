@@ -40,6 +40,8 @@ pub const ALL_ACCESS: u64 = NO_ACCESS - 1;
 
 pub const DB_OP_ACLS: u64 =
     TABLE_OP_ACLS | CREATE_TMP_ACL | LOCK_TABLES_ACL | EXECUTE_ACL | CREATE_PROC_ACL | ALTER_PROC_ACL | EVENT_ACL;
+/// What one may have on a column of a view
+pub const VIEW_ANY_ACL: u64 = SELECT_ACL | UPDATE_ACL | INSERT_ACL | DELETE_ACL;
 pub const TABLE_OP_ACLS: u64 = SELECT_ACL
     | INSERT_ACL
     | UPDATE_ACL

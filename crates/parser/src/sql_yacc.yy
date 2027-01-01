@@ -9251,7 +9251,12 @@ revoke:
           {
             let options = RevokeOptions { if_exists: $2, ignore_unknown_user: $11 };
             let privileges = Privileges { all_privileges: true, ..Default::default() };
-            $$ = Box::new(GrantStatement::Revoke { grant: p.grant_privileges(privileges, $7, $8, $10)?, options });
+            let is_global = matches!($8, GrantIdent::Global);
+            let grant = p.grant_privileges(privileges, $7, $8, $10)?;
+            $$ = Box::new(match is_global {
+                true => GrantStatement::RevokeAll { users: grant.users, options },
+                false => GrantStatement::Revoke { grant, options },
+            });
           }
         | REVOKE if_exists ALL opt_privileges ',' GRANT OPTION FROM user_list opt_ignore_unknown_user
           {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs statements of several sessions on MySQL and writes how each ended, in place: crates/mysqld/tests/innodb.tsv.
+"""Runs statements of several sessions on MySQL and writes how each ended, in place: crates/mysqld/tests/{innodb,privileges}.tsv.
 
 Usage: session_cases.py FILE
 The server is that of mysql_connection.py. A line of FILE has a step and, after a tab, its answer, which is written anew:
@@ -9,7 +9,8 @@ The server is that of mysql_connection.py. A line of FILE has a step and, after 
   N?         whether it still waits
   N<         the answer of what waited
   N@USER     session N is a new one of USER, who has no password, without a database
-`$N` in a statement is the number of session N's connection. What an answer looks like is told in dml_cases.py.
+`$N` in a statement is the number of session N's connection; the host of a client is `localhost` in every answer.
+What an answer looks like is told in dml_cases.py.
 """
 import pathlib
 import re
@@ -78,7 +79,7 @@ class Sessions:
         patience = 0.5 if kind in ">?" else 60
         if not select.select([connection.socket], [], [], patience)[0]:
             return WAITS
-        return answer(connection)
+        return re.sub(r"(@'?)172\.[\d.]+", r"\1localhost", answer(connection))
 
     def close(self) -> None:
         """They all go."""

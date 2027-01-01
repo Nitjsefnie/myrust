@@ -69,6 +69,7 @@ fn count_com(thd: &Thd, index: usize) {
 fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, command: Com, data: ComData<'_>) -> bool {
     let sql = &server.dispatcher;
     thd.shared.set_command(command);
+    thd.start_statement_psi(session::com_class(command), None);
     if thd.shared.killed() == KilledState::KillQuery {
         thd.shared.set_killed(KilledState::NotKilled);
     }
@@ -86,6 +87,23 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
         thd.reset_for_next_command();
     }
     let mut end = false;
+    let is_checked_later = matches!(
+        command,
+        Com::Query
+            | Com::StmtClose
+            | Com::StmtSendLongData
+            | Com::Ping
+            | Com::Quit
+            | Com::StmtPrepare
+            | Com::StmtExecute
+    );
+    if thd.security_ctx.password_expired && !is_checked_later {
+        let _ = thd.my_error(ER_MUST_CHANGE_PASSWORD, &[]);
+        protocol.send_statement_status(thd);
+        thd.end_statement_psi();
+        thd.shared.set_command(Com::Sleep);
+        return false;
+    }
     match data {
         ComData::InitDb(db) => {
             count_com(thd, const { com_index("change_db") });
@@ -161,6 +179,7 @@ fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, com
         let _ = thd.check_killed();
     }
     protocol.send_statement_status(thd);
+    thd.end_statement_psi();
     thd.set_query(None);
     thd.shared.set_command(Com::Sleep);
     thd.leave_stage();

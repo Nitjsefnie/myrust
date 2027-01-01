@@ -54,7 +54,7 @@ fn is_schema(db: &[u8], name: &str) -> bool {
 }
 
 /// `ACL_internal_schema_access::check`: the schemas that the server fills.
-fn check_internal_schema(db: &[u8], want: u64) -> Internal {
+fn check_internal_schema(db: &[u8], want: u64, allows_drop: bool) -> Internal {
     if is_schema(db, "information_schema") {
         let rest = want & !SELECT_ACL;
         return match () {
@@ -63,7 +63,9 @@ fn check_internal_schema(db: &[u8], want: u64) -> Internal {
             () => Internal::Granted(SELECT_ACL),
         };
     }
-    const FORBIDDEN: u64 = CREATE_TMP_ACL
+    const FORBIDDEN: u64 = CREATE_ACL
+        | CREATE_TMP_ACL
+        | EXECUTE_ACL
         | REFERENCES_ACL
         | INDEX_ACL
         | ALTER_ACL
@@ -74,6 +76,10 @@ fn check_internal_schema(db: &[u8], want: u64) -> Internal {
         | EVENT_ACL
         | TRIGGER_ACL;
     if is_schema(db, "performance_schema") && want & FORBIDDEN != 0 {
+        return Internal::Denied;
+    }
+    // `allow_drop_schema_privilege`: only a statement about a table in it, or a GRANT, asks for that.
+    if is_schema(db, "performance_schema") && want & DROP_ACL != 0 && !allows_drop {
         return Internal::Denied;
     }
     Internal::CheckGrant(0)
@@ -96,7 +102,7 @@ fn check_internal_table(db: &[u8], table: &[u8], want: u64, any_combination: boo
         Some(PfsAcl::Truncatable | PfsAcl::TruncatableWorld) => DDL | rows | LOCK_TABLES_ACL,
         Some(PfsAcl::Updatable) => DDL | INSERT_ACL | DELETE_ACL | DROP_ACL,
         Some(PfsAcl::Editable) => DDL,
-        None => CREATE_ACL,
+        None => DDL & !SHOW_VIEW_ACL,
     };
     if want & forbidden != 0 && !(any_combination && want & !forbidden != 0) {
         return Internal::Denied;
@@ -135,7 +141,7 @@ fn find_access(
     }
     let name = if let CheckDb::Name(name) = db { name } else { b"" };
     if let CheckDb::Name(name) = db {
-        match check_internal_schema(name, want) {
+        match check_internal_schema(name, want, want & GRANT_ACL != 0 || !dont_check_global_grants) {
             Internal::Granted(acl) => return Ok(acl),
             Internal::Denied => return Err(Denied::Database(name.to_vec())),
             Internal::CheckGrant(acl) => {
@@ -292,6 +298,30 @@ fn find_grant(
     if missing != 0 { Err(missing) } else { Ok(()) }
 }
 
+/// `check_grant` for one table whose database [`check_access`] has let pass.
+pub fn check_grant(
+    thd: &mut Thd,
+    want: u64,
+    (db, table): (&[u8], &[u8]),
+    any_combination: bool,
+    grant: &mut GrantInfo,
+) -> Result<(), Reported> {
+    let found = find_grant(&thd.security_ctx, want, (db, table), any_combination, grant);
+    found.map_err(|missing| table_access_denied(thd, missing, table))
+}
+
+/// `fill_effective_table_privileges`
+pub fn fill_effective_table_privileges(ctx: &SecurityContext, db: &[u8], table: &[u8]) -> GrantInfo {
+    if !is_initialized() || ctx.skip_grants {
+        return GrantInfo { privilege: ALL_ACCESS };
+    }
+    let in_db = acl_read().map_or(0, |acl| acl.db_access(ctx, db, false));
+    let in_table = table_grant(ctx, db, table).map_or(0, |(privs, _)| privs);
+    GrantInfo {
+        privilege: ctx.master_access_on(db) | in_db | in_table,
+    }
+}
+
 /// ER_TABLEACCESS_DENIED_ERROR
 pub fn table_access_denied(thd: &mut Thd, missing: u64, table: &[u8]) -> Reported {
     let ctx = &thd.security_ctx;
@@ -311,8 +341,7 @@ pub fn check_table_access(
 ) -> Result<GrantInfo, Reported> {
     let privilege = check_access(thd, want, CheckDb::Name(db), false)?;
     let mut grant = GrantInfo { privilege };
-    let found = find_grant(&thd.security_ctx, want, (db, table), any_combination, &mut grant);
-    found.map_err(|missing| table_access_denied(thd, missing, table))?;
+    check_grant(thd, want, (db, table), any_combination, &mut grant)?;
     Ok(grant)
 }
 
@@ -364,48 +393,36 @@ pub fn check_grant_column(
     if get_column_grant(&thd.security_ctx, grant, db, table, column) & want == want {
         return Ok(());
     }
-    Err(column_access_denied(thd, want, table, column))
+    Err(column_access_denied(thd, &get_privilege_desc(want), table, column))
 }
 
 /// ER_COLUMNACCESS_DENIED_ERROR
-fn column_access_denied(thd: &mut Thd, want: u64, table: &[u8], column: &[u8]) -> Reported {
+pub fn column_access_denied(thd: &mut Thd, what: &str, table: &[u8], column: &[u8]) -> Reported {
     let ctx = &thd.security_ctx;
     let (user, host) = (ctx.priv_user.clone(), ctx.host_or_ip().to_vec());
-    let text = get_privilege_desc(want);
-    let args = [
-        text.as_str().into(),
-        (&user).into(),
-        (&host).into(),
-        column.into(),
-        table.into(),
-    ];
+    let args = [what.into(), (&user).into(), (&host).into(), column.into(), table.into()];
     thd.my_error(ER_COLUMNACCESS_DENIED_ERROR, &args)
 }
 
-/// `check_grant_all_columns`: `SELECT *` needs every one of them.
-pub fn check_grant_all_columns<'a>(
+/// One step of `check_grant_all_columns`: `SELECT *` needs every column. The name of one is told only to who has the privilege on none so far.
+pub fn check_grant_of_all(
     thd: &mut Thd,
     want: u64,
     grant: GrantInfo,
-    (db, table): (&[u8], &[u8]),
-    columns: impl Iterator<Item = &'a [u8]>,
+    (db, table, column): (&[u8], &[u8], &[u8]),
+    some: &mut bool,
 ) -> Result<(), Reported> {
     let want = want & !grant.privilege;
     if want == 0 || thd.security_ctx.skip_grants {
         return Ok(());
     }
-    let mut some = false;
-    for column in columns {
-        let has = get_column_grant(&thd.security_ctx, GrantInfo::default(), db, table, column);
-        some |= has != 0;
-        if has & want != want {
-            return Err(match some {
-                true => table_access_denied(thd, want, table),
-                false => column_access_denied(thd, want, table, column),
-            });
-        }
+    let has = get_column_grant(&thd.security_ctx, GrantInfo::default(), db, table, column);
+    *some |= has != 0;
+    match has & want == want {
+        true => Ok(()),
+        false if *some => Err(table_access_denied(thd, want, table)),
+        false => Err(column_access_denied(thd, &get_privilege_desc(want), table, column)),
     }
-    Ok(())
 }
 
 /// `check_grant_db`: something in the database is granted, so that the session may see and enter it.
@@ -532,24 +549,12 @@ pub fn may_operate_with(
     privilege: &str,
     cumulative: bool,
 ) -> bool {
-    let Some(user) = acl.find_user(id) else { return true };
-    let roles: Vec<AuthId> = match cumulative {
-        true => acl.roles.of(&user.id()).map(|(role, _)| role.clone()).collect(),
-        false => Vec::new(),
-    };
-    let has = |id: &AuthId| acl.dynamic.get(id).is_some_and(|all| all.contains_key(privilege));
-    let guarded = match roles.is_empty() {
-        true => has(&user.id()),
-        false => acl
-            .privileges_of(&user.id(), &roles)
-            .is_some_and(|map| map.dynamic_privileges.contains_key(privilege)),
-    };
-    if !guarded || ctx.skip_grants {
+    if !acl.has_dynamic(id, privilege, cumulative) || ctx.skip_grants {
         return true;
     }
     match &ctx.acl_map {
         Some(map) => map.dynamic_privileges.contains_key(privilege),
-        None => has(&ctx.priv_id()),
+        None => acl.has_dynamic(&ctx.priv_id(), privilege, false),
     }
 }
 

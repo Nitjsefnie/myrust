@@ -4,8 +4,10 @@
 //! CREATE USER, ALTER USER, DROP USER, RENAME USER, SET PASSWORD, and CREATE ROLE and DROP ROLE, which are the same.
 
 use super::sql_user_table::*;
+use super::user_attributes::{AttributeChange, UserAttributes, change_attributes};
 use super::*;
 use crate::sql_show::empty_string;
+use dd::DictionaryClient;
 use parser::{
     LexAlter, OrDefault, PasswordExpire, RequireClause, RequireCurrent, SslType, UserAttribute, UserStatement,
 };
@@ -269,20 +271,6 @@ fn replace_user_table(
     id: &AuthId,
     change: &UserChange,
 ) -> Result<(), Reported> {
-    if change.retain_password
-        || change.discard_password
-        || change.alter.failed_login_attempts.is_some()
-        || change.alter.password_lock_time.is_some()
-        || change.attribute != UserAttribute::None
-    {
-        let has_none = change.attribute == UserAttribute::None && !change.retain_password;
-        let is_zero =
-            change.alter.failed_login_attempts.unwrap_or(0) == 0 && change.alter.password_lock_time.unwrap_or(0) == 0;
-        if !(has_none && is_zero) {
-            // They are a JSON document in the row.
-            return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["user attributes".into()]));
-        }
-    }
     let table = tables.get(AclTable::User);
     modify_row(thd, table, &[(0, &id.host), (1, &id.user)], |thd, row, exists| {
         let put = |thd: &mut Thd, row: &mut handler::Table, name: &str, value: &[u8]| {
@@ -293,6 +281,28 @@ fn replace_user_table(
             let field = column(row, name);
             put_number(thd, row, field, value);
         };
+        let second_password = match () {
+            () if change.retain_password => Some(get_field(thd, row, column(row, "authentication_string"))?),
+            () if change.discard_password => Some(Vec::new()),
+            () => None,
+        };
+        let attributes = AttributeChange {
+            second_password: second_password.as_deref(),
+            failed_login_attempts: change.alter.failed_login_attempts,
+            password_lock_time: change.alter.password_lock_time,
+            restrictions: None,
+        };
+        if second_password.is_some()
+            || attributes.failed_login_attempts.is_some()
+            || attributes.password_lock_time.is_some()
+        {
+            change_attributes(thd, row, &attributes)?;
+        }
+        if change.attribute != UserAttribute::None {
+            let mut attributes = UserAttributes::read(thd, row)?;
+            attributes.replace_metadata(thd, &change.attribute)?;
+            attributes.write(thd, row)?;
+        }
         if let Some((plugin, text)) = &change.auth {
             put(thd, row, "plugin", plugin);
             put(thd, row, "authentication_string", text);
@@ -359,6 +369,26 @@ fn replace_user_table(
     })
 }
 
+/// `check_orphaned_definers`: an account that stands in an object is changed only by who may leave it without a definer.
+fn check_orphaned_definers(thd: &mut Thd, ids: &[AuthId], what: &str) -> Result<(), Reported> {
+    for id in ids {
+        let name = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let found = DictionaryClient::is_user_definer(thd, &name(&id.user), &name(&id.host))?;
+        let objects = ["an event", "a view", "a stored routine", "a trigger"];
+        for object in objects.into_iter().zip(found).filter(|o| o.1).map(|o| o.0) {
+            let mut account = Vec::new();
+            log_user(thd, &mut account, id, None);
+            if !thd.security_ctx.has_global_grant("ALLOW_NONEXISTENT_DEFINER") {
+                let args = [what.into(), (&account).into(), object.into()];
+                return Err(thd.my_error(ER_CANNOT_USER_REFERENCED_AS_DEFINER, &args));
+            }
+            let args = [(&account).into(), object.into()];
+            thd.push_warning(Severity::Warning, ER_USER_REFERENCED_AS_DEFINER, &args);
+        }
+    }
+    Ok(())
+}
+
 /// ER_CANNOT_USER with all accounts for which it did not work
 fn cannot_user(thd: &mut Thd, what: &str, wrong: &[u8]) -> Reported {
     thd.my_error(ER_CANNOT_USER, &[what.into(), wrong.into()])
@@ -388,10 +418,18 @@ pub fn create_role(thd: &mut Thd, roles: Vec<LexUser>, if_not_exists: bool) -> R
 
 fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Reported> {
     let ids: Vec<_> = stmt.users.iter().map(|u| account_of(thd, u)).collect();
+    check_orphaned_definers(thd, &ids, what)?;
+    let default_roles: Vec<_> = stmt.default_roles.iter().map(|role| account_of(thd, role)).collect();
+    let may_grant = sql_role::has_grant_role_privilege(thd, &default_roles);
     with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, &ids)?;
         let (mut wrong, mut made_up) = (Vec::new(), Vec::new());
+        let mut is_anonymous_user = false;
         for (user, id) in stmt.users.iter().zip(&ids) {
+            if id.user.is_empty() && stmt.alter_password.password_expire.is_some() {
+                is_anonymous_user = true;
+                continue;
+            }
             if acl.find_user(id).is_some() {
                 if stmt.if_exists {
                     let mut name = Vec::new();
@@ -423,9 +461,12 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
             // An error of the statement does not depend on whether a login would fail, so NULL stands for what was not said.
             replace_user_table(thd, tables, id, &change)?;
             tables.refresh(thd, acl, std::slice::from_ref(id))?;
-            if !stmt.default_roles.is_empty() {
-                sql_role::default_roles_of_new_user(thd, tables, acl, id, &stmt.default_roles)?;
+            if !default_roles.is_empty() {
+                sql_role::default_roles_of_new_user(thd, tables, acl, id, &default_roles, may_grant)?;
             }
+        }
+        if is_anonymous_user {
+            return Err(cannot_user(thd, what, b"anonymous user"));
         }
         if !wrong.is_empty() {
             return Err(cannot_user(thd, what, &wrong));
@@ -502,8 +543,19 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
             }
             change.discard_password &= !old.second_auth_string.is_empty();
             let id = old.id();
+            if change.other_plugin {
+                let key = [(0, &id.host[..]), (1, &id.user)];
+                delete_rows_of(thd, tables.get(AclTable::PasswordHistory), &key)?;
+            }
             replace_user_table(thd, tables, &id, &change)?;
             tables.refresh(thd, acl, std::slice::from_ref(&id))?;
+            let alter = &change.alter;
+            let sets_lock = alter.failed_login_attempts.is_some() || alter.password_lock_time.is_some();
+            if (sets_lock || alter.account_locked == Some(false))
+                && let Some(user) = acl.find_user_mut(&id)
+            {
+                user.password_locked_state.reset();
+            }
             if is_priv_user(&thd.security_ctx, &id) {
                 let expires = change.alter.password_expire == Some(PasswordExpire::Now);
                 if expires || change.auth.is_some() {
@@ -532,6 +584,7 @@ pub fn drop_user(thd: &mut Thd, users: &[LexUser], if_exists: bool, is_role: boo
         may_change_accounts(thd, DELETE_ACL)?;
     }
     let ids: Vec<_> = users.iter().map(|u| account_of(thd, u)).collect();
+    check_orphaned_definers(thd, &ids, if is_role { "DROP ROLE" } else { "DROP USER" })?;
     with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, &ids)?;
         let mandatory = acl.mandatory_roles();
@@ -540,21 +593,22 @@ pub fn drop_user(thd: &mut Thd, users: &[LexUser], if_exists: bool, is_role: boo
         }
         let mut wrong = Vec::new();
         for id in &ids {
-            let Some(user) = acl.find_user(id) else {
-                if if_exists {
-                    let mut name = Vec::new();
-                    log_user(thd, &mut name, id, None);
-                    thd.push_warning(Severity::Note, ER_USER_DOES_NOT_EXIST, &[(&name).into()]);
-                } else {
-                    log_user(thd, &mut wrong, id, Some("User account does not exist"));
-                }
-                continue;
-            };
-            if only_locked && !user.account_locked {
+            let user = acl.find_user(id);
+            if only_locked && user.is_some_and(|user| !user.account_locked) {
                 return Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &["CREATE USER".into()]));
             }
-            let id = user.id();
-            tables.move_account(thd, &id, None)?;
+            // Of a user that is none there may still be privileges.
+            let id = user.map_or_else(|| id.clone(), |user| user.id());
+            if !tables.move_account(thd, &id, None)? {
+                if if_exists {
+                    let mut name = Vec::new();
+                    log_user(thd, &mut name, &id, None);
+                    thd.push_warning(Severity::Note, ER_USER_DOES_NOT_EXIST, &[(&name).into()]);
+                } else {
+                    log_user(thd, &mut wrong, &id, Some("User account does not exist"));
+                }
+                continue;
+            }
             tables.refresh(thd, acl, std::slice::from_ref(&id))?;
         }
         if !wrong.is_empty() {
@@ -578,10 +632,12 @@ pub fn rename_user(thd: &mut Thd, pairs: &[(LexUser, LexUser)]) -> Result<MadeUp
         .iter()
         .map(|(a, b)| (account_of(thd, a), account_of(thd, b)))
         .collect();
+    let both: Vec<_> = pairs.iter().flat_map(|(from, to)| [from.clone(), to.clone()]).collect();
+    check_orphaned_definers(thd, &both, "RENAME USER")?;
     with_grant_tables(thd, |thd, tables, acl| {
         for (from, to) in &pairs {
             check_system_user_privilege(thd, acl, &[from.clone(), to.clone()])?;
-            if [from, to].iter().any(|id| acl.find_user(id).is_some_and(|u| u.is_role)) {
+            if [from, to].iter().any(|id| acl.roles.is_granted_to_anybody(id)) {
                 return Err(thd.my_error(ER_RENAME_ROLE, &[]));
             }
         }

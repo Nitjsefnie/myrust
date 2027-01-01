@@ -130,7 +130,7 @@ fn is_password_too_old(thd: &mut Thd, user: &AclUser) -> bool {
 fn set_thread_account(thd: &Thd) {
     if let Some(thread) = psi::current_thread() {
         let ctx = &thd.security_ctx;
-        thread.set_account(&ctx.user, ctx.host_or_ip());
+        thread.set_account(Some(&ctx.user), Some(ctx.host_or_ip()));
     }
 }
 
@@ -427,6 +427,11 @@ impl Handshake<'_> {
         if capabilities & CLIENT_CONNECT_ATTRS != 0 {
             let attributes = p.string().filter(|a| a.len() <= 65535)?;
             self.thd.connection_attributes = attributes.to_vec();
+            if let Some(thread) = psi::current_thread() {
+                let max = usize::try_from(GLOBAL.performance_schema_session_connect_attrs_size.get()).unwrap_or(512);
+                let attributes = attributes[..attributes.len().min(max)].to_vec();
+                *thread.connect_attrs.lock() = (attributes, self.thd.variables.character_set_client.0.into());
+            }
         }
         // The compression that both can.
         let both = capabilities & offered;

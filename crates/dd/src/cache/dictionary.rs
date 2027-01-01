@@ -180,6 +180,11 @@ impl Dictionary {
         }
     }
 
+    /// [`StorageAdapter::is_user_definer`]
+    pub fn is_user_definer(&self, user: &str, host: &str) -> Result<[bool; 4], StorageError> {
+        self.storage.is_user_definer(&format!("{user}@{host}"))
+    }
+
     /// Stores the changes of a session, then shows them to all.
     pub(crate) fn commit(&self, changes: Vec<Change>, of: u32) -> Result<(), StorageError> {
         self.storage.commit(&changes, of)?;

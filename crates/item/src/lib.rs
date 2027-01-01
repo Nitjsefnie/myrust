@@ -34,7 +34,7 @@ mod print;
 mod protocol;
 mod regexp_engine;
 mod resolve;
-mod sp_frame;
+pub mod sp_frame;
 mod types;
 mod user_lock;
 mod walk;

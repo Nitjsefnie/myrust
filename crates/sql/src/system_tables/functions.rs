@@ -3,18 +3,20 @@
 // sql/dd/info_schema/table_stats.cc.
 
 //! The functions that only the views in `information_schema` may call.
-//! shortcut: who may see what is not asked (CAN_ACCESS_...), since accounts are not there yet; crate `auth` brings it.
 
 use crate::mdl::MdlType;
 use crate::sql_base::{OpenedTable, close_table, open_base_table};
 use crate::sql_show::ha_row_type;
 use crate::table::TableName;
+use ::auth::{CheckDb, GrantInfo, RoutineType};
 use dd::dd_table_share::{dd_get_old_field_type, dd_get_old_row_format};
 use dd::{EnumColumnTypes, EnumRowFormat, Properties};
 use errors::*;
 use handler::*;
 use item::{Base, DTCollation, EvalContext, FuncImpl, ItemBase, ItemId, ResolveContext, Val};
 use mysys::DatetimeVal;
+use session::auth_acls::*;
+use session::security_ctx::AuthId;
 use session::{Reported, Severity, Slot, Sqlcom, Thd};
 use strings::{SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
 
@@ -109,18 +111,132 @@ fn properties(cx: &mut EvalContext, arg: ItemId) -> Val<Properties> {
     Ok(text(cx, arg)?.and_then(|text| Properties::parse(&text)))
 }
 
-/// 1 unless an argument is NULL.
-fn can_access(cx: &mut EvalContext, args: Args) -> Val<i64> {
-    for &arg in args {
-        if cx.is_null(arg)? {
+/// The texts of the arguments, unless one is NULL.
+fn names<const N: usize>(cx: &mut EvalContext, args: Args) -> Val<[String; N]> {
+    let mut names = [const { String::new() }; N];
+    for (name, &arg) in names.iter_mut().zip(args) {
+        let Some(value) = text(cx, arg)? else {
             return Ok(None);
-        }
+        };
+        *name = value;
     }
-    Ok(Some(1))
+    Ok(Some(names))
 }
 
-fn zero(_: &mut EvalContext, _: Args) -> Val<i64> {
-    Ok(Some(0))
+fn is_infoschema(db: &str) -> bool {
+    db.eq_ignore_ascii_case("information_schema")
+}
+
+/// `USER@HOST`, as the dictionary's views give a definer
+fn account(definer: &str) -> AuthId {
+    let (user, host) = definer.rsplit_once('@').unwrap_or((definer, ""));
+    AuthId::new(user, host)
+}
+
+fn can_access_database(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([db]) = names(cx, args)? else { return Ok(None) };
+    let (ctx, name) = (&cx.thd.security_ctx, db.as_bytes());
+    let sees = ctx.skip_grants
+        || is_infoschema(&db)
+        || db.eq_ignore_ascii_case("performance_schema")
+        || ctx.master_access_on(name) & (DB_OP_ACLS | SHOW_DB_ACL) != 0
+        || ::auth::acl_read().is_some_and(|acl| acl.db_access(ctx, name, false) != 0)
+        || ::auth::check_grant_db(ctx, name);
+    Ok(Some(sees.into()))
+}
+
+/// The first half of `check_table_and_trigger_access`
+fn access_in(thd: &Thd, db: &str) -> Option<u64> {
+    ::auth::may_access(thd, SELECT_ACL, CheckDb::Name(db.as_bytes()), false)
+}
+
+fn can_access_table(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([db, name]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    let sees = is_infoschema(&db)
+        || access_in(cx.thd, &db).is_some_and(|access| {
+            let any = || ::auth::may_access_table(cx.thd, TABLE_OP_ACLS, db.as_bytes(), name.as_bytes(), true);
+            access & TABLE_OP_ACLS != 0 || any().is_some()
+        });
+    Ok(Some(sees.into()))
+}
+
+fn can_access_trigger(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([db, name]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    let may = || ::auth::may_access_table(cx.thd, TRIGGER_ACL, db.as_bytes(), name.as_bytes(), false).is_some();
+    Ok(Some(
+        (is_infoschema(&db) || access_in(cx.thd, &db).is_some() && may()).into(),
+    ))
+}
+
+fn can_access_column(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([db, name, column]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    let sees = is_infoschema(&db)
+        || access_in(cx.thd, &db).is_some_and(|privilege| {
+            let (ctx, grant) = (&cx.thd.security_ctx, GrantInfo { privilege });
+            let on = ::auth::get_column_grant(ctx, grant, db.as_bytes(), name.as_bytes(), column.as_bytes());
+            on & COL_ACLS != 0
+        });
+    Ok(Some(sees.into()))
+}
+
+fn can_access_routine(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let (Some([db, name, kind, definer]), Some(wants_full)) = (names(cx, args)?, cx.val_int(args[4])?) else {
+        return Ok(None);
+    };
+    if is_infoschema(&db) || db.eq_ignore_ascii_case("sys") {
+        return Ok(Some(1));
+    }
+    let kind = match &kind[..] {
+        "PROCEDURE" => RoutineType::Procedure,
+        _ => RoutineType::Function,
+    };
+    let full = ::auth::has_full_view_routine_access(&cx.thd.security_ctx, db.as_bytes(), &account(&definer));
+    let sees = full
+        || wants_full == 0 && ::auth::has_partial_view_routine_access(cx.thd, db.as_bytes(), name.as_bytes(), kind);
+    Ok(Some(sees.into()))
+}
+
+fn can_access_event(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([db]) = names(cx, args)? else { return Ok(None) };
+    let may = || ::auth::may_access(cx.thd, EVENT_ACL, CheckDb::Name(db.as_bytes()), false).is_some();
+    Ok(Some((is_infoschema(&db) || may()).into()))
+}
+
+/// `acl_can_access_user`
+fn can_access_user(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([user, host]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    let id = AuthId::new(user, host);
+    let (thd, mysql) = (&*cx.thd, CheckDb::Name(b"mysql"));
+    let sees = thd.security_ctx.skip_grants
+        || ::auth::is_priv_user(&thd.security_ctx, &id)
+        || [UPDATE_ACL, SELECT_ACL]
+            .into_iter()
+            .any(|acl| ::auth::may_access(thd, acl, mysql, true).is_some())
+        || thd.security_ctx.check_access(CREATE_USER_ACL)
+            && ::auth::acl_read()
+                .is_some_and(|acl| ::auth::may_operate_with(&thd.security_ctx, &acl, &id, "SYSTEM_USER", false));
+    Ok(Some(sees.into()))
+}
+
+/// The groups that there are: of the system, and of the users
+fn can_access_resource_group(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([name]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    let ctx = &cx.thd.security_ctx;
+    let admin = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("RESOURCE_GROUP_ADMIN");
+    let is_user = !name.eq_ignore_ascii_case("SYS_default");
+    Ok(Some(
+        (admin || is_user && ctx.has_global_grant("RESOURCE_GROUP_USER")).into(),
+    ))
 }
 
 fn null(_: &mut EvalContext, _: Args) -> Val<i64> {
@@ -131,22 +247,79 @@ fn null_text(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
     Ok(None)
 }
 
-fn no_roles(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
-    Ok(Some(b"[]".to_vec()))
+fn roles_json(roles: &[AuthId]) -> Vec<u8> {
+    let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+    let one = |id: &AuthId| {
+        let (user, host) = (text(&id.user), text(&id.host));
+        format!(r#"{{"ROLE_NAME":"{user}","ROLE_HOST":"{host}"}}"#)
+    };
+    let all: Vec<String> = roles.iter().map(one).collect();
+    format!("[{}]", all.join(",")).into_bytes()
+}
+
+fn enabled_roles_json(cx: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    Ok(Some(roles_json(&cx.thd.security_ctx.active_roles)))
+}
+
+fn mandatory_roles() -> Vec<AuthId> {
+    ::auth::acl_read().map_or(Vec::new(), |acl| acl.mandatory_roles())
+}
+
+fn mandatory_roles_json(_: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    Ok(Some(roles_json(&mandatory_roles())))
+}
+
+/// `calculate_graphml`
+fn roles_graphml(cx: &mut EvalContext, _: Args) -> Val<Vec<u8>> {
+    let ctx = &cx.thd.security_ctx;
+    let may = !ctx.skip_grants && (ctx.has_global_grant("ROLE_ADMIN") || ctx.check_access(SUPER_ACL));
+    Ok(Some(match ::auth::acl_read().filter(|_| may) {
+        Some(acl) => ::auth::roles_graphml(&acl),
+        None => br#"<?xml version="1.0" encoding="UTF-8"?><graphml />"#.to_vec(),
+    }))
+}
+
+fn is_enabled_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let Some([user, host]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        cx.thd
+            .security_ctx
+            .active_roles
+            .contains(&AuthId::new(user, host))
+            .into(),
+    ))
+}
+
+fn is_mandatory_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let id = names(cx, args)?;
+    Ok(id.map(|[user, host]| mandatory_roles().contains(&AuthId::new(user, host)).into()))
 }
 
 fn can_access_view(cx: &mut EvalContext, args: Args) -> Val<i64> {
-    let (Some(db), Some(name), Some(_)) = (text(cx, args[0])?, text(cx, args[1])?, text(cx, args[2])?) else {
+    let Some([db, name, definer]) = names(cx, args)? else {
         return Ok(None);
     };
     let Some(options) = properties(cx, args[3])? else {
         return Ok(None);
     };
-    let is_own = db.eq_ignore_ascii_case("information_schema") || db.eq_ignore_ascii_case("sys");
-    if !is_own && options.get_bool("view_valid") == Some(false) {
+    if is_infoschema(&db) || db.eq_ignore_ascii_case("sys") {
+        return Ok(Some(1));
+    }
+    if options.get_bool("view_valid") == Some(false) {
         push_view_warning_or_error(cx, &db, &name);
     }
-    Ok(Some(1))
+    let sees = ::auth::is_priv_user(&cx.thd.security_ctx, &account(&definer))
+        || ::auth::may_access_table(
+            cx.thd,
+            SHOW_VIEW_ACL | SELECT_ACL,
+            db.as_bytes(),
+            name.as_bytes(),
+            false,
+        )
+        .is_some();
+    Ok(Some(sees.into()))
 }
 
 /// `push_view_warning_or_error`: the text of it.
@@ -407,14 +580,25 @@ fn use_terminology_previous(cx: &mut EvalContext, _: Args) -> Val<i64> {
     Ok(Some((1..=2).contains(&version).into()))
 }
 
+/// `get_dd_column_privileges`
 fn column_privileges(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
-    let is_own = text(cx, args[0])?.is_some_and(|db| db.eq_ignore_ascii_case("information_schema"));
-    let all: &[u8] = if is_own {
-        b"select"
-    } else {
-        b"select,insert,update,references"
+    let Some([db, table, column]) = names(cx, args)? else {
+        return Ok(Some(Vec::new()));
     };
-    Ok(Some(all.to_vec()))
+    if is_infoschema(&db) {
+        return Ok(Some(b"select".to_vec()));
+    }
+    let (ctx, db, table) = (&cx.thd.security_ctx, db.as_bytes(), table.as_bytes());
+    let grant = ::auth::fill_effective_table_privileges(ctx, db, table);
+    let rights = ::auth::get_column_grant(ctx, grant, db, table, column.as_bytes()) & COL_ACLS;
+    let all = [
+        (SELECT_ACL, "select"),
+        (INSERT_ACL, "insert"),
+        (UPDATE_ACL, "update"),
+        (REFERENCES_ACL, "references"),
+    ];
+    let has = all.iter().filter(|(acl, _)| rights & acl != 0).map(|(_, name)| *name);
+    Ok(Some(has.collect::<Vec<_>>().join(",").into_bytes()))
 }
 
 fn create_options(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
@@ -709,14 +893,14 @@ const LONG: u32 = 16_777_216 / 3;
 
 /// Those of tablespaces are NULL: no engine tells of one yet (`get_tablespace_statistics`).
 static FUNCTIONS: &[Function] = &[
-    int("can_access_column", true, can_access),
-    int("can_access_database", true, can_access),
-    int("can_access_event", true, can_access),
-    int("can_access_resource_group", true, can_access),
-    int("can_access_routine", true, can_access),
-    int("can_access_table", true, can_access),
-    int("can_access_trigger", true, can_access),
-    int("can_access_user", true, can_access),
+    int("can_access_column", true, can_access_column),
+    int("can_access_database", true, can_access_database),
+    int("can_access_event", true, can_access_event),
+    int("can_access_resource_group", true, can_access_resource_group),
+    int("can_access_routine", true, can_access_routine),
+    int("can_access_table", true, can_access_table),
+    int("can_access_trigger", true, can_access_trigger),
+    int("can_access_user", true, can_access_user),
     int("can_access_view", true, can_access_view),
     string("convert_cpu_id_mask", false, 1024, cpu_id_mask),
     string("convert_interval_to_user_interval", true, 256, user_interval),
@@ -737,16 +921,16 @@ static FUNCTIONS: &[Function] = &[
     int("internal_dd_char_length", true, dd_char_length),
     string("internal_get_comment_or_error", true, 2048, comment_or_error),
     string("internal_get_dd_column_extra", false, 256, column_extra),
-    string("internal_get_enabled_role_json", true, LONG, no_roles),
+    string("internal_get_enabled_role_json", true, LONG, enabled_roles_json),
     string("internal_get_hostname", true, 256, hostname),
-    string("internal_get_mandatory_roles_json", true, LONG, no_roles),
+    string("internal_get_mandatory_roles_json", true, LONG, mandatory_roles_json),
     string("internal_get_partition_nodegroup", true, 256, partition_nodegroup),
     string("internal_get_username", true, 97, username),
     int("internal_get_view_warning_or_error", true, get_view_warning_or_error),
     int("internal_index_column_cardinality", true, index_column_cardinality),
     int("internal_index_length", true, index_length),
-    int("internal_is_enabled_role", true, zero),
-    int("internal_is_mandatory_role", true, zero),
+    int("internal_is_enabled_role", true, is_enabled_role),
+    int("internal_is_mandatory_role", true, is_mandatory_role),
     int("internal_keys_disabled", false, keys_disabled),
     int("internal_max_data_length", true, max_data_length),
     int("internal_table_rows", true, table_rows),
@@ -767,6 +951,7 @@ static FUNCTIONS: &[Function] = &[
     int("internal_tablespace_version", true, null),
     time("internal_update_time", update_time),
     int("internal_use_terminology_previous", false, use_terminology_previous),
+    string("roles_graphml", true, LONG, roles_graphml),
     int("is_visible_dd_object", true, is_visible_dd_object),
     string("remove_dd_property_key", true, LONG, remove_property_key),
 ];

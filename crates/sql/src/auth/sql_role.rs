@@ -47,16 +47,19 @@ fn modify_default_role(
     })
 }
 
-/// `has_grant_role_privilege`: may give these roles away.
-fn check_grant_role_privilege(thd: &mut Thd, roles: &[AuthId]) -> Result<(), Reported> {
+/// `has_grant_role_privilege`: may give these roles away. It reads the accounts: asked before `with_grant_tables`, which holds them for writing.
+pub fn has_grant_role_privilege(thd: &Thd, roles: &[AuthId]) -> bool {
     let ctx = &thd.security_ctx;
     let own = ctx.priv_id();
-    let may = ctx.check_access(SUPER_ACL)
+    ctx.check_access(SUPER_ACL)
         || ctx.has_global_grant("ROLE_ADMIN")
         || roles.iter().all(|role| {
             ctx.has_with_admin_acl(role)
                 || acl_read().is_some_and(|acl| acl.roles.of(&own).any(|(r, with_admin)| r == role && with_admin))
-        });
+        })
+}
+
+fn check_grant_role_privilege(thd: &mut Thd, may: bool) -> Result<(), Reported> {
     if may {
         return Ok(());
     }
@@ -72,7 +75,8 @@ fn unknown(thd: &mut Thd, id: &AuthId) -> Reported {
 
 /// `mysql_grant_role`
 pub fn grant_roles(thd: &mut Thd, roles: &[AuthId], users: &[AuthId], with_admin: bool) -> Result<(), Reported> {
-    check_grant_role_privilege(thd, roles)?;
+    let may = has_grant_role_privilege(thd, roles);
+    check_grant_role_privilege(thd, may)?;
     with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, users)?;
         for user in users {
@@ -108,7 +112,8 @@ pub fn grant_roles(thd: &mut Thd, roles: &[AuthId], users: &[AuthId], with_admin
 
 /// `mysql_revoke_role`
 pub fn revoke_roles(thd: &mut Thd, roles: &[AuthId], users: &[AuthId], options: RevokeOptions) -> Result<(), Reported> {
-    check_grant_role_privilege(thd, roles)?;
+    let may = has_grant_role_privilege(thd, roles);
+    check_grant_role_privilege(thd, may)?;
     with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, users)?;
         let mandatory = acl.mandatory_roles();
@@ -172,9 +177,9 @@ pub fn default_roles_of_new_user(
     tables: &mut GrantTables,
     acl: &mut AclCaches,
     user: &AuthId,
-    roles: &[LexUser],
+    roles: &[AuthId],
+    may_grant: bool,
 ) -> Result<(), Reported> {
-    let roles: Vec<_> = roles.iter().map(|role| account_of(thd, role)).collect();
     if user.user.is_empty() {
         return Err(thd.my_error(ER_CANNOT_GRANT_ROLES_TO_ANONYMOUS_USER, &[]));
     }
@@ -183,8 +188,8 @@ pub fn default_roles_of_new_user(
         let args = [(&names[0]).into(), (&names[1]).into()];
         return Err(thd.my_error(ER_FAILED_ROLE_GRANT, &args));
     }
-    check_grant_role_privilege(thd, &roles)?;
-    for role in &roles {
+    check_grant_role_privilege(thd, may_grant)?;
+    for role in roles {
         can_operate_with(thd, acl, role, "SYSTEM_USER", false)?;
         if acl.is_granted_role(user, role) {
             continue;
@@ -195,7 +200,7 @@ pub fn default_roles_of_new_user(
         acl.grant_role(role, user, false);
         modify_role_edge(thd, tables, role, user, Some(false))?;
     }
-    set_default_roles(thd, tables, acl, user, roles)
+    set_default_roles(thd, tables, acl, user, roles.to_vec())
 }
 
 /// `mysql_alter_or_clear_default_roles`

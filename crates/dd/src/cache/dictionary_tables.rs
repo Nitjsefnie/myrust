@@ -61,6 +61,18 @@ fn table_entry(e: &mut EntryRow, x: &mut Exchange) {
     x.rest();
 }
 
+fn definer(definer: &mut String, x: &mut Exchange) {
+    x.seek("definer");
+    x.text("definer", definer);
+    x.rest();
+}
+
+fn view_definer(definer: &mut String, x: &mut Exchange) {
+    x.seek("view_definer");
+    x.text_or_null("view_definer", definer);
+    x.rest();
+}
+
 #[derive(Default)]
 struct EntryRow {
     id: ObjectId,
@@ -556,6 +568,22 @@ impl StorageAdapter for Arc<DictionaryTables> {
             Ok(())
         })?;
         Ok(entries)
+    }
+
+    fn is_user_definer(&self, of: &str) -> Result<[bool; 4], StorageError> {
+        self.with_tables(ExternalLock::Read, |o| {
+            let mut found = [false; 4];
+            let tables = [
+                ("events", definer as fn(&mut String, &mut Exchange)),
+                ("tables", view_definer),
+                ("routines", definer),
+                ("triggers", definer),
+            ];
+            for (found, (table, row)) in found.iter_mut().zip(tables) {
+                *found = o.scan(table, row)?.iter().any(|d| d == of);
+            }
+            Ok(found)
+        })
     }
 
     fn read(&self, kind: Kind, id: ObjectId) -> Result<Object, StorageError> {

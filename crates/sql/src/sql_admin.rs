@@ -5,6 +5,7 @@
 //!
 //! Left out: histograms, partitions.
 
+use crate::auth::precheck::check_table;
 use crate::handler::{open_as, table_storage_engine};
 use crate::lock::lock_table_names;
 use crate::lock_tables;
@@ -14,7 +15,7 @@ use crate::sql_parse::{Command, command_of};
 use crate::sql_show::{append_identifier, empty_string};
 use crate::table::{TableName, table_name};
 use crate::transaction::*;
-use crate::{sql_cmd_ddl, sql_select};
+use crate::{sql_select, sql_table};
 use ::auth::check_table_access;
 use dd::DictionaryClient;
 use dd::sdi::MYSQL_VERSION_ID;
@@ -112,6 +113,10 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
     let (operation, tables) = match statement {
         Statement::AnalyzeTable { tables, histogram, .. } => {
             if !matches!(*histogram, Histogram::None) {
+                let want = SELECT_ACL | INSERT_ACL;
+                tables
+                    .iter()
+                    .try_for_each(|table| check_table(command.thd, want, table, false))?;
                 return Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["histograms".into()]));
             }
             (Analyze, all(tables, MiFlags::default()))
@@ -586,7 +591,11 @@ impl Admin<'_> {
         text.extend(b" FORCE");
         let options = query::parser_options(thd)?;
         let (parsed, _) = query::parse_sql(thd, &text, &options)?;
-        let altered = sql_cmd_ddl::execute(thd, &text, parsed.statement);
+        // Who may OPTIMIZE needs no right to alter the table.
+        let altered = match parsed.statement {
+            Statement::AlterTable(alter) => sql_table::alter_table(thd, &text, *alter),
+            _ => unreachable!("the text is one"),
+        };
         self.end_transaction(altered.is_ok());
         altered?;
         // The answer is this statement's.

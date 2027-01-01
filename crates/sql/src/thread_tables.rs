@@ -3,6 +3,8 @@
 
 //! The tables of a statement: all opened before it is resolved, locked before it runs, and given back after it.
 
+use crate::auth::precheck;
+use crate::lock::check_readonly;
 use crate::lock_tables;
 use crate::prelocking::{self, Prelocked};
 use crate::sql_base::{OpenedTable, TemporaryTables, close_table, find_temporary_table, open_base_table, open_table};
@@ -20,7 +22,7 @@ use errors::{
 use handler::{ExternalLock, MdlType, Table, TableCategory, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
 use query::{Lex, Resolver, TableRef, view_error_handler};
-use session::{Reported, Slot, Sqlcom, Thd};
+use session::{GLOBAL, Reported, Slot, Sqlcom, Thd};
 
 /// The base tables that the statement names, in its order.
 fn base_tables(lex: &Lex) -> Vec<TableId> {
@@ -53,9 +55,38 @@ fn open_table_of_view(
     open_base_table(thd, name, mdl_type)
 }
 
+/// `deny_updates_if_read_only_option`: a statement that may change a table is refused, whether it would change a row or not.
+fn deny_updates_if_read_only(r: &mut Resolver) -> Result<(), Reported> {
+    use Sqlcom::{Delete, DeleteMulti, Insert, InsertSelect, Load, Replace, ReplaceSelect, Update};
+    let changes = [
+        Insert,
+        InsertSelect,
+        Replace,
+        ReplaceSelect,
+        Update,
+        Delete,
+        DeleteMulti,
+        Load,
+    ];
+    if !GLOBAL.read_only.get() || !changes.contains(&r.lex.sql_command) {
+        return Ok(());
+    }
+    for t in r.lex.query_tables.clone() {
+        let text = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+        let (db, name) = (text(&r.lex[t].db), text(&r.lex[t].table_name));
+        let is_written = r.lex[t].lock_type >= ThrLockType::WriteAllowWrite;
+        if is_written && find_temporary_table(r.thd, &db, &name).is_none() {
+            check_readonly(r.thd)?;
+        }
+    }
+    Ok(())
+}
+
 /// `open_tables_for_query`. What is open is in `resolver.tables` also after an error.
 pub fn open_tables(resolver: &mut Resolver) -> Result<(), Reported> {
     check_xa_idle(resolver.thd)?;
+    deny_updates_if_read_only(resolver)?;
+    precheck::check_statement(resolver)?;
     let mut next = 0;
     // A view puts its tables behind it.
     while let Some(&t) = resolver.lex.query_tables.get(next) {
@@ -183,7 +214,10 @@ pub fn open_one(resolver: &mut Resolver, t: TableId) -> Result<(), Reported> {
     };
     match opened? {
         OpenedTable::Table(table) => resolver.tables.tables[t.0 as usize] = Some(table),
-        OpenedTable::View(view) => open_view(resolver, t, &view)?,
+        OpenedTable::View(view) => {
+            open_view(resolver, t, &view)?;
+            precheck::check_view(resolver, t)?;
+        }
     }
     Ok(())
 }

@@ -73,6 +73,7 @@ pub fn configure() {
             &psi::SETUP_OBJECTS_SIZE,
             GLOBAL.performance_schema_setup_objects_size.get(),
         ),
+        (&psi::MAX_THREADS, GLOBAL.performance_schema_max_thread_instances.get()),
     ];
     for (size, value) in sizes {
         // -1: as many as there are
@@ -130,7 +131,10 @@ pub fn configure() {
     register_status("Performance_schema_metric_lost", |_| {
         Value::Uint(psi::classes().metrics_lost as u64)
     });
-    psi::set_thread(Some(psi::new_thread("thread/sql/main", None)));
+    register_status("Performance_schema_thread_instances_lost", |_| {
+        Value::Uint(psi::THREAD_LOST.load(Relaxed))
+    });
+    psi::set_thread(psi::new_thread("thread/sql/main", None));
 }
 
 #[cfg(test)]

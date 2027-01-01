@@ -15,6 +15,7 @@ use item::{CachedValue, EvalContext, Item, ItemId, ItemKind, TableId};
 use parser::{FileType, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable};
 use protocol::Protocol;
 use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver};
+use session::auth_acls::{DELETE_ACL, INSERT_ACL};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
 use session::{CheckFields, Reported, Severity};
 use strings::{CharsetInfo, SqlString};
@@ -52,6 +53,8 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
     }
     r.lex.ignore = tree.on_duplicate == OnDuplicate::IgnoreDup;
     r.lex.replaces = tree.on_duplicate == OnDuplicate::ReplaceDup;
+    r.lex.insert_privilege = INSERT_ACL | if r.lex.replaces { DELETE_ACL } else { 0 };
+    r.lex.is_local_load = tree.is_local_file;
     let block = r.lex.current();
     let mut pc = ParseContext::new(block);
     let lock_type = match tree.lock_type {
