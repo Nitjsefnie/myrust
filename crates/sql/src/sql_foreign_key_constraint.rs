@@ -29,7 +29,7 @@ use std::sync::Arc;
 use strings::Pad;
 
 const FK_MAX_CASCADE_DEPTH: usize = 15;
-const FK_MAX_TABLES_IN_CASCADE_CHAIN: usize = 30;
+const FK_MAX_TABLES_IN_CASCADE_CHAIN: u32 = 30;
 
 /// `enum_fk_dml_type`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +206,7 @@ struct FkTable {
 struct FkTables {
     tables: Vec<FkTable>,
     /// `m_fk_cascade_chain_tables`
-    cascade_chain_tables: usize,
+    cascade_chain_tables: u32,
 }
 
 impl Slot for FkTables {}
@@ -829,12 +829,12 @@ fn check_child_fk_ref(
     }
     let depth = chain.foreign_keys.len();
     let checked = look_for_children(thd, parent, child, fk, dml, (row, parent_key), (key_p, key_c), chain);
-    if !is_self {
-        thd.slot::<FkTables>().cascade_chain_tables -= 1;
-        chain.foreign_keys.truncate(depth - 1);
-    } else {
-        chain.foreign_keys.truncate(depth);
+    // MySQL takes back one for a table that refers to itself, too, which it has not counted: from then on the limit is passed.
+    if chain.foreign_keys.len() > depth || !is_self {
+        let tables = &mut thd.slot::<FkTables>().cascade_chain_tables;
+        *tables = tables.wrapping_sub(1);
     }
+    chain.foreign_keys.truncate(if is_self { depth } else { depth - 1 });
     checked
 }
 
@@ -867,7 +867,7 @@ fn look_for_children(
         return Err(thd.my_error(ER_FK_DEPTH_EXCEEDED, &[(FK_MAX_CASCADE_DEPTH as u64).into()]));
     }
     if thd.slot::<FkTables>().cascade_chain_tables >= FK_MAX_TABLES_IN_CASCADE_CHAIN {
-        let args = [(FK_MAX_TABLES_IN_CASCADE_CHAIN as u64).into()];
+        let args = [u64::from(FK_MAX_TABLES_IN_CASCADE_CHAIN).into()];
         return Err(thd.my_error(ER_FK_MAX_TABLES_IN_CASCADE_CHAIN_EXCEEDED, &args));
     }
     let change = match rule_of(fk, dml) {
