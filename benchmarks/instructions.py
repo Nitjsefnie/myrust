@@ -21,7 +21,6 @@ True
 import argparse
 import concurrent.futures
 import json
-import os
 import pathlib
 import re
 import shutil
@@ -76,6 +75,12 @@ def total(threads):
     return first[0], sum(spent for spent, serves in others if serves)
 
 
+def listens(path):
+    """Whether a server listens on the socket: the file is there from `bind` on, before that. A trial connection would be counted."""
+    lines = [line.split() for line in pathlib.Path("/proc/net/unix").read_text(encoding="utf-8").splitlines()]
+    return any(line[-1] == path and int(line[3], 16) & 0x10000 for line in lines[1:])
+
+
 def count(mysqld, client, ready, statements, kept=None):
     """The instructions, as `total` gives them, of a server that starts on a copy of `ready`, runs the statements for one client and stops."""
     with tempfile.TemporaryDirectory() as work:
@@ -86,7 +91,7 @@ def count(mysqld, client, ready, statements, kept=None):
         with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as server:
             try:
                 deadline = time.monotonic() + 300
-                while not os.path.exists(socket):
+                while not listens(socket):
                     if server.poll() is not None or time.monotonic() > deadline:
                         sys.exit("The server did not start:\n" + pathlib.Path(work, "log").read_text(encoding="utf-8")[-2000:])
                     time.sleep(0.1)
