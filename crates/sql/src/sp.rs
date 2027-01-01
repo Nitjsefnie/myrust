@@ -565,7 +565,7 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         .map(|(c, name)| parameter(c, name))
         .collect();
     for (i, parameter) in parameters.iter_mut().enumerate() {
-        parameter.ordinal_position = i as u32 + (type_ != EnumSpType::Function) as u32;
+        parameter.ordinal_position = i as u32 + 1;
     }
     let language = chistics.language.as_deref().unwrap_or(b"SQL").to_ascii_uppercase();
     let routine = Routine {
