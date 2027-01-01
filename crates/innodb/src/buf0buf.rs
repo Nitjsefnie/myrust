@@ -309,8 +309,12 @@ impl buf_pool_t {
     pub(crate) fn hash_evict(&self, block: &buf_block_t, discard: bool) -> bool {
         let lock = self.hash_lock(block.id());
         lock.x_lock();
-        let mut ok = block.buf_fix_count.load(Acquire) == 0 && block.io_fix.load(Acquire) == BUF_IO_NONE;
-        if ok && block.is_dirty() {
+        let unused = || block.buf_fix_count.load(Acquire) == 0 && block.io_fix.load(Acquire) == BUF_IO_NONE;
+        // Asked again once the page is known to be clean: a writer claims a dirty one without the latch of the hash.
+        let mut ok = unused();
+        let dirty = block.is_dirty();
+        ok = ok && unused();
+        if ok && dirty {
             ok = discard;
             if discard {
                 self.flush_list_remove(block);
