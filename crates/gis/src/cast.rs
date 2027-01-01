@@ -30,7 +30,7 @@ fn ring_of(line: Ring, number: usize, from: GeometryType) -> Result<Ring, CastEr
 
 impl Geometry {
     /// The parts of a collection of any type; `self` if it is none.
-    fn into_parts(self) -> Vec<Geometry> {
+    pub(crate) fn into_parts(self) -> Vec<Geometry> {
         match self {
             Geometry::Multipoint(points) => points.into_iter().map(Geometry::Point).collect(),
             Geometry::Multilinestring(lines) => lines.into_iter().map(Geometry::Linestring).collect(),

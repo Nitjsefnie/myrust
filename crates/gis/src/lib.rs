@@ -9,7 +9,9 @@
 pub mod cast;
 mod geometry;
 pub mod measure;
+mod overlay;
 pub mod relate;
+pub mod set_operation;
 mod side;
 pub mod srs;
 pub mod wkb;
