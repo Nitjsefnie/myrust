@@ -8,7 +8,7 @@
 //! workers tell of a transaction that fails, this thread tells as worker 1. To be replaced when the speed of a replica matters.
 
 use crate::log_event_rows::{RowsApplier, TableMaps};
-use crate::rpl_msr::{Channel, Running};
+use crate::rpl_msr::{Channel, LastError, Running};
 use crate::rpl_rli::{AssignGtids, PkCheck, Until};
 use binlog::binlog_reader::{BinlogFileReader, ReadError};
 use binlog::rpl_gtid_state::{gtid_state, set_gtid_next};
@@ -154,8 +154,6 @@ struct Group {
     gtid: Option<Gtid>,
     /// Where it begins in the relay log
     start: Place,
-    original_commit_timestamp: u64,
-    immediate_commit_timestamp: u64,
 }
 
 pub(crate) struct Applier<'a> {
@@ -336,7 +334,7 @@ impl Applier<'_> {
             match self.apply(&next) {
                 Ok(()) => {}
                 Err(Failed::Error { number, text }) => {
-                    if !self.retry(number, reader) {
+                    if !self.retry(number, &text, reader) {
                         return Err(self.as_worker_error(number, text, &next));
                     }
                     continue;
@@ -348,13 +346,14 @@ impl Applier<'_> {
     }
 
     /// `has_temporary_error`, and the transaction from its start once more
-    fn retry(&mut self, number: u32, reader: &mut Reader) -> bool {
+    fn retry(&mut self, number: u32, text: &[u8], reader: &mut Reader) -> bool {
         let is_temporary = number == ER_LOCK_DEADLOCK || number == ER_LOCK_WAIT_TIMEOUT;
         if !is_temporary || self.retries >= GLOBAL.replica_transaction_retries.get() {
             return false;
         }
         self.cleanup(true);
         self.retries += 1;
+        self.channel.worker.lock().trx.tried_in_vain(number, text, self.retries);
         self.channel.rli.lock().retried_trans += 1;
         reader.go_to(&self.group.start);
         let start = self.group.start.clone();
@@ -381,11 +380,7 @@ impl Applier<'_> {
         let prefix = format!("Worker 1 failed executing transaction '{gtid}' at source log {log}, end_log_pos {pos}");
         let whole = [prefix.as_bytes(), b"; ", &text].concat();
         let mut status = self.channel.worker.lock();
-        status.error = crate::rpl_msr::LastError {
-            number,
-            message: whole,
-            time: my_micro_time(),
-        };
+        status.error = LastError::new(number, &whole);
         let text = format!(
             "Coordinator stopped because there were error(s) in the worker(s). The most recent failure being: {prefix}. See error log and/or \
              performance_schema.replication_applier_status_by_worker table for more details about this failure or others, if any."
@@ -632,8 +627,6 @@ impl Applier<'_> {
             open: true,
             gtid: event.gtid.clone(),
             start,
-            original_commit_timestamp: event.original_commit_timestamp,
-            immediate_commit_timestamp: event.immediate_commit_timestamp,
             ..Group::default()
         };
         if u64::from(header.server_id) == u64::from(GLOBAL.server_id.get())
@@ -649,6 +642,9 @@ impl Applier<'_> {
                 self.group.skip = true;
             }
         }
+        let is_done = |g: &Gtid| gtid_state().executed_gtids.contains_gtid(&g.tsid, g.gno);
+        let skipped = self.group.skip || event.gtid.as_ref().is_some_and(is_done);
+        self.channel.worker.lock().trx.start(event, skipped);
         self.delay(event, header, next)?;
         let spec = match &event.gtid {
             Some(gtid) => {
@@ -659,7 +655,7 @@ impl Applier<'_> {
                         text,
                     });
                 }
-                if gtid_state().executed_gtids.contains_gtid(&gtid.tsid, gtid.gno) {
+                if is_done(gtid) {
                     self.group.skip = true;
                     return Ok(());
                 }
@@ -761,14 +757,8 @@ impl Applier<'_> {
     fn end_group(&mut self, next: &Next, applied: bool) -> Applied {
         self.maps.clear();
         self.retries = 0;
-        let group = std::mem::take(&mut self.group);
-        if applied {
-            self.channel.worker.lock().last_applied = Some((
-                group.gtid.as_ref().map_or("ANONYMOUS".into(), Gtid::to_string),
-                group.original_commit_timestamp,
-                group.immediate_commit_timestamp,
-            ));
-        }
+        self.group = Group::default();
+        self.channel.worker.lock().trx.finish();
         self.thd.variables.original_commit_timestamp = UNDEFINED_COMMIT_TIMESTAMP;
         self.thd.gtid_next = GtidSpecification::default();
         self.thd.set_query(None);

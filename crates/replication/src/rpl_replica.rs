@@ -4,6 +4,7 @@
 
 //! CHANGE REPLICATION SOURCE TO, CHANGE REPLICATION FILTER, START, STOP and RESET REPLICA, SHOW REPLICA STATUS.
 
+use crate::rpl_filter::ConfiguredBy;
 use crate::rpl_mi::{self, MasterInfo};
 use crate::rpl_msr::{self, Channel, GLOBAL_FILTER, LastError, Running};
 use crate::rpl_rli::{self, AssignGtids, PkCheck, RelayLogInfo, Until};
@@ -167,6 +168,7 @@ fn purge_relay_logs(thd: &mut Thd, channel: &Channel, delete_only: bool) -> Resu
     rli.relay_log_name = channel.relay_log.current().map_or(String::new(), |(name, _)| name);
     rli.relay_log_pos = BIN_LOG_HEADER_SIZE;
     rli.init_failed = false;
+    *channel.received.lock() = Default::default();
     Ok(())
 }
 
@@ -577,11 +579,15 @@ fn change_filter(thd: &mut Thd, filters: &[ReplicationFilter], name: Option<&Lex
             return Err(thd.my_error(ER_REPLICA_CHANNEL_SQL_THREAD_MUST_STOP, &args));
         }
     }
+    let by = match name {
+        None => ConfiguredBy::ChangeReplicationFilter,
+        Some(_) => ConfiguredBy::ChangeReplicationFilterForChannel,
+    };
     channels
         .iter()
-        .for_each(|channel| channel.rli.lock().filter.change(filters));
+        .for_each(|channel| channel.rli.lock().filter.change(filters, by));
     if name.is_none() {
-        GLOBAL_FILTER.lock().change(filters);
+        GLOBAL_FILTER.lock().change(filters, by);
     }
     thd.my_ok(0, 0, b"");
     Ok(())
@@ -1111,6 +1117,7 @@ impl sql::rpl_replica::Replication for Statements {
 /// `init_replica`: the channels that the tables know come back, and without `--skip-replica-start` they start.
 pub fn init_replica() {
     let _ = sql::rpl_replica::REPLICATION.set(&Statements);
+    crate::performance_schema::init();
     let _ = item::item_gtid_func::WAIT_FOR_POS.set(|thd, (log, pos), timeout, name| {
         let name = name.map_or(String::new(), |n| String::from_utf8_lossy(n).into_owned());
         let channel = rpl_msr::get(&name)?;

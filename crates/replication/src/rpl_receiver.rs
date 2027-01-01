@@ -789,6 +789,7 @@ impl Receiver<'_> {
                 in_group: false,
                 gtid: gtid.gtid.clone(),
             };
+            self.channel.received.lock().start(gtid, false);
         }
         let ended = ends_transaction(parsed, &mut self.boundary.in_group).unwrap_or(false);
         let log = &self.channel.relay_log;
@@ -818,6 +819,7 @@ impl Receiver<'_> {
         if ended {
             self.boundary.inside = false;
             self.boundary.in_group = false;
+            self.channel.received.lock().finish();
             if let Some(gtid) = self.boundary.gtid.take() {
                 self.channel.rli.lock().retrieved.add_gtid(&gtid.tsid, gtid.gno);
             }

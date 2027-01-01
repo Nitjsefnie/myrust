@@ -7,11 +7,13 @@ use crate::rpl_filter::RplFilter;
 use crate::rpl_mi::MasterInfo;
 use crate::rpl_rli::RelayLogInfo;
 use binlog::relay_log::RelayLog;
+use binlog_event::control_events::GtidEvent;
+use binlog_event::gtid::Gtid;
 use error_log::{ERROR_LEVEL, LogLevel, Logged, WARNING_LEVEL, log_err};
 use errors::ER_RPL_CANT_HAVE_SAME_BASENAME;
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use session::mysqld_options::OPT;
-use session::{GLOBAL, KilledState, ThdShared};
+use session::{GLOBAL, KilledState, ThdShared, my_micro_time};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
@@ -27,6 +29,17 @@ pub struct LastError {
     pub message: Vec<u8>,
     /// Microseconds since 1970
     pub time: u64,
+}
+
+impl LastError {
+    /// One of now; `MAX_SLAVE_ERRMSG` cuts its text.
+    pub fn new(number: u32, message: &[u8]) -> LastError {
+        LastError {
+            number,
+            message: message[..message.len().min(1023)].to_vec(),
+            time: my_micro_time(),
+        }
+    }
 }
 
 /// `slave_running`: 0, `MYSQL_SLAVE_RUN_NOT_CONNECT`, `MYSQL_SLAVE_RUN_CONNECT`
@@ -138,12 +151,66 @@ fn wake(thd: &ThdShared) {
     }
 }
 
-/// What `performance_schema.replication_applier_status_by_worker` tells of the last transactions
+/// `Trx_monitoring_info`; times are microseconds since 1970
+#[derive(Clone, Debug, Default)]
+pub struct Trx {
+    /// Or `ANONYMOUS`
+    pub gtid: String,
+    pub original_commit: u64,
+    pub immediate_commit: u64,
+    pub start: u64,
+    pub end: u64,
+    skipped: bool,
+    /// `last_transient_error`, and how often it was tried again
+    pub transient: LastError,
+    pub retries: u64,
+}
+
+/// `Gtid_monitoring_info`: the transaction that a thread has in hand, and the one before
+#[derive(Clone, Debug, Default)]
+pub struct Monitoring {
+    pub processing: Option<Trx>,
+    pub last: Option<Trx>,
+}
+
+impl Monitoring {
+    pub fn start(&mut self, event: &GtidEvent, skipped: bool) {
+        let gtid = event.gtid.as_ref().map_or("ANONYMOUS".into(), Gtid::to_string);
+        if let Some(again) = self.processing.as_mut().filter(|t| t.retries > 0 && t.gtid == gtid) {
+            again.skipped = skipped;
+            return;
+        }
+        self.processing = Some(Trx {
+            gtid,
+            original_commit: event.original_commit_timestamp,
+            immediate_commit: event.immediate_commit_timestamp,
+            start: my_micro_time(),
+            skipped,
+            ..Trx::default()
+        });
+    }
+
+    pub fn finish(&mut self) {
+        if let Some(mut done) = self.processing.take().filter(|t| !t.skipped) {
+            done.end = my_micro_time();
+            self.last = Some(done);
+        }
+    }
+
+    /// `store_transient_error`
+    pub fn tried_in_vain(&mut self, number: u32, message: &[u8], retries: u64) {
+        if let Some(trx) = &mut self.processing {
+            trx.retries = retries;
+            trx.transient = LastError::new(number, message);
+        }
+    }
+}
+
+/// What `performance_schema.replication_applier_status_by_worker` tells
 #[derive(Clone, Debug, Default)]
 pub struct WorkerStatus {
     pub error: LastError,
-    /// The GTID, and when it was committed on the first server and on the source; microseconds since 1970
-    pub last_applied: Option<(String, u64, u64)>,
+    pub trx: Monitoring,
 }
 
 /// `Master_info` with its `Relay_log_info`. Where two locks are taken: the relay log's first, then `mi`, then `rli`.
@@ -159,6 +226,8 @@ pub struct Channel {
     pub io: Runner,
     pub sql: Runner,
     pub worker: Mutex<WorkerStatus>,
+    /// What the receiver has in hand
+    pub received: Mutex<Monitoring>,
 }
 
 /// The channels by name; the one without a name is always there.
@@ -243,10 +312,7 @@ impl Channel {
     pub fn new(name: &str) -> Channel {
         let (base, index) = relay_log_names(name);
         let mut rli = RelayLogInfo::new();
-        rli.filter = RplFilter::from_options(Some(name).filter(|n| !n.is_empty()));
-        if name.is_empty() {
-            rli.filter = RplFilter::default();
-        }
+        rli.filter = RplFilter::from_options(Some(name));
         rli.filter.copy_global(&GLOBAL_FILTER.lock());
         Channel {
             name: name.to_owned(),
@@ -258,6 +324,7 @@ impl Channel {
             io: Runner::default(),
             sql: Runner::default(),
             worker: Mutex::default(),
+            received: Mutex::default(),
         }
     }
 
@@ -274,11 +341,7 @@ impl Channel {
     pub fn report_error(&self, io: bool, number: u32, message: &[u8]) {
         let text = String::from_utf8_lossy(message).into_owned();
         let (runner, name) = if io { (&self.io, "I/O") } else { (&self.sql, "SQL") };
-        *runner.error.lock() = LastError {
-            number,
-            message: message[..message.len().min(1023)].to_vec(),
-            time: session::my_micro_time(),
-        };
+        *runner.error.lock() = LastError::new(number, message);
         self.log(ERROR_LEVEL, name, &text, number);
     }
 

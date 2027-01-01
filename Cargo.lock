@@ -692,6 +692,7 @@ dependencies = [
  "mysys",
  "parking_lot",
  "parser",
+ "perfschema",
  "protocol",
  "psi",
  "session",

@@ -3,8 +3,8 @@
 
 //! The tables of `performance_schema` about channels.
 
-use crate::rpl_filter::RplFilter;
-use crate::rpl_msr::{self, Channel, GLOBAL_FILTER, LastError, Runner, Running};
+use crate::rpl_filter::{REWRITE_DB, RplFilter, Statistics};
+use crate::rpl_msr::{self, Channel, GLOBAL_FILTER, LastError, Monitoring, Runner, Running, Trx};
 use crate::rpl_rli::{AssignGtids, PkCheck};
 use perfschema::computed::{Row, StateTable, Value, register, text};
 use session::stages::stage_sql_thd_waiting_until_delay;
@@ -42,7 +42,23 @@ fn one(b: bool) -> Value {
     text(if b { "1" } else { "0" })
 }
 
-const NEVER: Value = Value::Micros(0);
+/// A transaction, the one before (`ended`) or the one in hand
+fn transaction(trx: Option<&Trx>, ended: bool) -> Vec<Value> {
+    let none = Trx::default();
+    let trx = trx.unwrap_or(&none);
+    let times = [trx.original_commit, trx.immediate_commit, trx.start, trx.end];
+    let times = &times[..if ended { 4 } else { 3 }];
+    let times = times.iter().map(|t| Value::Micros(*t));
+    std::iter::once(text(&trx.gtid)).chain(times).collect()
+}
+
+fn monitoring(m: &Monitoring) -> Vec<Value> {
+    [
+        transaction(m.last.as_ref(), true),
+        transaction(m.processing.as_ref(), false),
+    ]
+    .concat()
+}
 
 /// Number, message and time of an error
 fn error(e: &LastError) -> [Value; 3] {
@@ -52,7 +68,7 @@ fn error(e: &LastError) -> [Value; 3] {
 /// `THREAD_ID` of a thread that runs
 fn thread_id(runner: &Runner) -> Value {
     let run = runner.lock();
-    let id = run.thd.as_ref().and_then(|thd| psi::find_thread(thd.thread_id.into()));
+    let id = run.thd.as_ref().and_then(|thd| psi::find_session(thd.thread_id.into()));
     id.map_or(Value::Null, |thread| Value::Uint(thread.internal_id()))
 }
 
@@ -111,12 +127,7 @@ fn connection_status(_: &mut Thd) -> Result<Vec<Row>, Reported> {
             text(channel.rli.lock().retrieved.to_string()),
         ];
         row.extend(error(&channel.io.error.lock()));
-        let received = channel.received.lock();
-        for (transaction, ended) in [(&received.last_queued, true), (&received.queueing, false)] {
-            let (gtid, times) = transaction.as_ref().map_or((String::new(), [0; 4]), |t| (t.gtid.clone(), t.times()));
-            row.push(text(gtid));
-            row.extend(times[..if ended { 4 } else { 3 }].iter().map(|t| Value::Micros(*t)));
-        }
+        row.extend(monitoring(&channel.received.lock()));
         row
     };
     Ok(channels().map(row).collect())
@@ -177,12 +188,7 @@ fn by_coordinator(_: &mut Thd) -> Result<Vec<Row>, Reported> {
     let row = |channel: Arc<Channel>| {
         let mut row = vec![text(&channel.name), thread_id(&channel.sql), on(&channel.sql)];
         row.extend(error(&channel.sql.error.lock()));
-        let worker = channel.worker.lock();
-        for (transaction, ended) in [(&worker.last, true), (&worker.current, false)] {
-            let (gtid, times) = transaction.as_ref().map_or((String::new(), [0; 4]), |t| (t.gtid.clone(), t.times()));
-            row.push(text(gtid));
-            row.extend(times[..if ended { 4 } else { 3 }].iter().map(|t| Value::Micros(*t)));
-        }
+        row.extend(monitoring(&channel.worker.lock().trx));
         row
     };
     Ok(channels().map(row).collect())
@@ -194,7 +200,11 @@ fn by_worker(_: &mut Thd) -> Result<Vec<Row>, Reported> {
     for channel in channels() {
         let workers = channel.rli.lock().number_of_workers.max(1);
         for id in 1..=workers {
-            let worker = if id == 1 { channel.worker.lock().clone() } else { Default::default() };
+            let worker = if id == 1 {
+                channel.worker.lock().clone()
+            } else {
+                Default::default()
+            };
             let mut row = vec![
                 text(&channel.name),
                 Value::Uint(id.into()),
@@ -202,15 +212,13 @@ fn by_worker(_: &mut Thd) -> Result<Vec<Row>, Reported> {
                 on(&channel.sql),
             ];
             row.extend(error(&worker.error));
-            for (transaction, ended) in [(&worker.last, true), (&worker.current, false)] {
-                let (gtid, times) =
-                    transaction.as_ref().map_or((String::new(), [0; 4]), |t| (t.gtid.clone(), t.times()));
-                row.push(text(gtid));
-                row.extend(times[..if ended { 4 } else { 3 }].iter().map(|t| Value::Micros(*t)));
-            }
-            for retries in [worker.last.as_ref(), worker.current.as_ref()] {
-                let retries = retries.map_or(0, |t| t.retries);
-                row.extend([Value::Uint(retries), Value::Int(0), text(""), NEVER]);
+            row.extend(monitoring(&worker.trx));
+            for trx in [&worker.trx.last, &worker.trx.processing] {
+                let (retries, e) = trx
+                    .as_ref()
+                    .map_or_else(Default::default, |t| (t.retries, t.transient.clone()));
+                row.push(Value::Uint(retries));
+                row.extend(error(&e));
             }
             rows.push(row);
         }
@@ -219,34 +227,39 @@ fn by_worker(_: &mut Thd) -> Result<Vec<Row>, Reported> {
 }
 
 /// The rules of a filter by the names that SHOW REPLICA STATUS has for them
-fn rules(f: &RplFilter) -> Vec<(&'static str, Vec<u8>)> {
-    let lists = [
-        ("REPLICATE_DO_DB", &f.do_db),
-        ("REPLICATE_IGNORE_DB", &f.ignore_db),
-        ("REPLICATE_DO_TABLE", &f.do_table),
-        ("REPLICATE_IGNORE_TABLE", &f.ignore_table),
-        ("REPLICATE_WILD_DO_TABLE", &f.wild_do_table),
-        ("REPLICATE_WILD_IGNORE_TABLE", &f.wild_ignore_table),
+fn rules(f: &RplFilter) -> impl Iterator<Item = (&'static str, Vec<u8>, &Statistics)> {
+    const NAMES: [&str; 7] = [
+        "REPLICATE_DO_DB",
+        "REPLICATE_IGNORE_DB",
+        "REPLICATE_DO_TABLE",
+        "REPLICATE_IGNORE_TABLE",
+        "REPLICATE_WILD_DO_TABLE",
+        "REPLICATE_WILD_IGNORE_TABLE",
+        "REPLICATE_REWRITE_DB",
     ];
-    let lists = lists.into_iter().map(|(name, list)| (name, list.join(&b',')));
-    lists
-        .chain([("REPLICATE_REWRITE_DB", f.rewrite_text())])
-        .filter(|(_, rule)| !rule.is_empty())
-        .collect()
+    let given = f.statistics.iter().enumerate().filter(|(_, s)| s.active_since > 0);
+    given.map(|(i, statistics)| {
+        let rule = if i == REWRITE_DB {
+            f.rewrite_text()
+        } else {
+            f.list(i).join(&b',')
+        };
+        (NAMES[i], rule, statistics)
+    })
 }
 
 fn filters(_: &mut Thd) -> Result<Vec<Row>, Reported> {
     let mut rows = Vec::new();
     for channel in channels() {
         let rli = channel.rli.lock();
-        for (name, rule) in rules(&rli.filter) {
+        for (name, rule, statistics) in rules(&rli.filter) {
             rows.push(vec![
                 text(&channel.name),
                 text(name),
                 text(rule),
-                text(rli.filter.configured_by.name()),
-                Value::Micros(rli.filter.active_since),
-                Value::Uint(rli.filter.counter),
+                text(statistics.configured_by.name()),
+                Value::Micros(statistics.active_since),
+                Value::Uint(statistics.counter()),
             ]);
         }
     }
@@ -255,13 +268,13 @@ fn filters(_: &mut Thd) -> Result<Vec<Row>, Reported> {
 
 fn global_filters(_: &mut Thd) -> Result<Vec<Row>, Reported> {
     let filter = GLOBAL_FILTER.lock();
-    let row = |(name, rule)| {
+    let row = |(name, rule, statistics): (_, _, &Statistics)| {
         vec![
             text(name),
             text(rule),
-            text(filter.configured_by.name()),
-            Value::Micros(filter.active_since),
+            text(statistics.configured_by.name()),
+            Value::Micros(statistics.active_since),
         ]
     };
-    Ok(rules(&filter).into_iter().map(row).collect())
+    Ok(rules(&filter).map(row).collect())
 }

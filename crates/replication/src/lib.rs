@@ -8,6 +8,7 @@
 //! second ([`rpl_applier`]) does it here.
 
 mod log_event_rows;
+mod performance_schema;
 mod rpl_applier;
 mod rpl_binlog_sender;
 mod rpl_filter;
