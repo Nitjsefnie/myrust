@@ -93,13 +93,14 @@ jobs:
           fi
 
       # Not Nitjsefnie-Actions/freshness: it takes the files to compare from the branch's required checks, and there are none.
+      # The records that the ratchets commit to .github/*.json define no check.
       - name: The head carries main's commits that define the checks
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           MYRUST_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          missing="$(git log --full-history --format='%h %s' "$MYRUST_HEAD..origin/main" -- .github \
+          missing="$(git log --full-history --format='%h %s' "$MYRUST_HEAD..origin/main" -- .github ':(exclude).github/*.json' \
             requirements-lint.txt requirements-test.txt setup.cfg .pylintrc pyrightconfig.json rust-toolchain.toml rustfmt.toml)"
           if [ -n "$missing" ]; then
             printf 'Rebase onto main: this head lacks commits that define its checks.\n%s\n' "$missing"
