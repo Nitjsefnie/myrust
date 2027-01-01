@@ -1029,3 +1029,30 @@
 4: ALTER USER pw_require IDENTIFIED BY 'd'	OK 0 0 0 ''
 4: SELECT CURRENT_USER()	('pw_granted@%')
 1: DROP USER pw_self, pw_other, pw_require, pw_granted	OK 0 0 0 ''
+== rows are added to a CSV table that others read
+1: CREATE TABLE c (a INT NOT NULL) ENGINE = CSV	OK 0 0 0 ''
+1: INSERT INTO c VALUES (1)	OK 1 0 0 ''
+1: LOCK TABLES c READ LOCAL	OK 0 0 0 ''
+2: INSERT INTO c VALUES (2)	OK 1 0 0 ''
+2: SELECT * FROM c	('1')('2')
+1: SELECT * FROM c	('1')
+2> DELETE FROM c WHERE a = 1	waits
+1: UNLOCK TABLES	OK 0 0 0 ''
+2<	OK 1 0 0 ''
+1: SELECT * FROM c	('2')
+1: LOCK TABLES c READ	OK 0 0 0 ''
+2> INSERT INTO c VALUES (3)	waits
+1: SELECT * FROM c	('2')
+1: UNLOCK TABLES	OK 0 0 0 ''
+2<	OK 1 0 0 ''
+1: LOCK TABLES c WRITE	OK 0 0 0 ''
+1: INSERT INTO c VALUES (4)	OK 1 0 0 ''
+1: UPDATE c SET a = 5 WHERE a = 2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: INSERT INTO c VALUES (6)	OK 1 0 0 ''
+1: SELECT * FROM c	('5')('3')('4')('6')
+1: UNLOCK TABLES	OK 0 0 0 ''
+2: SELECT * FROM c	('5')('3')('4')('6')
+2: TRUNCATE TABLE c	OK 0 0 0 ''
+2: INSERT INTO c VALUES (7)	OK 1 0 0 ''
+1: SELECT * FROM c	('7')
+1: DROP TABLE c	OK 0 0 0 ''

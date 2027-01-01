@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 use strings::SqlString;
 
@@ -27,14 +28,34 @@ const CSM_EXT: &str = ".CSM";
 struct TinaShare {
     name: String,
     lock: Arc<ThrLock>,
+    /// How far the file has whole rows that others may read.
+    saved_data_file_length: Arc<AtomicU64>,
     state: Mutex<State>,
+}
+
+/// `tina_get_status` and the like: rows are added while others read, who see the file as long as it was when they got the lock.
+#[derive(Debug)]
+struct TinaStatus(Arc<AtomicU64>);
+
+impl ThrLockStatus for TinaStatus {
+    fn check_status(&self) -> bool {
+        false
+    }
+
+    fn get_status(&self) -> LockedStatus {
+        Arc::new(AtomicU64::new(self.0.load(Relaxed)))
+    }
+
+    fn update_status(&self, status: &LockedStatus) {
+        if let Some(length) = status.downcast_ref::<AtomicU64>() {
+            self.0.store(length.load(Relaxed), Relaxed);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 struct State {
     use_count: u32,
-    /// How far the file has whole rows; what a writer adds counts at once, since nobody reads while they write.
-    saved_data_file_length: u64,
     rows_recorded: u64,
     crashed: bool,
     meta_file: Option<File>,
@@ -85,16 +106,18 @@ impl TinaShare {
             share.state.lock().use_count += 1;
             return Ok(share.clone());
         }
+        let length = Arc::new(AtomicU64::new(0));
         let share = TinaShare {
             name: name.to_owned(),
-            lock: ThrLock::new(),
+            lock: ThrLock::with_status(Box::new(TinaStatus(length.clone()))),
+            saved_data_file_length: length,
             state: Mutex::default(),
         };
         let data = std::fs::metadata(share.path(CSV_EXT)).map_err(|_| HaError::OUT_OF_MEM)?;
+        share.saved_data_file_length.store(data.len(), Relaxed);
         {
             let mut state = share.state.lock();
             state.use_count = 1;
-            state.saved_data_file_length = data.len();
             state.meta_file = share.open_meta_file();
             match state.meta_file.as_ref().and_then(read_meta_file) {
                 Some(rows) => state.rows_recorded = rows,
@@ -235,7 +258,7 @@ struct Open {
     lock: ThrLockData,
     data_file: File,
     data_file_version: u32,
-    /// `local_saved_data_file_length`: how far this statement reads.
+    /// How far this statement reads.
     file_length: u64,
     current_position: u64,
     next_position: u64,
@@ -249,6 +272,12 @@ struct Open {
 }
 
 impl Open {
+    /// `local_saved_data_file_length`: how far the file has whole rows for who holds the lock; without one, for all.
+    fn local_length(&self) -> &AtomicU64 {
+        let own = self.lock.status.as_ref().and_then(|status| status.downcast_ref());
+        own.unwrap_or(&self.share.saved_data_file_length)
+    }
+
     /// `encode_quote`
     fn encode_quote(&mut self, cx: &mut HaContext, row: &Record) -> HaResult<Vec<u8>> {
         let mut line = Vec::new();
@@ -417,8 +446,9 @@ impl Open {
         if let Some(meta) = &state.meta_file {
             let _ = write_meta_file(meta, state.rows_recorded, false);
         }
+        drop(state);
         self.file_length = self.temp_file_length;
-        state.saved_data_file_length = self.file_length;
+        self.local_length().store(self.file_length, Relaxed);
         Ok(())
     }
 }
@@ -432,7 +462,7 @@ impl HaTina {
     fn count_rows(&mut self, cx: &mut HaContext) -> (u64, HaError) {
         let mut row = cx.share.new_record();
         let file = self.file();
-        file.file_length = file.share.state.lock().saved_data_file_length;
+        file.file_length = file.share.saved_data_file_length.load(Relaxed);
         (file.current_position, file.next_position) = (0, 0);
         let mut rows = 0;
         loop {
@@ -525,8 +555,9 @@ impl Handler for HaTina {
             let _ = session::io_cache::file_error(cx.thd, errors::EE_WRITE, &share.path(CSV_EXT), &e);
             return Err(HaError(-1));
         }
-        state.saved_data_file_length += line.len() as u64;
         state.rows_recorded += 1;
+        drop(state);
+        file.local_length().fetch_add(line.len() as u64, Relaxed);
         self.stats.records += 1;
         Ok(())
     }
@@ -552,14 +583,11 @@ impl Handler for HaTina {
 
     fn rnd_init(&mut self, _: &mut HaContext, _: bool) -> HaResult<()> {
         let file = self.file();
-        let (crashed, length) = {
-            let state = file.share.state.lock();
-            (state.crashed, state.saved_data_file_length)
-        };
+        let crashed = file.share.state.lock().crashed;
         if crashed || file.init_data_file().is_err() {
             return Err(HaError::CRASHED_ON_USAGE);
         }
-        file.file_length = length;
+        file.file_length = file.local_length().load(Relaxed);
         (file.current_position, file.next_position) = (0, 0);
         file.chain.clear();
         self.stats.records = 0;
@@ -630,7 +658,9 @@ impl Handler for HaTina {
         let mut state = share.state.lock();
         let emptied = state.writer(&share)?.set_len(0);
         self.stats.records = 0;
-        (state.rows_recorded, state.saved_data_file_length, file.file_length) = (0, 0, 0);
+        (state.rows_recorded, file.file_length) = (0, 0);
+        drop(state);
+        file.local_length().store(0, Relaxed);
         emptied.map_err(|e| ha_error(&e))
     }
 
@@ -668,7 +698,7 @@ impl Handler for HaTina {
             let mut state = share.state.lock();
             state.crashed |= !has_meta_file;
             state.meta_file = meta_file;
-            state.saved_data_file_length
+            share.saved_data_file_length.load(Relaxed)
         };
         if !has_meta_file || self.file().init_data_file().is_err() {
             return HaAdmin::Failed;
