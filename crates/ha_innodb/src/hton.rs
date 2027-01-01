@@ -23,6 +23,7 @@ use innodb::fsp0fsp::fsp_seg_inodes_per_page;
 use innodb::fsp0types::*;
 use innodb::lock0lock::*;
 use innodb::srv0start::*;
+use innodb::trx0purge::purge_sys;
 use innodb::trx0trx::*;
 use innodb::trx0undo::Xid;
 use innodb::univ::*;
@@ -167,7 +168,13 @@ impl InnobaseHton {
 
     /// `innodb_shutdown`
     pub fn shutdown(&self) -> DbResult<()> {
-        self.srv.lock().take().map_or(Ok(()), srv_t::shutdown)
+        let Some(srv) = self.srv.lock().take() else {
+            return Ok(());
+        };
+        if GLOBAL.innodb_fast_shutdown.get() == 0 {
+            purge_sys().purge_all()?;
+        }
+        srv.shutdown()
     }
 
     fn create(thd: &mut Thd, name: &str, share: &TableShare, info: &HaCreateInfo, t: &mut DdTable) -> HaResult<()> {

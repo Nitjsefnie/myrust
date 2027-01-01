@@ -92,8 +92,9 @@ def count(mysqld, client, ready, statements, kept=None):
 def measure(mysqld, client, keep=None):
     with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(2) as pool:
         ready = f"{work}/ready"
-        subprocess.run([mysqld, "--no-defaults", "--initialize-insecure", "--user=root", f"--datadir={ready}", f"--log-error={work}/log"],
-                       check=True)
+        # A slow shutdown leaves no purge behind, which each start would do and count.
+        subprocess.run([mysqld, "--no-defaults", "--initialize-insecure", "--innodb-fast-shutdown=0", "--user=root", f"--datadir={ready}",
+                        f"--log-error={work}/log"], check=True)
         runs = {"start": ["SELECT 1"], "load": LOAD, **{name: LOAD + statements for name, statements in WORKLOADS.items()}}
         waiting = {name: pool.submit(count, mysqld, client, ready, statements, keep and keep / f"callgrind.{name}") for name, statements in runs.items()}
         counts = {name: one.result() for name, one in waiting.items()}

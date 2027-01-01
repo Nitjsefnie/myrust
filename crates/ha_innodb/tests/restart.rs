@@ -116,6 +116,7 @@ fn step(number: &str) {
                 thd,
                 &["insert into a(n) values (1)", "rename table b to c", "truncate table c"],
             );
+            session::GLOBAL.innodb_fast_shutdown.set(0);
         }
         _ => {
             run(thd, &["use test"]);
