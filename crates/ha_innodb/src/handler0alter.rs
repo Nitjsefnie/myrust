@@ -21,7 +21,7 @@ use innodb::dict0boot::*;
 use innodb::dict0crea::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
-use innodb::dict0stats::dict_stats_update;
+use innodb::dict0stats::{dict_stats_update, dict_stats_update_before_ddl};
 use innodb::fsp0types::DICT_SPACE_ID;
 use innodb::row0row::row_init;
 use innodb::univ::*;
@@ -565,6 +565,7 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     }
     check_index_names(thd, new)?;
     let table = open_dict_table(old).map_err(convert_error)?;
+    let _ = dict_stats_update_before_ddl(&table);
     let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
     copy_private(old, new, info);
     // `commit_get_autoinc`: a number that the table has is passed over when it is opened again.

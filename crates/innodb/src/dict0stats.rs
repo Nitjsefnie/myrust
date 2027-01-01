@@ -464,6 +464,16 @@ fn dict_stats_fetch_from_ps(table: &dict_table_t) -> DbResult<bool> {
     Ok(any)
 }
 
+/// What MySQL leaves to its thread: who opens the table after DDL reads no statistics that are out of date.
+pub fn dict_stats_update_before_ddl(table: &Arc<dict_table_t>) -> DbResult<()> {
+    let s = &table.state;
+    let old = s.n_modified.load(Relaxed) > s.n_rows() / 10;
+    match old && is_persistent(table) && is_auto_recalc(table) {
+        true => dict_stats_update(table),
+        false => Ok(()),
+    }
+}
+
 /// `dict_stats_drop_table`, `dict_stats_rename_table`: with `to` the rows get the new name.
 pub fn dict_stats_rename_table(from: &str, to: Option<&str>) -> DbResult<()> {
     let (db, name) = from.split_once('/').unwrap_or(("", from));

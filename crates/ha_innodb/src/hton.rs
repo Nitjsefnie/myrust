@@ -734,6 +734,7 @@ impl Handlerton for InnobaseHton {
             ddl::make_way(thd, &path).map_err(convert_error)?;
             ddl::write_rename_log(thd, &table, &path).map_err(convert_error)?;
         }
+        let _ = dict_stats_update_before_ddl(&table);
         dict_rename_table(&table, &name, &path).map_err(convert_error)?;
         let name = space_name(&path);
         if !table.is_temporary() {
