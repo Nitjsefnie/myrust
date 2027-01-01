@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" font-family="sans-serif" font-size="12" fill="#808080">
+<path d="M48 230.0H740" stroke="#808080" stroke-opacity=".3"/><text x="42" y="230.0" dy="4" text-anchor="end">0%</text>
+<path d="M48 180.0H740" stroke="#808080" stroke-opacity=".3"/><text x="42" y="180.0" dy="4" text-anchor="end">25%</text>
+<path d="M48 130.0H740" stroke="#808080" stroke-opacity=".3"/><text x="42" y="130.0" dy="4" text-anchor="end">50%</text>
+<path d="M48 80.0H740" stroke="#808080" stroke-opacity=".3"/><text x="42" y="80.0" dy="4" text-anchor="end">75%</text>
+<path d="M48 30.0H740" stroke="#808080" stroke-opacity=".3"/><text x="42" y="30.0" dy="4" text-anchor="end">100%</text>
+<polyline fill="none" stroke="#2f81f7" stroke-width="2" points="48.0,200.0"/>
+<circle cx="48.0" cy="200.0" r="3" fill="#2f81f7"/>
+<text x="48" y="16" fill="#2f81f7">all suites</text>
+<polyline fill="none" stroke="#db6d28" stroke-width="2" points="48.0,202.4"/>
+<circle cx="48.0" cy="202.4" r="3" fill="#db6d28"/>
+<text x="158" y="16" fill="#db6d28">suite main</text>
+<text x="48.0" y="252" text-anchor="start">2027-01-01</text>
+</svg>

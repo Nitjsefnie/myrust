@@ -155,8 +155,10 @@ def needs(base, test, variables):
     return next((v for v in variables if re.search(rf"\${v}\b", text)), None)
 
 
-def run(base, out, shard, tests, scored, parallel, memory, timeout):
+def run(base, out, shard, tests, scored, parallel, memory, timeout, minutes):
     results = {}
+    # A test may ask for hours of its own: what has a result by then is kept, and the rest has failed.
+    ends = time.monotonic() + 60 * minutes
     times, good, failed = recorded()
     if not tests:
         passing = {test for test, _ in good}
@@ -173,13 +175,16 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout):
     with open(f"{out}.log", "w", buffering=1) as log:
         # What runs that long writes more than the memory holds, and would begin again on the disk.
         left, on_disk = tests, any(times.get(t, 0) >= LONG for t in tests)
-        while left:
+        while left and time.monotonic() < ends:
             full, unset, before = False, set(), len(results)
             for chosen in selections(left, lists):
+                rest = int(ends - time.monotonic()) // 60
+                if rest < 1:
+                    break
                 p = mtr(base, lists, memory, on_disk, *chosen, "--big-test", "--force", "--max-test-fail=0", "--nounit-tests",
                         # What it keeps of failed tests fills the memory that the servers need.
                         "--max-save-datadir=1", "--max-save-core=0",
-                        f"--parallel={parallel}", f"--testcase-timeout={timeout}", "--suite-timeout=330")
+                        f"--parallel={parallel}", f"--testcase-timeout={timeout}", f"--suite-timeout={rest}")
                 assert p.stdout  # a pipe, as mtr() asks for one
                 start, ended = time.monotonic(), {}
                 for line in p.stdout:
@@ -346,6 +351,7 @@ def main():
     p.add_argument("--parallel", type=int, default=4)
     p.add_argument("--memory", default="12g")
     p.add_argument("--timeout", type=int, default=30, help="minutes for one test")
+    p.add_argument("--minutes", type=int, default=330, help="for the whole run")
     p = sub.add_parser("reference")
     p.add_argument("directory", type=pathlib.Path)
     p = sub.add_parser("record")
@@ -356,7 +362,7 @@ def main():
     if a.command == "prepare":
         prepare(a.base.resolve(), a.mysqld)
     elif a.command == "run":
-        run(a.base.resolve(), a.out, a.shard, a.tests, a.scored, a.parallel, a.memory, a.timeout)
+        run(a.base.resolve(), a.out, a.shard, a.tests, a.scored, a.parallel, a.memory, a.timeout, a.minutes)
     elif a.command == "reference":
         reference(a.directory)
     else:

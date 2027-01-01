@@ -24,6 +24,7 @@ score/*
 !score/*.py
 !score/*.tsv
 !score/passed.txt
+!score/chart.svg
 !score/image/
 !score/image/Dockerfile
 !release-image/

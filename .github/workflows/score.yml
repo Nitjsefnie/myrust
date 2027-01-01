@@ -30,7 +30,7 @@ jobs:
   tests:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +48,7 @@ jobs:
           path: built
       - run: python3 score/score.py prepare "$RUNNER_TEMP/base" --mysqld built/mysqld
       # A test that hangs costs its whole limit, and is tried again.
-      - run: python3 score/score.py run "$RUNNER_TEMP/base" "out/$MYRUST_SHARD.tsv" --scored --shard "$MYRUST_SHARD/20" --timeout 3
+      - run: python3 score/score.py run "$RUNNER_TEMP/base" "out/$MYRUST_SHARD.tsv" --scored --shard "$MYRUST_SHARD/20" --timeout 3 --minutes 45
         env:
           MYRUST_SHARD: ${{ matrix.shard }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
