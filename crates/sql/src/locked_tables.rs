@@ -4,7 +4,7 @@
 //! Tables that the server opens for itself, outside of a query: those of accounts, and one that CHECKSUM TABLE reads.
 
 use crate::mdl::MdlType;
-use crate::sql_base::{OpenedTable, close_table, open_table};
+use crate::sql_base::{OpenedTable, close_table, open_table_with};
 use crate::table::TableName;
 use errors::{ER_LOCK_ABORTED, ER_WRONG_OBJECT};
 use handler::{ExternalLock, Table, ThrLockResult, ThrLockType, thr_multi_lock};
@@ -16,6 +16,16 @@ pub type LockedTables = Vec<Box<Table>>;
 
 /// `open_and_lock_tables` of base tables. One that is missing is an error.
 pub fn open_and_lock_tables(thd: &mut Thd, names: &[TableName], write: bool) -> Result<LockedTables, Reported> {
+    open_and_lock_tables_with(thd, names, write, 0)
+}
+
+/// The same with flags for the engine (`HA_OPEN_FOR_REPAIR`).
+pub fn open_and_lock_tables_with(
+    thd: &mut Thd,
+    names: &[TableName],
+    write: bool,
+    flags: u32,
+) -> Result<LockedTables, Reported> {
     let (mdl_type, lock, how) = match write {
         true => (MdlType::SharedWrite, ThrLockType::Write, ExternalLock::Write),
         false => (MdlType::SharedReadOnly, ThrLockType::Read, ExternalLock::Read),
@@ -23,7 +33,7 @@ pub fn open_and_lock_tables(thd: &mut Thd, names: &[TableName], write: bool) -> 
     let mut tables = Vec::with_capacity(names.len());
     let mut opened = Ok(());
     for name in names {
-        match open_table(thd, name, mdl_type) {
+        match open_table_with(thd, name, mdl_type, flags) {
             Ok(OpenedTable::Table(table)) => tables.push(table),
             Ok(OpenedTable::View(_)) => {
                 let args = [(&name.db).into(), (&name.table_name).into(), "BASE TABLE".into()];

@@ -7,7 +7,7 @@ mod common;
 #[path = "../../handler/tests/common/rows.rs"]
 mod rows;
 
-use handler::ExternalLock;
+use handler::{ExternalLock, HaAdmin, T_EXTEND, Table};
 use myisam::MyisamHton;
 use rows::Case;
 use session::Thd;
@@ -41,9 +41,18 @@ fn crc32(bytes: &[u8]) -> u32 {
     })
 }
 
-/// `M`: the checksums of the files after the table has been closed.
+/// `M`: the checksums of the files after the table has been closed; `N`: again after CHECK TABLE … EXTENDED and OPTIMIZE TABLE.
 fn files(thd: &mut Thd, case: &mut Case, words: &[&str]) -> Option<(String, String)> {
-    let ["M", expected] = words else { return None };
+    let [letter @ ("M" | "N"), expected] = words else {
+        return None;
+    };
+    if *letter == "N" {
+        case.table = Table::open(thd, case.table.share.clone(), 0).unwrap();
+        case.table.ha_external_lock(thd, ExternalLock::Write).unwrap();
+        assert_eq!(case.table.ha_check(thd, T_EXTEND), HaAdmin::Ok);
+        let optimized = optimize(thd, &mut case.table);
+        assert!(matches!(optimized, HaAdmin::Ok | HaAdmin::AlreadyDone));
+    }
     case.table.ha_external_lock(thd, ExternalLock::Unlock).unwrap();
     case.table.file.close().unwrap();
     let path = &case.table.share.normalized_path;
@@ -59,4 +68,9 @@ fn rows_and_files_are_those_of_mysql() {
     std::fs::create_dir_all(&directory).unwrap();
     let engine = std::sync::Arc::new(MyisamHton);
     rows::rows_come_as_from_mysql(include_str!("myisam.tsv"), engine, &directory, files);
+}
+
+fn optimize(thd: &mut Thd, table: &mut Table) -> HaAdmin {
+    let (file, mut cx, _) = table.parts(thd);
+    file.optimize(&mut cx, 0)
 }

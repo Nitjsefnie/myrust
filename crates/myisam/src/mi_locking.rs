@@ -66,7 +66,7 @@ impl MiInfo {
     }
 
     /// The state goes to the file.
-    fn write_state(&mut self) -> HaResult<()> {
+    pub fn write_state(&mut self) -> HaResult<()> {
         let s = self.s.clone();
         let state = &s.state;
         state.process.set(s.this_process);

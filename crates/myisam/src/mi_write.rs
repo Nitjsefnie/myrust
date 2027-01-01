@@ -143,7 +143,7 @@ impl MiInfo {
     }
 
     /// The end of `mi_write` after an error: the keys that were written go again, or the table is broken.
-    fn undo_keys(
+    pub fn undo_keys(
         &mut self,
         s: &MyisamShare,
         buff: &mut [u8],

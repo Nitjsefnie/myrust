@@ -211,6 +211,33 @@ impl MiInfo {
         }
     }
 
+    /// The dynamic rows of `sort_write_record`: behind the last one of a new file, which ends at `filepos`.
+    pub fn append_dynamic_record(&mut self, s: &MyisamShare, record: &Record, filepos: &mut u64) -> HaResult<()> {
+        let mut reclength = self.pack_into_buff(s, record);
+        let mut buff = std::mem::take(&mut self.rec_buff);
+        let (mut from, mut flag) = (REC_BUFF_OFFSET, 0);
+        let mut result = Ok(());
+        while reclength > 0 && result.is_ok() {
+            let length = (reclength + 3 + usize::from(reclength >= 65520 - 3)).max(s.base.min_block_length);
+            let length = length.next_multiple_of(MI_DYN_ALIGN_SIZE).min(MI_MAX_BLOCK_LENGTH);
+            let next = *filepos + length as u64;
+            result = self.write_part_record(
+                s,
+                *filepos,
+                length,
+                next,
+                &mut buff,
+                &mut from,
+                &mut reclength,
+                &mut flag,
+            );
+            *filepos = next;
+            s.state.split.add(1);
+        }
+        self.rec_buff = buff;
+        result
+    }
+
     /// `_mi_find_writepos`: the last hole, or a new block at the end.
     fn find_writepos(&mut self, s: &MyisamShare, reclength: usize) -> HaResult<(u64, usize)> {
         let state = &self.state;

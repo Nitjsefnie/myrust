@@ -5,8 +5,9 @@
 //!
 //! Left out: histograms, partitions, USE_FRM, CACHE INDEX and LOAD INDEX.
 
-use crate::locked_tables::{LockedTables, close_locked_tables, open_and_lock_tables};
-use crate::sql_base::tdc_remove_table;
+use crate::lock::lock_table_names;
+use crate::locked_tables::{LockedTables, close_locked_tables, open_and_lock_tables_with};
+use crate::sql_base::{find_temporary_table, tdc_remove_table};
 use crate::sql_parse::{Command, command_of};
 use crate::sql_show::{append_identifier, empty_string};
 use crate::table::{TableName, table_name};
@@ -15,7 +16,7 @@ use crate::{sql_cmd_ddl, sql_select};
 use ::auth::check_table_access;
 use dd::DictionaryClient;
 use errors::*;
-use handler::{HaAdmin, HaContext, Handler, TmpTableType};
+use handler::{HA_OPEN_FOR_REPAIR, HaAdmin, HaContext, Handler, TmpTableType};
 use parser::{Histogram, Statement, TT_USEFRM, TableIdent};
 use protocol::{Net, Protocol, SEND_EOF, SEND_NUM_ROWS, SendField};
 use session::auth_acls::{INSERT_ACL, SELECT_ACL, TABLE_ACLS};
@@ -125,6 +126,7 @@ fn mysql_admin_table(
             protocol: &mut *protocol,
             table: name.text(),
             operation,
+            messages: Vec::new(),
         };
         admin.one_table(&name, flags)?;
     }
@@ -139,6 +141,8 @@ struct Admin<'a> {
     /// As the first column shows it
     table: String,
     operation: Operation,
+    /// What the engine has to say: a kind and a text.
+    messages: Vec<(&'static str, String)>,
 }
 
 /// `table_not_corrupt_error`
@@ -190,6 +194,9 @@ impl Admin<'_> {
         // What the engine did stays.
         let good = !self.thd.da().is_error();
         self.end_transaction(good);
+        for (kind, text) in std::mem::take(&mut self.messages) {
+            self.row(kind, text.as_bytes())?;
+        }
         // The error of a table is no error of the statement.
         self.thd.da().reset_status();
         self.send_errors()?;
@@ -214,7 +221,14 @@ impl Admin<'_> {
 
     fn open(&mut self, name: &TableName) -> Result<LockedTables, HaAdmin> {
         let write = matches!(self.operation, Optimize | Repair);
-        let opened = open_and_lock_tables(self.thd, std::slice::from_ref(name), write);
+        let is_temporary = find_temporary_table(self.thd, &name.db, &name.table_name).is_some();
+        let names = std::slice::from_ref(name);
+        // The engine may put other files in place: nobody else has the table open then.
+        let alone = match write && !is_temporary {
+            true => lock_table_names(self.thd, names, false, true),
+            false => Ok(()),
+        };
+        let opened = alone.and_then(|()| open_and_lock_tables_with(self.thd, names, write, HA_OPEN_FOR_REPAIR));
         opened.map_err(|_| match self.thd.da().error() {
             Some(e) if !table_not_corrupt_error(e.mysql_errno) => HaAdmin::Corrupt,
             _ => HaAdmin::Failed,
@@ -233,8 +247,9 @@ impl Admin<'_> {
         let is_temporary = table.share.tmp_table != TmpTableType::NoTmpTable;
         let (file, mut cx, _) = table.parts(self.thd);
         let result = self.operation.run(&mut *file, &mut cx, flags);
+        self.messages = std::mem::take(&mut table.state.admin_messages);
         close_locked_tables(self.thd, open);
-        if self.operation != Check && !is_temporary {
+        if (self.operation != Check || result == HaAdmin::Corrupt) && !is_temporary {
             // The next one that opens it learns what has changed.
             tdc_remove_table(&name.db, &name.table_name);
         }

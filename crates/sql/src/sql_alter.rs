@@ -263,6 +263,8 @@ pub enum AlterColumn {
 /// `Alter_info`: columns, keys and checks to make, and what ALTER TABLE does to those there are.
 #[derive(Default)]
 pub struct AlterInfo {
+    /// `ENABLE KEYS`, `DISABLE KEYS`
+    pub keys_onoff: Option<bool>,
     pub create_list: Vec<CreateField>,
     pub key_list: Vec<KeySpec>,
     pub check_constraint_spec_list: Vec<CheckConstraintSpec>,

@@ -9,6 +9,7 @@
 mod ft_update;
 mod ha_myisam;
 mod mf_keycache;
+mod mi_check;
 mod mi_create;
 mod mi_delete;
 mod mi_dynrec;
@@ -26,6 +27,7 @@ mod mi_write;
 mod my_compare;
 mod myisamdef;
 mod rt_index;
+mod sort;
 
 pub use ha_myisam::{HaMyisam, MyisamHton};
 pub use mf_keycache::{KeyCache, KeyCacheStatus, dflt_key_cache, key_cache};

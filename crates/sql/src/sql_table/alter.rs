@@ -13,7 +13,7 @@ use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
 use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_alter::*;
-use crate::sql_base::find_temporary_table;
+use crate::sql_base::{OpenedTable, close_table, find_temporary_table, open_table};
 use crate::sql_data_change::{check_constraints, store_default, update_generated_write_fields};
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
@@ -112,7 +112,10 @@ pub fn alter_table(thd: &mut Thd, text: &[u8], stmt: PtAlterTableStmt) -> Result
                 let def = info.read_field_def(thd, &mut items, &new, change.field_def)?;
                 info.add_field(thd, &mut items, &new, def, Some(&old), after)?;
             }
-            A::EnableKeys(_) => info.flags |= ALTER_KEYS_ONOFF,
+            A::EnableKeys(enable) => {
+                info.flags |= ALTER_KEYS_ONOFF;
+                info.keys_onoff = Some(enable);
+            }
             A::SetDefault { name, expr, .. } => {
                 let change = expr.map_or(AlterColumn::DropDefault, AlterColumn::SetDefault);
                 info.alter_list.push((utf8(&name), change));
@@ -789,6 +792,13 @@ fn mysql_alter_table(
         }
         return Ok(None);
     }
+    if let Some(enable) = alter_info.keys_onoff
+        && alter_info.flags & !ALTER_KEYS_ONOFF == 0
+        && create_info.info.used_fields == 0
+    {
+        alter_table_manage_keys(thd, table, &old, enable)?;
+        return Ok(None);
+    }
     choose_engine_for_alter(thd, &mut create_info, &old_hton)?;
     let hton = create_info.hton().clone();
     let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
@@ -1005,6 +1015,34 @@ fn copy_table(
         return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
     }
     Ok(copied)
+}
+
+/// `alter_table_manage_keys`, and the dictionary learns of it. An engine that always keeps its keys says so in a note.
+fn alter_table_manage_keys(thd: &mut Thd, name: &TableName, old: &Table, enable: bool) -> Result<(), Reported> {
+    let OpenedTable::Table(mut table) = open_table(thd, name, MdlType::SharedRead)? else {
+        unreachable!("the dictionary has a table of this name");
+    };
+    let locked = lock_for_copy(thd, &mut table, ExternalLock::Write);
+    let switched = locked.and_then(
+        |()| match table.ha_switch_indexes(thd, KeySwitch::NonuniqSave, enable) {
+            Err(HaError::WRONG_COMMAND) => {
+                thd.push_warning(session::Severity::Note, ER_ILLEGAL_HA, &[(&name.table_name).into()]);
+                Ok(false)
+            }
+            Err(e) => Err(table.print_error(thd, e)),
+            Ok(()) => Ok(true),
+        },
+    );
+    let _ = table.ha_external_lock(thd, ExternalLock::Unlock);
+    close_table(thd, table);
+    // The next one opens it anew, as after every ALTER TABLE.
+    crate::sql_base::tdc_remove_table(&name.db, &name.table_name);
+    if switched? {
+        let mut new = old.clone();
+        new.options.set_bool("keys_disabled", !enable);
+        DictionaryClient::update(thd, Arc::new(new));
+    }
+    Ok(())
 }
 
 /// A statement begins with the table, which all may read and nobody may change.

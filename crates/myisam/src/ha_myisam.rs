@@ -3,11 +3,12 @@
 
 //! Tables as files of rows (`.MYD`) and of B-trees (`.MYI`), byte for byte as MySQL writes them.
 
+use crate::mi_check::*;
 use crate::mi_create::*;
 use crate::mi_open::*;
 use crate::mi_rkey::IndexCond;
 use crate::myisamdef::*;
-use error_log::{ERROR_LEVEL, log_err};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, WARNING_LEVEL, log_err};
 use errors::HaError;
 use handler::*;
 use session::{GLOBAL, Thd};
@@ -389,6 +390,114 @@ impl HaMyisam {
     }
 }
 
+/// `myisamchk_init` and what each of the statements sets.
+fn check_param(thd: &Thd, testflag: u32) -> MiCheck {
+    MiCheck {
+        testflag,
+        stats_method: thd.variables.myisam_stats_method,
+        sort_buffer_length: thd.variables.myisam_sort_buffer_size,
+        ..MiCheck::default()
+    }
+}
+
+impl HaMyisam {
+    /// `mi_check_print_msg`: the client gets the messages as rows, and as an error where no statement asked for a check.
+    fn tell(cx: &mut HaContext, param: &mut MiCheck) {
+        let messages = std::mem::take(&mut param.messages);
+        if !param.has(T_CREATE_MISSING_KEYS | T_SAFE_REPAIR | T_AUTO_REPAIR) {
+            return cx.state.admin_messages.extend(messages);
+        }
+        for (_, text) in messages {
+            cx.thd.my_message(errors::ER_NOT_KEYFILE, text.into_bytes());
+        }
+    }
+
+    /// `ha_myisam::repair(THD *, MI_CHECK &, bool)`
+    fn run_repair(&mut self, cx: &mut HaContext, param: &mut MiCheck, do_optimize: bool) -> HaAdmin {
+        let mut record = cx.share.new_record();
+        let file = self.file.as_mut().expect("the table is open");
+        file.sync_status();
+        let s = file.s.clone();
+        let testflag = param.testflag;
+        let has = |flag| testflag & flag != 0;
+        let changed = |bits: u8| s.state.changed.has(bits.into());
+        let rows = file.state.records.get();
+        let had_locks = file.lock_type != LockType::Unlock;
+        if !had_locks {
+            file.thread_id = cx.thd.shared.thread_id;
+            let _ = file.mi_lock_database(LockType::Write);
+        }
+        let (mut optimize_done, mut statistics) = (!do_optimize, has(T_STATISTICS));
+        let mut statistics_done = false;
+        let mut result = Ok(());
+        let has_holes = file.state.del.get() != 0 || s.state.split.get() != rows;
+        if !do_optimize || (has_holes && (!has(T_QUICK) || !changed(STATE_NOT_OPTIMIZED_KEYS))) {
+            let all = mi_get_mask_all_keys_active(s.base.keys);
+            let key_map = if has(T_CREATE_MISSING_KEYS) {
+                all
+            } else {
+                s.state.key_map.get()
+            };
+            let by_sort = has(T_REP_BY_SORT) && mi_test_if_sort_rep(&s, rows, key_map);
+            if by_sort {
+                (statistics, statistics_done) = (true, true);
+                param.testflag |= T_STATISTICS;
+            } else {
+                param.testflag &= !T_REP_BY_SORT;
+            }
+            result = file.mi_repair(cx.thd, param, &mut record, by_sort);
+            param.testflag = testflag | param.testflag & T_RETRY_WITHOUT_QUICK;
+            optimize_done = true;
+        }
+        if result.is_ok() {
+            if has(T_SORT_INDEX) && changed(STATE_NOT_SORTED_PAGES) {
+                optimize_done = true;
+                result = file.mi_sort_index(param);
+            }
+            if !statistics_done && statistics {
+                statistics = changed(STATE_NOT_ANALYZED);
+                if statistics {
+                    optimize_done = true;
+                    result = file.chk_key(cx.thd, param, &mut record);
+                }
+            }
+        }
+        if result.is_ok() {
+            if changed(STATE_CHANGED) || s.is_crashed() {
+                s.state
+                    .changed
+                    .remove((STATE_CHANGED | STATE_CRASHED | STATE_CRASHED_ON_REPAIR).into());
+                file.update |= HA_STATE_CHANGED | HA_STATE_ROW_CHANGED;
+            }
+            file.update_status_now();
+            let _ = file.update_auto_increment_key(param, &mut record);
+            if optimize_done {
+                let statistics = if statistics { UPDATE_STAT } else { 0 };
+                result = file.update_state_info(param, UPDATE_TIME | UPDATE_OPEN_COUNT | statistics);
+            }
+            let now = file.state.records.get();
+            if rows != now && !has(T_VERY_SILENT) {
+                param.warning(format!("Number of rows changed from {rows} to {now}"));
+            }
+            let _ = self.info(
+                cx,
+                HA_STATUS_NO_LOCK | HA_STATUS_TIME | HA_STATUS_VARIABLE | HA_STATUS_CONST,
+            );
+        } else {
+            let _ = file.update_state_info(param, 0);
+        }
+        if !had_locks {
+            let _ = self.file().mi_lock_database(LockType::Unlock);
+        }
+        Self::tell(cx, param);
+        match result {
+            Err(_) => HaAdmin::Failed,
+            Ok(()) if optimize_done => HaAdmin::Ok,
+            Ok(()) => HaAdmin::AlreadyDone,
+        }
+    }
+}
+
 impl Drop for HaMyisam {
     fn drop(&mut self) {
         let _ = self.close();
@@ -631,22 +740,71 @@ impl Handler for HaMyisam {
     }
 
     fn start_bulk_insert(&mut self, rows: u64) {
-        /// `MI_MIN_ROWS_TO_USE_BULK_INSERT`
+        /// `MI_MIN_ROWS_TO_USE_BULK_INSERT`, `MI_MIN_ROWS_TO_DISABLE_INDEXES`
         const MIN_ROWS: u64 = 100;
         let size = self.bulk_insert_buff_size;
-        let file = self.file();
+        let file = self.file.as_mut().expect("the table is open");
         file.sync_status();
-        let all_active = !mi_indexes_are_disabled(&file.s);
-        self.can_enable_indexes = all_active;
-        let file = self.file();
-        if file.bulk_insert.is_none() && (rows == 0 || rows >= MIN_ROWS) {
+        self.can_enable_indexes = !mi_indexes_are_disabled(&file.s);
+        if rows != 0 && rows < MIN_ROWS {
+            return;
+        }
+        if file.state.records.get() == 0 && self.can_enable_indexes {
+            file.mi_disable_non_unique_index(rows);
+        } else if file.bulk_insert.is_none() {
             file.mi_init_bulk_insert(size, rows);
         }
     }
 
-    fn end_bulk_insert(&mut self) -> HaResult<()> {
+    fn end_bulk_insert(&mut self, cx: &mut HaContext) -> HaResult<()> {
         self.file().mi_end_bulk_insert();
-        Ok(())
+        if !self.can_enable_indexes {
+            return Ok(());
+        }
+        let enabled = self.enable_indexes(cx, KeySwitch::NonuniqSave);
+        if enabled.is_err() && cx.thd.shared.killed() != session::KilledState::NotKilled {
+            let file = self.file();
+            let _ = file.mi_delete_all_rows();
+            file.s
+                .state
+                .changed
+                .remove((STATE_CRASHED | STATE_CRASHED_ON_REPAIR).into());
+        }
+        enabled
+    }
+
+    fn enable_indexes(&mut self, cx: &mut HaContext, mode: KeySwitch) -> HaResult<()> {
+        if !self.indexes_are_disabled() {
+            return Ok(());
+        }
+        match mode {
+            KeySwitch::All => return mi_enable_indexes(self.file()),
+            KeySwitch::NonuniqSave => {}
+            _ => return Err(HaError::WRONG_COMMAND),
+        }
+        let stage = cx.thd.enter_stage(session::stages::stage_creating_index);
+        let mut param = check_param(cx.thd, T_SILENT | T_REP_BY_SORT | T_QUICK | T_CREATE_MISSING_KEYS);
+        let mut result = self.run_repair(cx, &mut param, false);
+        if result != HaAdmin::Ok && param.retry_repair {
+            let name = [&cx.share.db, &cx.share.table_name];
+            log_err!(
+                WARNING_LEVEL,
+                errors::ER_ERROR_ENABLING_KEYS,
+                HaError::CRASHED.0,
+                name[0],
+                name[1]
+            );
+            if !param.has(T_RETRY_WITHOUT_QUICK) {
+                param.testflag &= !T_REP_BY_SORT;
+                result = self.run_repair(cx, &mut param, false);
+            }
+            if result == HaAdmin::Ok {
+                cx.thd.da().reset_status();
+            }
+        }
+        self.info(cx, HA_STATUS_CONST)?;
+        cx.thd.enter_stage(stage);
+        if result == HaAdmin::Ok { Ok(()) } else { Err(HaError(1)) }
     }
 
     fn disable_indexes(&mut self, mode: KeySwitch) -> HaResult<()> {
@@ -725,6 +883,9 @@ impl Handler for HaMyisam {
     fn keys_in_use(&self) -> u64 {
         self.file.as_ref().map_or(0, |file| file.s.state.key_map.get())
     }
+    fn checksum(&self) -> u32 {
+        self.file.as_ref().map_or(0, |file| file.state.checksum.get())
+    }
     fn errkey(&self) -> Option<u32> {
         self.errkey
     }
@@ -734,6 +895,98 @@ impl Handler for HaMyisam {
 
     fn extra(&mut self, operation: HaExtra) -> HaResult<()> {
         self.file().mi_extra(operation)
+    }
+
+    fn check(&mut self, cx: &mut HaContext, flags: u32) -> HaAdmin {
+        let mut param = check_param(cx.thd, flags | T_CHECK | T_SILENT | T_STATISTICS);
+        let mut record = cx.share.new_record();
+        let file = self.file.as_mut().expect("the table is open");
+        file.sync_status();
+        let s = file.s.clone();
+        let changed = |bits: u8| s.state.changed.has(bits.into());
+        let open_count = s.state.open_count.get();
+        let untouched = !changed(STATE_CHANGED | STATE_CRASHED_ON_REPAIR) && open_count == 0;
+        let was_closed = open_count == u32::from(s.global_changed.get() != 0);
+        if !s.is_crashed() && ((param.has(T_CHECK_ONLY_CHANGED) && untouched) || (param.has(T_FAST) && was_closed)) {
+            return HaAdmin::AlreadyDone;
+        }
+        file.chk_status(&mut param);
+        let mut result = file.chk_size(&mut param);
+        result = result.and_then(|()| file.chk_del(cx.thd, &mut param));
+        result = result.and_then(|()| file.chk_key(cx.thd, &mut param, &mut record));
+        let reads_rows = !param.has(T_QUICK) && (s.is_packed() || param.has(T_EXTEND | T_MEDIUM));
+        if result.is_ok() && (reads_rows || s.is_crashed()) {
+            let extend = param.has(T_EXTEND);
+            result = file.chk_data_link(cx.thd, &mut param, &mut record, extend);
+        }
+        if result.is_ok() {
+            file.update |= HA_STATE_CHANGED | HA_STATE_ROW_CHANGED;
+            s.state
+                .changed
+                .remove((STATE_CHANGED | STATE_CRASHED | STATE_CRASHED_ON_REPAIR).into());
+            result = file.update_state_info(&mut param, UPDATE_TIME | UPDATE_OPEN_COUNT | UPDATE_STAT);
+            let _ = self.info(
+                cx,
+                HA_STATUS_NO_LOCK | HA_STATUS_TIME | HA_STATUS_VARIABLE | HA_STATUS_CONST,
+            );
+        } else if !s.is_crashed() && cx.thd.shared.killed() == session::KilledState::NotKilled {
+            file.mark_crashed(("ha_myisam.cc", 885));
+            file.update |= HA_STATE_CHANGED | HA_STATE_ROW_CHANGED;
+        }
+        Self::tell(cx, &mut param);
+        if result.is_ok() { HaAdmin::Ok } else { HaAdmin::Corrupt }
+    }
+
+    fn analyze(&mut self, cx: &mut HaContext, _: u32) -> HaAdmin {
+        let flags = T_FAST | T_CHECK | T_SILENT | T_STATISTICS | T_DONT_CHECK_CHECKSUM;
+        let mut param = check_param(cx.thd, flags);
+        let mut record = cx.share.new_record();
+        let file = self.file.as_mut().expect("the table is open");
+        file.sync_status();
+        if !file.s.state.changed.has(STATE_NOT_ANALYZED.into()) {
+            return HaAdmin::AlreadyDone;
+        }
+        let mut result = file.chk_key(cx.thd, &mut param, &mut record);
+        if result.is_ok() {
+            result = file.update_state_info(&mut param, UPDATE_STAT);
+        } else if !file.s.is_crashed() && cx.thd.shared.killed() == session::KilledState::NotKilled {
+            file.mark_crashed(("ha_myisam.cc", 925));
+        }
+        Self::tell(cx, &mut param);
+        if result.is_ok() { HaAdmin::Ok } else { HaAdmin::Corrupt }
+    }
+
+    fn repair(&mut self, cx: &mut HaContext, flags: u32) -> HaAdmin {
+        let how = if flags & T_EXTEND != 0 { T_REP } else { T_REP_BY_SORT };
+        let flags = flags & !T_EXTEND | T_SILENT | T_FORCE_CREATE | T_CALC_CHECKSUM | how;
+        let mut param = check_param(cx.thd, flags);
+        loop {
+            let result = self.run_repair(cx, &mut param, false);
+            if matches!(result, HaAdmin::Ok | HaAdmin::AlreadyDone) || !std::mem::take(&mut param.retry_repair) {
+                return result;
+            }
+            let path = &cx.share.normalized_path;
+            if param.testflag & (T_RETRY_WITHOUT_QUICK | T_QUICK) == T_RETRY_WITHOUT_QUICK | T_QUICK {
+                param.testflag &= !(T_RETRY_WITHOUT_QUICK | T_QUICK);
+                log_err!(INFORMATION_LEVEL, errors::ER_RETRYING_REPAIR_WITHOUT_QUICK, path);
+            } else if param.has(T_REP_BY_SORT) {
+                param.testflag = param.testflag & !(T_QUICK | T_REP_BY_SORT) | T_REP;
+                log_err!(INFORMATION_LEVEL, errors::ER_RETRYING_REPAIR_WITH_KEYCACHE, path);
+            } else {
+                return result;
+            }
+        }
+    }
+
+    fn optimize(&mut self, cx: &mut HaContext, flags: u32) -> HaAdmin {
+        let how = T_SILENT | T_FORCE_CREATE | T_REP_BY_SORT | T_STATISTICS | T_SORT_INDEX;
+        let mut param = check_param(cx.thd, flags | how);
+        let result = self.run_repair(cx, &mut param, true);
+        if matches!(result, HaAdmin::Failed) && param.retry_repair {
+            param.testflag &= !T_REP_BY_SORT;
+            return self.run_repair(cx, &mut param, true);
+        }
+        result
     }
 
     fn is_crashed(&self) -> bool {

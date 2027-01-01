@@ -1221,7 +1221,7 @@ impl InsertTarget {
     pub fn end(&mut self, cx: &mut EvalContext, written: Result<(), Reported>) -> Result<(), Reported> {
         let table = &mut cx.tables[self.id];
         table.ha_release_auto_increment();
-        let ended = table.ha_end_bulk_insert();
+        let ended = table.ha_end_bulk_insert(cx.thd);
         written?;
         ended.map_err(|error| table.print_error(cx.thd, error))
     }

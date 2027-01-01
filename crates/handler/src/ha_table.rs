@@ -344,9 +344,10 @@ impl Table {
         self.file.start_bulk_insert(rows);
     }
 
-    pub fn ha_end_bulk_insert(&mut self) -> HaResult<()> {
+    pub fn ha_end_bulk_insert(&mut self, thd: &mut Thd) -> HaResult<()> {
         self.state.estimation_rows_to_insert = 0;
-        self.file.end_bulk_insert()
+        let (file, mut cx, _) = self.parts(thd);
+        file.end_bulk_insert(&mut cx)
     }
 
     pub fn ha_external_lock(&mut self, thd: &mut Thd, lock: ExternalLock) -> HaResult<()> {
@@ -374,6 +375,16 @@ impl Table {
     pub fn ha_repair(&mut self, thd: &mut Thd, flags: u32) -> HaAdmin {
         let (file, mut cx, _) = self.parts(thd);
         file.repair(&mut cx, flags)
+    }
+
+    /// `ha_enable_indexes`, `ha_disable_indexes`
+    pub fn ha_switch_indexes(&mut self, thd: &mut Thd, mode: KeySwitch, enable: bool) -> HaResult<()> {
+        let (file, mut cx, _) = self.parts(thd);
+        if enable {
+            file.enable_indexes(&mut cx, mode)
+        } else {
+            file.disable_indexes(mode)
+        }
     }
 
     /// `ha_reset`: the statement is over.

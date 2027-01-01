@@ -42,6 +42,7 @@ stages! {
     stage_connecting_to_source "Connecting to source"
     stage_converting_heap_to_ondisk "converting HEAP to ondisk"
     stage_copy_to_tmp_table "copy to tmp table"
+    stage_creating_index "Creating index"
     stage_creating_table "creating table"
     stage_creating_tmp_table "Creating tmp table"
     stage_deleting_from_main_table "deleting from main table"

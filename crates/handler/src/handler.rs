@@ -181,6 +181,8 @@ pub struct HandlerState {
     pub bulk_insert_row_cnt: u64,
     pub cached_table_flags: TableFlags,
     pub lock_type: ExternalLock,
+    /// What CHECK TABLE and its kind have to say (`mi_check_print_msg`): the type of each message and its text.
+    pub admin_messages: Vec<(&'static str, String)>,
     /// `mark_trx_read_write` was called for this statement.
     pub trx_read_write: bool,
 }
@@ -380,7 +382,7 @@ pub trait Handler: Send {
         Err(HaError::WRONG_COMMAND)
     }
     fn start_bulk_insert(&mut self, _rows: u64) {}
-    fn end_bulk_insert(&mut self) -> HaResult<()> {
+    fn end_bulk_insert(&mut self, _cx: &mut HaContext) -> HaResult<()> {
         Ok(())
     }
     fn disable_indexes(&mut self, _mode: KeySwitch) -> HaResult<()> {
@@ -495,6 +497,14 @@ pub trait Handler: Send {
         None
     }
 }
+
+// `HA_CHECK_OPT::flags` (include/my_check_opt.h).
+flags!(u32:
+    T_AUTO_INC = 0, T_AUTO_REPAIR = 1, T_BACKUP_DATA = 2, T_CALC_CHECKSUM = 3, T_CHECK = 4, T_CHECK_ONLY_CHANGED = 5,
+    T_CREATE_MISSING_KEYS = 6, T_DONT_CHECK_CHECKSUM = 8, T_EXTEND = 9, T_FAST = 10, T_FORCE_CREATE = 11,
+    T_FORCE_UNIQUENESS = 12, T_MEDIUM = 14, T_QUICK = 15, T_REP = 17, T_REP_BY_SORT = 18, T_RETRY_WITHOUT_QUICK = 20,
+    T_SAFE_REPAIR = 21, T_SILENT = 22, T_SORT_INDEX = 23, T_STATISTICS = 25, T_VERY_SILENT = 29,
+);
 
 /// `HA_ADMIN_…`: how CHECK TABLE and its kind ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

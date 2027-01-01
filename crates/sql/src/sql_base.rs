@@ -115,17 +115,26 @@ pub fn get_table_category(db: &str, table_name: &str) -> TableCategory {
 /// transaction ends (`SharedRead` to read rows, `SharedWrite` to change them, `Shared` for the description alone). It is given back
 /// by `close_table`.
 pub fn open_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<OpenedTable, Reported> {
+    open_table_with(thd, name, type_, 0)
+}
+
+/// The same with flags for the engine (`HA_OPEN_FOR_REPAIR`).
+pub fn open_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: u32) -> Result<OpenedTable, Reported> {
     if let Some(place) = find_temporary_table(thd, &name.db, &name.table_name) {
         return match thd.slot::<TemporaryTables>().tables[place].table.take() {
             Some(table) => Ok(OpenedTable::Table(Box::new(table))),
             None => Err(thd.my_error(ER_CANT_REOPEN_TABLE, &[(&name.table_name).into()])),
         };
     }
-    open_base_table(thd, name, type_)
+    open_base_table_with(thd, name, type_, flags)
 }
 
 /// `open_table` with `OT_BASE_ONLY`: a view does not see temporary tables.
 pub fn open_base_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Result<OpenedTable, Reported> {
+    open_base_table_with(thd, name, type_, 0)
+}
+
+fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: u32) -> Result<OpenedTable, Reported> {
     if type_ >= MdlType::SharedWrite {
         if thd.tx_read_only {
             return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
@@ -155,7 +164,7 @@ pub fn open_base_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Resul
         },
     };
     thd.shared.status.table_open_cache_misses.add(1);
-    let mut table = Table::open(thd, share, 0)?;
+    let mut table = Table::open(thd, share, flags)?;
     open_generators(thd, &mut table)?;
     Ok(OpenedTable::Table(Box::new(table)))
 }
