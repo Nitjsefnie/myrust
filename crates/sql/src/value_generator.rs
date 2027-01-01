@@ -38,6 +38,8 @@ pub enum DefaultLiteral {
     /// `NOW(n)`
     Now(u8),
     Value(ConstantValue),
+    /// `b''` or `x''` for a column of numbers: no value fits.
+    EmptyHex,
 }
 
 /// `Sql_mode_parse_guard`: the text is one that the default SQL mode reads the same.
@@ -117,6 +119,11 @@ impl StatementItems {
         // `Item_hex_string::save_in_field`: a number for a column of numbers.
         let is_number = field_type.is_numeric() || matches!(field_type, FieldType::Bit | FieldType::Year);
         if is_hex && is_number {
+            if let ItemKind::HexBin(value) = &resolver.items[item].kind
+                && value.as_bytes().is_empty()
+            {
+                return Ok(DefaultLiteral::EmptyHex);
+            }
             let value = resolver.eval(|cx| cx.val_int(item))?.unwrap_or(0);
             return Ok(DefaultLiteral::Value(ConstantValue::Int { value, unsigned: true }));
         }

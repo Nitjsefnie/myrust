@@ -562,6 +562,7 @@ impl AlterInfo {
                     }
                     default_now = true;
                 }
+                DefaultLiteral::EmptyHex => return invalid(thd, ER_INVALID_DEFAULT),
                 DefaultLiteral::Null => {
                     if flags & (NOT_NULL_FLAG | AUTO_INCREMENT_FLAG) == NOT_NULL_FLAG {
                         return invalid(thd, ER_INVALID_DEFAULT);

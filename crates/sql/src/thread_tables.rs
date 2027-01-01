@@ -19,7 +19,7 @@ use crate::xa::check_xa_idle;
 use errors::{
     ER_CANT_LOCK_LOG_TABLE, ER_CANT_REOPEN_TABLE, ER_CANT_UPDATE_USED_TABLE_IN_SF_OR_TRG, ER_LOCK_ABORTED,
     ER_LOCK_DEADLOCK, ER_LOCK_WAIT_TIMEOUT, ER_NO_SYSTEM_TABLE_ACCESS, ER_PARTITION_CLAUSE_ON_NONPARTITIONED,
-    ER_UNKNOWN_PARTITION, ER_UPDATE_TABLE_USED, ER_WRONG_OBJECT,
+    ER_UNKNOWN_PARTITION, ER_UPDATE_TABLE_USED, ER_WRONG_LOCK_OF_SYSTEM_TABLE, ER_WRONG_OBJECT,
 };
 use handler::{ExternalLock, MdlType, Table, TableCategory, ThrLockResult, ThrLockType, TmpTableType, thr_multi_lock};
 use item::{OpenTables, QueryBlockId, TableId};
@@ -308,6 +308,12 @@ fn lock_type_of(thd: &Thd, lock_type: ThrLockType) -> ThrLockType {
 /// `get_lock_data`, `lock_external`: each engine hears what the statement does with its tables.
 fn lock_external(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(), Reported> {
     let thd = &mut *resolver.thd;
+    let (mut count, mut system_count) = (0, 0);
+    let mut note = |table: &Table, lock_type: ThrLockType| {
+        count += 1;
+        system_count +=
+            usize::from(lock_type >= ThrLockType::WriteAllowWrite && table.share.category == TableCategory::System);
+    };
     for t in base_tables(resolver.lex) {
         let (lock_type, is_temporary) = {
             let table = &resolver.tables[t];
@@ -340,6 +346,7 @@ fn lock_external(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(
         {
             return Err(thd.my_error(ER_CANT_LOCK_LOG_TABLE, &[]));
         }
+        note(table, lock_type);
         table.file.set_locked_row_action(resolver.lex[t].locked_row_action);
         lock_one(thd, table, lock_type)?;
     }
@@ -352,7 +359,12 @@ fn lock_external(resolver: &mut Resolver, prelocked: &mut Prelocked) -> Result<(
             }
             continue;
         }
+        note(table, lock_type);
         lock_one(thd, table, lock_type)?;
+    }
+    // Who waits for the tables of the server while others wait for its own ones would stop everybody.
+    if system_count > 0 && system_count < count {
+        return Err(thd.my_error(ER_WRONG_LOCK_OF_SYSTEM_TABLE, &[]));
     }
     Ok(())
 }

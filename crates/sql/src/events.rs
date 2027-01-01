@@ -349,6 +349,11 @@ pub fn interval_type(field: EnumIntervalField) -> IntervalType {
     found.expect("every interval is there").0
 }
 
+/// PREPARE of an event finds what is wrong with its schedule.
+pub fn check_schedule(thd: &mut Thd, cpp: Arc<[u8]>, tree: &EventStatement) -> Result<(), Reported> {
+    EventParseData::new(thd, &cpp, tree).map(|_| ())
+}
+
 /// `CREATE EVENT`, `ALTER EVENT`. `cpp` is the text in which the places of the tree count.
 pub fn create_or_alter_event(
     thd: &mut Thd,

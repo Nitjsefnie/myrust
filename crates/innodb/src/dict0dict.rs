@@ -13,6 +13,7 @@ use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::dict0sdi::*;
 use crate::mach0data::*;
+use crate::page0page::*;
 use crate::rem0rec::*;
 use crate::univ::*;
 
@@ -303,6 +304,47 @@ fn get_field_max_size(index: &dict_index_t, pos: usize) -> usize {
         }
     }
     max.saturating_add(if index.table.is_comp() { ext } else { 0 })
+}
+
+/// `legacy_get_field_max_size`: as MySQL has it in a long-term release, without the length of a field that varies.
+fn legacy_get_field_max_size(index: &dict_index_t, pos: usize) -> usize {
+    let field = index.get_field(pos);
+    let typ = &field.col.typ;
+    let comp = index.table.is_comp();
+    let fixed = typ.get_fixed_size(comp);
+    if fixed != 0 && field.fixed_len != 0 {
+        return fixed;
+    }
+    let max = typ.get_max_size();
+    let external = field.prefix_len == 0 && max > BTR_EXTERN_LOCAL_STORED_MAX_SIZE && index.is_clustered();
+    match max {
+        _ if !comp => 0,
+        _ if external && index.table.has_atomic_blobs() => 1,
+        ..256 => 1,
+        _ => 2,
+    }
+}
+
+/// `dict_index_too_big_for_tree`: whether two records of the greatest length do not fit in a page
+pub fn dict_index_too_big_for_tree(index: &dict_index_t) -> bool {
+    if index.typ & DICT_FTS != 0 {
+        return false;
+    }
+    let comp = index.table.is_comp();
+    let most = match srv_page_size() {
+        UNIV_PAGE_SIZE_MAX => REC_MAX_DATA_SIZE - 1,
+        size => page_get_free_space_of_empty(size, comp) / 2,
+    };
+    let mut size = if comp {
+        REC_N_NEW_EXTRA_BYTES + UT_BITS_IN_BYTES(index.n_nullable)
+    } else {
+        REC_N_OLD_EXTRA_BYTES + 2 * index.n_fields
+    };
+    size += usize::from(index.row_versions);
+    (0..index.n_fields).any(|i| {
+        size += legacy_get_field_max_size(index, i);
+        size >= most || i + 1 == index.n_unique_in_tree_nonleaf() && size + REC_NODE_PTR_SIZE >= most
+    })
 }
 
 /// `dict_index_node_ptr_max_size`

@@ -183,7 +183,14 @@ pub fn get_table_category(db: &str, table_name: &str) -> TableCategory {
         "gtid_executed" => TableCategory::Gtid,
         "user" | "db" | "tables_priv" | "columns_priv" | "procs_priv" | "proxies_priv" | "role_edges"
         | "default_roles" | "global_grants" | "password_history" => TableCategory::AclTable,
-        _ => TableCategory::System,
+        name if name == "proc"
+            || ["help", "time", "event"]
+                .iter()
+                .any(|of| name.len() > 4 && name.starts_with(of)) =>
+        {
+            TableCategory::System
+        }
+        _ => TableCategory::User,
     }
 }
 

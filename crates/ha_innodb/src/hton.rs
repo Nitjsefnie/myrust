@@ -36,6 +36,7 @@ use innodb::trx0trx::*;
 use innodb::trx0undo::Xid;
 use innodb::univ::*;
 use parking_lot::Mutex;
+use session::sql_command::Sqlcom;
 use session::sys_vars_hooks::register_update;
 use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThdShared, ThreadType};
 use std::any::Any;
@@ -271,6 +272,7 @@ impl InnobaseHton {
             return Err(HaError::UNSUPPORTED);
         }
         if is_aux_table_name(name) {
+            let name = name.trim_start_matches("./");
             let text = format!("Invalid table name. `{name}` has the form of an FTS auxiliary table name").into_bytes();
             thd.push_warning_text(Severity::Warning, ER_WRONG_TABLE_NAME, text);
             return Err(HaError::WRONG_TABLE_NAME);
@@ -317,6 +319,18 @@ impl InnobaseHton {
             // The file goes as the log says.
             Err(e) => return Err(convert_error(e)),
         };
+        for _ in table.indexes.iter().filter(|index| dict_index_too_big_for_tree(index)) {
+            // `trx_is_strict`
+            if thd.variables.innodb_strict_mode && thd.sql_command != Sqlcom::Truncate {
+                return Err(convert_error_code_to_mysql(
+                    dberr_t::DB_TOO_BIG_RECORD,
+                    table_flags,
+                    thd,
+                ));
+            }
+            let code = HaError::TOO_BIG_ROW.0 as u32;
+            thd.push_warning_text(Severity::Warning, code, row_too_big(table_flags).into_bytes());
+        }
         *table.state.autoinc.enter() = info.auto_increment_value;
         if t.columns.iter().any(|c| c.is_auto_increment) {
             dd_set_autoinc(&mut t.se_private_data, info.auto_increment_value);

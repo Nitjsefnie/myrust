@@ -308,6 +308,9 @@ fn prepare(
     if !is_preparable(&parsed.statement) {
         return Err(thd.my_error(ER_UNSUPPORTED_PS, &[]));
     }
+    if let Statement::Event(event) = &parsed.statement {
+        crate::events::check_schedule(thd, parsed.cpp.text(&text).into(), event)?;
+    }
     let id = {
         let all = thd.slot::<PreparedStatements>();
         all.last_id += 1;

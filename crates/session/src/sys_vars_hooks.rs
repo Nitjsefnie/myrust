@@ -13,7 +13,7 @@ use crate::sql_error::{Reported, Severity};
 use crate::sql_locale::{Locale, my_locale_by_name, my_locale_by_number};
 use crate::sql_mode::*;
 use crate::sys_str::Str;
-use crate::sys_vars::{CellBool, CellStr, HA_POS_ERROR, SysVar, Value};
+use crate::sys_vars::{CellBool, CellStr, HA_POS_ERROR, Kind, SysVar, Value};
 use crate::system_variables::{
     GLOBAL, SystemVariables, all_definitions, find_sys_var, global_system_variables, global_system_variables_mut,
 };
@@ -989,7 +989,7 @@ fn builtin_check(name: &str) -> Option<CheckFn> {
         check_log_error_suppression_list check_authentication_policy check_binlog_row_value_options check_ftb_syntax
         check_gtid_next check_gtid_purged check_log_path check_resultset_metadata check_slave_skip_counter
         check_track_session_sys_vars check_tls12_ciphers check_tls13_ciphers caching_sha2_digest_round_check
-        caching_sha2_enforce_format_check sysvar_check_authid_string;
+        caching_sha2_enforce_format_check check_compression_level_range sysvar_check_authid_string;
         "check_cs_filesystem" => check_charset_db,
         "check_collation_db" => check_collation_not_null,
         "check_admin_tls_version" => check_tls_version,
@@ -1261,6 +1261,25 @@ fn check_tls12_ciphers(_: &mut Thd, set: &mut SetVar) -> Checked {
 
 fn check_tls13_ciphers(_: &mut Thd, set: &mut SetVar) -> Checked {
     check_ciphers(set, DEFAULT_TLS13_CIPHERS)
+}
+
+fn check_compression_level_range(_: &mut Thd, set: &mut SetVar) -> Checked {
+    let n = match set.value {
+        SetValue::Default => return Ok(()),
+        SetValue::Int(n) => n as i32,
+        SetValue::Uint(n) => n as i32,
+        _ => return Err(Refusal::WrongValue),
+    };
+    let Kind::Int(min, max, _) = set.var.kind else {
+        return Ok(());
+    };
+    // That of zstd is negative; 0 is no level of it.
+    let min = min as i32;
+    if !(min..=max as i32).contains(&n) || n == 0 && min < 0 {
+        return Err(Refusal::WrongValue);
+    }
+    set.save = Value::Int(n.into());
+    Ok(())
 }
 
 fn caching_sha2_digest_round_check(_: &mut Thd, set: &mut SetVar) -> Checked {

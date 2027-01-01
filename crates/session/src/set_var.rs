@@ -170,10 +170,11 @@ impl SetVar {
     /// `sys_var::check`
     fn check_value(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         // The check function of a plugin's variable is there in place of the one of its type.
-        const OWN: [&str; 3] = [
+        const OWN: [&str; 4] = [
             "innobase_commit_concurrency_validate",
             "caching_sha2_digest_round_check",
             "caching_sha2_enforce_format_check",
+            "check_compression_level_range",
         ];
         let own = self.var.props.check.is_some_and(|c| OWN.contains(&c));
         let done = if self.value == SetValue::Default || own {

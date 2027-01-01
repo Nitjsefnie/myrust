@@ -107,6 +107,26 @@ impl Default for HaInnobase {
     }
 }
 
+/// `ib_warn_row_too_big`. `flags` are those of the table.
+pub(crate) fn row_too_big(flags: u32) -> String {
+    let prefix = flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 == 0;
+    let page_size = innodb::univ::srv_page_size();
+    let most = if page_size == 0x10000 {
+        REC_MAX_DATA_SIZE - 1
+    } else {
+        page_get_free_space_of_empty(page_size, flags & DICT_TF_COMPACT != 0) / 2
+    };
+    let (how, bytes) = if prefix {
+        ("or using ROW_FORMAT=DYNAMIC or ROW_FORMAT=COMPRESSED ", 768)
+    } else {
+        ("", 0)
+    };
+    format!(
+        "Row size too large (> {most}). Changing some columns to TEXT or BLOB {how}may help. In current row format, \
+         BLOB prefix of {bytes} bytes is stored inline."
+    )
+}
+
 /// `convert_error_code_to_mysql`, where there is no session to tell more
 pub(crate) fn convert_error(e: dberr_t) -> HaError {
     use dberr_t::*;
@@ -176,25 +196,7 @@ pub(crate) fn convert_error_code_to_mysql(e: dberr_t, flags: u32, thd: &mut Thd)
             };
             _ = thd.my_error(errors::ER_INDEX_COLUMN_TOO_LONG, &[most.into()]);
         }
-        DB_TOO_BIG_RECORD => {
-            let prefix = flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 == 0;
-            let page_size = innodb::univ::srv_page_size();
-            let most = if page_size == 0x10000 {
-                REC_MAX_DATA_SIZE - 1
-            } else {
-                page_get_free_space_of_empty(page_size, flags & DICT_TF_COMPACT != 0) / 2
-            };
-            let (how, bytes) = if prefix {
-                ("or using ROW_FORMAT=DYNAMIC or ROW_FORMAT=COMPRESSED ", 768)
-            } else {
-                ("", 0)
-            };
-            let text = format!(
-                "Row size too large (> {most}). Changing some columns to TEXT or BLOB {how}may help. In current row format, \
-                 BLOB prefix of {bytes} bytes is stored inline."
-            );
-            _ = thd.my_message(errors::ER_TOO_BIG_ROWSIZE, text.into_bytes());
-        }
+        DB_TOO_BIG_RECORD => _ = thd.my_message(errors::ER_TOO_BIG_ROWSIZE, row_too_big(flags).into_bytes()),
         _ => (),
     }
     convert_error(e)

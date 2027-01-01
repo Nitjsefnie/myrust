@@ -448,6 +448,9 @@ impl Alter<'_> {
                             return Err(thd.my_error(ER_BLOB_CANT_HAVE_DEFAULT, &[(&name).into()]));
                         }
                         DefaultLiteral::Value(value) => field.constant_default = Some(value),
+                        DefaultLiteral::EmptyHex => {
+                            return Err(thd.my_error(ER_INVALID_DEFAULT, &[(&name).into()]));
+                        }
                         // NULL is said to a NOT NULL column when its default is made.
                         _ => field.constant_default = Some(ConstantValue::Null),
                     }
