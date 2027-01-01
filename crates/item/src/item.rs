@@ -49,8 +49,10 @@ pub enum ItemKind {
     Func(ItemFunc),
     Cond(ItemCond),
     Sum(ItemSum),
+    /// `Item_int`, `Item_uint`, `Item_decimal`, `Item_float`, `Item_string`, `Item_time_literal`
     Literal(Literal),
     Null,
+    /// `Item_hex_string`, `Item_bin_string`
     HexBin(SqlString),
     Ref(ItemRef),
     Subselect(ItemSubselect),
@@ -59,6 +61,7 @@ pub enum ItemKind {
     Param(ItemParam),
     /// `Item_default_value`: `DEFAULT(col)`, or a bare `DEFAULT`.
     DefaultValue(Option<ItemId>),
+    /// `Item_insert_value`
     InsertValue(ItemId),
     TypeHolder(ItemId),
     /// `Item_splocal`: a variable of a stored program.
@@ -70,6 +73,7 @@ pub enum ItemKind {
     CaseExpr {
         id: u32,
     },
+    /// `Item_trigger_field`
     TriggerField {
         new_row: bool,
         name: Box<[u8]>,
@@ -106,6 +110,7 @@ pub struct ItemIdent {
     pub depended_from: Option<QueryBlockId>,
 }
 
+/// `Item_field`
 #[derive(Clone, Debug, Default)]
 pub struct ItemField {
     pub ident: ItemIdent,
@@ -118,6 +123,7 @@ pub struct ItemField {
     pub any_privileges: bool,
 }
 
+/// `Item_cond_and`, `Item_cond_or`
 #[derive(Clone, Debug)]
 pub struct ItemCond {
     pub is_and: bool,
@@ -153,8 +159,9 @@ pub enum RefKind {
         first_inner_table: Option<TableId>,
         inner_map: TableMap,
     },
+    /// `Item_outer_ref`
     Outer,
-    /// `Item_ref_null_helper`: tells its subquery that it saw a NULL.
+    /// `Item_ref_null_helper`: tells its `Item_in_subselect` of a NULL.
     NullHelper(ItemId),
 }
 
@@ -208,7 +215,7 @@ pub struct Literal {
     pub cs_specified: bool,
     /// It was written with its type (`DATE'2020-01-01'`).
     pub typed: bool,
-    /// `Item_int_with_ref`: what was converted to the type of a column.
+    /// `Item_int_with_ref`, `Item_datetime_with_ref`: what was converted to the type of a column.
     pub converted_from: Option<ItemId>,
 }
 

@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 pub struct ItemSubselect {
     pub query: QueryExpressionId,
     pub kind: SubselectKind,
-    /// `value_transform`: what the predicate says about the value it finds.
+    /// What the predicate says about the value it finds.
     pub value_transform: BoolTest,
     /// IS TRUE need not be written.
     pub implicit_is_op: bool,
@@ -30,9 +30,9 @@ pub struct ItemSubselect {
     pub has_rows: Cell<bool>,
     pub columns: u32,
     pub row: RefCell<Vec<CachedValue>>,
-    /// It need not be executed again.
+    /// `row` still holds.
     pub assigned: Cell<bool>,
-    /// `was_null`: a NULL stood among the rows compared.
+    /// A NULL stood among the rows compared.
     pub was_null: Cell<bool>,
     /// The columns of a query that gives a row.
     pub columns_of_row: Vec<ItemId>,
@@ -122,6 +122,7 @@ pub enum SubqueryStrategy {
     Materialization,
 }
 
+/// `Query_result_max_min_subquery`
 #[derive(Clone, Copy, Debug)]
 pub struct MaxMin {
     pub is_max: bool,
