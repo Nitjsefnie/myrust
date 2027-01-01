@@ -36,7 +36,12 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: docker
-    directories: [/score/image, /.github/release-image]
+    # Dependabot may not change a Dockerfile under .github: GitHub refuses its pull request.
+    directories: [/score/image, /release-image]
+    ignore:
+      # A release is built with the glibc 2.28 of AlmaLinux 8.
+      - dependency-name: almalinux
+        versions: ['>= 9']
     schedule:
       interval: weekly
       day: wednesday
