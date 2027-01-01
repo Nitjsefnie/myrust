@@ -29,7 +29,12 @@ pub fn do_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server) -> bo
     protocol.net.set_read_timeout(thd.variables.wait_timeout);
     protocol.net.new_transaction();
     thd.shared.server_idle.store(true, Relaxed);
+    static IDLE: psi::Key = psi::Key::new("idle");
+    let idle = psi::start_wait(IDLE.class(), "idle", psi::WaitObject::default);
     let packet = protocol.net.read();
+    if let Some(idle) = idle {
+        idle.end(1, None);
+    }
     thd.shared.server_idle.store(false, Relaxed);
     let packet = match packet {
         Ok(packet) => packet,
