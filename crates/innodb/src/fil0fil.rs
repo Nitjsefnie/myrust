@@ -602,6 +602,8 @@ pub fn fil_delete_tablespace(space_id: space_id_t) -> DbResult<()> {
         log_write_up_to(fil_op_write_log(MLOG_FILE_DELETE, space_id, &path, None, 0));
     }
     fil_space_free(space_id);
+    // Or purge would look for the file that the start found.
+    fil_system().erase_path(space_id);
     let full = fil_system().path(&path);
     std::fs::remove_file(&full).map_err(|e| os_file_error(&e))?;
     os_dir_flush(&full);
@@ -626,6 +628,9 @@ pub fn fil_rename_tablespace(space_id: space_id_t, new_name: &str, new_path: &st
     let mut name = files[0].name.lock();
     std::fs::rename(fil_system().path(&from), &to).map_err(|e| os_file_error(&e))?;
     os_dir_flush(&to);
+    if let Some(found) = fil_system().scanned.lock().get_mut(&space_id) {
+        *found = new_path.to_owned();
+    }
     *name = new_path.to_owned();
     *space.name.lock() = new_name.to_owned();
     Ok(())
