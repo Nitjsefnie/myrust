@@ -25,6 +25,7 @@ import json
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -193,6 +194,8 @@ def main():
     p.add_argument("counts", type=pathlib.Path)
     p.add_argument("base", nargs="?")
     a = parser.parse_args()
+    # The end by a signal removes the temporary directories as well.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if a.command == "check":
         return check(a.counts, a.base)
     print(json.dumps(measure(a.mysqld.resolve(), a.client, a.keep), indent=2))
