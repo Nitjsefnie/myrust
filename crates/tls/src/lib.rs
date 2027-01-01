@@ -8,8 +8,9 @@
 mod certificates;
 mod channel;
 mod init;
+mod x509;
 
-pub use certificates::{About, RsaKeys};
+pub use certificates::RsaKeys;
 pub use channel::{Channel, Parameters};
 use channel::{cipher_name, version_name};
 pub use init::{caching_sha2_rsa_keys, channel_of, channel_status, init, main_channel, reload, sha256_rsa_keys};
@@ -19,6 +20,7 @@ use session::SslInfo;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
+pub use x509::About;
 
 /// A connection as the protocol below TLS sees it
 struct Plain(Box<dyn Vio>);
@@ -66,7 +68,7 @@ pub fn accept(vio: Box<dyn Vio>, channel: &Channel) -> io::Result<TlsVio> {
         .map(|suite| cipher_name(suite.suite()));
     let peer = connection
         .peer_certificates()
-        .and_then(|chain| certificates::about(chain.first()?));
+        .and_then(|chain| x509::about(chain.first()?));
     Ok(TlsVio {
         stream: StreamOwned::new(connection, plain),
         version,

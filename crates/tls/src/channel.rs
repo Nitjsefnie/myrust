@@ -3,12 +3,16 @@
 
 //! A channel: the options of TLS for one port, what was made of them, and what it has counted.
 
-use crate::certificates::{self, About};
+use crate::certificates::key_for_signing;
+use crate::x509::{About, Certificate, ClientVerifier, Trust};
+use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
+use errors::*;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
-use rustls::server::{NoServerSessionStorage, ProducesTickets, WebPkiClientVerifier};
-use rustls::{CipherSuite, ProtocolVersion, RootCertStore, ServerConfig};
+use rustls::server::{NoServerSessionStorage, ProducesTickets};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::{CipherSuite, ProtocolVersion, ServerConfig};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -145,6 +149,69 @@ impl Parameters {
         files(&self.ca, &self.capath)
     }
 
+    /// The certificates of the authorities' files
+    fn roots(&self) -> Vec<CertificateDer<'static>> {
+        let files = self.authorities().into_iter();
+        let all = files.flat_map(|file| CertificateDer::pem_file_iter(file).into_iter().flatten());
+        all.flatten().collect()
+    }
+
+    /// The revocation lists: `Some(None)` if no option asks for them, `None` if the options name none.
+    fn lists(&self) -> Option<Option<Vec<Vec<u8>>>> {
+        if self.crl.is_none() && self.crlpath.is_none() {
+            return Some(None);
+        }
+        let files = files(&self.crl, &self.crlpath).into_iter();
+        let all = files.flat_map(|file| CertificateRevocationListDer::pem_file_iter(file).into_iter().flatten());
+        let all: Vec<_> = all.flatten().map(|list| list.to_vec()).collect();
+        (!all.is_empty()).then_some(Some(all))
+    }
+
+    /// `verify_individual_certificate`: `false` after the log has the reason. A certificate vouches for itself.
+    fn verify_certificate(&self, file: &Path, mut roots: Vec<CertificateDer<'static>>) -> bool {
+        let Ok(certificate) = CertificateDer::from_pem_file(file) else {
+            return true;
+        };
+        let Some(lists) = self.lists() else {
+            log_err!(ERROR_LEVEL, ER_TLS_LIBRARY_ERROR_INTERNAL);
+            return false;
+        };
+        roots.push(certificate.clone());
+        let algorithms = rustls_graviola::default_provider().signature_verification_algorithms;
+        let trust = Trust {
+            roots,
+            lists,
+            algorithms,
+        };
+        let verified = trust.verify(&certificate, &[], now(), false);
+        if let Err(reason) = verified {
+            let file = file.to_string_lossy();
+            log_err!(WARNING_LEVEL, ER_WARN_CERTIFICATE_ERROR_STRING, &*file, reason);
+        }
+        verified.is_ok()
+    }
+
+    /// Whether the server's certificate is one that a client would take; if not, the log has the reasons.
+    pub(crate) fn verify(&self) -> bool {
+        let Some(cert) = self.cert.as_ref().filter(|_| graviola::util::is_cpu_supported()) else {
+            return true;
+        };
+        if self.verify_certificate(Path::new(cert), self.roots()) {
+            return true;
+        }
+        log_err!(WARNING_LEVEL, ER_SERVER_CERT_VERIFY_FAILED, cert);
+        // `verify_ca_certificates`
+        let bad = self
+            .authorities()
+            .iter()
+            .filter(|file| !self.verify_certificate(file, Vec::new()))
+            .count();
+        if bad > 0 {
+            log_err!(WARNING_LEVEL, ER_WARN_CA_CERT_VERIFY_FAILED);
+        }
+        false
+    }
+
     fn provider(&self) -> Result<CryptoProvider, &'static str> {
         let mut provider = rustls_graviola::default_provider();
         let place = |list: &Option<String>, all: &str, name: &str| {
@@ -190,35 +257,20 @@ impl Parameters {
         let builder = ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&versions)
             .map_err(|_| BAD_CIPHERS)?;
-        let mut roots = RootCertStore::empty();
-        let (mut read, files_given) = (0, usize::from(self.ca.is_some()));
-        for file in self.authorities() {
-            for certificate in CertificateDer::pem_file_iter(file).into_iter().flatten().flatten() {
-                read += 1;
-                // One that is no authority by itself is passed over.
-                let _ = roots.add(certificate);
-            }
-        }
-        if read < files_given {
+        let roots = self.roots();
+        if self.ca.is_some() && roots.is_empty() {
             return Err(BAD_PATHS);
         }
         let builder = if roots.is_empty() {
             builder.with_no_client_auth()
         } else {
-            let lists = files(&self.crl, &self.crlpath).into_iter();
-            let lists = lists.flat_map(|file| CertificateRevocationListDer::pem_file_iter(file).into_iter().flatten());
-            let lists: Vec<_> = lists.flatten().collect();
-            // Without a list nothing would be checked, and who gives the option wants that it is.
-            if lists.is_empty() && (self.crl.is_some() || self.crlpath.is_some()) {
-                return Err(BAD_PATHS);
-            }
+            let trust = Trust {
+                roots,
+                lists: self.lists().ok_or(BAD_PATHS)?,
+                algorithms: provider.signature_verification_algorithms,
+            };
             // A certificate is checked if the client has one; whether it must is the account's.
-            let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
-                .with_crls(lists)
-                .allow_unauthenticated()
-                .build()
-                .map_err(|_| BAD_PATHS)?;
-            builder.with_client_cert_verifier(verifier)
+            builder.with_client_cert_verifier(Arc::new(ClientVerifier(Arc::new(trust))))
         };
         let (cert, key) = match (&self.cert, &self.key) {
             (None, None) => return Err(NO_USABLE_CONTEXT),
@@ -230,10 +282,16 @@ impl Parameters {
             .ok()
             .filter(|chain| !chain.is_empty())
             .ok_or(NO_CERTIFICATE)?;
-        let about = certificates::about(&chain[0]).ok_or(NO_CERTIFICATE)?;
+        let certificate = Certificate::read(&chain[0]).ok_or(NO_CERTIFICATE)?;
+        let about = certificate.about().ok_or(NO_CERTIFICATE)?;
         let key = PrivateKeyDer::from_pem_file(key).map_err(|_| NO_KEY)?;
-        let key = certificates::key_for_signing(key);
-        let mut config = builder.with_single_cert(chain, key).map_err(|_| NO_MATCH)?;
+        let key = provider.key_provider.load_private_key(key_for_signing(key));
+        let key = key.map_err(|_| NO_KEY)?;
+        if key.public_key().is_some_and(|public| !certificate.has_key(&public)) {
+            return Err(NO_MATCH);
+        }
+        let own = SingleCertAndKey::from(CertifiedKey::new(chain, key));
+        let mut config = builder.with_cert_resolver(Arc::new(own));
         config.ignore_client_order = true;
         config.session_storage = Arc::new(NoServerSessionStorage {});
         match rustls_graviola::Ticketer::new() {

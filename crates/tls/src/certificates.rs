@@ -1,9 +1,10 @@
 // Copyright (c) 2015, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/auth/sql_authentication.cc (do_auto_cert_generation, generate_key and its like, RSA_Cipher_ctx), and what it
-// takes from OpenSSL: X509_sign, X509_NAME_oneline, PEM_read_bio_X509.
+// takes from OpenSSL: X509_sign.
 
-//! The keys and certificates that the server makes for itself in an empty data directory, and what it reads in a certificate.
+//! The keys and certificates that the server makes for itself in an empty data directory.
 
+use crate::x509::{UTC_TIME, element};
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, WARNING_LEVEL, log_err};
 use errors::*;
 use mysys::random_bytes;
@@ -70,7 +71,6 @@ const BIT_STRING: u8 = 3;
 const NULL: u8 = 5;
 const OID: u8 = 6;
 const UTF8_STRING: u8 = 12;
-const UTC_TIME: u8 = 23;
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
 const COMMON_NAME: &[u8] = &[0x55, 4, 3];
@@ -88,22 +88,6 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     out.extend_from_slice(length);
     out.extend(content);
     out
-}
-
-/// One element at the start of `from`: its tag and content; `from` goes on behind it.
-fn element<'a>(from: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
-    let (&[tag, first], mut rest) = from.split_first_chunk()?;
-    let mut length = usize::from(first);
-    if first > 0x80 {
-        let (bytes, behind) = rest.split_at_checked(usize::from(first & 0x7F))?;
-        length = bytes
-            .iter()
-            .try_fold(0usize, |n, &b| n.checked_mul(256)?.checked_add(b.into()))?;
-        rest = behind;
-    }
-    let (content, behind) = rest.split_at_checked(length)?;
-    *from = behind;
-    Some((tag, content))
 }
 
 fn name(common_name: &str) -> Vec<u8> {
@@ -390,91 +374,13 @@ impl RsaKeys {
     }
 }
 
-/// What is asked of a certificate
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct About {
-    pub issuer: String,
-    pub subject: String,
-    /// As `Jan  1 09:12:20 2027 GMT`
-    pub not_before: String,
-    pub not_after: String,
-}
-
-/// `X509_NAME_oneline`: `/C=SE/CN=x`
-fn one_line(mut name: &[u8]) -> Option<String> {
-    let mut out = String::new();
-    while let Some((SET, mut set)) = element(&mut name) {
-        while let Some((SEQUENCE, mut pair)) = element(&mut set) {
-            let (_, oid) = element(&mut pair)?;
-            let (_, value) = element(&mut pair)?;
-            let label = match oid {
-                [0x55, 4, 3] => "CN",
-                [0x55, 4, 5] => "serialNumber",
-                [0x55, 4, 6] => "C",
-                [0x55, 4, 7] => "L",
-                [0x55, 4, 8] => "ST",
-                [0x55, 4, 10] => "O",
-                [0x55, 4, 11] => "OU",
-                [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 9, 1] => "emailAddress",
-                _ => "UNKNOWN",
-            };
-            out += &format!("/{label}={}", String::from_utf8_lossy(value));
-        }
-    }
-    Some(out)
-}
-
-/// `ASN1_TIME_print`
-fn time(tag: u8, text: &[u8]) -> Option<String> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let text = std::str::from_utf8(text).ok()?;
-    let (year, rest) = text.split_at_checked(if tag == UTC_TIME { 2 } else { 4 })?;
-    let mut year: u32 = year.parse().ok()?;
-    if tag == UTC_TIME {
-        year += if year < 50 { 2000 } else { 1900 };
-    }
-    let part = |i: usize| rest.get(2 * i..2 * i + 2)?.parse::<u32>().ok();
-    let month = MONTHS.get(part(0)?.checked_sub(1)? as usize)?;
-    let (day, hour, minute, second) = (part(1)?, part(2)?, part(3)?, part(4)?);
-    Some(format!("{month} {day:2} {hour:02}:{minute:02}:{second:02} {year} GMT"))
-}
-
-pub fn about(certificate: &[u8]) -> Option<About> {
-    let mut all = certificate;
-    let (_, mut whole) = element(&mut all)?;
-    let (_, mut body) = element(&mut whole)?;
-    // The version is left out in version 1; then come number and algorithm.
-    if body.first() == Some(&0xA0) {
-        element(&mut body)?;
-    }
-    element(&mut body)?;
-    element(&mut body)?;
-    let (_, issuer) = element(&mut body)?;
-    let (_, mut validity) = element(&mut body)?;
-    let (_, subject) = element(&mut body)?;
-    let (before, after) = (element(&mut validity)?, element(&mut validity)?);
-    Some(About {
-        issuer: one_line(issuer)?,
-        subject: one_line(subject)?,
-        not_before: time(before.0, before.1)?,
-        not_after: time(after.0, after.1)?,
-    })
-}
-
-/// The first certificate of a file
-pub fn about_file(path: &Path) -> Option<About> {
-    about(&CertificateDer::from_pem_file(path).ok()?)
-}
-
 #[test]
 fn a_certificate_is_read_as_it_was_written() {
     assert_eq!(civil(1_798_794_740), [2027, 1, 1, 9, 12, 20]);
     assert_eq!(civil(951_782_400), [2000, 2, 29, 0, 0, 0]);
     let key = PrivateKey::new(&mut SystemRandom, KEY_BITS).unwrap();
     let made = certificate(2, "server", &key, "ca", &key, false).unwrap();
-    let about = about(&made).unwrap();
+    let about = crate::x509::about(&made).unwrap();
     assert_eq!((&about.subject[..], &about.issuer[..]), ("/CN=server", "/CN=ca"));
     assert!(about.not_before.ends_with(" GMT"));
     let text = pem("CERTIFICATE", &made);
