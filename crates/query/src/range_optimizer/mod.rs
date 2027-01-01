@@ -401,7 +401,7 @@ impl Optimizer<'_, '_> {
             cost_est = cost_est.min(of_index);
         }
         let mut tree = match cond {
-            Some(cond) => self.get_mm_tree(&param, cond)?,
+            Some(cond) => self.range_tree(&param, cond)?,
             None => None,
         };
         match tree.as_ref().map(|t| t.kind) {

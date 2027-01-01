@@ -7,6 +7,7 @@
 
 use handler::Field;
 use session::SqlMode;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -198,6 +199,48 @@ impl SelRoot {
 
 type Key = Option<Rc<SelRoot>>;
 
+/// The memory that intervals may take (`range_optimizer_max_mem_size`, 0: without limit), counted as MySQL takes it: from a
+/// `MEM_ROOT`, which gives nothing back. Conditions on many parts of a key multiply their intervals.
+pub struct RangeMemory {
+    pub sql_mode: SqlMode,
+    left: Cell<u64>,
+}
+
+impl RangeMemory {
+    /// `sizeof(SEL_ROOT)`, `sizeof(SEL_ARG)`
+    const ROOT: u64 = 32;
+    const ARG: u64 = 88;
+
+    pub fn new(thd: &session::Thd) -> RangeMemory {
+        let most = thd.variables.range_optimizer_max_mem_size;
+        RangeMemory {
+            sql_mode: thd.variables.sql_mode,
+            left: Cell::new(if most == 0 { u64::MAX } else { most }),
+        }
+    }
+
+    /// `has_errors`: no more is there, and what was made is not whole.
+    pub fn is_exceeded(&self) -> bool {
+        self.left.get() == 0
+    }
+
+    pub fn take(&self, bytes: u64) {
+        self.left.set(self.left.get().saturating_sub(bytes));
+    }
+
+    pub fn take_root(&self, args: usize) {
+        self.take(Self::ROOT + Self::ARG * args as u64);
+    }
+
+    /// The intervals, to be changed: `clone_tree` if others see them too.
+    fn own(&self, root: Rc<SelRoot>) -> SelRoot {
+        if Rc::strong_count(&root) > 1 {
+            self.take_root(root.args.len());
+        }
+        Rc::unwrap_or_clone(root)
+    }
+}
+
 /// `eq_tree`
 fn eq_tree(a: &Key, b: &Key, sql_mode: SqlMode) -> bool {
     match (a, b) {
@@ -219,28 +262,32 @@ fn eq_tree(a: &Key, b: &Key, sql_mode: SqlMode) -> bool {
 }
 
 /// `and_all_keys`: every interval of the first goes on with the second.
-fn and_all_keys(key1: Rc<SelRoot>, key2: Rc<SelRoot>, sql_mode: SqlMode) -> Rc<SelRoot> {
-    let mut root = (*key1).clone();
+fn and_all_keys(key1: Rc<SelRoot>, key2: Rc<SelRoot>, memory: &RangeMemory) -> Rc<SelRoot> {
+    let mut root = memory.own(key1);
     if root.kind == RootType::MaybeKey {
-        root.args[0].next_key_part = key_and(root.args[0].next_key_part.take(), Some(key2), sql_mode);
+        root.args[0].next_key_part = key_and(root.args[0].next_key_part.take(), Some(key2), memory);
         return Rc::new(root);
     }
     root.args.retain_mut(|arg| {
-        let next = key_and(arg.next_key_part.take(), Some(key2.clone()), sql_mode);
+        let next = key_and(arg.next_key_part.take(), Some(key2.clone()), memory);
         let possible = next.as_ref().is_none_or(|n| n.kind != RootType::Impossible);
         arg.next_key_part = next;
         possible
     });
     if root.args.is_empty() {
-        return Rc::new(SelRoot::of_type(RootType::Impossible, &key1.field, key1.part));
+        return Rc::new(SelRoot::of_type(RootType::Impossible, &root.field, root.part));
     }
     Rc::new(root)
 }
 
 /// `key_and`: the intervals that are in both.
-pub fn key_and(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
-    let (Some(mut key1), Some(mut key2)) = (key1.clone(), key2.clone()) else {
-        return key1.or(key2);
+pub fn key_and(key1: Key, key2: Key, memory: &RangeMemory) -> Key {
+    if memory.is_exceeded() {
+        return None;
+    }
+    let (mut key1, mut key2) = match (key1, key2) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
     };
     if key1.kind == RootType::Impossible {
         return Some(key1);
@@ -252,23 +299,23 @@ pub fn key_and(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
         if key1.part > key2.part {
             std::mem::swap(&mut key1, &mut key2);
         }
-        return Some(and_all_keys(key1, key2, sql_mode));
+        return Some(and_all_keys(key1, key2, memory));
     }
     if key1.kind == RootType::MaybeKey {
         std::mem::swap(&mut key1, &mut key2);
     }
     if key2.kind == RootType::MaybeKey {
         let next = key2.args[0].next_key_part.clone();
-        let mut root = (*key1).clone();
+        let mut root = memory.own(key1);
         if root.kind == RootType::MaybeKey {
-            root.args[0].next_key_part = key_and(root.args[0].next_key_part.take(), next, sql_mode);
+            root.args[0].next_key_part = key_and(root.args[0].next_key_part.take(), next, memory);
             return Some(Rc::new(root));
         }
         // `maybe_smaller`
         root.args.iter_mut().for_each(|a| a.maybe_flag = true);
         let root = Rc::new(root);
         return Some(match next {
-            Some(next) => and_all_keys(root, next, sql_mode),
+            Some(next) => and_all_keys(root, next, memory),
             None => root,
         });
     }
@@ -278,15 +325,15 @@ pub fn key_and(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
     while let (Some(a), Some(b)) = (key1.args.get(i), key2.args.get(j)) {
         let (start_a, start_b) = (a.start(), b.start());
         let (end_a, end_b) = (a.end(), b.end());
-        let start = if start_a.cmp(&start_b, field, sql_mode).is_lt() {
+        let start = if start_a.cmp(&start_b, field, memory.sql_mode).is_lt() {
             &start_b
         } else {
             &start_a
         };
-        let a_ends_first = end_a.cmp(&end_b, field, sql_mode).is_lt();
+        let a_ends_first = end_a.cmp(&end_b, field, memory.sql_mode).is_lt();
         let end = if a_ends_first { &end_a } else { &end_b };
-        if start.cmp(end, field, sql_mode).is_lt() {
-            let next = key_and(a.next_key_part.clone(), b.next_key_part.clone(), sql_mode);
+        if start.cmp(end, field, memory.sql_mode).is_lt() {
+            let next = key_and(a.next_key_part.clone(), b.next_key_part.clone(), memory);
             if next.as_ref().is_none_or(|n| n.kind != RootType::Impossible) {
                 args.push(SelArg::between(start, end, a.maybe_flag | b.maybe_flag, next));
             }
@@ -300,13 +347,19 @@ pub fn key_and(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
     if args.is_empty() {
         return Some(Rc::new(SelRoot::of_type(RootType::Impossible, field, key1.part)));
     }
-    let mut root = (*key1).clone();
-    root.args = args;
-    Some(Rc::new(root))
+    memory.take_root(args.len());
+    Some(Rc::new(SelRoot {
+        args,
+        field: key1.field.clone(),
+        ..*key1
+    }))
 }
 
 /// `key_or`: the intervals that are in one of them. `None`: nothing is known about the part.
-pub fn key_or(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
+pub fn key_or(key1: Key, key2: Key, memory: &RangeMemory) -> Key {
+    if memory.is_exceeded() {
+        return None;
+    }
     let (key1, key2) = (key1?, key2?);
     if key1.kind == RootType::Impossible {
         return Some(key2);
@@ -329,37 +382,37 @@ pub fn key_or(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
     for arg in key1.args.iter().chain(&key2.args) {
         places.extend([arg.start(), arg.end()]);
     }
-    places.sort_by(|a, b| a.cmp(b, field, sql_mode));
-    places.dedup_by(|a, b| a.cmp(b, field, sql_mode).is_eq());
+    places.sort_by(|a, b| a.cmp(b, field, memory.sql_mode));
+    places.dedup_by(|a, b| a.cmp(b, field, memory.sql_mode).is_eq());
     let (mut i, mut j) = (0, 0);
     let mut args: Vec<SelArg> = Vec::new();
     for pair in places.windows(2) {
         let covering = |args: &[SelArg], at: &mut usize| {
             while args
                 .get(*at)
-                .is_some_and(|a| a.end().cmp(&pair[0], field, sql_mode).is_le())
+                .is_some_and(|a| a.end().cmp(&pair[0], field, memory.sql_mode).is_le())
             {
                 *at += 1;
             }
             let found = args
                 .get(*at)
-                .filter(|a| a.start().cmp(&pair[0], field, sql_mode).is_le());
+                .filter(|a| a.start().cmp(&pair[0], field, memory.sql_mode).is_le());
             found.cloned()
         };
         let (next, maybe) = match (covering(&key1.args, &mut i), covering(&key2.args, &mut j)) {
             (None, None) => continue,
             (Some(a), None) | (None, Some(a)) => (a.next_key_part, a.maybe_flag),
             (Some(a), Some(b)) => (
-                key_or(a.next_key_part, b.next_key_part, sql_mode),
+                key_or(a.next_key_part, b.next_key_part, memory),
                 a.maybe_flag | b.maybe_flag,
             ),
         };
         let new = SelArg::between(&pair[0], &pair[1], maybe, next);
         match args.last_mut() {
             Some(last)
-                if last.end().cmp(&pair[0], field, sql_mode).is_eq()
+                if last.end().cmp(&pair[0], field, memory.sql_mode).is_eq()
                     && last.maybe_flag == new.maybe_flag
-                    && eq_tree(&last.next_key_part, &new.next_key_part, sql_mode) =>
+                    && eq_tree(&last.next_key_part, &new.next_key_part, memory.sql_mode) =>
             {
                 (last.max_value, last.max_flag) = (new.max_value, new.max_flag);
             }
@@ -373,14 +426,18 @@ pub fn key_or(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
         let maybe = SelRoot::of_type(RootType::MaybeKey, field, key1.part);
         return all.maybe_flag.then(|| Rc::new(maybe));
     }
-    let mut root = (*key1).clone();
-    root.args = args;
-    Some(Rc::new(root))
+    // MySQL puts the new ones between those of the first.
+    memory.take_root(args.len().saturating_sub(key1.args.len()));
+    Some(Rc::new(SelRoot {
+        args,
+        field: key1.field.clone(),
+        ..*key1
+    }))
 }
 
 /// `sel_add`: puts the intervals of a part in front of those of later parts.
-pub fn sel_add(key1: Key, key2: Key, sql_mode: SqlMode) -> Key {
-    key_and(key1, key2, sql_mode)
+pub fn sel_add(key1: Key, key2: Key, memory: &RangeMemory) -> Key {
+    key_and(key1, key2, memory)
 }
 
 /// `SEL_TREE::Type`
@@ -422,7 +479,7 @@ impl SelTree {
 }
 
 /// `tree_and`
-pub fn tree_and(tree1: Option<SelTree>, tree2: Option<SelTree>, sql_mode: SqlMode) -> Option<SelTree> {
+pub fn tree_and(tree1: Option<SelTree>, tree2: Option<SelTree>, memory: &RangeMemory) -> Option<SelTree> {
     let (mut tree1, tree2) = match (tree1, tree2) {
         (Some(a), Some(b)) => (a, b),
         (a, b) => {
@@ -438,7 +495,7 @@ pub fn tree_and(tree1: Option<SelTree>, tree2: Option<SelTree>, sql_mode: SqlMod
         return Some(tree2);
     }
     for (key1, key2) in tree1.keys.iter_mut().zip(tree2.keys) {
-        *key1 = key_and(key1.take(), key2, sql_mode);
+        *key1 = key_and(key1.take(), key2, memory);
         if key1.as_ref().is_some_and(|k| k.kind == RootType::Impossible) {
             tree1.kind = TreeType::Impossible;
             return Some(tree1);
@@ -466,10 +523,10 @@ fn remove_nonrange_trees(tree: &mut SelTree) -> bool {
 }
 
 /// `SEL_IMERGE::or_sel_tree_with_checks`: adds a side to a disjunction, or widens one that has the same key. `None`: all rows.
-fn or_to_merge(mut merge: Vec<SelTree>, tree: &SelTree, sql_mode: SqlMode) -> Option<Vec<SelTree>> {
+fn or_to_merge(mut merge: Vec<SelTree>, tree: &SelTree, memory: &RangeMemory) -> Option<Vec<SelTree>> {
     for side in &mut merge {
         if sel_trees_can_be_ored(side, tree) {
-            let wider = tree_or(true, Some(side.clone()), Some(tree.clone()), sql_mode);
+            let wider = tree_or(true, Some(side.clone()), Some(tree.clone()), memory);
             *side = wider.filter(|t| t.kind != TreeType::Always)?;
             return Some(merge);
         }
@@ -483,7 +540,7 @@ pub fn tree_or(
     remove_jump_scans: bool,
     tree1: Option<SelTree>,
     tree2: Option<SelTree>,
-    sql_mode: SqlMode,
+    memory: &RangeMemory,
 ) -> Option<SelTree> {
     let (mut tree1, mut tree2) = (tree1?, tree2?);
     if tree1.kind == TreeType::Impossible || tree2.kind == TreeType::Always {
@@ -496,7 +553,7 @@ pub fn tree_or(
     let inexact = tree1.inexact | tree2.inexact;
     if sel_trees_can_be_ored(&tree1, &tree2) {
         for (key1, key2) in tree1.keys.iter_mut().zip(tree2.keys) {
-            *key1 = key_or(key1.take(), key2, sql_mode);
+            *key1 = key_or(key1.take(), key2, memory);
         }
         tree1.merges.clear();
         tree1.inexact = inexact;
@@ -521,7 +578,7 @@ pub fn tree_or(
             // `imerge_list_or_list`: only the first of each.
             let mut merge = tree1.merges.swap_remove(0);
             for side in &tree2.merges[0] {
-                merge = or_to_merge(merge, side, sql_mode)?;
+                merge = or_to_merge(merge, side, memory)?;
             }
             all(vec![merge])
         }
@@ -534,7 +591,7 @@ pub fn tree_or(
             }
             // `imerge_list_or_tree`
             let merges = tree1.merges.into_iter();
-            all(merges.filter_map(|m| or_to_merge(m, &tree2, sql_mode)).collect())
+            all(merges.filter_map(|m| or_to_merge(m, &tree2, memory)).collect())
         }
     }
 }

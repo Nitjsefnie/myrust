@@ -66,6 +66,9 @@ pub struct TableShare {
     pub part_info: Option<Arc<PartitionInfo>>,
     pub fields: Vec<Field>,
     pub keys: Vec<Key>,
+    /// `owner_of_tmp_keys`: the query block that adds keys to a temporary table now, and how many were there before; those are of
+    /// blocks that have their plan.
+    pub owner_of_tmp_keys: Option<(u32, u32)>,
     /// `MAX_KEY` when there is none.
     pub primary_key: u32,
     /// A row of default values.
@@ -149,6 +152,7 @@ impl TableShare {
             part_info: None,
             fields: Vec::new(),
             keys: Vec::new(),
+            owner_of_tmp_keys: None,
             primary_key: MAX_KEY,
             default_values: Record::default(),
             null_bytes: 0,
@@ -686,6 +690,7 @@ impl Table {
             bits.fold(0, |new, (to, &from)| new | (old >> from & 1) << to)
         };
         share.keys = kept.iter().map(|&i| share.keys[i].clone()).collect();
+        share.owner_of_tmp_keys = None;
         for (i, key) in share.keys.iter_mut().enumerate() {
             key.name = format!("<auto_key{i}>");
         }

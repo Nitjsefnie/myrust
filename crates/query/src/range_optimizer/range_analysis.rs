@@ -7,10 +7,11 @@
 use super::tree::*;
 use crate::Resolver;
 use crate::sql_optimizer::Optimizer;
+use errors::{ER_CAPACITY_EXCEEDED, ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER};
 use handler::{FieldType, HA_PART_KEY_SEG, HA_REVERSE_SORT, ItemResult, KeyPart, TypeConversionStatus};
 use item::item_cmpfunc::{ItemFuncBetween, ItemFuncComparison, ItemFuncIn, ItemFuncLike, TrigType};
 use item::*;
-use session::Reported;
+use session::{Reported, Severity};
 use std::rc::Rc;
 
 /// `RANGE_OPT_PARAM`: the keys that are looked at, each with its parts.
@@ -25,6 +26,7 @@ pub struct RangeOptParam {
     pub read_tables: TableMap,
     pub current_table: TableMap,
     pub remove_jump_scans: bool,
+    pub memory: RangeMemory,
 }
 
 type Tree = Option<SelTree>;
@@ -44,16 +46,26 @@ fn reversed(op: Functype) -> Option<Functype> {
 }
 
 impl Optimizer<'_, '_> {
-    fn sql_mode(&self) -> session::SqlMode {
-        self.r.thd.variables.sql_mode
+    /// `get_mm_tree` of a whole condition. With more intervals than the memory takes the condition says nothing, and a warning tells it.
+    pub fn range_tree(&mut self, param: &RangeOptParam, cond: ItemId) -> Result<Tree, Reported> {
+        let tree = self.get_mm_tree(param, cond)?;
+        if !param.memory.is_exceeded() {
+            return Ok(tree);
+        }
+        let thd = &mut *self.r.thd;
+        let most = thd.variables.range_optimizer_max_mem_size;
+        let what = errors::text_in(ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER, thd.message_language).to_owned();
+        let args = [most.into(), "range_optimizer_max_mem_size".into(), (&what).into()];
+        thd.push_warning(Severity::Warning, ER_CAPACITY_EXCEEDED, &args);
+        Ok(None)
     }
 
-    fn and_trees(&self, a: Tree, b: Tree) -> Tree {
-        tree_and(a, b, self.sql_mode())
+    fn and_trees(&self, param: &RangeOptParam, a: Tree, b: Tree) -> Tree {
+        tree_and(a, b, &param.memory)
     }
 
     fn or_trees(&self, param: &RangeOptParam, a: Tree, b: Tree) -> Tree {
-        tree_or(param.remove_jump_scans, a, b, self.sql_mode())
+        tree_or(param.remove_jump_scans, a, b, &param.memory)
     }
 
     /// A column that is no reference to a query further out.
@@ -66,7 +78,10 @@ impl Optimizer<'_, '_> {
     }
 
     /// `get_mm_tree`
-    pub fn get_mm_tree(&mut self, param: &RangeOptParam, cond: ItemId) -> Result<Tree, Reported> {
+    fn get_mm_tree(&mut self, param: &RangeOptParam, cond: ItemId) -> Result<Tree, Reported> {
+        if param.memory.is_exceeded() {
+            return Ok(None);
+        }
         let mut cond = cond;
         match self.trigger(cond) {
             Some((_, TrigType::IsNotNullCompl)) => cond = self.args(cond)[0],
@@ -80,7 +95,7 @@ impl Optimizer<'_, '_> {
                 let new = self.get_mm_tree(param, item)?;
                 tree = match (i, is_and) {
                     (0, _) => new,
-                    (_, true) => self.and_trees(tree, new),
+                    (_, true) => self.and_trees(param, tree, new),
                     _ => self.or_trees(param, tree, new),
                 };
                 let kind = tree.as_ref().map(|t| t.kind);
@@ -136,7 +151,7 @@ impl Optimizer<'_, '_> {
                     let known = param.prev_tables | param.read_tables | param.current_table;
                     if (self.r.items[value].base.used_tables | of_field) & !known == 0 {
                         let new = self.get_mm_parts(param, cond, field, Functype::Eq, Some(value))?;
-                        tree = self.and_trees(tree, new);
+                        tree = self.and_trees(param, tree, new);
                     }
                 }
                 Ok(tree)
@@ -206,7 +221,7 @@ impl Optimizer<'_, '_> {
             for other in self.multi_eq(equal).0.to_vec() {
                 if self.field_pos(other) != self.field_pos(field) && fits(self, other) {
                     let new = make(self, other)?;
-                    tree = self.and_trees(tree, new);
+                    tree = self.and_trees(param, tree, new);
                 }
             }
         }
@@ -231,7 +246,7 @@ impl Optimizer<'_, '_> {
                     return Ok(None);
                 };
                 let to = o.get_mm_parts(param, cond, field, Functype::Le, Some(args[2]))?;
-                Ok(o.and_trees(Some(from), to))
+                Ok(o.and_trees(param, Some(from), to))
             })?;
         }
         // `is_between_bound_evaluable_now`: after the tables are locked a value of this execution is known, too.
@@ -260,14 +275,14 @@ impl Optimizer<'_, '_> {
             bound_tree = match (negated, bound_tree) {
                 (true, None) => new,
                 (true, known) => self.or_trees(param, known, new),
-                (false, known) => self.and_trees(known, new),
+                (false, known) => self.and_trees(param, known, new),
             };
             if negated && bound_tree.is_none() {
                 break;
             }
         }
         if !all_evaluable || bound_tree.is_some() {
-            tree = self.and_trees(tree, bound_tree);
+            tree = self.and_trees(param, tree, bound_tree);
         }
         Ok(tree)
     }
@@ -312,7 +327,7 @@ impl Optimizer<'_, '_> {
             };
             tree = match (i, negated) {
                 (0, _) => new,
-                (_, true) => self.and_trees(tree, new),
+                (_, true) => self.and_trees(param, tree, new),
                 _ => self.or_trees(param, tree, new),
             };
             if tree.is_none() {
@@ -341,7 +356,7 @@ impl Optimizer<'_, '_> {
                     return Ok(None);
                 }
                 let new = self.get_mm_parts(param, cond, column, Functype::Eq, Some(value))?;
-                of_row = self.and_trees(of_row, new);
+                of_row = self.and_trees(param, of_row, new);
                 if of_row.is_none() {
                     return Ok(None);
                 }
@@ -392,8 +407,9 @@ impl Optimizer<'_, '_> {
                     }
                     SelRoot::of_type(RootType::MaybeKey, field, part as u16)
                 };
+                param.memory.take_root(root.args.len());
                 let known = tree.keys[key].take();
-                tree.keys[key] = sel_add(known, Some(Rc::new(root)), self.sql_mode());
+                tree.keys[key] = sel_add(known, Some(Rc::new(root)), &param.memory);
             }
         }
         Ok(tree.filter(SelTree::has_keys))
@@ -633,6 +649,7 @@ impl Resolver<'_> {
             read_tables: 0,
             current_table: self.lex[table].map,
             remove_jump_scans: true,
+            memory: RangeMemory::new(self.thd),
         })
     }
 }

@@ -1020,6 +1020,12 @@ impl Resolver<'_> {
         if self.tables[table].created {
             return;
         }
+        let block = self.lex[table].query_block.expect("it stands in a query").0;
+        let share = &self.tables[table].share;
+        let owner = share.owner_of_tmp_keys.unwrap_or((block, share.keys.len() as u32));
+        if owner.0 != block {
+            return;
+        }
         let mut keys: Vec<(TableMap, Vec<u16>)> = Vec::new();
         for &(by, column) in wanted {
             let place = match keys
@@ -1057,7 +1063,11 @@ impl Resolver<'_> {
                 }
             }
         }
-        let share = self.tables[table].share.clone();
+        let share = &mut self.tables[table].share;
+        if !share.keys.is_empty() {
+            Arc::make_mut(share).owner_of_tmp_keys = Some(owner);
+        }
+        let share = share.clone();
         for t in self.tables_on_same_rows(table) {
             self.tables[t].share = share.clone();
             self.refresh_share(t);

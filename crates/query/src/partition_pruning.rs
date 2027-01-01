@@ -310,8 +310,9 @@ impl Optimizer<'_, '_> {
             read_tables: INNER_TABLE_BIT,
             current_table: self.r.lex[table].map,
             remove_jump_scans: false,
+            memory: RangeMemory::new(self.r.thd),
         };
-        let tree = self.get_mm_tree(&param, cond)?;
+        let tree = self.range_tree(&param, cond)?;
         let Some(tree) = tree.filter(|tree| tree.kind != TreeType::Always) else {
             return Ok(());
         };

@@ -479,13 +479,19 @@ impl Optimizer<'_, '_> {
             let table = self.j.tabs[self.j.best_ref[i]].table();
             let open = &self.r.tables[table];
             let is_new = self.r.lex[table].uses_materialization() && !open.created && !done.contains(&table);
-            if !is_new || open.share.keys.is_empty() {
+            let block = self.r.lex[table].query_block.map(|b| b.0);
+            let Some((owner, before)) = open.share.owner_of_tmp_keys.filter(|_| is_new) else {
+                continue;
+            };
+            if Some(owner) != block {
                 continue;
             }
             let mut used: u64 = (open.share.keys.iter().enumerate())
                 .filter(|(_, key)| key.flags & HA_NOSAME != 0)
                 .fold(0, |used, (i, _)| used | 1 << i);
             used |= u64::from(open.hash_field.is_some());
+            // The plans of other blocks use what was there before.
+            used |= (1 << before) - 1;
             let all = self.r.tables_on_same_rows(table);
             let own: Vec<_> = all.iter().filter_map(|&t| Some((t, self.tab_of(t)?))).collect();
             let keyuse = |o: &Self, tab: usize| o.j.tabs[tab].position.as_ref().and_then(|p| p.key);
