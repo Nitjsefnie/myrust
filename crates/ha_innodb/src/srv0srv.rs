@@ -52,7 +52,7 @@ fn all_trx() -> Vec<(Arc<trx_shared_t>, Option<Arc<ThdShared>>)> {
 }
 
 /// `trx_get_id_for_print`: a transaction that has changed nothing has a number that no other has.
-fn trx_get_id_for_print(trx: &Arc<trx_shared_t>) -> trx_id_t {
+pub(crate) fn trx_get_id_for_print(trx: &Arc<trx_shared_t>) -> trx_id_t {
     match trx.id.load(Relaxed) {
         0 => Arc::as_ptr(trx) as u64 | 1 << 48,
         id => id,

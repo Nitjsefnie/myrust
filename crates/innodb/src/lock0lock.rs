@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::time::{Duration, Instant};
 
 use crate::db0err::*;
@@ -81,9 +81,27 @@ struct lock_t {
     trx: Arc<trx_shared_t>,
     type_mode: u32,
     bits: Vec<u64>,
+    /// `m_immutable_id`: no other lock ever has it.
+    number: u64,
+    /// Who has asked for it: the number of the thread and of its event, for `data_locks`
+    psi: (u64, u64),
 }
 
+static NEXT_NUMBER: AtomicU64 = AtomicU64::new(1);
+
 impl lock_t {
+    fn new(trx: &Arc<trx_shared_t>, type_mode: u32) -> lock_t {
+        let asks =
+            psi::current_thread().map(|thread| (thread.thread_internal_id, thread.events.lock().current_event_id()));
+        lock_t {
+            trx: trx.clone(),
+            type_mode,
+            bits: Vec::new(),
+            number: NEXT_NUMBER.fetch_add(1, Relaxed),
+            psi: asks.unwrap_or_default(),
+        }
+    }
+
     fn has(&self, heap_no: usize) -> bool {
         self.bits
             .get(heap_no / 64)
@@ -239,11 +257,7 @@ impl Locks {
         {
             return l.set(heap_no);
         }
-        let mut l = lock_t {
-            trx: trx.clone(),
-            type_mode,
-            bits: Vec::new(),
-        };
+        let mut l = lock_t::new(trx, type_mode);
         l.set(heap_no);
         if type_mode & LOCK_WAIT == 0 {
             locks.insert(0, l);
@@ -888,11 +902,8 @@ pub fn lock_table(table: &dict_table_def, mode: u32, trx: &mut trx_t, sel: selec
     let blocker = blocker.map(|l| l.trx.clone());
     let wait = blocker.is_some();
     let add = |l: &mut Locks| {
-        l.tables.entry(id).or_default().push(lock_t {
-            trx: t.clone(),
-            type_mode: mode | if wait { LOCK_WAIT } else { 0 },
-            bits: Vec::new(),
-        });
+        let type_mode = mode | if wait { LOCK_WAIT } else { 0 };
+        l.tables.entry(id).or_default().push(lock_t::new(t, type_mode));
         l.of(t).tables.insert(id);
         if wait {
             l.of(t).waiting = Some(Waiting::Table(id));
@@ -1063,4 +1074,91 @@ pub fn lock_trx_info(trx: &Arc<trx_shared_t>) -> trx_lock_info {
 /// Number of locks of a transaction, waiting ones counted, and whether it waits: for `INNODB_TRX`
 pub fn lock_number_of(trx: &Arc<trx_shared_t>) -> (usize, bool) {
     LOCKS.enter().number_of(trx)
+}
+
+/// What a lock is on
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum lock_place_t {
+    Table(table_id_t),
+    /// The page, and the record by its heap number
+    Rec(page_id_t, usize),
+}
+
+/// A request for one table or record, as the tables of the performance schema show it
+pub struct lock_row_t {
+    pub trx: Arc<trx_shared_t>,
+    pub place: lock_place_t,
+    pub number: u64,
+    pub psi: (u64, u64),
+    type_mode: u32,
+}
+
+impl lock_row_t {
+    fn of(l: &lock_t, place: lock_place_t) -> lock_row_t {
+        lock_row_t {
+            trx: l.trx.clone(),
+            place,
+            number: l.number,
+            psi: l.psi,
+            type_mode: l.type_mode,
+        }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.type_mode & LOCK_WAIT != 0
+    }
+
+    /// `lock_get_mode_str`
+    pub fn mode(&self) -> String {
+        let mode = ["IS", "IX", "S", "X", "AUTO_INC"][(self.type_mode & LOCK_MODE_MASK).min(4) as usize];
+        let flags = [
+            (LOCK_GAP, ",GAP"),
+            (LOCK_REC_NOT_GAP, ",REC_NOT_GAP"),
+            (LOCK_INSERT_INTENTION, ",INSERT_INTENTION"),
+        ];
+        let flags = flags.iter().filter(|flag| self.type_mode & flag.0 != 0);
+        std::iter::once(mode).chain(flags.map(|flag| flag.1)).collect()
+    }
+}
+
+/// `All_locks_iterator`: those on tables, then those on records
+pub fn lock_rows() -> Vec<lock_row_t> {
+    let l = LOCKS.enter();
+    let mut rows = Vec::new();
+    for (&id, locks) in &l.tables {
+        rows.extend(locks.iter().map(|lock| lock_row_t::of(lock, lock_place_t::Table(id))));
+    }
+    for (&id, locks) in &l.rec {
+        for lock in locks {
+            let records = (0..lock.bits.len() * 64).filter(|&heap_no| lock.has(heap_no));
+            rows.extend(records.map(|heap_no| lock_row_t::of(lock, lock_place_t::Rec(id, heap_no))));
+        }
+    }
+    rows
+}
+
+/// `locksys::find_blockers`, of every request that waits: itself, and one that is in its way
+pub fn lock_wait_rows() -> Vec<(lock_row_t, lock_row_t)> {
+    let l = LOCKS.enter();
+    let mut rows = Vec::new();
+    for (&trx, waiting) in l.trx.iter().filter_map(|(trx, t)| Some((trx, t.waiting?))) {
+        let (place, locks): (_, Vec<&lock_t>) = match waiting {
+            Waiting::Rec(id, heap_no) => (lock_place_t::Rec(id, heap_no), l.on(id, heap_no).collect()),
+            Waiting::Table(id) => (
+                lock_place_t::Table(id),
+                l.tables.get(&id).into_iter().flatten().collect(),
+            ),
+        };
+        let Some(i) = locks.iter().position(|lock| lock.is_waiting() && key(&lock.trx) == trx) else {
+            continue;
+        };
+        let me = locks[i];
+        let is_in_the_way = |other: &&&lock_t| match waiting {
+            Waiting::Rec(id, heap_no) => l.conflict(id, heap_no, me.type_mode, &me.trx, other) == HAS_TO_WAIT,
+            Waiting::Table(_) => !other.is(&me.trx) && !lock_mode_compatible(me.type_mode, other.type_mode),
+        };
+        let row = |lock: &&lock_t| (lock_row_t::of(me, place), lock_row_t::of(lock, place));
+        rows.extend(locks[..i].iter().filter(is_in_the_way).map(row));
+    }
+    rows
 }

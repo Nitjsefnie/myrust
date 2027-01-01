@@ -520,6 +520,13 @@ impl dict_sys_t {
         self.tables.read().get(&id).cloned()
     }
 
+    /// `dict_index_find`, without a table: among those in use
+    pub fn find_index(&self, space: space_id_t, id: index_id_t) -> Option<Arc<dict_index_t>> {
+        let tables = self.tables.read();
+        let mut indexes = tables.values().filter(|t| t.space == space).flat_map(|t| &t.indexes);
+        indexes.find(|index| index.id == id).cloned()
+    }
+
     /// `dd_table_open_on_id`
     pub fn open_on_id(&self, id: table_id_t) -> DbResult<Option<Arc<dict_table_t>>> {
         if let Some(t) = self.get(id) {

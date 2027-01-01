@@ -51,6 +51,7 @@ impl ServerHooks for Hooks {
         ha_innodb::charsets_init();
         ha_innodb::srv0mon::init();
         ha_innodb::i_s::init();
+        ha_innodb::p_s::init();
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_START_INITIALIZE);
         let hton = InnobaseHton::start(&cfg).map_err(innodb_failed)?;
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_END_INITIALIZE);
