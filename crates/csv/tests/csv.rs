@@ -8,7 +8,7 @@ use csv::TinaHton;
 use errors::HaError;
 use handler::*;
 use session::Thd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use strings::{my_charset_bin, my_charset_utf8mb4_0900_ai_ci};
 
@@ -34,7 +34,8 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new(name: &str) -> Directory {
-        let path = std::env::temp_dir().join(format!("csv-{name}-{}", std::process::id()));
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("csv-{name}"));
+        let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Directory(path)
     }

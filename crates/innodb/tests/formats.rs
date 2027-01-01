@@ -16,7 +16,7 @@ fn inflate(b: &[u8]) -> Vec<u8> {
 
 #[test]
 fn rows_of_mysql() {
-    let path = std::env::temp_dir().join(format!("innodb-formats-{}.ibd", std::process::id()));
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("formats.ibd");
     std::fs::write(&path, inflate(include_bytes!("data/formats.ibd.z"))).unwrap();
     let file = Datafile::open_read_only(&path);
     std::fs::remove_file(&path).unwrap();

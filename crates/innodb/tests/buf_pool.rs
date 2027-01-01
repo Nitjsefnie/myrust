@@ -111,7 +111,8 @@ fn rss() -> usize {
 #[test]
 fn many_threads_and_torn_pages() {
     srv_page_size_set(PAGE);
-    let dir = std::env::temp_dir().join(format!("innodb-buf-pool-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("buf-pool");
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("t.ibd");
     let file = File::create_new(&path).unwrap();

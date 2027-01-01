@@ -12,7 +12,7 @@ type Client = DictionaryClient;
 
 #[test]
 fn objects_are_kept() {
-    let dir = std::env::temp_dir().join(format!("myrust-dd-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("dd");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir(&dir).unwrap();
     set_dictionary(Dictionary::new(Box::new(SdiFiles::create(&dir).unwrap())).unwrap_or_else(|e| panic!("{e:?}")));

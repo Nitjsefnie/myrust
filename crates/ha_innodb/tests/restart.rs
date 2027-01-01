@@ -137,7 +137,8 @@ fn a_directory_is_made_and_opened_again() {
         std::env::set_current_dir(dir).unwrap();
         return step(&number);
     }
-    let dir: PathBuf = std::env::temp_dir().join(format!("ha_innodb-restart-{}", std::process::id()));
+    let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ha_innodb-restart");
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for number in ["1", "2", "3"] {
         let mut child = Command::new(std::env::current_exe().unwrap());

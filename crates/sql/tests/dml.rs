@@ -112,7 +112,7 @@ fn session(listener: &Listener, id: u32) -> (Thd, Protocol) {
 
 #[test]
 fn statements_answer_as_on_mysql() {
-    let dir = std::env::temp_dir().join(format!("myrust-dml-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("dml");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();

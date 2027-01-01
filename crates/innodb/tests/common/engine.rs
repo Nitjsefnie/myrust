@@ -23,7 +23,11 @@ pub struct TestDir {
 impl TestDir {
     pub fn new(name: &str, page_size: usize) -> Self {
         srv_page_size_set(page_size);
-        let path = std::env::temp_dir().join(format!("innodb-{name}-{}", std::process::id()));
+        // Cargo gives tests a directory, but none to the examples that include this file.
+        let base = option_env!("CARGO_TARGET_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        // Runs with other seeds may go on at the same time.
+        let seed = std::env::var("INNODB_TEST_SEED").unwrap_or_default();
+        let path = base.join(format!("innodb-{name}{seed}"));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         let mut dir = Self::existing(path, page_size);

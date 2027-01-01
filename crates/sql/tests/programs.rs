@@ -105,7 +105,7 @@ fn shown(mut bytes: &[u8], line: usize) -> String {
 
 #[test]
 fn stored_programs() {
-    let dir = std::env::temp_dir().join(format!("myrust-programs-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("programs");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();

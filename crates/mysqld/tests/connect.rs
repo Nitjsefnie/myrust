@@ -97,11 +97,11 @@ const OK: &[u8] = b"\0\0\0\x02\0\0\0";
 
 #[test]
 fn packets_are_those_of_mysql() {
-    let socket = std::env::temp_dir().join(format!("myrust-connect-{}.sock", std::process::id()));
-    let socket = socket.to_str().unwrap().to_string();
-    let option = format!("--socket={socket}");
-    let data = std::env::temp_dir().join(format!("myrust-connect-{}", std::process::id()));
+    let data = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("connect");
+    let _ = std::fs::remove_dir_all(&data);
     std::fs::create_dir_all(&data).unwrap();
+    let socket = data.join("sock").to_str().unwrap().to_string();
+    let option = format!("--socket={socket}");
     let datadir = format!("--datadir={}", data.display());
     let server = std::thread::spawn(move || {
         let args: Vec<Vec<u8>> = [

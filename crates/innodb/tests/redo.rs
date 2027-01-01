@@ -37,7 +37,8 @@ fn pages(space: space_id_t) -> BTreeMap<page_no_t, Vec<u8>> {
 
 #[test]
 fn crash_and_recovery() {
-    let dir = std::env::temp_dir().join(format!("innodb-redo-{}", std::process::id()));
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("redo");
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("fx")).unwrap();
     let ibd = miniz_oxide::inflate::decompress_to_vec_zlib(include_bytes!("data/formats.ibd.z")).unwrap();
     let size = page_size_of(&ibd);

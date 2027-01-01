@@ -7,7 +7,7 @@ use mysqld::sql_initialize::SystemScript;
 use mysqld::{Server, ServerHooks, mysqld_main};
 use protocol::{Dispatcher, Protocol, PsParam};
 use session::{Thd, ThreadType};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -42,7 +42,8 @@ impl AclLookup for Nobody {
 
 /// A data directory that does not exist yet, and a file with statements.
 fn paths(name: &str) -> (PathBuf, PathBuf) {
-    let base = std::env::temp_dir().join(format!("myrust-{name}-{}", std::process::id()));
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let file = base.join("init.sql");
     std::fs::write(&file, "CREATE DATABASE test;\nCREATE DATABASE mtr;\n").unwrap();
