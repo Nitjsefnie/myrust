@@ -293,7 +293,9 @@ impl Optimizer<'_, '_> {
 
     /// `replace_embedded_rollup_references_with_tmp_fields`: an expression over wrapped ones reads those from their columns.
     fn replace_rollup_references(&mut self, item: ItemId, fields: &[ItemId]) {
-        if !self.r.items[item].base.has(PROP_HAS_GROUPING_SET_DEP) {
+        // What a window function takes is read through the slots, which hold the columns of its own table while it runs.
+        let is_window = matches!(&self.r.items[item].kind, ItemKind::Sum(_));
+        if is_window || !self.r.items[item].base.has(PROP_HAS_GROUPING_SET_DEP) {
             return;
         }
         for (i, child) in self.r.items.children(item).to_vec().into_iter().enumerate() {
@@ -361,7 +363,18 @@ impl Optimizer<'_, '_> {
             ItemKind::Func(f) => f.imp.as_any().downcast_ref::<ItemRollupGroupItem>()?.min_level,
             _ => return None,
         };
-        let place = self.r.result_field(&self.result_fields, item);
+        // `find_rollup_item_in_group_list`: a wrapper inside an expression has no column of its own, but that of its group is in the table.
+        let is_same = |&f: &ItemId| match &self.r.items[f].kind {
+            ItemKind::Func(f) => {
+                let wrapper = f.imp.as_any().downcast_ref::<ItemRollupGroupItem>();
+                wrapper.is_some_and(|w| w.min_level == min_level)
+            }
+            _ => false,
+        };
+        let of_group = self.j.fields.iter().copied().filter(is_same);
+        let place = std::iter::once(item)
+            .chain(of_group)
+            .find_map(|i| self.r.result_field(&self.result_fields, i));
         let inner = match place {
             Some(place) => self.column_for(item, place),
             None => self.r.items.children(item)[0],
@@ -874,6 +887,7 @@ impl Optimizer<'_, '_> {
             fields = self.j.tmp_fields[slice].clone();
             self.j.tmp_tabs[tab].ref_item_slice = Some(slice);
             self.setup_tmptable_write_func(tab);
+            self.unwrap_window_arguments(w);
             let sorting = self.r.lex.windows[w as usize].sorting_order.clone();
             if !sorting.is_empty() {
                 let before = if i == 0 && !has_tables_before {
@@ -900,6 +914,22 @@ impl Optimizer<'_, '_> {
         }
         self.j.tmp_table_param.window = None;
         Ok(fields)
+    }
+
+    /// The rows of the rollup are made: a window function takes the column of its table in place of the wrapped expression.
+    fn unwrap_window_arguments(&mut self, window: u32) {
+        for function in self.r.lex.windows[window as usize].functions.clone() {
+            for (i, arg) in self.r.items.children(function).into_iter().enumerate() {
+                if !self.r.items.is_function_of_type(arg, Functype::RollupGroupItem) {
+                    continue;
+                }
+                let inner = self.r.items.children(arg)[0];
+                if let ItemKind::Ref(r) = &self.r.items[inner].kind {
+                    let column = self.r.items.ref_item(r);
+                    self.r.items.set_child(function, i, column);
+                }
+            }
+        }
     }
 
     pub(crate) fn is_sum(&self, item: ItemId) -> bool {

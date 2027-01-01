@@ -969,6 +969,9 @@ impl Resolver<'_> {
             ItemKind::Func(f) => Some(f.imp.functype()),
             _ => None,
         };
+        if functype == Some(Functype::RollupGroupItem) {
+            return Ok(());
+        }
         let is_grouping = functype == Some(Functype::Grouping);
         if (base.has(PROP_AGGREGATION | PROP_WINDOW_FUNCTION | PROP_GROUPING_FUNC)
             && !is_aggregate

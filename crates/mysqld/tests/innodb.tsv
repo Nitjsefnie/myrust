@@ -1127,3 +1127,11 @@
 1: XA ROLLBACK 'x1'	OK 0 0 0 ''
 1: DROP VIEW mv	OK 0 0 0 ''
 1: DROP TABLE m1, m2, ig, ig3, gc	OK 0 0 0 ''
+== window functions over a rollup
+1: CREATE TABLE wr (i INT, f INT)	OK 0 0 0 ''
+1: INSERT INTO wr VALUES (1,2),(3,4)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT i, SUM(i) OVER () FROM wr GROUP BY i WITH ROLLUP	('1','4')('3','4')(NULL,'4')
+1: SELECT i, SUM(i+1) OVER () FROM wr GROUP BY i WITH ROLLUP	('1','6')('3','6')(NULL,'6')
+1: SELECT i, SUM(i) OVER (ORDER BY i) FROM wr GROUP BY i WITH ROLLUP	(NULL,NULL)('1','1')('3','4')
+1: SELECT i, f, SUM(i) OVER (), COUNT(f) OVER () FROM wr GROUP BY i, f WITH ROLLUP	('1','2','8','2')('1',NULL,'8','2')('3','4','8','2')('3',NULL,'8','2')(NULL,NULL,'8','2')
+1: SELECT i, LAG(GROUPING(i)) OVER (ORDER BY i DESC) FROM wr GROUP BY i WITH ROLLUP	('3',NULL)('1','0')(NULL,'0')
