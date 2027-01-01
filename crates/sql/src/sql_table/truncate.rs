@@ -13,6 +13,7 @@ use crate::sql_alter::HA_LEX_CREATE_TMP_TABLE;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::statement_log;
 use crate::table::{TableName, table_name};
+use dd::dd_table::get_implicit_tablespace_options;
 use dd::{AbstractTable, DictionaryClient, Table};
 use errors::*;
 use handler::*;
@@ -58,6 +59,7 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
     let mut new = Table::clone(&def);
     let result = if hton.flags() & HTON_CAN_RECREATE != 0 {
         // The table is made again; its number stays.
+        let autoextend_size = get_implicit_tablespace_options(thd, &def)?;
         let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, true);
         without_engine_data(&mut new);
         new.id = def.id;
@@ -67,6 +69,7 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
             db_type: Some(hton.clone()),
             tablespace: share.tablespace.filter(|_| is_explicit),
             row_type: share.real_row_type,
+            autoextend_size,
             ..HaCreateInfo::default()
         };
         match deleted {
@@ -98,10 +101,12 @@ fn truncate_temporary(thd: &mut Thd, name: &TableName, place: usize) -> Result<(
     without_engine_data(&mut def);
     let old = &thd.slot::<TemporaryTables>().tables[place];
     let (path, binlog_drop) = (old.share.normalized_path.clone(), old.binlog_drop);
+    let row_type = old.share.real_row_type;
     drop_temporary_table(thd, name);
     let info = HaCreateInfo {
         db_type: Some(hton.clone()),
         options: HA_LEX_CREATE_TMP_TABLE,
+        row_type,
         ..HaCreateInfo::default()
     };
     let mut made = create_temporary_table(thd, name, &path, &info, &hton, def)?;

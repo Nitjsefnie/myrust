@@ -88,7 +88,6 @@ pub struct CreateInfo {
     /// `HA_SM_…`
     pub storage_media: u8,
     pub secondary_load: bool,
-    pub autoextend_size: u64,
     /// The bits before the values of a row.
     pub null_bits: u32,
     /// How many of the last columns come from a SELECT.
@@ -955,8 +954,7 @@ impl CreateInfo {
                 alter_info.flags |= ANY_ENGINE_ATTRIBUTE;
             }
             O::TsAutoextendSize(n) => {
-                *used |= HA_CREATE_USED_AUTOEXTEND_SIZE;
-                self.autoextend_size = n;
+                (info.autoextend_size, *used) = (n, *used | HA_CREATE_USED_AUTOEXTEND_SIZE);
             }
             O::Union(_) | O::InsertMethod(_) => {
                 return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["UNION and INSERT_METHOD of a table".into()]));

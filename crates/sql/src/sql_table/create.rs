@@ -545,7 +545,7 @@ pub(super) fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &m
     if create_info.is_temporary() {
         let code = match () {
             () if has_clause => ER_CANNOT_USE_ENCRYPTION_CLAUSE,
-            () if create_info.autoextend_size > 0 => ER_CANNOT_USE_AUTOEXTEND_SIZE_CLAUSE,
+            () if create_info.info.autoextend_size > 0 => ER_CANNOT_USE_AUTOEXTEND_SIZE_CLAUSE,
             () => return Ok(()),
         };
         return Err(thd.my_error(code, &["temporary".into()]));

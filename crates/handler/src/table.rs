@@ -97,7 +97,6 @@ pub struct TableShare {
     pub stats_sample_pages: u32,
     /// `stats_auto_recalc`; `None` is the default.
     pub stats_auto_recalc: Option<bool>,
-    pub autoextend_size: u64,
     /// `HA_OPTION_…`
     pub db_create_options: u64,
     pub db_options_in_use: u64,
@@ -177,7 +176,6 @@ impl TableShare {
             key_block_size: 0,
             stats_sample_pages: 0,
             stats_auto_recalc: None,
-            autoextend_size: 0,
             db_create_options: 0,
             db_options_in_use: 0,
             compress: Vec::new(),

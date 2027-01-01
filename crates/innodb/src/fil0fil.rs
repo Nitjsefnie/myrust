@@ -539,6 +539,13 @@ pub fn fil_create_tablespace(
     Ok(space)
 }
 
+/// `fil_set_autoextend_size`
+pub fn fil_set_autoextend_size(space_id: space_id_t, autoextend_size: u64) {
+    if let Some(space) = fil_space_get(space_id) {
+        space.autoextend_size_in_bytes.store(autoextend_size, Relaxed);
+    }
+}
+
 /// `fil_ibd_open`: makes a tablespace known whose file is there.
 pub fn fil_ibd_open(space_id: space_id_t, name: &str, path: &str) -> DbResult<Arc<fil_space_t>> {
     if let Some(s) = fil_space_get(space_id) {

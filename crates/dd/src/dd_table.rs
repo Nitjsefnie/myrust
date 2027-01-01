@@ -5,10 +5,11 @@
 //! From the columns, keys and options of CREATE TABLE to the dictionary's object. An expression comes as its text, which
 //! `item` prints: this crate does not know items.
 
+use crate::cache::Object;
 use crate::object_id::TablespaceId;
 use crate::properties::Properties;
 use crate::types::{Column, Table, *};
-use crate::{DictionaryClient, Schema};
+use crate::{DictionaryClient, INVALID_OBJECT_ID, Kind, Schema};
 use errors::*;
 use handler::*;
 use session::{CheckFields, Reported, Thd};
@@ -662,4 +663,29 @@ pub fn create_table(thd: &mut Thd, schema: &Schema, info: &CreateTable) -> Resul
         table.columns[0].options.set_bool("gipk", true);
     }
     Ok(table)
+}
+
+/// `get_implicit_tablespace_options`: AUTOEXTEND_SIZE of the tablespace that is the table's own
+pub fn get_implicit_tablespace_options(thd: &mut Thd, table: &Table) -> Result<u64, Reported> {
+    let options = &table.options;
+    let is_explicit = options.get_bool("explicit_tablespace").unwrap_or(false);
+    let is_own = !is_explicit || options.get_str("tablespace") == Some("innodb_file_per_table");
+    if table.engine != "InnoDB" || table.is_temporary || !is_own {
+        return Ok(0);
+    }
+    let id = match table.partitions.first() {
+        Some(part) => {
+            let leaf = part.subpartitions.first().unwrap_or(part);
+            leaf.indexes.first().map(|i| i.tablespace_id)
+        }
+        None => table.indexes.first().map(|i| i.tablespace_id),
+    };
+    let Some(id) = id.filter(|id| id.0 != INVALID_OBJECT_ID) else {
+        return Ok(0);
+    };
+    let space = match DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id.0)? {
+        Some(Object::Tablespace(space)) => space.options.get("autoextend_size"),
+        _ => None,
+    };
+    Ok(space.unwrap_or(0))
 }

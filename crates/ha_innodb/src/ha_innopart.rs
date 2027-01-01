@@ -222,6 +222,7 @@ impl InnobaseHton {
         if new.columns.iter().any(|c| c.is_auto_increment) {
             dd_set_autoinc(&mut new.se_private_data, info.auto_increment_value);
         }
+        info.autoextend_size = dd::dd_table::get_implicit_tablespace_options(thd, old).map_err(|_| HaError::GENERIC)?;
         info.row_type = match new.row_format {
             dd::EnumRowFormat::Redundant => RowType::Redundant,
             dd::EnumRowFormat::Compact => RowType::Compact,

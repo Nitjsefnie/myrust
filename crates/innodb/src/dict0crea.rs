@@ -43,8 +43,17 @@ pub fn btr_sdi_create_index(space: space_id_t) -> DbResult<()> {
 }
 
 /// `dict_build_tablespace_for_table`: the file `path` for the table `name`
-pub fn dict_build_tablespace_for_table(space: space_id_t, name: &str, path: &str, table_flags: u32) -> DbResult<()> {
-    let size = FIL_IBD_FILE_INITIAL_SIZE;
+pub fn dict_build_tablespace_for_table(
+    space: space_id_t,
+    name: &str,
+    path: &str,
+    table_flags: u32,
+    autoextend_size: u64,
+) -> DbResult<()> {
+    let size = match autoextend_size {
+        0 => FIL_IBD_FILE_INITIAL_SIZE,
+        size => (size / srv_page_size() as u64) as page_no_t,
+    };
     let flags = dict_tf_to_fsp_flags(table_flags);
     fil_create_tablespace(space, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
     let mut mtr = mtr_t::start();

@@ -1910,3 +1910,64 @@
 1: SET @t = TIMESTAMP'2020-02-29 10:20:30'	OK 0 0 0 ''
 1: EXECUTE p USING @t, @t	('2020-02-29 10:20:30','2020-02-29 10:20:30')
 1: DROP TABLE IF EXISTS o	OK 0 0 0 ''
+== CREATE TABLE ... LIKE, TRUNCATE and EXCHANGE PARTITION keep the format of the rows
+1: CREATE TABLE a (i INT PRIMARY KEY, a INT, b VARCHAR(50), KEY (a)) ROW_FORMAT = REDUNDANT	OK 0 0 0 ''
+1: CREATE TABLE b LIKE a	OK 0 0 0 ''
+1: CREATE TABLE c (i INT PRIMARY KEY, a INT, b VARCHAR(50), KEY (a)) ROW_FORMAT = COMPACT	OK 0 0 0 ''
+1: CREATE TABLE d LIKE c	OK 0 0 0 ''
+1: CREATE TABLE p LIKE a	OK 0 0 0 ''
+1: ALTER TABLE p PARTITION BY RANGE (i) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE q LIKE p	OK 0 0 0 ''
+1: INSERT INTO b VALUES (1, 1, 'x'), (2, 2, 'y')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE p EXCHANGE PARTITION p0 WITH TABLE b	OK 0 0 0 ''
+1: SELECT * FROM p	('1','1','x')('2','2','y')
+1: TRUNCATE d	OK 0 0 0 ''
+1: TRUNCATE q	OK 0 0 0 ''
+1: SELECT name, row_format FROM information_schema.innodb_tables WHERE name REGEXP '^innodb_s/[a-dpq](#|$)' ORDER BY name	('innodb_s/a','Redundant')('innodb_s/b','Redundant')('innodb_s/c','Compact')('innodb_s/d','Compact')('innodb_s/p#p#p0','Redundant')('innodb_s/p#p#p1','Redundant')('innodb_s/q#p#p0','Redundant')('innodb_s/q#p#p1','Redundant')
+1: CREATE TEMPORARY TABLE t LIKE a	OK 0 0 0 ''
+1: TRUNCATE t	OK 0 0 0 ''
+1: INSERT INTO t VALUES (1, 1, 'x')	OK 1 0 0 ''
+1: SHOW CREATE TABLE t	('t','CREATE TEMPORARY TABLE `t` (\n  `i` int NOT NULL,\n  `a` int DEFAULT NULL,\n  `b` varchar(50) DEFAULT NULL,\n  PRIMARY KEY (`i`),\n  KEY `a` (`a`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=REDUNDANT')
+1: DROP TABLE t	OK 0 0 0 ''
+1: DROP TABLE a, b, c, d, p, q	OK 0 0 0 ''
+== AUTOEXTEND_SIZE of a table
+1: CREATE TABLE a (i INT PRIMARY KEY) AUTOEXTEND_SIZE = 4M	OK 0 0 0 ''
+1: SHOW CREATE TABLE a	('a','CREATE TABLE `a` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT autoextend_size FROM information_schema.innodb_tablespaces WHERE name = 'innodb_s/a'	('4194304')
+1: CREATE TABLE b LIKE a	OK 0 0 0 ''
+1: SHOW CREATE TABLE b	('b','CREATE TABLE `b` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE b AUTOEXTEND_SIZE = 8M	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE b	('b','CREATE TABLE `b` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=8388608 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE b ADD j INT, ALGORITHM = COPY	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE b	('b','CREATE TABLE `b` (\n  `i` int NOT NULL,\n  `j` int DEFAULT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=8388608 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE b ADD k INT, ALGORITHM = INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: TRUNCATE b	OK 0 0 0 ''
+1: RENAME TABLE b TO c	OK 0 0 0 ''
+1: OPTIMIZE TABLE c	('innodb_s.c','optimize','note','Table does not support optimize, doing recreate + analyze instead')('innodb_s.c','optimize','status','OK')
+1: SHOW CREATE TABLE c	('c','CREATE TABLE `c` (\n  `i` int NOT NULL,\n  `j` int DEFAULT NULL,\n  `k` int DEFAULT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=8388608 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE c AUTOEXTEND_SIZE = 0	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE c	('c','CREATE TABLE `c` (\n  `i` int NOT NULL,\n  `j` int DEFAULT NULL,\n  `k` int DEFAULT NULL,\n  PRIMARY KEY (`i`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: CREATE TABLE d (i INT PRIMARY KEY) AUTOEXTEND_SIZE = 5M	4023 'AUTOEXTEND_SIZE should be a multiple of 4M'
+1: SHOW WARNINGS	('Error','4023','AUTOEXTEND_SIZE should be a multiple of 4M')('Error','1031','Table storage engine for 'd' doesn't have this option')
+1: CREATE TABLE d (i INT PRIMARY KEY) AUTOEXTEND_SIZE = 1M	4025 'AUTOEXTEND_SIZE value should be between 4M and 4096M'
+1: CREATE TABLE d (i INT PRIMARY KEY) AUTOEXTEND_SIZE = 8G	4025 'AUTOEXTEND_SIZE value should be between 4M and 4096M'
+1: ALTER TABLE a AUTOEXTEND_SIZE = 5M	4023 'AUTOEXTEND_SIZE should be a multiple of 4M'
+1: CREATE TABLE d (i INT PRIMARY KEY) ENGINE = MyISAM AUTOEXTEND_SIZE = 4M	OK 0 0 0 ''
+1: DROP TABLE IF EXISTS d	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE d (i INT PRIMARY KEY) AUTOEXTEND_SIZE = 4M	4026 'AUTOEXTEND_SIZE clause is not valid for temporary tablespace.'
+1: DROP TABLE IF EXISTS d	OK 0 0 1 ''
+1: CREATE TABLE d (i INT PRIMARY KEY) TABLESPACE = innodb_system AUTOEXTEND_SIZE = 4M	1478 'InnoDB : AUTOEXTEND_SIZE is not accepted for system tablespace.'
+1: DROP TABLE IF EXISTS d	OK 0 0 1 ''
+1: CREATE TABLE d (i INT PRIMARY KEY) TABLESPACE = innodb_file_per_table AUTOEXTEND_SIZE = 4M	OK 0 0 0 ''
+1: SHOW CREATE TABLE d	('d','CREATE TABLE `d` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!50100 TABLESPACE `innodb_file_per_table` */ /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE IF EXISTS d	OK 0 0 0 ''
+1: CREATE TABLE p (i INT PRIMARY KEY) AUTOEXTEND_SIZE = 4M PARTITION BY HASH (i) PARTITIONS 2	OK 0 0 0 ''
+1: SHOW CREATE TABLE p	('p','CREATE TABLE `p` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci\n/*!50100 PARTITION BY HASH (`i`)\nPARTITIONS 2 */')
+1: ALTER TABLE p ADD PARTITION PARTITIONS 1	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE p	('p','CREATE TABLE `p` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci\n/*!50100 PARTITION BY HASH (`i`)\nPARTITIONS 3 */')
+1: ALTER TABLE p AUTOEXTEND_SIZE = 8M	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE p	('p','CREATE TABLE `p` (\n  `i` int NOT NULL,\n  PRIMARY KEY (`i`)\n) /*!80023 AUTOEXTEND_SIZE=8388608 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci\n/*!50100 PARTITION BY HASH (`i`)\nPARTITIONS 3 */')
+1: SELECT name, autoextend_size FROM information_schema.innodb_tablespaces WHERE name REGEXP '^innodb_s/[a-dpq](#|$)' ORDER BY name	('innodb_s/a','4194304')('innodb_s/c','0')('innodb_s/p#p#p0','8388608')('innodb_s/p#p#p1','8388608')('innodb_s/p#p#p2','8388608')
+1: CREATE TABLE q AUTOEXTEND_SIZE = 4M SELECT 1 x	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE q	('q','CREATE TABLE `q` (\n  `x` int NOT NULL DEFAULT '0'\n) /*!80023 AUTOEXTEND_SIZE=4194304 */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE a, c, p, q	OK 0 0 0 ''

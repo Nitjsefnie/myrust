@@ -31,7 +31,7 @@ use crate::sql_partition_alter::*;
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
-use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec};
+use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec, get_implicit_tablespace_options};
 use dd::dd_table_share::open_table_def;
 use dd::{
     AbstractTable, DictionaryClient, EnumColumnTypes, EnumConstraintState, EnumPartitionType, Table, TableHidden,
@@ -1100,6 +1100,9 @@ fn alter_open_table(
         }
     };
     init_create_options(&mut create_info, &share, &old);
+    if !create_info.uses(HA_CREATE_USED_AUTOEXTEND_SIZE) {
+        create_info.info.autoextend_size = get_implicit_tablespace_options(thd, &old)?;
+    }
     let open = temporary.as_mut().and_then(|own| own.table.as_mut());
     keep_auto_increment(thd, &mut create_info, &alter_info, &share, open)?;
     if create_info.uses(HA_CREATE_USED_DEFAULT_CHARSET)
@@ -1289,7 +1292,10 @@ fn alter_open_table(
             if in_place {
                 copied = 0;
             }
-        } else if is_renamed {
+        } else {
+            alter_autoextend_size(thd, &create_info, &share, &new)?;
+        }
+        if matches!(how, Algorithm::Inplace) && is_renamed {
             return rename_altered(thd, table, &target, new, &schema, &altered);
         }
         store_altered(thd, table, &target, new, &altered)?;
@@ -1343,6 +1349,7 @@ fn alter_open_table(
         {
             return Err(handler::Table::new(share).print_error(thd, e));
         }
+        alter_autoextend_size(thd, &create_info, &share, &new)?;
         if is_renamed {
             return rename_altered(thd, table, &target, new, &schema, &altered);
         }
@@ -1350,6 +1357,23 @@ fn alter_open_table(
     };
     store_altered(thd, table, &target, new, &altered)?;
     Ok(Some(copied))
+}
+
+/// `AUTOEXTEND_SIZE=` of the statement, for a table that stays where it is
+fn alter_autoextend_size(
+    thd: &mut Thd,
+    create_info: &CreateInfo,
+    share: &Arc<TableShare>,
+    new: &Table,
+) -> Result<(), Reported> {
+    if !create_info.uses(HA_CREATE_USED_AUTOEXTEND_SIZE) {
+        return Ok(());
+    }
+    let size = create_info.info.autoextend_size;
+    create_info.hton().alter_autoextend_size(thd, new, size).or_else(|e| {
+        thd.check_error()?;
+        Err(handler::Table::new(share.clone()).print_error(thd, e))
+    })
 }
 
 /// `adjust_fks_for_complex_alter_table`: the dictionary gets the new table, and the foreign keys of others follow it.

@@ -14,9 +14,10 @@ use crate::sql_alter::{CreateInfo, HA_CREATE_USED_ENGINE, HA_LEX_CREATE_IF_NOT_E
 use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::statement_log;
 use crate::table::{TableName, table_name};
-use dd::dd_table_share::dd_get_old_field_type;
+use dd::dd_table::get_implicit_tablespace_options;
+use dd::dd_table_share::{dd_get_old_field_type, dd_get_old_row_format};
 use dd::utils::my_time_t_to_ull_datetime;
-use dd::{AbstractTable, DictionaryClient, INVALID_OBJECT_ID, Properties, Table, TablespaceId};
+use dd::{AbstractTable, DictionaryClient, EnumRowFormat, INVALID_OBJECT_ID, Properties, Table, TablespaceId};
 use errors::*;
 use handler::*;
 use parser::TableIdent;
@@ -112,6 +113,7 @@ pub(super) fn create_like_table(
         statement_log::is_not_atomic(thd);
         return end_statement(thd, Ok(()));
     }
+    let autoextend_size = get_implicit_tablespace_options(thd, &def)?;
     without_engine_data(&mut def);
     // A column that is made from a field has the field's character set.
     for column in &mut def.columns {
@@ -135,12 +137,16 @@ pub(super) fn create_like_table(
     if def.options.exists("secondary_load") {
         def.options.set_bool("secondary_load", false);
     }
+    let row_type = def.options.get::<u64>("row_type").and_then(EnumRowFormat::from_number);
+    let row_type = row_type.map_or(RowType::Default, dd_get_old_row_format);
     let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     (def.created, def.last_altered) = (now, now);
     let info = CreateInfo {
         info: HaCreateInfo {
             db_type: Some(hton.clone()),
             used_fields: HA_CREATE_USED_ENGINE,
+            autoextend_size,
+            row_type,
             options: if if_not_exists { HA_LEX_CREATE_IF_NOT_EXISTS } else { 0 },
             ..HaCreateInfo::default()
         },

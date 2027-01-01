@@ -15,7 +15,7 @@ use crate::sql_view::resolve_view;
 use crate::table::{TableName, check_and_convert_db_name, same_name, table_name};
 use crate::thread_tables::close_thread_tables;
 use dd::bootstrapper::INFORMATION_SCHEMA_NAME;
-use dd::dd_table::{GENERATED_INVISIBLE_PK_NAME, HA_OPTION_CREATE_EXTERNAL_TABLE};
+use dd::dd_table::{GENERATED_INVISIBLE_PK_NAME, HA_OPTION_CREATE_EXTERNAL_TABLE, get_implicit_tablespace_options};
 use dd::rj::Json;
 use dd::{
     DictionaryClient, EnumCheckOption, EnumConstraintState, EnumEncryptionType, EnumRule, EnumSecurityType,
@@ -627,8 +627,13 @@ fn append_table_options(
         });
         out.text(" */");
     }
-    if !is_temporary && share.autoextend_size > 0 && names(HA_CREATE_USED_AUTOEXTEND_SIZE) {
-        out.text(&format!(" /*!80023 AUTOEXTEND_SIZE={} */", share.autoextend_size));
+    let autoextend_size = match for_log {
+        Some(info) if info.uses(HA_CREATE_USED_AUTOEXTEND_SIZE) => info.info.autoextend_size,
+        Some(_) => 0,
+        None => get_implicit_tablespace_options(thd, def)?,
+    };
+    if autoextend_size > 0 {
+        out.text(&format!(" /*!80023 AUTOEXTEND_SIZE={autoextend_size} */"));
     }
     if names(HA_CREATE_USED_ENGINE) {
         out.text(" ENGINE=");

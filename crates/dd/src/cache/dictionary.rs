@@ -139,7 +139,7 @@ impl Dictionary {
     }
 
     /// Reads one committed object, from memory if it is there.
-    pub(crate) fn get(&self, kind: Kind, id: ObjectId) -> Result<Option<Object>, StorageError> {
+    pub fn get(&self, kind: Kind, id: ObjectId) -> Result<Option<Object>, StorageError> {
         if !self.names.read().entries.contains_key(&(kind, id)) {
             return Ok(None);
         }

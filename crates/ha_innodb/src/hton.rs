@@ -6,16 +6,19 @@
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
-use crate::ha_innopart::{HaInnopart, open_table_or_partition, space_name, two_tables};
+use crate::ha_innopart::{HaInnopart, leaf_partitions, open_table_or_partition, space_name, two_tables};
 use crate::handler0alter;
 use crate::intrinsic;
-use dd::cache::Object;
+use dd::cache::{Object, dictionary};
 use dd::{
     DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
     TablespaceFile,
 };
 use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError};
+use errors::{
+    ER_ILLEGAL_HA_CREATE_OPTION, ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE,
+    ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError,
+};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -159,6 +162,11 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
         let path = fil_system().get_scanned_filename_by_space_id(d.space);
         let path = path.unwrap_or_else(|| format!("./{}.ibd", d.name));
         fil_ibd_open(d.space, &fil_path_to_space_name(&path), &path)?;
+        let id = t.indexes.first().map(|i| i.tablespace_id.0);
+        let space = id.and_then(|id| dictionary().get(Kind::Tablespace, id).ok().flatten());
+        if let Some(Object::Tablespace(space)) = space {
+            fil_set_autoextend_size(d.space, space.options.get("autoextend_size").unwrap_or(0));
+        }
     }
     dict_sys().add(d);
     dict_sys().get(t.se_private_id).ok_or(dberr_t::DB_TABLE_NOT_FOUND)
@@ -299,6 +307,14 @@ impl InnobaseHton {
             return Err(HaError::WRONG_TABLE_NAME);
         }
         check_index_names(thd, t)?;
+        if info.autoextend_size > 0 {
+            if info.tablespace.as_deref() == Some("innodb_system") {
+                let text = b"InnoDB : AUTOEXTEND_SIZE is not accepted for system tablespace.".to_vec();
+                let _ = thd.my_message(ER_ILLEGAL_HA_CREATE_OPTION, text);
+                return Err(HaError::WRONG_CREATE_OPTION);
+            }
+            validate_autoextend_size_value(thd, info.autoextend_size).map_err(|_| HaError::WRONG_CREATE_OPTION)?;
+        }
         if has_fk_on_s_base_col(t, share) {
             return Err(convert_error(dberr_t::DB_NO_FK_ON_S_BASE_COL));
         }
@@ -332,7 +348,8 @@ impl InnobaseHton {
             let space_name = fil_path_to_space_name(&path);
             ddl::make_way(thd, &path).map_err(convert_error)?;
             ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
-            dict_build_tablespace_for_table(space, &space_name, &path, table_flags).map_err(convert_error)?;
+            dict_build_tablespace_for_table(space, &space_name, &path, table_flags, info.autoextend_size)
+                .map_err(convert_error)?;
         }
         let made = Self::create_trees(t, table_id, space, comp).and_then(|()| dd_fill_dict_table(t));
         let table = match made {
@@ -357,7 +374,8 @@ impl InnobaseHton {
             dd_set_autoinc(&mut t.se_private_data, info.auto_increment_value);
         }
         if !temporary && !shared {
-            Self::create_implicit_tablespace(thd, name, space, table_flags, t).map_err(|_| HaError::GENERIC)?;
+            Self::create_implicit_tablespace(thd, name, space, table_flags, info.autoextend_size, t)
+                .map_err(|_| HaError::GENERIC)?;
         }
         dict_sys().add(Arc::new(table));
         if !temporary && let Some(table) = dict_sys().get(table_id) {
@@ -443,6 +461,7 @@ impl InnobaseHton {
         name: &str,
         space: space_id_t,
         table_flags: u32,
+        autoextend_size: u64,
         t: &mut DdTable,
     ) -> Result<(), session::Reported> {
         let path = format!("{name}.ibd");
@@ -453,7 +472,8 @@ impl InnobaseHton {
             dict_tf_to_fsp_flags(table_flags),
             "normal",
         );
-        ts.options.set("autoextend_size", 0);
+        ts.options.set("autoextend_size", autoextend_size);
+        fil_set_autoextend_size(space, autoextend_size);
         ts.files[0].se_private_data.set("id", space);
         let id = DictionaryClient::store(thd, Arc::new(ts))?;
         t.indexes
@@ -558,6 +578,46 @@ pub(crate) fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
     };
     p.set("autoinc", autoinc.saturating_sub(1));
     p.set("version", version);
+}
+
+/// `validate_autoextend_size_value`
+fn validate_autoextend_size_value(thd: &mut Thd, size: u64) -> Result<(), session::Reported> {
+    const MIB: u64 = 1 << 20;
+    // `FSP_FREE_ADD` extents, `FSP_MAX_AUTOEXTEND_SIZE`
+    let (least, most) = (4 * MIB, 4096 * MIB);
+    if !(least..=most).contains(&size) {
+        let args = [(least / MIB).into(), (most / MIB).into()];
+        return Err(thd.my_error(ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, &args));
+    }
+    if !size.is_multiple_of(least) {
+        return Err(thd.my_error(ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE, &[(least / MIB).into()]));
+    }
+    Ok(())
+}
+
+/// `dd_implicit_alter_tablespace`
+fn alter_autoextend_size(thd: &mut Thd, t: &DdTable, size: u64) -> Result<(), session::Reported> {
+    if size > 0 {
+        validate_autoextend_size_value(thd, size)?;
+    }
+    let of = |indexes: &[dd::PartitionIndex]| indexes.first().map(|i| i.tablespace_id.0);
+    let parts = leaf_partitions(t).into_iter();
+    let spaces: Vec<_> = match t.partitions.is_empty() {
+        true => implicit_tablespace(t).into_iter().collect(),
+        false => parts
+            .filter_map(|(part, sub)| of(&sub.unwrap_or(part).indexes))
+            .collect(),
+    };
+    for id in spaces {
+        if let Some(Object::Tablespace(mut space)) = DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id)? {
+            Arc::make_mut(&mut space).options.set("autoextend_size", size);
+            if let Some(id) = space.se_private_data.get("id") {
+                fil_set_autoextend_size(id, size);
+            }
+            DictionaryClient::update(thd, space);
+        }
+    }
+    Ok(())
 }
 
 /// The number of the tablespace that is the table's own, if it has one
@@ -878,6 +938,11 @@ impl Handlerton for InnobaseHton {
     ) -> HaResult<()> {
         let old = old.downcast_ref().ok_or(HaError::INTERNAL_ERROR)?;
         handler0alter::inplace_alter_table(thd, info, old, dd_table_mut(new)?)
+    }
+
+    fn alter_autoextend_size(&self, thd: &mut Thd, table: &dyn Any, size: u64) -> HaResult<()> {
+        let table = table.downcast_ref().ok_or(HaError::INTERNAL_ERROR)?;
+        alter_autoextend_size(thd, table, size).map_err(|_| HaError::GENERIC)
     }
 
     fn recover_dictionary(&self) -> HaResult<()> {

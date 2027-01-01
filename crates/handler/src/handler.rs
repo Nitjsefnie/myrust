@@ -87,6 +87,8 @@ pub struct HaCreateInfo {
     /// `HA_CREATE_USED_…`: what the statement named.
     pub used_fields: u64,
     pub key_block_size: u32,
+    /// `m_implicit_tablespace_autoextend_size`
+    pub autoextend_size: u64,
     pub stats_sample_pages: u32,
     pub comment: Vec<u8>,
     pub compress: Vec<u8>,
@@ -745,6 +747,10 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
         _new: &mut dyn std::any::Any,
     ) -> HaResult<()> {
         Err(HaError::UNSUPPORTED)
+    }
+    /// `dd_implicit_alter_tablespace`: `AUTOEXTEND_SIZE` of the tablespaces that are the table's own, where no new table is made
+    fn alter_autoextend_size(&self, _thd: &mut Thd, _table: &dyn std::any::Any, _size: u64) -> HaResult<()> {
+        Ok(())
     }
     /// `dict_recover`, the first part: the tables of the dictionary are known to the engine, and nobody has read them yet. What a crash
     /// interrupted there is undone.
