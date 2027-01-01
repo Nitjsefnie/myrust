@@ -841,8 +841,14 @@ impl WaitLocker {
 
 static ERROR: Key = Key::new("error");
 
+/// `performance_schema_error_size`; 0: none is counted.
+pub static ERROR_SIZE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
 /// `log_error`: an error or warning was raised, or handled.
 pub fn log_error(code: u32, is_handled: bool) {
+    if ERROR_SIZE.load(Relaxed) == 0 {
+        return;
+    }
     let Some(class) = ERROR.class() else { return };
     let Some(thread) = measured(class) else { return };
     let now = now_micros();

@@ -9,14 +9,14 @@
 //! shortcut: cursors are never opened, which the protocol allows; port sql_cursor.cc for COM_STMT_FETCH.
 
 use crate::mdl::MdlContext;
-use crate::sql_parse::{Command, command_of, mysql_execute_command, text_for_display};
+use crate::sql_parse::{Command, command_of, explain_statement, mysql_execute_command, text_for_display};
 use crate::sql_select;
 use errors::*;
 use handler::{FieldType, ItemResult};
 use item::item_func_var::UserVars;
 use item::{CachedValue, Item, ItemBase, ItemId, ItemKind};
 use mysys::my_time::{MysqlTime, TimestampType};
-use parser::{Parsed, ParserOptions, PrepareSrc, PtShow, Statement, ViewCreateMode};
+use parser::{Explainable, Parsed, ParserOptions, PrepareSrc, PtShow, Statement, ViewCreateMode};
 use protocol::{Protocol, PsParam, SEND_EOF, StmtExecute, StmtParam};
 use query::{ParamValue, Resolver, parse_sql, parser_options, same_name};
 use session::{GLOBAL, InternalErrorHandler, Reported, Severity, Slot, SqlCondition, Thd};
@@ -285,9 +285,18 @@ fn prepare_query(
         params: Vec::new(),
         only_prepare: Some(answer),
     };
-    match command_of(parsed.statement) {
-        Ok((sqlcom, make_cmd)) => {
-            let prepared = sql_select::execute(command, sqlcom, make_cmd);
+    type Prepare = Box<dyn FnOnce(Command) -> Result<(), Reported>>;
+    let prepare: Result<Prepare, Box<Statement>> = match parsed.statement {
+        Statement::Explain(explain) if matches!(explain.explainable, Explainable::Statement(_)) => {
+            Ok(Box::new(|command| explain_statement(command, *explain)))
+        }
+        other => command_of(other).map(|(sqlcom, make_cmd)| {
+            Box::new(move |command: Command| sql_select::execute(command, sqlcom, make_cmd)) as Prepare
+        }),
+    };
+    match prepare {
+        Ok(prepare) => {
+            let prepared = prepare(command);
             MdlContext::release_statement_locks(thd);
             if thd.server_status & session::SERVER_STATUS_IN_TRANS == 0 {
                 MdlContext::release_transactional_locks(thd);

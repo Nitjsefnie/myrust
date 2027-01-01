@@ -889,6 +889,14 @@ fn mysql_alter_table(
     flags: AlterFlags,
 ) -> Result<Option<u64>, Reported> {
     check_alter(thd, table, &create_info, &alter_info, &flags)?;
+    // The files of a table stay where they are.
+    let moved = [
+        (create_info.info.data_file_name.take(), "DATA DIRECTORY"),
+        (create_info.info.index_file_name.take(), "INDEX DIRECTORY"),
+    ];
+    for (_, option) in moved.iter().filter(|m| m.0.is_some()) {
+        thd.push_warning(session::Severity::Warning, WARN_OPTION_IGNORED, &[(*option).into()]);
+    }
     let target = new_name.unwrap_or_else(|| table.clone());
     let is_renamed = !table.is(&target.db, &target.table_name);
     let mut names = vec![table.clone()];

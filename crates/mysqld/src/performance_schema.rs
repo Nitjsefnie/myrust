@@ -74,10 +74,15 @@ pub fn configure() {
             GLOBAL.performance_schema_setup_objects_size.get(),
         ),
         (&psi::MAX_THREADS, GLOBAL.performance_schema_max_thread_instances.get()),
+        (&psi::ERROR_SIZE, GLOBAL.performance_schema_error_size.get()),
     ];
     for (size, value) in sizes {
         // -1: as many as there are
         size.store(usize::try_from(value).unwrap_or(usize::MAX), Relaxed);
+    }
+    // -1: what it is made with
+    if let Ok(size) = usize::try_from(GLOBAL.performance_schema_digests_size.get()) {
+        psi::DIGESTS_SIZE.store(size, Relaxed);
     }
     macro_rules! consumers {
         ($($consumer:ident => $variable:ident),* $(,)?) => {

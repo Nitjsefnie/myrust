@@ -75,7 +75,14 @@ pub fn take(thd: &mut Thd, name: &TableName, alias: &[u8], is_write: bool) -> Re
             let user = t.table.as_ref().map_or(0, |table| address_of(table));
             Ok(std::mem::replace(&mut t.table, Err(user)).ok())
         }
-        None => Err(thd.my_error(ER_TABLE_NOT_LOCKED, &[alias.into()])),
+        None => {
+            // A view that was locked is opened anew; its tables are in the list.
+            let key = table_lock(&name.db, &name.table_name, MdlType::Shared, MdlDuration::Explicit).key;
+            match thd.slot::<LockedTables>().views.contains(&key) {
+                true => Ok(None),
+                false => Err(thd.my_error(ER_TABLE_NOT_LOCKED, &[alias.into()])),
+            }
+        }
     }
 }
 

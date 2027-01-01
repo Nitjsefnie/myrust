@@ -114,7 +114,7 @@ fn execute_prepared(
                 r,
                 protocol,
                 id,
-                r.lex.sql_command == Sqlcom::Select && r.lex.result.is_none(),
+                r.lex.sql_command == Sqlcom::Select && r.lex.result.is_none() && !r.lex.is_explain,
             );
         }
         Some(None) => return Ok(()),

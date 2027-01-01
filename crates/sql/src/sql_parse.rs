@@ -23,7 +23,7 @@ use errors::{
 use item::UserLocks;
 use item::item_func_var::UserVars;
 use parser::EnumSpType;
-use parser::{ExplainFormatType, Explainable, Parsed, ParserOptions, PtShow, Statement};
+use parser::{ExplainFormatType, Explainable, Parsed, ParserOptions, PtExplain, PtShow, Statement};
 use protocol::mysql_com::CLIENT_MULTI_STATEMENTS;
 use protocol::{Dispatcher, Net, Protocol, PsParam, StmtExecute, StmtParam};
 use query::{ParamValue, parse_sql, parser_options};
@@ -153,6 +153,43 @@ fn dispatch_sql_command(thd: &mut Thd, protocol: &mut Protocol, text: &[u8]) -> 
     // Its error is reported.
     let _ = mysql_execute_command(thd, protocol, text, parsed, keep_conditions, Vec::new());
     next
+}
+
+/// EXPLAIN; with `only_prepare` the statement that it is about is only resolved.
+pub fn explain_statement(command: Command, explain: PtExplain) -> Result<(), Reported> {
+    let options = explain.options;
+    let kind = options
+        .explain_format_type
+        .unwrap_or(match command.thd.variables.explain_format {
+            // `traditional_strict` has the number 1.
+            0 | 1 if !options.is_analyze => ExplainFormatType::Traditional,
+            3 => ExplainFormatType::Json,
+            _ => ExplainFormatType::Tree,
+        });
+    let format = Format {
+        kind,
+        is_analyze: options.is_analyze,
+        into: options.explain_into_variable_name.map(|name| name.as_bytes().into()),
+    };
+    let refused = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
+    match explain.explainable {
+        Explainable::Statement(inner) => match command_of(*inner) {
+            Ok((sqlcom, make_cmd)) if sqlcom != Sqlcom::Do => {
+                let explained: MakeCmd = Box::new(move |r| {
+                    r.lex.is_explain = true;
+                    Ok(Box::new(SqlCmdExplain {
+                        cmd: make_cmd(r)?,
+                        format,
+                    }))
+                });
+                explain_in_schema(command, explain.schema_name_for_explain.as_deref(), |command| {
+                    sql_select::execute(command, sqlcom, explained)
+                })
+            }
+            _ => refused(command.thd, "EXPLAIN of this statement"),
+        },
+        Explainable::ForConnection { thread_id } => opt_explain::explain_other(command.thd, thread_id),
+    }
 }
 
 /// `mysql_rewrite_query`: what is shown in place of a statement with a password
@@ -386,41 +423,7 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::DeallocatePrepare { prepared_stmt_name } => {
             sql_prepare::sql_deallocate(command, &prepared_stmt_name)
         }
-        Statement::Explain(explain) => {
-            let options = explain.options;
-            let kind = options
-                .explain_format_type
-                .unwrap_or(match command.thd.variables.explain_format {
-                    // `traditional_strict` has the number 1.
-                    0 | 1 if !options.is_analyze => ExplainFormatType::Traditional,
-                    3 => ExplainFormatType::Json,
-                    _ => ExplainFormatType::Tree,
-                });
-            let format = Format {
-                kind,
-                is_analyze: options.is_analyze,
-                into: options.explain_into_variable_name.map(|name| name.as_bytes().into()),
-            };
-            let refused = |thd: &mut Thd, what: &str| Err(thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]));
-            match explain.explainable {
-                Explainable::Statement(inner) => match command_of(*inner) {
-                    Ok((sqlcom, make_cmd)) if sqlcom != Sqlcom::Do => {
-                        let explained: MakeCmd = Box::new(move |r| {
-                            r.lex.is_explain = true;
-                            Ok(Box::new(SqlCmdExplain {
-                                cmd: make_cmd(r)?,
-                                format,
-                            }))
-                        });
-                        explain_in_schema(command, explain.schema_name_for_explain.as_deref(), |command| {
-                            sql_select::execute(command, sqlcom, explained)
-                        })
-                    }
-                    _ => refused(command.thd, "EXPLAIN of this statement"),
-                },
-                Explainable::ForConnection { thread_id } => opt_explain::explain_other(command.thd, thread_id),
-            }
-        }
+        Statement::Explain(explain) => explain_statement(command, *explain),
         Statement::ChecksumTable { tables, flags } => sql_table::checksum_table(command, &tables, flags),
         Statement::Set(set) => set_var::execute(command, *set),
         Statement::Show(show) => sql_show::execute(command, *show),

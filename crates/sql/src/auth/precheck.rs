@@ -121,9 +121,10 @@ pub fn check_statement(r: &mut Resolver) -> Result<(), Reported> {
         .result
         .as_ref()
         .is_some_and(|into| !matches!(into.kind, IntoDestinationKind::SelectVarList(_)));
-    if writes_file || r.lex.sql_command == Sqlcom::Load && !r.lex.is_local_load {
+    if writes_file {
         check_global_access(r.thd, FILE_ACL)?;
     }
+    check_file(r.thd, r.lex.sql_command == Sqlcom::Load && !r.lex.is_local_load)?;
     for t in &mut r.lex.table_refs {
         if t.is_internal() {
             t.grant.privilege = SELECT_ACL;
