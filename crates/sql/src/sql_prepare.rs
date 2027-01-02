@@ -202,9 +202,8 @@ impl PreparedStatements {
 
 /// `Prepared_statement::close_cursor`
 fn close_cursor(thd: &mut Thd, place: usize) {
-    if let Some(mut table) = thd.slot::<PreparedStatements>().statements[place].cursor.take() {
-        handler::close_tmp_table(thd, &mut table);
-    }
+    let mut cursor = thd.slot::<PreparedStatements>().statements[place].cursor.take();
+    sql_cursor::close(thd, &mut cursor);
 }
 
 /// `Prepared_statement::deallocate`
@@ -772,9 +771,8 @@ fn execute(
             Ok(table) => (Ok(()), Some(table)),
             Err(reported) => (Err(reported), None),
         },
-        (done, made) => {
-            made.into_iter()
-                .for_each(|mut table| handler::close_tmp_table(thd, &mut table));
+        (done, mut made) => {
+            sql_cursor::close(thd, &mut made);
             (done, None)
         }
     };

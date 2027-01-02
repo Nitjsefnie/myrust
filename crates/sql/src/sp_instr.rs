@@ -11,9 +11,9 @@ use crate::query_logger::{general_log_write, log_slow_statement};
 use crate::query_text::StatementStart;
 use crate::sp_head::{SpHead, release_locks};
 use crate::sp_rcontext::SpRcontext;
-use crate::sql_cursor::QueryResultMaterialize;
+use crate::sql_cursor::{self, CursorWish};
 use crate::sql_parse::{Command, execute_command};
-use crate::sql_select::execute_into;
+use crate::sql_select::open_cursor;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use crate::transaction::statement_ends;
 use errors::*;
@@ -25,8 +25,6 @@ use query::{Lex, ParseContext, Resolver};
 use session::auth_acls::UPDATE_ACL;
 use session::query_options::OPTION_LOG_OFF;
 use session::{DiagnosticsStatus, EnumServerCommand, Reported, Sqlcom, Thd, next_query_id};
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// Where the program goes on.
@@ -199,7 +197,7 @@ impl SpHead {
                 return Ok(Next::Instr(to));
             }
             SpInstrKind::Cpush { .. } => rctx.push_cursor(ip),
-            SpInstrKind::Cpop { count } => rctx.pop_cursors(*count),
+            SpInstrKind::Cpop { count } => rctx.pop_cursors(thd, *count),
             SpInstrKind::Copen { cursor_idx } => {
                 clear_da(thd);
                 let push = rctx.cursor_to_open(thd, *cursor_idx)?;
@@ -207,12 +205,15 @@ impl SpHead {
                     unreachable!("a cursor is declared by it");
                 };
                 self.show_query(thd, query.start, self.query_text(*query, false));
-                let rows = Rc::new(RefCell::new(QueryResultMaterialize::default()));
-                let command = self.command(thd, protocol);
-                let done = execute_into(command, (**select).clone(), rows.clone());
+                let done = open_cursor(self.command(thd, protocol), (**select).clone());
                 release_locks(thd);
+                let mut made = thd.slot::<CursorWish>().made.take();
+                if done.is_err() {
+                    sql_cursor::close(thd, &mut made);
+                }
                 done?;
-                rctx.open_cursor(*cursor_idx, rows.take().into_cursor());
+                let table = sql_cursor::open(thd, made.expect("the query has run"))?;
+                rctx.open_cursor(*cursor_idx, table);
             }
             SpInstrKind::Cclose { cursor_idx } => {
                 clear_da(thd);

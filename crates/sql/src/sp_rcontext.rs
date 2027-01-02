@@ -4,9 +4,13 @@
 //! A stored program while it runs: its variables, the handlers and cursors that are declared, the handlers that are running.
 
 use crate::sp_head::SpHead;
-use crate::sql_cursor::MaterializedCursor;
+use crate::sql_cursor;
+use ::handler::Table;
 use errors::*;
-use item::{CachedValue, EvalContext, Item, ItemBase, ItemKind, Items, Literal, NoServices, OpenTables, SpFrame};
+use item::{
+    CachedValue, EvalContext, Item, ItemBase, ItemIdent, ItemKind, Items, Literal, NoServices, OpenTables, SpFrame,
+    TableId,
+};
 use parser::{SpHandlerId, SpPcontextId, SpProgram};
 use session::{DiagnosticsArea, KilledState, Reported, Severity, SqlCondition, Thd};
 use std::any::Any;
@@ -24,10 +28,18 @@ pub struct SpRcontext {
     /// block; the condition it was called for.
     activated_handlers: Vec<HandlerCallFrame>,
     /// `m_cstack`: the statement of each cursor, and its rows while it is open.
-    cursors: Vec<(usize, Option<MaterializedCursor>)>,
+    cursors: Vec<(usize, Option<SpCursor>)>,
     pub return_value_set: bool,
     /// A result set was begun and not finished.
     pub end_partial_result_set: bool,
+}
+
+/// `sp_cursor`: the table is gone once all rows are read, and the cursor is open still.
+struct SpCursor {
+    table: Option<Box<Table>>,
+    fields: usize,
+    /// `fetch_limit - fetch_count`: a row that could not be stored is not counted, and the next FETCH reads one more.
+    rows_due: u64,
 }
 
 struct HandlerCallFrame {
@@ -69,11 +81,6 @@ impl SpRcontext {
     /// Makes it the one that expressions read, and gives the one before it.
     pub fn enter(&self, thd: &mut Thd) -> Option<Rc<dyn Any>> {
         thd.sp_runtime_ctx.replace(self.frame.clone())
-    }
-
-    /// `set_variable` to a value that is no item of the program.
-    pub fn set_item(&self, thd: &mut Thd, offset: u32, value: Item) -> Result<(), Reported> {
-        set_sp_variable(thd, &self.frame, offset, value)
     }
 
     pub fn push_handler(&mut self, handler: SpHandlerId, first_ip: u32) {
@@ -166,8 +173,16 @@ impl SpRcontext {
         self.cursors.push((instr, None));
     }
 
-    pub fn pop_cursors(&mut self, count: u32) {
-        self.cursors.truncate(self.cursors.len() - count as usize);
+    pub fn pop_cursors(&mut self, thd: &mut Thd, count: u32) {
+        for (_, cursor) in self.cursors.drain(self.cursors.len() - count as usize..) {
+            cursor
+                .into_iter()
+                .for_each(|mut c| sql_cursor::close(thd, &mut c.table));
+        }
+    }
+
+    pub fn pop_all_cursors(&mut self, thd: &mut Thd) {
+        self.pop_cursors(thd, self.cursors.len() as u32);
     }
 
     /// The instruction that declared the cursor.
@@ -178,13 +193,20 @@ impl SpRcontext {
         }
     }
 
-    pub fn open_cursor(&mut self, cursor_idx: u32, rows: MaterializedCursor) {
-        self.cursors[cursor_idx as usize].1 = Some(rows);
+    pub fn open_cursor(&mut self, cursor_idx: u32, table: Box<Table>) {
+        self.cursors[cursor_idx as usize].1 = Some(SpCursor {
+            fields: table.share.fields.len() - usize::from(table.hidden_field_count),
+            table: Some(table),
+            rows_due: 0,
+        });
     }
 
     pub fn close_cursor(&mut self, thd: &mut Thd, cursor_idx: u32) -> Result<(), Reported> {
         match self.cursors[cursor_idx as usize].1.take() {
-            Some(_) => Ok(()),
+            Some(mut cursor) => {
+                sql_cursor::close(thd, &mut cursor.table);
+                Ok(())
+            }
             None => Err(thd.my_error(ER_SP_CURSOR_NOT_OPEN, &[])),
         }
     }
@@ -194,15 +216,49 @@ impl SpRcontext {
         let Some(cursor) = &mut self.cursors[cursor_idx as usize].1 else {
             return Err(thd.my_error(ER_SP_CURSOR_NOT_OPEN, &[]));
         };
-        if vars.len() != cursor.columns.len() {
+        if vars.len() != cursor.fields {
             return Err(thd.my_error(ER_SP_WRONG_NO_OF_FETCH_ARGS, &[]));
         }
-        let Some(row) = cursor.rows.next() else {
+        cursor.rows_due += 1;
+        let (mut table, mut rows_due) = (cursor.table.take(), cursor.rows_due);
+        let mut result = Ok(());
+        while rows_due > 0 && result.is_ok() {
+            result = self.fetch_row(thd, &mut table, vars);
+            rows_due -= u64::from(result.is_ok());
+        }
+        if let Some(cursor) = &mut self.cursors[cursor_idx as usize].1 {
+            (cursor.table, cursor.rows_due) = (table, rows_due);
+        }
+        result
+    }
+
+    fn fetch_row(&self, thd: &mut Thd, table: &mut Option<Box<Table>>, vars: &[u32]) -> Result<(), Reported> {
+        if !sql_cursor::read_row(thd, table)? {
             return Err(thd.my_error(ER_SP_FETCH_NO_DATA, &[]));
-        };
-        let columns = cursor.columns.clone();
-        for ((&offset, value), like) in vars.iter().zip(row).zip(columns.iter()) {
-            self.set_item(thd, offset, constant_like(value, like))?;
+        }
+        let mut tables = OpenTables::default();
+        tables.tables.push(table.take());
+        let result = self.store_row(thd, &mut tables, vars);
+        *table = tables.tables.pop().flatten();
+        result
+    }
+
+    /// `Query_fetch_into_spvars::send_data`: the row that `table` 0 holds.
+    fn store_row(&self, thd: &mut Thd, tables: &mut OpenTables, vars: &[u32]) -> Result<(), Reported> {
+        let table = TableId(0);
+        let first = tables[table].hidden_field_count;
+        let mut items = Items::default();
+        for (field, &offset) in (first..).zip(vars) {
+            let id = items.add(Item::field(ItemIdent::default()));
+            items.set_field(id, table, &tables[table], field);
+            let mut cx = EvalContext {
+                thd,
+                items: &items,
+                tables,
+                services: &NoServices,
+            };
+            let variable = &self.frame.share.fields[offset as usize];
+            cx.sp_eval_expr(id, variable, &self.frame.variables)?;
         }
         Ok(())
     }

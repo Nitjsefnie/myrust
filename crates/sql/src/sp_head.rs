@@ -135,6 +135,7 @@ impl SpHead {
         );
         let program = rctx.psi.clone();
         let mut result = psi::run_program(program.as_ref(), || self.run(thd, protocol, rctx));
+        rctx.pop_all_cursors(thd);
         thd.set_query(saved.query);
         thd.shared.data().query = saved.shown;
         thd.in_stored_program = saved.in_stored_program;

@@ -5,7 +5,7 @@
 
 use crate::error_handler::IgnoreErrorHandler;
 use crate::query_text::subst_spvars;
-use crate::sql_cursor::{ClientCursor, CursorWish};
+use crate::sql_cursor::{CursorWish, QueryResultMaterialize};
 use crate::sql_parse::Command;
 use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
@@ -15,8 +15,6 @@ use parser::PtSelectStmt;
 use protocol::Protocol;
 use query::{Executor, Lex, ModificationPlan, QueryResult, QueryResultDo, QueryResultSend, Resolver};
 use session::{Reported, Sqlcom};
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// `Sql_cmd_dml`: a statement on rows, taken apart. Its items, tables and query blocks are in the `Resolver`.
 pub trait SqlCmdDml {
@@ -125,24 +123,24 @@ fn execute_prepared(
 /// `Sql_cmd_select`
 #[derive(Default)]
 struct SqlCmdSelect {
-    /// Where the cursor of a stored program keeps the rows.
-    result: Option<Rc<RefCell<dyn QueryResult>>>,
-    /// The client has asked for a cursor.
-    for_client_cursor: bool,
-    /// Where that keeps the rows
+    cursor: Option<CursorOf>,
+    /// Where the cursor keeps the rows
     cursor_table: Option<TableId>,
 }
 
-/// The query of a cursor, whose rows go to `result`.
-pub fn execute_into(
-    command: Command,
-    select: PtSelectStmt,
-    result: Rc<RefCell<dyn QueryResult>>,
-) -> Result<(), Reported> {
+/// Who has asked for a cursor
+#[derive(Clone, Copy, PartialEq)]
+enum CursorOf {
+    Client,
+    Program,
+}
+
+/// `mysql_open_cursor` of a stored program
+pub fn open_cursor(command: Command, select: PtSelectStmt) -> Result<(), Reported> {
     let make_cmd: MakeCmd = Box::new(|r| {
         r.contextualize_select(select)?;
         Ok(Box::new(SqlCmdSelect {
-            result: Some(result),
+            cursor: Some(CursorOf::Program),
             ..SqlCmdSelect::default()
         }))
     });
@@ -158,7 +156,7 @@ pub fn make_cmd(r: &mut Resolver, select: PtSelectStmt) -> Result<Box<dyn SqlCmd
         return Err(r.thd.my_error(errors::ER_SP_BAD_CURSOR_SELECT, &[]));
     }
     Ok(Box::new(SqlCmdSelect {
-        for_client_cursor,
+        cursor: for_client_cursor.then_some(CursorOf::Client),
         ..SqlCmdSelect::default()
     }))
 }
@@ -175,7 +173,7 @@ impl SqlCmdDml for SqlCmdSelect {
             r.lex[parameters].m_use_select_limit = true;
         }
         r.prepare_expression(unit, 0, 0)?;
-        if self.for_client_cursor {
+        if self.cursor.is_some() {
             self.cursor_table = Some(r.new_table_of_rows(unit)?);
         }
         Ok(())
@@ -184,11 +182,9 @@ impl SqlCmdDml for SqlCmdSelect {
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
         let unit = r.lex.unit.expect("a query was made");
         r.optimize_expression(unit)?;
-        if let Some(result) = &self.result {
-            return Executor::new(r.lex).execute(r.thd, r.items, r.tables, &mut *result.borrow_mut());
-        }
         if let Some(table) = self.cursor_table {
-            let mut result = ClientCursor::new(r, protocol, table);
+            let client = (self.cursor == Some(CursorOf::Client)).then_some(protocol);
+            let mut result = QueryResultMaterialize::new(r, client, table);
             Executor::new(r.lex).execute(r.thd, r.items, r.tables, &mut result)?;
             r.thd.slot::<CursorWish>().made = r.tables.tables[table.0 as usize].take();
             return Ok(());

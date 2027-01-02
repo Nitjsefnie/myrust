@@ -2361,3 +2361,9 @@
 1: SELECT i FROM bt ORDER BY n DESC LIMIT 2	('838:59:59.00')(NULL)
 1: DROP TABLE bt, bo	OK 0 0 0 ''
 1: DROP PROCEDURE bp	OK 0 0 0 ''
+== a cursor of a program whose rows go to the disk
+1: CREATE FUNCTION cug() RETURNS VARCHAR(40) NO SQL BEGIN DECLARE a, n INT DEFAULT 0; DECLARE t, l CHAR(200); DECLARE k CURSOR FOR WITH RECURSIVE r AS (SELECT 1 i UNION ALL SELECT i + 1 FROM r WHERE i < 900) SELECT i, LPAD(i, 200, 'p') FROM r; DECLARE EXIT HANDLER FOR NOT FOUND RETURN CONCAT_WS(',', n, a, RIGHT(l, 5)); OPEN k; LOOP FETCH k INTO a, t; SET n = n + a, l = t; END LOOP; END	OK 0 0 0 ''
+1: SET tmp_table_size = 16384, max_heap_table_size = 16384	OK 0 0 0 ''
+1: SELECT cug(), cug()	('405450,900,pp900','405450,900,pp900')
+1: SET tmp_table_size = DEFAULT, max_heap_table_size = DEFAULT	OK 0 0 0 ''
+1: DROP FUNCTION cug	OK 0 0 0 ''
