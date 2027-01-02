@@ -14,6 +14,7 @@ use errors::{ER_IB_MSG_354, ER_IB_MSG_1139};
 use crate::btr0btr::*;
 use crate::btr0cur::*;
 use crate::buf0buf::*;
+use crate::buf0checksum::*;
 use crate::buf0dblwr::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
@@ -35,6 +36,7 @@ use crate::sync0rw::*;
 use crate::trx0rec::*;
 use crate::trx0undo::*;
 use crate::univ::*;
+use crate::ut0mem::aligned_buf_t;
 
 const BLOCK: u64 = OS_FILE_LOG_BLOCK_SIZE as u64;
 const RECV_SCAN_SIZE: usize = 1024 * 1024;
@@ -583,10 +585,34 @@ fn recv_read_log_seg(dir: &Path, files: &[log_file_t], buf: &mut [u8], lsn: lsn_
     Ok(n)
 }
 
+/// Whether the block is the one that the log has at `lsn`, or what an older log left there.
+fn recv_block_fits(block: &[u8; OS_FILE_LOG_BLOCK_SIZE], h: &Log_data_block_header, lsn: lsn_t) -> bool {
+    h.hdr_no == log_block_convert_lsn_to_hdr_no(lsn)
+        && log_block_checksum_is_ok(block)
+        && (LOG_BLOCK_HDR_SIZE..=OS_FILE_LOG_BLOCK_SIZE).contains(&h.data_len)
+}
+
+/// The LSN of the last clean end, and whether the log goes on after the checkpoint at `lsn`. The server ended cleanly if the two LSNs are the
+/// same and nothing follows.
+fn recv_state_of_log(dir: &Path, files: &[log_file_t], lsn: lsn_t) -> DbResult<(lsn_t, bool)> {
+    let start = lsn / BLOCK * BLOCK;
+    let mut block = [0; OS_FILE_LOG_BLOCK_SIZE];
+    recv_read_log_seg(dir, files, &mut block, start)?;
+    let h = Log_data_block_header::read(&block);
+    let has_more = recv_block_fits(&block, &h, start) && start + h.data_len as u64 > lsn;
+    let mut page = aligned_buf_t::new(srv_page_size());
+    fil_io_read(page_id_t::new(TRX_SYS_SPACE, 0), &mut page)?;
+    // A page that was written in part tells nothing.
+    let flushed = match buf_page_is_corrupted(&page, srv_checksum_algorithm_t::CRC32) {
+        true => 0,
+        false => mach_read_from_8(&page, FIL_PAGE_FILE_FLUSH_LSN),
+    };
+    Ok((flushed, has_more))
+}
+
 /// `recv_recovery_from_checkpoint_start`: brings the pages to the end of the log and opens the log to go on there. The
 /// system tablespace is open and the others have been looked for (`fil_system_t::scan`). `copies` is what the
-/// doublewrite files have. They are always looked at: a clean end's LSN stays in the system tablespace after the next
-/// start, so it does not tell.
+/// doublewrite files have. After a clean end they are not looked at: a page that was damaged since would silently get older rows.
 pub fn recv_recovery_from_checkpoint_start(root: &Path, copies: &Pages, capacity: u64) -> DbResult<recv_result_t> {
     let dir = root.join(LOG_DIRECTORY_NAME);
     let (files, _) = log_files_find(&dir)?;
@@ -594,7 +620,8 @@ pub fn recv_recovery_from_checkpoint_start(root: &Path, copies: &Pages, capacity
         return Err(dberr_t::DB_ERROR);
     };
     let mut n_mended = 0;
-    for space in copies.space_ids() {
+    let needed_recovery = recv_state_of_log(&dir, &files, checkpoint_lsn)? != (checkpoint_lsn, false);
+    for space in copies.space_ids().into_iter().filter(|_| needed_recovery) {
         if let Ok(s) = fil_tablespace_open_for_recovery(space) {
             n_mended += copies.recover(&s)?;
         }
@@ -639,10 +666,8 @@ fn recv_recovery_begin(dir: &Path, files: &[log_file_t], checkpoint_lsn: lsn_t) 
         }
         for block in raw[..n].as_chunks::<OS_FILE_LOG_BLOCK_SIZE>().0 {
             let h = Log_data_block_header::read(block);
-            let fits = h.hdr_no == log_block_convert_lsn_to_hdr_no(start)
-                && log_block_checksum_is_ok(block)
-                && epoch.is_none_or(|e| h.epoch_no == e || h.epoch_no == e + 1)
-                && (LOG_BLOCK_HDR_SIZE..=OS_FILE_LOG_BLOCK_SIZE).contains(&h.data_len);
+            let fits =
+                recv_block_fits(block, &h, start) && epoch.is_none_or(|e| h.epoch_no == e || h.epoch_no == e + 1);
             if !fits {
                 finished = true;
                 break;
