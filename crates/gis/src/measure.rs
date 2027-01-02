@@ -90,6 +90,14 @@ pub(crate) fn ring_area(ring: &[Point]) -> f64 {
     sides.fold(0.0, |sum, w| sum + (w[1].x + w[0].x) * (w[1].y - w[0].y)) / 2.0
 }
 
+/// `calculate_polygon_sum`
+pub(crate) fn polygon_area(rings: &[Ring]) -> f64 {
+    let (outer, holes) = rings
+        .split_first()
+        .map_or((0.0, rings), |(outer, holes)| (ring_area(outer), holes));
+    outer + holes.iter().fold(0.0, |sum, hole| sum + ring_area(hole))
+}
+
 /// The square of the distance of a point to a segment (`projected_point`).
 fn to_segment_squared(p: Point, a: Point, b: Point) -> f64 {
     let (vx, vy) = (b.x - a.x, b.y - a.y);
@@ -446,10 +454,9 @@ pub fn line_interpolate(line: &[Point], distance: f64, several: bool) -> Vec<Poi
 impl Geometry {
     /// `Area` in the plane, of polygons whose rings are right (`correct`).
     pub fn area(&self) -> Option<f64> {
-        let of = |rings: &[Ring]| rings.iter().map(|r| ring_area(r)).sum::<f64>();
         match self {
-            Geometry::Polygon(rings) => Some(of(rings)),
-            Geometry::Multipolygon(polygons) => Some(polygons.iter().map(|p| of(p)).sum()),
+            Geometry::Polygon(rings) => Some(polygon_area(rings)),
+            Geometry::Multipolygon(polygons) => Some(polygons.iter().map(|p| polygon_area(p)).sum()),
             _ => None,
         }
     }

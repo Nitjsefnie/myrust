@@ -6,8 +6,10 @@
 //! The order of the points and parts of a result is seen, so this follows Boost step by step: every place where the two meet becomes a
 //! turn ([`turns`]), which says what each line does there; the turns of a ring are put in order ([`enrich`]), and the rings of the
 //! result are walked from turn to turn ([`traverse`]). Rings that meet nothing are chosen as a whole ([`rings`]). Lines are followed
-//! along their turns ([`linear`]). What lies within a distance of a geometry is found in the same way ([`buffer`]).
+//! along their turns ([`linear`]). The turns alone tell how two areas lie to each other ([`areal`]). What lies
+//! within a distance of a geometry is a union ([`buffer`]).
 
+pub(crate) mod areal;
 pub(crate) mod buffer;
 mod enrich;
 pub(crate) mod linear;
@@ -242,6 +244,14 @@ impl<'a> Shape<'a> {
         Shape {
             is_multi: true,
             parts: polygons.iter().map(|p| &p[..]).collect(),
+            is_areal: true,
+        }
+    }
+
+    pub(crate) fn areas(parts: &[&'a [Ring]]) -> Shape<'a> {
+        Shape {
+            is_multi: true,
+            parts: parts.to_vec(),
             is_areal: true,
         }
     }

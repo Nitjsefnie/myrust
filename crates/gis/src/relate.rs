@@ -3,10 +3,12 @@
 
 //! How two geometries lie to each other in the plane: the matrix of interiors, boundaries and exteriors (DE-9IM) and the relations read off it.
 //!
-//! Every segment is cut where the other geometry meets it, with the tolerance of Boost. A piece lies on the other's line or ring as a whole
-//! or not at all, so that only its middle has to be looked at.
+//! Of two areas the turns of their rings tell it, as in Boost ([`relate_areas`]). Otherwise every segment is cut where the other geometry
+//! meets it, with the tolerance of Boost. A piece lies on the other's line or ring as a whole or not at all, so that only its middle has to be
+//! looked at.
 
 use crate::measure::{Parts, intersects};
+use crate::overlay::areal::{Cell, areas_are_equal, relate_areas};
 use crate::overlay::linear::lines_are_equal;
 use crate::overlay::{self, in_ring, on_segment, same_point, side};
 use crate::set_operation::InvalidGeometry;
@@ -16,7 +18,7 @@ use std::ops::ControlFlow;
 pub use crate::relate_collection::relation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum At {
+pub(crate) enum At {
     Interior,
     Boundary,
     Exterior,
@@ -27,12 +29,12 @@ enum At {
 pub struct Matrix([[Option<u8>; 3]; 3]);
 
 impl Matrix {
-    fn set(&mut self, first: At, second: At, dimension: u8) {
+    pub(crate) fn set(&mut self, first: At, second: At, dimension: u8) {
         let cell = &mut self.0[first as usize][second as usize];
         *cell = (*cell).max(Some(dimension));
     }
 
-    fn get(&self, first: At, second: At) -> Option<u8> {
+    pub(crate) fn get(&self, first: At, second: At) -> Option<u8> {
         self.0[first as usize][second as usize]
     }
 }
@@ -72,10 +74,6 @@ impl Segment {
             && o.a.x.max(o.b.x) >= self.a.x.min(self.b.x)
             && self.a.y.max(self.b.y) >= o.a.y.min(o.b.y)
             && o.a.y.max(o.b.y) >= self.a.y.min(self.b.y)
-    }
-
-    fn runs_with(&self, o: &Segment) -> bool {
-        (self.b.x - self.a.x) * (o.b.x - o.a.x) + (self.b.y - self.a.y) * (o.b.y - o.a.y) > 0.0
     }
 }
 
@@ -178,7 +176,7 @@ impl<'a> Shape<'a> {
         self.parts.points.iter().copied().chain(ends)
     }
 
-    /// What the segments of this geometry and the areas beside them have in common with the other.
+    /// What the segments of this geometry have in common with the other; one of the two is no area.
     fn walk(&self, other: &Shape, set: &mut impl FnMut(At, At, u8)) {
         for s in &self.segments {
             let mut cuts = vec![0.0, 1.0];
@@ -215,20 +213,47 @@ impl<'a> Shape<'a> {
                 if !s.is_ring {
                     continue;
                 }
-                let (left, right) = match ring {
-                    Some((_, _, o)) if s.runs_with(o) => (At::Interior, At::Exterior),
-                    Some(_) => (At::Exterior, At::Interior),
-                    None => (of_areas(), of_areas()),
-                };
-                set(At::Interior, left, 2);
-                set(At::Exterior, right, 2);
+                set(At::Interior, At::Exterior, 2);
+                set(At::Exterior, At::Exterior, 2);
             }
         }
     }
 }
 
-/// `bg::relation`; the rings run as `Geometry::correct` leaves them.
-fn relate(a: &Shape, b: &Shape) -> Matrix {
+/// The cells that the masks of a relation look at
+const COMMON_INTERIOR: &[Cell] = &[(At::Interior, At::Interior)];
+const WITHIN: &[Cell] = &[
+    (At::Interior, At::Interior),
+    (At::Interior, At::Exterior),
+    (At::Boundary, At::Exterior),
+];
+const INSIDE: &[Cell] = &[
+    (At::Interior, At::Interior),
+    (At::Interior, At::Boundary),
+    (At::Boundary, At::Interior),
+    (At::Boundary, At::Boundary),
+    (At::Interior, At::Exterior),
+    (At::Boundary, At::Exterior),
+];
+const TOUCHES: &[Cell] = &[
+    (At::Interior, At::Interior),
+    (At::Interior, At::Boundary),
+    (At::Boundary, At::Interior),
+    (At::Boundary, At::Boundary),
+];
+const OVERLAPS: &[Cell] = &[
+    (At::Interior, At::Interior),
+    (At::Interior, At::Exterior),
+    (At::Exterior, At::Interior),
+];
+
+/// `bg::relate` with masks that look at the cells in `asked`: between areas the others may be missing. The rings run as `Geometry::correct`
+/// leaves them.
+fn relate(a: &Shape, b: &Shape, asked: &[Cell]) -> Matrix {
+    if (a.dimension(), b.dimension()) == (2, 2) {
+        let [a, b] = [a, b].map(|shape| overlay::Shape::areas(&shape.parts.polygons));
+        return relate_areas(&a, &b, asked);
+    }
     let mut matrix = Matrix::default();
     for p in a.vertices().chain(b.vertices()) {
         matrix.set(a.locate(p), b.locate(p), 0);
@@ -249,12 +274,12 @@ pub enum Relation {
 
 /// `bg::relate` with the mask `T********`: the dimension of what the interiors share
 pub(crate) fn common_interior(a: &Geometry, b: &Geometry) -> Option<u8> {
-    relate(&Shape::of(a), &Shape::of(b)).get(At::Interior, At::Interior)
+    relate(&Shape::of(a), &Shape::of(b), COMMON_INTERIOR).get(At::Interior, At::Interior)
 }
 
 /// `bg::covered_by`
 pub(crate) fn covered_by(a: &Geometry, b: &Geometry) -> bool {
-    let m = relate(&Shape::of(a), &Shape::of(b));
+    let m = relate(&Shape::of(a), &Shape::of(b), INSIDE);
     m.get(At::Interior, At::Exterior).is_none() && m.get(At::Boundary, At::Exterior).is_none()
 }
 
@@ -278,7 +303,17 @@ pub(crate) fn relation_of_single(which: Relation, a: &Geometry, b: &Geometry) ->
         Relation::Within if dimensions.0 > dimensions.1 => return Some(false),
         _ => {}
     }
-    let m = relate(&a, &b);
+    if which == Relation::Equals && dimensions == (2, 2) {
+        let [a, b] = [a, b].map(|shape| overlay::Shape::areas(&shape.parts.polygons));
+        return Some(areas_are_equal(&a, &b));
+    }
+    let asked = match which {
+        Relation::Within => WITHIN,
+        Relation::Touches => TOUCHES,
+        // No areas meet the other two here.
+        Relation::Overlaps | Relation::Crosses | Relation::Equals => OVERLAPS,
+    };
+    let m = relate(&a, &b, asked);
     let has = |x, y| m.get(x, y).is_some();
     let common = m.get(Interior, Interior);
     let is_inside = !has(Interior, Exterior) && !has(Boundary, Exterior);
@@ -441,7 +476,7 @@ impl Geometry {
             Geometry::Multipolygon(polygons) => {
                 let apart = |a: &Vec<crate::Ring>, b: &Vec<crate::Ring>| {
                     let (a, b) = (Geometry::Polygon(a.clone()), Geometry::Polygon(b.clone()));
-                    let m = relate(&Shape::of(&a), &Shape::of(&b));
+                    let m = relate(&Shape::of(&a), &Shape::of(&b), TOUCHES);
                     m.get(At::Interior, At::Interior).is_none() && m.get(At::Boundary, At::Boundary) != Some(1)
                 };
                 polygons.iter().all(|p| polygon_is_valid(p))

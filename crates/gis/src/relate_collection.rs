@@ -14,7 +14,16 @@ type ByDimension = [Geometry; 3];
 fn by_dimension(geometry: &Geometry) -> Result<ByDimension, InvalidGeometry> {
     let split = match geometry {
         Geometry::Collection(_) => Split::of(&[geometry])?,
-        single => Split::without_union(&[single]),
+        single => {
+            let mut parts = Split::without_union(&[]).into_geometries();
+            if let Some(part) = single
+                .dimension()
+                .and_then(|dimension| parts.get_mut(dimension as usize))
+            {
+                *part = single.clone();
+            }
+            return Ok(parts);
+        }
     };
     Ok(split.into_geometries())
 }
@@ -153,6 +162,11 @@ pub fn relation(which: Relation, a: &Geometry, b: &Geometry) -> Result<Option<bo
     if ![a, b].iter().any(|g| matches!(g, Geometry::Collection(_))) {
         return Ok(relation_of_single(which, a, b));
     }
+    // `geometry_collection_apply_…` of these turns the two round.
+    let is_turned = matches!(which, Relation::Equals | Relation::Touches | Relation::Overlaps)
+        && matches!(a, Geometry::Collection(_))
+        && !matches!(b, Geometry::Collection(_));
+    let (a, b) = if is_turned { (b, a) } else { (a, b) };
     match which {
         Relation::Within => within(a, b).map(Some),
         Relation::Equals => Ok(Some(equals(&by_dimension(a)?, &by_dimension(b)?))),

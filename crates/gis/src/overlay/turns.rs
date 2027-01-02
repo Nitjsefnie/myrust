@@ -26,12 +26,6 @@ pub(super) enum Policy {
     Points,
 }
 
-impl Policy {
-    fn is_areal(self) -> bool {
-        matches!(self, Policy::Areal { .. })
-    }
-}
-
 /// `unique_sub_range_from_section`: a segment and where its line goes on.
 #[derive(Clone, Copy)]
 pub(super) struct SubRange {
@@ -1490,8 +1484,8 @@ fn turns_in_sections(views: [&View; 2], sections: [&Section; 2], policy: Policy,
 
 /// `get_turns`
 pub(super) fn get_turns(views: &[View; 2], policy: Policy) -> Vec<Turn> {
-    // `reverse_dispatch`: a polygon is asked before several.
-    let order = if policy.is_areal() && views[0].is_multi && !views[1].is_multi {
+    // `reverse_dispatch`: but for relations a polygon goes before several.
+    let order = if policy == (Policy::Areal { include_start: true }) && views[0].is_multi && !views[1].is_multi {
         [1, 0]
     } else {
         [0, 1]

@@ -43,6 +43,10 @@ impl Ratio {
         }
     }
 
+    pub(super) fn is_zero(self) -> bool {
+        equals(self.numerator, 0.0)
+    }
+
     pub(super) fn is_one(self) -> bool {
         equals(self.numerator, self.denominator)
     }
