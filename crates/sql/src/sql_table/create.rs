@@ -9,6 +9,7 @@ use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use super::prepare::Prepare;
 use super::{FN_REFLEN, build_table_filename, build_tmptable_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
+use crate::error_handler::KeyLengthErrorHandler;
 use crate::handler::*;
 use crate::lock::{lock_constraint_names, lock_fk_tables_and_parents, lock_new_table_name, lock_tablespaces_of};
 use crate::mdl::{MdlType, Namespace};
@@ -19,6 +20,7 @@ use crate::sql_create_select::CreateSelect;
 use crate::sql_parse::Params;
 use crate::sql_partition::store_partitioning;
 use crate::statement_log;
+use crate::system_tables::is_dd_table;
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
 use crate::transaction;
@@ -533,7 +535,15 @@ pub fn mysql_create_table(
         select_field_count,
         is_alter: false,
     };
-    let keys = prepare.prepare(thd)?;
+    let is_system = thd.is_bootstrap_system_thread() || is_dd_table(&table.db, &table.table_name);
+    if is_system {
+        thd.push_internal_handler(Box::new(KeyLengthErrorHandler));
+    }
+    let keys = prepare.prepare(thd);
+    if is_system {
+        thd.pop_internal_handler();
+    }
+    let keys = keys?;
     let flags = file.table_flags(thd);
     let columns = &prepare.alter_info.create_list;
     let unsupported = match () {

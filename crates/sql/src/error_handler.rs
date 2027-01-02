@@ -52,6 +52,18 @@ impl InternalErrorHandler for Silence {
     }
 }
 
+/// `Key_length_error_handler`: with small pages the keys of some system tables are longer than a user's may be.
+pub struct KeyLengthErrorHandler;
+
+impl InternalErrorHandler for KeyLengthErrorHandler {
+    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
+        condition.mysql_errno == ER_TOO_LONG_KEY
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 /// What is read a second time here and once by MySQL warns once. Errors are told.
 pub struct WarningsStand;
 
