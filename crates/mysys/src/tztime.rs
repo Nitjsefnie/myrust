@@ -52,11 +52,16 @@ pub fn sec_to_TIME(t: i64, offset: i64) -> MysqlTime {
     )
 }
 
-/// Seconds since 1970 of a datetime, its time zone ignored. The month is not 0.
+/// Seconds since 1970 of a datetime, its time zone ignored. For month 0 MySQL reads the number before those of
+/// the year, which is 334 or 0.
 fn sec_since_epoch(year: u32, mon: u32, mday: i64, hour: u32, min: u32, sec: u32) -> i64 {
     let year = year as i64;
     let days = (year - EPOCH_YEAR) * 365 + leaps_thru_end_of(year - 1) - leaps_thru_end_of(EPOCH_YEAR - 1)
-        + MON_STARTS[isleap(year) as usize][mon as usize - 1]
+        + match (mon.checked_sub(1), isleap(year)) {
+            (Some(month), leap) => MON_STARTS[leap as usize][month as usize],
+            (None, true) => MON_STARTS[0][11],
+            (None, false) => 0,
+        }
         + mday
         - 1;
     ((days * 24 + hour as i64) * 60 + min as i64) * 60 + sec as i64

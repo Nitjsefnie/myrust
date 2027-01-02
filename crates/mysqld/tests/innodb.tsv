@@ -2862,3 +2862,10 @@
 1: SET @u = _utf8mb4 x'C3BC626572'	OK 0 0 0 ''
 1: SELECT id FROM sounds WHERE name BETWEEN @u AND @u ORDER BY id	('1')('2')
 1: DROP TABLE sounds	OK 0 0 0 ''
+== CONVERT_TZ of a parameter with month 0
+1: SET sql_mode = ''	OK 0 0 0 ''
+1: PREPARE p FROM 'SELECT CONVERT_TZ(?, ''+00:00'', ''+05:00'')'	OK 0 0 0 'Statement prepared'
+1: SET @z = '2020-00-00'	OK 0 0 0 ''
+1: EXECUTE p USING @z	('2020-11-29 05:00:00.000000')
+1: SET @z = '2021-00-00'	OK 0 0 0 ''
+1: EXECUTE p USING @z	('2020-12-31 05:00:00.000000')
