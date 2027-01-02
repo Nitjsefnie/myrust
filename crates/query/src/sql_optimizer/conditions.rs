@@ -940,6 +940,13 @@ impl Optimizer<'_, '_> {
             let mut eq = self.r.items.new_eq(field, head);
             self.r.items.apply_is_true(eq);
             self.r.fix_fields(&mut eq)?;
+            if constant.is_some() {
+                eq = match self.fold_condition(eq, false)? {
+                    (_, CondResult::False) => return Ok(self.bool_item(false)),
+                    (Some(folded), _) => folded,
+                    (None, _) => self.bool_item(true),
+                };
+            }
             list.push(eq);
         }
         let Some(cond) = cond else {

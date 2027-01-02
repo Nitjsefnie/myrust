@@ -882,6 +882,7 @@ impl Resolver<'_> {
             // The table is filled once, not for each row of a table further out.
             ItemKind::Field(_) => true,
             ItemKind::Subselect(_) | ItemKind::SpLocal { .. } => true,
+            ItemKind::Row(_) => !items[id].base.const_item(),
             _ => false,
         });
         !refused

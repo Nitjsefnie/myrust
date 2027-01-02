@@ -1664,23 +1664,27 @@ impl Optimizer<'_, '_> {
             let mut items = items.iter();
             items.all(|&i| self.uses_index_fields_only(i, table, key, other_tables_ok))
         };
+        let base = &self.r.items[item].base;
+        if base.has(PROP_STORED_PROGRAM | PROP_SUBQUERY) {
+            return false;
+        }
+        if base.const_for_execution() {
+            return true;
+        }
         match self.kind(item) {
-            ItemKind::Subselect(_) | ItemKind::Sum(_) => false,
             ItemKind::Func(f) => {
                 let trig = f.imp.as_any().downcast_ref::<ItemFuncTrigCond>();
                 trig.is_none_or(|t| t.trig_type == TrigType::IsNotNullCompl)
                     && f.imp.functype() != Functype::DdInternal
                     && all(&f.args)
             }
-            ItemKind::Cond(ItemCond { list, .. }) | ItemKind::Row(list) => all(list),
+            ItemKind::Cond(ItemCond { list, .. }) => all(list),
             ItemKind::Field(f) if f.table == Some(table) => {
                 let field = &self.r.tables[table].share.fields[f.field_index as usize];
                 field.part_of_key >> key & 1 != 0 && field.flags & BLOB_FLAG == 0
             }
             ItemKind::Field(_) => other_tables_ok,
             ItemKind::Ref(r) => self.uses_index_fields_only(self.r.items.ref_item(r), table, key, other_tables_ok),
-            ItemKind::Cache(c) => !matches!(self.kind(c.example), ItemKind::Subselect(_)),
-            ItemKind::Literal(_) | ItemKind::Null | ItemKind::HexBin(_) | ItemKind::Param(_) => true,
             _ => false,
         }
     }

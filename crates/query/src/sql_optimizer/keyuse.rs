@@ -294,7 +294,8 @@ impl Optimizer<'_, '_> {
                 }
             }
             Functype::In | Functype::Ne => {
-                if let Some(column) = self.local_field(args[0]) {
+                let outer = self.r.items[cond].base.used_tables & OUTER_REF_TABLE_BIT != 0;
+                if let Some(column) = self.local_field(args[0]).filter(|_| !outer) {
                     // `x <> y` of two columns is looked at from the right one's side.
                     let values = if func == Functype::Ne && self.local_field(args[1]).is_some() {
                         &args[..1]
@@ -302,6 +303,22 @@ impl Optimizer<'_, '_> {
                         &args[1..]
                     };
                     self.add_key_equal_fields(fields, cond, column, false, values, usable);
+                } else if let ItemKind::Row(columns) = self.kind(args[0]) {
+                    let Some(columns) = columns.iter().map(|&c| self.local_field(c)).collect::<Option<Vec<_>>>() else {
+                        return;
+                    };
+                    // `is_row_of_local_columns`; only the keys are of use, a value of a list gives no lookup.
+                    let kept = fields.list.len();
+                    for (i, column) in columns.into_iter().enumerate() {
+                        for &row in &args[1..] {
+                            let ItemKind::Row(values) = self.kind(row) else {
+                                return;
+                            };
+                            let value = values[i];
+                            self.add_key_field(fields, cond, column, true, &[value], usable);
+                            fields.list.truncate(kept);
+                        }
+                    }
                 }
             }
             // OPTIMIZE_OP
