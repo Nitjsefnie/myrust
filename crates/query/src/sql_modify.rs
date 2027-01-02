@@ -379,6 +379,11 @@ impl Optimizer<'_, '_> {
                 return Ok((None, true, false));
             };
             let order = self.test_if_order_by_key(&list, 0, key);
+            if order.direction != 0
+                && let AccessPathKind::IndexRangeScan(scan) = &mut range.kind
+            {
+                scan.sorted = true;
+            }
             return Ok(match order.direction {
                 1 => (Some(key), false, false),
                 -1 if !order.skip_quick => {

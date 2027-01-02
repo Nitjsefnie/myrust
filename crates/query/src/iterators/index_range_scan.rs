@@ -74,7 +74,9 @@ impl IndexRangeScanIterator {
             let share = table.share.clone();
             let key = &share.keys[self.scan.index as usize];
             // Rows with the same key are wanted backwards, too, if the order goes on with the primary key.
-            let is_eq = range.flag & EQ_RANGE != 0 && !self.scan.using_extended_key_parts;
+            // So they are when the value is only that of the first columns.
+            let is_whole = range.max_key.len() == key.key_length as usize;
+            let is_eq = range.flag & EQ_RANGE != 0 && is_whole && !self.scan.using_extended_key_parts;
             let read = if self.started {
                 match () {
                     () if is_eq && range.flag & UNIQUE_RANGE != 0 => Err(HaError::END_OF_FILE),

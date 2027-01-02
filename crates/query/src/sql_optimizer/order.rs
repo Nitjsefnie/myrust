@@ -333,6 +333,11 @@ impl Optimizer<'_, '_> {
         let (mut at, mut reverse, mut mixed) = (0, 0, false);
         let parts = |k: u32| share.keys[k as usize].user_parts();
         let first_reverse = parts(idx)[0].is_reverse();
+        // `is_prefix_index`
+        let has_prefix = || {
+            let mut fields = parts(idx).iter().map(|p| &share.fields[p.field_index as usize]);
+            fields.any(|f| f.part_of_prefixkey != 0)
+        };
         // Parts with one value for all rows need not be in the list.
         let skip_const = |k: u32, mut at: usize, field: u16| {
             while at < parts(k).len() && const_parts(k) >> at & 1 != 0 && parts(k)[at].field_index != field {
@@ -349,6 +354,10 @@ impl Optimizer<'_, '_> {
             // A column of another table ends the search.
             let field = if of == table { field } else { u16::MAX };
             at = skip_const(key, at, field);
+            // The parts of a partitioned table are merged by the whole key, of which only a beginning is known here.
+            if open.part_info.is_some() && (at != 0 || on_pk_suffix) && at != parts(key).len() && has_prefix() {
+                return none;
+            }
             if at == parts(key).len() {
                 let primary = share.primary_key;
                 let has_suffix = open.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX != 0;

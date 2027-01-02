@@ -2811,3 +2811,18 @@
 1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE '%b'	('-> Aggregate: count(0)  (cost=0.88 rows=1)\n    -> Filter: (begins.`name` like '%b')  (cost=0.65 rows=1)\n        -> Covering index scan on begins using name  (cost=0.65 rows=4)\n')
 1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE NULL	('-> Aggregate: count(0)  (cost=0.88 rows=1)\n    -> Filter: (begins.`name` like NULL)  (cost=0.65 rows=1)\n        -> Covering index scan on begins using name  (cost=0.65 rows=4)\n')
 1: DROP TABLE begins	OK 0 0 0 ''
+== the order of a range that UPDATE and DELETE read
+1: CREATE TABLE portions (id INT PRIMARY KEY, st INT, w INT, KEY (st, id)) PARTITION BY HASH (id) PARTITIONS 4	OK 0 0 0 ''
+1: INSERT INTO portions WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n + 1 FROM r WHERE n < 900) SELECT n, n % 3, 0 FROM r	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: DELETE FROM portions WHERE id < 90 ORDER BY id LIMIT 5	OK 5 0 0 ''
+1: SELECT MIN(id) FROM portions	('6')
+1: UPDATE portions SET w = 1 WHERE st = 1 ORDER BY id LIMIT 2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: SELECT id FROM portions WHERE w = 1 ORDER BY id	('7')('10')
+1: UPDATE portions SET w = 2 WHERE st = 1 ORDER BY id DESC LIMIT 2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: SELECT id FROM portions WHERE w = 2 ORDER BY id	('895')('898')
+1: CREATE TABLE whole AS SELECT * FROM portions	OK 895 0 0 'Records: 895  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE whole ADD KEY (st, id), ADD PRIMARY KEY (id)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: UPDATE whole SET w = 3 WHERE st = 2 ORDER BY id DESC LIMIT 2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: SELECT id FROM whole WHERE w = 3 ORDER BY id	('896')('899')
+1: SELECT id, st FROM whole WHERE st IN (1, 2) ORDER BY st DESC, id DESC LIMIT 2	('899','2')('896','2')
+1: DROP TABLE portions, whole	OK 0 0 0 ''
