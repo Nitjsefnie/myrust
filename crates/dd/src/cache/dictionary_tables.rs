@@ -493,6 +493,8 @@ impl DictionaryTables {
                 };
                 (space, SDI_TYPE_TABLE, t.id, serialize("Table", &**t, self))
             }
+            // `flush_meta_data` stores none for it, and nothing changes it later.
+            Object::Tablespace(t) if t.name == "innodb_system" => return Ok(()),
             Object::Tablespace(t) => {
                 let text = serialize("Tablespace", &**t, self);
                 (t.clone(), SDI_TYPE_TABLESPACE, t.id, text)
