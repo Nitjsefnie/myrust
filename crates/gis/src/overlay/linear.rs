@@ -4,6 +4,7 @@
 
 //! What lines have in common with lines and areas, and what they have beyond them.
 
+use super::areal::is_less;
 use super::traverse::append_no_spikes;
 use super::turns::{Items, Policy, get_turns, partition};
 use super::{
@@ -93,7 +94,8 @@ impl<'a> Piece<'a> {
     }
 }
 
-fn order_of(operation: Operation, union_first: bool) -> i32 {
+/// `op_to_int`
+pub(super) fn order_of(operation: Operation, union_first: bool) -> i32 {
     match operation {
         Operation::None => 0,
         Operation::Union => 3 - union_first as i32,
@@ -104,16 +106,11 @@ fn order_of(operation: Operation, union_first: bool) -> i32 {
 }
 
 /// `relate::turns::less` with `less_op_linear_areal_single`
-fn less_linear_areal(a: &Turn, b: &Turn) -> bool {
-    let (op_a, op_b) = (&a.ops[0], &b.ops[0]);
-    if op_a.seg_id != op_b.seg_id {
-        return op_a.seg_id < op_b.seg_id;
-    }
-    if op_a.fraction.is_equal(op_b.fraction) && same_point(a.point, b.point) {
+pub(super) fn less_linear_areal(a: &Turn, b: &Turn) -> bool {
+    is_less(a, b, 0, |a, b| {
         let union_first = a.ops[1].seg_id.ring.ring == b.ops[1].seg_id.ring.ring;
-        return order_of(op_a.operation, union_first) < order_of(op_b.operation, union_first);
-    }
-    op_a.fraction.is_less(op_b.fraction)
+        order_of(a.ops[0].operation, union_first) < order_of(b.ops[0].operation, union_first)
+    })
 }
 
 /// `less_seg_fraction_other_op`
@@ -277,16 +274,6 @@ fn follow_line(line: &Ring, turns: &[Turn], overlay_type: OverlayType, out: &mut
     if piece.points.len() > 1 {
         out.lines.push(piece.points);
     }
-}
-
-/// `equals_by_relate` of lines: neither has a stretch or an end beyond the other, as the turns tell it.
-/// shortcut: asks the walks of the difference instead of Boost's `relate::linear_linear`; port that if an answer differs.
-pub(crate) fn lines_are_equal(a: &Shape, b: &Shape) -> bool {
-    let covers = |a: &Shape, b: &Shape| {
-        let ends = a.each_line().flat_map(|line| [line.first(), line.last()]).flatten();
-        ends.copied().all(|p| b.locate(p) >= 0) && lines_with_lines(a, b, OverlayType::Difference).lines.is_empty()
-    };
-    covers(a, b) && covers(b, a)
 }
 
 /// `linear_linear_linestring`: what the lines of `a` have in common with those of `b`, or beyond them.

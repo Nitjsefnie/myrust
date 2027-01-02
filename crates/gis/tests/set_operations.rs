@@ -66,9 +66,9 @@ fn set_operations() {
     assert!(wrong == [0; 5], "{wrong:?} differ");
 }
 
-/// Pairs of areas, valid and not, and only what MySQL says of how they lie to each other
+/// Pairs of lines and areas, valid and not, and only what MySQL says of how they lie to each other
 #[test]
-fn relations_of_areas() {
+fn relations_of_lines_and_areas() {
     let mut wrong = 0;
     for line in include_str!("relations.tsv").lines() {
         let cells: Vec<&str> = line.split('\t').collect();

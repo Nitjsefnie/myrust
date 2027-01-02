@@ -15,12 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) type Cell = (At, At);
 
 /// The matrix, seen from one of the two areas
-struct Seen<'a> {
+pub(super) struct Seen<'a> {
     matrix: &'a mut Matrix,
     is_second: bool,
 }
 
-fn seen_from(which: usize, matrix: &mut Matrix) -> Seen<'_> {
+pub(super) fn seen_from(which: usize, matrix: &mut Matrix) -> Seen<'_> {
     Seen {
         matrix,
         is_second: which == 1,
@@ -28,7 +28,7 @@ fn seen_from(which: usize, matrix: &mut Matrix) -> Seen<'_> {
 }
 
 impl Seen<'_> {
-    fn set(&mut self, own: At, other: At, dimension: u8) {
+    pub(super) fn set(&mut self, own: At, other: At, dimension: u8) {
         let (first, second) = if self.is_second { (other, own) } else { (own, other) };
         self.matrix.set(first, second, dimension);
     }
@@ -92,20 +92,20 @@ fn is_less_operation(a: &Turn, b: &Turn, which: usize) -> bool {
     }
 }
 
-/// `relate::turns::less`
-fn is_less(a: &Turn, b: &Turn, which: usize) -> bool {
+/// `relate::turns::less`, with what tells turns at one place apart
+pub(super) fn is_less(a: &Turn, b: &Turn, which: usize, is_less_here: impl Fn(&Turn, &Turn) -> bool) -> bool {
     let (op_a, op_b) = (&a.ops[which], &b.ops[which]);
     if op_a.seg_id != op_b.seg_id {
         return op_a.seg_id < op_b.seg_id;
     }
     if op_a.fraction.is_equal(op_b.fraction) && same_point(a.point, b.point) {
-        return is_less_operation(a, b, which);
+        return is_less_here(a, b);
     }
     op_a.fraction.is_less(op_b.fraction)
 }
 
 /// `turn_on_the_same_ip`
-fn is_same_place(previous: &Turn, turn: &Turn, which: usize) -> bool {
+pub(super) fn is_same_place(previous: &Turn, turn: &Turn, which: usize) -> bool {
     let (before, op) = (&previous.ops[which], &turn.ops[which]);
     let (from, to) = (before.seg_id.segment, op.seg_id.segment);
     before.seg_id.ring == op.seg_id.ring
@@ -211,13 +211,18 @@ pub(crate) fn relate_areas(a: &Shape, b: &Shape, asked: &[Cell]) -> Matrix {
         seen_from(1, &mut matrix).meets(turn.ops[1].operation);
     }
     for (which, [area, other]) in [[a, b], [b, a]].into_iter().enumerate() {
-        let met: BTreeSet<isize> = turns.iter().map(|turn| turn.ops[which].seg_id.ring.multi).collect();
+        let met: BTreeSet<isize> = turns
+            .iter()
+            .map(|turn| turn.ops[which].seg_id.ring.multi.max(0))
+            .collect();
         for (_, rings) in (0..).zip(&area.parts).filter(|(i, _)| !met.contains(i)) {
             analyse_apart(rings, other, &mut seen_from(which, &mut matrix));
         }
     }
     for (which, [area, other]) in [[a, b], [b, a]].into_iter().enumerate() {
-        sort(&mut turns, &mut |a, b| is_less(a, b, which));
+        sort(&mut turns, &mut |a, b| {
+            is_less(a, b, which, |a, b| is_less_operation(a, b, which))
+        });
         let mut seen = seen_from(which, &mut matrix);
         analyse_turns(&turns, which, &mut seen);
         analyse_rings(&turns, which, area, other, asked, &mut seen);

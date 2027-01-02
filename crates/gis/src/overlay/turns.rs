@@ -132,7 +132,7 @@ impl Info<'_> {
     }
 }
 
-fn opposite(a: i32, b: i32) -> bool {
+pub(super) fn opposite(a: i32, b: i32) -> bool {
     a * b == -1
 }
 

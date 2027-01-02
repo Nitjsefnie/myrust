@@ -4,6 +4,7 @@
 
 //! Union, intersection and differences of geometries in the plane.
 
+use crate::measure::Parts;
 use crate::overlay::linear::{line_with_area, lines_with_lines, points_on_lines, points_with_area};
 use crate::overlay::{OverlayType, Shape, overlay, same_point};
 use crate::relate::{Relation, relation};
@@ -144,12 +145,14 @@ fn remove_duplicates(geometry: Geometry) -> Geometry {
     }
 }
 
-/// `Equals`. Two geometries whose rectangles are not the same are not equal.
+/// `Equals`. With other rectangles two are not equal, but for a line that stands still on the other.
 fn are_equal(a: &Geometry, b: &Geometry) -> bool {
     let (m, n) = (a.mbr(), b.mbr());
     let same_corners = same_point(Point::new(m.xmin, m.ymin), Point::new(n.xmin, n.ymin))
         && same_point(Point::new(m.xmax, m.ymax), Point::new(n.xmax, n.ymax));
-    same_corners && relation(Relation::Equals, a, b) == Ok(Some(true))
+    let stands_still = |line: &&[Point]| line.windows(2).any(|w| same_point(w[0], w[1]));
+    let is_odd = |geometry: &Geometry| Parts::of(geometry).lines.iter().any(stands_still);
+    (same_corners || is_odd(a) || is_odd(b)) && relation(Relation::Equals, a, b) == Ok(Some(true))
 }
 
 /// `narrow_geometry`: a collection of one part is that part.

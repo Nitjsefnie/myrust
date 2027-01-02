@@ -3,14 +3,12 @@
 
 //! How two geometries lie to each other in the plane: the matrix of interiors, boundaries and exteriors (DE-9IM) and the relations read off it.
 //!
-//! Of two areas the turns of their rings tell it, as in Boost ([`relate_areas`]). Otherwise every segment is cut where the other geometry
-//! meets it, with the tolerance of Boost. A piece lies on the other's line or ring as a whole or not at all, so that only its middle has to be
-//! looked at.
+//! Each point is looked for in the other geometry; of lines and areas the turns tell it.
 
 use crate::measure::{Parts, intersects};
 use crate::overlay::areal::{Cell, areas_are_equal, relate_areas};
-use crate::overlay::linear::lines_are_equal;
-use crate::overlay::{self, in_ring, on_segment, same_point, side};
+use crate::overlay::lineal::{relate_line_area, relate_lines};
+use crate::overlay::{Shape, in_ring, on_segment, same_point, side};
 use crate::set_operation::InvalidGeometry;
 use crate::{Geometry, Point};
 use std::ops::ControlFlow;
@@ -39,26 +37,13 @@ impl Matrix {
     }
 }
 
-/// Of a line, or of a ring, whose inside lies left of it.
 #[derive(Clone, Copy)]
 struct Segment {
     a: Point,
     b: Point,
-    is_ring: bool,
 }
 
 impl Segment {
-    fn at(&self) -> At {
-        if self.is_ring { At::Boundary } else { At::Interior }
-    }
-
-    fn point(&self, t: f64) -> Point {
-        Point::new(
-            self.a.x + (self.b.x - self.a.x) * t,
-            self.a.y + (self.b.y - self.a.y) * t,
-        )
-    }
-
     /// Where a point of the line through the segment lies: 0 at its begin, 1 at its end.
     fn place(&self, p: Point) -> f64 {
         let (dx, dy) = (self.b.x - self.a.x, self.b.y - self.a.y);
@@ -75,152 +60,21 @@ impl Segment {
             && self.a.y.max(self.b.y) >= o.a.y.min(o.b.y)
             && o.a.y.max(o.b.y) >= self.a.y.min(self.b.y)
     }
-}
 
-/// How two segments meet, seen from the first.
-enum Meeting {
-    Cross(f64),
-    /// An end of the other lies on it.
-    Touch(f64),
-    /// They have this stretch in common.
-    Overlap(f64, f64),
-}
-
-fn meet(s: &Segment, o: &Segment) -> Option<Meeting> {
-    if !s.may_meet(o) {
-        return None;
-    }
-    let (sa, sb) = (side(s.a, s.b, o.a), side(s.a, s.b, o.b));
-    if sa == 0 && sb == 0 {
-        let (from, to) = (s.place(o.a), s.place(o.b));
-        let (low, high) = (from.min(to).max(0.0), from.max(to).min(1.0));
-        return (low < high).then_some(Meeting::Overlap(low, high));
-    }
-    if sa * sb < 0 && side(o.a, o.b, s.a) * side(o.a, o.b, s.b) < 0 {
-        let cross = |p: Point| (o.b.x - o.a.x) * (p.y - o.a.y) - (o.b.y - o.a.y) * (p.x - o.a.x);
-        let (from, to) = (cross(s.a), cross(s.b));
-        return Some(Meeting::Cross(from / (from - to)));
-    }
-    let end = [(sa, o.a), (sb, o.b)]
-        .into_iter()
-        .find(|&(on, p)| on == 0 && on_segment(p, s.a, s.b));
-    end.map(|(_, p)| Meeting::Touch(s.place(p)))
-}
-
-struct Shape<'a> {
-    parts: Parts<'a>,
-    segments: Vec<Segment>,
-}
-
-impl<'a> Shape<'a> {
-    fn of(geometry: &'a Geometry) -> Shape<'a> {
-        let parts = Parts::of(geometry);
-        let lines = parts.lines.iter().map(|l| (&l[..], false));
-        let rings = parts.polygons.iter().flat_map(|p| p.iter()).map(|r| (&r[..], true));
-        let segments = lines
-            .chain(rings)
-            .flat_map(|(points, is_ring)| points.windows(2).map(move |w| (w[0], w[1], is_ring)))
-            .filter(|(a, b, _)| a != b)
-            .map(|(a, b, is_ring)| Segment { a, b, is_ring })
-            .collect();
-        Shape { parts, segments }
-    }
-
-    fn dimension(&self) -> u8 {
-        match () {
-            () if !self.parts.polygons.is_empty() => 2,
-            () if !self.parts.lines.is_empty() => 1,
-            () => 0,
+    /// Or share a stretch; not where an end lies on the other.
+    fn crosses(&self, o: &Segment) -> bool {
+        if !self.may_meet(o) {
+            return false;
         }
-    }
-
-    /// Where a point lies in the polygons alone.
-    fn in_polygons(&self, p: Point) -> At {
-        let mut at = At::Exterior;
-        for rings in &self.parts.polygons {
-            match in_ring(p, &rings[0]) {
-                0 => at = At::Boundary,
-                1 => match rings[1..].iter().map(|hole| in_ring(p, hole)).find(|&i| i >= 0) {
-                    None => return At::Interior,
-                    Some(0) => at = At::Boundary,
-                    Some(_) => {}
-                },
-                _ => {}
-            }
+        let (at_a, at_b) = (side(self.a, self.b, o.a), side(self.a, self.b, o.b));
+        if at_a == 0 && at_b == 0 {
+            let (from, to) = (self.place(o.a), self.place(o.b));
+            return from.min(to).max(0.0) < from.max(to).min(1.0);
         }
-        at
-    }
-
-    fn locate(&self, p: Point) -> At {
-        let at = self.in_polygons(p);
-        if at != At::Exterior {
-            return at;
-        }
-        let lines = &self.parts.lines;
-        if lines.iter().any(|l| l.windows(2).any(|w| on_segment(p, w[0], w[1]))) {
-            // The end of an odd number of lines is a boundary.
-            let ends = lines.iter().flat_map(|l| [l.first(), l.last()]);
-            let is_end = ends.flatten().filter(|&&end| same_point(end, p)).count() % 2 == 1;
-            return if is_end { At::Boundary } else { At::Interior };
-        }
-        if self.parts.points.iter().any(|&q| same_point(p, q)) {
-            At::Interior
-        } else {
-            At::Exterior
-        }
-    }
-
-    /// Each point, and each end of a segment
-    fn vertices(&self) -> impl Iterator<Item = Point> + '_ {
-        let ends = self.segments.iter().flat_map(|s| [s.a, s.b]);
-        self.parts.points.iter().copied().chain(ends)
-    }
-
-    /// What the segments of this geometry have in common with the other; one of the two is no area.
-    fn walk(&self, other: &Shape, set: &mut impl FnMut(At, At, u8)) {
-        for s in &self.segments {
-            let mut cuts = vec![0.0, 1.0];
-            let mut shared: Vec<(f64, f64, &Segment)> = Vec::new();
-            for o in &other.segments {
-                match meet(s, o) {
-                    None => {}
-                    Some(Meeting::Touch(t)) => cuts.push(t),
-                    Some(Meeting::Cross(t)) => {
-                        set(s.at(), o.at(), 0);
-                        cuts.push(t);
-                    }
-                    Some(Meeting::Overlap(from, to)) => {
-                        cuts.extend([from, to]);
-                        shared.push((from, to, o));
-                    }
-                }
-            }
-            cuts.sort_by(f64::total_cmp);
-            for w in cuts.windows(2).filter(|w| w[0] < w[1]) {
-                let middle = (w[0] + w[1]) / 2.0;
-                let mut on = shared.iter().filter(|(from, to, _)| (*from..=*to).contains(&middle));
-                let ring = on.clone().find(|(_, _, o)| o.is_ring);
-                let of_areas = || match other.in_polygons(s.point(middle)) {
-                    At::Interior => At::Interior,
-                    _ => At::Exterior,
-                };
-                let at = match ring {
-                    Some(_) => At::Boundary,
-                    None if on.next().is_some() => At::Interior,
-                    None => of_areas(),
-                };
-                set(s.at(), at, 1);
-                if !s.is_ring {
-                    continue;
-                }
-                set(At::Interior, At::Exterior, 2);
-                set(At::Exterior, At::Exterior, 2);
-            }
-        }
+        at_a * at_b < 0 && side(o.a, o.b, self.a) * side(o.a, o.b, self.b) < 0
     }
 }
 
-/// The cells that the masks of a relation look at
 const COMMON_INTERIOR: &[Cell] = &[(At::Interior, At::Interior)];
 const WITHIN: &[Cell] = &[
     (At::Interior, At::Interior),
@@ -247,19 +101,32 @@ const OVERLAPS: &[Cell] = &[
     (At::Exterior, At::Interior),
 ];
 
-/// `bg::relate` with masks that look at the cells in `asked`: between areas the others may be missing. The rings run as `Geometry::correct`
-/// leaves them.
-fn relate(a: &Shape, b: &Shape, asked: &[Cell]) -> Matrix {
-    if (a.dimension(), b.dimension()) == (2, 2) {
-        let [a, b] = [a, b].map(|shape| overlay::Shape::areas(&shape.parts.polygons));
-        return relate_areas(&a, &b, asked);
+fn place_of(p: Point, geometry: &Geometry) -> At {
+    match Shape::of(geometry).map(|shape| shape.locate(p)) {
+        Some(1) => At::Interior,
+        Some(0) => At::Boundary,
+        None if Parts::of(geometry).points.iter().any(|&q| same_point(p, q)) => At::Interior,
+        _ => At::Exterior,
+    }
+}
+
+/// `bg::relate` of two that are no collections, with masks that look at the cells in `asked`; others may be missing.
+fn relate(a: &Geometry, b: &Geometry, asked: &[Cell]) -> Matrix {
+    if let (Some(a), Some(b)) = (Shape::of(a), Shape::of(b)) {
+        return match (a.is_areal(), b.is_areal()) {
+            (true, true) => relate_areas(&a, &b, asked),
+            (false, false) => relate_lines(&a, &b),
+            (false, true) => relate_line_area(&a, &b, false),
+            (true, false) => relate_line_area(&b, &a, true),
+        };
     }
     let mut matrix = Matrix::default();
-    for p in a.vertices().chain(b.vertices()) {
-        matrix.set(a.locate(p), b.locate(p), 0);
+    for p in Parts::of(a).points {
+        matrix.set(At::Interior, place_of(p, b), 0);
     }
-    a.walk(b, &mut |of_a, of_b, dimension| matrix.set(of_a, of_b, dimension));
-    b.walk(a, &mut |of_b, of_a, dimension| matrix.set(of_a, of_b, dimension));
+    for p in Parts::of(b).points {
+        matrix.set(place_of(p, a), At::Interior, 0);
+    }
     matrix
 }
 
@@ -274,46 +141,57 @@ pub enum Relation {
 
 /// `bg::relate` with the mask `T********`: the dimension of what the interiors share
 pub(crate) fn common_interior(a: &Geometry, b: &Geometry) -> Option<u8> {
-    relate(&Shape::of(a), &Shape::of(b), COMMON_INTERIOR).get(At::Interior, At::Interior)
+    relate(a, b, COMMON_INTERIOR).get(At::Interior, At::Interior)
 }
 
-/// `bg::covered_by`
+/// `bg::covered_by`, which MySQL does not ask for more dimensions in fewer.
 pub(crate) fn covered_by(a: &Geometry, b: &Geometry) -> bool {
-    let m = relate(&Shape::of(a), &Shape::of(b), INSIDE);
+    if a.dimension() > b.dimension() {
+        return false;
+    }
+    let m = relate(a, b, INSIDE);
     m.get(At::Interior, At::Exterior).is_none() && m.get(At::Boundary, At::Exterior).is_none()
 }
 
 /// [`relation`] of two that are no collections
 pub(crate) fn relation_of_single(which: Relation, a: &Geometry, b: &Geometry) -> Option<bool> {
     use At::*;
-    if which == Relation::Equals
-        && let (Some(a), Some(b)) = (overlay::Shape::of_lines(a), overlay::Shape::of_lines(b))
-    {
-        return Some(lines_are_equal(&a, &b));
-    }
-    let (a_is_point, a, b) = (matches!(a, Geometry::Point(_)), Shape::of(a), Shape::of(b));
+    // `reverse_dispatch`, by `geometry_id`
+    let id = |geometry: &Geometry| {
+        let is_multi = matches!(
+            geometry,
+            Geometry::Multipoint(_) | Geometry::Multilinestring(_) | Geometry::Multipolygon(_)
+        );
+        (is_multi, geometry.dimension())
+    };
+    let (a, b) = if which == Relation::Touches && id(a) > id(b) {
+        (b, a)
+    } else {
+        (a, b)
+    };
     let dimensions = (a.dimension(), b.dimension());
     match which {
-        Relation::Touches if dimensions == (0, 0) => return None,
+        Relation::Touches if dimensions == (Some(0), Some(0)) => return None,
         Relation::Overlaps if dimensions.0 != dimensions.1 => return None,
-        Relation::Crosses if dimensions.0 == 2 || dimensions.1 == 0 => return None,
-        Relation::Crosses if a_is_point => return Some(false),
+        Relation::Crosses if dimensions.0 == Some(2) || dimensions.1 == Some(0) => return None,
+        Relation::Crosses if matches!(a, Geometry::Point(_)) => return Some(false),
         // Even where a line is but a point
         Relation::Equals if dimensions.0 != dimensions.1 => return Some(false),
         Relation::Within if dimensions.0 > dimensions.1 => return Some(false),
         _ => {}
     }
-    if which == Relation::Equals && dimensions == (2, 2) {
-        let [a, b] = [a, b].map(|shape| overlay::Shape::areas(&shape.parts.polygons));
+    if let (Relation::Equals, Some(a), Some(b)) = (which, Shape::of(a), Shape::of(b))
+        && a.is_areal()
+    {
         return Some(areas_are_equal(&a, &b));
     }
     let asked = match which {
         Relation::Within => WITHIN,
         Relation::Touches => TOUCHES,
-        // No areas meet the other two here.
+        // Of areas only the first comes here.
         Relation::Overlaps | Relation::Crosses | Relation::Equals => OVERLAPS,
     };
-    let m = relate(&a, &b, asked);
+    let m = relate(a, b, asked);
     let has = |x, y| m.get(x, y).is_some();
     let common = m.get(Interior, Interior);
     let is_inside = !has(Interior, Exterior) && !has(Boundary, Exterior);
@@ -324,21 +202,19 @@ pub(crate) fn relation_of_single(which: Relation, a: &Geometry, b: &Geometry) ->
         Relation::Touches => {
             common.is_none() && (has(Interior, Boundary) || has(Boundary, Interior) || has(Boundary, Boundary))
         }
-        Relation::Crosses if dimensions == (1, 1) => common == Some(0),
+        Relation::Crosses if dimensions == (Some(1), Some(1)) => common == Some(0),
         Relation::Crosses => common.is_some() && has(Interior, Exterior),
-        Relation::Overlaps => common == Some(dimensions.0) && has(Interior, Exterior) && has(Exterior, Interior),
+        Relation::Overlaps => {
+            common.map(u32::from) == dimensions.0 && has(Interior, Exterior) && has(Exterior, Interior)
+        }
     })
 }
 
 /// The segments of lines or rings, each with the number of its line and its place in there
-fn numbered(lines: &[&[Point]], is_ring: bool) -> Vec<(usize, usize, Segment)> {
+fn numbered(lines: &[&[Point]]) -> Vec<(usize, usize, Segment)> {
     let of_line = |(n, line): (usize, &&[Point])| {
         let segments = line.windows(2).filter(|w| w[0] != w[1]);
-        let segments = segments.map(|w| Segment {
-            a: w[0],
-            b: w[1],
-            is_ring,
-        });
+        let segments = segments.map(|w| Segment { a: w[0], b: w[1] });
         segments.enumerate().map(|(i, s)| (n, i, s)).collect::<Vec<_>>()
     };
     lines.iter().enumerate().flat_map(of_line).collect()
@@ -353,7 +229,7 @@ fn lines_are_simple(lines: &[&[Point]]) -> bool {
     if lines.iter().any(|l| has_duplicates(l)) {
         return false;
     }
-    let segments = numbered(lines, false);
+    let segments = numbered(lines);
     let is_closed = |line: usize| lines[line].first() == lines[line].last();
     let is_end =
         |line: usize, p: Point| !is_closed(line) && (lines[line].first() == Some(&p) || lines[line].last() == Some(&p));
@@ -362,11 +238,11 @@ fn lines_are_simple(lines: &[&[Point]]) -> bool {
             let common = [o.a, o.b].into_iter().filter(|&p| on_segment(p, s.a, s.b));
             let common = common.chain([s.a, s.b].into_iter().filter(|&p| on_segment(p, o.a, o.b)));
             let closes = *i == 0 && *j + 2 == lines[*n].len() && is_closed(*n);
-            let good = match meet(s, o).or_else(|| meet(o, s)) {
-                Some(Meeting::Cross(_) | Meeting::Overlap(..)) => false,
-                _ if n == m && *j == i + 1 => true,
-                _ if n == m => common.into_iter().all(|p| closes && p == s.a),
-                _ => common.into_iter().all(|p| is_end(*n, p) && is_end(*m, p)),
+            let good = match () {
+                () if s.crosses(o) || o.crosses(s) => false,
+                () if n == m && *j == i + 1 => true,
+                () if n == m => common.into_iter().all(|p| closes && p == s.a),
+                () => common.into_iter().all(|p| is_end(*n, p) && is_end(*m, p)),
             };
             if !good {
                 return ControlFlow::Break(());
@@ -389,7 +265,7 @@ fn interiors_meet(a: &Geometry, b: &Geometry) -> Result<bool, InvalidGeometry> {
 /// one piece.
 fn polygon_is_valid(rings: &[crate::Ring]) -> bool {
     let lines: Vec<&[Point]> = rings.iter().map(|r| &r[..]).collect();
-    let segments = numbered(&lines, true);
+    let segments = numbered(&lines);
     let mut counts = vec![0; rings.len()];
     segments.iter().for_each(|(n, ..)| counts[*n] += 1);
     if counts.iter().any(|&n| n < 3) {
@@ -400,7 +276,7 @@ fn polygon_is_valid(rings: &[crate::Ring]) -> bool {
     let mut touching: Vec<(usize, usize, Point)> = Vec::new();
     for (k, (n, i, s)) in segments.iter().enumerate() {
         for (m, j, o) in &segments[k + 1..] {
-            if let Some(Meeting::Cross(_) | Meeting::Overlap(..)) = meet(s, o) {
+            if s.crosses(o) {
                 return false;
             }
             let ends = [o.a, o.b].into_iter().filter(|&p| on_segment(p, s.a, s.b));
@@ -475,8 +351,7 @@ impl Geometry {
             Geometry::Polygon(rings) => polygon_is_valid(rings),
             Geometry::Multipolygon(polygons) => {
                 let apart = |a: &Vec<crate::Ring>, b: &Vec<crate::Ring>| {
-                    let (a, b) = (Geometry::Polygon(a.clone()), Geometry::Polygon(b.clone()));
-                    let m = relate(&Shape::of(&a), &Shape::of(&b), TOUCHES);
+                    let m = relate_areas(&Shape::polygon(a), &Shape::polygon(b), TOUCHES);
                     m.get(At::Interior, At::Interior).is_none() && m.get(At::Boundary, At::Boundary) != Some(1)
                 };
                 polygons.iter().all(|p| polygon_is_valid(p))

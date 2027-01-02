@@ -6,12 +6,13 @@
 //! The order of the points and parts of a result is seen, so this follows Boost step by step: every place where the two meet becomes a
 //! turn ([`turns`]), which says what each line does there; the turns of a ring are put in order ([`enrich`]), and the rings of the
 //! result are walked from turn to turn ([`traverse`]). Rings that meet nothing are chosen as a whole ([`rings`]). Lines are followed
-//! along their turns ([`linear`]). The turns alone tell how two areas lie to each other ([`areal`]). What lies
+//! along their turns ([`linear`]). The turns alone tell how the two lie to each other ([`areal`], [`lineal`]). What lies
 //! within a distance of a geometry is a union ([`buffer`]).
 
 pub(crate) mod areal;
 pub(crate) mod buffer;
 mod enrich;
+pub(crate) mod lineal;
 pub(crate) mod linear;
 mod rings;
 mod segments;
@@ -248,14 +249,6 @@ impl<'a> Shape<'a> {
         }
     }
 
-    pub(crate) fn areas(parts: &[&'a [Ring]]) -> Shape<'a> {
-        Shape {
-            is_multi: true,
-            parts: parts.to_vec(),
-            is_areal: true,
-        }
-    }
-
     pub(crate) fn line(line: &'a Ring) -> Shape<'a> {
         Shape {
             is_multi: false,
@@ -264,10 +257,12 @@ impl<'a> Shape<'a> {
         }
     }
 
-    pub(crate) fn of_lines(geometry: &'a Geometry) -> Option<Shape<'a>> {
+    pub(crate) fn of(geometry: &'a Geometry) -> Option<Shape<'a>> {
         match geometry {
             Geometry::Linestring(line) => Some(Shape::line(line)),
             Geometry::Multilinestring(lines) => Some(Shape::lines(lines)),
+            Geometry::Polygon(rings) => Some(Shape::polygon(rings)),
+            Geometry::Multipolygon(polygons) => Some(Shape::polygons(polygons)),
             _ => None,
         }
     }
@@ -405,22 +400,24 @@ pub(crate) fn same_point(p: Point, q: Point) -> bool {
     equals(p.x, q.x) && equals(p.y, q.y)
 }
 
+/// `geometry::less`
+fn less_point(p: Point, q: Point) -> bool {
+    if equals(p.x, q.x) {
+        !equals(p.y, q.y) && p.y < q.y
+    } else {
+        p.x < q.x
+    }
+}
+
 /// `side_by_triangle`: 1 if `p` lies left of the line from `a` to `b`, -1 right of it, 0 on it or nearly.
 pub(crate) fn side(a: Point, b: Point, p: Point) -> i32 {
-    let less = |p: Point, q: Point| {
-        if equals(p.x, q.x) {
-            !equals(p.y, q.y) && p.y < q.y
-        } else {
-            p.x < q.x
-        }
-    };
     if same_point(a, b) || same_point(a, p) || same_point(b, p) {
         return 0;
     }
     // The same triangle gives the same number, wherever it begins.
     let (a, b, p) = match () {
-        () if less(p, a) && less(p, b) => (p, a, b),
-        () if !less(p, a) && less(a, b) => (a, b, p),
+        () if less_point(p, a) && less_point(p, b) => (p, a, b),
+        () if !less_point(p, a) && less_point(a, b) => (a, b, p),
         () => (b, p, a),
     };
     let (dx, dy, px, py) = (b.x - a.x, b.y - a.y, p.x - a.x, p.y - a.y);
