@@ -13,6 +13,8 @@ use crate::item_pfs_func::*;
 use crate::item_regexp_func::*;
 use crate::item_strfunc::*;
 use crate::item_timefunc::*;
+use crate::item_vectorfunc::*;
+use crate::item_xmlfunc::ItemXmlStrFunc;
 use crate::*;
 use handler::FieldType;
 use mysys::my_time::{MysqlTimeStatus, TimestampType};
@@ -113,7 +115,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("etag", 1, MANY, Args::Any, Some(|| Box::new(ItemFuncEtag))),
     line("exp", 1, 1, Args::Any, Some(|| Box::new(ItemFuncExp))),
     line("export_set", 3, 5, Args::Any, Some(|| Box::new(ItemFuncExportSet))),
-    line("extractvalue", 2, 2, Args::Any, None),
+    line("extractvalue", 2, 2, Args::Any, Some(|| Box::new(ItemXmlStrFunc::new(false)))),
     line("field", 2, MANY, Args::Any, Some(|| Box::<ItemFuncField>::default())),
     line("find_in_set", 2, 2, Args::Any, Some(|| Box::<ItemFuncFindInSet>::default())),
     line("floor", 1, 1, Args::Any, Some(|| Box::new(ItemFuncIntVal::floor()))),
@@ -123,7 +125,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("from_base64", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromBase64))),
     line("from_days", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromDays))),
     line("from_unixtime", 1, 2, Args::Any, Some(|| Box::new(ItemFuncFromUnixtime))),
-    line("from_vector", 1, 1, Args::Any, None),
+    line("from_vector", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromVector))),
     line("get_dd_column_privileges", 3, 3, Args::Internal, None),
     line("get_dd_create_options", 3, 3, Args::Internal, None),
     line("get_dd_index_private_data", 2, 2, Args::Internal, None),
@@ -382,7 +384,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("statement_digest_text", 1, 1, Args::Any, None),
     line("str_to_date", 2, 2, Args::Any, Some(|| Box::<ItemFuncStrToTemporal>::default())),
     line("strcmp", 2, 2, Args::Any, Some(|| Box::<ItemFuncStrcmp>::default())),
-    line("string_to_vector", 1, 1, Args::Any, None),
+    line("string_to_vector", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToVector))),
     line("substring_index", 3, 3, Args::Any, Some(|| Box::new(ItemFuncSubstrIndex))),
     line("subtime", 2, 2, Args::Any, Some(|| Box::new(ItemFuncAddTime { datetime: false, subtract: true }))),
     line("tan", 1, 1, Args::Any, Some(|| Box::new(ItemFuncTan))),
@@ -392,20 +394,20 @@ static FUNC_ARRAY: &[Builder] = &[
     line("to_base64", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToBase64))),
     line("to_days", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToDays))),
     line("to_seconds", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToSeconds))),
-    line("to_vector", 1, 1, Args::Any, None),
+    line("to_vector", 1, 1, Args::Any, Some(|| Box::new(ItemFuncToVector))),
     line("ucase", 1, 1, Args::Any, Some(|| Box::new(ItemStrConv { upper: true }))),
     line("uncompress", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUncompress))),
     line("uncompressed_length", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUncompressedLength))),
     line("unhex", 1, 1, Args::Any, Some(|| Box::new(ItemFuncUnhex))),
     line("unix_timestamp", 0, 1, Args::Any, Some(|| Box::new(ItemFuncUnixTimestamp))),
-    line("updatexml", 3, 3, Args::Any, None),
+    line("updatexml", 3, 3, Args::Any, Some(|| Box::new(ItemXmlStrFunc::new(true)))),
     line("upper", 1, 1, Args::Any, Some(|| Box::new(ItemStrConv { upper: true }))),
     line("uuid", 0, 0, Args::Any, Some(|| Box::new(ItemFuncUuid))),
     line("uuid_short", 0, 0, Args::Any, Some(|| Box::new(ItemFuncUuidShort))),
     line("uuid_to_bin", 1, 2, Args::Any, Some(|| Box::new(ItemFuncUuidToBin))),
     line("validate_password_strength", 1, 1, Args::Any, None),
-    line("vector_dim", 1, 1, Args::Any, None),
-    line("vector_to_string", 1, 1, Args::Any, None),
+    line("vector_dim", 1, 1, Args::Any, Some(|| Box::new(ItemFuncVectorDim))),
+    line("vector_to_string", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromVector))),
     line("version", 0, 0, Args::Any, None),
     line("version_with_update", 0, 0, Args::Any, None),
     line("wait_for_executed_gtid_set", 1, 2, Args::Any, Some(|| Box::new(ItemWaitForExecutedGtidSet))),

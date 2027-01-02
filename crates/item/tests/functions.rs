@@ -57,6 +57,11 @@ fn functions_of_json_are_mysqls() {
     common::check_file(include_str!("json.tsv"), None);
 }
 
+#[test]
+fn functions_of_vectors_are_mysqls() {
+    common::check_file(include_str!("vectors.tsv"), None);
+}
+
 /// A parameter that stands for a text has the 31 decimals of one, and a date keeps its six.
 #[test]
 fn a_date_as_text_has_six_decimals_at_most() {

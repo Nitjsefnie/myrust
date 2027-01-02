@@ -436,7 +436,7 @@ fn banned_function(name: &'static str, source: Source) -> Option<&'static str> {
         "wait_for_executed_gtid_set",
         "gtid_subset",
         "json_table",
-        "extractvalue_nodeset",
+        "updatexml",
         "sp",
         "encrypt",
         "values",

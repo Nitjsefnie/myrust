@@ -431,9 +431,22 @@ def json():
     return out + list(JSON_OTHERS)
 
 
-GROUPS = {"aggregates": aggregates, "json": json, "regexps": regexps, "addresses": addresses, "times": times, "strings": strings, "lengths": lengths,
-          "comparison": comparison,
-          "numeric": numeric}
+def vectors():
+    """`Item_func_to_vector` and its kin of `item_strfunc.cc`"""
+    texts = ("[1,2]", "  [1  ,    2.0]   ", "[1.5,-2e3]", "[1e-7,3.14159265358979]", "", "[]", "[1", "1]", "[1,,2]", "[1,2]x", "[a]", "[1e40]", "[nan]",
+             "[inf]", "[-0]", "[+1]", "[1 2]", "[.5]", "[5.]", "[1,]", "[,1]", "[1e-50]", "[3.4028235e38]", "[3.5e38]", "[16777217]", "[0.1,0.2,0.3]")
+    values = ("NULL", "1", "1.5", "TRUE", "DATE'2020-01-01'", "CAST('[1]' AS JSON)", "_latin1'[1]'", "_binary'[1]'", "x'5B315D'")
+    binary = ("x'0000803F'", "x'0000803F000000C0'", "x'0000C07F'", "x'0000807F'", "x'00'", "''", "'abc'", "'abcd'", "_binary'abcd'", "NULL", "1", "1.5",
+              "TO_VECTOR('[1,2,3]')")
+    out = each(("HEX(TO_VECTOR({0}))", "FROM_VECTOR(TO_VECTOR({0}))", "VECTOR_DIM(STRING_TO_VECTOR({0}))"), [f"'{t}'" for t in texts] + list(values))
+    out += each(("FROM_VECTOR({0})", "VECTOR_TO_STRING({0})", "VECTOR_DIM({0})"), binary)
+    vector = "TO_VECTOR('[1,2]')"
+    return out + each(("LENGTH({0})", "{0} = {0}", "{0} + 1", "CONCAT({0}, 'x')", "HEX(CAST({0} AS BINARY))", "COALESCE({0}, 1)", "IFNULL(NULL, {0})",
+                       "UPPER({0})", "ABS({0})", "{0} IS NULL", "JSON_ARRAY({0})", "GREATEST({0}, {0})"), (vector,))
+
+
+GROUPS = {"vectors": vectors, "aggregates": aggregates, "json": json, "regexps": regexps, "addresses": addresses, "times": times,
+          "strings": strings, "lengths": lengths, "comparison": comparison, "numeric": numeric}
 
 
 def main():

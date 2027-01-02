@@ -27,7 +27,9 @@ pub mod item_strfunc;
 mod item_subselect;
 mod item_sum;
 pub mod item_timefunc;
+mod item_vectorfunc;
 pub mod item_window;
+mod item_xmlfunc;
 mod literal;
 mod param;
 mod print;
@@ -38,6 +40,7 @@ pub mod sp_frame;
 mod types;
 mod user_lock;
 mod walk;
+mod xml;
 
 pub use aggregate::*;
 pub use arg_comparator::*;
