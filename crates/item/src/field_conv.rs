@@ -165,6 +165,7 @@ impl EvalContext<'_> {
                         ToStore::Str(s.charset())
                     }
                     Some(CachedValue::Time(t)) => ToStore::Time(*t, t.actual_decimals() as u8),
+                    Some(CachedValue::Datetime(v)) => ToStore::Datetime(*v, 0),
                     Some(v) => v.to_store(me, false, buf),
                 })
             }

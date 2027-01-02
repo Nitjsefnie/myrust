@@ -19,7 +19,7 @@ use errors::*;
 use handler::{FieldType, ItemResult, Table};
 use item::item_func_var::UserVars;
 use item::{CachedValue, EvalContext, Item, ItemBase, ItemId, ItemKind, Items, NoServices, OpenTables, SpFrame};
-use mysys::my_time::{MysqlTime, TimestampType};
+use mysys::my_time::{MysqlTime, TimestampType, check_datetime_range};
 use parser::{
     CreateTableDefinition, Explainable, Parsed, ParserOptions, PrepareSrc, PtCreateTableStmt, PtShow, SpVariableMode,
     Statement, ViewCreateMode,
@@ -1051,14 +1051,18 @@ fn set_parameter(thd: &mut Thd, sent: &PsParam, long: Option<Vec<u8>>) -> Result
             CachedValue::Decimal(value)
         }
         FieldType::Null => CachedValue::Null,
-        FieldType::Time => {
-            let time = binary_time(bytes);
-            CachedValue::Time((&time).into())
-        }
-        FieldType::Date => CachedValue::Date((&binary_datetime(bytes, TimestampType::Date)).into()),
-        FieldType::Datetime | FieldType::Timestamp => {
-            CachedValue::Datetime(binary_datetime(bytes, TimestampType::Datetime))
-        }
+        FieldType::Time => match binary_time(bytes) {
+            Some(time) => CachedValue::Time((&time).into()),
+            None => return Err(out_of_range(thd, "TIME")),
+        },
+        FieldType::Date => match binary_datetime(bytes, TimestampType::Date) {
+            Some(date) => CachedValue::Date((&date).into()),
+            None => return Err(out_of_range(thd, "DATE")),
+        },
+        FieldType::Datetime | FieldType::Timestamp => match binary_datetime(bytes, TimestampType::Datetime) {
+            Some(dt) => CachedValue::Datetime(dt),
+            None => return Err(out_of_range(thd, "DATETIME")),
+        },
         _ => {
             let source = match sent.field_type.is_blob() {
                 true => strings::my_charset_bin,
@@ -1067,15 +1071,6 @@ fn set_parameter(thd: &mut Thd, sent: &PsParam, long: Option<Vec<u8>>) -> Result
             CachedValue::String(SqlString::from_bytes(bytes, source))
         }
     };
-    let is_date = matches!(&value, CachedValue::Date(_) | CachedValue::Datetime(_));
-    if is_date && !is_possible_date(bytes) {
-        let name = if sent.field_type == FieldType::Date {
-            "DATE"
-        } else {
-            "DATETIME"
-        };
-        return Err(thd.my_error(ER_DATA_OUT_OF_RANGE, &[name.into(), "set_parameter_value".into()]));
-    }
     Ok(ParamValue {
         value,
         unsigned,
@@ -1083,9 +1078,8 @@ fn set_parameter(thd: &mut Thd, sent: &PsParam, long: Option<Vec<u8>>) -> Result
     })
 }
 
-fn is_possible_date(bytes: &[u8]) -> bool {
-    let at = |i: usize| bytes.get(i).copied().unwrap_or(0);
-    at(2) <= 12 && at(3) <= 31 && at(4) <= 23 && at(5) <= 59 && at(6) <= 59
+fn out_of_range(thd: &mut Thd, name: &'static str) -> Reported {
+    thd.my_error(ER_DATA_OUT_OF_RANGE, &[name.into(), "set_parameter_value".into()])
 }
 
 fn number(bytes: &[u8], at: usize, length: usize) -> u32 {
@@ -1093,11 +1087,11 @@ fn number(bytes: &[u8], at: usize, length: usize) -> u32 {
     part.iter().rev().fold(0, |n, &b| n << 8 | u32::from(b))
 }
 
-/// `set_param_datetime`, `set_param_date`: 0, 4, 7 or 11 bytes.
-fn binary_datetime(bytes: &[u8], time_type: TimestampType) -> MysqlTime {
+/// A DATE, or a DATETIME of 0, 4, 7, 11 or, with an offset, 13 bytes; `None` if a part is out of range.
+fn binary_datetime(bytes: &[u8], time_type: TimestampType) -> Option<MysqlTime> {
     let is_date = time_type == TimestampType::Date;
     let time = |at, length| if is_date { 0 } else { number(bytes, at, length) };
-    MysqlTime {
+    let mut value = MysqlTime {
         year: number(bytes, 0, 2),
         month: number(bytes, 2, 1),
         day: number(bytes, 3, 1),
@@ -1107,18 +1101,26 @@ fn binary_datetime(bytes: &[u8], time_type: TimestampType) -> MysqlTime {
         second_part: time(7, 4),
         time_type,
         ..MysqlTime::ZERO_DATETIME
+    };
+    if !is_date && bytes.len() >= 13 {
+        value.time_zone_displacement = i32::from(number(bytes, 11, 2) as i16) * 60;
+        value.time_type = TimestampType::DatetimeTz;
     }
+    (!check_datetime_range(&value)).then_some(value)
 }
 
-/// `set_param_time`: 0, 8 or 12 bytes.
-fn binary_time(bytes: &[u8]) -> MysqlTime {
-    MysqlTime {
+/// A TIME of 0, 8 or 12 bytes, with the check of `Time_val::make_time`.
+fn binary_time(bytes: &[u8]) -> Option<MysqlTime> {
+    let hour = u64::from(number(bytes, 1, 4)) * 24 + u64::from(number(bytes, 5, 1));
+    let value = MysqlTime {
         neg: number(bytes, 0, 1) != 0,
-        hour: number(bytes, 1, 4) * 24 + number(bytes, 5, 1),
+        hour: hour as u32,
         minute: number(bytes, 6, 1),
         second: number(bytes, 7, 1),
         second_part: number(bytes, 8, 4),
         time_type: TimestampType::Time,
         ..MysqlTime::ZERO_DATETIME
-    }
+    };
+    let fits = hour <= 838 && (hour != 838 || value.second_part == 0);
+    (fits && !check_datetime_range(&value)).then_some(value)
 }
