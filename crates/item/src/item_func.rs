@@ -1940,7 +1940,7 @@ impl FuncImpl for ItemTypecastDecimal {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.reject_args("cast_as_decimal", args, FieldType::Vector)?;
-        cx.propagate_default_type(args[0], FieldType::Newdecimal)
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Newdecimal))
     }
     fn decimal_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<MyDecimal> {
         let Some(v) = cx.val_decimal(args[0])? else {
@@ -1992,7 +1992,7 @@ impl FuncImpl for ItemTypecastReal {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.reject_args("cast_as_real", args, FieldType::Vector)?;
-        cx.propagate_default_type(args[0], FieldType::Double)
+        cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Double))
     }
     fn real_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Val<f64> {
         let v = cx.val_real(args[0])?.map(|v| {

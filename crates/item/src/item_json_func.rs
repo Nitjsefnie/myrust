@@ -1316,9 +1316,8 @@ impl FuncImpl for ItemJsonFunc {
         me.nullable = true;
         match self.kind {
             JsonKind::Array | JsonKind::Object => cx.param_type_is_default(args, FieldType::Varchar)?,
-            JsonKind::MergePreserve | JsonKind::MergePatch | JsonKind::Cast => {
-                cx.param_type_is_default(args, FieldType::Json)?;
-            }
+            JsonKind::MergePreserve | JsonKind::MergePatch => cx.param_type_is_default(args, FieldType::Json)?,
+            JsonKind::Cast => cx.propagate_inherited_type(args[0], cx.type_properties(FieldType::Json))?,
             _ if self.modifies() => {
                 for (i, &arg) in args.iter().enumerate() {
                     let is_path = i % 2 == 1;
