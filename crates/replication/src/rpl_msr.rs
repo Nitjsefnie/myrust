@@ -355,6 +355,11 @@ impl Channel {
         error_log::log_text(level, 10584, "Repl", text.into_bytes());
     }
 
+    /// `va_report` of a worker
+    pub fn report_worker_error(&self, number: u32, message: &[u8]) {
+        self.log(ERROR_LEVEL, "SQL", &String::from_utf8_lossy(message), number);
+    }
+
     /// `report(WARNING_LEVEL, …)`, which only the error log has
     pub fn report_warning(&self, io: bool, number: u32, message: &str) {
         let name = if io { "I/O" } else { "SQL" };

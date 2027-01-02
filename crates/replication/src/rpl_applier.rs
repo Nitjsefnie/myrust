@@ -162,6 +162,8 @@ pub(crate) struct Applier<'a> {
     /// The source's log, as its last Rotate event names it
     pub source_log: String,
     retries: u64,
+    /// The log has the worker's message, not what the coordinator says of it.
+    worker_failed: bool,
 }
 
 /// `handle_slave_sql`, from the start of the session to its end
@@ -207,12 +209,16 @@ pub fn handle_slave_sql(thd: &mut Thd, channel: &Arc<Channel>) {
         rows: RowsApplier::default(),
         source_log,
         retries: 0,
+        worker_failed: false,
     };
     let result = applier.until_at_start().and_then(|()| applier.run(&mut reader));
     applier.cleanup(true);
-    let thd = applier.thd;
+    let (thd, worker_failed) = (applier.thd, applier.worker_failed);
     if let Err(Failed::Error { number, text }) = result {
-        channel.report_error(false, number, &text);
+        match worker_failed {
+            true => *channel.sql.error.lock() = LastError::new(number, &text),
+            false => channel.report_error(false, number, &text),
+        }
         let conditions = thd.da().conditions.iter();
         let texts: Vec<_> = conditions
             .map(|c| (String::from_utf8_lossy(&c.message_text).into_owned(), c.mysql_errno))
@@ -289,6 +295,7 @@ impl<'a> Applier<'a> {
             rows: RowsApplier::default(),
             source_log: String::new(),
             retries: 0,
+            worker_failed: false,
         }
     }
 
@@ -378,6 +385,8 @@ impl Applier<'_> {
         let whole = [prefix.as_bytes(), b"; ", &text].concat();
         let mut status = self.channel.worker.lock();
         status.error = LastError::new(number, &whole);
+        self.channel.report_worker_error(number, &whole);
+        self.worker_failed = true;
         let text = format!(
             "Coordinator stopped because there were error(s) in the worker(s). The most recent failure being: {prefix}. See error log and/or \
              performance_schema.replication_applier_status_by_worker table for more details about this failure or others, if any."
