@@ -33,6 +33,9 @@
         3.16,
         2.15
       ],
+      "crates/gis/Cargo.toml": [
+        0.07
+      ],
       "crates/ha_innodb/Cargo.toml": [
         0.83,
         1.98
