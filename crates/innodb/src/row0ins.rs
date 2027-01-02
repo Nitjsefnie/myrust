@@ -356,14 +356,6 @@ pub fn check_trees_writable(table: &dict_table_t) -> DbResult<()> {
     }
 }
 
-/// Whether rows of the table can be changed. A FULLTEXT index has to hear of them, but not of what is rolled back.
-pub fn check_writable(table: &dict_table_t) -> DbResult<()> {
-    if table.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 {
-        return Err(dberr_t::DB_UNSUPPORTED);
-    }
-    check_trees_writable(table)
-}
-
 impl ins_node_t {
     /// The next row: every column NULL
     pub fn reset(&mut self, table: &dict_table_t) {

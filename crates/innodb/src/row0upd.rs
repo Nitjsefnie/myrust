@@ -408,6 +408,8 @@ use upd_node_state::*;
 #[derive(Default)]
 pub struct upd_node_t {
     pub is_delete: bool,
+    /// `trx->fts_next_doc_id`: the number that the document gets with its new text
+    pub fts_next_doc_id: Option<u64>,
     /// Fields of the clustered index and their new values
     pub update: upd_t,
     cmpl_info: u32,
@@ -423,6 +425,7 @@ impl upd_node_t {
     /// For the next row
     pub fn reset(&mut self) {
         self.update.clear();
+        self.fts_next_doc_id = None;
         self.state = UPD_NODE_UPDATE_CLUSTERED;
         self.index = 0;
     }

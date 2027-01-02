@@ -11,6 +11,7 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::data0type::*;
 use crate::fsp0fsp::fseg_header_t;
+use crate::fts0types::*;
 use crate::gis0sea::rtr_node_path_t;
 use crate::sync0rw::*;
 use crate::sync0sync::*;
@@ -186,17 +187,22 @@ pub struct dict_table_state {
     pub update_time: AtomicI64,
     /// `sess_row_id`: the last row number of an intrinsic table
     pub sess_row_id: AtomicU64,
+    /// Of a table that has or had FULLTEXT indexes
+    pub fts: OnceLock<Arc<fts_t>>,
 }
 
 impl dict_table_state {
     /// What a table that is made anew keeps
-    pub fn renewed(&self) -> dict_table_state {
+    pub fn renewed(&self, fts: Option<Arc<fts_t>>) -> dict_table_state {
         let new = dict_table_state::default();
         new.update_time.store(self.update_time.load(Relaxed), Relaxed);
         if self.keeps_rows.load(Relaxed) {
             new.n_rows.store(self.n_rows.load(Relaxed), Relaxed);
             new.n_modified.store(self.n_modified.load(Relaxed), Relaxed);
             new.keeps_rows.store(true, Relaxed);
+        }
+        if let Some(fts) = fts {
+            let _ = new.fts.set(fts);
         }
         new
     }
@@ -214,6 +220,7 @@ impl Default for dict_table_state {
             stats_unsaved: AtomicBool::new(false),
             update_time: AtomicI64::new(0),
             sess_row_id: AtomicU64::new(0),
+            fts: OnceLock::new(),
         }
     }
 }
@@ -280,6 +287,10 @@ pub struct dict_table_def {
     pub stats_auto_recalc: Option<bool>,
     /// `STATS_SAMPLE_PAGES`, 0: as the server has it
     pub stats_sample_pages: u32,
+    /// The FULLTEXT indexes, which are not among those of `dict_table_t`
+    pub fts_indexes: Vec<Arc<fts_index_t>>,
+    /// `fts->doc_col`: the column with the numbers of the documents
+    pub doc_col: Option<usize>,
 }
 
 impl dict_table_def {

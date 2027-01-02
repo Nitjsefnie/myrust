@@ -414,6 +414,7 @@ dependencies = [
  "miniz_oxide",
  "parking_lot",
  "psi",
+ "strings",
 ]
 
 [[package]]

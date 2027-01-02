@@ -128,6 +128,7 @@ impl trx_t {
         if !self.is_started() {
             return Ok(());
         }
+        self.fts_trx = None;
         self.unprepare()?;
         self.undo_down_to(0, false)?;
         self.commit_low()
@@ -145,6 +146,9 @@ impl trx_t {
     pub fn rollback_last_sql_stat(&mut self) -> DbResult<()> {
         if self.is_started() {
             self.rollback_to(self.last_sql_stat_start)?;
+            if let Some(f) = &mut self.fts_trx {
+                f.rollback_last_stmt();
+            }
             self.mark_sql_stat_end();
         }
         Ok(())
@@ -166,6 +170,9 @@ impl trx_t {
             least_undo_no: self.undo_no,
             mysql_binlog_cache_pos,
         });
+        if let Some(f) = &mut self.fts_trx {
+            f.take(name);
+        }
         Ok(())
     }
 
@@ -176,6 +183,9 @@ impl trx_t {
         let s = &self.trx_savepoints[i];
         let (limit, pos) = (s.least_undo_no, s.mysql_binlog_cache_pos);
         self.rollback_to(limit)?;
+        if let Some(f) = &mut self.fts_trx {
+            f.rollback(name);
+        }
         self.mark_sql_stat_end();
         Ok(pos)
     }
@@ -184,6 +194,9 @@ impl trx_t {
     pub fn release_savepoint(&mut self, name: &str) -> DbResult<()> {
         let i = self.savepoint_find(name)?;
         self.trx_savepoints.remove(i);
+        if let Some(f) = &mut self.fts_trx {
+            f.release(name);
+        }
         Ok(())
     }
 }

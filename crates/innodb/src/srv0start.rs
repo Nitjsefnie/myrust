@@ -23,6 +23,7 @@ use crate::fil0fil::*;
 use crate::fil0types::{FIL_PAGE_TYPE, FIL_PAGE_TYPE_LEGACY_DBLWR};
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
+use crate::fts0opt::fts_optimize_thread;
 use crate::log0files_io::*;
 use crate::log0log::*;
 use crate::log0recv::*;
@@ -87,6 +88,7 @@ pub struct srv_t {
     checkpointer: Option<log_checkpointer>,
     purge: Option<srv_purge_thread>,
     stats: Option<dict_stats_thread>,
+    fts_optimize: Option<fts_optimize_thread>,
     pub recovery: recv_result_t,
     /// Transactions that a crash interrupted, for [`Self::rollback_recovered`]
     recovered: Vec<trx_t>,
@@ -315,6 +317,7 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
         },
         purge: None,
         stats: None,
+        fts_optimize: None,
         recovery,
         recovered: Vec::new(),
     };
@@ -368,6 +371,7 @@ impl srv_t {
         }
         if cfg.purge {
             self.stats = Some(dict_stats_thread::start().map_err(|e| os_file_error(&e))?);
+            self.fts_optimize = Some(fts_optimize_thread::start().map_err(|e| os_file_error(&e))?);
         }
         Ok(found)
     }
@@ -396,6 +400,7 @@ impl srv_t {
     /// `srv_shutdown`: everything goes to its place, so that the next start has nothing to do. Transactions have to have
     /// ended, but for those found at the start and prepared ones.
     pub fn shutdown(mut self) -> DbResult<()> {
+        self.fts_optimize = None;
         self.stats = None;
         self.purge = None;
         crate::dict0persist::dict_persist_to_dd_table_buffer();
@@ -417,6 +422,10 @@ impl srv_t {
 
     /// Stops the background threads. From then on pages are written only where frames run out.
     pub fn stop_threads(&mut self) {
+        if let Some(t) = &mut self.fts_optimize {
+            t.syncs_at_end = false;
+        }
+        self.fts_optimize = None;
         self.stats = None;
         self.purge = None;
         self.checkpointer = None;

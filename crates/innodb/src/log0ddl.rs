@@ -17,6 +17,7 @@ use crate::dict0persist::{dict_persist_evict, dict_persist_remove};
 use crate::dict0sdi::DICT_SDI_TABLE_ID_BASE;
 use crate::fil0fil::*;
 use crate::fsp0types::fsp_is_undo_tablespace;
+use crate::fts0opt::fts_optimize_remove_table;
 use crate::log0log::log_sys;
 use crate::mach0data::*;
 use crate::row0sys::*;
@@ -145,6 +146,10 @@ fn replay(rec: &DDL_Record) -> DbResult<()> {
         }
         DELETE_SPACE_LOG => {
             dict_sys().remove(DICT_SDI_TABLE_ID_BASE | space as u64);
+            for id in dict_sys().tables_in(space) {
+                fts_optimize_remove_table(id);
+                dict_sys().remove(id);
+            }
             let path = rec.old_file_path.as_deref().unwrap_or_default();
             let delete = || {
                 let is_there =
@@ -166,7 +171,12 @@ fn replay(rec: &DDL_Record) -> DbResult<()> {
             }
             let _ = fil_rename_tablespace(space, &fil_path_to_space_name(to), to);
         }
-        DROP_LOG => dict_persist_remove(rec.table_id.unwrap_or(0)),
+        DROP_LOG => {
+            let id = rec.table_id.unwrap_or(0);
+            fts_optimize_remove_table(id);
+            dict_sys().remove(id);
+            dict_persist_remove(id);
+        }
         // The cache is filled anew from the dictionary.
         RENAME_TABLE_LOG | REMOVE_CACHE_LOG => dict_persist_evict(rec.table_id.unwrap_or(0)),
         _ => (),

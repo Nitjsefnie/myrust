@@ -14,6 +14,7 @@ use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::dict0sdi::*;
 use crate::dict0stats::is_persistent_enabled;
+use crate::fts0types::fts_t;
 use crate::mach0data::*;
 use crate::page0page::*;
 use crate::rem0rec::*;
@@ -508,11 +509,15 @@ pub(crate) fn dict_index_build_for_recovery(
 /// Finds or makes the table with that number, for undo records of tables that nobody has opened: `Ok(None)` if it is gone.
 pub type dict_table_loader = Box<dyn Fn(table_id_t) -> DbResult<Option<Arc<dict_table_t>>> + Send + Sync>;
 
+/// The same by the name `database/table`, for the auxiliary tables of FULLTEXT indexes and tables of stopwords
+pub type dict_name_loader = Box<dyn Fn(&str) -> DbResult<Option<Arc<dict_table_t>>> + Send + Sync>;
+
 /// `dict_sys_t`: the tables in use, by number
 #[derive(Default)]
 pub struct dict_sys_t {
     tables: RwLock<HashMap<table_id_t, Arc<dict_table_t>>>,
     loader: RwLock<Option<dict_table_loader>>,
+    name_loader: RwLock<Option<dict_name_loader>>,
     /// What is known of tables that were renamed or changed, until they are opened again
     renamed: Mutex<HashMap<table_id_t, Arc<dict_table_state>>>,
     /// `dict_operation_lock`: purge holds it shared while it works on a row, who drops or renames a table exclusively.
@@ -528,6 +533,18 @@ pub fn dict_sys() -> &'static dict_sys_t {
 impl dict_sys_t {
     pub fn set_loader(&self, loader: Option<dict_table_loader>) {
         *self.loader.write() = loader;
+    }
+
+    pub fn set_name_loader(&self, loader: Option<dict_name_loader>) {
+        *self.name_loader.write() = loader;
+    }
+
+    /// `dd_table_open_on_name`
+    pub fn open_on_name(&self, name: &str) -> DbResult<Option<Arc<dict_table_t>>> {
+        match self.name_loader.read().as_ref().map_or(Ok(None), |l| l(name)) {
+            Err(dberr_t::DB_CANNOT_OPEN_FILE) => Ok(None),
+            opened => opened,
+        }
     }
 
     /// `dict_table_add_to_cache`. A newer version of the table takes the place of the old one.
@@ -548,7 +565,7 @@ impl dict_sys_t {
         self.renamed.lock().insert(table.id, table.state.clone());
     }
 
-    /// Removes a table that will be made anew from the dictionary; the time of its last change is kept.
+    /// Removes a table that will be made anew from the dictionary; the time of its last change is kept, and its documents.
     pub fn evict(&self, id: table_id_t) {
         let open = self.get(id).map(|t| {
             if !is_persistent_enabled(&t) && t.state.stats.read().initialized {
@@ -558,11 +575,19 @@ impl dict_sys_t {
         });
         let state = open.or_else(|| self.renamed.lock().get(&id).cloned());
         self.remove(id);
-        if let Some(state) = state
-            && (state.update_time.load(Relaxed) != 0 || state.keeps_rows.load(Relaxed))
-        {
-            self.renamed.lock().insert(id, Arc::new(state.renewed()));
+        if let Some(state) = state {
+            let fts = state.fts.get().cloned();
+            if fts.is_some() || state.update_time.load(Relaxed) != 0 || state.keeps_rows.load(Relaxed) {
+                self.renamed.lock().insert(id, Arc::new(state.renewed(fts)));
+            }
         }
+    }
+
+    /// The documents of a table that has got its first FULLTEXT index, for who opens it next
+    pub fn set_fts(&self, id: table_id_t, fts: Arc<fts_t>) {
+        let mut renamed = self.renamed.lock();
+        let state = renamed.entry(id).or_default();
+        *state = Arc::new(state.renewed(Some(fts)));
     }
 
     /// For who makes a table: that of one renamed or changed meanwhile, or a new one
@@ -574,10 +599,17 @@ impl dict_sys_t {
         self.renamed.lock().clear();
         self.tables.write().clear();
         *self.loader.write() = None;
+        *self.name_loader.write() = None;
     }
 
     pub fn get(&self, id: table_id_t) -> Option<Arc<dict_table_t>> {
         self.tables.read().get(&id).cloned()
+    }
+
+    /// The tables in use that lie in a tablespace
+    pub fn tables_in(&self, space: space_id_t) -> Vec<table_id_t> {
+        let tables = self.tables.read();
+        tables.values().filter(|t| t.space == space).map(|t| t.id).collect()
     }
 
     /// Those of all sessions, in the order in which they were made

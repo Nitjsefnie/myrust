@@ -68,6 +68,7 @@ impl HaError {
     pub const INDEX_COL_TOO_LONG: HaError = HaError(179);
     pub const INDEX_CORRUPT: HaError = HaError(180);
     pub const UNDO_REC_TOO_BIG: HaError = HaError(181);
+    pub const FTS_INVALID_DOCID: HaError = HaError(182);
     pub const TABLE_IN_FK_CHECK: HaError = HaError(183);
     pub const TABLESPACE_EXISTS: HaError = HaError(184);
     pub const TOO_MANY_FIELDS: HaError = HaError(185);

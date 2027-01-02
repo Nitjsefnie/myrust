@@ -392,6 +392,31 @@ pub trait Handler: Send {
     fn index_init(&mut self, _cx: &mut HaContext, _idx: u32, _sorted: bool) -> HaResult<()> {
         Ok(())
     }
+
+    /// `ft_init`: a scan of the result that `ft_read` is then given begins.
+    fn ft_init(&mut self, _cx: &mut HaContext) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    /// `ft_init_ext_with_hints`: searches `key`, which has the character set of the index, in key `inx`, or in any for `NO_SUCH_KEY`. An
+    /// error has been reported.
+    fn ft_init_ext_with_hints(
+        &mut self,
+        cx: &mut HaContext,
+        _inx: u32,
+        _key: &[u8],
+        _cs: &'static CharsetInfo,
+        _hints: &FtHints,
+    ) -> Result<Box<dyn FtInfo>, Reported> {
+        Err(cx.thd.my_error(errors::ER_TABLE_HAS_NO_FT, &[]))
+    }
+    /// `ft_read`: the next row by its rank. `END_OF_FILE` behind the last one.
+    fn ft_read(&mut self, _cx: &mut HaContext, _ft: &mut dyn FtInfo, _buf: &mut Record) -> HaResult<()> {
+        Err(HaError::WRONG_COMMAND)
+    }
+    /// `m_prebuilt->fts_doc_id`: the document that the last row read is
+    fn ft_doc_id(&self) -> u64 {
+        0
+    }
     fn index_end(&mut self) -> HaResult<()> {
         Ok(())
     }

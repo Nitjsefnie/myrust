@@ -12,6 +12,9 @@ use crate::db0err::*;
 use crate::dict0boot::is_dd_table_id;
 use crate::dict0mem::*;
 use crate::dict0stats::row_update_statistics_if_needed;
+use crate::fts0fts::*;
+use crate::fts0sql::fts_read_doc_id;
+use crate::fts0types::FTS_NULL_DOC_ID;
 use crate::lock0lock::*;
 use crate::os0file::ib_log;
 use crate::row0ins::*;
@@ -129,6 +132,11 @@ pub fn row_mysql_handle_errors(e: dberr_t, trx: &mut trx_t, savept: Option<undo_
         _ => {
             if let Some(n) = savept {
                 trx.rollback_to(n)?;
+                // All that the statement has done to documents, as in C++
+                if let Some(f) = &mut trx.fts_trx {
+                    f.rollback_last_stmt();
+                    f.laststmt_refresh();
+                }
             }
         }
     }
@@ -167,18 +175,36 @@ pub fn row_insert_for_mysql(
     node: &mut ins_node_t,
     trx: &mut trx_t,
 ) -> DbResult<()> {
-    check_writable(table)?;
+    check_trees_writable(table)?;
     if table.is_intrinsic() {
         node.row_ins_intrinsic(table, trx)?;
         table.state.changed(1);
         return Ok(());
     }
     lock_for_change(table, prebuilt, trx)?;
+    if table.doc_col.is_some() && table.has_fts() {
+        fts_create_doc_id(table, &mut node.row)?;
+    }
     let savept = trx.undo_no;
     while let Err(e) = node.row_ins(table, trx) {
         row_mysql_handle_errors(e, trx, Some(savept))?;
     }
     row_update_statistics_if_needed(table, 1);
+    if let (true, Some(col)) = (table.has_fts_index(), table.doc_col) {
+        let doc_id = node.row.field(col).map_or(FTS_NULL_DOC_ID, fts_read_doc_id);
+        // `skip_alter_undo`: ALTER TABLE copies the rows, which need not be in the order of their numbers.
+        let is_copy = table.name.contains("/#sql");
+        if let Err(e) = fts_check_user_doc_id(table, doc_id, is_copy) {
+            row_mysql_handle_errors(e, trx, Some(savept))?;
+        }
+        if is_copy {
+            if !table.fts()?.is_rebuild.load(Relaxed) {
+                fts_add_doc_from_tuple(table, doc_id, &node.row)?;
+            }
+        } else {
+            fts_trx_add_op(trx, table.id, doc_id, fts_row_state::INSERT);
+        }
+    }
     Ok(())
 }
 
@@ -189,7 +215,7 @@ pub fn row_update_for_mysql(
     node: &mut upd_node_t,
     trx: &mut trx_t,
 ) -> DbResult<()> {
-    check_writable(table)?;
+    check_trees_writable(table)?;
     if table.is_intrinsic() {
         node.row_upd(table, prebuilt.row_cursor(), trx)?;
         table.state.changed(-(node.is_delete as i64));
@@ -204,6 +230,15 @@ pub fn row_update_for_mysql(
         row_mysql_handle_errors(e, trx, Some(savept))?;
     }
     row_update_statistics_if_needed(table, -(node.is_delete as i64));
+    // `row_fts_update_or_delete`
+    if table.has_fts_index() {
+        if node.is_delete {
+            fts_trx_add_op(trx, table.id, prebuilt.fts_doc_id, fts_row_state::DELETE);
+        } else if let Some(new) = node.fts_next_doc_id {
+            fts_trx_add_op(trx, table.id, prebuilt.fts_doc_id, fts_row_state::DELETE);
+            fts_trx_add_op(trx, table.id, new, fts_row_state::INSERT);
+        }
+    }
     Ok(())
 }
 

@@ -9,6 +9,7 @@ use crate::{DictionaryClient, INVALID_OBJECT_ID, Kind};
 use errors::*;
 use handler::{TableShare, *};
 use session::charset::CollationId;
+use session::sql_plugin::find_plugin;
 use session::{Reported, Thd};
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -343,6 +344,11 @@ pub fn open_table_def(
         }
     }
     let seen = table.indexes.iter().filter(|i| !i.hidden);
+    for parser in seen.clone().filter_map(|index| index.options.get_str("parser_name")) {
+        if !find_plugin(parser).is_some_and(|p| p.is_active()) {
+            return Err(thd.my_error(ER_PLUGIN_IS_NOT_LOADED, &[parser.into()]));
+        }
+    }
     let keys: Vec<_> = seen.map(|index| key_definition(index, &numbers)).collect();
     share.from_definition(thd, columns, &keys)
 }

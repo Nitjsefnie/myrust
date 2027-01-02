@@ -557,6 +557,18 @@ impl Table {
         }
     }
 
+    /// `fts_doc_id_field`: the column that the user has made for the number of the document, of a table with a FULLTEXT index
+    pub fn fts_doc_id_field(&self) -> Option<u16> {
+        let share = &self.share;
+        if self.state.cached_table_flags & HA_CAN_FULLTEXT_EXT == 0
+            || !share.keys.iter().any(|k| k.flags & HA_FULLTEXT != 0)
+        {
+            return None;
+        }
+        let is_doc_id = |field: &Field| field.field_name == FTS_DOC_ID_COL_NAME;
+        share.fields.iter().position(is_doc_id).map(|i| i as u16)
+    }
+
     /// `prepare_for_position`: the engine's `position` may need the primary key.
     pub fn prepare_for_position(&mut self) {
         if self.state.cached_table_flags & HA_PRIMARY_KEY_REQUIRED_FOR_POSITION != 0 && self.share.has_primary_key() {

@@ -14,6 +14,7 @@ use parking_lot::RwLock;
 use crate::db0err::*;
 use crate::dict0mem::{dict_table_def, dict_table_state};
 use crate::fsp0types::*;
+use crate::fts0fts::*;
 use crate::lock0lock::*;
 use crate::log0log::*;
 use crate::mtr0mtr::*;
@@ -143,6 +144,8 @@ pub struct trx_t {
     pub ignore_durability: bool,
     /// `mysql_thd`
     pub owner: Option<Box<dyn trx_owner_t>>,
+    /// What it has done to documents of FULLTEXT indexes
+    pub fts_trx: Option<Box<fts_trx_t>>,
 }
 
 impl Default for trx_t {
@@ -182,6 +185,7 @@ impl trx_t {
             error_index: None,
             commit_lsn: 0,
             ignore_durability: false,
+            fts_trx: None,
         }
     }
 
@@ -231,6 +235,9 @@ impl trx_t {
     pub fn mark_sql_stat_end(&mut self) {
         self.last_sql_stat_start = self.undo_no;
         self.shared.inherit_all.store(false, Relaxed);
+        if let Some(f) = &mut self.fts_trx {
+            f.laststmt_refresh();
+        }
     }
 
     /// `trx_is_rseg_updated`
@@ -311,6 +318,10 @@ impl trx_t {
         if !self.is_started() {
             return Ok(());
         }
+        if self.undo_no != 0 {
+            fts_commit(self);
+        }
+        self.fts_trx = None;
         let (lsn, no) = self.write_serialisation_history()?;
         // From here on others see the changes, and only then may they get the locks.
         self.shared.state.store(TRX_STATE_COMMITTED_IN_MEMORY, Release);

@@ -224,6 +224,31 @@ impl Table {
         self.ha_index(thd, IndexRead::NextSame(key), None)
     }
 
+    /// `ft_init_ext_with_hints`
+    pub fn ft_init_ext_with_hints(
+        &mut self,
+        thd: &mut Thd,
+        inx: u32,
+        key: &strings::SqlString,
+        hints: &FtHints,
+    ) -> Result<Box<dyn FtInfo>, Reported> {
+        let (file, mut cx, _) = self.parts(thd);
+        file.ft_init_ext_with_hints(&mut cx, inx, key.as_bytes(), key.charset(), hints)
+    }
+
+    /// `ft_init`
+    pub fn ft_init(&mut self, thd: &mut Thd) -> HaResult<()> {
+        let (file, mut cx, _) = self.parts(thd);
+        file.ft_init(&mut cx)
+    }
+
+    /// `ha_ft_read`
+    pub fn ha_ft_read(&mut self, thd: &mut Thd, ft: &mut dyn FtInfo) -> HaResult<()> {
+        let (file, mut cx, records) = self.parts(thd);
+        let read = file.ft_read(&mut cx, ft, &mut records[0]);
+        self.after_read(thd, 0, MAX_KEY, read)
+    }
+
     /// `ha_index_read_idx_map`: a row of any index into `record[record]`, without `ha_index_init`.
     pub fn ha_index_read_idx(&mut self, thd: &mut Thd, record: usize, idx: u32, key: KeyRange) -> HaResult<()> {
         let (file, mut cx, records) = self.parts(thd);

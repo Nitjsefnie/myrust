@@ -12,7 +12,7 @@ use crate::dict0mem::*;
 use crate::lob0purge::*;
 use crate::mtr0mtr::*;
 use crate::rem0rec::*;
-use crate::row0ins::check_writable;
+use crate::row0ins::check_trees_writable;
 use crate::row0row::*;
 use crate::row0undo::*;
 use crate::row0upd::*;
@@ -157,7 +157,7 @@ pub fn row_purge(rec: &purge_rec_t) -> DbResult<()> {
     };
     let Some(table) = table else { return Ok(()) };
     // Of a table that only MySQL can change what is marked as deleted stays: nobody sees it, and its indexes agree.
-    if table.is_temporary() || check_writable(&table).is_err() {
+    if table.is_temporary() || check_trees_writable(&table).is_err() {
         return Ok(());
     }
     let clust = table.first_index();

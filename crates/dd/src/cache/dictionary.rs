@@ -197,6 +197,16 @@ impl Dictionary {
         }
     }
 
+    /// The committed table with this name, for the engine itself
+    pub fn table_by_name(&self, schema: &str, name: &str) -> Result<Option<Arc<Table>>, StorageError> {
+        let schema = self.find_id(&name_key(Kind::Schema, 0, None, schema));
+        let id = schema.and_then(|s| self.find_id(&name_key(Kind::AbstractTable, s, None, name)));
+        match id.map(|id| self.get(Kind::AbstractTable, id)).transpose()?.flatten() {
+            Some(Object::Table(t)) => Ok(Some(t)),
+            _ => Ok(None),
+        }
+    }
+
     /// [`StorageAdapter::is_user_definer`]
     pub fn is_user_definer(&self, user: &str, host: &str) -> Result<[bool; 4], StorageError> {
         self.storage.is_user_definer(&format!("{user}@{host}"))

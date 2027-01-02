@@ -237,6 +237,8 @@ pub struct row_prebuilt_t {
     clust_offsets: Offsets,
     /// The search of a spatial index
     rtr_info: Option<rtr_info_t>,
+    /// The document that the row last read is
+    pub fts_doc_id: u64,
 }
 
 fn index_corruption(rec: usize, next: usize, page_no: page_no_t, index: &dict_index_t, then: &str) -> String {
