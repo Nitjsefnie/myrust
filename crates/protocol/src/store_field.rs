@@ -3,7 +3,7 @@
 
 //! What a client gets of a column of a table: its description and its values.
 
-use crate::{Protocol, SendField};
+use crate::{Protocol, ProtocolType, SendField};
 use handler::{Field, FieldKind, FieldType, Record};
 use mysys::MysqlTime;
 use session::{Reported, Thd};
@@ -39,6 +39,9 @@ impl Protocol {
             self.store_null();
             return Ok(());
         }
+        if self.protocol_type() == ProtocolType::Callback && self.callbacks.as_ref().is_some_and(|c| c.is_text()) {
+            return self.store_field_text(thd, field, row);
+        }
         let zerofill = if field.is_zerofill() { field.field_length } else { 0 };
         let dec = field.dec.into();
         match field.kind {
@@ -62,14 +65,16 @@ impl Protocol {
                 self.store_date(&value.into());
             }
             FieldKind::Time => self.store_time(&field.val_time(thd, row)?.unwrap_or_default().into(), dec),
-            _ => {
-                let mut buf = std::mem::take(&mut self.field_text);
-                let sent = field.val_str(thd, row, &mut buf);
-                let sent = sent.map(|value| self.store_string(value, field.charset));
-                self.field_text = buf;
-                return sent;
-            }
+            _ => return self.store_field_text(thd, field, row),
         }
         Ok(())
+    }
+
+    fn store_field_text(&mut self, thd: &mut Thd, field: &Field, row: &Record) -> Result<(), Reported> {
+        let mut buf = std::mem::take(&mut self.field_text);
+        let sent = field.val_str(thd, row, &mut buf);
+        let sent = sent.map(|value| self.store_string(value, field.charset));
+        self.field_text = buf;
+        sent
     }
 }

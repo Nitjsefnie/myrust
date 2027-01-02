@@ -6,6 +6,7 @@
 
 use crate::mysql_com::*;
 use crate::net_serv::{Net, NetErrorState};
+use crate::protocol_callback::CommandCallbacks;
 use error_log::{ERROR_LEVEL, log_err};
 use errors::EE_NET_SEND_ERROR_IN_BOOTSTRAP;
 use handler::FieldType;
@@ -29,6 +30,8 @@ pub enum ProtocolType {
     Text,
     /// Numbers and times have a form of their own: COM_STMT_EXECUTE.
     Binary,
+    /// No packets: a [`CommandCallbacks`] gets each value. `Protocol::with_callbacks` makes it.
+    Callback,
 }
 
 // Flags of `start_result_metadata`.
@@ -75,6 +78,8 @@ pub struct Protocol {
     /// `convert`, and the text of a SET or BIT: their memory is used again for the next row.
     convert: Vec<u8>,
     pub(crate) field_text: SqlString,
+    /// With `ProtocolType::Callback` only
+    pub(crate) callbacks: Option<Box<dyn CommandCallbacks>>,
 }
 
 /// `convert_error_message`: what the client's character set does not have is written as `\0159`.
@@ -127,6 +132,7 @@ impl Protocol {
             result_cs: None,
             convert: Vec::new(),
             field_text: SqlString::default(),
+            callbacks: None,
         }
     }
 
@@ -134,8 +140,11 @@ impl Protocol {
         self.protocol_type
     }
 
+    /// Callbacks get the values of both kinds of commands.
     pub fn set_protocol_type(&mut self, protocol_type: ProtocolType) {
-        self.protocol_type = protocol_type;
+        if self.callbacks.is_none() {
+            self.protocol_type = protocol_type;
+        }
     }
 
     pub fn get_client_capabilities(&self) -> u32 {
@@ -204,6 +213,9 @@ impl Protocol {
         self.send_metadata = true;
         self.field_count = num_cols;
         self.sending_flags = flags;
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.start_result_metadata(thd, num_cols, flags, result_cs);
+        }
         if flags & SEND_NUM_ROWS != 0 {
             let mut packet = Vec::with_capacity(10);
             // A client that can do without metadata is told first whether they come.
@@ -219,6 +231,9 @@ impl Protocol {
     /// Describes one column. `item_charset` is the collation of its values: the length is told in bytes of the
     /// character set that they are converted to.
     pub fn send_field_metadata(&mut self, thd: &Thd, field: &SendField<'_>, item_charset: &'static CharsetInfo) {
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.field_metadata(field, item_charset);
+        }
         let cs = my_charset_utf8mb3_general_ci;
         let field_type = match field.field_type {
             FieldType::Varchar => FieldType::VarString,
@@ -270,6 +285,10 @@ impl Protocol {
 
     pub fn end_result_metadata(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         self.send_metadata = false;
+        if let Some(callbacks) = &mut self.callbacks {
+            let (status, warnings) = (thd.server_status, thd.da().current_statement_cond_count);
+            return callbacks.end_result_metadata(thd, status, warnings);
+        }
         if self.sending_flags & SEND_EOF != 0 && !self.has_client_capability(CLIENT_DEPRECATE_EOF) {
             let warnings = thd.da().current_statement_cond_count;
             return self.write_eof_packet(thd, warnings);
@@ -288,20 +307,35 @@ impl Protocol {
         self.packet.clear();
         self.field_pos = 0;
         if !self.is_text() {
+            if let Some(callbacks) = &mut self.callbacks {
+                return callbacks.start_row();
+            }
             self.packet.resize(self.bit_fields + 1, 0);
         }
     }
 
     /// The row is not sent: evaluating it failed.
-    pub fn abort_row(&mut self) {}
+    pub fn abort_row(&mut self) {
+        if let Some(callbacks) = &mut self.callbacks {
+            callbacks.abort_row();
+        }
+    }
 
     pub fn end_row(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        if self.protocol_type == ProtocolType::Callback {
+            return match &mut self.callbacks {
+                Some(callbacks) if !self.send_metadata => callbacks.end_row(thd),
+                _ => Ok(()),
+            };
+        }
         self.net.write(&self.packet).map_err(|e| e.report(thd))
     }
 
     pub fn store_null(&mut self) {
         if self.is_text() {
             self.packet.push(251);
+        } else if let Some(callbacks) = &mut self.callbacks {
+            callbacks.get_null();
         } else {
             let bit = self.field_pos + 2;
             self.packet[bit / 8 + 1] |= 1 << (bit & 7);
@@ -329,6 +363,9 @@ impl Protocol {
         if self.is_text() {
             return self.store_integer(from, false, zerofill);
         }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_integer(from);
+        }
         self.store_bytes(&[from as u8]);
     }
 
@@ -336,6 +373,9 @@ impl Protocol {
     pub fn store_short(&mut self, from: i64, zerofill: u32) {
         if self.is_text() {
             return self.store_integer(from, false, zerofill);
+        }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_integer(from);
         }
         self.store_bytes(&(from as u16).to_le_bytes());
     }
@@ -345,6 +385,9 @@ impl Protocol {
         if self.is_text() {
             return self.store_integer(from, false, zerofill);
         }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_integer(from);
+        }
         self.store_bytes(&(from as u32).to_le_bytes());
     }
 
@@ -352,6 +395,9 @@ impl Protocol {
     pub fn store_longlong(&mut self, from: i64, unsigned_flag: bool, zerofill: u32) {
         if self.is_text() {
             return self.store_integer(from, unsigned_flag, zerofill);
+        }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_longlong(from, unsigned_flag);
         }
         self.store_bytes(&from.to_le_bytes());
     }
@@ -364,6 +410,9 @@ impl Protocol {
 
     /// DECIMAL, as text in both protocols. `prec` and `dec` are 0 but for ZEROFILL.
     pub fn store_decimal(&mut self, d: &MyDecimal, prec: u32, dec: u32) {
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_decimal(d);
+        }
         self.field_pos += 1;
         let mut text = [0; DECIMAL_MAX_STR_LENGTH + 1];
         let (_, n) = decimal2string(d, &mut text, prec as i32, dec as i32);
@@ -372,6 +421,9 @@ impl Protocol {
 
     /// Text or bytes; it is converted to the character set of the results, unless one of the two is `binary`.
     pub fn store_string(&mut self, from: &[u8], from_cs: &'static CharsetInfo) {
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_string(from, from_cs);
+        }
         self.field_pos += 1;
         match self.result_cs {
             Some(cs) if !my_charset_same(from_cs, cs) && from_cs != my_charset_bin && cs != my_charset_bin => {
@@ -388,12 +440,18 @@ impl Protocol {
         if self.is_text() {
             return self.store_floating_point(from.into(), decimals, zerofill, GcvtArg::Float);
         }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_double(from.into(), decimals);
+        }
         self.store_bytes(&from.to_le_bytes());
     }
 
     pub fn store_double(&mut self, from: f64, decimals: u32, zerofill: u32) {
         if self.is_text() {
             return self.store_floating_point(from, decimals, zerofill, GcvtArg::Double);
+        }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_double(from, decimals);
         }
         self.store_bytes(&from.to_le_bytes());
     }
@@ -417,6 +475,9 @@ impl Protocol {
             let length = my_datetime_to_str(t, &mut text, precision);
             return net_store_data(&mut self.packet, &text[..length]);
         }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_datetime(t, precision);
+        }
         let length = match () {
             () if t.second_part != 0 => 11,
             () if t.hour != 0 || t.minute != 0 || t.second != 0 => 7,
@@ -438,6 +499,9 @@ impl Protocol {
             let length = my_date_to_str(t, &mut text);
             return net_store_data(&mut self.packet, &text[..length]);
         }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_date(t);
+        }
         if (t.year, t.month, t.day) == (0, 0, 0) {
             return self.packet.push(0);
         }
@@ -453,6 +517,9 @@ impl Protocol {
             let mut text = [0; MAX_DATE_STRING_REP_LENGTH];
             let length = my_time_to_str(t, &mut text, precision);
             return net_store_data(&mut self.packet, &text[..length]);
+        }
+        if let Some(callbacks) = &mut self.callbacks {
+            return callbacks.get_time(t, precision);
         }
         let length = match () {
             () if t.second_part != 0 => 12,
@@ -477,6 +544,11 @@ impl Protocol {
             return;
         }
         let warnings = thd.da().last_statement_cond_count;
+        if self.callbacks.is_some() {
+            self.tell_statement_status(thd, warnings);
+            thd.da().is_sent = true;
+            return;
+        }
         let done = match thd.da().status.clone() {
             DiagnosticsStatus::Error(e) => self.send_error(thd, e.mysql_errno, &e.message_text, &e.sqlstate),
             DiagnosticsStatus::Eof => self.send_eof(thd, warnings),
@@ -490,6 +562,22 @@ impl Protocol {
         if done.is_ok() {
             thd.da().is_sent = true;
         }
+    }
+
+    /// `Protocol_callback::send_ok`, `send_eof`, `send_error`
+    fn tell_statement_status(&mut self, thd: &mut Thd, warnings: u32) {
+        let Some(callbacks) = &mut self.callbacks else { return };
+        let status = thd.server_status;
+        match &thd.da().status {
+            DiagnosticsStatus::Error(e) => callbacks.handle_error(e.mysql_errno, &e.message_text, &e.sqlstate),
+            DiagnosticsStatus::Eof => callbacks.handle_ok(status, warnings, 0, 0, b""),
+            DiagnosticsStatus::Ok(ok) => {
+                callbacks.handle_ok(status, warnings, ok.affected_rows, ok.last_insert_id, &ok.message)
+            }
+            DiagnosticsStatus::Disabled => {}
+            DiagnosticsStatus::Empty => callbacks.handle_ok(status, 0, 0, 0, b""),
+        }
+        thd.changed_sysvars.clear();
     }
 
     /// `net_send_ok`; with `eof_identifier` it ends a result set. The state of the session (`CLIENT_SESSION_TRACK`) is
@@ -572,6 +660,9 @@ impl Protocol {
 
     /// A stored procedure's result set broke off: the client gets its end, and the error later.
     pub fn end_partial_result_set(&mut self, thd: &mut Thd) -> Result<(), Reported> {
+        if self.callbacks.is_some() {
+            return Ok(());
+        }
         self.write_eof_packet(thd, 0)?;
         self.flush(thd)
     }
@@ -607,6 +698,10 @@ impl Protocol {
         param_count: u16,
         cond_count: u64,
     ) -> Result<(), Reported> {
+        if self.callbacks.is_some() {
+            let warnings = cond_count.min(65535) as i64;
+            return self.store_ps_status_row(thd, [stmt_id.into(), column_count.into(), param_count.into(), warnings]);
+        }
         let mut packet = vec![0];
         packet.extend_from_slice(&stmt_id.to_le_bytes());
         packet.extend_from_slice(&column_count.to_le_bytes());
