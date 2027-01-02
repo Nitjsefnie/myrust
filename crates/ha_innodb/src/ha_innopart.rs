@@ -340,6 +340,8 @@ pub struct HaInnopart {
     parts: Vec<HaInnobase>,
     innopart_share: Arc<InnopartShare>,
     stats: HaStatistics,
+    /// `estimate_rows_upper_bound` of the partitions in use
+    rows_upper_bound: u64,
     /// `m_last_part`: the partition of the row that was read or written last.
     last_part: u32,
     /// The partitions that the statement has locked.
@@ -1122,6 +1124,8 @@ impl Handler for HaInnopart {
             if self.stats.records == 0 && flag & HA_STATUS_TIME == 0 {
                 self.stats.records = 1;
             }
+            let most = |&p: &u32| self.parts[p as usize].estimate_rows_upper_bound();
+            self.rows_upper_bound = parts.iter().map(most).sum();
             let length = self.stats.data_file_length.checked_div(self.stats.records);
             self.stats.mean_rec_length = length.unwrap_or(0) as u32;
         }
@@ -1238,7 +1242,7 @@ impl Handler for HaInnopart {
 
     fn read_time(&self, idx: u32, ranges: u32, rows: u64) -> f64 {
         match self.parts.first() {
-            Some(h) => h.read_time_of(idx, ranges, rows, self.stats.data_file_length),
+            Some(h) => h.read_time_of(idx, ranges, rows, self.scan_time(), self.rows_upper_bound),
             None => (u64::from(ranges) + rows) as f64,
         }
     }

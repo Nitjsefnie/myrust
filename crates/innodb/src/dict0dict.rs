@@ -354,6 +354,25 @@ pub fn dict_index_too_big_for_tree(index: &dict_index_t) -> bool {
     })
 }
 
+/// `dict_index_calc_min_rec_len`
+pub fn dict_index_calc_min_rec_len(index: &dict_index_t) -> usize {
+    let (comp, n) = (index.table.is_comp(), index.n_fields);
+    let sizes = (0..n).map(|i| index.get_col(i).typ.get_fixed_size(comp));
+    if comp {
+        let of_length = |i| match index.get_col(i).typ.len {
+            0..128 => 1,
+            _ => 2,
+        };
+        let all: usize = sizes
+            .enumerate()
+            .map(|(i, size)| if size == 0 { of_length(i) } else { size })
+            .sum();
+        return REC_N_NEW_EXTRA_BYTES + all + UT_BITS_IN_BYTES(index.n_nullable);
+    }
+    let all: usize = sizes.sum();
+    all + if all > 127 { 2 * n } else { n } + REC_N_OLD_EXTRA_BYTES
+}
+
 /// `dict_index_node_ptr_max_size`
 pub fn dict_index_node_ptr_max_size(index: &dict_index_t) -> usize {
     if index.is_ibuf() {

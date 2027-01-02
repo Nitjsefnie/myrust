@@ -17,6 +17,7 @@ use innodb::btr0cur::btr_estimate_n_rows_in_range;
 use innodb::data0data::*;
 use innodb::data0type::*;
 use innodb::db0err::*;
+use innodb::dict0dict::dict_index_calc_min_rec_len;
 use innodb::dict0mem::*;
 use innodb::dict0persist::dict_table_autoinc_loaded;
 use innodb::dict0stats::*;
@@ -727,21 +728,28 @@ impl HaInnobase {
         self.info(cx, HA_STATUS_VARIABLE | HA_STATUS_CONST | HA_STATUS_NO_LOCK)
     }
 
-    /// `read_time` of a table of that size
-    pub(crate) fn read_time_of(&self, idx: u32, ranges: u32, rows: u64, data_file_length: u64) -> f64 {
+    /// `estimate_rows_upper_bound`
+    pub(crate) fn estimate_rows_upper_bound(&self) -> u64 {
+        let Some(table) = &self.table else {
+            return 0;
+        };
+        let leaves = table.state.stats.read().indexes.first().map_or(0, |i| i.n_leaf_pages);
+        let length = u64::from(leaves) * innodb::univ::srv_page_size() as u64;
+        2 * length / dict_index_calc_min_rec_len(table.first_index()) as u64
+    }
+
+    /// `read_time` of a table of that many pages that has at most `total` rows
+    pub(crate) fn read_time_of(&self, idx: u32, ranges: u32, rows: u64, scan_time: f64, total: u64) -> f64 {
         if self.key_map.get(idx as usize) != Some(&0) {
             return (ranges as u64 + rows) as f64;
         }
         if rows <= 2 {
             return rows as f64;
         }
-        let scan = (data_file_length / innodb::univ::srv_page_size() as u64).max(1) as f64;
-        // `estimate_rows_upper_bound`
-        let total = 2 * data_file_length / 26;
         if total < rows {
-            scan
+            scan_time
         } else {
-            ranges as f64 + rows as f64 / total as f64 * scan
+            ranges as f64 + rows as f64 / total as f64 * scan_time
         }
     }
 
@@ -1541,7 +1549,7 @@ impl Handler for HaInnobase {
     }
 
     fn read_time(&self, idx: u32, ranges: u32, rows: u64) -> f64 {
-        self.read_time_of(idx, ranges, rows, self.stats.data_file_length)
+        self.read_time_of(idx, ranges, rows, self.scan_time(), self.estimate_rows_upper_bound())
     }
 
     fn get_memory_buffer_size(&self) -> Option<u64> {
