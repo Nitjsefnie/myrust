@@ -11,7 +11,7 @@ use crate::table_function::TableFunctionJson;
 use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, SubqueryEngine, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
-use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery};
+use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery, SpNames};
 use session::Sqlcom;
 use session::security_ctx::SecurityContext;
 use std::collections::HashMap;
@@ -21,6 +21,14 @@ use std::sync::Arc;
 /// A `Name_resolution_context` of the statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContextId(pub u32);
+
+/// The statement, or a part that was parsed again
+#[derive(Clone, Debug, Default)]
+pub struct SourceText {
+    pub text: Arc<[u8]>,
+    pub param_positions: Vec<u32>,
+    pub first_param: u32,
+}
 
 /// `Name_resolution_context`: where a column name is looked for.
 #[derive(Clone, Debug, Default)]
@@ -402,8 +410,11 @@ pub struct CommonTableExpr {
     pub column_names: Vec<Box<[u8]>>,
     /// `m_subq_text`: every reference but the first parses it again.
     pub subq_text: Box<[u8]>,
+    pub program: Option<Box<SpNames>>,
     /// The number of parameters of the statement before it.
     pub first_param: u32,
+    /// Of `subq_node`
+    pub source: SourceText,
     /// `None` once the first reference has taken it.
     pub subq_node: Option<Box<PtSubquery>>,
     pub references: Vec<TableId>,
@@ -760,6 +771,8 @@ pub struct Lex {
     pub sp_variable_uses: Vec<SpVariableUse>,
     /// `reparse_common_table_expr_at`: the number of the first `?` of the text being taken apart.
     pub first_param: u32,
+    /// `reparse_common_table_expr_count`, `reparse_common_table_expr_bytes`
+    pub cte_reparses: (u32, usize),
     /// `result`: where `SELECT ... INTO` sends its rows.
     pub result: Option<Box<PtIntoDestination>>,
     /// `binlog_stmt_flags`: why it cannot be logged as a statement, `BINLOG_STMT_UNSAFE_…` as bits.

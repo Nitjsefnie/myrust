@@ -28,6 +28,13 @@ use strings::CharsetInfo;
 
 type Result<T> = std::result::Result<T, Reported>;
 
+/// What a part of a statement in a stored program needs to be parsed on its own: the names of variables and of rows of a trigger
+#[derive(Clone, Debug)]
+pub struct SpNames {
+    contexts: SpPcontexts,
+    trigger: Option<(TriggerEvent, bool)>,
+}
+
 /// `sp_head`, as far as the parser needs it.
 pub(crate) struct SpHead {
     type_: EnumSpType,
@@ -73,6 +80,21 @@ impl SpHead {
         SpHead {
             trigger: Some((event, is_before)),
             ..SpHead::new(EnumSpType::Trigger, definer)
+        }
+    }
+
+    pub(crate) fn of_names(names: &SpNames) -> SpHead {
+        SpHead {
+            trigger: names.trigger,
+            contexts: names.contexts.clone(),
+            ..SpHead::new(EnumSpType::Procedure, None)
+        }
+    }
+
+    pub(crate) fn names(&self) -> SpNames {
+        SpNames {
+            contexts: self.contexts.seen_from_here(),
+            trigger: self.trigger,
         }
     }
 

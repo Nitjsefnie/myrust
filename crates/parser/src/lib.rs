@@ -92,6 +92,7 @@ pub use parse_tree_set::*;
 pub use parse_tree_show::*;
 pub use parse_tree_sp::*;
 pub use parse_tree_window::*;
+pub use sp_head::SpNames;
 pub use sp_name::SpName;
 pub use sp_pcontext::*;
 pub use sql_lex::CppText;

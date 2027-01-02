@@ -351,4 +351,53 @@ execute s using @b$$
 deallocate prepare s$$
 drop procedure pc1$$
 drop procedure pc2$$
+CREATE TABLE ce_o (id INT PRIMARY KEY, cust INT, total INT, status VARCHAR(10)) engine=memory$$
+INSERT INTO ce_o VALUES (1,1,10,'new'), (2,2,20,'paid'), (3,2,30,'new')$$
+CREATE PROCEDURE ce_1(s VARCHAR(10)) WITH a AS (SELECT cust, total FROM ce_o WHERE status = s) SELECT * FROM a x JOIN a y USING (cust)$$
+CALL ce_1('new')$$
+CALL ce_1('paid')$$
+CREATE PROCEDURE ce_2(total INT) WITH a AS (SELECT id, total * 2 AS d FROM ce_o) SELECT * FROM a x JOIN a y USING (id)$$
+CALL ce_2(1)$$
+CALL ce_2(NULL)$$
+CREATE PROCEDURE ce_3(x INT) BEGIN DECLARE y INT DEFAULT 1; DECLARE z INT DEFAULT 2; BEGIN DECLARE x INT DEFAULT 7; DECLARE y INT DEFAULT x + 1; WITH a AS (SELECT x, y, z) SELECT * FROM a p, a q, a r; END; WITH a AS (SELECT x, y, z) SELECT * FROM a p, a q; END$$
+CALL ce_3(5)$$
+CREATE PROCEDURE ce_4(n INT) WITH a AS (SELECT id FROM ce_o ORDER BY id LIMIT n), b AS (SELECT id + n AS i FROM a), c AS (SELECT MAX(i) m FROM b UNION ALL SELECT MIN(i) FROM b) SELECT * FROM c x, c y, a ORDER BY 1, 2, 3$$
+CALL ce_4(2)$$
+CREATE PROCEDURE ce_5(n INT) WITH RECURSIVE r AS (SELECT n AS i UNION ALL SELECT i + n FROM r WHERE i < n * 3) SELECT x.i, y.i FROM r x JOIN r y ON x.i = y.i + n$$
+CALL ce_5(4)$$
+CREATE PROCEDURE ce_6(n INT) WITH a AS (WITH b AS (SELECT n v) SELECT p.v + q.v AS w FROM b p, b q) SELECT * FROM a x, a y$$
+CALL ce_6(6)$$
+CREATE PROCEDURE ce_7(n INT) BEGIN DECLARE r INT; DECLARE c CURSOR FOR WITH a AS (SELECT id FROM ce_o WHERE id > n) SELECT (SELECT COUNT(*) FROM a) * 10 + id FROM a ORDER BY id; OPEN c; FETCH c INTO r; SELECT r; CLOSE c; END$$
+CALL ce_7(1)$$
+CREATE FUNCTION ce_f(c INT) RETURNS INT READS SQL DATA RETURN (WITH a AS (SELECT total FROM ce_o WHERE cust = c) SELECT MAX(total) + (SELECT COUNT(*) FROM a) FROM a)$$
+SELECT ce_f(1), ce_f(2), ce_f(3)$$
+CREATE TRIGGER ce_t BEFORE INSERT ON ce_o FOR EACH ROW BEGIN DECLARE v INT; WITH a AS (SELECT total FROM ce_o WHERE cust = NEW.cust) SELECT MAX(total) + (SELECT COUNT(*) FROM a) INTO v FROM a; SET NEW.total = v; END$$
+INSERT INTO ce_o VALUES (4, 2, 0, 'x'), (5, 1, 0, 'x')$$
+SELECT * FROM ce_o$$
+CREATE TRIGGER ce_u BEFORE UPDATE ON ce_o FOR EACH ROW SET NEW.status = (WITH a AS (SELECT CONCAT(OLD.id, '-', NEW.total) s) SELECT CONCAT(x.s, y.s) FROM a x, a y)$$
+UPDATE ce_o SET total = 1 WHERE id = 5$$
+SELECT * FROM ce_o WHERE id = 5$$
+CREATE PROCEDURE ce_8(n INT) BEGIN WITH a AS (SELECT n && 1 AS v) SELECT x.v FROM a x, a y; SHOW WARNINGS; END$$
+CALL ce_8(1)$$
+CREATE PROCEDURE ce_9(n INT) WITH a AS (SELECT m FROM ce_o) SELECT * FROM a x, a y$$
+CALL ce_9(1)$$
+CREATE PROCEDURE ce_w(n INT) BEGIN UPDATE ce_o JOIN (WITH a AS (SELECT id FROM ce_o WHERE id < n) SELECT x.id FROM a x JOIN a y USING (id)) d USING (id) SET ce_o.total = n; INSERT INTO ce_o (id) WITH a AS (SELECT n AS v) SELECT x.v + y.v FROM a x, a y; END$$
+CALL ce_w(3)$$
+SELECT * FROM ce_o$$
+WITH a AS (SELECT 1 && 1 AS x) SELECT p.x FROM a p JOIN a q JOIN a r$$
+SHOW WARNINGS$$
+WITH a AS (SELECT 1 x), b AS (SELECT p.x FROM a p, a q, a r, a s, a t, a u, a v, a w, a y, a z, a k), c AS (SELECT p.x FROM b p, b q, b r, b s, b t, b u, b v), d AS (SELECT p.x FROM c p, c q, c r, c s) SELECT 1 FROM d p, d q, d r, d s$$
+WITH a AS (WITH b AS (SELECT 1 v) SELECT p.v + q.v AS w FROM b p, b q) SELECT * FROM a x, a y$$
+DROP PROCEDURE ce_1$$
+DROP PROCEDURE ce_2$$
+DROP PROCEDURE ce_3$$
+DROP PROCEDURE ce_4$$
+DROP PROCEDURE ce_5$$
+DROP PROCEDURE ce_6$$
+DROP PROCEDURE ce_7$$
+DROP PROCEDURE ce_8$$
+DROP PROCEDURE ce_9$$
+DROP PROCEDURE ce_w$$
+DROP FUNCTION ce_f$$
+DROP TABLE ce_o$$
 drop database programs$$

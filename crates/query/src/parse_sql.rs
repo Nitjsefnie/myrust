@@ -59,6 +59,24 @@ pub fn parse_sql(thd: &mut Thd, text: &[u8], options: &ParserOptions) -> Result<
     }
 }
 
+/// `sql_parser()` within a statement: its warnings come to those that there are, but for a program, which was told when it was made.
+pub(crate) fn parse_again(thd: &mut Thd, text: &[u8], options: &ParserOptions) -> Result<Parsed, Reported> {
+    let (result, warnings) = match parser::parse(text, options) {
+        Ok(mut parsed) => {
+            let warnings = std::mem::take(&mut parsed.warnings);
+            (Ok(parsed), warnings)
+        }
+        Err(error) => (Err(error.message), error.warnings),
+    };
+    if options.program.is_none() {
+        warnings.into_iter().for_each(|warning| raise(thd, warning));
+    }
+    result.map_err(|message| {
+        let text = message.text_in(thd.message_language);
+        thd.my_message(message.code, text)
+    })
+}
+
 fn raise(thd: &mut Thd, warning: Warning) {
     let severity = match warning.level {
         Level::Note => Severity::Note,

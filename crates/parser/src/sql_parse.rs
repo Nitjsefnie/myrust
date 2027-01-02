@@ -10,7 +10,7 @@ use crate::lex_user::LexUser;
 use crate::parse_tree_ddl::{ViewAlgorithm, ViewCreateMode, ViewSuid};
 use crate::parse_tree_replication::{LexReplicaConnection, LexSourceInfo};
 use crate::parse_tree_server::ServerOptions;
-use crate::sp_head::SpHead;
+use crate::sp_head::{SpHead, SpNames};
 use crate::sql_digest::SqlDigestStorage;
 use crate::sql_lex::{CppText, LexInputStream};
 use crate::sql_yacc;
@@ -65,6 +65,8 @@ pub struct ParserOptions<'a> {
     pub selector: GrammarSelector,
     /// A prepared statement: `?` is a parameter.
     pub prepare: bool,
+    /// The text is a part of a statement of this program.
+    pub program: Option<&'a SpNames>,
     /// `CLIENT_MULTI_STATEMENTS`: another statement may follow after a semicolon.
     pub multi_statements: bool,
     pub collation_connection: &'static CharsetInfo,
@@ -90,6 +92,7 @@ impl Default for ParserOptions<'_> {
             default_collation_for_utf8mb4: strings::my_charset_utf8mb4_0900_ai_ci,
             selector: GrammarSelector::Statement,
             prepare: false,
+            program: None,
             multi_statements: false,
             collation_connection: strings::my_charset_utf8mb4_0900_ai_ci,
             character_set_filesystem: strings::my_charset_bin,
@@ -193,7 +196,7 @@ pub fn parse(text: &[u8], options: &ParserOptions) -> Result<Parsed, ParseError>
         has_query_tables: false,
         deferred: None,
         param_list: Vec::new(),
-        sphead: None,
+        sphead: options.program.map(|names| Box::new(SpHead::of_names(names))),
         stmt_start: 0,
         is_native_function: options.is_native_function,
         statement: Statement::Empty,

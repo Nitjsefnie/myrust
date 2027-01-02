@@ -1119,7 +1119,12 @@ impl Resolver<'_> {
 
     /// `PT_with_clause::do_contextualize`: only noted; a table that names an element takes it apart.
     pub fn contextualize_with(&mut self, pc: &ParseContext, node: PtWithClause) -> Result<(), Reported> {
-        let params_before = |r: &Self, at: u32| r.lex.param_positions.partition_point(|&p| p < at) as u32;
+        let source = SourceText {
+            text: self.lex.text.clone(),
+            param_positions: self.lex.param_positions.clone(),
+            first_param: self.lex.first_param,
+        };
+        let params_before = |at: u32| source.first_param + source.param_positions.partition_point(|&p| p < at) as u32;
         let mut list = Vec::with_capacity(node.list.len());
         for element in node.list {
             if list
@@ -1133,8 +1138,10 @@ impl Resolver<'_> {
                 name: boxed(&element.name),
                 column_names: element.column_names.iter().map(boxed).collect(),
                 subq_text: self.lex.text[element.subq_text.range()].into(),
-                first_param: params_before(self, element.subq_node.pos.raw.start),
+                first_param: params_before(element.subq_node.pos.raw.start),
+                source: source.clone(),
                 subq_node: Some(element.subq_node),
+                program: element.program,
                 references: Vec::new(),
                 recursive: false,
             });
@@ -1444,36 +1451,54 @@ impl Resolver<'_> {
             }
         };
         let place = with as usize;
+        let is_first = self.lex.with_clauses[place].list[element as usize].subq_node.is_some();
+        let n_variable_uses = self.lex.sp_variable_uses.len();
         let node = if self.lex[table].is_recursive_reference {
-            self.reparse_common_table_expr(b"(select 0)", None)?
+            self.reparse_common_table_expr(b"(select 0)", None, None)?
         } else {
             match self.lex.with_clauses[place].list[element as usize].subq_node.take() {
-                Some(node) => (*node, 0),
+                Some(node) => (
+                    *node,
+                    self.lex.with_clauses[place].list[element as usize].source.clone(),
+                ),
                 None => {
                     let cte = &self.lex.with_clauses[place].list[element as usize];
-                    let (text, first_param) = (cte.subq_text.clone(), cte.first_param);
-                    self.reparse_common_table_expr(&text, Some(first_param))?
+                    let (text, first_param, program) = (cte.subq_text.clone(), cte.first_param, cte.program.clone());
+                    self.reparse_common_table_expr(&text, Some(first_param), program.as_deref())?
                 }
             }
         };
         self.lex[block].parsing_place = ParsingContext::Derived;
-        let saved = self.lex.with_clauses[place].most_inner_in_parsing.replace(table);
+        let most_inner = self.lex.with_clauses[place].most_inner_in_parsing.replace(table);
         let outer = self.lex.outer_query_block(select).and_then(|_| {
             let context = self.lex[select].context.expect("every block has one");
             self.lex[context].outer_context
         });
         self.lex.push_context(outer);
-        let saved_param = std::mem::replace(&mut self.lex.first_param, node.1);
+        let saved = self.swap_source(node.1);
         let mut pc = ParseContext::new(block);
         let expression = self.contextualize_subquery(&mut pc, node.0)?;
-        self.lex.first_param = saved_param;
+        if !is_first {
+            // They do not stand in the text that is logged.
+            self.lex.sp_variable_uses.truncate(n_variable_uses);
+        }
+        self.swap_source(saved);
         self.lex.pop_context();
-        self.lex.with_clauses[place].most_inner_in_parsing = saved;
+        self.lex.with_clauses[place].most_inner_in_parsing = most_inner;
         self.lex[block].parsing_place = ParsingContext::None;
         self.lex[table].is_alias = true;
         self.lex[table].derived = Some(expression);
         self.lex[table].db = Default::default();
         Ok(true)
+    }
+
+    /// The positions that come count in this text; gives the one before.
+    fn swap_source(&mut self, source: SourceText) -> SourceText {
+        SourceText {
+            text: std::mem::replace(&mut self.lex.text, source.text),
+            param_positions: std::mem::replace(&mut self.lex.param_positions, source.param_positions),
+            first_param: std::mem::replace(&mut self.lex.first_param, source.first_param),
+        }
     }
 
     /// `PT_with_clause::lookup`

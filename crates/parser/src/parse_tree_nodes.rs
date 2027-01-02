@@ -12,6 +12,7 @@ use crate::parse_tree_items::{Args, Expr, JsonOnResponse, PtExpr, PtExprKind, Pt
 use crate::parse_tree_node_base::Node;
 use crate::parse_tree_window::PtWindow;
 use crate::reported;
+use crate::sp_head::SpNames;
 use errors::ER_DERIVED_MUST_HAVE_ALIAS;
 use strings::CharsetInfo;
 
@@ -180,6 +181,8 @@ pub struct PtCommonTableExpr {
     /// again for every reference but the first.
     pub subq_text: SymbolLocation,
     pub subq_node: Box<PtSubquery>,
+    /// For parsing it again
+    pub program: Option<Box<SpNames>>,
     /// Empty: none were given.
     pub column_names: Vec<LexString>,
 }

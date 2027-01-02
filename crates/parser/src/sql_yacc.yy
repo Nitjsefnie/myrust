@@ -6563,7 +6563,10 @@ with_list:
 
 common_table_expr:
           ident opt_derived_column_list AS table_subquery
-          { $$ = Box::new(PtCommonTableExpr { pos: @$, name: $1, subq_text: @4.cpp, subq_node: $4, column_names: $2 }); }
+          {
+            let program = p.sphead.as_ref().map(|sp| Box::new(sp.names()));
+            $$ = Box::new(PtCommonTableExpr { pos: @$, name: $1, subq_text: @4.cpp, subq_node: $4, program, column_names: $2 });
+          }
         ;
 
 opt_derived_column_list:

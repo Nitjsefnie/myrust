@@ -877,7 +877,8 @@ impl Resolver<'_> {
             let top = &self.lex[self.lex.top_table(view)];
             (top.db[..].into(), top.table_name[..].into())
         });
-        let function = item_func_sp::ItemFuncSp::new(db, name, is_explicit, view, self.lex.current_context().map(|c| c.0));
+        let function =
+            item_func_sp::ItemFuncSp::new(db, name, is_explicit, view, self.lex.current_context().map(|c| c.0));
         Ok(self.items.add(Item::func(Box::new(function), args)))
     }
 
@@ -1202,19 +1203,33 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// `reparse_common_table_expr`: the query of another reference, and the number of parameters before it.
+    /// `reparse_common_table_expr`: the query of another reference, and the text it stands in.
     pub(crate) fn reparse_common_table_expr(
         &mut self,
         text: &[u8],
         first_param: Option<u32>,
-    ) -> Result<(PtSubquery, u32), Reported> {
+        program: Option<&parser::SpNames>,
+    ) -> Result<(PtSubquery, SourceText), Reported> {
+        let (count, bytes) = &mut self.lex.cte_reparses;
+        // `add_common_table_expr_reparse_cost`
+        if *count >= 1024 || *bytes + text.len() > 64 << 20 {
+            return Err(self.thd.my_error(ER_CTE_EXPANSION_LIMIT_EXCEEDED, &[]));
+        }
+        (*count, *bytes) = (*count + 1, *bytes + text.len());
         let options = parser::ParserOptions {
             selector: GrammarSelector::CommonTableExpr,
             prepare: first_param.is_some(),
+            program,
             ..crate::parser_options(self.thd)?
         };
-        match crate::parse_sql(self.thd, text, &options)?.0.statement {
-            Statement::Partial(PartialTree::CommonTableExpr(node)) => Ok((node, first_param.unwrap_or(0))),
+        let parsed = crate::parse_sql::parse_again(self.thd, text, &options)?;
+        let source = SourceText {
+            text: text.into(),
+            param_positions: parsed.param_list,
+            first_param: first_param.unwrap_or(0),
+        };
+        match parsed.statement {
+            Statement::Partial(PartialTree::CommonTableExpr(node)) => Ok((node, source)),
             _ => unreachable!("the selector asks for a subquery"),
         }
     }

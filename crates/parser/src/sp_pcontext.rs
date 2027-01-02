@@ -156,6 +156,16 @@ impl SpPcontexts {
         &self.list[0]
     }
 
+    /// The variables that a statement here sees, as those of one scope
+    pub(crate) fn seen_from_here(&self) -> SpPcontexts {
+        let mut scopes: Vec<_> = self.scopes_around(self.current).map(|(_, scope)| scope).collect();
+        scopes.reverse();
+        let seen = scopes.iter().flat_map(|s| &s.vars[..s.vars.len() - s.pboundary]);
+        let mut all = SpPcontexts::default();
+        all.top().vars = seen.cloned().collect();
+        all
+    }
+
     pub(crate) fn top(&mut self) -> &mut SpPcontext {
         let current = self.current;
         &mut self[current]
