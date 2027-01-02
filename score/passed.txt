@@ -166,6 +166,9 @@ binlog.binlog_transaction_write_set_savepoint_basic	stmt
 binlog.binlog_truncate_myisam	mix
 binlog.binlog_truncate_myisam	row
 binlog.binlog_truncate_myisam	stmt
+binlog.binlog_user_if_exists	mix
+binlog.binlog_user_if_exists	row
+binlog.binlog_user_if_exists	stmt
 binlog.binlog_variables_log_bin	mix
 binlog.binlog_variables_log_bin	row
 binlog.binlog_variables_log_bin	stmt
@@ -181,6 +184,9 @@ binlog.binlog_xa_rollback_failure	row
 binlog.binlog_xa_trx_split_across_binlog	row
 binlog.binlog_xid_xa_nullbyte	row
 binlog.compression_extra	row
+binlog.print_identified_with_as_hex	mix
+binlog.print_identified_with_as_hex	row
+binlog.print_identified_with_as_hex	stmt
 binlog_gtid.binlog_gtid_automatic_using_rolled_back	row
 binlog_gtid.binlog_gtid_implicit_commit	mix
 binlog_gtid.binlog_gtid_implicit_commit	row
@@ -224,6 +230,9 @@ binlog_gtid.binlog_wait_for_executed_gtid_set_unsafe_statement	stmt
 binlog_gtid.binlog_xa_empty_rollback	row
 binlog_nogtid.binlog_bug23533	row
 binlog_nogtid.binlog_enforce_gtid_consistency_multiple_warnings	stmt
+binlog_nogtid.binlog_gtid_mode_set_gtid_next	mix
+binlog_nogtid.binlog_gtid_mode_set_gtid_next	row
+binlog_nogtid.binlog_gtid_mode_set_gtid_next	stmt
 binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback	mix
 binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback	row
 binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback	stmt
@@ -588,6 +597,7 @@ engines/funcs.up_string_range
 engines/iuds.delete_decimal
 engines/iuds.delete_time
 engines/iuds.delete_year
+engines/iuds.insert_decimal
 engines/iuds.insert_number
 engines/iuds.insert_time
 engines/iuds.insert_year
@@ -694,6 +704,7 @@ funcs_2.innodb_charset
 funcs_2.memory_charset
 funcs_2.myisam_charset
 gcol.gcol_blackhole
+gcol.gcol_bug20746926
 gcol.gcol_bugfixes_latin1
 gcol.gcol_handler_innodb
 gcol.gcol_handler_myisam
@@ -703,10 +714,41 @@ gcol.gcol_non_stored_columns_innodb
 gcol.gcol_non_stored_columns_myisam
 gcol.gcol_rejected_innodb
 gcol.gcol_rejected_myisam
+gcol.gcol_supported_sql_funcs_innodb
+gcol.gcol_supported_sql_funcs_myisam
 gcol.gcol_trigger_sp_innodb
 gcol.gcol_trigger_sp_myisam
 gcol.gcol_view_innodb
 gcol.gcol_view_myisam
+gcol.rpl_gcol
+gis.cast_as_geometry
+gis.cast_as_geometrycollection
+gis.cast_as_linestring
+gis.cast_as_multilinestring
+gis.cast_as_multipoint
+gis.cast_as_multipolygon
+gis.cast_as_point
+gis.cast_as_polygon
+gis.geojson_functions
+gis.geometry_class_attri_prop
+gis.geometry_property_functions
+gis.spatial_analysis_functions_envelope
+gis.spatial_utility_function_distance_sphere
+gis.spatial_utility_function_make_envelope
+gis.spatial_utility_function_simplify
+gis.spatial_utility_function_srid
+gis.spatial_utility_function_swapxy
+gis.spatial_utility_functions_xy
+gis.st_frechet_distance
+gis.st_hausdorff_distance
+gis.st_latitude
+gis.st_longitude
+gis.st_x
+gis.st_y
+gis.wkb
+gis.wkb_geometry_representation
+gis.wkt
+gis.wkt_geometry_representation
 information_schema.applicable_roles
 information_schema.role_column_grants
 information_schema.role_routine_grants
@@ -733,6 +775,7 @@ innodb.gtid_shutdown
 innodb.help_verbose
 innodb.ibd2sdi
 innodb.index-online-norebuild
+innodb.innochecksum_linux
 innodb.innodb-alter-nullable
 innodb.innodb-alter-varchar
 innodb.innodb-analyze
@@ -746,9 +789,12 @@ innodb.innodb-large-prefix
 innodb.innodb-timeout
 innodb.innodb-ucs2
 innodb.innodb-update-insert
+innodb.innodb_32k
+innodb.innodb_64k
 innodb.innodb_bug-13628249
 innodb.innodb_bug115136
 innodb.innodb_bug11766634
+innodb.innodb_bug11789106
 innodb.innodb_bug11933790
 innodb.innodb_bug12429573
 innodb.innodb_bug12661768
@@ -765,11 +811,13 @@ innodb.innodb_bug40565
 innodb.innodb_bug41904
 innodb.innodb_bug42101
 innodb.innodb_bug44032
+innodb.innodb_bug44369
 innodb.innodb_bug44571
 innodb.innodb_bug45357
 innodb.innodb_bug46676
 innodb.innodb_bug47621
 innodb.innodb_bug47622
+innodb.innodb_bug47777
 innodb.innodb_bug48024
 innodb.innodb_bug49164
 innodb.innodb_bug51378
@@ -790,6 +838,7 @@ innodb.innodb_bug59410
 innodb.innodb_bug59641
 innodb.innodb_bug59733
 innodb.innodb_bug60229
+innodb.innodb_bulk_create_index_replication
 innodb.innodb_defaults
 innodb.innodb_multi_update
 innodb.innodb_mysql_rbk
@@ -802,6 +851,7 @@ innodb.innodb_stats_auto_recalc_lots
 innodb.innodb_stats_create_table
 innodb.innodb_stats_del_mark
 innodb.innodb_stats_external_pages
+innodb.innodb_stats_fetch_nonexistent
 innodb.innodb_stats_flag_global_off
 innodb.innodb_stats_flag_global_on
 innodb.innodb_stats_long_names
@@ -833,24 +883,33 @@ innodb.log_encrypt_8
 innodb.log_file_size_checkpoint
 innodb.log_spin_vars
 innodb.metadata_table_reference_count
+innodb.mixed_case_0
 innodb.mtr_memo_size
 innodb.partition-blob
 innodb.rec_offsets
 innodb.recover_xa_insert_only_trx
 innodb.rename_fk_1
 innodb.rename_fk_2
+innodb.skip_locked_nowait_isolation
 innodb.stats_post_alter_copy
 innodb.stored_fk
 innodb.tablespace_truncate_stress
+innodb.temp_table
 innodb.timestamp
 innodb.tinytext-groupby
 innodb.trigger_function_lock_compare
 innodb.undo
 innodb.undo_log_temp_table
 innodb.update-ext
+innodb.update_time_is
 innodb.virtual_fk_restart
 innodb.virtual_no_storage
 innodb.virtual_purge
+innodb_gis.bug16236208
+innodb_stress.innodb_stress_crash_blob_nocompress
+innodb_stress.innodb_stress_crash_nocompress
+innodb_undo.i_s_files_64k
+innodb_undo.i_s_files_8k
 interactive_utilities.mysql_config_editor
 jp.jp_alter_sjis
 jp.jp_alter_ucs2
@@ -965,7 +1024,9 @@ jp.jp_where_ujis
 jp.jp_where_utf8
 json.json_client_innodb
 json.json_ddl_innodb
-large_tests.innodb_innochecksum_3gb
+json.json_group_concat_innodb
+json.json_no_table
+json.json_schema_validation_report
 large_tests.lock_tables_big
 main.1st
 main.admin_interface
@@ -974,8 +1035,10 @@ main.alias
 main.almost_full
 main.alter_table_partition
 main.ansi
+main.bench_count_distinct
 main.bigint
 main.binary
+main.binary_to_hex
 main.bind_address_1_not_windows
 main.bind_address_2_not_windows
 main.bind_address_3
@@ -986,10 +1049,12 @@ main.bug26331795
 main.bug28940878
 main.bug30875669
 main.bug33509
+main.bug38657550
 main.bug46760
 main.bug46760_myisam
 main.bug58669
 main.bulk_replace
+main.case
 main.change_user
 main.change_user_deadlock
 main.character_set_server
@@ -1076,6 +1141,7 @@ main.ctype_utf8mb4_uca
 main.datadir_permission
 main.dd_column_and_index_name_collation
 main.dd_is_compatibility_cs_myisam
+main.dd_is_gcov
 main.deadlock_innodb
 main.default
 main.delete_all_rows
@@ -1084,6 +1150,7 @@ main.delete_myisam
 main.deprecated_features
 main.derived_cs
 main.derived_limit
+main.dictionary_timestamp
 main.disable_drop_rename_user
 main.disconnect_on_expired_password_default
 main.disconnect_on_expired_password_off
@@ -1138,8 +1205,13 @@ main.func_digest_small_buffer
 main.func_equal
 main.func_group
 main.func_group_innodb
+main.func_group_innodb_16k
+main.func_if
+main.func_like
+main.func_math
 main.func_op
 main.func_sapdb
+main.func_set
 main.func_str_myisam
 main.func_str_no_ps
 main.func_system
@@ -1176,6 +1248,7 @@ main.index_merge_bug29952775
 main.information_schema_inno
 main.information_schema_libraries
 main.information_schema_parameters
+main.information_schema_part
 main.information_schema_routine_libraries
 main.information_schema_routines
 main.information_schema_statistics_myisam
@@ -1196,6 +1269,7 @@ main.join_crash
 main.key_primary
 main.keywords
 main.kill_bomb
+main.lead_lag
 main.library_privileges_db_caseness
 main.limit_myisam
 main.loaddata_autocom_innodb
@@ -1216,6 +1290,7 @@ main.log_tables-big
 main.log_tables_myisam
 main.log_timestamps
 main.long_tmpdir
+main.loose_scan
 main.lowercase_fs_off
 main.lowercase_mixed_tmpdir
 main.lowercase_table5
@@ -1234,6 +1309,7 @@ main.my_defaults
 main.myisam-blob
 main.myisam-system
 main.myisam_optimize_table
+main.myisam_row_rpl
 main.myisam_skip_lock_nowait
 main.mysql
 main.mysql-bug41486
@@ -1266,6 +1342,7 @@ main.mysqld--defaults-file
 main.mysqld_daemon
 main.mysqld_safe
 main.mysqld_version_with_update
+main.mysqldump-binary
 main.mysqldump-compat
 main.mysqldump-library
 main.mysqldump-long-query-time
@@ -1274,6 +1351,7 @@ main.mysqldump-sp-missing-import
 main.mysqldump_bug29998457
 main.mysqldump_bugs
 main.mysqldump_gtid
+main.mysqldump_replica_terminology
 main.mysqldump_restore
 main.mysqldump_secondary_engine
 main.mysqldump_single_trans_min_privs
@@ -1283,9 +1361,11 @@ main.mysqldumpslow
 main.mysqlimport
 main.mysqlslap
 main.mysqlslap_bugs
+main.mysqltest
 main.mysqltest_error_message_interpolated_query
 main.mysqltest_escape
 main.mysqltest_json
+main.negation_elimination
 main.no-login-paths
 main.no-threads
 main.no_binlog
@@ -1295,6 +1375,7 @@ main.no_binlog_gtid_mode_on
 main.no_binlog_gtid_mode_on_explicit_prepared_stmts
 main.no_binlog_gtid_next_begin_caused_trx
 main.no_binlog_gtid_next_single_stmt_trx_rollback
+main.nth
 main.nth_explain
 main.null
 main.null_key_all_innodb
@@ -1364,6 +1445,7 @@ main.replace
 main.replica_allow_higher_version_source_privileges
 main.restart_server_no_acl
 main.revoke_if_exists
+main.roles-admin
 main.roles-sp
 main.roles-sp-case
 main.roles_bugs_wildcard
@@ -1371,7 +1453,10 @@ main.rollback
 main.rollback_myisam
 main.round
 main.rpad
+main.rpl_connect_attr
 main.rpl_multi_source_mysqldump_slave
+main.rpl_mysqldump_slave
+main.rpl_password_history
 main.schema_names
 main.select_for_update
 main.server_offline_6
@@ -1386,6 +1471,7 @@ main.signal_sqlmode
 main.sigusr1
 main.skip_grants
 main.skip_log_bin
+main.skip_scan
 main.sort_buffer_size_functionality
 main.sp-big
 main.sp-dynamic
@@ -1400,6 +1486,7 @@ main.sp-prelocking_cs
 main.sp-security
 main.sp-threads
 main.sp-ucs2
+main.sp_gis
 main.sp_stress_case
 main.sp_trans
 main.sp_trans_log
@@ -1419,6 +1506,8 @@ main.strict
 main.strict_autoinc_1myisam
 main.strict_autoinc_2innodb
 main.strict_autoinc_3heap
+main.subselect
+main.subselect_gis
 main.sum_distinct
 main.sum_distinct-big
 main.synchronization
@@ -1445,6 +1534,7 @@ main.trigger_multiple
 main.truncate
 main.truth_value_transform
 main.type_binary
+main.type_bit_myisam
 main.type_blob_myisam
 main.type_datetime_myisam
 main.type_decimal
@@ -1461,6 +1551,7 @@ main.type_timestamp
 main.type_timestamp_explicit
 main.type_timestamp_myisam
 main.type_uint
+main.type_vector
 main.type_year
 main.union_myisam
 main.unique_option_prefixes
@@ -1488,10 +1579,13 @@ main.window_functions_in2exists
 main.window_functions_myisam
 main.with_recursive_solver
 main.xa_applier_shutdown
+main.xa_deadlock_binlog
+main.xml
 main.year-csv
 main.year-innodb
 main.year-memory
 main.year-myisam
+max_parts.partition_max_parts_hash_innodb
 max_parts.partition_max_parts_inv_innodb
 max_parts.partition_max_parts_key_innodb
 max_parts.partition_max_parts_list_innodb
@@ -1561,6 +1655,8 @@ parts.partition_syntax_innodb
 parts.partition_value
 parts.partition_value_error
 parts.partition_value_specific
+parts.rpl-partition-dml-1-1-innodb
+parts.rpl_partition
 perfschema.all_tests
 perfschema.bad_option
 perfschema.binlog_edge_row
@@ -1835,9 +1931,11 @@ perfschema.native_func_format_time
 perfschema.native_func_thread_id_no_ps
 perfschema.native_func_thread_id_null
 perfschema.persisted_variables
+perfschema.processlist_misc
 perfschema.rewritten_queries
 perfschema.rpl_group_member_stats
 perfschema.rpl_group_members
+perfschema.rpl_gtid_func
 perfschema.setup_actors
 perfschema.setup_actors_enabled
 perfschema.setup_actors_history
@@ -1879,10 +1977,206 @@ perfschema.thread_misc
 perfschema.threads_mysql_linux
 perfschema.unary_digest
 perfschema.variables_info_autocommit
+rpl.rpl_0	mix
+rpl.rpl_0	row
+rpl.rpl_0	stmt
+rpl.rpl_000011	mix
+rpl.rpl_000011	row
+rpl.rpl_000011	stmt
+rpl.rpl_DML_error	mix
+rpl.rpl_DML_error	row
+rpl.rpl_DML_error	stmt
+rpl.rpl_EE_err	mix
+rpl.rpl_EE_err	row
+rpl.rpl_EE_err	stmt
+rpl.rpl_LD_INFILE	mix
+rpl.rpl_LD_INFILE	row
+rpl.rpl_LD_INFILE	stmt
+rpl.rpl_alter	mix
+rpl.rpl_alter	row
+rpl.rpl_alter	stmt
 rpl.rpl_alter_nonexisting	mix
 rpl.rpl_alter_nonexisting	row
 rpl.rpl_alter_nonexisting	stmt
+rpl.rpl_alter_user_empty_auth	mix
+rpl.rpl_alter_user_empty_auth	row
+rpl.rpl_alter_user_empty_auth	stmt
+rpl.rpl_applier_processlist_info_cleanup	row
+rpl.rpl_auto_increment_11932	mix
+rpl.rpl_auto_increment_11932	row
+rpl.rpl_auto_increment_11932	stmt
+rpl.rpl_auto_increment_bug45679	mix
+rpl.rpl_auto_increment_innodb	mix
+rpl.rpl_auto_increment_innodb	row
+rpl.rpl_auto_increment_innodb	stmt
+rpl.rpl_auto_increment_myisam	row
+rpl.rpl_binlog_grant	mix
+rpl.rpl_binlog_grant	stmt
+rpl.rpl_binlog_transaction_dependency_history_size	row
+rpl.rpl_binlog_transaction_dependency_tracking_with_fk	row
+rpl.rpl_binlog_transaction_dependency_tracking_with_indexes	row
+rpl.rpl_binlog_transaction_dependency_tracking_with_invisible_columns	row
+rpl.rpl_bit	mix
+rpl.rpl_bit	row
+rpl.rpl_bit	stmt
+rpl.rpl_bit_npk	mix
+rpl.rpl_bit_npk	row
+rpl.rpl_bit_npk	stmt
+rpl.rpl_blackhole	mix
+rpl.rpl_blackhole	row
+rpl.rpl_blackhole	stmt
+rpl.rpl_bug37426	row
+rpl.rpl_caching_sha2_password_digest_rounds	mix
+rpl.rpl_caching_sha2_password_digest_rounds	row
+rpl.rpl_caching_sha2_password_digest_rounds	stmt
+rpl.rpl_cast	mix
+rpl.rpl_cast	row
+rpl.rpl_cast	stmt
+rpl.rpl_change_master_to_master_delay	row
+rpl.rpl_change_master_to_priv_checks_user_syntax_and_pfs	row
+rpl.rpl_change_master_to_require_row_format_syntax_and_pfs	row
+rpl.rpl_change_master_to_require_table_primary_key_check	mix
+rpl.rpl_change_master_to_require_table_primary_key_check	row
+rpl.rpl_change_master_to_require_table_primary_key_check	stmt
+rpl.rpl_change_master_without_stopping_slave	row
+rpl.rpl_channel_creation_under_replica_load	row
+rpl.rpl_charset	mix
+rpl.rpl_charset	row
+rpl.rpl_charset	stmt
+rpl.rpl_charset_sjis	mix
+rpl.rpl_charset_sjis	row
+rpl.rpl_charset_sjis	stmt
+rpl.rpl_check_sql_mode_differences	row
+rpl.rpl_checksum_cache	mix
+rpl.rpl_checksum_cache	row
+rpl.rpl_checksum_cache	stmt
+rpl.rpl_chg_rpl_filter	row
+rpl.rpl_colSize	mix
+rpl.rpl_colSize	stmt
+rpl.rpl_commit_after_flush	mix
+rpl.rpl_commit_after_flush	row
+rpl.rpl_commit_after_flush	stmt
+rpl.rpl_compression_extra	row
+rpl.rpl_connection	row
+rpl.rpl_connection_error_message	row
+rpl.rpl_crc_check	row
+rpl.rpl_create_database	mix
+rpl.rpl_create_database	row
+rpl.rpl_create_database	stmt
+rpl.rpl_delete_no_where	mix
+rpl.rpl_delete_no_where	row
+rpl.rpl_delete_no_where	stmt
+rpl.rpl_deprecations	row
+rpl.rpl_do_table_per_channel_filter	row
+rpl.rpl_drop	mix
+rpl.rpl_drop	row
+rpl.rpl_drop	stmt
+rpl.rpl_drop_db_fail	mix
+rpl.rpl_drop_db_fail	row
+rpl.rpl_drop_db_fail	stmt
+rpl.rpl_drop_view	mix
+rpl.rpl_drop_view	row
+rpl.rpl_drop_view	stmt
+rpl.rpl_dump_thread_heartbeat_stress	row
+rpl.rpl_dump_thread_reconnect_message	row
+rpl.rpl_empty_master_host	row
+rpl.rpl_enable_binlog_by_default	row
+rpl.rpl_err_ignoredtable	mix
+rpl.rpl_err_ignoredtable	row
+rpl.rpl_err_ignoredtable	stmt
+rpl.rpl_eventlog_psi_memory	row
+rpl.rpl_explicit_defaults_timestamp_generated_not_null	row
+rpl.rpl_filter_database	mix
+rpl.rpl_filter_database	row
+rpl.rpl_filter_database	stmt
+rpl.rpl_filter_rewrite_db_dynamic	stmt
+rpl.rpl_filter_wild_tables_dynamic	stmt
 rpl.rpl_filters_error_cases_on_startup	row
+rpl.rpl_filters_reset_slave_cmds	row
+rpl.rpl_fk_enable_triggers_off_off	row
+rpl.rpl_fk_enable_triggers_off_off	stmt
+rpl.rpl_fk_enable_triggers_off_on	row
+rpl.rpl_fk_enable_triggers_off_on	stmt
+rpl.rpl_fk_enable_triggers_on_off	row
+rpl.rpl_fk_enable_triggers_on_off	stmt
+rpl.rpl_fk_enable_triggers_on_on	row
+rpl.rpl_fk_enable_triggers_on_on	stmt
+rpl.rpl_foreign_key_innodb	mix
+rpl.rpl_foreign_key_innodb	row
+rpl.rpl_foreign_key_innodb	stmt
+rpl.rpl_foreign_key_sql	mix
+rpl.rpl_foreign_key_sql	row
+rpl.rpl_foreign_key_sql	stmt
+rpl.rpl_foreign_key_sql_child_trig	mix
+rpl.rpl_foreign_key_sql_child_trig	row
+rpl.rpl_foreign_key_sql_child_trig	stmt
+rpl.rpl_free_items	mix
+rpl.rpl_free_items	row
+rpl.rpl_free_items	stmt
+rpl.rpl_func_bitwise_ops	mix
+rpl.rpl_func_bitwise_ops	row
+rpl.rpl_func_uuid	mix
+rpl.rpl_func_uuid	row
+rpl.rpl_func_uuid	stmt
+rpl.rpl_function_defaults	mix
+rpl.rpl_function_defaults	row
+rpl.rpl_function_defaults	stmt
+rpl.rpl_functional_index_add_and_extra_column	row
+rpl.rpl_general_log	row
+rpl.rpl_generated_invisible_primary_key	mix
+rpl.rpl_generated_invisible_primary_key	row
+rpl.rpl_geometry	row
+rpl.rpl_get_lock	mix
+rpl.rpl_get_lock	row
+rpl.rpl_gipk_on_replica_only	mix
+rpl.rpl_gipk_on_replica_only	stmt
+rpl.rpl_gipk_on_source_only	mix
+rpl.rpl_gipk_on_source_only	stmt
+rpl.rpl_gis_ddl	mix
+rpl.rpl_gis_ddl	row
+rpl.rpl_gis_ddl	stmt
+rpl.rpl_gis_ddl_myisam	mix
+rpl.rpl_gis_ddl_myisam	row
+rpl.rpl_gis_ddl_myisam	stmt
+rpl.rpl_hash_scan_collision	row
+rpl.rpl_idempotency	mix
+rpl.rpl_idempotency	row
+rpl.rpl_idempotency	stmt
+rpl.rpl_ignore_events_mem_growth	row
+rpl.rpl_ignore_table_per_channel_filter	row
+rpl.rpl_ignore_table_update	mix
+rpl.rpl_ignore_table_update	row
+rpl.rpl_ignore_table_update	stmt
+rpl.rpl_initialize_serverid	mix
+rpl.rpl_initialize_serverid	row
+rpl.rpl_initialize_serverid	stmt
+rpl.rpl_innodb_auto_increment	mix
+rpl.rpl_innodb_auto_increment	row
+rpl.rpl_innodb_bug28430	mix
+rpl.rpl_innodb_bug28430	row
+rpl.rpl_innodb_bug30888	row
+rpl.rpl_innodb_mixed_ddl	mix
+rpl.rpl_insert_id_pk	mix
+rpl.rpl_insert_id_pk	row
+rpl.rpl_insert_ignore	mix
+rpl.rpl_insert_ignore	row
+rpl.rpl_insert_ignore_myisam	mix
+rpl.rpl_insert_ignore_myisam	row
+rpl.rpl_insert_on_update	mix
+rpl.rpl_insert_on_update	row
+rpl.rpl_insert_on_update	stmt
+rpl.rpl_instant_add_column	mix
+rpl.rpl_instant_add_column	row
+rpl.rpl_instant_add_column	stmt
+rpl.rpl_invisible_columns	mix
+rpl.rpl_invisible_columns	row
+rpl.rpl_invisible_columns	stmt
+rpl.rpl_invisible_indexes	mix
+rpl.rpl_invisible_indexes	row
+rpl.rpl_invisible_indexes	stmt
+rpl.rpl_invisible_indexes_myisam	mix
+rpl.rpl_invisible_indexes_myisam	row
+rpl.rpl_invisible_indexes_myisam	stmt
 rpl.rpl_ip_mix	mix
 rpl.rpl_ip_mix	row
 rpl.rpl_ip_mix	stmt
@@ -1895,21 +2189,492 @@ rpl.rpl_ipv4_as_ipv6	stmt
 rpl.rpl_ipv6	mix
 rpl.rpl_ipv6	row
 rpl.rpl_ipv6	stmt
+rpl.rpl_lcase_tblnames_rewrite_db	mix
+rpl.rpl_lcase_tblnames_rewrite_db	row
+rpl.rpl_lcase_tblnames_rewrite_db	stmt
+rpl.rpl_lengthy_hostname	mix
+rpl.rpl_lengthy_hostname	row
+rpl.rpl_lengthy_hostname	stmt
+rpl.rpl_loaddata_charset	mix
+rpl.rpl_loaddata_charset	row
+rpl.rpl_loaddata_m	mix
+rpl.rpl_loaddata_m	row
+rpl.rpl_loaddata_m	stmt
+rpl.rpl_loaddata_map	stmt
+rpl.rpl_loaddata_simple	mix
+rpl.rpl_loaddata_simple	row
+rpl.rpl_loaddata_simple	stmt
+rpl.rpl_loaddata_special_character	stmt
+rpl.rpl_loaddata_symlink	stmt
+rpl.rpl_loadfile	mix
+rpl.rpl_loadfile	row
+rpl.rpl_locale	mix
+rpl.rpl_locale	row
+rpl.rpl_locale	stmt
+rpl.rpl_many_optimize	mix
+rpl.rpl_many_optimize	row
+rpl.rpl_many_optimize	stmt
+rpl.rpl_mix_missing_data_on_slave	mix
+rpl.rpl_mix_row_reset_slave	mix
+rpl.rpl_mix_row_reset_slave	row
+rpl.rpl_mixed_bit_pk	mix
+rpl.rpl_mixed_bit_pk	row
+rpl.rpl_mixed_create_drop_temporary_in_transaction	mix
+rpl.rpl_mts_delete_file_event	stmt
+rpl.rpl_mts_replica_preserve_commit_order_optimize_table	mix
+rpl.rpl_mts_replica_preserve_commit_order_optimize_table	row
+rpl.rpl_mts_replica_preserve_commit_order_optimize_table	stmt
+rpl.rpl_multi_delete	mix
+rpl.rpl_multi_delete	row
+rpl.rpl_multi_delete	stmt
+rpl.rpl_multi_delete2	mix
+rpl.rpl_multi_delete2	row
+rpl.rpl_multi_delete2	stmt
+rpl.rpl_multi_engine	mix
+rpl.rpl_multi_engine	row
+rpl.rpl_multi_engine	stmt
+rpl.rpl_multi_row_update_and_extra_pk_on_replica	row
+rpl.rpl_multi_source_channel_name_relay_log	row
+rpl.rpl_multi_source_init_failure	row
+rpl.rpl_multi_source_mts_slave_retry	mix
+rpl.rpl_multi_source_mts_slave_retry	row
+rpl.rpl_multi_source_mts_slave_retry	stmt
 rpl.rpl_multi_source_perfschema	row
+rpl.rpl_multi_source_relay_log	row
+rpl.rpl_multi_source_repo_info_errors	row
+rpl.rpl_multi_source_slave_files	mix
+rpl.rpl_multi_source_slave_files	row
+rpl.rpl_multi_source_slave_files	stmt
+rpl.rpl_multi_source_slave_start_stop	row
+rpl.rpl_multi_update	mix
+rpl.rpl_multi_update	row
+rpl.rpl_multi_update3	mix
+rpl.rpl_multi_update3	row
+rpl.rpl_multiple_trigger	row
+rpl.rpl_mysql_upgrade	mix
+rpl.rpl_mysql_upgrade	row
+rpl.rpl_mysql_upgrade	stmt
+rpl.rpl_name_const	mix
+rpl.rpl_name_const	row
+rpl.rpl_name_const	stmt
+rpl.rpl_not_null_innodb	row
+rpl.rpl_not_null_myisam	row
+rpl.rpl_operation_ignore_super_read_only	row
+rpl.rpl_opt_hints
+rpl.rpl_optimize	mix
+rpl.rpl_optimize	row
+rpl.rpl_parallel	mix
+rpl.rpl_parallel	row
+rpl.rpl_parallel	stmt
+rpl.rpl_parallel_ddl_innodb	row
+rpl.rpl_parallel_innodb	mix
+rpl.rpl_parallel_innodb	row
+rpl.rpl_parallel_innodb	stmt
+rpl.rpl_partition_innodb	mix
+rpl.rpl_partition_innodb	row
+rpl.rpl_partition_innodb	stmt
+rpl.rpl_perfschema_applier_config	mix
+rpl.rpl_perfschema_connect_config	mix
+rpl.rpl_perfschema_connect_status	mix
+rpl.rpl_pfs_empty_filter	row
+rpl.rpl_pitr_create_select_replay	row
+rpl.rpl_priv_checks_user_slave_extra_columns	row
+rpl.rpl_processlist_replica_threads_after_restart	row
+rpl.rpl_ps	mix
+rpl.rpl_ps	row
+rpl.rpl_ps	stmt
+rpl.rpl_ps_worker_stop_slave	row
+rpl.rpl_public_key	mix
+rpl.rpl_public_key	row
+rpl.rpl_public_key	stmt
+rpl.rpl_rbr_to_sbr	mix
+rpl.rpl_recovery_empty_sqlthd_pos	mix
+rpl.rpl_recovery_empty_sqlthd_pos	row
+rpl.rpl_recovery_empty_sqlthd_pos	stmt
+rpl.rpl_relay_space_innodb	mix
+rpl.rpl_relay_space_innodb	row
+rpl.rpl_relay_space_innodb	stmt
+rpl.rpl_relay_space_myisam	mix
+rpl.rpl_relay_space_myisam	row
+rpl.rpl_relay_space_myisam	stmt
+rpl.rpl_relayrotate	mix
+rpl.rpl_relayrotate	row
+rpl.rpl_relayrotate	stmt
+rpl.rpl_removals	row
 rpl.rpl_removed_status_vars	mix
 rpl.rpl_removed_status_vars	row
 rpl.rpl_removed_status_vars	stmt
+rpl.rpl_replicate_rewrite_db	mix
+rpl.rpl_replicate_rewrite_db	row
+rpl.rpl_replicate_rewrite_db	stmt
+rpl.rpl_report	mix
+rpl.rpl_report	row
+rpl.rpl_report	stmt
+rpl.rpl_report_port	mix
+rpl.rpl_rewrite_db_filter	stmt
+rpl.rpl_rewrite_db_per_channel_filter	row
+rpl.rpl_roles	mix
+rpl.rpl_roles	row
+rpl.rpl_roles	stmt
+rpl.rpl_row_NOW	row
+rpl.rpl_row_USER	row
+rpl.rpl_row_basic_11bugs	row
+rpl.rpl_row_basic_8partition	row
+rpl.rpl_row_blob_innodb	row
+rpl.rpl_row_blob_myisam	row
+rpl.rpl_row_col_conversion	row
+rpl.rpl_row_corrupt	row
+rpl.rpl_row_create_drop_temporary_in_transaction	row
+rpl.rpl_row_fk_sql_innodb	row
+rpl.rpl_row_func001	row
+rpl.rpl_row_func002	row
+rpl.rpl_row_func003	row
+rpl.rpl_row_generated_invisible_primary_key	mix
+rpl.rpl_row_generated_invisible_primary_key	row
+rpl.rpl_row_image_check_for_insert_select	mix
+rpl.rpl_row_img_blobs	row
+rpl.rpl_row_img_eng_min	row
+rpl.rpl_row_img_eng_noblob	row
+rpl.rpl_row_img_idx_full	row
+rpl.rpl_row_img_idx_min	row
+rpl.rpl_row_img_idx_noblob	row
+rpl.rpl_row_img_misc	row
+rpl.rpl_row_json_null_for_not_null	row
+rpl.rpl_row_jsondiff_generated_col	row
+rpl.rpl_row_jsondiff_missing_col_slave	row
+rpl.rpl_row_jsondiff_multitables	row
+rpl.rpl_row_jsondiff_partial_to_full	row
+rpl.rpl_row_jsondiff_stress	row
 rpl.rpl_row_loaddata_concurrent_innodb	row
+rpl.rpl_row_log	row
+rpl.rpl_row_log_innodb	row
+rpl.rpl_row_max_relay_size	row
+rpl.rpl_row_mix_gtid_disconnect_drop_temporary_table	mix
+rpl.rpl_row_mix_gtid_disconnect_drop_temporary_table	row
+rpl.rpl_row_rec_comp_innodb	row
+rpl.rpl_row_rec_comp_myisam	row
+rpl.rpl_row_record_find_myisam	row
+rpl.rpl_row_sp001	row
+rpl.rpl_row_sp002_innodb	row
+rpl.rpl_row_sp003	row
+rpl.rpl_row_sp005	row
+rpl.rpl_row_sp006_InnoDB	row
+rpl.rpl_row_sp007_innodb	row
+rpl.rpl_row_sp009	row
+rpl.rpl_row_sp010	row
+rpl.rpl_row_sp011	row
+rpl.rpl_row_sp012	row
+rpl.rpl_row_tbl_metadata	row
+rpl.rpl_row_trig002	row
+rpl.rpl_row_trunc_temp	row
+rpl.rpl_row_unsafe_funcs	mix
+rpl.rpl_row_utf16	row
+rpl.rpl_row_utf32	row
+rpl.rpl_row_view01	row
+rpl.rpl_row_wide_table	row
+rpl.rpl_savepoint	mix
+rpl.rpl_savepoint	row
+rpl.rpl_savepoint	stmt
+rpl.rpl_server_id	mix
+rpl.rpl_server_id	row
+rpl.rpl_server_id	stmt
+rpl.rpl_session_var	mix
+rpl.rpl_session_var	row
+rpl.rpl_session_var	stmt
+rpl.rpl_session_var_myisam	mix
+rpl.rpl_session_var_myisam	row
+rpl.rpl_set_charset	mix
+rpl.rpl_set_charset	row
+rpl.rpl_set_charset	stmt
+rpl.rpl_set_null_innodb	mix
+rpl.rpl_set_null_innodb	row
+rpl.rpl_set_null_myisam	mix
+rpl.rpl_set_null_myisam	row
+rpl.rpl_show_processlist_info	row
+rpl.rpl_show_slave_hosts	mix
+rpl.rpl_show_slave_hosts	row
+rpl.rpl_show_slave_hosts	stmt
+rpl.rpl_skip_error	mix
+rpl.rpl_skip_error	stmt
+rpl.rpl_skip_error_myisam	mix
+rpl.rpl_skip_error_myisam	row
+rpl.rpl_skip_error_myisam	stmt
+rpl.rpl_skip_error_no_binlog_slave	mix
+rpl.rpl_skip_error_no_binlog_slave	row
+rpl.rpl_skip_error_no_binlog_slave	stmt
+rpl.rpl_skip_error_no_binlog_slave_myisam	mix
+rpl.rpl_skip_error_no_binlog_slave_myisam	row
+rpl.rpl_skip_error_no_binlog_slave_myisam	stmt
+rpl.rpl_skip_slave_err_warnings	stmt
+rpl.rpl_slave_status	mix
+rpl.rpl_slave_status	row
+rpl.rpl_slave_status	stmt
+rpl.rpl_sp004	mix
+rpl.rpl_sp004	row
+rpl.rpl_sp004	stmt
+rpl.rpl_spec_variables	mix
+rpl.rpl_spec_variables	row
+rpl.rpl_spec_variables	stmt
+rpl.rpl_spec_variables_myisam	mix
+rpl.rpl_spec_variables_myisam	row
+rpl.rpl_spec_variables_myisam	stmt
+rpl.rpl_sql_require_primary_key	row
+rpl.rpl_ssl	mix
+rpl.rpl_ssl	row
+rpl.rpl_ssl	stmt
+rpl.rpl_ssl1	mix
+rpl.rpl_ssl1	row
+rpl.rpl_ssl1	stmt
+rpl.rpl_statement_digest	mix
+rpl.rpl_statement_digest	row
+rpl.rpl_statement_digest	stmt
+rpl.rpl_stm_gtid_disconnect_drop_temporary_table	stmt
+rpl.rpl_stm_log	stmt
+rpl.rpl_stm_max_relay_size	mix
+rpl.rpl_stm_max_relay_size	stmt
+rpl.rpl_stm_multi_query	mix
+rpl.rpl_stm_multi_query	stmt
+rpl.rpl_stm_no_op	mix
+rpl.rpl_stm_no_op	stmt
+rpl.rpl_stm_relay_ign_space	stmt
+rpl.rpl_stm_sql_mode	stmt
+rpl.rpl_stm_user_variables_innodb	stmt
+rpl.rpl_stop_slave_threads_error	mix
+rpl.rpl_stop_slave_threads_error	row
+rpl.rpl_stop_slave_threads_error	stmt
+rpl.rpl_temporal_fractional	mix
+rpl.rpl_temporal_fractional	row
+rpl.rpl_temporal_fractional	stmt
+rpl.rpl_time_zone	row
+rpl.rpl_tlsv13	mix
+rpl.rpl_tlsv13	row
+rpl.rpl_tlsv13	stmt
+rpl.rpl_tmp_table_and_DDL_myisam	row
+rpl.rpl_truncate_2myisam	mix
+rpl.rpl_truncate_2myisam	row
+rpl.rpl_truncate_2myisam	stmt
+rpl.rpl_truncate_3innodb	mix
+rpl.rpl_truncate_3innodb	row
+rpl.rpl_truncate_3innodb	stmt
+rpl.rpl_truncate_relaylog_load	row
+rpl.rpl_trx_boundary_parser_relay_log_recovery	row
+rpl.rpl_typeconv_innodb	row
+rpl.rpl_unsafe_statements_myisam	mix
+rpl.rpl_user	mix
+rpl.rpl_user	row
+rpl.rpl_user	stmt
+rpl.rpl_user_account_password_lock	mix
+rpl.rpl_user_account_password_lock	row
+rpl.rpl_user_account_password_lock	stmt
+rpl.rpl_user_lock	row
+rpl.rpl_valid_table_name_with_name_size_above_64	row
+rpl.rpl_view	mix
+rpl.rpl_view	row
+rpl.rpl_view	stmt
+rpl.rpl_view_multi	mix
+rpl.rpl_view_multi	row
+rpl.rpl_virtual_gcol	row
+rpl.rpl_window_functions	mix
+rpl.rpl_window_functions	row
+rpl.rpl_window_functions	stmt
+rpl.rpl_with	row
+rpl.rpl_writeset_add_unique_key	row
+rpl.rpl_xa_detach_on_prepare	row
+rpl.rpl_xa_generated_columns	mix
+rpl.rpl_xa_generated_columns	row
+rpl.rpl_xa_unsafe_for_sbr	mix
+rpl_gtid.mysqldump_bug33630199	row
 rpl_gtid.rpl_apply_binlog_with_same_server_id	row
-rpl_gtid.rpl_gtid_parallel	mix
-rpl_gtid.rpl_gtid_parallel	row
-rpl_gtid.rpl_gtid_parallel	stmt
+rpl_gtid.rpl_async_conn_failover_managed_udf_check	mix
+rpl_gtid.rpl_async_conn_failover_managed_udf_check	row
+rpl_gtid.rpl_async_conn_failover_managed_udf_check	stmt
+rpl_gtid.rpl_async_conn_failover_perfschema	mix
+rpl_gtid.rpl_async_conn_failover_perfschema	row
+rpl_gtid.rpl_async_conn_failover_perfschema	stmt
+rpl_gtid.rpl_async_conn_failover_stop_io_thread	mix
+rpl_gtid.rpl_async_conn_failover_stop_io_thread	row
+rpl_gtid.rpl_async_conn_failover_stop_io_thread	stmt
+rpl_gtid.rpl_async_conn_failover_udf_check	mix
+rpl_gtid.rpl_async_conn_failover_udf_check	row
+rpl_gtid.rpl_async_conn_failover_udf_check	stmt
+rpl_gtid.rpl_binlog_transaction_dependency_tracking_with_ctas_trxs	row
+rpl_gtid.rpl_binlog_transaction_dependency_tracking_with_empty_trxs	row
+rpl_gtid.rpl_compressed_gtid_tagged_events	row
+rpl_gtid.rpl_empty_multi_update	mix
+rpl_gtid.rpl_empty_multi_update	row
+rpl_gtid.rpl_empty_multi_update	stmt
+rpl_gtid.rpl_gtid_assign_gtid_to_anonymous_transactions_with_master_gtid_mode_on	row
+rpl_gtid.rpl_gtid_binary_log_as_relay_log	row
+rpl_gtid.rpl_gtid_failover	row
+rpl_gtid.rpl_gtid_filter_ddl_on_binlogless_slave	row
+rpl_gtid.rpl_gtid_grant_as	mix
+rpl_gtid.rpl_gtid_grant_as	row
+rpl_gtid.rpl_gtid_grant_as	stmt
+rpl_gtid.rpl_gtid_heartbeat_2slave	mix
+rpl_gtid.rpl_gtid_heartbeat_2slave	row
+rpl_gtid.rpl_gtid_heartbeat_2slave	stmt
+rpl_gtid.rpl_gtid_huge_gtid_set	mix
+rpl_gtid.rpl_gtid_huge_gtid_set	row
+rpl_gtid.rpl_gtid_huge_gtid_set	stmt
+rpl_gtid.rpl_gtid_loaddata_s	mix
+rpl_gtid.rpl_gtid_loaddata_s	stmt
+rpl_gtid.rpl_gtid_mem_leak_with_skipped_rows_query_log_event	row
+rpl_gtid.rpl_gtid_mts_replicate_same_server_id	mix
+rpl_gtid.rpl_gtid_mts_replicate_same_server_id	row
+rpl_gtid.rpl_gtid_mts_replicate_same_server_id	stmt
+rpl_gtid.rpl_gtid_mysqlbinlog_rotate	row
+rpl_gtid.rpl_gtid_parallel_pitr	row
+rpl_gtid.rpl_gtid_purged_settable	mix
+rpl_gtid.rpl_gtid_purged_settable	row
+rpl_gtid.rpl_gtid_purged_settable	stmt
+rpl_gtid.rpl_gtid_retrieve_last_trx	mix
+rpl_gtid.rpl_gtid_retrieve_last_trx	row
+rpl_gtid.rpl_gtid_retrieve_last_trx	stmt
+rpl_gtid.rpl_gtid_retrieve_last_trx_myisam	mix
+rpl_gtid.rpl_gtid_retrieve_last_trx_myisam	row
+rpl_gtid.rpl_gtid_retrieve_last_trx_myisam	stmt
+rpl_gtid.rpl_gtid_row_event_max_size	row
+rpl_gtid.rpl_gtid_row_mix_drop_table	mix
+rpl_gtid.rpl_gtid_row_mix_drop_table	row
+rpl_gtid.rpl_gtid_sanitizer_trx_boundaries	row
+rpl_gtid.rpl_gtid_sql_until_before_after	mix
+rpl_gtid.rpl_gtid_sql_until_before_after	row
+rpl_gtid.rpl_gtid_sql_until_before_after	stmt
+rpl_gtid.rpl_gtid_tag_auto_positioning	row
+rpl_gtid.rpl_gtid_tag_minimal	mix
+rpl_gtid.rpl_gtid_tag_minimal	row
+rpl_gtid.rpl_gtid_tag_minimal	stmt
+rpl_gtid.rpl_gtid_tag_multi_source	mix
+rpl_gtid.rpl_gtid_tag_multi_source	row
+rpl_gtid.rpl_gtid_tag_multi_source	stmt
+rpl_gtid.rpl_gtid_until_after_complete_test	mix
+rpl_gtid.rpl_gtid_until_after_complete_test	row
+rpl_gtid.rpl_gtid_until_after_complete_test	stmt
+rpl_gtid.rpl_gtid_until_after_failures	mix
+rpl_gtid.rpl_gtid_until_after_failures	row
+rpl_gtid.rpl_gtid_until_after_failures	stmt
+rpl_gtid.rpl_gtid_until_after_transaction_not_applied_gtid_state_reached	mix
+rpl_gtid.rpl_gtid_until_after_transaction_not_applied_gtid_state_reached	row
+rpl_gtid.rpl_gtid_until_after_transaction_not_applied_gtid_state_reached	stmt
+rpl_gtid.rpl_gtid_xa_commit_do_db_filter	mix
+rpl_gtid.rpl_gtid_xa_commit_do_db_filter	row
+rpl_gtid.rpl_gtid_xa_commit_do_db_filter	stmt
+rpl_gtid.rpl_gtid_xa_commit_ignore_db_filter	mix
+rpl_gtid.rpl_gtid_xa_commit_ignore_db_filter	row
+rpl_gtid.rpl_gtid_xa_commit_ignore_db_filter	stmt
+rpl_gtid.rpl_load_file_empty_transaction	row
+rpl_gtid.rpl_mta_commit_order_gtid_update_nobinlog	row
+rpl_gtid.rpl_mts_logical_clock_wrong_start_pos	mix
+rpl_gtid.rpl_multi_source_timestamps	row
 rpl_gtid.rpl_mysqlbinlog_gtid_on	row
+rpl_gtid.rpl_perfschema_applier_status_by_worker_gtid_skipped_transaction_mts	row
 rpl_gtid.rpl_perfschema_applier_status_by_worker_last_applied_transaction	row
+rpl_gtid.rpl_relay_log_info_persistence_after_server_restart	row
+rpl_gtid.rpl_replica_start_errors	row
+rpl_gtid.rpl_replica_with_excessive_gtids	row
+rpl_gtid.rpl_reset_restart	row
+rpl_gtid.rpl_set_gtid_purge_on_sp	row
+rpl_gtid.rpl_sql_delay	mix
+rpl_gtid.rpl_sql_delay	row
+rpl_gtid.rpl_sql_delay	stmt
+rpl_gtid.rpl_sql_delay_line_topology	mix
+rpl_gtid.rpl_sql_delay_line_topology	row
+rpl_gtid.rpl_sql_delay_line_topology	stmt
+rpl_gtid.rpl_statement_create_drop_temporary_in_transaction	stmt
+rpl_gtid.rpl_timestamps_line_topology	row
+rpl_gtid.rpl_until_pos_middle_gtid	row
+rpl_gtid.rpl_verify_delay_time	row
+rpl_gtid.rpl_wait_for_executed_gtid_set_no_timeout	mix
+rpl_gtid.rpl_wait_for_executed_gtid_set_no_timeout	row
+rpl_gtid.rpl_wait_for_executed_gtid_set_no_timeout	stmt
+rpl_gtid.rpl_wait_for_executed_gtid_set_with_sleep	mix
+rpl_gtid.rpl_wait_for_executed_gtid_set_with_sleep	row
+rpl_gtid.rpl_wait_for_executed_gtid_set_with_sleep	stmt
+rpl_gtid.rpl_wait_for_gtid_executed_unknown_uuid	mix
+rpl_gtid.rpl_wait_for_gtid_executed_unknown_uuid	row
+rpl_gtid.rpl_wait_for_gtid_executed_unknown_uuid	stmt
+rpl_gtid.rpl_xa_empty_commit_one_phase	mix
+rpl_gtid.rpl_xa_empty_commit_one_phase	row
+rpl_nogtid.rpl_binlog_gcommit_options	mix
+rpl_nogtid.rpl_binlog_gcommit_options	row
+rpl_nogtid.rpl_binlog_gcommit_options	stmt
+rpl_nogtid.rpl_binlog_invalid_event	row
+rpl_nogtid.rpl_binlog_json	row
+rpl_nogtid.rpl_change_master_relay_log_purge	row
+rpl_nogtid.rpl_create_tmp_table_if_not_exists	stmt
+rpl_nogtid.rpl_failed_optimize	mix
+rpl_nogtid.rpl_failed_optimize	row
+rpl_nogtid.rpl_failed_optimize	stmt
+rpl_nogtid.rpl_fde_write	row
+rpl_nogtid.rpl_grant	mix
+rpl_nogtid.rpl_grant	row
+rpl_nogtid.rpl_grant	stmt
+rpl_nogtid.rpl_gtid_create_select	row
+rpl_nogtid.rpl_heartbeat_2slaves	mix
+rpl_nogtid.rpl_heartbeat_2slaves	row
+rpl_nogtid.rpl_heartbeat_2slaves	stmt
+rpl_nogtid.rpl_heartbeat_ssl	mix
+rpl_nogtid.rpl_heartbeat_ssl	row
+rpl_nogtid.rpl_heartbeat_ssl	stmt
+rpl_nogtid.rpl_invoked_features	mix
+rpl_nogtid.rpl_invoked_features_myisam	mix
 rpl_nogtid.rpl_loaddata_innodb	stmt
+rpl_nogtid.rpl_loaddata_s	mix
+rpl_nogtid.rpl_loaddata_s	stmt
+rpl_nogtid.rpl_loaddatalocal	mix
+rpl_nogtid.rpl_loaddatalocal	row
+rpl_nogtid.rpl_loaddatalocal	stmt
+rpl_nogtid.rpl_misc_functions	row
+rpl_nogtid.rpl_mix_drop_temp	mix
+rpl_nogtid.rpl_mix_innodb	mix
+rpl_nogtid.rpl_mixed_ddl_dml	mix
+rpl_nogtid.rpl_mixed_ddl_dml	stmt
 rpl_nogtid.rpl_mixed_drop_create_temp_table	mix
+rpl_nogtid.rpl_multi_source_slave_skip_counter	row
+rpl_nogtid.rpl_multi_update2	mix
+rpl_nogtid.rpl_multi_update2	row
+rpl_nogtid.rpl_multi_update2_innodb	mix
+rpl_nogtid.rpl_multi_update2_innodb	row
+rpl_nogtid.rpl_multi_update2_innodb	stmt
+rpl_nogtid.rpl_multi_update4	mix
+rpl_nogtid.rpl_multi_update4	row
+rpl_nogtid.rpl_multi_update4	stmt
+rpl_nogtid.rpl_mysqlbinlog_relay_start_position	stmt
+rpl_nogtid.rpl_nogtid_compression_slave_skip_counter	row
+rpl_nogtid.rpl_nogtid_mix_row_default_as_expr	mix
+rpl_nogtid.rpl_nogtid_mix_row_default_as_expr	row
+rpl_nogtid.rpl_parallel_switch_sequential	mix
+rpl_nogtid.rpl_parallel_switch_sequential	row
+rpl_nogtid.rpl_read_old_relay_log_info	mix
+rpl_nogtid.rpl_read_old_relay_log_info	row
+rpl_nogtid.rpl_read_old_relay_log_info	stmt
+rpl_nogtid.rpl_read_only	mix
+rpl_nogtid.rpl_read_only	row
+rpl_nogtid.rpl_read_only	stmt
+rpl_nogtid.rpl_read_only_myisam	mix
+rpl_nogtid.rpl_read_only_myisam	row
+rpl_nogtid.rpl_read_only_myisam	stmt
+rpl_nogtid.rpl_replicate_do	mix
+rpl_nogtid.rpl_replicate_do	row
+rpl_nogtid.rpl_replicate_do	stmt
+rpl_nogtid.rpl_replicate_same_server_id	mix
+rpl_nogtid.rpl_replicate_same_server_id	row
+rpl_nogtid.rpl_replicate_same_server_id	stmt
+rpl_nogtid.rpl_row_001	row
+rpl_nogtid.rpl_row_create_select	row
 rpl_nogtid.rpl_row_drop_create_temp_table	row
+rpl_nogtid.rpl_row_event_max_size	row
+rpl_nogtid.rpl_row_mysqlbinlog	row
+rpl_nogtid.rpl_skip_locked	mix
+rpl_nogtid.rpl_sporadic_master	mix
+rpl_nogtid.rpl_sporadic_master	row
+rpl_nogtid.rpl_sporadic_master	stmt
+rpl_nogtid.rpl_stm_drop_temp	stmt
+rpl_nogtid.rpl_stm_innodb	stmt
 rpl_nogtid.rpl_stm_loaddata_concurrent_innodb	stmt
+rpl_nogtid.rpl_temporary_myisam	mix
+rpl_nogtid.rpl_temporary_myisam	row
+rpl_nogtid.rpl_write_ignored_events	row
 secondary_engine.system_variables
 stress.ddl_csv
 stress.ddl_innodb
@@ -2411,7 +3176,9 @@ sys_vars.read_buffer_size_basic
 sys_vars.read_only_basic
 sys_vars.read_only_func
 sys_vars.read_rnd_buffer_size_basic
+sys_vars.relay_log_basename_basic
 sys_vars.relay_log_basic
+sys_vars.relay_log_index_basic
 sys_vars.relay_log_purge_basic
 sys_vars.relay_log_recovery_basic
 sys_vars.relay_log_space_limit_basic
