@@ -500,7 +500,10 @@ impl SqlCmdLoadTable {
                     Place::Column(item) => {
                         let field = &share.fields[column_numbers(items, &[*item])[0] as usize];
                         let row = &mut cx.tables[table].record[0];
-                        let _ = field.reset(row);
+                        if field.reset(row) != TypeConversionStatus::Ok {
+                            let args = [(&field.field_name).into(), cx.thd.da().current_row_for_condition.into()];
+                            return Err(cx.thd.my_error(ER_WARN_NULL_TO_NOTNULL, &args));
+                        }
                         if field.field_type() == FieldType::Timestamp && !field.is_nullable() {
                             field.store_now(cx.thd, row);
                         }
