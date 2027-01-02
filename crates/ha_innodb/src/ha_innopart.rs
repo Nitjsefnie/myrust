@@ -208,9 +208,18 @@ impl InnobaseHton {
     ) -> HaResult<()> {
         // The numbers of AUTO_INCREMENT go on behind the greatest of all partitions.
         let mut autoinc = 0;
+        let mut counters = Vec::new();
         for leaf in leaf_partitions(old) {
-            autoinc = autoinc.max(*open_leaf(old, leaf).map_err(convert_error)?.state.autoinc.enter());
+            let table = open_leaf(old, leaf).map_err(convert_error)?;
+            autoinc = autoinc.max(*table.state.autoinc.enter());
+            counters.push(table);
         }
+        let stay = counters
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !drop.contains(&(*i as u32)));
+        stay.for_each(|(_, table)| *table.state.autoinc.enter() = autoinc);
+        std::mem::drop(counters);
         for &number in drop {
             let leaf = leaf_partitions(old)[number as usize];
             let path = name.to_owned() + &partition_suffix(leaf);
