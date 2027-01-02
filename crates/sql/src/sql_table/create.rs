@@ -580,6 +580,7 @@ pub fn mysql_create_table(
     create_from_definition(thd, table, &create_info.info, &hton, def)?;
     if hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0
         && !is_temporary
+        && !is_dd_table(&table.db, &table.table_name)
         && let Some(made) = DictionaryClient::acquire_table(thd, &table.db, &table.table_name)?
     {
         adjust_fk_children_after_parent_def_change(thd, table, &made, None)?;
