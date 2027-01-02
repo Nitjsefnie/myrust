@@ -1446,6 +1446,7 @@ impl SumImpl for ItemSumJson {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.param_type_is_default(args, FieldType::Varchar)?;
+        cx.reject_args(self.func_name(), args, FieldType::Geometry)?;
         cx.reject_args(self.func_name(), args, FieldType::Vector)?;
         me.set_data_type_json();
         me.nullable = true;

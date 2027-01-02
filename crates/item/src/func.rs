@@ -344,6 +344,10 @@ pub trait FuncImpl: Send {
     fn typelib_args<'a>(&self, _args: &'a [ItemId]) -> &'a [ItemId] {
         &[]
     }
+    /// `get_geometry_type`
+    fn geometry_type(&self) -> handler::GeometryType {
+        handler::GeometryType::Geometry
+    }
     /// `cast_to_int_type`
     fn cast_to_int_type(&self, me: &ItemBase) -> ItemResult {
         if self.base() == Base::Json {

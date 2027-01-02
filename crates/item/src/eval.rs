@@ -545,7 +545,7 @@ macro_rules! by_class {
                 $value
             }
             ItemKind::Row(_) => Err($cx.thd.my_error(errors::ER_OPERAND_COLUMNS, &[1.into()])),
-            ItemKind::TypeHolder(_) | ItemKind::Asterisk { .. } | ItemKind::DefaultValue(None) => {
+            ItemKind::TypeHolder(..) | ItemKind::Asterisk { .. } | ItemKind::DefaultValue(None) => {
                 unreachable!("{} of an item without a value", $what)
             }
             kind @ (ItemKind::Field(_) | ItemKind::DefaultValue(Some(_)) | ItemKind::InsertValue(_)) => {

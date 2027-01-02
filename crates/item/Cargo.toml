@@ -11,6 +11,7 @@ auth.workspace = true
 binlog.workspace = true
 binlog_event.workspace = true
 errors.workspace = true
+gis.workspace = true
 handler.workspace = true
 json.workspace = true
 miniz_oxide.workspace = true

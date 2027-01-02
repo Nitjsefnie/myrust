@@ -7,6 +7,7 @@ use crate::Resolver;
 use crate::parse_tree_nodes::{ParseContext, check_column_name};
 use crate::sql_lex::*;
 use errors::*;
+use gis::GeometryType;
 use handler::FieldType;
 use item::item_cmpfunc::*;
 use item::item_create::*;
@@ -102,11 +103,23 @@ fn json_cast(target: CastTarget, cs: Option<&'static CharsetInfo>, length: u32, 
     }
 }
 
+fn geometry_cast(to: GeometryType) -> Box<dyn FuncImpl> {
+    Box::new(item::item_geofunc_cast::ItemTypecastGeometry(to))
+}
+
 /// The constructor of a class that takes expressions only. `None`: `item` does not have it yet.
 fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
     Some(match class {
         FuncClass::ItemFuncGrouping => Box::new(ItemFuncGrouping::default()),
         FuncClass::ItemFuncXor => Box::new(ItemFuncXor),
+        FuncClass::ItemFuncPoint => Box::new(item::item_geofunc::ItemFuncPoint),
+        FuncClass::ItemTypecastPoint => geometry_cast(GeometryType::Point),
+        FuncClass::ItemTypecastLinestring => geometry_cast(GeometryType::Linestring),
+        FuncClass::ItemTypecastPolygon => geometry_cast(GeometryType::Polygon),
+        FuncClass::ItemTypecastMultipoint => geometry_cast(GeometryType::Multipoint),
+        FuncClass::ItemTypecastMultilinestring => geometry_cast(GeometryType::Multilinestring),
+        FuncClass::ItemTypecastMultipolygon => geometry_cast(GeometryType::Multipolygon),
+        FuncClass::ItemTypecastGeometrycollection => geometry_cast(GeometryType::Geometrycollection),
         FuncClass::ItemFuncNot => Box::new(ItemFuncNot),
         FuncClass::ItemFuncIsnull => Box::new(ItemFuncIsnull::new(false)),
         FuncClass::ItemFuncIsnotnull => Box::new(ItemFuncIsnull::new(true)),
@@ -714,12 +727,11 @@ impl Resolver<'_> {
                     };
                     return self.stored_function(pc, &db, &ident, false, opt_udf_expr_list);
                 };
+                let count = opt_udf_expr_list.len();
+                check_native(self.thd, builder, &ident, count, self.lex.parsing_system_view)?;
                 let args = self.itemize_args(pc, opt_udf_expr_list, builder.name)?;
                 self.lex.note_function(pc.select, builder.name);
-                return {
-                    let of_system_view = self.lex.parsing_system_view;
-                    create_native(&mut self.items_context(), builder, &ident, &args, of_system_view)
-                };
+                return create_native(&mut self.items_context(), builder, &ident, &args);
             }
             PtExprKind::FunctionCallGeneric2d {
                 db,
@@ -791,6 +803,11 @@ impl Resolver<'_> {
                 let (args, window) = self.itemize_sum_args(pc, args, Option::None)?;
                 let imp = ItemFuncGroupConcat::new(fields, &directions, concat.distinct, separator);
                 Item::sum(Box::new(imp), args, concat.distinct, window)
+            }
+            PtExprKind::FuncSpatialCollection { list, coll_type, .. } => {
+                let args = self.itemize_args(pc, list, "geometry")?;
+                let t = GeometryType::from_number(coll_type as u32).expect("the grammar names a type");
+                Item::func(Box::new(item::item_geofunc::ItemFuncSpatialCollection(t)), args)
             }
             PtExprKind::WindowFunc {
                 class,

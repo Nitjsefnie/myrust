@@ -817,8 +817,21 @@ impl Items {
             },
             ItemKind::Func(f) => f.imp.typelib_args(&f.args).iter().find_map(|&a| self.typelib(a)),
             ItemKind::Sum(s) if s.imp.keep_field_type() => self.typelib(s.args[0]),
-            ItemKind::TypeHolder(a) => self.typelib(*a),
+            ItemKind::TypeHolder(a, _) => self.typelib(*a),
             _ => None,
+        }
+    }
+
+    /// `get_geometry_type`
+    pub fn geometry_type(&self, id: ItemId) -> handler::GeometryType {
+        match &self[id].kind {
+            ItemKind::Field(_) => match self.field_of(id).map(|field| &field.kind) {
+                Some(FieldKind::Geometry { geometry_type, .. }) => *geometry_type,
+                _ => handler::GeometryType::Geometry,
+            },
+            ItemKind::Func(f) => f.imp.geometry_type(),
+            ItemKind::TypeHolder(_, geometry_type) => *geometry_type,
+            _ => handler::GeometryType::Geometry,
         }
     }
 

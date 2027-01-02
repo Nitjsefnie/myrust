@@ -111,14 +111,23 @@ fn blob(base: &ItemBase) -> Field {
     field(base, field_type, base.max_length)
 }
 
+fn geometry(items: &Items, item: ItemId) -> Field {
+    let base = &items[item].base;
+    let mut field = field(base, FieldType::Geometry, base.max_length);
+    if let FieldKind::Geometry { geometry_type, .. } = &mut field.kind {
+        *geometry_type = items.geometry_type(item);
+    }
+    field
+}
+
 /// `Item::make_string_field`
 fn string_field(items: &Items, item: ItemId) -> Field {
     let base = &items[item].base;
     match base.data_type {
         FieldType::Json => field(base, FieldType::Json, base.max_length),
-        FieldType::Geometry => field(base, FieldType::Geometry, base.max_length),
+        FieldType::Geometry => geometry(items, item),
         _ if base.max_length / base.collation.collation.mbmaxlen > CONVERT_IF_BIGGER_TO_BLOB => blob(base),
-        FieldType::String if matches!(items[item].kind, ItemKind::TypeHolder(_)) => {
+        FieldType::String if matches!(items[item].kind, ItemKind::TypeHolder(..)) => {
             field(base, FieldType::String, base.max_length)
         }
         _ => field(base, FieldType::Varchar, base.max_length),
@@ -169,6 +178,7 @@ fn field_from_type(items: &Items, item: ItemId, fixed_length: bool) -> Field {
         | FieldType::VarString
         | FieldType::Varchar => string_field(items, item),
         FieldType::TinyBlob | FieldType::MediumBlob | FieldType::LongBlob | FieldType::Blob => blob(base),
+        FieldType::Geometry => geometry(items, item),
         t => field(base, t, base.max_length),
     }
 }
@@ -241,7 +251,7 @@ fn tmp_field(items: &Items, item: ItemId) -> Field {
             field_from_field(old, false)
         }
         ItemKind::Sum(s) if s.window.is_none() => sum_field(items, item, s.imp.functype(), &s.args),
-        ItemKind::TypeHolder(_) | ItemKind::ValuesColumn(_) => match (it.base.data_type, items.typelib(item)) {
+        ItemKind::TypeHolder(..) | ItemKind::ValuesColumn(_) => match (it.base.data_type, items.typelib(item)) {
             (t @ (FieldType::Enum | FieldType::Set), Some(typelib)) => {
                 let definition = FieldDefinition {
                     field_type: t,

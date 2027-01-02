@@ -3208,3 +3208,36 @@
 1: WITH RECURSIVE q (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rec_t JOIN q ON n = a) SELECT * FROM q ORDER BY n	('1')('2')('3')
 1: WITH RECURSIVE q (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM q LEFT JOIN rec_t ON n = a WHERE n < 4) SELECT * FROM q ORDER BY n	('1')('2')('3')('4')
 1: DROP TABLE rec_t	OK 0 0 0 ''
+== Geometry columns: what they take, reference systems, and geometries as JSON
+1: CREATE TABLE geo_t (id INT PRIMARY KEY, g GEOMETRY, p POINT SRID 4326, l LINESTRING NOT NULL SRID 0)	OK 0 0 0 ''
+1: SHOW CREATE TABLE geo_t	('geo_t','CREATE TABLE `geo_t` (\n  `id` int NOT NULL,\n  `g` geometry DEFAULT NULL,\n  `p` point /*!80003 SRID 4326 */ DEFAULT NULL,\n  `l` linestring NOT NULL /*!80003 SRID 0 */,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: INSERT INTO geo_t VALUES (1, POINT(1, 2), ST_GeomFromText('POINT(10 20)', 4326), LINESTRING(POINT(0, 0), POINT(3, 4)))	OK 1 0 0 ''
+1: INSERT INTO geo_t VALUES (2, POINT(1, 2), POINT(1, 2), LINESTRING(POINT(0, 0), POINT(3, 4)))	3643 'The SRID of the geometry does not match the SRID of the column 'p'. The SRID of the geometry is 0, but the SRID of the column is 4326. Consider changing the SRID of the geometry or the SRID property of the column.'
+1: INSERT INTO geo_t VALUES (2, 'abc', NULL, LINESTRING(POINT(0, 0), POINT(3, 4)))	1416 'Cannot get geometry object from data you send to the GEOMETRY field'
+1: INSERT INTO geo_t VALUES (2, NULL, NULL, POINT(0, 0))	1416 'Cannot get geometry object from data you send to the GEOMETRY field'
+1: INSERT INTO geo_t VALUES (2, ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),POLYGON((0 0,4 0,4 4,0 0)))'), NULL, LINESTRING(POINT(5, 5), POINT(6, 6)))	OK 1 0 0 ''
+1: SELECT id, ST_AsText(g), ST_AsText(p), ST_SRID(p), ST_Length(l), ST_GeometryType(g) FROM geo_t	('1','POINT(1 2)','POINT(10 20)','4326','5','POINT')('2','GEOMETRYCOLLECTION(POINT(1 1),POLYGON((0 0,4 0,4 4,0 0)))',NULL,NULL,'1.4142135623730951','GEOMCOLLECTION')
+1: SELECT id FROM geo_t WHERE ST_Contains(ST_GeomFromText('POLYGON((-1 -1,9 -1,9 9,-1 9,-1 -1))'), l)	('1')('2')
+1: SELECT id, CAST(g AS JSON), ST_AsGeoJSON(p, 2, 3) FROM geo_t	('1','{"crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:MySQL::0"}}, "type": "Point", "coordinates": [1.0, 2.0]}','{"crs": {"type": "name", "properties": {"name": "EPSG:4326"}}, "bbox": [20.0, 10.0, 20.0, 10.0], "type": "Point", "coordinates": [20.0, 10.0]}')('2','{"crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:MySQL::0"}}, "type": "GeometryCollection", "geometries": [{"type": "Point", "coordinates": [1.0, 1.0]}, {"type": "Polygon", "coordinates": [[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 0.0]]]}]}',NULL)
+1: UPDATE geo_t SET g = l WHERE id = 1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT ST_AsText(g), g = l FROM geo_t WHERE id = 1	('LINESTRING(0 0,3 4)','1')
+1: ALTER TABLE geo_t MODIFY g GEOMETRY SRID 4326	3643 'The SRID of the geometry does not match the SRID of the column 'g'. The SRID of the geometry is 0, but the SRID of the column is 4326. Consider changing the SRID of the geometry or the SRID property of the column.'
+1: ALTER TABLE geo_t MODIFY g GEOMETRY SRID 0	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE geo_t MODIFY g GEOMETRY	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE geo_t ADD d POINT SRID 999999	3548 'There's no spatial reference system with SRID 999999.'
+1: SELECT COLUMN_NAME, SRS_NAME, SRS_ID, GEOMETRY_TYPE_NAME FROM INFORMATION_SCHEMA.ST_GEOMETRY_COLUMNS WHERE TABLE_NAME = 'geo_t' ORDER BY COLUMN_NAME	('g',NULL,NULL,'geometry')('l','','0','linestring')('p','WGS 84','4326','point')
+1: EXPLAIN SELECT id FROM geo_t WHERE (g, l) IN (SELECT g, l FROM geo_t WHERE id > 0)	('-> Hash semijoin (FirstMatch) (<hash>(geo_t.l)=<hash>(geo_t.l)), (<hash>(geo_t.g)=<hash>(geo_t.g)), extra conditions: (geo_t.l = geo_t.l) and (geo_t.g = geo_t.g)  (cost=2.38 rows=1)\n    -> Table scan on geo_t  (cost=0.45 rows=2)\n    -> Hash\n        -> Filter: (geo_t.id > 0)  (cost=0.76 rows=1)\n            -> Index range scan on geo_t using PRIMARY over (0 < id)  (cost=0.76 rows=2)\n')
+1: SELECT JSON_ARRAYAGG(g) FROM geo_t	1210 'Incorrect arguments to json_arrayagg'
+1: SELECT FORMAT(g, 2) FROM geo_t	1210 'Incorrect arguments to format'
+1: DROP TABLE geo_t	OK 0 0 0 ''
+== A spatial reference system that a column uses
+1: CREATE SPATIAL REFERENCE SYSTEM 1000000007 NAME 'geo 7' DEFINITION 'GEOGCS["a",DATUM["b",SPHEROID["c",6378137,298.257223563]],PRIMEM["d",0],UNIT["e",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	OK 0 0 0 ''
+1: CREATE TABLE geo_s (g POINT SRID 1000000007)	OK 0 0 0 ''
+1: INSERT INTO geo_s VALUES (ST_GeomFromText('POINT(1 2)', 1000000007))	OK 1 0 0 ''
+1: SELECT ST_Latitude(g), ST_Longitude(g), ST_AsText(g, 'axis-order=long-lat') FROM geo_s	('1','2','POINT(2 1)')
+1: CREATE OR REPLACE SPATIAL REFERENCE SYSTEM 1000000007 NAME 'geo 7' DEFINITION 'GEOGCS["a",DATUM["b",SPHEROID["c",6378138,298.257223563]],PRIMEM["d",0],UNIT["e",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	3716 'Can't modify SRID 1000000007. There is at least one column depending on it.'
+1: CREATE OR REPLACE SPATIAL REFERENCE SYSTEM 1000000007 NAME 'geo 7' DEFINITION 'GEOGCS["a",DATUM["b",SPHEROID["c",6378137,298.257223563],TOWGS84[1,0,0,0,0,0,0]],PRIMEM["d",0],UNIT["e",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	OK 0 0 0 ''
+1: DROP SPATIAL REFERENCE SYSTEM 1000000007	3716 'Can't modify SRID 1000000007. There is at least one column depending on it.'
+1: DROP TABLE geo_s	OK 0 0 0 ''
+1: DROP SPATIAL REFERENCE SYSTEM 1000000007	OK 0 0 0 ''
+1: DROP SPATIAL REFERENCE SYSTEM IF EXISTS 1000000007	OK 0 0 1 ''

@@ -308,6 +308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gis"
+version = "0.0.0"
+dependencies = [
+ "mysys",
+]
+
+[[package]]
 name = "graviola"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -341,6 +348,7 @@ version = "0.0.0"
 dependencies = [
  "error_log",
  "errors",
+ "gis",
  "json",
  "libc",
  "mysys",
@@ -409,6 +417,7 @@ dependencies = [
  "binlog",
  "binlog_event",
  "errors",
+ "gis",
  "handler",
  "json",
  "miniz_oxide",
@@ -639,6 +648,7 @@ dependencies = [
  "auth",
  "errors",
  "filesort",
+ "gis",
  "handler",
  "heap",
  "item",
@@ -921,6 +931,7 @@ dependencies = [
  "dd",
  "error_log",
  "errors",
+ "gis",
  "handler",
  "heap",
  "item",

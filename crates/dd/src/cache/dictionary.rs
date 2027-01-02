@@ -76,6 +76,11 @@ pub fn name_for_key(kind: Kind, name: &str) -> Vec<u8> {
 }
 
 impl Dictionary {
+    /// The tables that it lies in, if it does.
+    pub(crate) fn tables(&self) -> Option<&super::DictionaryTables> {
+        self.storage.tables()
+    }
+
     /// Reads the names of all objects.
     pub fn new(storage: Box<dyn StorageAdapter>) -> Result<Dictionary, StorageError> {
         let entries = storage.entries()?;

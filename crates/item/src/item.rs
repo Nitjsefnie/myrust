@@ -60,7 +60,8 @@ pub enum ItemKind {
     /// `Item_default_value`: `DEFAULT(col)`, or a bare `DEFAULT`.
     DefaultValue(Option<ItemId>),
     InsertValue(ItemId),
-    TypeHolder(ItemId),
+    /// What a column of a set operation is like: one of its items, and the type of geometry it holds.
+    TypeHolder(ItemId, handler::GeometryType),
     /// `Item_splocal`: a variable of a stored program.
     SpLocal {
         name: Box<[u8]>,

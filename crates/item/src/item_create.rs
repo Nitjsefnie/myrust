@@ -425,28 +425,36 @@ pub fn find_native_function_builder(name: &[u8]) -> Option<&'static Builder> {
 /// Makes the functions that a crate above has: they read its dictionary.
 pub static INTERNAL_FUNCTIONS: std::sync::OnceLock<fn(&str) -> Option<Box<dyn FuncImpl>>> = std::sync::OnceLock::new();
 
-/// `Create_func::create_func`: a call of the function, not resolved. `system_view`: the statement is one of the server's own views
-/// (`parsing_system_view`).
+/// Whether the function may be called with so many arguments: MySQL knows before it looks at them. `system_view`: the statement is one of the
+/// server's own views (`parsing_system_view`).
+pub fn check_native(
+    thd: &mut Thd,
+    builder: &Builder,
+    name: &[u8],
+    count: usize,
+    system_view: bool,
+) -> Result<(), Reported> {
+    if builder.args == Args::Internal && !system_view {
+        return Err(thd.my_error(errors::ER_NO_ACCESS_TO_NATIVE_FCT, &[name.into()]));
+    }
+    let count_fits = match builder.args {
+        Args::Odd => count % 2 == 1,
+        Args::Even => count.is_multiple_of(2),
+        _ => true,
+    };
+    if !(builder.min_args..=builder.max_args).contains(&count) || !count_fits {
+        return Err(thd.my_error(errors::ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, &[name.into()]));
+    }
+    Ok(())
+}
+
+/// `Create_func::create_func`: a call of the function, not resolved.
 pub fn create_native(
     cx: &mut ResolveContext,
     builder: &Builder,
     name: &[u8],
     args: &[ItemId],
-    system_view: bool,
 ) -> Result<ItemId, Reported> {
-    if builder.args == Args::Internal && !system_view {
-        return Err(cx.thd.my_error(errors::ER_NO_ACCESS_TO_NATIVE_FCT, &[name.into()]));
-    }
-    let count_fits = match builder.args {
-        Args::Odd => args.len() % 2 == 1,
-        Args::Even => args.len().is_multiple_of(2),
-        _ => true,
-    };
-    if !(builder.min_args..=builder.max_args).contains(&args.len()) || !count_fits {
-        return Err(cx
-            .thd
-            .my_error(errors::ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT, &[name.into()]));
-    }
     if builder.name == "name_const" {
         return cx.name_const(args[0], args[1]);
     }
@@ -470,7 +478,8 @@ pub fn create_native(
         return Ok(cx.items.add(Item::func(Box::new(ItemFuncMinus), days)));
     }
     let internal = || INTERNAL_FUNCTIONS.get().and_then(|make| make(builder.name));
-    let Some(imp) = builder.make.map(|make| make()).or_else(internal) else {
+    let geometry = || crate::item_geofunc::make(builder.name, args.len());
+    let Some(imp) = builder.make.map(|make| make()).or_else(geometry).or_else(internal) else {
         return Err(cx.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &[name.into()]));
     };
     let mut args = args.to_vec();

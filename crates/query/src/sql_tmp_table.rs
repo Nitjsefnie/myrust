@@ -70,6 +70,7 @@ fn definition<'a>(items: &Items, item: ItemId, field_type: FieldType, name: &'a 
         is_nullable: base.nullable,
         is_unsigned: base.unsigned_flag,
         decimals: base.decimals.into(),
+        geom_type: items.geometry_type(item),
         ..FieldDefinition::default()
     }
 }
@@ -109,7 +110,7 @@ fn make_string_field(items: &Items, item: ItemId, name: &str) -> Field {
         _ if base.max_length / base.collation.collation.mbmaxlen > CONVERT_IF_BIGGER_TO_BLOB => {
             return blob_field(items, item, name, true);
         }
-        FieldType::String if matches!(items[item].kind, ItemKind::TypeHolder(_)) => FieldType::String,
+        FieldType::String if matches!(items[item].kind, ItemKind::TypeHolder(..)) => FieldType::String,
         _ => FieldType::Varchar,
     };
     made(&definition(items, item, field_type, name))
@@ -164,7 +165,7 @@ fn tmp_table_field_from_field_type(items: &Items, item: ItemId, name: &str, fixe
             ..definition(items, item, Bit, name)
         }),
         TinyBlob | MediumBlob | LongBlob | Blob => {
-            let is_holder = matches!(items[item].kind, ItemKind::TypeHolder(_));
+            let is_holder = matches!(items[item].kind, ItemKind::TypeHolder(..));
             blob_field(items, item, name, is_holder)
         }
         Enum | Set | VarString | Varchar => make_string_field(items, item, name),
@@ -349,7 +350,7 @@ impl Resolver<'_> {
             ItemKind::Sum(s) if s.window.is_none() && !is_ref => {
                 (plain(self.create_tmp_field_of_sum(real, &name, group)), None, false)
             }
-            ItemKind::TypeHolder(_) => (plain(make_field_by_type(self.items, real, &name, strict)), None, false),
+            ItemKind::TypeHolder(..) => (plain(make_field_by_type(self.items, real, &name, strict)), None, false),
             ItemKind::ValuesColumn(_) => (
                 plain(make_field_by_type(self.items, real, &name, strict)),
                 Some(item),

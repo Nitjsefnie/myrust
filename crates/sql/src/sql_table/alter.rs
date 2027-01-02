@@ -1300,7 +1300,8 @@ fn alter_open_table(
         }
         // `is_inplace_alter_impossible`
         let impossible = alter_info.flags & (ALTER_ORDER | ALTER_KEYS_ONOFF) != 0
-            || alter_info.flags & ENFORCE_CHECK_CONSTRAINT != 0;
+            || alter_info.flags & ENFORCE_CHECK_CONSTRAINT != 0
+            || alter_info.create_list.iter().any(|c| gets_srid(c, &share));
         let how = alter_inplace(
             thd,
             &create_info,
@@ -1913,4 +1914,10 @@ fn copy_data_between_tables(
     }
     (thd.variables.sql_mode, thd.check_for_truncated_fields) = (mode, check);
     done.map(|()| copied)
+}
+
+/// Every geometry of the column has to be looked at.
+fn gets_srid(column: &CreateField, share: &TableShare) -> bool {
+    let old = column.field.map(|i| &share.fields[usize::from(i)].kind);
+    matches!(old, Some(FieldKind::Geometry { srid, .. }) if column.srid.is_some() && *srid != column.srid)
 }

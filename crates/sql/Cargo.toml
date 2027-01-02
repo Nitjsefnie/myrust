@@ -13,6 +13,7 @@ binlog_event.workspace = true
 dd.workspace = true
 error_log.workspace = true
 errors.workspace = true
+gis.workspace = true
 handler.workspace = true
 item.workspace = true
 json.workspace = true

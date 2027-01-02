@@ -4,6 +4,7 @@
 //! The functions of JSON, and what other items ask of JSON values.
 
 use crate::item_cmpfunc::ItemFuncLike;
+use crate::item_geofunc_cast::geometry_to_json;
 use crate::regexp_engine::{Limits, Regexp};
 use crate::*;
 use handler::{
@@ -188,7 +189,15 @@ impl EvalContext<'_> {
             Time => self.val_time(arg)?.map(JsonDom::Time),
             Newdecimal => self.val_decimal(arg)?.map(|v| JsonDom::Decimal(Box::new(v))),
             Double | Float => self.val_real(arg)?.map(JsonDom::Double),
-            Geometry => return Err(self.thd.my_error(errors::ER_NOT_SUPPORTED_YET, &["GEOMETRY".into()])),
+            Geometry => {
+                let mut value = Buf::new();
+                if self.geometry_bytes(arg, &mut value)?.is_none() {
+                    return Ok(None);
+                }
+                // With the long name of its reference system
+                let json = geometry_to_json(self.thd, value.as_bytes(), func_name, i32::MAX.into(), 4)?;
+                json.into_dom()
+            }
             Blob | Bit | LongBlob | MediumBlob | TinyBlob => {
                 let mut text = Buf::new();
                 let some = self.val_str(arg, &mut text)?;

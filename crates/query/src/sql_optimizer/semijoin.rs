@@ -126,11 +126,11 @@ impl Optimizer<'_, '_> {
             let pairs = join.sj_outer_exprs.clone().into_iter().zip(join.sj_inner_exprs.clone());
             let pairs: Vec<_> = pairs.collect();
             let mut lookup_allowed = true;
-            let mut length = 0;
+            let mut length = 0u32;
             for &(_, inner) in &pairs {
                 let b = &self.r.items[inner].base;
                 lookup_allowed &= b.data_type != handler::FieldType::Bit && b.max_length <= 3072;
-                length += b.max_length;
+                length = length.wrapping_add(b.max_length);
             }
             let inner = self.r.lex[nest].sj_inner_tables;
             if pairs.is_empty()

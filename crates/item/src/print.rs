@@ -262,7 +262,7 @@ impl<'a> Printer<'a> {
                 self.out.push(b')');
             }
             // `Item::print`: the name.
-            ItemKind::TypeHolder(_) | ItemKind::ValuesColumn(_) => {
+            ItemKind::TypeHolder(..) | ItemKind::ValuesColumn(_) => {
                 let name = base.item_name.name.as_deref().unwrap_or(b"");
                 self.out.extend_from_slice(name);
             }

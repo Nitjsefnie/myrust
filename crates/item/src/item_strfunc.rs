@@ -1373,7 +1373,7 @@ impl FuncImpl for ItemFuncFormat {
         cx.reject_vector("format", args)?;
         let chars = cx.base(args[0]).max_char_length();
         let cs = cx.default_charset();
-        me.set_string_in(chars + chars / 3 + 2 + FORMAT_MAX_DECIMALS, cs);
+        me.set_string_in(chars.wrapping_add(chars / 3 + 2 + FORMAT_MAX_DECIMALS), cs);
         self.locale = match args.get(2) {
             None => Some(my_locale_en_us()),
             Some(&arg) if cx.items[arg].basic_const_item() => Some(get_locale(&mut cx.eval(), arg)?),
@@ -1532,8 +1532,9 @@ impl FuncImpl for ItemFuncMakeSet {
         cx.param_type_is_default(&args[1..], FieldType::Varchar)?;
         cx.reject_vector("make_set", args)?;
         me.collation = cx.agg_for_string_result("make_set", &mut args[1..])?;
-        let chars: u32 = args[1..].iter().map(|&a| cx.base(a).max_char_length()).sum();
-        me.set_data_type_string_32(chars + args.len() as u32 - 2);
+        let separators = args.len() as u32 - 2;
+        let chars = args[1..].iter().map(|&a| cx.base(a).max_char_length());
+        me.set_data_type_string_32(chars.fold(separators, u32::wrapping_add));
         Ok(())
     }
     fn str_op(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
