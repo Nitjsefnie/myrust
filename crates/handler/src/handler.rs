@@ -773,7 +773,9 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     }
     /// `handlerton::post_ddl`: the statement has ended, and the dictionary has its changes or has not.
     fn post_ddl(&self, _thd: &mut Thd, _committed: bool) {}
-    fn flush_logs(&self) -> HaResult<()> {
+    /// `binlog_group_flush`: the group commit of the binary log asks, and the engine does what its settings say; else all goes to the
+    /// disk.
+    fn flush_logs(&self, _binlog_group_flush: bool) -> HaResult<()> {
         Ok(())
     }
     fn panic(&self) -> HaResult<()> {

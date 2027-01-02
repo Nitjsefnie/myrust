@@ -57,9 +57,9 @@ pub fn recover_log() {
 }
 
 /// `ha_flush_logs`
-pub fn ha_flush_logs() {
+pub fn ha_flush_logs(binlog_group_flush: bool) {
     for engine in handler::installed_engines() {
-        let _ = engine.flush_logs();
+        let _ = engine.flush_logs(binlog_group_flush);
     }
 }
 

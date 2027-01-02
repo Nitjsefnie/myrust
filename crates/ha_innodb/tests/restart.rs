@@ -157,7 +157,7 @@ fn step(number: &str) {
                 ],
             );
             // Its log is on the disk, but it is not committed: the process just ends.
-            hton.flush_logs().unwrap();
+            hton.flush_logs(false).unwrap();
             std::process::exit(0);
         }
         "2" => {

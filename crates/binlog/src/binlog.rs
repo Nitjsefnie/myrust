@@ -120,11 +120,11 @@ static TURNS: Mutex<Turns> = Mutex::new(Turns {
 static TURN_COND: Condvar = Condvar::new();
 
 /// `ha_flush_logs`: the engines' logs go to the disk before this one tells of what they prepared. Brought at the start.
-pub static FLUSH_ENGINES: OnceLock<fn()> = OnceLock::new();
+pub static FLUSH_ENGINES: OnceLock<fn(bool)> = OnceLock::new();
 
-fn flush_engines() {
+fn flush_engines(binlog_group_flush: bool) {
     if let Some(flush) = FLUSH_ENGINES.get() {
-        flush();
+        flush(binlog_group_flush);
     }
 }
 
@@ -537,7 +537,7 @@ fn new_file(log: &mut Option<LogFile>) -> Result<(), NotRotated> {
     let mut turns = TURNS.lock();
     TURN_COND.wait_while(&mut turns, |t| t.prepared > 0);
     drop(turns);
-    flush_engines();
+    flush_engines(false);
     let _ = save_gtids_of_last_binlog_into_table();
     let base = &names().base;
     let name = next_name(base, None).map_err(|_| NotRotated::no_name(base))?;
@@ -930,7 +930,7 @@ fn write_entry(log: &mut LogFile, state: &mut EntryState) -> Result<(), NotWritt
 /// The flush and the sync stage for all that wait. Gives `LOCK_log` back before it syncs, so that the next ones can be written meanwhile.
 fn lead(mut guard: MutexGuard<'static, Option<LogFile>>) {
     let group = std::mem::take(&mut *FLUSH_QUEUE.lock());
-    flush_engines();
+    flush_engines(true);
     let order = GLOBAL.binlog_order_commits.get();
     let mut failed = None;
     for (i, entry) in group.iter().enumerate() {

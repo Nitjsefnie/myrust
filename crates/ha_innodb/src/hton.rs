@@ -1005,8 +1005,14 @@ impl Handlerton for InnobaseHton {
         }
     }
 
-    fn flush_logs(&self) -> HaResult<()> {
-        innodb::log0log::log_sys().flush_to_disk();
+    /// `innobase_flush_logs`
+    fn flush_logs(&self, binlog_group_flush: bool) -> HaResult<()> {
+        let log = innodb::log0log::log_sys();
+        match srv_flush_log_at_trx_commit.load(Relaxed) {
+            0 if binlog_group_flush => (),
+            2 if binlog_group_flush => log.write_up_to(log.get_lsn(), false),
+            _ => log.flush_to_disk(),
+        }
         Ok(())
     }
 }

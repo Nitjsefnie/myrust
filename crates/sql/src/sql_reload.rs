@@ -243,6 +243,9 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent], number: Option<u64>) 
         crate::status_readers::status_is_flushed();
     }
     flush_query_logs(thd, type_)?;
+    if type_ & (REFRESH_LOG | REFRESH_ENGINE_LOG) != 0 {
+        rpl_source::ha_flush_logs(false);
+    }
     if type_ & (REFRESH_LOG | REFRESH_BINARY_LOG) != 0 && binlog::binlog::is_open() {
         let rotated = binlog::binlog::rotate_and_purge(true);
         rotated.map_err(|(code, text)| thd.my_message(code, text))?;
