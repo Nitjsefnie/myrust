@@ -2056,3 +2056,10 @@
 1: PREPARE p FROM 'SELECT REGEXP_INSTR(s, ?, ?, ?) FROM o'	OK 0 0 0 'Statement prepared'
 1: EXECUTE p USING @f, @one, @one	('0')
 1: DROP TABLE o, q	OK 0 0 0 ''
+== TRUE in the text of a view is no position
+1: CREATE TABLE m (a INT, b INT)	OK 0 0 0 ''
+1: CREATE VIEW v1 AS SELECT a, b FROM m ORDER BY TRUE, b	OK 0 0 0 ''
+1: CREATE VIEW v2 AS SELECT COUNT(*) c FROM m GROUP BY FALSE	OK 0 0 0 ''
+1: SELECT view_definition FROM information_schema.views WHERE table_schema = 'innodb_s' AND table_name IN ('v1','v2') ORDER BY table_name	('select `innodb_s`.`m`.`a` AS `a`,`innodb_s`.`m`.`b` AS `b` from `innodb_s`.`m` order by true,`innodb_s`.`m`.`b`')('select count(0) AS `c` from `innodb_s`.`m` group by false')
+1: DROP VIEW v1, v2	OK 0 0 0 ''
+1: DROP TABLE m	OK 0 0 0 ''

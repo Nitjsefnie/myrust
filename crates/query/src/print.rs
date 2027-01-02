@@ -318,7 +318,7 @@ impl Lex {
                 p.text("?");
             } else if let Some(alias) = &order.used_alias {
                 p.identifier(alias);
-            } else if matches!(&p.items[item].kind, ItemKind::Literal(l) if matches!(l.value, item::CachedValue::Int(_)))
+            } else if matches!(&p.items[item].kind, ItemKind::Literal(l) if !l.typed && matches!(l.value, item::CachedValue::Int(_)))
             {
                 // A number would mean a column of the select list.
                 p.text("''");
