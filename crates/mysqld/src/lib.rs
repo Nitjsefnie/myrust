@@ -22,6 +22,7 @@ pub mod socket_connection;
 mod sql_bootstrap;
 pub mod sql_initialize;
 pub mod sql_parse;
+pub mod srv_session;
 mod sys;
 
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
@@ -36,6 +37,7 @@ use session::sql_plugin::PLUGINS;
 use session::sys_vars::SysVar;
 use session::sys_vars_hooks::{CORE_FILE, text_of};
 use session::system_variables::{find_definition, global_system_variables_mut};
+use session::thd_manager::CONNECTION_EVENTS_LOOP_ABORTED;
 use session::{GLOBAL, Thd, Value};
 use std::fs::File;
 use std::io::{IsTerminal, Write};
@@ -321,9 +323,10 @@ fn start_and_serve(
     server.hooks.init_grant_tables(no_acl).map_err(abort)?;
     set_persisted();
     bootstrap::process_bootstrap(server).map_err(abort)?;
-    if connection::MUST_END.load(Relaxed) {
+    if CONNECTION_EVENTS_LOOP_ABORTED.load(Relaxed) {
         return Err(Exit::SUCCESS);
     }
+    server.hooks.start_plugins(server);
     let (version, comment) = (text_of(GLOBAL.version.get()), text_of(GLOBAL.version_comment.get()));
     let (socket, port) = (text_of(GLOBAL.socket.get()), GLOBAL.port.get());
     log_err!(

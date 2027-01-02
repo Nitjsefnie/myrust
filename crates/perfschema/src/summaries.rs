@@ -232,6 +232,10 @@ fn truncate(what: What, by: By) {
             flush_users(of);
             flush_hosts(of);
             take(what, &mut GLOBAL_STATS.lock());
+            if what == What::Waits {
+                reset_socket_instances();
+                reset_socket_classes();
+            }
         }
         By::Account | By::Thread => {}
     }
@@ -239,12 +243,21 @@ fn truncate(what: What, by: By) {
 
 type Name = Option<Box<[u8]>>;
 
+/// `visit_socket_instances`: the sockets that the thread serves
+fn add_sockets(stats: &mut Stats, thread: &Arc<PfsThread>, sockets: &[Arc<PfsSocket>]) {
+    let is_own = |socket: &&Arc<PfsSocket>| socket.owner().is_some_and(|owner| Arc::ptr_eq(&owner, thread));
+    for socket in sockets.iter().filter(is_own) {
+        stats.waits.of(socket.class.index).aggregate(&socket.stat().sum_waits());
+    }
+}
+
 /// The sums of a table: who they are of, as the first columns
 fn levels(by: By) -> Vec<(Row, Stats)> {
-    let threads = threads();
+    let (threads, sockets) = (threads(), sockets());
     if by == By::Thread {
         let of = |thread: &Arc<PfsThread>| {
-            let stats = thread.events.lock().stats.clone();
+            let mut stats = thread.events.lock().stats.clone();
+            add_sockets(&mut stats, thread, &sockets);
             (vec![Value::Uint(thread.thread_internal_id)], stats)
         };
         return threads.iter().map(of).collect();
@@ -286,6 +299,7 @@ fn levels(by: By) -> Vec<(Row, Stats)> {
         let key = thread.with_account(|a| a.map(|a| key(&a.user_name, &a.host_name)));
         if let Some(stats) = key.and_then(|key| all.get_mut(&key)) {
             stats.aggregate(&thread.events.lock().stats);
+            add_sockets(stats, thread, &sockets);
         }
     }
     let row = |((user, host), stats): ((Name, Name), Stats)| {
@@ -314,6 +328,10 @@ fn rows(what: What, by: By) -> Vec<Row> {
         for class in classes.registered().filter(|class| of_class(class)) {
             let mut row = vec![text(class.name)];
             match what {
+                // What the sockets know themselves is all there is.
+                What::Waits if by == By::Global && class.class_type == ClassType::Socket => {
+                    row.extend(single(&socket_class_stat(class).sum_waits()));
+                }
                 What::Waits => row.extend(single(stats.waits.get(class.index).unwrap_or(&SingleStat::default()))),
                 What::Stages => row.extend(single(stats.stages.get(class.index).unwrap_or(&SingleStat::default()))),
                 What::Statements => {

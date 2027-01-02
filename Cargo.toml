@@ -46,6 +46,7 @@ protocol = { path = "crates/protocol" }
 query = { path = "crates/query" }
 replication = { path = "crates/replication" }
 sql = { path = "crates/sql" }
+lz4_flex = { version = "1.0.1", default-features = false, features = ["frame"] }
 ruzstd = "0.9.1"
 sha2 = "0.11"
 filesort = { path = "crates/filesort" }
@@ -53,6 +54,7 @@ temptable = { path = "crates/temptable" }
 tls = { path = "crates/tls" }
 strings = { path = "crates/strings" }
 x509 = { path = "crates/x509" }
+xplugin = { path = "crates/xplugin" }
 xxhash-rust = { version = "0.8", features = ["xxh3", "xxh64"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 

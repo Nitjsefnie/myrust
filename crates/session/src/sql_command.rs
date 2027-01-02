@@ -184,6 +184,18 @@ impl Sqlcom {
         COM_INDEX.get(self as usize).copied()
     }
 
+    /// `CF_ALLOW_PROTOCOL_PLUGIN`: a session of a plugin with a protocol of its own may run it.
+    pub fn allows_protocol_plugin(self) -> bool {
+        use Sqlcom::*;
+        let instance = matches!(self, Shutdown | AlterInstance | LockInstance | UnlockInstance);
+        let plugins = matches!(
+            self,
+            InstallPlugin | UninstallPlugin | InstallComponent | UninstallComponent
+        );
+        let policies = matches!(self, CreateMaskingPolicy | DropMaskingPolicy | ShowCreateMaskingPolicy);
+        !(instance || plugins || policies || self == ShowParseTree)
+    }
+
     /// `CF_STATUS_COMMAND`: it shows what the server knows of itself.
     pub fn is_status_command(self) -> bool {
         NAMES.get(self as usize).is_some_and(|name| name.starts_with("show_"))

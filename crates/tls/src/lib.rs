@@ -15,7 +15,9 @@ pub use certificates::{About, RsaKeys, encrypt_password};
 pub use channel::{Channel, Parameters};
 use channel::{cipher_name, version_name};
 pub use connector::connect;
-pub use init::{caching_sha2_rsa_keys, channel_of, channel_status, init, main_channel, reload, sha256_rsa_keys};
+pub use init::{
+    caching_sha2_rsa_keys, channel_of, channel_status, init, main_channel, main_parameters, reload, sha256_rsa_keys,
+};
 use protocol::{Vio, VioType};
 use rustls::{ConnectionCommon, HandshakeKind, ServerConnection, SideData, StreamOwned};
 use session::SslInfo;
@@ -130,6 +132,15 @@ where
     }
     fn shutdown_fn(&self) -> Arc<dyn Fn() + Send + Sync> {
         self.stream.sock.0.shutdown_fn()
+    }
+    fn is_connected_fn(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        self.stream.sock.0.is_connected_fn()
+    }
+    fn set_thread_owner(&self) {
+        self.stream.sock.0.set_thread_owner();
+    }
+    fn set_idle(&self, on: bool) {
+        self.stream.sock.0.set_idle(on);
     }
     fn ssl_info(&self) -> Option<(&str, &str)> {
         Some((self.version, &self.cipher))

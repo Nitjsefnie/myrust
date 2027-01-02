@@ -41,7 +41,7 @@ mod literal;
 mod param;
 mod print;
 mod protocol;
-mod regexp_engine;
+pub mod regexp_engine;
 mod resolve;
 pub mod sp_frame;
 mod types;

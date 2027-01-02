@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 pub struct PfsThread {
     /// `THREAD_ID`
     pub thread_internal_id: u64,
-    /// `PROCESSLIST_ID`, of a session
-    pub processlist_id: Option<u64>,
+    /// `PROCESSLIST_ID` of the session that it serves; 0 is none.
+    processlist_id: AtomicU64,
     pub parent_thread_internal_id: Option<u64>,
     /// `THREAD_OS_ID`
     thread_os_id: AtomicU64,
@@ -59,7 +59,7 @@ pub fn new_thread(class: &str, processlist_id: Option<u64>) -> Option<Arc<PfsThr
     let class = classes().find_thread(class);
     let thread = Arc::new(PfsThread {
         thread_internal_id: NEXT_ID.fetch_add(1, Relaxed),
-        processlist_id,
+        processlist_id: AtomicU64::new(processlist_id.unwrap_or(0)),
         parent_thread_internal_id: current_thread().map(|t| t.thread_internal_id),
         thread_os_id: AtomicU64::new(0),
         class,
@@ -106,7 +106,7 @@ pub fn find_session(processlist_id: u64) -> Option<Arc<PfsThread>> {
     let threads = THREADS.lock();
     threads
         .values()
-        .find(|t| t.processlist_id == Some(processlist_id))
+        .find(|t| t.processlist_id() == Some(processlist_id))
         .cloned()
 }
 
@@ -155,6 +155,20 @@ impl PfsThread {
     }
     pub fn thread_os_id(&self) -> u64 {
         self.thread_os_id.load(Relaxed)
+    }
+
+    pub fn processlist_id(&self) -> Option<u64> {
+        Some(self.processlist_id.load(Relaxed)).filter(|&id| id != 0)
+    }
+    /// `pfs_set_thread_id`: the thread serves one session after the other.
+    pub fn set_processlist_id(&self, id: Option<u64>) {
+        self.processlist_id.store(id.unwrap_or(0), Relaxed);
+    }
+
+    /// `pfs_set_thread_connect_attrs`: no more of them than `performance_schema_session_connect_attrs_size`
+    pub fn set_connect_attrs(&self, attributes: &[u8], cs: u32, max: i64) {
+        let max = usize::try_from(max).unwrap_or(512);
+        *self.connect_attrs.lock() = (attributes[..attributes.len().min(max)].to_vec(), cs);
     }
 
     /// `pfs_set_thread_account`: who the session is for; `setup_actors` says whether it is measured. A thread without a user is the server's own.

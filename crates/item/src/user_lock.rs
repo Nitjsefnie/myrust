@@ -106,10 +106,15 @@ pub fn get_user_lock(thd: &mut Thd, name: Vec<u8>, timeout: u32) -> Result<i64, 
                 result = Some(0);
                 break;
             }
-            table = match shared().changed.wait_timeout(table, left) {
-                Ok((guard, _)) => guard,
-                Err(e) => e.into_inner().0,
+            let (held, timeout) = match shared().changed.wait_timeout(table, left.min(Duration::from_secs(1))) {
+                Ok(woken) => woken,
+                Err(e) => e.into_inner(),
             };
+            table = held;
+            // `needs_connection_check`
+            if timeout.timed_out() && !thd.is_connected() {
+                break;
+            }
         }
         table.waiting.remove(&me);
         if result == Some(1) {

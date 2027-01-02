@@ -6,6 +6,7 @@
 
 pub use crate::status_vars_def::{COM_NAMES, GLOBAL_STATUS, GlobalStatus, SessionStatus};
 
+use crate::sql_plugin::find_plugin;
 use crate::status_vars_def::COUNTERS;
 use crate::sys_vars::{CellF64, Value};
 use crate::thd::Thd;
@@ -217,9 +218,12 @@ pub fn show_status(thd: &mut Thd, sum: Option<&SessionStatus>) -> Vec<(String, V
     let own = sum.unwrap_or(&shared.status);
     let mut rows = Vec::with_capacity(COUNTERS.len() + COM_NAMES.len());
     // A session sees the global ones too.
+    // A plugin that is switched off has none.
+    let is_mysqlx_off = find_plugin("mysqlx").is_some_and(|plugin| !plugin.is_active());
     for var in COUNTERS
         .iter()
         .filter(|v| sum.is_none() || v.scope != ShowScope::Session)
+        .filter(|v| !is_mysqlx_off || !v.name.starts_with("Mysqlx_"))
     {
         let value = match var.source {
             Source::Session(_) if var.name == "Last_query_cost" => Value::Double(own.query_cost.get()),

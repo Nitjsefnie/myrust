@@ -33,8 +33,16 @@ pub trait Vio: Send {
     fn set_read_timeout(&mut self, timeout: Option<Duration>);
     fn set_write_timeout(&mut self, timeout: Option<Duration>);
     fn vio_type(&self) -> VioType;
-    /// `vio_shutdown`, to be called from any thread: a read or write that waits then ends.
+    /// `vio_shutdown`, from any thread: a read or write that waits then ends.
     fn shutdown_fn(&self) -> Arc<dyn Fn() + Send + Sync>;
+    /// `vio_is_connected`, while nobody reads.
+    fn is_connected_fn(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        Arc::new(|| true)
+    }
+    /// `mysql_socket_set_thread_owner`
+    fn set_thread_owner(&self) {}
+    /// `MYSQL_SOCKET_SET_STATE`
+    fn set_idle(&self, _on: bool) {}
     /// The protocol version and the cipher of TLS (`Ssl_version`, `Ssl_cipher`).
     fn ssl_info(&self) -> Option<(&str, &str)> {
         None

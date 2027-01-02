@@ -7,14 +7,15 @@
 use crate::rpl_msr::{self, Running};
 use errors::*;
 use handler::ItemResult;
-use item::item_udf_func::{UdfArg, UdfFunc, register_udf};
+use item::item_udf_func::{UdfArg, UdfCall, UdfFunc, register_udf};
 use session::auth_acls::SUPER_ACL;
 use session::{Reported, Severity, Thd};
 use sql::rpl_async_conn_failover_table_operations::{self as table_operations, Source};
+use strings::my_charset_latin1;
 
 /// Why a call cannot be made
 type Checked = Result<(), &'static str>;
-type Done = Result<String, Reported>;
+type Done = Result<Option<String>, Reported>;
 
 const ADD_SOURCE: &str = "asynchronous_connection_failover_add_source";
 const DELETE_SOURCE: &str = "asynchronous_connection_failover_delete_source";
@@ -42,7 +43,12 @@ pub fn init() {
         (DELETE_MANAGED, delete_managed_init, delete_managed),
         (RESET, reset_init, reset),
     ] {
-        register_udf(UdfFunc { name, init, func });
+        register_udf(UdfFunc {
+            name,
+            init,
+            func: UdfCall::Text(func, my_charset_latin1),
+            nullable_by_arguments: false,
+        });
     }
 }
 
@@ -104,7 +110,7 @@ fn finish(thd: &mut Thd, name: &str, done: Result<(), String>, network_namespace
     if network_namespace.is_some_and(|arg| arg.length > 0) {
         thd.push_warning(Severity::Warning, ER_WARN_ASYNC_CONN_FAILOVER_NETWORK_NAMESPACE, &[]);
     }
-    Ok(format!("The UDF {name}() executed successfully."))
+    Ok(Some(format!("The UDF {name}() executed successfully.")))
 }
 
 fn add_source_init(thd: &mut Thd, args: &[UdfArg]) -> Checked {

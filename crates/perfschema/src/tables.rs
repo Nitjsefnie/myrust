@@ -85,22 +85,23 @@ fn threads(_: &mut Thd) -> Rows {
     let sessions: HashMap<u64, _> = sessions.map(|t| (t.thread_id.into(), t)).collect();
     let row = |pfs: &std::sync::Arc<psi::PfsThread>| {
         let optional = |id: Option<u64>| id.map_or(Value::Null, Value::Uint);
-        let is_foreground = pfs.processlist_id.is_some();
+        let processlist_id = pfs.processlist_id();
+        let is_foreground = processlist_id.is_some();
         let mut row = vec![
             Value::Uint(pfs.thread_internal_id),
             text(pfs.class.map_or("", |class| class.name)),
             text(if is_foreground { "FOREGROUND" } else { "BACKGROUND" }),
-            optional(pfs.processlist_id),
+            optional(processlist_id),
         ];
         let mut connection = Value::Null;
-        match pfs.processlist_id.and_then(|id| sessions.get(&id)) {
+        match processlist_id.and_then(|id| sessions.get(&id)) {
             None => row.extend([const { Value::Null }; 7]),
             Some(t) => {
                 let data = t.data();
                 let is_client = pfs.class.is_some_and(psi::ThreadClass::is_user);
                 if is_client {
                     connection = text(match data.peer_port {
-                        _ if data.ssl.is_some() => "SSL/TLS",
+                        _ if data.ssl.is_some() || data.plugin_has_tls => "SSL/TLS",
                         0 => "Socket",
                         _ => "TCP/IP",
                     });
@@ -108,7 +109,7 @@ fn threads(_: &mut Thd) -> Rows {
                 row.extend([or_null(&data.user), or_null(data.host_or_ip())]);
                 row.push(data.db.as_ref().map_or(Value::Null, text));
                 row.extend([text(t.command().name(false)), seconds(t.start_time())]);
-                row.push(t.stage().name().map_or(Value::Null, text));
+                row.push(t.state_info().map_or(Value::Null, text));
                 row.push(data.query.as_ref().map_or(Value::Null, text));
             }
         }
@@ -156,12 +157,12 @@ fn processlist(thd: &mut Thd) -> Rows {
         };
         rows.push(vec![
             Value::Uint(t.thread_id.into()),
-            or_null(&data.user),
+            text(data.user_name()),
             or_null(&host),
             data.db.as_ref().map_or(Value::Null, text),
             text(t.command().name(false)),
             seconds(t.start_time()),
-            t.stage().name().map_or(Value::Null, text),
+            t.state_info().map_or(Value::Null, text),
             data.query.as_ref().map_or(Value::Null, text),
             text("PRIMARY"),
         ]);

@@ -807,14 +807,27 @@ impl WaitLocker {
     /// `end_…_wait`: how long it took. `count` is how many waits it stands for, `number` the bytes or rows.
     #[inline]
     pub fn end(self, count: u64, number: Option<u64>) -> Option<u64> {
+        self.finish(Some(count), number)
+    }
+
+    /// The same for what has sums of its own: those of the thread stay.
+    pub(crate) fn end_uncounted(self, number: Option<u64>) -> Option<u64> {
+        self.finish(None, number)
+    }
+
+    fn finish(self, count: Option<u64>, number: Option<u64>) -> Option<u64> {
         let timer_end = self.timer_start.map(|_| timer());
         let time = self.timer_start.zip(timer_end).map(|(start, end)| end - start);
         let Some(thread) = &self.thread else {
-            crate::GLOBAL_STATS.lock().waits.of(self.class.index).add(count, time);
+            if let Some(count) = count {
+                crate::GLOBAL_STATS.lock().waits.of(self.class.index).add(count, time);
+            }
             return time;
         };
         let mut events = thread.events.lock();
-        events.stats.waits.of(self.class.index).add(count, time);
+        if let Some(count) = count {
+            events.stats.waits.of(self.class.index).add(count, time);
+        }
         if self.has_event
             && let Some(mut wait) = events.waits.pop()
         {

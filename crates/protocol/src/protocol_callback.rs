@@ -51,6 +51,10 @@ pub trait CommandCallbacks: Any + Send {
         message: &[u8],
     );
     fn handle_error(&mut self, sql_errno: u32, err_msg: &[u8], sqlstate: &[u8; 5]);
+    /// Somebody is there who gets the result.
+    fn connection_alive(&self) -> bool {
+        true
+    }
 }
 
 impl Protocol {

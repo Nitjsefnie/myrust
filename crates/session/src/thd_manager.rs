@@ -6,8 +6,11 @@
 use crate::status_vars::SessionStatus;
 use crate::thd::ThdShared;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+/// The server ends: nobody is let in any more.
+pub static CONNECTION_EVENTS_LOOP_ABORTED: AtomicBool = AtomicBool::new(false);
 
 const NUM_PARTITIONS: usize = 8;
 

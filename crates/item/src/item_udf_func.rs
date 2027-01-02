@@ -1,14 +1,14 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/item_func.cc (udf_handler, Item_func_udf_str), sql/sql_udf.cc (udf_hash).
+// Ported from MySQL 9.7.4, sql/item_func.cc (udf_handler, Item_func_udf_str, Item_func_udf_int), sql/sql_udf.cc (udf_hash).
 
 //! Loadable functions: those that parts of the server register under a name of their own.
-// shortcut: each gives a text and none comes from a shared library; add the other results with the first function that has one.
+// shortcut: each gives a text or an integer and none comes from a shared library; add the other results with the first function that has one.
 
 use crate::*;
 use handler::{FieldType, ItemResult};
 use parking_lot::RwLock;
 use session::{Reported, Thd};
-use strings::{SqlString, my_charset_latin1};
+use strings::{CharsetInfo, SqlString, my_charset_latin1};
 
 /// What the function gets of an argument (`UDF_ARGS`).
 pub struct UdfArg {
@@ -47,8 +47,20 @@ pub struct UdfFunc {
     pub name: &'static str,
     /// Looks at the arguments when the call is resolved: the message says why it cannot be made.
     pub init: fn(&mut Thd, &[UdfArg]) -> Result<(), &'static str>,
-    pub func: fn(&mut Thd, &[UdfArg]) -> Result<String, Reported>,
+    pub func: UdfCall,
+    /// `UDF_INIT::maybe_null` stays what the arguments make it; otherwise the function says that it is never NULL.
+    pub nullable_by_arguments: bool,
 }
+
+/// What the function computes, by the type of its result
+#[derive(Clone, Copy)]
+pub enum UdfCall {
+    /// A text, and the character set that it is in
+    Text(UdfText, &'static CharsetInfo),
+    Int(fn(&mut Thd, &[UdfArg]) -> Result<Option<i64>, Reported>),
+}
+
+pub type UdfText = fn(&mut Thd, &[UdfArg]) -> Result<Option<String>, Reported>;
 
 /// `udf_hash`
 static UDF_HASH: RwLock<Vec<UdfFunc>> = RwLock::new(Vec::new());
@@ -58,6 +70,11 @@ pub fn register_udf(udf: UdfFunc) {
     UDF_HASH.write().push(udf);
 }
 
+/// `udf_unregister`. A statement that has the function already can still call it.
+pub fn unregister_udf(name: &str) {
+    UDF_HASH.write().retain(|udf| udf.name != name);
+}
+
 pub fn find_udf(name: &[u8]) -> Option<UdfFunc> {
     let all = UDF_HASH.read();
     all.iter()
@@ -65,13 +82,13 @@ pub fn find_udf(name: &[u8]) -> Option<UdfFunc> {
         .copied()
 }
 
-pub fn udf_names() -> Vec<&'static str> {
-    UDF_HASH.read().iter().map(|udf| udf.name).collect()
+pub fn all_udfs() -> Vec<UdfFunc> {
+    UDF_HASH.read().clone()
 }
 
-/// `Item_func_udf_str`
+/// `Item_func_udf_str`, `Item_func_udf_int`
 #[derive(Clone)]
-pub struct ItemFuncUdfStr(pub UdfFunc);
+pub struct ItemUdfFunc(pub UdfFunc);
 
 /// `get_arguments`. `converts`: the function has asked for texts in latin1.
 fn argument(cx: &mut EvalContext, arg: ItemId, converts: bool) -> Result<UdfArg, Reported> {
@@ -99,7 +116,11 @@ fn argument(cx: &mut EvalContext, arg: ItemId, converts: bool) -> Result<UdfArg,
     Ok(UdfArg { type_, value, length })
 }
 
-impl FuncImpl for ItemFuncUdfStr {
+fn arguments(cx: &mut EvalContext, args: &[ItemId]) -> Result<Vec<UdfArg>, Reported> {
+    args.iter().map(|&arg| argument(cx, arg, true)).collect()
+}
+
+impl FuncImpl for ItemUdfFunc {
     fn func_name(&self) -> &'static str {
         self.0.name
     }
@@ -107,7 +128,10 @@ impl FuncImpl for ItemFuncUdfStr {
         Functype::Udf
     }
     fn base(&self) -> Base {
-        Base::Str
+        match self.0.func {
+            UdfCall::Text(..) => Base::Str,
+            UdfCall::Int(_) => Base::Int,
+        }
     }
     crate::func_boilerplate!();
 
@@ -126,10 +150,15 @@ impl FuncImpl for ItemFuncUdfStr {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         cx.param_type_is_default(args, FieldType::Varchar)?;
-        let length = args.iter().map(|&arg| cx.items[arg].base.max_length).max();
-        me.collation.set_collation(my_charset_latin1);
-        me.set_data_type_string_32(length.unwrap_or(0));
-        me.nullable = false;
+        me.nullable = self.0.nullable_by_arguments && args.iter().any(|&arg| cx.items[arg].base.nullable);
+        match self.0.func {
+            UdfCall::Text(_, charset) => {
+                let length = args.iter().map(|&arg| cx.items[arg].base.max_length).max();
+                me.collation.set_collation(charset);
+                me.set_data_type_string_32(length.unwrap_or(0));
+            }
+            UdfCall::Int(_) => me.set_data_type_longlong(),
+        }
         let is_unset = |items: &Items, id| matches!(&items[id].kind, ItemKind::Param(p) if p.data_type_actual() == FieldType::Invalid);
         if args
             .iter()
@@ -165,11 +194,20 @@ impl FuncImpl for ItemFuncUdfStr {
     }
 
     fn str_op(&self, cx: &mut EvalContext, _: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
-        let args = args.iter().map(|&arg| argument(cx, arg, true));
-        let args = args.collect::<Result<Vec<_>, _>>()?;
-        let text = (self.0.func)(cx.thd, &args)?;
-        out.copy_from(text.as_bytes(), my_charset_latin1);
-        Ok(Some(()))
+        let args = arguments(cx, args)?;
+        let UdfCall::Text(func, charset) = self.0.func else {
+            return Ok(None);
+        };
+        let text = func(cx.thd, &args)?;
+        Ok(text.map(|text| out.copy_from(text.as_bytes(), charset)))
+    }
+
+    fn int_op(&self, cx: &mut EvalContext, _: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        let args = arguments(cx, args)?;
+        match self.0.func {
+            UdfCall::Int(func) => func(cx.thd, &args),
+            UdfCall::Text(..) => Ok(None),
+        }
     }
 
     /// `Item_udf_func::print`

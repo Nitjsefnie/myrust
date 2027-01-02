@@ -10,21 +10,31 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-/// `root` without a password, `pw` with "Password1".
-struct TwoAccounts;
-impl ServerHooks for TwoAccounts {
+/// `root` without a password, `pw` with "Password1", and `two`, whose password nobody knows, with the second one given.
+fn install_accounts(second: Vec<u8>) {
+    let user = |name: &str, auth_string| AclUser {
+        user: name.into(),
+        host: AclHost::new(b"localhost"),
+        plugin: b"caching_sha2_password".to_vec(),
+        auth_string,
+        ..AclUser::default()
+    };
+    let mut unknown = stored_password();
+    *unknown.last_mut().unwrap() ^= 1;
+    let two = AclUser {
+        second_auth_string: second,
+        ..user("two", unknown)
+    };
+    auth::install(AclCaches {
+        users: vec![user("root", Vec::new()), user("pw", stored_password()), two],
+        ..AclCaches::default()
+    });
+}
+
+struct Accounts;
+impl ServerHooks for Accounts {
     fn init_grant_tables(&self, _: bool) -> Result<(), Logged> {
-        let user = |name: &str, auth_string| AclUser {
-            user: name.into(),
-            host: AclHost::new(b"localhost"),
-            plugin: b"caching_sha2_password".to_vec(),
-            auth_string,
-            ..AclUser::default()
-        };
-        auth::install(AclCaches {
-            users: vec![user("root", Vec::new()), user("pw", stored_password())],
-            ..AclCaches::default()
-        });
+        install_accounts(stored_password());
         Ok(())
     }
 }
@@ -113,7 +123,7 @@ fn packets_are_those_of_mysql() {
         .to_vec();
         let brought = Server {
             dispatcher: Box::new(sql::Sql),
-            hooks: Box::new(TwoAccounts),
+            hooks: Box::new(Accounts),
         };
         mysqld_main(&args, brought)
     });
@@ -162,6 +172,19 @@ fn packets_are_those_of_mysql() {
     client.write(3, b"other\0");
     let denied = b"\xff\x15\x04#28000Access denied for user 'pw'@'localhost' (using password: YES)";
     assert_eq!(client.read(), (4, denied.to_vec()));
+
+    // The second password is cached as well, and does not count any more once it is discarded.
+    let log_in = |cached: u8| {
+        let (mut client, answer) = Client::connect(&socket, "two", Some(b"Password1"), 0);
+        assert_eq!(answer, (2, vec![1, cached]));
+        if cached == 4 {
+            client.write(3, b"Password1\0");
+        }
+        client.read().1[0]
+    };
+    assert_eq!([log_in(4), log_in(3)], [0, 0]);
+    install_accounts(Vec::new());
+    assert_eq!(log_in(4), 255);
 
     kill_mysql();
     assert_eq!(server.join().unwrap(), 0);

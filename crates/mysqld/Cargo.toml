@@ -33,6 +33,7 @@ sql.workspace = true
 strings.workspace = true
 temptable.workspace = true
 tls.workspace = true
+xplugin.workspace = true
 
 [lints]
 workspace = true

@@ -6,32 +6,31 @@
 
 use crate::Server;
 use crate::auth::acl_authenticate;
-use crate::socket_connection::{MysqldSocketListener, SocketVio};
+use crate::socket_connection::MysqldSocketListener;
 use crate::sql_parse::do_command;
 use crate::sys::wait_for_signal;
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, SYSTEM_LEVEL, log_err, my_strerror, reopen_error_log};
 use errors::*;
 use protocol::mysql_com::*;
+use protocol::viosocket::SocketVio;
 use protocol::{CompressContext, CompressionAlgorithm, Net, NetErrorState, Protocol, Vio};
 use session::status_vars::GLOBAL_STATUS;
 use session::sys_vars_hooks::text_of;
-use session::thd_manager::THD_MANAGER;
+use session::thd_manager::{CONNECTION_EVENTS_LOOP_ABORTED, THD_MANAGER};
 use session::{EnumServerCommand, GLOBAL, KilledState, SecurityContext, Thd, ThdShared};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `mysqld_process_must_end_at_startup`: the statement SHUTDOWN stood in the file of `--init-file`.
-pub(crate) static MUST_END: AtomicBool = AtomicBool::new(false);
 static ABORT: OnceLock<Arc<UnixStream>> = OnceLock::new();
 
 /// `kill_mysql`: the server stops, as after SIGTERM. For the statement SHUTDOWN.
 pub fn kill_mysql() {
-    MUST_END.store(true, Relaxed);
+    CONNECTION_EVENTS_LOOP_ABORTED.store(true, Relaxed);
     sql::query_logger::use_files_only();
     if let Some(abort) = ABORT.get() {
         let _ = (&mut &**abort).write_all(b"x");
@@ -95,6 +94,7 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
     });
     log_err!(INFORMATION_LEVEL, ER_CONNECTIONS_SHUTDOWN_START);
     drop(listener);
+    server.hooks.shut_down_plugins();
     log_err!(INFORMATION_LEVEL, ER_DEPART_WITH_GRACE, THD_MANAGER.get_thd_count());
     THD_MANAGER.all_thds().iter().for_each(|thd| thd.wind_up());
     server.hooks.end_background_sessions();
@@ -110,7 +110,7 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
 
 /// `check_and_incr_conn_count`: one more than `max_connections` may come in, which has to be an administrator, and all by the
 /// admin interface.
-fn check_and_incr_conn_count(is_admin_connection: bool) -> bool {
+pub(crate) fn check_and_incr_conn_count(is_admin_connection: bool) -> bool {
     let count = &GLOBAL_STATUS.connection_count;
     if count.get() > GLOBAL.max_connections.get() && !is_admin_connection {
         return false;
@@ -125,6 +125,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
     let shared = Arc::new(ThdShared::new(thread_id));
     let (peer, is_admin_connection) = (vio.peer_addr(), vio.is_admin_connection);
     shared.data().active_vio = Some(vio.shutdown_fn());
+    shared.data().is_connected = Some(vio.is_connected_fn());
     let mut protocol = Protocol::new(Net::new(Some(Box::new(vio)), shared.clone()));
     let refuse = |protocol: &mut Protocol, code: u32, text: &[u8]| {
         let _ = protocol.net.send_error(code, text);
@@ -141,6 +142,7 @@ fn process_new_connection(vio: SocketVio, server: &Arc<Server>) {
     let own_pfs = pfs.clone();
     let run = move || {
         psi::set_thread(own_pfs.clone());
+        protocol.net.vio().iter().for_each(|vio| vio.set_thread_owner());
         // One statement that fails unforeseen ends its session, not the server.
         let done = catch_unwind(AssertUnwindSafe(|| {
             let mut thd = Thd::from_shared(own_shared.clone());
@@ -195,6 +197,7 @@ fn handle_connection(thd: &mut Thd, protocol: &mut Protocol, peer: Peer, server:
         GLOBAL_STATUS.aborted_threads.add(1);
     }
     thd.shared.data().active_vio = None;
+    thd.shared.data().is_connected = None;
     protocol.net.end();
 }
 

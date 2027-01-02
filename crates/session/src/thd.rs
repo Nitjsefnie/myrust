@@ -10,6 +10,7 @@ use crate::sql_mode::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES};
 use crate::stages::Stage;
 use crate::status_vars::SessionStatus;
 use crate::system_variables::SystemVariables;
+use crate::thd_manager::CONNECTION_EVENTS_LOOP_ABORTED;
 use binlog_event::gtid::{GtidSpecification, OwnedGtid};
 use errors::Arg;
 use std::any::{Any, TypeId};
@@ -84,6 +85,10 @@ pub struct ThdData {
     pub host: Vec<u8>,
     pub ip: Vec<u8>,
     pub peer_port: u16,
+    /// `is_a_srv_session`: a plugin has opened it.
+    pub is_srv_session: bool,
+    /// A session of a plugin whose client uses TLS, which the server itself knows nothing of.
+    pub plugin_has_tls: bool,
     /// How the packets of the connection are compressed: algorithm and level.
     pub compression: Option<(&'static str, u32)>,
     pub priv_user: Vec<u8>,
@@ -95,6 +100,8 @@ pub struct ThdData {
     pub connection_admin: bool,
     /// `active_vio`: closes the connection to the client in both directions, so that a read or write on it ends.
     pub active_vio: Option<Callback>,
+    /// Asks whether the client is still there; `None` for a session without one.
+    pub is_connected: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// `current_cond`: wakes the session where it waits; see `ThdShared::enter_cond`.
     pub current_cond: Option<Callback>,
     /// The TLS of the connection, if it has one
@@ -104,6 +111,14 @@ pub struct ThdData {
 }
 
 impl ThdData {
+    /// The name that the process list shows. Who has logged in without one has an account with a host.
+    pub fn user_name(&self) -> &[u8] {
+        match self.user.is_empty() && self.priv_host.is_empty() {
+            true => b"unauthenticated user",
+            false => &self.user,
+        }
+    }
+
     /// `host_or_ip` of its account, as far as it is known by name
     pub fn host_or_ip(&self) -> &[u8] {
         match self.priv_host == SKIP_GRANTS_HOST {
@@ -180,6 +195,16 @@ impl ThdShared {
     /// `proc_info`
     pub fn stage(&self) -> Stage {
         Stage(self.stage.load(Relaxed))
+    }
+
+    /// `thread_state_info`. Of a statement that no stage is known of, the one that takes its time
+    pub fn state_info(&self) -> Option<&'static str> {
+        let is_busy = matches!(
+            self.command(),
+            EnumServerCommand::Query | EnumServerCommand::StmtExecute
+        );
+        let executing = crate::stages::stage_executing.name();
+        self.stage().name().or(executing.filter(|_| is_busy))
     }
 
     pub fn start_time(&self) -> u64 {
@@ -344,6 +369,8 @@ pub struct Thd {
     pub is_fatal_error: bool,
     /// The client came in by the admin interface (`--admin-address`).
     pub is_admin_connection: bool,
+    /// `is_classic_protocol()`: not a session of a plugin that has a protocol of its own
+    pub is_classic_protocol: bool,
     /// `m_invoker_user`, `m_invoker_host`: who ran the statement at the source
     pub invoker: Option<[Vec<u8>; 2]>,
     /// `ROW_COUNT()`
@@ -538,6 +565,7 @@ impl Thd {
             query: None,
             is_fatal_error: false,
             is_admin_connection: false,
+            is_classic_protocol: true,
             invoker: None,
             row_count_func: 0,
             current_found_rows: 0,
@@ -823,7 +851,13 @@ impl Thd {
         Stage(self.shared.stage.swap(stage.0, Relaxed))
     }
 
-    /// Waits in a stage, as long as it is not killed. Returns whether it was.
+    /// `is_connected`: the client is still there, or there is none.
+    pub fn is_connected(&self) -> bool {
+        let asked = self.shared.data().is_connected.clone();
+        asked.is_none_or(|is_connected| is_connected())
+    }
+
+    /// Waits in a stage (`Interruptible_wait`), as long as it is not killed and the client is there. Returns whether it was killed.
     pub fn sleep_unless_killed(&mut self, stage: Stage, duration: Duration) -> bool {
         let shared = self.shared.clone();
         let wait = Arc::new((Mutex::new(()), Condvar::new()));
@@ -832,6 +866,7 @@ impl Thd {
             let _guard = waker.0.lock();
             waker.1.notify_all();
         });
+        const INTERRUPT_INTERVAL: Duration = Duration::from_secs(5);
         let before = self.enter_stage(stage);
         let end = Instant::now() + duration;
         let is_killed = || shared.killed() != KilledState::NotKilled;
@@ -841,10 +876,14 @@ impl Thd {
             if left.is_zero() {
                 break;
             }
-            guard = match wait.1.wait_timeout(guard, left) {
-                Ok((guard, _)) => guard,
-                Err(e) => e.into_inner().0,
+            let (held, timeout) = match wait.1.wait_timeout(guard, left.min(INTERRUPT_INTERVAL)) {
+                Ok(woken) => woken,
+                Err(e) => e.into_inner(),
             };
+            guard = held;
+            if timeout.timed_out() && left > INTERRUPT_INTERVAL && !self.is_connected() {
+                break;
+            }
         }
         drop(guard);
         shared.exit_cond();
@@ -997,8 +1036,12 @@ impl Thd {
         }
         match self.shared.killed() {
             KilledState::NotKilled => Ok(()),
-            KilledState::KillConnection => Err(self.my_error(errors::ER_SERVER_SHUTDOWN, &[])),
-            KilledState::KillQuery => Err(self.my_error(errors::ER_QUERY_INTERRUPTED, &[])),
+            KilledState::KillConnection if CONNECTION_EVENTS_LOOP_ABORTED.load(Relaxed) => {
+                Err(self.my_error(errors::ER_SERVER_SHUTDOWN, &[]))
+            }
+            KilledState::KillConnection | KilledState::KillQuery => {
+                Err(self.my_error(errors::ER_QUERY_INTERRUPTED, &[]))
+            }
             KilledState::KillTimeout => Err(self.my_error(errors::ER_QUERY_TIMEOUT, &[])),
         }
     }

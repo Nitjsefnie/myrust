@@ -168,6 +168,9 @@ impl Protocol {
     }
 
     pub fn connection_alive(&self) -> bool {
+        if let Some(callbacks) = &self.callbacks {
+            return callbacks.connection_alive();
+        }
         self.net.vio().is_some() && self.net.error != NetErrorState::Unusable
     }
 

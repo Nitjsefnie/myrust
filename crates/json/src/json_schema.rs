@@ -45,7 +45,7 @@ impl Report {
 
 /// A document as it was written: members keep their order, and a name may stand twice.
 #[derive(Clone, Debug)]
-enum Raw {
+pub enum Raw {
     Null,
     Bool(bool),
     Int(i64),
@@ -58,11 +58,61 @@ enum Raw {
     Broken,
 }
 
-#[derive(Default)]
 struct RawBuilder {
     open: Vec<(Raw, Box<[u8]>)>,
     done: Option<Raw>,
+    max_depth: usize,
     too_deep: bool,
+}
+
+impl Default for RawBuilder {
+    fn default() -> RawBuilder {
+        RawBuilder {
+            open: Vec::new(),
+            done: None,
+            max_depth: JSON_DOCUMENT_MAX_DEPTH,
+            too_deep: false,
+        }
+    }
+}
+
+/// `WriteString`
+fn write_string(text: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &c in text {
+        let escape = match c {
+            b'"' | b'\\' => c,
+            8 => b'b',
+            12 => b'f',
+            b'\n' => b'n',
+            b'\r' => b'r',
+            b'\t' => b't',
+            ..0x20 => {
+                out.extend_from_slice(format!("\\u{c:04X}").as_bytes());
+                continue;
+            }
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        out.extend_from_slice(&[b'\\', escape]);
+    }
+    out.push(b'"');
+}
+
+/// `internal::dtoa`, `Prettify`: a number as short as it can be, with an exponent only when it is very great or small
+fn write_double(value: f64, out: &mut Vec<u8>) {
+    let scientific = format!("{value:e}");
+    let exponent = scientific.split_once('e').and_then(|(_, e)| e.parse().ok());
+    let text = match exponent.unwrap_or(0) {
+        -6..21 => value.to_string(),
+        _ => scientific,
+    };
+    out.extend_from_slice(text.as_bytes());
+    if !text.contains(['.', 'e']) {
+        out.extend_from_slice(b".0");
+    }
 }
 
 impl RawBuilder {
@@ -78,7 +128,7 @@ impl RawBuilder {
 
     fn start(&mut self, value: Raw) -> bool {
         self.open.push((value, Box::default()));
-        self.too_deep = self.open.len() > JSON_DOCUMENT_MAX_DEPTH;
+        self.too_deep = self.open.len() > self.max_depth;
         !self.too_deep
     }
 
@@ -141,6 +191,50 @@ impl Handler for RawBuilder {
 }
 
 impl Raw {
+    /// The document of a text. Where it has more than `max_depth` levels it is broken. `None`: the text is no document.
+    pub fn parse(text: &[u8], max_depth: usize) -> Option<Raw> {
+        let builder = RawBuilder {
+            max_depth,
+            ..Default::default()
+        };
+        let (builder, result) = read(text, builder);
+        (result.is_ok() || builder.too_deep).then(|| builder.finish(result.is_ok()))
+    }
+
+    /// `rapidjson::Writer`: without spaces
+    pub fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Raw::Null | Raw::Broken => out.extend_from_slice(b"null"),
+            Raw::Bool(v) => out.extend_from_slice(v.to_string().as_bytes()),
+            Raw::Int(v) => out.extend_from_slice(v.to_string().as_bytes()),
+            Raw::Uint(v) => out.extend_from_slice(v.to_string().as_bytes()),
+            Raw::Double(v) => write_double(*v, out),
+            Raw::String(text) => write_string(text, out),
+            Raw::Array(array) => {
+                out.push(b'[');
+                for (i, value) in array.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    value.write(out);
+                }
+                out.push(b']');
+            }
+            Raw::Object(members) => {
+                out.push(b'{');
+                for (i, (key, value)) in members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    write_string(key, out);
+                    out.push(b':');
+                    value.write(out);
+                }
+                out.push(b'}');
+            }
+        }
+    }
+
     fn get(&self, key: &[u8]) -> Option<&Raw> {
         match self {
             Raw::Object(members) => members.iter().find(|m| *m.0 == *key).map(|m| &m.1),
@@ -305,8 +399,8 @@ struct Compiler<'c> {
     make_pattern: MakePattern<'c>,
 }
 
-/// `StringifyUriFragment` of one more token.
-fn append_token(pointer: &str, token: &[u8]) -> String {
+/// `StringifyUriFragment` of one more token behind a pointer, which begins with `#`.
+pub fn append_token(pointer: &str, token: &[u8]) -> String {
     let mut out = String::from(pointer);
     out.push('/');
     for &c in token {
@@ -356,7 +450,7 @@ fn pointer_tokens(reference: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(tokens)
 }
 
-fn resolve<'d>(document: &'d Raw, reference: &[u8]) -> Option<(String, &'d Raw)> {
+pub fn resolve<'d>(document: &'d Raw, reference: &[u8]) -> Option<(String, &'d Raw)> {
     let mut at = document;
     let mut pointer = String::from("#");
     for token in pointer_tokens(reference)? {
@@ -619,19 +713,32 @@ impl Validator {
         if has_unsafe_expansion(&document, &document, 0, &mut Vec::new()) {
             return Err(SchemaError::TooDeep);
         }
+        Ok(Validator::of_trusted(&document, make_pattern))
+    }
+
+    /// Of a schema that is known to end, though it refers to itself
+    pub fn of_trusted(document: &Raw, make_pattern: MakePattern) -> Validator {
         let mut compiler = Compiler {
-            document: &document,
+            document,
             schemas: vec![Schema::default()],
             known: HashMap::new(),
-            is_remote: refers_elsewhere(&document),
+            is_remote: refers_elsewhere(document),
             make_pattern,
         };
-        let root = compiler.create("#".into(), &document);
-        Ok(Validator {
+        let root = compiler.create("#".into(), document);
+        Validator {
             root,
             is_remote: compiler.is_remote,
             schemas: compiler.schemas,
-        })
+        }
+    }
+
+    /// A document that is there as a tree
+    pub fn validate_tree(&self, document: &Raw) -> Result<(), Report> {
+        match self.check(self.root, document, "#") {
+            Err(Stop::Invalid(report)) => Err(report),
+            _ => Ok(()),
+        }
     }
 
     /// `is_valid_json_schema`: `Ok(Err(report))` says what is wrong with the document.
@@ -851,4 +958,27 @@ fn check_number(s: &Schema, value: &Raw) -> Option<&'static str> {
         difference <= (q + rounded) * f64::EPSILON || difference < f64::MIN_POSITIVE
     };
     (!is_multiple).then_some("multipleOf")
+}
+
+#[test]
+fn a_tree_as_text() {
+    let written = |text: &str| {
+        let mut out = Vec::new();
+        Raw::parse(text.as_bytes(), 3).map(|tree| tree.write(&mut out))?;
+        String::from_utf8(out).ok()
+    };
+    for (text, expected) in [
+        (
+            r#" { "b" : [ 1 , -2, 1.50 ], "a":null,"b":true } "#,
+            r#"{"b":[1,-2,1.5],"a":null,"b":true}"#,
+        ),
+        (
+            r#"["\/\u0001\n\"é", 1e2, 1e20, 1e21, -0.0, 1e-7, 0.00001]"#,
+            r#"["/\u0001\n\"é",100.0,100000000000000000000.0,1e21,-0.0,1e-7,0.00001]"#,
+        ),
+        ("[[[[1]]]]", "[[[[null]]]]"),
+    ] {
+        assert_eq!(written(text).as_deref(), Some(expected), "{text}");
+    }
+    assert!(Raw::parse(b"{", 3).is_none());
 }

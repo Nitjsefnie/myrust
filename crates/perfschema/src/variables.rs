@@ -59,7 +59,7 @@ pub(crate) fn init() {
 fn sessions() -> Vec<(u64, Arc<ThdShared>)> {
     let threads = psi::threads();
     let id = |t: &Arc<ThdShared>| {
-        let thread = threads.iter().find(|p| p.processlist_id == Some(t.thread_id.into()));
+        let thread = threads.iter().find(|p| p.processlist_id() == Some(t.thread_id.into()));
         thread.map(|p| p.thread_internal_id)
     };
     let mut all: Vec<_> = THD_MANAGER
@@ -194,7 +194,7 @@ fn connect_attrs(account: Option<(Vec<u8>, Vec<u8>)>) -> Vec<Row> {
     }
     let mut rows = Vec::new();
     for thread in psi::threads() {
-        let Some(id) = thread.processlist_id else { continue };
+        let Some(id) = thread.processlist_id() else { continue };
         let is_own = |(user, host): &(Vec<u8>, Vec<u8>)| {
             let is = |name: &Option<Box<[u8]>>, own: &[u8]| name.as_deref() == Some(own);
             thread.with_account(|a| a.is_some_and(|a| is(&a.user_name, user) && is(&a.host_name, host)))

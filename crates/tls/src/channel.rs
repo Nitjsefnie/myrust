@@ -379,24 +379,39 @@ impl Parameters {
     /// With what is wrong: the channel has TLS in spite of a certificate that is not good, unless `enforces`
     /// (`tls_certificates_enforced_validation`).
     pub fn build(self, name: &'static str, enforces: bool) -> (Channel, Option<&'static str>) {
-        let is_supported = graviola::util::is_cpu_supported();
-        let is_good = !is_supported || self.has_good_certificate();
-        let context = match is_supported {
-            true if enforces && !is_good => Err(INVALID_CERTIFICATES),
-            true => self.context(),
-            false => Err(NO_PROCESSOR),
+        let is_good = !graviola::util::is_cpu_supported() || self.has_good_certificate();
+        let context = match is_good || !enforces {
+            true => self.checked_context(),
+            false => Err(INVALID_CERTIFICATES),
         };
         let error = context.as_ref().err().copied();
         let error = error.or((!is_good).then_some(INVALID_CERTIFICATES));
-        let channel = Channel {
+        (self.channel(name, context), error)
+    }
+
+    /// `new_VioSSLAcceptorFd` alone: what is wrong with a certificate that can be used is not told.
+    pub fn build_unverified(self, name: &'static str) -> (Channel, Option<&'static str>) {
+        let context = self.checked_context();
+        let error = context.as_ref().err().copied();
+        (self.channel(name, context), error)
+    }
+
+    fn checked_context(&self) -> Result<Context, &'static str> {
+        match graviola::util::is_cpu_supported() {
+            true => self.context(),
+            false => Err(NO_PROCESSOR),
+        }
+    }
+
+    fn channel(self, name: &'static str, context: Result<Context, &'static str>) -> Channel {
+        Channel {
             name,
             parameters: self,
             context: context.ok(),
             accepts: AtomicU64::new(0),
             finished_accepts: AtomicU64::new(0),
             hits: AtomicU64::new(0),
-        };
-        (channel, error)
+        }
     }
 }
 
@@ -419,7 +434,7 @@ impl Channel {
     }
 
     /// The ciphers that it takes, by OpenSSL's names
-    pub(crate) fn ciphers(&self) -> String {
+    pub fn ciphers(&self) -> String {
         self.context.as_ref().map_or(String::new(), |c| c.ciphers.clone())
     }
 

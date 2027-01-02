@@ -19,7 +19,7 @@ use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gti
 use binlog_event::gtid::GtidSpecification;
 use errors::{
     ER_CANT_DO_IMPLICIT_COMMIT_IN_TRX_WHEN_GTID_NEXT_IS_SET, ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION,
-    ER_MUST_CHANGE_PASSWORD, ER_NOT_SUPPORTED_YET,
+    ER_MUST_CHANGE_PASSWORD, ER_NOT_SUPPORTED_YET, ER_PLUGGABLE_PROTOCOL_COMMAND_NOT_SUPPORTED,
 };
 use item::UserLocks;
 use item::item_func_var::UserVars;
@@ -393,6 +393,9 @@ fn begin_statement(thd: &mut Thd, statement: &Statement, keep_conditions: bool) 
     if thd.tx_read_only && transaction::is_disallowed_in_ro_trans(statement) {
         return Err(thd.my_error(ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION, &[]));
     }
+    if !thd.is_classic_protocol && !thd.sql_command.allows_protocol_plugin() {
+        return Err(thd.my_error(ER_PLUGGABLE_PROTOCOL_COMMAND_NOT_SUPPORTED, &[]));
+    }
     transaction::begin_of_create_table(thd, statement)?;
     Ok(Some(causes_implicit_commit))
 }
@@ -650,6 +653,7 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::InstallPlugin { .. } => Sqlcom::InstallPlugin,
         Statement::UninstallPlugin { .. } => Sqlcom::UninstallPlugin,
         Statement::LockInstance => Sqlcom::LockInstance,
+        Statement::AlterInstance(_) => Sqlcom::AlterInstance,
         Statement::UnlockInstance => Sqlcom::UnlockInstance,
         Statement::Set(set) if matches!(set.list, parser::PtStartOptionValueList::Password(_)) => Sqlcom::SetPassword,
         Statement::Set(_) => Sqlcom::SetOption,

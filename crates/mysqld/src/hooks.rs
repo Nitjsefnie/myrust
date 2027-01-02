@@ -3,8 +3,10 @@
 
 //! What the crates above do while the server starts and stops. The functions stand in the order in which they are called.
 
+use crate::Server;
 use crate::sql_initialize::SystemScript;
 use error_log::Logged;
+use std::sync::Arc;
 
 /// Every function has a body that does nothing, so that each can be written when its time comes. `Err(Logged)` ends the
 /// start: the reason is in the log then.
@@ -41,6 +43,14 @@ pub trait ServerHooks: Send + Sync {
     fn init_system_views(&self) -> Result<(), Logged> {
         Ok(())
     }
+
+    /// The server is ready: plugins that have clients of their own let them in.
+    fn start_plugins(&self, server: &Arc<Server>) {
+        let _ = server;
+    }
+
+    /// The server stops, and no session has been told yet: no more clients of plugins.
+    fn shut_down_plugins(&self) {}
 
     /// The server stops, and the clients have been told: `end_slave`, `Events::stop`.
     fn end_background_sessions(&self) {}

@@ -475,6 +475,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3c60ef283d6bf3869b85affecc9245a1ea7ca0c428df9a4e201c2a8bf06d8c"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -526,6 +535,7 @@ dependencies = [
  "strings",
  "temptable",
  "tls",
+ "xplugin",
 ]
 
 [[package]]
@@ -645,8 +655,10 @@ dependencies = [
  "error_log",
  "errors",
  "handler",
+ "libc",
  "miniz_oxide",
  "mysys",
+ "psi",
  "ruzstd",
  "session",
  "strings",
@@ -1139,6 +1151,32 @@ version = "0.0.0"
 dependencies = [
  "rustls",
  "rustls-graviola",
+]
+
+[[package]]
+name = "xplugin"
+version = "0.0.0"
+dependencies = [
+ "auth",
+ "components",
+ "error_log",
+ "errors",
+ "handler",
+ "item",
+ "json",
+ "libc",
+ "lz4_flex",
+ "miniz_oxide",
+ "mysys",
+ "parking_lot",
+ "protocol",
+ "psi",
+ "ruzstd",
+ "session",
+ "sha1",
+ "sha2",
+ "strings",
+ "tls",
 ]
 
 [[package]]

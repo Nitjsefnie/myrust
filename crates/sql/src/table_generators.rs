@@ -15,6 +15,7 @@ use dd::dd_table::convert_and_print;
 use dd::dd_table_share::open_table_def;
 use errors::*;
 use handler::*;
+use item::item_json_func::ItemFuncJsonSchema;
 use item::{EvalContext, ItemId, ItemKind, Items, NoServices, OpenTables, Place, TableId, Walk};
 use parser::{GrammarSelector, ParserOptions, PartialTree, Statement};
 use query::{Lex, ParseContext, Resolver, parse_sql, parser_options};
@@ -202,6 +203,11 @@ impl Expressions {
         }
         for (name, expr) in enforced_checks(share) {
             let item = self.unpack_value_generator(thd, expr, GENERATED)?;
+            if let ItemKind::Func(func) = &self.items[item].kind
+                && let Some(valid) = func.imp.as_any().downcast_ref::<ItemFuncJsonSchema>()
+            {
+                valid.in_check_constraint.set(!valid.report);
+            }
             self.checks.push(Check {
                 name: name.to_owned(),
                 item,

@@ -59,7 +59,7 @@ fn text(option: &CellStr) -> Option<String> {
 }
 
 /// `Ssl_init_callback_server_main::read_parameters`
-fn main_parameters() -> Parameters {
+pub fn main_parameters() -> Parameters {
     Parameters {
         ca: text(&GLOBAL.ssl_ca),
         capath: text(&GLOBAL.ssl_capath),

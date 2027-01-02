@@ -13,6 +13,7 @@ pub use create::{ha_row_type, show_create, show_create_database, store_create_in
 
 use crate::sql_error;
 use crate::sql_parse::Command;
+use crate::system_tables::state::PROCESS_LIST_WIDTH;
 use crate::{rpl_source, sp, sql_trigger};
 use errors::ER_NOT_SUPPORTED_YET;
 use handler::{FieldType, HaStatType};
@@ -246,7 +247,13 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
 fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
     crate::system_tables::state::warn_processlist(thd);
-    let rows = crate::system_tables::state::processlist(thd, verbose, true);
+    thd.enter_stage(session::stages::stage_init);
+    let width = if verbose {
+        thd.variables.max_allowed_packet as usize
+    } else {
+        PROCESS_LIST_WIDTH
+    };
+    let rows = crate::system_tables::state::processlist(thd, width, true);
     let number = |name| {
         let (field, cs) = empty_string(name, 0);
         let number = SendField {
@@ -272,11 +279,7 @@ fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
         let (field, cs) = empty_string(name, chars);
         (SendField { flags: 0, ..field }, cs)
     };
-    let width = if verbose {
-        65_536
-    } else {
-        crate::system_tables::state::PROCESS_LIST_WIDTH as u32
-    };
+    let width = if verbose { 65_536 } else { PROCESS_LIST_WIDTH as u32 };
     let (id, _) = number(b"Id");
     let columns = [
         (id, strings::my_charset_bin),

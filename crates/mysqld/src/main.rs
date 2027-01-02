@@ -9,8 +9,10 @@ use errors::{
 use ha_innodb::InnobaseHton;
 
 use mysqld::sql_initialize::SystemScript;
-use mysqld::{Server, ServerHooks, mysqld_main};
-use session::GLOBAL;
+use mysqld::{Server, ServerHooks, mysqld_main, srv_session};
+use protocol::{ComData, CommandCallbacks};
+use session::sql_plugin::find_plugin;
+use session::{EnumServerCommand, GLOBAL, Thd};
 use sql::handler::ha_initialize_handlerton;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -35,6 +37,29 @@ impl Hooks {
         {
             innodb_failed(e);
         }
+    }
+}
+
+/// The sessions of the X plugin
+struct PluginSessions(Arc<Server>);
+
+impl xplugin::SessionService for PluginSessions {
+    fn open(&self, client_port: u16) -> Result<Thd, (u32, Vec<u8>)> {
+        srv_session::open(client_port)
+    }
+
+    fn run_command(
+        &self,
+        thd: &mut Thd,
+        command: EnumServerCommand,
+        data: ComData<'_>,
+        callbacks: Box<dyn CommandCallbacks>,
+    ) -> (bool, Box<dyn CommandCallbacks>) {
+        srv_session::execute_command(&self.0, thd, command, data, callbacks)
+    }
+
+    fn close(&self, thd: Thd) {
+        srv_session::close(&self.0, thd);
     }
 }
 
@@ -88,7 +113,11 @@ impl ServerHooks for Hooks {
             "tls_channel_status",
             perfschema::StateTable::readonly(tls_channel_status),
         );
-        sql::rpl_source::init_gtid_state(initialize)
+        sql::rpl_source::init_gtid_state(initialize)?;
+        if !initialize && find_plugin("mysqlx").is_some_and(|plugin| plugin.is_active()) {
+            xplugin::prepare();
+        }
+        Ok(())
     }
 
     fn init_system_views(&self) -> Result<(), Logged> {
@@ -125,9 +154,18 @@ impl ServerHooks for Hooks {
         Ok(())
     }
 
+    fn start_plugins(&self, server: &Arc<Server>) {
+        xplugin::start(Box::new(PluginSessions(server.clone())));
+    }
+
+    fn shut_down_plugins(&self) {
+        xplugin::shut_down();
+    }
+
     fn end_background_sessions(&self) {
         sql::events::deinit();
         replication::end_slave();
+        xplugin::stop();
     }
 
     fn script(&self, script: SystemScript) -> &'static [u8] {
@@ -150,6 +188,7 @@ fn tls_channel_status(_: &mut session::Thd) -> Result<Vec<perfschema::Row>, sess
 fn main() {
     let _ = sql::sql_reload::RELOAD_TLS.set(tls::reload);
     components::init();
+    components::register(&xplugin::COMPONENT);
     let _ = components::SET_OPTION.set(mysqld::my_getopt::set_option);
     let _ = sql::sql_reload::KILL_MYSQL.set(mysqld::connection::kill_mysql);
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();

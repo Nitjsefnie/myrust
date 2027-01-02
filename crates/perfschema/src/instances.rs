@@ -1,8 +1,8 @@
 // Copyright (c) 2010, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, storage/perfschema/table_{os_global_by_type,table_handles,tiws_by_table,tiws_by_index_usage,tlws_by_table}.cc,
-// table_mems_*.cc, table_performance_timers.cc.
+// table_mems_*.cc, table_performance_timers.cc, table_socket_*.cc.
 
-//! The tables of `performance_schema` about the tables that are in use, and about memory.
+//! The tables of `performance_schema` about the tables and sockets that are in use, and about memory.
 
 use crate::summaries::single;
 use crate::{Row, StateTable, Value, register, text};
@@ -34,7 +34,29 @@ pub(crate) fn init() {
         fn(&mut Thd) -> Rows,
         Option<fn(&mut Thd) -> Result<(), Reported>>,
     );
-    let tables: [Table; 11] = [
+    let tables: [Table; 14] = [
+        (
+            "socket_instances",
+            |_| Ok(sockets().iter().map(socket_row).collect()),
+            None,
+        ),
+        (
+            "socket_summary_by_instance",
+            |_| Ok(sockets().iter().map(socket_summary).collect()),
+            Some(|_| {
+                reset_socket_instances();
+                Ok(())
+            }),
+        ),
+        (
+            "socket_summary_by_event_name",
+            |_| Ok(sockets_by_event_name()),
+            Some(|_| {
+                reset_socket_instances();
+                reset_socket_classes();
+                Ok(())
+            }),
+        ),
         ("objects_summary_global_by_type", objects, Some(forget_all)),
         ("table_io_waits_summary_by_table", io_by_table, Some(forget_io)),
         ("table_io_waits_summary_by_index_usage", io_by_index, Some(forget_io)),
@@ -83,6 +105,50 @@ pub(crate) fn init() {
             },
         );
     }
+}
+
+fn socket_row(socket: &Arc<PfsSocket>) -> Row {
+    let (ip, port) = socket
+        .address
+        .map_or((String::new(), 0), |a| (a.ip().to_string(), a.port()));
+    let is_idle = socket.is_idle.load(Relaxed);
+    vec![
+        text(socket.class.name),
+        Value::Uint(socket.instance),
+        socket
+            .owner()
+            .map_or(Value::Null, |thread| Value::Uint(thread.thread_internal_id)),
+        Value::Int(socket.fd.into()),
+        text(ip),
+        Value::Uint(port.into()),
+        text(if is_idle { "IDLE" } else { "ACTIVE" }),
+    ]
+}
+
+fn socket_summary(socket: &Arc<PfsSocket>) -> Row {
+    let mut row = vec![text(socket.class.name), Value::Uint(socket.instance)];
+    row.extend(socket_io(&socket.stat()));
+    row
+}
+
+fn sockets_by_event_name() -> Vec<Row> {
+    let row = |class: &InstrClass| {
+        let mut row = vec![text(class.name)];
+        row.extend(socket_io(&socket_class_stat(class)));
+        row
+    };
+    let all = classes().of_type(ClassType::Socket).iter();
+    all.filter(|class| class.is_registered()).map(row).collect()
+}
+
+/// COUNT_STAR to MAX_TIMER_MISC
+fn socket_io(stat: &IoStat) -> Row {
+    let mut row = single(&stat.sum_waits()).to_vec();
+    for (sum, has_bytes) in [(&stat.read, true), (&stat.write, true), (&stat.misc, false)] {
+        row.extend(single(&sum.waits));
+        row.extend(has_bytes.then_some(Value::Uint(sum.bytes)));
+    }
+    row
 }
 
 fn for_all_stats(change: fn(&mut TableStat)) {

@@ -1481,11 +1481,20 @@ fn nothing_to_do(_: &mut Thd, _: &SetVar, _: VarType) -> Updated {
     Ok(())
 }
 
+/// `fix_net_read_timeout`, `fix_net_write_timeout`, `fix_net_retry_count`: the connection reads the values before each command.
+fn fix_net_option(thd: &mut Thd, _: &SetVar, kind: VarType) -> Result<(), Reported> {
+    if matches!(kind, VarType::Default | VarType::Session) && !thd.is_classic_protocol {
+        return Err(thd.my_error(ER_PLUGGABLE_PROTOCOL_COMMAND_NOT_SUPPORTED, &[]));
+    }
+    Ok(())
+}
+
 fn builtin_update(name: &str) -> Option<UpdateFn> {
     Some(match name {
         "admin_tls_configured" => admin_tls_configured,
         "fix_sql_mode" => fix_sql_mode,
         "fix_autocommit" => fix_autocommit,
+        "fix_net_read_timeout" | "fix_net_write_timeout" | "fix_net_retry_count" => fix_net_option,
         "fix_max_join_size" => fix_max_join_size,
         "fix_sql_log_bin_after_update" => fix_sql_log_bin_after_update,
         "update_cached_long_query_time" => update_cached_long_query_time,

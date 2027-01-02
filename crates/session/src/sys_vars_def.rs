@@ -455,13 +455,13 @@ sys_vars! {
         ndbinfo_show_hidden: Bool() = false, P.plugin("ndbinfo").cmd(ReqArg),
             "Control if tables should be visible or not";
         mysqlx_wait_timeout: Uint(1, 2147483, 1) = 28800,
-            P.plugin("mysqlx").cmd(OptArg),
+            P.plugin("mysqlx").cmd(OptArg).update("mysqlx_timeout"),
             "Number or seconds that X Plugin must wait for activity on noninteractive connection";
         mysqlx_read_timeout: Uint(1, 2147483, 1) = 30,
-            P.plugin("mysqlx").cmd(OptArg),
+            P.plugin("mysqlx").cmd(OptArg).update("mysqlx_timeout"),
             "Number or seconds that X Plugin must wait for blocking read operation to complete";
         mysqlx_write_timeout: Uint(1, 2147483, 1) = 60,
-            P.plugin("mysqlx").cmd(OptArg),
+            P.plugin("mysqlx").cmd(OptArg).update("mysqlx_timeout"),
             "Number or seconds that X Plugin must wait for blocking write operation to complete";
         collation_server: Collation() = UTF8MB4_0900_AI_CI, P.binlog().check("check_collation_not_null"),
             "The server default collation";
@@ -1980,9 +1980,9 @@ sys_vars! {
         mysqlx_max_connections: Int(1, 65535, 1) = 100, P.plugin("mysqlx").cmd(OptArg),
             "Maximum number of concurrent X protocol connections. Actual number of connections is also affected by \
             the general max_connections.";
-        mysqlx_min_worker_threads: Uint(1, 100, 1) = 2, P.plugin("mysqlx").cmd(OptArg),
+        mysqlx_min_worker_threads: Uint(1, 100, 1) = 2, P.plugin("mysqlx").cmd(OptArg).update("mysqlx_worker_threads"),
             "Minimal number of worker threads.";
-        mysqlx_idle_worker_thread_timeout: Uint(0, 60 * 60, 1) = 60, P.plugin("mysqlx").cmd(OptArg),
+        mysqlx_idle_worker_thread_timeout: Uint(0, 60 * 60, 1) = 60, P.plugin("mysqlx").cmd(OptArg).update("mysqlx_worker_threads"),
             "Time after which an idle worker thread is terminated (in seconds).";
         mysqlx_max_allowed_packet: Uint(512, 1024 * 1024 * 1024, 1) = 64 * 1024 * 1024, P.plugin("mysqlx").cmd(OptArg),
             "Size of largest message that client is going to handle.";

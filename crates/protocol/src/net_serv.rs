@@ -94,6 +94,12 @@ impl Net {
         self.vio.as_deref()
     }
 
+    pub fn set_idle(&self, on: bool) {
+        if let Some(vio) = &self.vio {
+            vio.set_idle(on);
+        }
+    }
+
     /// `end_net`: closes the connection. What is written afterwards is dropped.
     pub fn end(&mut self) -> Option<Box<dyn Vio>> {
         self.vio.take()

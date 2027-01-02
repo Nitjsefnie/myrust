@@ -541,6 +541,7 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
         }
     }
     let is_privileged = is_privileged_user(thd);
+    let mut audit_users = Vec::new();
     let made_up = with_grant_tables(thd, |thd, tables, acl| {
         check_system_user_privilege(thd, acl, &ids)?;
         let (mut wrong, mut made_up) = (Vec::new(), Vec::new());
@@ -579,6 +580,9 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
             }
             change.discard_password &= !old.second_auth_string.is_empty();
             let id = old.id();
+            if change.auth.is_some() {
+                audit_users.push(id.clone());
+            }
             if change.other_plugin {
                 let key = [(0, &id.host[..]), (1, &id.user)];
                 delete_rows_of(thd, tables.get(AclTable::PasswordHistory), &key)?;
@@ -604,7 +608,8 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
         }
         Ok(made_up)
     })?;
-    ids.iter()
+    audit_users
+        .iter()
         .for_each(|id| plugins::forget_password(Some((&id.user, &id.host))));
     Ok(made_up)
 }
@@ -700,7 +705,9 @@ pub fn rename_user(thd: &mut Thd, pairs: &[(LexUser, LexUser)]) -> Result<MadeUp
         }
         Ok(())
     })?;
-    plugins::forget_password(None);
+    pairs
+        .iter()
+        .for_each(|(from, _)| plugins::forget_password(Some((&from.user, &from.host))));
     Ok(Vec::new())
 }
 

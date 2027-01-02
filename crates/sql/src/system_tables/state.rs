@@ -9,6 +9,7 @@ use crate::sql_base::{OpenedTable, close_table, open_table};
 use crate::sql_show::create::{current_timestamp, has_generated_invisible_primary_key, print_default_clause};
 use crate::table::TableName;
 use handler::*;
+use item::item_udf_func::{UdfCall, UdfFunc, all_udfs};
 use perfschema::{Row, StateTable, Value, register, text};
 use session::auth_acls::COL_ACLS;
 use session::sql_plugin::LoadOption;
@@ -28,7 +29,7 @@ pub fn init() {
         ("ENGINES", |thd| Ok(engines(thd))),
         ("PROCESSLIST", |thd| {
             warn_processlist(thd);
-            Ok(processlist(thd, false, false))
+            Ok(processlist(thd, PROCESS_LIST_INFO_WIDTH, false))
         }),
         ("PLUGINS", |_| Ok(plugins())),
         ("OPEN_TABLES", |thd| Ok(open_tables(thd))),
@@ -42,8 +43,15 @@ pub fn init() {
 
 /// `table_user_defined_functions`
 fn user_defined_functions() -> Vec<Row> {
-    let row = |name| vec![text(name), text("char"), text("function"), Value::Null, Value::Int(1)];
-    item::item_udf_func::udf_names().into_iter().map(row).collect()
+    let row = |udf: UdfFunc| {
+        let return_type = match udf.func {
+            UdfCall::Text(..) => "char",
+            UdfCall::Int(_) => "integer",
+        };
+        let type_ = text("function");
+        vec![text(udf.name), text(return_type), type_, Value::Null, Value::Int(1)]
+    };
+    all_udfs().into_iter().map(row).collect()
 }
 
 fn privileges(thd: &Thd, table: &str) -> Vec<Row> {
@@ -55,7 +63,7 @@ fn metadata_locks() -> Vec<Row> {
     use crate::mdl::{MdlDuration, MdlType as T, Namespace as N, metadata_locks};
     let threads = psi::threads();
     let row = |(key, type_, granted, session, duration): (crate::mdl::MdlKey, T, bool, u32, MdlDuration)| {
-        let owner = threads.iter().find(|t| t.processlist_id == Some(session.into()));
+        let owner = threads.iter().find(|t| t.processlist_id() == Some(session.into()));
         let (kind, with_schema) = match key.namespace {
             N::Global => ("GLOBAL", false),
             N::BackupLock => ("BACKUP LOCK", false),
@@ -304,8 +312,8 @@ pub fn warn_processlist(thd: &mut Thd) {
     thd.push_warning(Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, &args);
 }
 
-/// `fill_schema_processlist`, and `mysqld_list_processes` with `is_show`. `Info` of all of a statement, or of its first 100 characters.
-pub fn processlist(thd: &Thd, full: bool, is_show: bool) -> Vec<Row> {
+/// `fill_schema_processlist`, and `mysqld_list_processes` with `is_show`. `width`: how much of a statement is shown
+pub fn processlist(thd: &Thd, width: usize, is_show: bool) -> Vec<Row> {
     let now = session::my_micro_time() / 1_000_000;
     let ctx = &thd.security_ctx;
     let sees_all = ctx.check_access(session::auth_acls::PROCESS_ACL);
@@ -327,14 +335,18 @@ pub fn processlist(thd: &Thd, full: bool, is_show: bool) -> Vec<Row> {
             _ => data.host_or_ip().to_vec(),
         };
         let start = thread.start_time() / 1_000_000;
-        let info = data.query.as_ref().map(|query| match full {
-            true => query.to_vec(),
-            false => query[..query.len().min(PROCESS_LIST_WIDTH)].to_vec(),
-        });
-        let state = thread.stage().name();
+        let mut info = data.query.as_ref().map(|query| query.to_vec());
+        if data.is_srv_session {
+            info = Some(match info {
+                Some(query) if !query.is_empty() => [b"PLUGIN: ", &query[..]].concat(),
+                _ => b"PLUGIN".into(),
+            });
+        }
+        info.iter_mut().for_each(|info| info.truncate(width));
+        let state = thread.state_info();
         rows.push(vec![
             Value::Uint(thread.thread_id.into()),
-            text(&data.user),
+            text(data.user_name()),
             text(host),
             data.db.as_ref().map_or(Value::Null, text),
             text(match thread.killed() {
@@ -349,9 +361,7 @@ pub fn processlist(thd: &Thd, full: bool, is_show: bool) -> Vec<Row> {
             if command == EnumServerCommand::Sleep {
                 text("")
             } else {
-                // `stage_init`: what the session that asks is in
-                let own = (thread.thread_id == thd.shared.thread_id).then_some("init");
-                state.or(own).map_or(Value::Null, text)
+                state.map_or(Value::Null, text)
             },
             info.map_or(Value::Null, Value::Text),
         ]);
@@ -359,8 +369,8 @@ pub fn processlist(thd: &Thd, full: bool, is_show: bool) -> Vec<Row> {
     rows
 }
 
-/// `PROCESS_LIST_WIDTH`
 pub const PROCESS_LIST_WIDTH: usize = 100;
+pub const PROCESS_LIST_INFO_WIDTH: usize = 65535;
 
 /// `fill_plugins`
 fn plugins() -> Vec<Row> {

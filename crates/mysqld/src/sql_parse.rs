@@ -31,7 +31,9 @@ pub fn do_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server) -> bo
     protocol.net.set_read_timeout(thd.variables.wait_timeout);
     protocol.net.new_transaction();
     thd.shared.server_idle.store(true, Relaxed);
+    protocol.net.set_idle(true);
     let packet = protocol.net.read();
+    protocol.net.set_idle(false);
     thd.shared.server_idle.store(false, Relaxed);
     let packet = match packet {
         Ok(packet) => packet,
@@ -68,7 +70,13 @@ fn count_com(thd: &Thd, index: usize) {
 }
 
 /// `dispatch_command`. Returns `true` when the connection has to end.
-fn dispatch_command(thd: &mut Thd, protocol: &mut Protocol, server: &Server, command: Com, data: ComData<'_>) -> bool {
+pub(crate) fn dispatch_command(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    server: &Server,
+    command: Com,
+    data: ComData<'_>,
+) -> bool {
     let sql = &server.dispatcher;
     thd.shared.set_command(command);
     thd.start_statement_psi(session::com_class(command), None);

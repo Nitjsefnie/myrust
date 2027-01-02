@@ -427,7 +427,7 @@ impl Handshake<'_> {
             return Err(self.unknown_command());
         };
         if let Some(charset) = p.u16() {
-            self.thd_init_client_charset(charset)?;
+            thd_init_client_charset(self.thd, charset)?;
         }
         self.user = Some(self.user_in_utf8(user));
         self.db = db[..db.len().min(NAME_LEN)].to_vec();
@@ -546,7 +546,11 @@ impl Handshake<'_> {
             return Err(denied);
         };
         let key = account.map(|a| hash_key(&a.user, a.host.name()));
-        let stored = key.as_ref().map_or([None; 2], |key| cached(key));
+        let mut stored = key.as_ref().map_or([None; 2], |key| cached(key));
+        // `check_second`: a discarded password stays in the cache.
+        if account.is_none_or(|a| a.second_auth_string.is_empty()) {
+            stored[1] = None;
+        }
         if stored.iter().flatten().any(|s| validate_scramble(&reply, s, scramble)) {
             return self.write(&[1, FAST_AUTH_SUCCESS]);
         }
@@ -626,7 +630,7 @@ impl Handshake<'_> {
         let Some((charset, reply, plugin, level)) = self.take_apart(packet) else {
             return Err(self.handshake_error());
         };
-        self.thd_init_client_charset(charset)?;
+        thd_init_client_charset(self.thd, charset)?;
         self.user = self.user.take().map(|user| self.user_in_utf8(&user));
         self.pick_compression(level)?;
         if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
@@ -713,9 +717,8 @@ impl Handshake<'_> {
     fn set_connection_attributes(&mut self, attributes: &[u8]) {
         self.thd.connection_attributes = attributes.to_vec();
         if let Some(thread) = psi::current_thread() {
-            let max = usize::try_from(GLOBAL.performance_schema_session_connect_attrs_size.get()).unwrap_or(512);
-            let attributes = attributes[..attributes.len().min(max)].to_vec();
-            *thread.connect_attrs.lock() = (attributes, self.thd.variables.character_set_client.0.into());
+            let max = GLOBAL.performance_schema_session_connect_attrs_size.get();
+            thread.set_connect_attrs(attributes, self.thd.variables.character_set_client.0.into(), max);
         }
     }
 
@@ -738,29 +741,29 @@ impl Handshake<'_> {
         }
         Ok(())
     }
+}
 
-    /// `thd_init_client_charset`
-    fn thd_init_client_charset(&mut self, number: u16) -> Result<(), Failed> {
-        let vars = global_system_variables();
-        let (client, connection, results) = (
-            vars.character_set_client,
-            vars.collation_connection,
-            vars.character_set_results,
-        );
-        drop(vars);
-        let given = CollationId(number);
-        let own = given.get().is_none() || given == client;
-        let used = if own { client } else { given };
-        if let Some(cs) = used.get()
-            && cs.mbminlen != 1
-        {
-            let args = ["character_set_client".into(), cs.csname.into()];
-            return Err(self.thd.my_error(ER_WRONG_VALUE_FOR_VAR, &args).into());
-        }
-        let vars = &mut self.thd.variables;
-        vars.character_set_client = used;
-        vars.collation_connection = if own { connection } else { given };
-        vars.character_set_results = if own { results } else { given };
-        Ok(())
+/// `thd_init_client_charset`
+pub(crate) fn thd_init_client_charset(thd: &mut Thd, number: u16) -> Result<(), Reported> {
+    let vars = global_system_variables();
+    let (client, connection, results) = (
+        vars.character_set_client,
+        vars.collation_connection,
+        vars.character_set_results,
+    );
+    drop(vars);
+    let given = CollationId(number);
+    let own = given.get().is_none() || given == client;
+    let used = if own { client } else { given };
+    if let Some(cs) = used.get()
+        && cs.mbminlen != 1
+    {
+        let args = ["character_set_client".into(), cs.csname.into()];
+        return Err(thd.my_error(ER_WRONG_VALUE_FOR_VAR, &args));
     }
+    let vars = &mut thd.variables;
+    vars.character_set_client = used;
+    vars.collation_connection = if own { connection } else { given };
+    vars.character_set_results = if own { results } else { given };
+    Ok(())
 }

@@ -19,6 +19,7 @@ use crate::{sql_select, sql_table};
 use ::auth::check_table_access;
 use dd::DictionaryClient;
 use dd::sdi::MYSQL_VERSION_ID;
+use error_log::{ERROR_LEVEL, log_err};
 use errors::*;
 use handler::{HA_CAN_REPAIR, HA_OPEN_FOR_REPAIR, HaAdmin, HaContext, HaCreateInfo, Handler, Table, TmpTableType};
 use parser::{
@@ -594,8 +595,13 @@ impl Admin<'_> {
             self.end_transaction(done);
         }
         // The warnings about the options of the table stay.
-        if let Some(text) = self.thd.da().error().map(|e| e.message_text.clone()) {
-            self.row("error", &text)?;
+        if let Some(error) = self.thd.da().error() {
+            let (code, text) = (error.mysql_errno, error.message_text.clone());
+            if self.protocol.connection_alive() {
+                self.row("error", &text)?;
+            } else {
+                log_err!(ERROR_LEVEL, ER_ERROR_INFO_FROM_DA, code, &text);
+            }
             self.thd.da().reset_conditions();
         }
         self.thd.da().reset_status();

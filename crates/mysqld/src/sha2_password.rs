@@ -5,7 +5,7 @@
 //! `sha256_password`. And those that an account has proved once, in memory.
 
 use crate::crypt_genhash::{CRYPT_SALT_LENGTH, my_crypt_genhash, sha256};
-use auth::plugins::{Plugin, register, set_forget_password};
+use auth::plugins::{Plugin, add_forget_password, register};
 use error_log::{WARNING_LEVEL, log_plugin_message};
 use errors::{ER_SERVER_WARN_DEPRECATED, ER_UNKNOWN_ERROR};
 use mysys::base64::base64_encode;
@@ -235,7 +235,7 @@ static SHA256_PASSWORD_PLUGIN: Plugin = Plugin {
 pub fn init() {
     register(&CACHING_SHA2_PASSWORD);
     register(&SHA256_PASSWORD_PLUGIN);
-    set_forget_password(forget_password);
+    add_forget_password(forget_password);
 }
 
 #[cfg(test)]
