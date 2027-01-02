@@ -432,6 +432,7 @@ impl Prepare<'_> {
             expr,
             stored: false,
             base_columns: Bitmap::new(0),
+            named_columns: Bitmap::new(0),
         }));
         // Those columns stand last, in the order of their names.
         let before = |c: &CreateField| {

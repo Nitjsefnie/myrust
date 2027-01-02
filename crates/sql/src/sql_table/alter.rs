@@ -466,6 +466,7 @@ impl Alter<'_> {
                     self.alter_info
                         .generators
                         .push((name.clone(), item, Source::DefaultExpression));
+                        named_columns: Bitmap::new(0),
                 }
                 if field.gcol_info.is_some() {
                     let args = ["DEFAULT".into(), "generated column".into()];

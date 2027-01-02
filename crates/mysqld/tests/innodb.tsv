@@ -2826,3 +2826,17 @@
 1: SELECT id FROM whole WHERE w = 3 ORDER BY id	('896')('899')
 1: SELECT id, st FROM whole WHERE st IN (1, 2) ORDER BY st DESC, id DESC LIMIT 2	('899','2')('896','2')
 1: DROP TABLE portions, whole	OK 0 0 0 ''
+== virtual columns over virtual columns
+1: CREATE TABLE steps (a INT, b INT, c CHAR(1), g INT AS (a + b) VIRTUAL, h INT AS (a * 2) VIRTUAL, gh INT AS (g + h) VIRTUAL, st INT AS (gh + 1) STORED, g4 INT AS (gh + st) VIRTUAL)	OK 0 0 0 ''
+1: INSERT INTO steps (a, b, c) VALUES (1, 2, 'x'), (3, 4, 'y')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT gh, c FROM steps	('5','x')('13','y')
+1: SELECT c FROM steps WHERE gh > 5	('y')
+1: SELECT SUM(g4) FROM steps	('38')
+1: SELECT gh FROM steps GROUP BY a, b	('5')('13')
+1: SELECT gh FROM steps GROUP BY g	1055 'Expression #1 of SELECT list is not in GROUP BY clause and contains nonaggregated column 'innodb_s.steps.gh' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by'
+1: SELECT g4 FROM steps GROUP BY gh	('11')('27')
+1: UPDATE steps SET a = 10 WHERE gh = 5	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT st, g4 FROM steps	('33','65')('14','27')
+1: ALTER TABLE steps ADD KEY (gh)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT gh, c FROM steps FORCE INDEX (gh) WHERE gh > 1	('13','y')('32','x')
+1: DROP TABLE steps	OK 0 0 0 ''

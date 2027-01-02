@@ -154,6 +154,7 @@ fn column_definition<'a>(
             expr: expr.to_vec(),
             stored,
             base_columns: Bitmap::new(0),
+            named_columns: Bitmap::new(0),
         }))
     };
     let has_expression = field.auto_flags & GENERATED_FROM_EXPRESSION != 0;

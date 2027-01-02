@@ -597,6 +597,7 @@ impl AlterInfo {
                     base_columns: Bitmap::new(0),
                 })))
             }
+                    named_columns: Bitmap::new(0),
         };
         for (item, source) in [
             (generated.map(|g| g.0), Source::GeneratedColumn),

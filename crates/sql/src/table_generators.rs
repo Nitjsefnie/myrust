@@ -74,16 +74,24 @@ pub fn set_base_columns(thd: &mut Thd, share: TableShare) -> Result<TableShare, 
         .generated
         .iter()
         .chain(&expressions.defaults)
-        .map(|&(column, item)| (column, expressions.base_columns(item), expressions.print(thd, item)))
+        .map(|&(column, item)| {
+            (
+                column,
+                expressions.named_columns(item),
+                expressions.base_columns(item),
+                expressions.print(thd, item),
+            )
+        })
         .collect();
     drop(expressions);
     let mut share = Arc::try_unwrap(shared).unwrap_or_else(|shared| TableShare::clone(&shared));
-    for (column, base_columns, text) in columns {
+    for (column, named_columns, base_columns, text) in columns {
         let field = &mut share.fields[column as usize];
         for generator in [&mut field.gcol_info, &mut field.default_val_expr]
             .into_iter()
             .flatten()
         {
+            generator.named_columns = named_columns.clone();
             generator.base_columns = base_columns.clone();
             generator.expr.clone_from(&text);
         }
@@ -112,7 +120,9 @@ pub fn print_resolved(thd: &mut Thd, share: &Arc<TableShare>, def: &mut dd::Tabl
     let mut expressions = Expressions::empty(share);
     for check in &mut def.check_constraints {
         thd.push_internal_handler(Box::new(WarningsStand));
-        let item = with_parse_mode(thd, |thd| expressions.unpack_value_generator(thd, &check.check_clause));
+        let item = with_parse_mode(thd, |thd| {
+            expressions.unpack_value_generator(thd, &check.check_clause, GENERATED)
+        });
         thd.pop_internal_handler();
         let item = item?;
         check.check_clause = expressions.print(thd, item);
@@ -152,6 +162,9 @@ pub fn unpack_table(thd: &mut Thd, def: &Arc<dyn std::any::Any + Send + Sync>) -
     Ok(table)
 }
 
+/// What an error calls the place of a name, but for defaults
+const GENERATED: &str = "generated column function";
+
 impl Expressions {
     fn empty(share: &Arc<TableShare>) -> Expressions {
         Expressions {
@@ -179,16 +192,16 @@ impl Expressions {
     fn unpack(&mut self, thd: &mut Thd, share: &TableShare) -> Result<(), Reported> {
         for field in &share.fields {
             if let Some(generator) = &field.gcol_info {
-                let item = self.unpack_value_generator(thd, &generator.expr)?;
+                let item = self.unpack_value_generator(thd, &generator.expr, GENERATED)?;
                 self.generated.push((field.field_index, item));
             }
             if let Some(generator) = &field.default_val_expr {
-                let item = self.unpack_value_generator(thd, &generator.expr)?;
+                let item = self.unpack_value_generator(thd, &generator.expr, "default value expression")?;
                 self.defaults.push((field.field_index, item));
             }
         }
         for (name, expr) in enforced_checks(share) {
-            let item = self.unpack_value_generator(thd, expr)?;
+            let item = self.unpack_value_generator(thd, expr, GENERATED)?;
             self.checks.push(Check {
                 name: name.to_owned(),
                 item,
@@ -199,7 +212,7 @@ impl Expressions {
     }
 
     /// `unpack_value_generator`, `fix_value_generator_fields`
-    fn unpack_value_generator(&mut self, thd: &mut Thd, expr: &[u8]) -> Result<ItemId, Reported> {
+    fn unpack_value_generator(&mut self, thd: &mut Thd, expr: &[u8], place: &str) -> Result<ItemId, Reported> {
         let text = [b"parse_gcol_expr (", expr, b")"].concat();
         let options = ParserOptions {
             selector: GrammarSelector::GeneratedColumn,
@@ -232,7 +245,7 @@ impl Expressions {
         for (id, name) in names {
             let fields = &r.tables[TABLE].share.fields;
             let Some(number) = fields.iter().position(|f| same_ident(&f.field_name, &name)) else {
-                let args = [(&name).into(), "generated column function".into()];
+                let args = [(&name).into(), place.into()];
                 return Err(r.thd.my_error(ER_BAD_FIELD_ERROR, &args));
             };
             r.items.set_field(id, TABLE, &r.tables[TABLE], number as u16);
@@ -241,7 +254,30 @@ impl Expressions {
         Ok(item)
     }
 
+    /// `register_base_columns`: the columns that an expression reads, and those that its virtual columns are computed from.
     fn base_columns(&self, item: ItemId) -> Bitmap {
+        let fields = &self.tables[TABLE].share.fields;
+        let mut all = self.named_columns(item);
+        let mut waiting: Vec<u32> = all.iter().collect();
+        while let Some(column) = waiting.pop() {
+            let generated = self.generated.iter().find(|g| u32::from(g.0) == column);
+            let Some(&(_, item)) = generated.filter(|_| fields[column as usize].is_virtual_gcol()) else {
+                continue;
+            };
+            for base in self
+                .named_columns(item)
+                .iter()
+                .filter(|&c| !all.is_set(c))
+                .collect::<Vec<_>>()
+            {
+                all.set(base);
+                waiting.push(base);
+            }
+        }
+        all
+    }
+
+    fn named_columns(&self, item: ItemId) -> Bitmap {
         let mut columns = Bitmap::new(self.tables[TABLE].share.fields.len() as u32);
         self.items.walk(item, Walk::Postfix, &mut |items, id| {
             if let ItemKind::Field(f) = &items[id].kind {

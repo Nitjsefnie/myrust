@@ -517,10 +517,7 @@ impl GroupCheck {
                     // shortcut: the expression has no items here, so it is not known whether it is NULL when its columns are; matters for
                     // tables on the inner side of an outer join.
                     && !q.is_inner_table_of_outer_join(table)
-                    && generator.base_columns.iter().all(|column| {
-                        let column = Some((table, column as u16));
-                        self.fd.iter().any(|&c| q.field_place(c) == column)
-                    })
+                    && self.is_computed_from_fd(q, table, generator)
                 {
                     self.add_to_fd(q, item, true, true);
                     return true;
@@ -529,6 +526,16 @@ impl GroupCheck {
             _ => unreachable!("only columns come here"),
         }
         false
+    }
+
+    /// Whether each column in the expression of a generated one is known, or computed from such columns itself.
+    fn is_computed_from_fd(&self, q: &Resolver, table: TableId, generator: &handler::ValueGenerator) -> bool {
+        generator.named_columns.iter().all(|column| {
+            let place = Some((table, column as u16));
+            let of_column = &q.table(table).share.fields[column as usize].gcol_info;
+            self.fd.iter().any(|&c| q.field_place(c) == place)
+                || (of_column.as_ref()).is_some_and(|g| self.is_computed_from_fd(q, table, g))
+        })
     }
 
     /// `find_fd_in_joined_table`

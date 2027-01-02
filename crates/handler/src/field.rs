@@ -405,6 +405,8 @@ pub struct Field {
     pub kind: FieldKind,
     pub field_name: String,
     pub field_index: u16,
+    /// Those of them that stand in the expression itself.
+    pub named_columns: Bitmap,
     /// Where the value stands in the record.
     pub offset: u32,
     pub null_offset: u32,
