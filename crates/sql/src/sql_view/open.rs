@@ -67,6 +67,8 @@ pub fn open_view(r: &mut Resolver, table: TableId, view: &View) -> Result<(), Re
             (t.lock_type, t.locked_row_action, t.mdl_type) = (lock_type, action, mdl_type);
         }
     }
+    // Merging it says whether it can be written to.
+    (r.lex[table].updatable, r.lex[table].insertable) = (false, false);
     if !names.is_empty() {
         r.lex[table].derived_column_names = Some(names);
     }

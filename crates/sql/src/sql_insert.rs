@@ -926,7 +926,7 @@ pub struct InsertTarget {
     pub autoinc_value_of_last_inserted_row: Option<u64>,
     /// `Query_result_create`: the columns that the query does not name keep their defaults.
     creates: bool,
-    check_option: Option<CheckOption>,
+    pub(crate) check_option: Option<CheckOption>,
 }
 
 impl InsertTarget {

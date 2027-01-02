@@ -6,7 +6,7 @@
 
 use crate::decide_logging_format::BINLOG_FORMAT_STMT;
 use crate::select_into::{path_of_file, separator};
-use crate::sql_data_change::{CopyInfo, Duplicates};
+use crate::sql_data_change::{CheckOption, CopyInfo, Duplicates};
 use crate::sql_insert::{InsertTarget, column_numbers, end_scans, fill_record, validate_gc_assignment};
 use crate::sql_select::SqlCmdDml;
 use crate::sql_show::append_identifier;
@@ -20,7 +20,7 @@ use item::{CachedValue, EvalContext, Item, ItemId, ItemKind, TableId};
 use parser::{FileType, LexString, LoadDataLock, LoadSourceType, OnDuplicate, PtExprKind, PtLoadTable, PtString};
 use protocol::mysql_com::CLIENT_LOCAL_FILES;
 use protocol::{Net, NetError, Protocol};
-use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver};
+use query::{ColumnPos, Executor, NewTable, ParseContext, Resolver, field_for_view_update};
 use session::auth_acls::{DELETE_ACL, INSERT_ACL};
 use session::sql_mode::MODE_NO_BACKSLASH_ESCAPES;
 use session::{CheckFields, GLOBAL, Reported, Severity, Thd};
@@ -43,7 +43,11 @@ enum Place {
 
 /// `Sql_cmd_load_table`
 struct SqlCmdLoadTable {
+    /// The table, or the view
+    named: TableId,
+    /// The table, or the one below the view
     table: TableId,
+    check_option: Option<CheckOption>,
     tree: PtLoadTable,
     places: Vec<Place>,
     set_columns: Vec<ItemId>,
@@ -106,7 +110,9 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
         return Err(r.thd.my_error(ER_CLIENT_LOCAL_FILES_DISABLED, &[]));
     }
     Ok(Box::new(SqlCmdLoadTable {
+        named: table,
         table,
+        check_option: None,
         tree,
         places,
         set_columns,
@@ -133,11 +139,25 @@ impl SqlCmdDml for SqlCmdLoadTable {
             r.thd
                 .push_warning(Severity::Warning, WARN_NON_ASCII_SEPARATOR_NOT_IMPLEMENTED, &[]);
         }
-        let (block, table) = (r.lex.current(), self.table);
-        r.setup_tables_of(block, &[table], false)?;
+        let (block, named) = (r.lex.current(), self.named);
+        r.setup_tables_of(block, &[named], false)?;
+        let is_view = r.lex[named].is_view;
+        if is_view {
+            self.find_table_of_view(r)?;
+        }
+        let table = self.table;
         r.lex[table].inserted = true;
         let share = r.tables[table].share.clone();
-        if self.places.is_empty() {
+        if self.places.is_empty() && is_view {
+            for column in r.lex[named].field_translation.clone().unwrap_or_default() {
+                let item = r.items.slot(column.slot);
+                if field_for_view_update(r.items, item).is_none() {
+                    return Err(r.thd.my_error(ER_NONUPDATEABLE_COLUMN, &[(&column.name[..]).into()]));
+                }
+                self.places.push(Place::Column(r.items.real_item(item)));
+            }
+            r.tables[table].write_set.set_all();
+        } else if self.places.is_empty() {
             for field in share.fields.iter().filter(|f| !f.is_hidden()) {
                 let column = r.create_column_item(ColumnPos::Table(table, field.field_index));
                 self.places.push(Place::Column(column));
@@ -190,6 +210,7 @@ impl SqlCmdDml for SqlCmdLoadTable {
         let table = &mut r.tables[self.table];
         let info = CopyInfo::insert(changed, true, duplicates);
         let mut target = InsertTarget::new(self.table, table, info);
+        target.check_option.clone_from(&self.check_option);
         target.start_create(r.thd, table, r.lex.ignore)?;
         r.thd.check_for_truncated_fields = CheckFields::Warn;
         let executor = Executor::new(r.lex);
@@ -270,6 +291,28 @@ fn quoted(text: &[u8], out: &mut Vec<u8>) {
 }
 
 impl SqlCmdLoadTable {
+    /// `updatable_base_table`: a view of one table that can be written through
+    fn find_table_of_view(&mut self, r: &mut Resolver) -> Result<(), Reported> {
+        let view = self.named;
+        // MySQL knows the variables of the statement only later, and they would speak against merging.
+        let variables = std::mem::take(&mut r.lex.set_var_list);
+        let resolved = r.resolve_view_for_insert(r.lex.current(), view);
+        r.lex.set_var_list = variables;
+        resolved?;
+        if !r.lex[view].updatable || r.is_multiple_tables(view) {
+            let alias = r.lex[view].alias.clone();
+            return Err(r
+                .thd
+                .my_error(ER_NON_UPDATABLE_TABLE, &[(&alias[..]).into(), "LOAD".into()]));
+        }
+        while let Some(&below) = r.lex[self.table].merge_underlying_list.first() {
+            self.table = below;
+        }
+        r.prepare_check_option(view, false)?;
+        self.check_option = CheckOption::of(r, view);
+        Ok(())
+    }
+
     /// `Load_query_generator::generate`: the statement with all it has left to the defaults, and where in it the name of the file stands
     fn load_query(&self, r: &Resolver) -> (Vec<u8>, [usize; 2]) {
         let (thd, tree) = (&*r.thd, &self.tree);
@@ -291,12 +334,12 @@ impl SqlCmdLoadTable {
         });
         let end = out.len();
         out.extend(b" TABLE ");
-        let share = &r.tables[self.table].share;
-        if thd.db().is_none_or(|db| db[..] != *share.db.as_bytes()) {
-            append_identifier(thd, &mut out, share.db.as_bytes());
+        let named = &r.lex[self.named];
+        if thd.db().is_none_or(|db| db[..] != named.db[..]) {
+            append_identifier(thd, &mut out, &named.db);
             out.push(b'.');
         }
-        append_identifier(thd, &mut out, share.table_name.as_bytes());
+        append_identifier(thd, &mut out, &named.table_name);
         if let Some(cs) = tree.opt_charset {
             out.extend([b" CHARACTER SET ", cs.csname.as_bytes()].concat());
         }
