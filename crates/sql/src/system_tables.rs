@@ -19,7 +19,8 @@ use dd::{DictionaryClient, dd_table};
 use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
 use errors::ER_LOG_PRINTF_MSG;
 use handler::{FieldType, Handlerton};
-use perfschema::{StFieldInfo, StSchemaTable, schema_tables};
+use parking_lot::Mutex;
+use perfschema::{ComputedHton, StFieldInfo, StSchemaTable, schema_tables};
 use session::charset::UTF8MB3_GENERAL_CI;
 use session::{GLOBAL, Reported, Thd};
 use std::collections::HashMap;
@@ -43,18 +44,38 @@ static TABLES: LazyLock<HashMap<&'static str, Definition>> = LazyLock::new(|| {
 
 /// The description of a table of `information_schema` that is computed. Its name is in upper case.
 pub fn find(db: &str, table_name: &str) -> Option<Arc<dd::Table>> {
+    if let Some(table) = perfschema::loaded_table(db, table_name) {
+        return loaded_table(table);
+    }
     if db != INFORMATION_SCHEMA_NAME {
         return None;
     }
     let definition = TABLES.get(table_name)?;
-    let define = || define(&definition.schema_table.get_ddl());
+    let define = || define(&definition.schema_table.get_ddl(), perfschema::INFORMATION_SCHEMA);
     definition.table.get_or_init(define).clone()
 }
 
-fn define(statement: &str) -> Option<Arc<dd::Table>> {
+/// A table of a component or plugin, whose description is made when somebody asks for it first
+fn loaded_table(table: &'static perfschema::LoadableTable) -> Option<Arc<dd::Table>> {
+    static DEFINED: Mutex<Vec<(&str, Arc<dd::Table>)>> = Mutex::new(Vec::new());
+    let mut defined = DEFINED.lock();
+    if let Some((_, known)) = defined.iter().find(|(name, _)| *name == table.name) {
+        return Some(known.clone());
+    }
+    let statement = format!("CREATE TABLE {}.{} {}", table.schema, table.name, table.definition);
+    let hton = match table.schema {
+        INFORMATION_SCHEMA_NAME => perfschema::INFORMATION_SCHEMA,
+        _ => perfschema::PERFORMANCE_SCHEMA,
+    };
+    let new = define(&statement, hton)?;
+    defined.push((table.name, new.clone()));
+    Some(new)
+}
+
+fn define(statement: &str, hton: ComputedHton) -> Option<Arc<dd::Table>> {
     let caller = error_log::set_thread_id(0);
     let mut thd = new_bootstrap_session(false);
-    let hton: Arc<dyn Handlerton> = Arc::new(perfschema::INFORMATION_SCHEMA);
+    let hton: Arc<dyn Handlerton> = Arc::new(hton);
     let table = definition_of(&mut thd, statement, &hton);
     if table.is_err() {
         let text = thd.da().error().map(|e| e.message_text.clone()).unwrap_or_default();
@@ -241,7 +262,8 @@ mod tests {
     #[test]
     fn every_definition_can_be_read() {
         for (name, definition) in TABLES.iter() {
-            let table = define(&definition.schema_table.get_ddl()).unwrap_or_else(|| panic!("{name}"));
+            let table = define(&definition.schema_table.get_ddl(), perfschema::INFORMATION_SCHEMA)
+                .unwrap_or_else(|| panic!("{name}"));
             assert_eq!(table.name, *name);
         }
     }

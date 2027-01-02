@@ -161,4 +161,5 @@ stages! {
     waiting_for_resource_groups_metadata_lock "Waiting for resource groups metadata lock"
     waiting_for_foreign_key_metadata_lock "Waiting for foreign key metadata lock"
     waiting_for_check_constraint_metadata_lock "Waiting for check constraint metadata lock"
+    stage_waiting_in_connection_control_plugin "Waiting in connection_control plugin"
 }

@@ -379,5 +379,20 @@ fn plugins() -> Vec<Row> {
                 }),
             ]
         })
+        .chain(components::plugins::installed().into_iter().map(|p| {
+            vec![
+                text(p.name),
+                text(p.version),
+                text("ACTIVE"),
+                text(p.plugin_type),
+                text(p.type_version),
+                text(p.soname),
+                text(components::plugins::LIBRARY_VERSION),
+                text(p.author),
+                text(p.descr),
+                text(p.license),
+                text("ON"),
+            ]
+        }))
         .collect()
 }

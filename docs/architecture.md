@@ -47,6 +47,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `heap`, `temptable`, `myisam`, `csv`, `archive`, `blackhole` | `storage/…` | the small engines, one crate each |
 | `perfschema` | `storage/perfschema/`, `sql/sql_show.cc` (`schema_tables`) | `performance_schema`, and the tables of `information_schema` that are no views |
 | `binlog` | `sql/binlog*.cc`, `sql/log_event.cc`, `sql/rpl_*.cc` | binary log, GTIDs, replication |
+| `components` | `components/`, `plugin/{connection_control,password_validation}`, `sql/server_component/dynamic_loader*.cc` | the components and plugins that INSTALL brings: they are part of the program and only woken |
 | `mysqld` | `sql/mysqld.cc`, `sql/conn_handler/`, `vio/`, `sql/auth/sql_authentication.cc` | the program: options, connections, authentication, logs |
 
 ## Sessions, threads, memory

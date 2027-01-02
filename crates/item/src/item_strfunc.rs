@@ -3018,6 +3018,42 @@ impl FuncImpl for ItemFuncCurrentRole {
     }
 }
 
+/// `VALIDATE_PASSWORD_STRENGTH()`
+#[derive(Clone)]
+pub struct ItemFuncValidatePasswordStrength;
+
+impl FuncImpl for ItemFuncValidatePasswordStrength {
+    fn func_name(&self) -> &'static str {
+        "validate_password_strength"
+    }
+    fn base(&self) -> Base {
+        Base::Int
+    }
+    crate::func_boilerplate!();
+
+    fn resolve_type(
+        &mut self,
+        cx: &mut ResolveContext,
+        me: &mut ItemBase,
+        args: &mut [ItemId],
+    ) -> Result<(), Reported> {
+        cx.param_type_is_default(args, FieldType::Varchar)?;
+        me.max_length = 10;
+        me.nullable = true;
+        Ok(())
+    }
+    /// `calculate_password_strength`
+    fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
+        let mut given = Buf::new();
+        if cx.val_str(args[0], &mut given)?.is_none() {
+            return Ok(None);
+        }
+        // The bytes are taken for `utf8mb3`, whatever the character set of the argument is.
+        let strength = session::services::calculate_password_strength(cx.thd, given.as_bytes());
+        Ok(Some(strength.into()))
+    }
+}
+
 /// `ETAG()`: the sum of the hashes of its arguments.
 #[derive(Clone)]
 pub struct ItemFuncEtag;

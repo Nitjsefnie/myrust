@@ -14,6 +14,7 @@ use parser::{
 use protocol::Protocol;
 use protocol::{SEND_EOF, SEND_NUM_ROWS};
 use session::GLOBAL;
+use session::services::{PASSWORD_VALIDATION, validate_password_policy};
 
 /// The statement, as far as it decides what may be done with a password.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,13 @@ enum Doing {
     Create,
     Alter,
     SetPassword,
+    CreateRole,
+}
+
+impl Doing {
+    fn name(self) -> &'static str {
+        ["CREATE USER", "ALTER USER", "SET PASSWORD", "CREATE ROLE"][self as usize]
+    }
 }
 
 /// `Pod_user_what_to_update` with the values
@@ -76,6 +84,29 @@ fn plugin_of(thd: &mut Thd, name: &[u8]) -> Result<&'static plugins::Plugin, Rep
     plugins::find(name).ok_or_else(|| thd.my_error(ER_PLUGIN_IS_NOT_LOADED, &[name.into()]))
 }
 
+/// What `set_and_validate_user_attributes` asks of an account for which the statement does nothing: there already, or not there.
+/// `is_noop`: CREATE USER IF NOT EXISTS, which takes any password.
+fn validate_unused(thd: &mut Thd, user: &LexUser, is_noop: bool) -> Result<(), Reported> {
+    let auth = &user.first_factor_auth_info;
+    let (by_password, by_text) = (auth.uses_identified_by_clause, auth.uses_authentication_string_clause);
+    if is_noop && !by_password && !by_text {
+        return Ok(());
+    }
+    let name = match auth.uses_identified_with_clause {
+        true => auth.plugin.to_vec(),
+        false => default_plugin(),
+    };
+    let plugin = plugin_of(thd, &name)?;
+    let text = auth.auth.as_ref().map(|a| a.to_vec()).unwrap_or_default();
+    if by_text && !(plugin.validate_authentication_string)(&text) {
+        return Err(thd.my_error(ER_PASSWORD_FORMAT, &[]));
+    }
+    if by_password && !is_noop && !auth.has_password_generator {
+        validate_password_policy(thd, &text)?;
+    }
+    Ok(())
+}
+
 /// `set_and_validate_user_attributes`: what the clauses about the password come to. `old` is the account, if it is there.
 fn validate_attributes(
     thd: &mut Thd,
@@ -126,7 +157,7 @@ fn validate_attributes(
         change.retain_password |= user.retain_current_password;
     }
     let mut text = given;
-    if by_password || !gives_auth && old.is_none() || text.is_empty() && old.is_none() {
+    if doing != Doing::CreateRole && (by_password || !gives_auth && old.is_none() || text.is_empty() && old.is_none()) {
         let mut password = std::mem::take(&mut text);
         if auth.has_password_generator {
             password = generate_random_password(thd);
@@ -135,15 +166,18 @@ fn validate_attributes(
         let failed = |thd: &mut Thd, reason: Option<&str>| {
             let mut name = Vec::new();
             log_user(thd, &mut name, id, reason);
-            let what = ["CREATE USER", "ALTER USER", "SET PASSWORD"][doing as usize];
-            thd.my_error(ER_CANNOT_USER, &[what.into(), (&name).into()])
+            thd.my_error(ER_CANNOT_USER, &[doing.name().into(), (&name).into()])
         };
         if !(plugin.is_password)(&password) {
             return Err(failed(thd, None));
         }
         text = (plugin.generate_authentication_string)(thd, &password)?;
+        // After the plugin, which may have something to say of itself in the log.
+        if !auth.has_password_generator {
+            validate_password_policy(thd, &password)?;
+        }
         if let Some(old) = old {
-            validate_password_require_current(thd, id, user, old, plugin, is_privileged)?;
+            validate_password_require_current(thd, id, user, old, plugin, is_privileged, Some(&password))?;
         }
         verify_password_history(thd, tables, id, old, change, plugin, Some(&password), &text)?;
     } else if by_text {
@@ -151,7 +185,7 @@ fn validate_attributes(
             return Err(thd.my_error(ER_PASSWORD_FORMAT, &[]));
         }
         if let Some(old) = old {
-            validate_password_require_current(thd, id, user, old, plugin, is_privileged)?;
+            validate_password_require_current(thd, id, user, old, plugin, is_privileged, None)?;
         }
         verify_password_history(thd, tables, id, old, change, plugin, None, &text)?;
     }
@@ -180,6 +214,7 @@ fn validate_password_require_current(
     old: &AclUser,
     plugin: &plugins::Plugin,
     is_privileged: bool,
+    new: Option<&[u8]>,
 ) -> Result<(), Reported> {
     if let Some(current) = &user.current_auth {
         let ctx = &thd.security_ctx;
@@ -192,6 +227,15 @@ fn validate_password_require_current(
         };
         if !fits {
             return Err(thd.my_error(ER_INCORRECT_CURRENT_PASSWORD, &[]));
+        }
+        let differs = PASSWORD_VALIDATION
+            .first()
+            .and_then(|service| service.changed_characters);
+        if let (Some(differs), Some(new)) = (differs, new)
+            && let Err((wanted, changed)) = differs(current, new)
+        {
+            let args = [wanted.into(), changed.into()];
+            return Err(thd.my_error(ER_VALIDATE_PASSWORD_INSUFFICIENT_CHANGED_CHARACTERS, &args));
         }
     } else if !is_privileged
         && old
@@ -397,7 +441,7 @@ fn cannot_user(thd: &mut Thd, what: &str, wrong: &[u8]) -> Reported {
 /// `mysql_create_user`
 pub fn create_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported> {
     may_change_accounts(thd, INSERT_ACL)?;
-    create(thd, stmt, "CREATE USER")
+    create(thd, stmt, Doing::Create)
 }
 
 /// `Sql_cmd_create_role::execute`: a role is an account that nobody can use, until it gets a password.
@@ -413,12 +457,12 @@ pub fn create_role(thd: &mut Thd, roles: Vec<LexUser>, if_not_exists: bool) -> R
         },
         ..UserStatement::default()
     };
-    create(thd, stmt, "CREATE ROLE")
+    create(thd, stmt, Doing::CreateRole)
 }
 
-fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Reported> {
+fn create(thd: &mut Thd, stmt: UserStatement, doing: Doing) -> Result<MadeUp, Reported> {
     let ids: Vec<_> = stmt.users.iter().map(|u| account_of(thd, u)).collect();
-    check_orphaned_definers(thd, &ids, what)?;
+    check_orphaned_definers(thd, &ids, doing.name())?;
     let default_roles: Vec<_> = stmt.default_roles.iter().map(|role| account_of(thd, role)).collect();
     let may_grant = sql_role::has_grant_role_privilege(thd, &default_roles);
     with_grant_tables(thd, |thd, tables, acl| {
@@ -431,6 +475,7 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
                 continue;
             }
             if acl.find_user(id).is_some() || tables.has_account(thd, id)? {
+                validate_unused(thd, user, stmt.if_exists)?;
                 if stmt.if_exists {
                     let mut name = Vec::new();
                     log_user(thd, &mut name, id, None);
@@ -447,17 +492,7 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
                 attribute: stmt.attribute.clone(),
                 ..UserChange::default()
             };
-            validate_attributes(
-                thd,
-                tables,
-                id,
-                user,
-                None,
-                Doing::Create,
-                true,
-                &mut change,
-                &mut made_up,
-            )?;
+            validate_attributes(thd, tables, id, user, None, doing, true, &mut change, &mut made_up)?;
             // An error of the statement does not depend on whether a login would fail, so NULL stands for what was not said.
             replace_user_table(thd, tables, id, &change)?;
             tables.refresh(thd, acl, std::slice::from_ref(id))?;
@@ -466,10 +501,10 @@ fn create(thd: &mut Thd, stmt: UserStatement, what: &str) -> Result<MadeUp, Repo
             }
         }
         if is_anonymous_user {
-            return Err(cannot_user(thd, what, b"anonymous user"));
+            return Err(cannot_user(thd, doing.name(), b"anonymous user"));
         }
         if !wrong.is_empty() {
-            return Err(cannot_user(thd, what, &wrong));
+            return Err(cannot_user(thd, doing.name(), &wrong));
         }
         Ok(made_up)
     })
@@ -511,6 +546,7 @@ pub fn alter_user(thd: &mut Thd, stmt: UserStatement) -> Result<MadeUp, Reported
         let (mut wrong, mut made_up) = (Vec::new(), Vec::new());
         for (user, id) in stmt.users.iter().zip(&ids) {
             let Some(old) = acl.find_user(id).cloned() else {
+                validate_unused(thd, user, false)?;
                 if stmt.if_exists {
                     let mut name = Vec::new();
                     log_user(thd, &mut name, id, None);
@@ -746,7 +782,9 @@ pub fn change_password(
 /// `send_password_result_set`
 pub fn send_password_result_set(thd: &mut Thd, protocol: &mut Protocol, made_up: &MadeUp) -> Result<(), Reported> {
     let mut factor = empty_string(b"auth_factor", 12);
-    (factor.0.field_type, factor.0.length, factor.0.decimals) = (handler::FieldType::Longlong, 12, 0);
+    (factor.0.field_type, factor.0.length, factor.0.decimals) = (handler::FieldType::Longlong, 13, 0);
+    factor.0.flags |= handler::UNSIGNED_FLAG | handler::BINARY_FLAG;
+    factor.1 = strings::my_charset_bin;
     let columns = [
         empty_string(b"user", 4),
         empty_string(b"host", 4),

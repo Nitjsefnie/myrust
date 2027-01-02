@@ -317,7 +317,7 @@ pub struct Props {
     pub plugin: &'static str,
 }
 
-pub(crate) const P: Props = Props {
+pub const P: Props = Props {
     flags: 0,
     cmd: None,
     short: 0,
@@ -329,7 +329,7 @@ pub(crate) const P: Props = Props {
 
 macro_rules! props {
     ($($method:ident: $flag:expr;)*) => {$(
-        pub(crate) const fn $method(mut self) -> Props {
+        pub const fn $method(mut self) -> Props {
             self.flags |= $flag;
             self
         }
@@ -351,32 +351,32 @@ impl Props {
         no_sysvar: NO_SYSVAR | INVISIBLE;
         no_value: NO_CELL;
     }
-    pub(crate) const fn cmd(mut self, arg: ArgType) -> Props {
+    pub const fn cmd(mut self, arg: ArgType) -> Props {
         self.cmd = Some(arg);
         self
     }
-    pub(crate) const fn short(mut self, letter: u8) -> Props {
+    pub const fn short(mut self, letter: u8) -> Props {
         self.short = letter;
         self
     }
-    pub(crate) const fn check(mut self, name: &'static str) -> Props {
+    pub const fn check(mut self, name: &'static str) -> Props {
         self.check = Some(name);
         self
     }
-    pub(crate) const fn update(mut self, name: &'static str) -> Props {
+    pub const fn update(mut self, name: &'static str) -> Props {
         self.update = Some(name);
         self
     }
-    pub(crate) const fn deprecated(mut self, instead: &'static str) -> Props {
+    pub const fn deprecated(mut self, instead: &'static str) -> Props {
         self.deprecated = Some(instead);
         self
     }
-    pub(crate) const fn plugin(mut self, name: &'static str) -> Props {
+    pub const fn plugin(mut self, name: &'static str) -> Props {
         self.plugin = name;
         self
     }
     /// The scope of the section, unless the definition names one.
-    pub(crate) const fn scope(mut self, scope: u32) -> Props {
+    pub const fn scope(mut self, scope: u32) -> Props {
         if self.flags & SCOPES == 0 {
             self.flags |= scope;
         }
@@ -608,6 +608,35 @@ pub fn flagset_to_string(set: u64, names: Names) -> String {
         .map(|(i, n)| format!("{n}={}", if set >> i & 1 != 0 { "on" } else { "off" }))
         .collect();
     all.join(",")
+}
+
+/// The global variables of a component or plugin that INSTALL brings: a struct with their cells, its only value, and the definitions for
+/// `system_variables::add_loadable`. `$prefix` stands before each name.
+#[macro_export]
+macro_rules! loadable_variables {
+    ($Vars:ident, $values:ident, $definitions:ident, $owner:literal, $prefix:literal;
+     $($g:ident: $gk:ident($($ga:expr),*) = $gd:expr, $gp:expr, $gc:expr;)*) => {
+        pub struct $Vars {
+            $(pub $g: <$crate::sys_vars::kinds::$gk as $crate::sys_vars::kinds::KindType>::Cell,)*
+        }
+        pub static $values: $Vars = $Vars { $($g: $crate::sys_vars::kinds::$gk::cell($gd),)* };
+        pub static $definitions: &[$crate::sys_vars::SysVar] = &[$($crate::sys_vars::SysVar {
+            name: concat!($prefix, stringify!($g)),
+            comment: std::borrow::Cow::Borrowed($gc),
+            kind: $crate::sys_vars::Kind::$gk($($ga),*),
+            default: $crate::sys_vars::kinds::$gk::value($gd),
+            props: $gp.plugin($owner).scope($crate::sys_vars::GLOBAL_SCOPE),
+            alias_of: None,
+            access: $crate::sys_vars::Access::Global {
+                get: || $crate::sys_vars::Field::get(&$values.$g.get()),
+                put: |x| {
+                    let mut v = $values.$g.get();
+                    $crate::sys_vars::Field::put(&mut v, x);
+                    $values.$g.set(v);
+                },
+            },
+        },)*];
+    };
 }
 
 /// One line of the table for each definition; the sections say where the value is.

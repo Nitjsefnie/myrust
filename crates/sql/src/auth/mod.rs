@@ -17,7 +17,7 @@ pub use sql_role::set_role;
 pub use sql_show_user::{privilege_rows, show_create_user, show_grants, show_privileges};
 pub use sql_user::{change_password, send_password_result_set};
 pub(crate) use sql_user_table::is_acl_table;
-pub(crate) use sql_user_table::{get_field, get_number, put_field, put_number};
+pub(crate) use sql_user_table::{delete_rows_of, for_each_row, get_field, get_number, put_field, put_number};
 
 use crate::mdl::MdlContext;
 use crate::sql_rewrite::Consumer;

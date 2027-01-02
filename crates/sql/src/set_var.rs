@@ -7,16 +7,23 @@
 use crate::sql_parse::Command;
 use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
-use errors::{ER_COLLATION_CHARSET_MISMATCH, ER_WARN_DEPRECATED_IDENT, ER_WRONG_TYPE_FOR_VAR};
+use errors::{
+    ER_COLLATION_CHARSET_MISMATCH, ER_INSTALL_COMPONENT_SET_NULL_VALUE, ER_SET_CONSTANTS_ONLY,
+    ER_WARN_DEPRECATED_IDENT, ER_WRONG_TYPE_FOR_VAR,
+};
 use handler::FieldType;
 use item::item_func_var::{ItemFuncSetUserVar, UserVarUpdate};
 use item::{CachedValue, Item, ItemId, ItemKind, Items, OpenTables, QueryBlockId};
-use parser::{Expr, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList, TxIsolation};
-use query::{Lex, ParseContext, Resolver};
+use parser::{
+    Expr, InstallComponentSetElement, LexString, OptionValueKind, PtOptionValue, PtSet, PtStartOptionValueList,
+    TxIsolation,
+};
+use query::{Lex, ParamValue, ParseContext, Resolver};
 use session::charset::{CharsetInfo, CollationId};
 use session::set_var::{SetValue, SetVar, SetVarBase, SetVarCollationClient, VarType, sql_set_variables};
 use session::system_variables::global_system_variables;
 use session::{Reported, Thd};
+use std::sync::Arc;
 
 type Assignment = Box<dyn SetVarBase>;
 
@@ -302,6 +309,116 @@ fn variable(resolver: &mut Resolver, scope: VarType, name: &[u8], value: SetValu
     Ok(Box::new(SetVar::new(resolver.thd, scope, name, value)?))
 }
 
+/// A value of INSTALL COMPONENT … SET: as text for the component, and as a value for `mysqld-auto.cnf`.
+pub(crate) struct InstallValue {
+    /// With the component's name before it
+    pub name: String,
+    pub text: Vec<u8>,
+    scope: VarType,
+    value: SetValue,
+}
+
+/// `PT_install_component`, and the values in `Sql_cmd_install_component::execute`
+pub(crate) fn values_of_install(
+    thd: &mut Thd,
+    (text, param_positions, param_values): (Arc<[u8]>, Vec<u32>, Vec<ParamValue>),
+    urns: &[String],
+    set: Vec<InstallComponentSetElement>,
+) -> Result<Vec<InstallValue>, Reported> {
+    const PREFIX: &str = "file://component_";
+    // A name without the component's is a name of the only one.
+    let component = match urns {
+        [urn] if urn.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX)) => Some(&urn[PREFIX.len()..]),
+        _ => None,
+    };
+    let (mut items, mut tables) = (Items::default(), OpenTables::default());
+    let mut lex = Lex {
+        text,
+        param_positions,
+        param_values,
+        ..Default::default()
+    };
+    let resolver = &mut Resolver {
+        thd,
+        items: &mut items,
+        tables: &mut tables,
+        lex: &mut lex,
+    };
+    let block = top_level_block(resolver)?;
+    let mut out = Vec::new();
+    for InstallComponentSetElement {
+        type_,
+        opt_prefix,
+        name,
+        expr,
+    } in set
+    {
+        let prefix = opt_prefix.as_ref().map(|p| String::from_utf8_lossy(p).into_owned());
+        let prefix = prefix.or(component.map(str::to_string));
+        let last = String::from_utf8_lossy(&name).into_owned();
+        let full = prefix.map_or_else(|| last.clone(), |prefix| format!("{prefix}.{last}"));
+        let mut item = resolver.itemize(&mut ParseContext::new(block), expr)?;
+        let (value, text) = if let ItemKind::Field(f) = &resolver.items[item].kind {
+            if f.ident.table_name.is_some() {
+                return Err(resolver.thd.my_error(ER_WRONG_TYPE_FOR_VAR, &[(&last).into()]));
+            }
+            let word = f.ident.field_name.to_vec();
+            (SetValue::Str(word.clone()), word)
+        } else {
+            let is_not_constant =
+                resolver
+                    .items
+                    .walk(item, item::Walk::Prefix, &mut |items, id| match &items[id].kind {
+                        ItemKind::Sum(_) | ItemKind::Subselect(_) => true,
+                        ItemKind::Func(f) => f.imp.functype() == item::Functype::FuncSp,
+                        _ => false,
+                    });
+            if is_not_constant {
+                return Err(resolver.thd.my_error(ER_SET_CONSTANTS_ONLY, &[]));
+            }
+            resolver.fix_fields(&mut item)?;
+            resolver.check_cols(item, 1)?;
+            let value = value_of_item(resolver, item)?;
+            let mut text = item::Buf::new();
+            let is_null = resolver.eval(|cx| Ok(cx.val_str(item, &mut text)?.is_none()))?;
+            resolver.thd.check_error()?;
+            if is_null {
+                return Err(resolver
+                    .thd
+                    .my_error(ER_INSTALL_COMPONENT_SET_NULL_VALUE, &[(&full).into()]));
+            }
+            (value, text.as_bytes().to_vec())
+        };
+        out.push(InstallValue {
+            name: full,
+            text,
+            scope: var_type(type_),
+            value,
+        });
+    }
+    Ok(out)
+}
+
+/// The rest of `Sql_cmd_install_component::execute`: what is to be persisted, and whether the types of the values are right
+pub(crate) fn set_installed_values(thd: &mut Thd, values: Vec<InstallValue>) -> Result<(), Reported> {
+    let mut list: Vec<Assignment> = Vec::new();
+    for InstallValue { name, scope, value, .. } in values {
+        let is_persisted = matches!(scope, VarType::Persist | VarType::PersistOnly);
+        let scope = if is_persisted {
+            VarType::PersistOnly
+        } else {
+            VarType::Global
+        };
+        let set = SetVar::new(thd, scope, name.as_bytes(), value)?;
+        if is_persisted {
+            list.push(Box::new(set));
+        } else {
+            set.check_update_type(thd)?;
+        }
+    }
+    sql_set_variables(thd, &mut list)
+}
+
 /// `set_var::light_check` of the value; `Err` inside: a name that is a word here, `SET default_storage_engine = InnoDB`
 fn resolve_value(
     resolver: &mut Resolver,
@@ -334,6 +451,10 @@ fn value_of(resolver: &mut Resolver, expr: Expr, name: &[u8]) -> Result<SetValue
     };
     let block = top_level_block(resolver)?;
     resolver.optimize_lone_subqueries(block)?;
+    value_of_item(resolver, item)
+}
+
+fn value_of_item(resolver: &mut Resolver, item: ItemId) -> Result<SetValue, Reported> {
     let unsigned = resolver.items[item].base.unsigned_flag;
     let value = resolver.eval(|cx| cx.val_native(item))?;
     resolver.thd.check_error()?;
@@ -345,8 +466,15 @@ fn value_of(resolver: &mut Resolver, expr: Expr, name: &[u8]) -> Result<SetValue
         CachedValue::Decimal(v) => SetValue::Decimal(mysys::my_decimal::my_decimal2double(&v)),
         CachedValue::String(s) => SetValue::Str(s.as_bytes().to_vec()),
         CachedValue::Json(ref v) => SetValue::Str(item::json_text(v)),
+        // Its `result_type` is that of a text.
         CachedValue::Date(_) | CachedValue::Time(_) | CachedValue::Datetime(_) => {
-            return Err(resolver.not_supported("SET to a date or time"));
+            let mut text = item::Buf::new();
+            let is_null = resolver.eval(|cx| Ok(cx.val_str(item, &mut text)?.is_none()))?;
+            resolver.thd.check_error()?;
+            match is_null {
+                true => SetValue::Null,
+                false => SetValue::Str(text.as_bytes().to_vec()),
+            }
         }
     })
 }

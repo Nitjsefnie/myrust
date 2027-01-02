@@ -66,6 +66,8 @@ pub struct InstrClass {
     pub class_type: ClassType,
     /// Its place among the instruments; the places of a type are side by side.
     pub index: u32,
+    /// `false` for one that a component or plugin brings, until it has been installed once
+    is_registered: AtomicBool,
     enabled: AtomicBool,
     timed: AtomicBool,
     /// Memory and errors have no time.
@@ -80,6 +82,9 @@ pub struct InstrClass {
 }
 
 impl InstrClass {
+    pub fn is_registered(&self) -> bool {
+        self.is_registered.load(Relaxed)
+    }
     #[inline]
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Relaxed)
@@ -254,10 +259,20 @@ fn load(config: &ClassConfig) -> Classes {
     let text = |text: Option<&'static str>| text.unwrap_or_default();
     let lines = |file: &'static str| if config.is_off { "" } else { file }.lines();
     let mut lost = [0; CLASS_TYPES];
+    let mut counted = [0; CLASS_TYPES];
     let mut ranges = [(0, 0); CLASS_TYPES];
     let mut instruments: Vec<InstrClass> = Vec::new();
     for line in lines(include_str!("instruments.tsv")) {
-        let [name, enabled, timed, properties, flags, volatility, documentation] = columns(line);
+        let [
+            name,
+            enabled,
+            timed,
+            properties,
+            flags,
+            volatility,
+            documentation,
+            loadable,
+        ] = columns(line);
         let name = text(name);
         let class_type = ClassType::of(name);
         let range = &mut ranges[class_type as usize];
@@ -265,10 +280,14 @@ fn load(config: &ClassConfig) -> Classes {
         if range.1 == 0 {
             *range = (index, index);
         }
-        let counted = (range.1 - range.0) as usize;
-        if config.max[class_type as usize].is_some_and(|max| counted >= max) {
-            lost[class_type as usize] += 1;
-            continue;
+        // `init_builtin_memory_class`: the performance schema's own memory takes no place from the others.
+        if !name.starts_with("memory/performance_schema/") {
+            let counted = &mut counted[class_type as usize];
+            if config.max[class_type as usize].is_some_and(|max| *counted >= max) {
+                lost[class_type as usize] += 1;
+                continue;
+            }
+            *counted += 1;
         }
         range.1 = index + 1;
         let (mut enabled, mut is_timed) = (yes(enabled), yes(timed));
@@ -283,6 +302,7 @@ fn load(config: &ClassConfig) -> Classes {
             name,
             class_type,
             index,
+            is_registered: loadable.is_none().into(),
             enabled: enabled.into(),
             timed: (is_timed && timed.is_some()).into(),
             can_be_timed: timed.is_some(),
@@ -366,6 +386,17 @@ impl Classes {
     /// `None`: it found no place, or the performance schema is off.
     pub fn find(&self, name: &str) -> Option<&InstrClass> {
         self.by_name.get(name).map(|&i| &self.instruments[i as usize])
+    }
+
+    /// `mysql_mutex_register` and its like, for what an installed component brings. Nobody takes it away again.
+    pub fn register(&self, names: &[&str]) {
+        let found = names.iter().filter_map(|name| self.find(name));
+        found.for_each(|class| class.is_registered.store(true, Relaxed));
+    }
+
+    /// Those that are there, in their order
+    pub fn registered(&self) -> impl Iterator<Item = &InstrClass> {
+        self.instruments.iter().filter(|class| class.is_registered())
     }
 
     pub fn find_thread(&self, name: &str) -> Option<&ThreadClass> {

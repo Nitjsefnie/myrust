@@ -14,6 +14,7 @@ use session::GLOBAL;
 use sql::handler::ha_initialize_handlerton;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, OnceLock};
 
 /// The engines, then the dictionary.
@@ -112,6 +113,10 @@ impl ServerHooks for Hooks {
     fn init_grant_tables(&self, no_acl: bool) -> Result<(), Logged> {
         sql::auth::acl_init(no_acl)?;
         sql::tztime::init()?;
+        if !mysqld::options::opt_initialize() {
+            sql::init_components(&mysqld::options::collected("plugin_load"), no_acl);
+        }
+        components::SERVER_STARTED.store(true, Relaxed);
         // What went wrong is in the log; the server starts without events then.
         let _ = sql::events::init(no_acl);
         if !mysqld::options::opt_initialize() {
@@ -144,6 +149,8 @@ fn tls_channel_status(_: &mut session::Thd) -> Result<Vec<perfschema::Row>, sess
 
 fn main() {
     let _ = sql::sql_reload::RELOAD_TLS.set(tls::reload);
+    components::init();
+    let _ = components::SET_OPTION.set(mysqld::my_getopt::set_option);
     let _ = sql::sql_reload::KILL_MYSQL.set(mysqld::connection::kill_mysql);
     let args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let server = Server {

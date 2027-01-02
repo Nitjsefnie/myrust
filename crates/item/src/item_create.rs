@@ -405,7 +405,7 @@ static FUNC_ARRAY: &[Builder] = &[
     line("uuid", 0, 0, Args::Any, Some(|| Box::new(ItemFuncUuid))),
     line("uuid_short", 0, 0, Args::Any, Some(|| Box::new(ItemFuncUuidShort))),
     line("uuid_to_bin", 1, 2, Args::Any, Some(|| Box::new(ItemFuncUuidToBin))),
-    line("validate_password_strength", 1, 1, Args::Any, None),
+    line("validate_password_strength", 1, 1, Args::Any, Some(|| Box::new(ItemFuncValidatePasswordStrength))),
     line("vector_dim", 1, 1, Args::Any, Some(|| Box::new(ItemFuncVectorDim))),
     line("vector_to_string", 1, 1, Args::Any, Some(|| Box::new(ItemFuncFromVector))),
     line("version", 0, 0, Args::Any, None),

@@ -14,7 +14,7 @@ use crate::{
     Sql, global_read_lock, lock_tables, set_var, sql_admin, sql_cmd_ddl, sql_db, sql_delete, sql_insert, sql_load,
     sql_prepare, sql_reload, sql_select, sql_show, sql_table, sql_update, statement_log, transaction,
 };
-use crate::{events, query_logger, sp, sql_get_diagnostics, sql_handler, sql_signal, sql_trigger};
+use crate::{events, query_logger, sp, sql_component, sql_get_diagnostics, sql_handler, sql_signal, sql_trigger};
 use binlog::rpl_gtid_state::{GtidStatementStatus, gtid_pre_statement_checks, gtid_reacquire_ownership_if_anonymous};
 use binlog_event::gtid::GtidSpecification;
 use errors::{
@@ -511,6 +511,12 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
             channel_name,
             rollback_on_error,
         }) => sql_reload::reload_tls(command.thd, &channel_name, rollback_on_error),
+        Statement::InstallComponent { urns, set_elements } => {
+            sql_component::install_component(command, &urns, set_elements)
+        }
+        Statement::UninstallComponent { urns } => sql_component::uninstall_component(command.thd, &urns),
+        Statement::InstallPlugin { name, ident } => sql_component::install_plugin(command.thd, &name, &ident),
+        Statement::UninstallPlugin { name } => sql_component::uninstall_plugin(command.thd, &name),
         Statement::LockInstance => global_read_lock::lock_instance(command.thd),
         Statement::UnlockInstance => global_read_lock::unlock_instance(command.thd),
         Statement::UnlockTables => {
@@ -639,6 +645,10 @@ fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::LoadTable(_) => Sqlcom::Load,
         Statement::LockTables(_) => Sqlcom::LockTables,
         Statement::UnlockTables => Sqlcom::UnlockTables,
+        Statement::InstallComponent { .. } => Sqlcom::InstallComponent,
+        Statement::UninstallComponent { .. } => Sqlcom::UninstallComponent,
+        Statement::InstallPlugin { .. } => Sqlcom::InstallPlugin,
+        Statement::UninstallPlugin { .. } => Sqlcom::UninstallPlugin,
         Statement::LockInstance => Sqlcom::LockInstance,
         Statement::UnlockInstance => Sqlcom::UnlockInstance,
         Statement::Set(set) if matches!(set.list, parser::PtStartOptionValueList::Password(_)) => Sqlcom::SetPassword,

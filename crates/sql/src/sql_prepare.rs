@@ -273,6 +273,8 @@ fn is_preparable(statement: &Statement) -> bool {
         | Statement::RestartServer
         | Statement::Clone(_)
         | Statement::ImportTable { .. }
+        | Statement::InstallComponent { .. }
+        | Statement::UninstallComponent { .. }
         | Statement::PurgeTo { .. }
         | Statement::PurgeBefore(_)
         | Statement::BinlogBase64Event { .. }

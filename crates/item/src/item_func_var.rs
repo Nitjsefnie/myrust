@@ -11,8 +11,7 @@ use session::{Reported, Severity, Slot, Thd, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use strings::{CharsetInfo, my_charset_utf8mb3_general_ci as system_charset_info};
 
 /// `user_var_entry`: the value of `@a`, in the type it was assigned in.
@@ -854,32 +853,10 @@ impl FuncImpl for ItemFuncSleep {
         if seconds < 0.00001 {
             return Ok(Some(0));
         }
-        let shared = cx.thd.shared.clone();
-        let wait = Arc::new((Mutex::new(()), Condvar::new()));
-        let waker = wait.clone();
-        shared.enter_cond(move || {
-            let _guard = waker.0.lock();
-            waker.1.notify_all();
-        });
-        let before = cx.thd.enter_stage(session::stages::stage_user_sleep);
         // More than a century is for ever.
-        let end = Instant::now() + Duration::from_secs_f64(seconds.min(4e9));
-        let is_killed = || shared.killed() != session::KilledState::NotKilled;
-        let mut guard = wait.0.lock().unwrap_or_else(|e| e.into_inner());
-        while !is_killed() {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            guard = match wait.1.wait_timeout(guard, left) {
-                Ok((guard, _)) => guard,
-                Err(e) => e.into_inner().0,
-            };
-        }
-        drop(guard);
-        shared.exit_cond();
-        cx.thd.enter_stage(before);
-        Ok(Some(is_killed() as i64))
+        let duration = Duration::from_secs_f64(seconds.min(4e9));
+        let is_killed = cx.thd.sleep_unless_killed(session::stages::stage_user_sleep, duration);
+        Ok(Some(is_killed.into()))
     }
 }
 

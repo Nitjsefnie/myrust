@@ -123,7 +123,7 @@ fn setup_instruments(_: &mut Thd) -> Rows {
         row.extend([Value::Uint(class.volatility.into()), or_null(class.documentation)]);
         row
     };
-    Ok(classes().instruments.iter().map(row).collect())
+    Ok(classes().registered().map(row).collect())
 }
 
 fn change_instrument(_: &mut Thd, old: Option<&Texts>, new: Option<&Texts>) -> HaResult<()> {

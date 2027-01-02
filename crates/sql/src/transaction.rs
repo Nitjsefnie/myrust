@@ -453,7 +453,11 @@ pub fn is_disallowed_in_ro_trans(statement: &Statement) -> bool {
         | Statement::AlterRoutine(_)
         | Statement::DropRoutine { .. }
         | Statement::CreateTrigger(_)
-        | Statement::DropTrigger { .. } => true,
+        | Statement::DropTrigger { .. }
+        | Statement::InstallPlugin { .. }
+        | Statement::UninstallPlugin { .. }
+        | Statement::InstallComponent { .. }
+        | Statement::UninstallComponent { .. } => true,
         Statement::SetRole { .. } => false,
         Statement::AnalyzeTable { .. } | Statement::OptimizeTable { .. } | Statement::RepairTable { .. } => true,
         ddl => crate::sql_cmd_ddl::sql_command(ddl)

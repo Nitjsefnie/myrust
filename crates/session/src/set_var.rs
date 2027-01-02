@@ -159,14 +159,19 @@ impl SetVar {
         }
     }
 
+    pub fn check_update_type(&self, thd: &mut Thd) -> Result<(), Reported> {
+        match self.takes() {
+            true => Ok(()),
+            false => Err(thd.my_error(errors::ER_WRONG_TYPE_FOR_VAR, &[self.var.name.into()])),
+        }
+    }
+
     /// `set_var::check`; for DEFAULT, MySQL checks as part of the update.
     pub fn check(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         if self.value == SetValue::Default {
             return Ok(());
         }
-        if !self.takes() {
-            return Err(thd.my_error(errors::ER_WRONG_TYPE_FOR_VAR, &[self.var.name.into()]));
-        }
+        self.check_update_type(thd)?;
         if self.var_type == VarType::PersistOnly {
             Ok(())
         } else {
@@ -177,11 +182,12 @@ impl SetVar {
     /// `sys_var::check`
     fn check_value(&mut self, thd: &mut Thd) -> Result<(), Reported> {
         // The check function of a plugin's variable is there in place of the one of its type.
-        const OWN: [&str; 4] = [
+        const OWN: [&str; 5] = [
             "innobase_commit_concurrency_validate",
             "caching_sha2_digest_round_check",
             "caching_sha2_enforce_format_check",
             "check_compression_level_range",
+            "connection_control::check",
         ];
         let own = self.var.props.check.is_some_and(|c| OWN.contains(&c));
         let done = if self.value == SetValue::Default || own {
@@ -426,8 +432,9 @@ impl SetVar {
 /// key cache that it is a part of.
 pub fn find_tracked(thd: &mut Thd, name: &[u8]) -> Result<(String, &'static SysVar), Reported> {
     let (cache, plain) = match name.iter().position(|&c| c == b'.') {
-        Some(dot) => (&name[..dot], &name[dot + 1..]),
-        None => (&b""[..], name),
+        // The name of a component's variable has two parts itself.
+        Some(dot) if find_sys_var(name).is_none() => (&name[..dot], &name[dot + 1..]),
+        _ => (&b""[..], name),
     };
     let is_keycache = |v: &&SysVar| cache.is_empty() || KEY_CACHE_VARIABLES.contains(&v.name);
     let Some(var) = find_sys_var(plain).filter(is_keycache) else {

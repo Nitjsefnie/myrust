@@ -311,7 +311,7 @@ fn rows(what: What, by: By) -> Vec<Row> {
             What::Transactions => class.class_type == ClassType::Transaction,
             What::Errors => false,
         };
-        for class in classes.instruments.iter().filter(|class| of_class(class)) {
+        for class in classes.registered().filter(|class| of_class(class)) {
             let mut row = vec![text(class.name)];
             match what {
                 What::Waits => row.extend(single(stats.waits.get(class.index).unwrap_or(&SingleStat::default()))),

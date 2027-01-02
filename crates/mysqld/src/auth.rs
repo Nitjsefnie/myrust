@@ -16,6 +16,7 @@ use protocol::mysql_com::*;
 use protocol::{CompressContext, CompressionAlgorithm, Protocol, VioType};
 use session::charset::CollationId;
 use session::security_ctx::SUPER_ACL;
+use session::services::notify_connection;
 use session::status_vars::GLOBAL_STATUS;
 use session::system_variables::global_system_variables;
 use session::{EnumServerCommand as Com, GLOBAL, Reported, SERVER_STATUS_AUTOCOMMIT, Thd};
@@ -62,6 +63,21 @@ pub fn acl_authenticate(
     server: &Server,
     change_user: Option<&[u8]>,
 ) -> Result<Option<CompressContext>, Reported> {
+    let result = acl_authenticate_inner(thd, protocol, server, change_user);
+    let status = match result {
+        Ok(_) => 0,
+        Err(_) => thd.da().error().map_or(ER_ACCESS_DENIED_ERROR, |e| e.mysql_errno),
+    };
+    notify_connection(thd, status);
+    result
+}
+
+fn acl_authenticate_inner(
+    thd: &mut Thd,
+    protocol: &mut Protocol,
+    server: &Server,
+    change_user: Option<&[u8]>,
+) -> Result<Option<CompressContext>, Reported> {
     let mut handshake = Handshake {
         thd,
         protocol,
@@ -85,8 +101,15 @@ pub fn acl_authenticate(
     }
     let account = match account {
         Ok(account) => account,
-        Err(Failed::Reported(r)) => return Err(r),
-        Err(Failed::Denied { password_used }) => return Err(login_failed_error(thd, password_used)),
+        Err(failed) => {
+            // `server_mpvio_update_thd`: others see who it was while the login is delayed.
+            thd.publish_security_ctx();
+            set_thread_account(thd);
+            return Err(match failed {
+                Failed::Reported(r) => r,
+                Failed::Denied { password_used } => login_failed_error(thd, password_used),
+            });
+        }
     };
     enter_account(thd, protocol, account.as_ref())?;
     if change_user.is_none() {
@@ -380,12 +403,16 @@ impl Handshake<'_> {
         self.send_server_handshake_packet(&scramble)?;
         let packet = self.read()?;
         let packet = self.start_tls(packet)?;
-        let reply = self.parse_client_handshake_packet(&packet, &scramble)?;
+        let offered = self.parse_client_handshake_packet(&packet)?;
+        let account = self.find_user();
+        let reply = match offered {
+            Some(reply) => reply,
+            None => self.ask_for_plugin_of(account.as_ref(), &scramble)?,
+        };
         self.thd.security_ctx.password_used = !matches!(reply[..], [] | [0]);
         if !auth::is_initialized() {
             return Ok(None);
         }
-        let account = self.find_user();
         self.judge(account, &reply, &scramble)
     }
 
@@ -424,12 +451,7 @@ impl Handshake<'_> {
         let Ok(scramble) = generate_user_salt() else {
             return Err(self.handshake_error());
         };
-        // `prove_password` asks those of the other plugins, or refuses them.
-        let is_asked_here = |a: &AclUser| a.plugin == CACHING_SHA2.as_bytes();
-        let reply = match account.as_ref().is_none_or(is_asked_here) {
-            true => self.ask_for_caching_sha2(&scramble)?,
-            false => Vec::new(),
-        };
+        let reply = self.ask_for_plugin_of(account.as_ref(), &scramble)?;
         self.thd.security_ctx.password_used = !matches!(reply[..], [] | [0]);
         self.judge(account, &reply, &scramble)
     }
@@ -443,6 +465,11 @@ impl Handshake<'_> {
     /// Whether the client is who it says, and may try at all
     fn judge(&mut self, account: Option<AclUser>, reply: &[u8], scramble: &[u8]) -> Result<Option<AclUser>, Failed> {
         let password_used = self.thd.security_ctx.password_used;
+        // `assign_priv_user_host`: who listens to failed logins wants to know the account.
+        if let Some(account) = &account {
+            let id = account.id();
+            (self.thd.security_ctx.priv_user, self.thd.security_ctx.priv_host) = (id.user, id.host);
+        }
         let proved = self.prove_password(account.as_ref(), reply, scramble);
         if let Err(Failed::Reported(r)) = proved {
             return Err(Failed::Reported(r));
@@ -595,8 +622,9 @@ impl Handshake<'_> {
         list.split(',').map(|n| n.trim().to_string()).collect()
     }
 
-    /// `parse_client_handshake_packet`: user, database, attributes, compression; returns the plugin's answer.
-    fn parse_client_handshake_packet(&mut self, packet: &[u8], scramble: &[u8]) -> Result<Vec<u8>, Failed> {
+    /// `parse_client_handshake_packet`: user, database, attributes, compression; returns the plugin's answer, or `None` of a client that began
+    /// with another plugin.
+    fn parse_client_handshake_packet(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, Failed> {
         let Some((charset, reply, plugin, level)) = self.take_apart(packet) else {
             return Err(self.handshake_error());
         };
@@ -606,11 +634,8 @@ impl Handshake<'_> {
         if !self.protocol.has_client_capability(CLIENT_PLUGIN_AUTH) {
             return Err(self.client_is_too_old());
         }
-        if plugin.eq_ignore_ascii_case(CACHING_SHA2.as_bytes()) {
-            return Ok(reply);
-        }
-        // The client began with another plugin.
-        self.ask_for_caching_sha2(scramble)
+        let fits = plugin.eq_ignore_ascii_case(CACHING_SHA2.as_bytes());
+        Ok(fits.then_some(reply))
     }
 
     /// The name of a user is in the character set of the client.
@@ -628,7 +653,11 @@ impl Handshake<'_> {
     }
 
     /// `send_plugin_request_packet`, and the answer
-    fn ask_for_caching_sha2(&mut self, scramble: &[u8]) -> Result<Vec<u8>, Failed> {
+    fn ask_for_plugin_of(&mut self, account: Option<&AclUser>, scramble: &[u8]) -> Result<Vec<u8>, Failed> {
+        // `prove_password` asks those of the other plugins, or refuses them.
+        if account.is_some_and(|a| a.plugin != CACHING_SHA2.as_bytes()) {
+            return Ok(Vec::new());
+        }
         let request = [&[254], CACHING_SHA2.as_bytes(), b"\0", scramble, b"\0"].concat();
         self.write(&request)?;
         self.read()

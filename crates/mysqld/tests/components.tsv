@@ -1,0 +1,215 @@
+== INSTALL COMPONENT and its SET, variables
+1: INSTALL COMPONENT "file://component_validate_password" SET length = 8 + 8, PERSIST number_count=3	OK 0 0 0 ''
+1: select * from performance_schema.persisted_variables	('validate_password.number_count','3')
+1: show variables like 'validate%'	('validate_password.changed_characters_percentage','0')('validate_password.check_user_name','ON')('validate_password.dictionary_file','')('validate_password.length','16')('validate_password.mixed_case_count','1')('validate_password.number_count','3')('validate_password.policy','MEDIUM')('validate_password.special_char_count','1')
+1: show status like 'validate%count'	('validate_password.dictionary_file_words_count','0')
+1: UNINSTALL COMPONENT "file://component_validate_password"	OK 0 0 0 ''
+1: INSTALL COMPONENT "file://component_validate_password" SET foo = 1, bar = 2	4161 'The assignment of validate-password.foo and validate-password.bar in SET doesn't match any of the variables registered by the component(s)'
+1: INSTALL COMPONENT "file://component_validate_password" SET length = 3.14159	3536 'Initialization method provided by component 'mysql:validate_password' failed.'
+1: INSTALL COMPONENT "file://component_validate_password" SET length = date'2020-01-01'	3536 'Initialization method provided by component 'mysql:validate_password' failed.'
+1: INSTALL COMPONENT "file://component_validate_password" SET length = 9, length=10	OK 0 0 0 ''
+1: select @@validate_password.length	('10')
+1: UNINSTALL COMPONENT "file://component_validate_password"	OK 0 0 0 ''
+1: INSTALL COMPONENT "file://component_validate_password"	OK 0 0 0 ''
+1: INSTALL COMPONENT "file://component_validate_password"	3529 'Cannot load component from specified URN: 'file://component_validate_password'.'
+1: UNINSTALL COMPONENT "file://component_validate_password", "file://component_validate_password"	3545 'The component with specified URN: 'file://component_validate_password' was specified in group more than once.'
+1: select component_urn from mysql.component	('file://component_validate_password')
+1: set global validate_password.length=-1	OK 0 0 1 ''
+1: set global validate_password.length='a'	1232 'Incorrect argument type to variable 'validate_password.length''
+1: set global validate_password.policy=STRONG	OK 0 0 0 ''
+1: select validate_password_strength('abc'), validate_password_strength('abcd'), validate_password_strength('abcdefghij'),validate_password_strength('abA$1defghij'),validate_password_strength(null)	('0','25','50','50',NULL)
+1: create user u1 identified by 'abc'	1819 'Your password does not satisfy the current policy requirements'
+1: create user u1 identified by 'abA$1defghij'	1819 'Your password does not satisfy the current policy requirements'
+1: alter user u1 identified by 'root'	1819 'Your password does not satisfy the current policy requirements'
+1: set password for u1='root'	1133 'Can't find any matching row in the user table'
+1: create user u3	1819 'Your password does not satisfy the current policy requirements'
+1: create user u4 identified with sha256_password by 'a'	1819 'Your password does not satisfy the current policy requirements'
+1: drop user if exists u1, u2, u3, u4	OK 0 0 4 ''
+1: UNINSTALL COMPONENT "file://component_validate_password"	OK 0 0 0 ''
+1: reset persist	OK 0 0 0 ''
+1: install plugin validate_password soname 'validate_password.so'	OK 0 0 1 ''
+1: select * from mysql.plugin	('validate_password','validate_password.so')
+1: install plugin validate_password soname 'validate_password.so'	1125 'Function 'validate_password' already exists'
+1: create user u1 identified by 'abc'	1819 'Your password does not satisfy the current policy requirements'
+1: uninstall plugin validate_password	OK 0 0 1 ''
+1: uninstall plugin validate_password	1305 'PLUGIN validate_password does not exist'
+1: uninstall plugin innodb	1619 'Built-in plugins cannot be deleted'
+== connection_control, groups of components
+1: INSTALL COMPONENT 'file://component_connection_control' SET GLOBAL component_connection_control.failed_connections_threshold = 5	OK 0 0 0 ''
+1: show variables like 'component%'	('component_connection_control.exempt_unknown_users','OFF')('component_connection_control.failed_connections_threshold','5')('component_connection_control.max_connection_delay','2147483647')('component_connection_control.min_connection_delay','1000')
+1: show global status like 'component_conn%'	('Component_connection_control_delay_generated','0')('Component_connection_control_exempted_unknown_users','0')
+1: select * from performance_schema.connection_control_failed_login_attempts	no rows
+1: set global component_connection_control.failed_connections_threshold = -1	1231 'Variable 'component_connection_control.failed_connections_threshold' can't be set to the value of '-1''
+1: set global component_connection_control.failed_connections_threshold = 2147483648	1231 'Variable 'component_connection_control.failed_connections_threshold' can't be set to the value of '2147483648''
+1: set global component_connection_control.failed_connections_threshold = 1.5	1232 'Incorrect argument type to variable 'component_connection_control.failed_connections_threshold''
+1: set global component_connection_control.failed_connections_threshold = 'a'	1232 'Incorrect argument type to variable 'component_connection_control.failed_connections_threshold''
+1: set global component_connection_control.failed_connections_threshold = NULL	1232 'Incorrect argument type to variable 'component_connection_control.failed_connections_threshold''
+1: set session component_connection_control.failed_connections_threshold = 3	1229 'Variable 'component_connection_control.failed_connections_threshold' is a GLOBAL variable and should be set with SET GLOBAL'
+1: set component_connection_control.failed_connections_threshold = 3	1229 'Variable 'component_connection_control.failed_connections_threshold' is a GLOBAL variable and should be set with SET GLOBAL'
+1: set global component_connection_control.min_connection_delay = 500	1231 'Variable 'component_connection_control.min_connection_delay' can't be set to the value of '500''
+1: set global component_connection_control.min_connection_delay = 5000	OK 0 0 0 ''
+1: set global component_connection_control.max_connection_delay = 4000	1231 'Variable 'component_connection_control.max_connection_delay' can't be set to the value of '4000''
+1: set global component_connection_control.max_connection_delay = 6000	OK 0 0 0 ''
+1: set global component_connection_control.min_connection_delay = default	OK 0 0 0 ''
+1: set global component_connection_control.max_connection_delay = default	OK 0 0 0 ''
+1: select @@global.component_connection_control.max_connection_delay, @@component_connection_control.min_connection_delay	('2147483647','1000')
+1: select @@session.component_connection_control.max_connection_delay	1238 'Variable 'component_connection_control.max_connection_delay' is a GLOBAL variable'
+1: set persist component_connection_control.max_connection_delay = 10000	OK 0 0 0 ''
+1: select variable_name, variable_value from performance_schema.persisted_variables	('component_connection_control.max_connection_delay','10000')
+1: reset persist component_connection_control.max_connection_delay	OK 0 0 0 ''
+1: set persist_only component_connection_control.max_connection_delay = 10000	OK 0 0 0 ''
+1: reset persist	OK 0 0 0 ''
+1: uninstall component 'file://component_connection_control'	OK 0 0 0 ''
+1: select @@global.component_connection_control.max_connection_delay	1193 'Unknown system variable 'component_connection_control.max_connection_delay''
+1: set global component_connection_control.max_connection_delay=1	1193 'Unknown system variable 'component_connection_control.max_connection_delay''
+1: set global validate_password.length = 4	1193 'Unknown system variable 'validate_password.length''
+1: select * from performance_schema.connection_control_failed_login_attempts	1146 'Table 'performance_schema.connection_control_failed_login_attempts' doesn't exist'
+1: select table_name from information_schema.tables where table_name like 'connection_control%'	no rows
+1: install component 'file://component_connection_control', 'file://component_validate_password' set validate_password.length = 11, component_connection_control.exempt_unknown_users = on	OK 0 0 0 ''
+1: select component_group_id - (select min(component_group_id) from mysql.component) g, component_urn from mysql.component	('0','file://component_connection_control')('0','file://component_validate_password')
+1: select @@validate_password.length, @@component_connection_control.exempt_unknown_users	('11','1')
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+1: uninstall component 'file://component_connection_control', 'file://component_validate_password'	3537 'Component specified by URN 'file://component_validate_password' to unload has not been loaded before.'
+1: uninstall component 'file://component_connection_control'	OK 0 0 0 ''
+1: install component 'file://component_validate_password' set validate_password.length = NULL	4160 'The value supplied for validate_password.length in the SET list cannot be null'
+1: install component 'file://component_validate_password' set validate_password.length = (select 9)	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '(select 9)' at line 1'
+1: install component 'file://component_validate_password' set validate_password.length = @x	4160 'The value supplied for validate_password.length in the SET list cannot be null'
+1: set @x = 12	OK 0 0 0 ''
+1: install component 'file://component_validate_password' set validate_password.length = @x + 1	OK 0 0 0 ''
+1: select @@validate_password.length	('13')
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+1: install component 'file://component_validate_password' set validate_password.policy = 'LOW', validate_password.check_user_name = off	OK 0 0 0 ''
+1: show variables like 'validate%'	('validate_password.changed_characters_percentage','0')('validate_password.check_user_name','OFF')('validate_password.dictionary_file','')('validate_password.length','8')('validate_password.mixed_case_count','1')('validate_password.number_count','1')('validate_password.policy','LOW')('validate_password.special_char_count','1')
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+1: install component 'file://component_validate_password' set validate_password.policy = NOSUCH	3536 'Initialization method provided by component 'mysql:validate_password' failed.'
+1: install component 'file://component_validate_password' set validate_password.nosuch = 1	4161 'The assignment of validate-password.nosuch in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_validate_password' set nosuch.length = 1	4161 'The assignment of nosuch.length in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_validate_password' set session length = 1	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'session length = 1' at line 1'
+1: install component 'file://component_validate_password' set length = 9, a = 1, b = 2	4161 'The assignment of validate-password.a and validate-password.b in SET doesn't match any of the variables registered by the component(s)'
+1: install component ''	3527 'Cannot find schema in specified URN: ''.'
+1: install component 'FILE://component_validate_password'	3528 'Cannot acquire scheme load service implementation for schema 'FILE' in specified URN: 'FILE://component_validate_password'.'
+1: uninstall component ''	3537 'Component specified by URN '' to unload has not been loaded before.'
+1: uninstall component 'file://component_validate_password'	3537 'Component specified by URN 'file://component_validate_password' to unload has not been loaded before.'
+1: set @a = 14	OK 0 0 0 ''
+1: select @@validate_password.length	1193 'Unknown system variable 'validate_password.length''
+1: install component 'file://component_validate_password'	OK 0 0 0 ''
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+1: install component 'file://component_validate_password'	OK 0 0 0 ''
+1: install component 'file://component_validate_password'	3529 'Cannot load component from specified URN: 'file://component_validate_password'.'
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+== plugins that INSTALL brings
+1: install plugin CONNECTION_CONTROL soname 'connection_control.so'	OK 0 0 0 ''
+1: show variables like 'connection_control%'	('connection_control_exempt_unknown_users','OFF')('connection_control_failed_connections_threshold','3')('connection_control_max_connection_delay','2147483647')('connection_control_min_connection_delay','1000')
+1: show global status like 'connection_control%'	('Connection_control_delay_generated','0')('Connection_control_exempted_unknown_users','0')
+1: select * from information_schema.connection_control_failed_login_attempts	1109 'Unknown table 'CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS' in information_schema'
+1: install plugin CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS soname 'connection_control.so'	OK 0 0 0 ''
+1: select * from information_schema.connection_control_failed_login_attempts	no rows
+1: select plugin_name, plugin_version, plugin_status, plugin_type, plugin_type_version, plugin_library, plugin_library_version, plugin_author, plugin_description, plugin_license, load_option from information_schema.plugins where plugin_library is not null	('CONNECTION_CONTROL','1.0','ACTIVE','AUDIT','4.1','connection_control.so','1.11','Oracle Corporation','Connection event processing','GPL','ON')('CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS','1.0','ACTIVE','INFORMATION SCHEMA','90704.0','connection_control.so','1.11','Oracle Corporation','I_S table providing a view into failed attempts statistics','GPL','ON')
+1: select * from mysql.plugin	('CONNECTION_CONTROL','connection_control.so')('CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS','connection_control.so')
+1: set global connection_control_min_connection_delay = 999	1231 'Variable 'connection_control_min_connection_delay' can't be set to the value of '999''
+1: set global connection_control_min_connection_delay = 2000	OK 0 0 0 ''
+1: set global connection_control_max_connection_delay = 1999	1231 'Variable 'connection_control_max_connection_delay' can't be set to the value of '1999''
+1: uninstall plugin connection_control	OK 0 0 0 ''
+1: select @@connection_control_max_connection_delay	1193 'Unknown system variable 'connection_control_max_connection_delay''
+1: uninstall plugin CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS	OK 0 0 0 ''
+1: select * from information_schema.connection_control_failed_login_attempts	1109 'Unknown table 'CONNECTION_CONTROL_FAILED_LOGIN_ATTEMPTS' in information_schema'
+1: install plugin '' soname 'validate_password.so'	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''' soname 'validate_password.so'' at line 1'
+1: install plugin `Validate_Password` soname 'validate_password.so'	OK 0 0 1 ''
+1: select * from mysql.plugin	('Validate_Password','validate_password.so')
+1: set global validate_password_length = 3	OK 0 0 0 ''
+1: select @@validate_password_length	('4')
+1: set global validate_password_policy = 3	1231 'Variable 'validate_password_policy' can't be set to the value of '3''
+1: set global validate_password_policy = 2	OK 0 0 0 ''
+1: select validate_password_strength('password'), validate_password_strength(12345678), validate_password_strength('root'), validate_password_strength(''), validate_password_strength(x'ff00aa11')	('50','50','0','0','50')
+1: create user up@localhost identified by 'short'	1819 'Your password does not satisfy the current policy requirements'
+1: create user up@localhost identified with caching_sha2_password by 'aB3$5678'	1819 'Your password does not satisfy the current policy requirements'
+1: alter user up@localhost identified by ''	1819 'Your password does not satisfy the current policy requirements'
+1: set password for up@localhost = 'pu'	1133 'Can't find any matching row in the user table'
+1: create user up2@localhost identified with caching_sha2_password as '$A$005$abc'	1827 'The password hash doesn't have the expected format.'
+1: create role rr	OK 0 0 0 ''
+1: grant select on *.* to up@localhost	1410 'You are not allowed to create a user with GRANT'
+1: drop user if exists up@localhost, up2@localhost	OK 0 0 2 ''
+1: drop role rr	OK 0 0 0 ''
+1: install component 'file://component_validate_password'	OK 0 0 0 ''
+1: create user up@localhost identified by 'short'	1819 'Your password does not satisfy the current policy requirements'
+1: uninstall plugin validate_password	OK 0 0 1 ''
+1: create user up@localhost identified by 'short'	1819 'Your password does not satisfy the current policy requirements'
+1: set global validate_password.changed_characters_percentage = 50	OK 0 0 0 ''
+1: create user up@localhost identified by 'aB3$5678'	1819 'Your password does not satisfy the current policy requirements'
+1: alter user up@localhost identified by 'aB3$5679' replace 'aB3$5678'	1819 'Your password does not satisfy the current policy requirements'
+1: alter user up@localhost identified by 'aB3$5679'	1819 'Your password does not satisfy the current policy requirements'
+1: drop user if exists up@localhost	OK 0 0 1 ''
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+1: uninstall plugin nosuch	1305 'PLUGIN nosuch does not exist'
+1: uninstall plugin MyISAM	1619 'Built-in plugins cannot be deleted'
+1: select * from mysql.plugin	no rows
+== what passwords have to be
+1: install component 'file://component_validate_password'	OK 0 0 0 ''
+1: select validate_password_strength(x'ff00aa11'), validate_password_strength(x'ff'), validate_password_strength('äöüßÄÖÜ1$'), validate_password_strength(_latin1 x'e4f6fc414231'), validate_password_strength(''), validate_password_strength(12), validate_password_strength(123456789), validate_password_strength('rOOt1$')	('25','0','100','25','0','0','50','25')
+1: set global validate_password.length = 'x', validate_password.policy=7	1232 'Incorrect argument type to variable 'validate_password.length''
+1: set global validate_password.policy=3	1231 'Variable 'validate_password.policy' can't be set to the value of '3''
+1: set global validate_password.number_count=5, validate_password.mixed_case_count=3	OK 0 0 0 ''
+1: select @@validate_password.length	('12')
+1: set global validate_password.number_count=default, validate_password.mixed_case_count=default, validate_password.length=default	OK 0 0 0 ''
+1: create user a1 identified by 'aB1$aaaa'	OK 0 0 0 ''
+1: select validate_password_strength('aB1$aaaa')	('100')
+1: create user a2 identified by 'aB1$aaaä'	OK 0 0 0 ''
+1: set global validate_password.changed_characters_percentage = 50	OK 0 0 0 ''
+1: set password for a1 = 'aB1$aabb'	OK 0 0 0 ''
+1: alter user a1 identified by 'aB1$aabb'	OK 0 0 0 ''
+1: alter user a1 identified by 'aB1$aabb' replace 'aB1$aaaa'	3893 'Do not specify the current password while changing it for other users.'
+1: alter user a1 identified by 'xY7%mnop'	OK 0 0 0 ''
+1: set global validate_password.changed_characters_percentage = 0	OK 0 0 0 ''
+1: alter user a1 identified with 'caching_sha2_password' by 'short'	1819 'Your password does not satisfy the current policy requirements'
+1: grant usage on *.* to a1	OK 0 0 0 ''
+1: drop user if exists a1, a2	OK 0 0 0 ''
+1: select name, write_locked_by_thread_id, read_locked_by_count from performance_schema.rwlock_instances where name like '%validate%'	('wait/synch/rwlock/validate_pwd/LOCK_dict_file',NULL,'0')
+1: set @@global.validate_password.length = 9.5	1232 'Incorrect argument type to variable 'validate_password.length''
+1: set persist validate_password.length = 9	OK 0 0 0 ''
+1: set persist_only validate_password.policy = 'STRONG'	OK 0 0 0 ''
+1: select variable_name, variable_value from performance_schema.persisted_variables order by variable_name	('validate_password.length','9')('validate_password.policy','STRONG')
+1: select * from performance_schema.global_variables where variable_name like 'validate%'	('validate_password.changed_characters_percentage','0')('validate_password.check_user_name','ON')('validate_password.dictionary_file','')('validate_password.length','9')('validate_password.mixed_case_count','1')('validate_password.number_count','1')('validate_password.policy','MEDIUM')('validate_password.special_char_count','1')
+1: select variable_name from performance_schema.session_variables where variable_name like 'validate%'	('validate_password.changed_characters_percentage')('validate_password.check_user_name')('validate_password.dictionary_file')('validate_password.length')('validate_password.mixed_case_count')('validate_password.number_count')('validate_password.policy')('validate_password.special_char_count')
+1: reset persist	OK 0 0 0 ''
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+1: install component 'file://component_connection_control'	OK 0 0 0 ''
+1: uninstall component 'file://component_connection_control'	OK 0 0 0 ''
+== SET of INSTALL and mysqld-auto.cnf
+1: set persist_only validate_password.length = 11	1193 'Unknown system variable 'validate_password.length''
+1: install component 'file://component_validate_password' set persist_only length = 12	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'persist_only length = 12' at line 1'
+1: select @@validate_password.length	1193 'Unknown system variable 'validate_password.length''
+1: select variable_name, variable_value from performance_schema.persisted_variables	no rows
+1: uninstall component 'file://component_validate_password'	3537 'Component specified by URN 'file://component_validate_password' to unload has not been loaded before.'
+1: install component 'file://component_validate_password'	OK 0 0 0 ''
+1: select @@validate_password.length	('8')
+1: install component 'file://component_connection_control' set persist min_connection_delay = 500	4161 'The assignment of connection-control.min-connection-delay in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set persist min_connection_delay = 1500, max_connection_delay = 1000	4161 'The assignment of connection-control.min-connection-delay and connection-control.max-connection-delay in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set persist max_connection_delay = 5000, persist min_connection_delay = 1500	4161 'The assignment of connection-control.max-connection-delay and connection-control.min-connection-delay in SET doesn't match any of the variables registered by the component(s)'
+1: show variables like 'component_conn%'	no rows
+1: select variable_name, variable_value from performance_schema.persisted_variables	no rows
+1: uninstall component 'file://component_connection_control'	3537 'Component specified by URN 'file://component_connection_control' to unload has not been loaded before.'
+1: reset persist	OK 0 0 0 ''
+1: install component 'file://component_connection_control' set failed_connections_threshold = 2147483648	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set failed_connections_threshold = -1	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set failed_connections_threshold = 'x'	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set failed_connections_threshold = 2.5	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set failed_connections_threshold = '7'	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set failed_connections_threshold = 1e1	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set failed_connections_threshold = true	4161 'The assignment of connection-control.failed-connections-threshold in SET doesn't match any of the variables registered by the component(s)'
+1: select @@component_connection_control.failed_connections_threshold	1193 'Unknown system variable 'component_connection_control.failed_connections_threshold''
+1: uninstall component 'file://component_connection_control'	3537 'Component specified by URN 'file://component_connection_control' to unload has not been loaded before.'
+1: install component 'file://component_connection_control' set exempt_unknown_users = 'yes'	4161 'The assignment of connection-control.exempt-unknown-users in SET doesn't match any of the variables registered by the component(s)'
+1: install component 'file://component_connection_control' set exempt_unknown_users = 1	4161 'The assignment of connection-control.exempt-unknown-users in SET doesn't match any of the variables registered by the component(s)'
+1: select @@component_connection_control.exempt_unknown_users	1193 'Unknown system variable 'component_connection_control.exempt_unknown_users''
+1: uninstall component 'file://component_connection_control', 'file://component_validate_password'	3537 'Component specified by URN 'file://component_connection_control' to unload has not been loaded before.'
+1: uninstall component 'file://component_validate_password'	OK 0 0 0 ''
+== FLUSH STATUS gives what the sessions have counted to the sum, and TRUNCATE leaves it
+1: select * from mysql.component order by component_urn	no rows
+1: truncate performance_schema.global_status	OK 0 0 0 ''
+1: truncate performance_schema.status_by_thread	OK 0 0 0 ''
+1: select variable_value from performance_schema.session_status where variable_name = 'Sort_scan'	('1')
+2: select * from mysql.component order by component_urn	no rows
+1: flush status	OK 0 0 0 ''
+1: select variable_value from performance_schema.session_status where variable_name = 'Sort_scan'	('0')
+2: select variable_value from performance_schema.session_status where variable_name = 'Sort_scan'	('0')
+1: select variable_value >= 2 from performance_schema.global_status where variable_name = 'Sort_scan'	('1')

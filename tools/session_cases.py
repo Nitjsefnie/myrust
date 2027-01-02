@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs statements of several sessions on MySQL and writes how each ended, in place: crates/mysqld/tests/{innodb,privileges}.tsv and,
-from a server whose log may be reset, binlog.tsv.
+from a server whose log may be reset, binlog.tsv, or whose components may go, components.tsv.
 
 Usage: session_cases.py FILE
 The server is that of mysql_connection.py. A line of FILE has a step and, after a tab, its answer, which is written anew:
@@ -148,7 +148,7 @@ class Sessions:
         return NUMBERS.sub("", text).replace(self.uuid, "UUID")
 
     def close(self) -> None:
-        """They all go."""
+        """All go."""
         for connection, _ in self.open.values():
             connection.socket.close()
         self.open.clear()

@@ -1,6 +1,6 @@
 // Copyright (c) 2026, the myrust contributors.
 
-//! The server as a program, with InnoDB: the steps of innodb.tsv, privileges.tsv and binlog.tsv, taken by several sessions, have to end as on MySQL
+//! The server as a program, with InnoDB: the steps of innodb.tsv, privileges.tsv, components.tsv and binlog.tsv, taken by several sessions, have to end as on MySQL
 //! 9.7.4 (tools/session_cases.py), and after a crash the tables have what the binary log has.
 
 use std::collections::HashMap;
@@ -246,7 +246,7 @@ struct Server {
 impl Server {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mysqld"));
-        command.args(["--no-defaults", "--user=root", "--skip-networking"]);
+        command.args(["--defaults-file=/dev/null", "--user=root", "--skip-networking"]);
         command.arg(format!("--datadir={}/data", self.base.display()));
         command.arg(format!("--socket={}/s", self.base.display()));
         command.arg(format!("--log-error={}/log", self.base.display()));
@@ -432,6 +432,12 @@ fn sessions_end_as_on_mysql() {
 #[test]
 fn log_is_as_mysqls() {
     end_as_on_mysql(&mut Server::start("binlog"), include_str!("binlog.tsv"));
+}
+
+/// INSTALL and UNINSTALL, and what validate_password and connection_control do meanwhile
+#[test]
+fn components_come_and_go_as_in_mysql() {
+    end_as_on_mysql(&mut Server::start("components"), include_str!("components.tsv"));
 }
 
 /// What the options name stays out of the log. A comma belongs to the name.

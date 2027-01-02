@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// `THD::killed_state`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -785,6 +785,35 @@ impl Thd {
     pub fn enter_stage(&mut self, stage: Stage) -> Stage {
         psi::start_stage(stage.class());
         Stage(self.shared.stage.swap(stage.0, Relaxed))
+    }
+
+    /// Waits in a stage, as long as it is not killed. Returns whether it was.
+    pub fn sleep_unless_killed(&mut self, stage: Stage, duration: Duration) -> bool {
+        let shared = self.shared.clone();
+        let wait = Arc::new((Mutex::new(()), Condvar::new()));
+        let waker = wait.clone();
+        shared.enter_cond(move || {
+            let _guard = waker.0.lock();
+            waker.1.notify_all();
+        });
+        let before = self.enter_stage(stage);
+        let end = Instant::now() + duration;
+        let is_killed = || shared.killed() != KilledState::NotKilled;
+        let mut guard = wait.0.lock().unwrap_or_else(|e| e.into_inner());
+        while !is_killed() {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            guard = match wait.1.wait_timeout(guard, left) {
+                Ok((guard, _)) => guard,
+                Err(e) => e.into_inner().0,
+            };
+        }
+        drop(guard);
+        shared.exit_cond();
+        self.enter_stage(before);
+        is_killed()
     }
 
     /// `set_proc_info(nullptr)`
