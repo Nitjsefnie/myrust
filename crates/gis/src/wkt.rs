@@ -166,6 +166,15 @@ fn put_line(out: &mut Vec<u8>, points: &Ring) {
     put_list(out, points, put_point);
 }
 
+/// Whether `as_wkt` writes the geometry: a point or a line with a number that is not finite it does not, others it does.
+pub fn has_wkt(geometry: &Geometry) -> bool {
+    match geometry {
+        Geometry::Point(_) | Geometry::Linestring(_) => geometry.is_finite(),
+        Geometry::Collection(parts) => parts.iter().all(has_wkt),
+        _ => true,
+    }
+}
+
 /// `as_wkt`
 pub fn to_wkt(geometry: &Geometry, out: &mut Vec<u8>) {
     out.extend_from_slice(match geometry {

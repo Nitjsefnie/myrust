@@ -165,8 +165,10 @@ fn narrow(geometry: Geometry) -> Geometry {
 
 /// `Geometry::is_empty`. A point without a number, as an overflow gives it, is empty.
 pub(crate) fn is_empty(geometry: &Geometry) -> bool {
+    let is_nowhere = |p: &Point| p.x.is_nan() || p.y.is_nan();
     match geometry {
-        Geometry::Point(p) => p.x.is_nan() || p.y.is_nan(),
+        Geometry::Point(p) => is_nowhere(p),
+        Geometry::Multipoint(points) => points.iter().all(is_nowhere),
         Geometry::Collection(parts) => parts.iter().all(is_empty),
         geometry => geometry.num_geometries() == Some(0),
     }
