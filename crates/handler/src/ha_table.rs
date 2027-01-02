@@ -419,6 +419,9 @@ impl Table {
     }
 
     pub fn ha_external_lock(&mut self, thd: &mut Thd, lock: ExternalLock) -> HaResult<()> {
+        if lock == ExternalLock::Unlock {
+            self.close_clones(thd);
+        }
         thd.shared.status.ha_external_lock_count.add(1);
         let (file, mut cx, _) = self.parts(thd);
         file.external_lock(&mut cx, lock)?;

@@ -8,8 +8,10 @@ use super::basic_row_iterators::{check, handle_error, table_row_iterator};
 use super::{PushedCondition, RowIterator};
 use crate::sql_opt_exec_shared::IndexLookup;
 use handler::{IndexRead, Inited, RkeyFunction, make_prev_keypart_map};
-use item::{EvalContext, ItemId, ItemKind, Place, TableId};
+use item::{EvalContext, ItemId, ItemKind, OpenTables, Place, TableId};
 use session::Reported;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// `construct_lookup` after `impossible_null_ref`: puts the values into the key; `false`: no row can have them.
 pub(crate) fn construct_lookup(cx: &mut EvalContext, lookup: &mut IndexLookup) -> Result<bool, Reported> {
@@ -173,8 +175,6 @@ impl RowIterator for RefIterator {
 /// `EQRefIterator`: keeps the row while the value stays the same.
 pub struct EqRefIterator {
     pub inner: RefIterator,
-    /// `ref->key_err`: the last read found nothing, or there was none.
-    pub key_err: bool,
     pub first: bool,
     /// `TABLE::save_null_flags` of the row that is kept.
     pub null_flags: Vec<u8>,
@@ -185,7 +185,7 @@ impl RowIterator for EqRefIterator {
         self.first = true;
         let table = &cx.tables[self.inner.table];
         if table.state.inited == Inited::None {
-            self.key_err = true;
+            self.inner.lookup.key_err.set(true);
         }
         self.inner.init(cx)
     }
@@ -199,11 +199,11 @@ impl RowIterator for EqRefIterator {
         let possible = construct_lookup(cx, &mut self.inner.lookup)?;
         let key = &self.inner.lookup.key_buff.buf[..length];
         if !possible {
-            self.key_err = true;
+            self.inner.lookup.key_err.set(true);
             cx.tables[table].set_no_row();
             return Ok(false);
         }
-        let same = !self.inner.lookup.disable_cache && !self.key_err && self.inner.last_key == key;
+        let same = !self.inner.lookup.disable_cache && !self.inner.lookup.key_err.get() && self.inner.last_key == key;
         if same {
             let table = &mut cx.tables[table];
             if table.has_row() {
@@ -220,7 +220,7 @@ impl RowIterator for EqRefIterator {
             self.null_flags.clear();
             self.null_flags.extend(cx.tables[table].null_flags());
         }
-        self.key_err = false;
+        self.inner.lookup.key_err.set(false);
         Ok(found)
     }
     fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
@@ -228,6 +228,23 @@ impl RowIterator for EqRefIterator {
     }
     /// The row may be asked for again.
     fn unlock_row(&mut self, _: &mut EvalContext) {}
+}
+
+/// `single_row_index_lookups`: the tables below an iterator whose last row is kept (`key_err`), which it has to tell when it puts other rows
+/// into their records.
+#[derive(Clone, Debug, Default)]
+pub struct SingleRowLookups(pub Vec<(TableId, Rc<Cell<bool>>)>);
+
+impl SingleRowLookups {
+    pub fn invalidate(&self) {
+        self.0.iter().for_each(|(_, key_err)| key_err.set(true));
+    }
+    /// Only where the record has a row of NULLs now.
+    pub fn invalidate_null_rows(&self, tables: &OpenTables) {
+        for (_, key_err) in self.0.iter().filter(|(table, _)| tables[*table].null_row) {
+            key_err.set(true);
+        }
+    }
 }
 
 /// `AlternativeIterator`: a lookup, unless a column of the left operand of IN that it is by is NULL: then all rows are looked at.

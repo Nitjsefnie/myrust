@@ -699,7 +699,7 @@ impl Explain<'_, '_> {
             Some(_) => "index_subquery",
             None => join_type_text(tab.join_type),
         };
-        let parts = tab.lookup.items.iter().enumerate();
+        let parts = tab.lookup.items.iter().take(tab.lookup.key_parts as usize).enumerate();
         let reference = parts
             .map(|(i, &item)| tab.lookup.reference(self.r.items, item, i))
             .collect();
@@ -831,7 +831,7 @@ impl Explain<'_, '_> {
         if t.not_exists {
             self.push_extra(ExtraTag::NotExists);
         }
-        if scan.is_some_and(|s| s.uses_mrr) {
+        if scan.is_some_and(|s| s.shows_mrr()) {
             self.push_extra(ExtraTag::UsingMrr);
         }
     }

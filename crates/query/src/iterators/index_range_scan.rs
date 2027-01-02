@@ -5,8 +5,9 @@
 //! Reads the rows in ranges of an index.
 
 use super::basic_row_iterators::{check, handle_error, table_row_iterator};
+use super::ds_mrr::{DsMrr, KeyMultiRange, RangeSequence};
 use super::{PushedCondition, RowIterator};
-use crate::range_optimizer::{EQ_RANGE, IndexRangeScan, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, UNIQUE_RANGE};
+use crate::range_optimizer::*;
 use errors::HaError;
 use handler::{HaResult, IndexRead, Inited, KeyRange, RkeyFunction, key_cmp};
 use item::{EvalContext, TableId};
@@ -21,11 +22,41 @@ pub struct IndexRangeScanIterator {
     current: usize,
     started: bool,
     pushed: PushedCondition,
+    /// Reads the rows by their positions, if that is what the plan says.
+    mrr: Option<DsMrr>,
+}
+
+/// `quick_range_seq_init`, `quick_range_seq_next`
+struct Ranges<'a> {
+    ranges: &'a [QuickRange],
+    /// The number of the range after the one that is read.
+    next: &'a mut usize,
+}
+
+impl RangeSequence for Ranges<'_> {
+    fn rewind(&mut self) {
+        *self.next = 0;
+    }
+    fn advance(&mut self, _: &mut EvalContext) -> Result<bool, Reported> {
+        *self.next += 1;
+        Ok(*self.next <= self.ranges.len())
+    }
+    fn range(&self) -> KeyMultiRange<'_> {
+        let range = &self.ranges[*self.next - 1];
+        KeyMultiRange {
+            start: range.first_key(),
+            end: range.end_key(),
+            flag: range.flag,
+        }
+    }
 }
 
 impl IndexRangeScanIterator {
     pub fn new(scan: IndexRangeScan, is_covering: bool) -> IndexRangeScanIterator {
         let pushed = PushedCondition::new(scan.index_condition);
+        let mrr = scan
+            .reads_by_position()
+            .then(|| DsMrr::new(scan.mrr_buffer_size, false, false));
         IndexRangeScanIterator {
             table: scan.table,
             scan,
@@ -33,6 +64,7 @@ impl IndexRangeScanIterator {
             current: 0,
             started: false,
             pushed,
+            mrr,
         }
     }
 
@@ -143,11 +175,21 @@ impl RowIterator for IndexRangeScanIterator {
         let table = &mut cx.tables[self.table];
         // `empty_record`
         table.restore_default_values();
+        if let Some(mrr) = &mut self.mrr {
+            let _ = table.ha_index_or_rnd_end();
+            let begun = table.ha_index_init(cx.thd, self.scan.index, false);
+            check(cx, self.table, begun)?;
+            let ranges = &mut Ranges {
+                ranges: &self.scan.ranges,
+                next: &mut self.current,
+            };
+            return mrr.init(cx, self.table, self.scan.index, true, ranges, &mut self.pushed);
+        }
         if table.state.inited == Inited::None {
             if self.is_covering {
                 table.set_keyread(true);
             }
-            let result = table.ha_index_init(cx.thd, self.scan.index, self.scan.sorted);
+            let result = table.ha_index_init(cx.thd, self.scan.index, self.scan.sorted || self.scan.reverse);
             check(cx, self.table, result)?;
         }
         (self.current, self.started) = (0, false);
@@ -155,6 +197,13 @@ impl RowIterator for IndexRangeScanIterator {
     }
 
     fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        if let Some(mrr) = &mut self.mrr {
+            let ranges = &mut Ranges {
+                ranges: &self.scan.ranges,
+                next: &mut self.current,
+            };
+            return Ok(mrr.read(cx, self.table, ranges, &mut self.pushed)?.is_some());
+        }
         let read = match self.scan.reverse {
             true => self.read_backward(cx),
             false => self.read_forward(cx),

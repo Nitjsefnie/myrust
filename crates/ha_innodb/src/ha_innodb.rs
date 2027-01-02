@@ -1026,6 +1026,17 @@ impl Handler for HaInnobase {
         None
     }
 
+    fn select_lock(&self) -> u32 {
+        self.prebuilt.select_lock_type
+    }
+    fn set_select_lock(&mut self, lock: u32) {
+        self.stored_select_lock_type = lock;
+        self.prebuilt.select_lock_type = lock;
+    }
+    fn has_ds_mrr(&self) -> bool {
+        true
+    }
+
     /// HANDLER reads without locks at every isolation level.
     fn init_table_handle_for_handler(&mut self, cx: &mut HaContext) {
         register_trx(cx.thd, &cx.share.db_type);

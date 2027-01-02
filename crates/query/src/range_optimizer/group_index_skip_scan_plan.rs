@@ -465,7 +465,8 @@ impl Optimizer<'_, '_> {
             _ => first_non_infix.map_or(0, |end| end - group_parts),
         };
         let used_parts = group_parts + infix_parts;
-        let rows = of_index.and_then(|root| self.check_quick_select(param, idx, root, false, true));
+        let rows =
+            of_index.and_then(|root| self.check_quick_select(param, idx, root, false, true, OrderDirection::Asc));
         let quick_prefix_records = rows.map(|scan| scan.rows);
         let scan = GroupIndexSkipScan {
             table,

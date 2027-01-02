@@ -570,6 +570,9 @@ impl Handler for HaMyisam {
     fn ref_length(&self) -> u32 {
         self.ref_length
     }
+    fn has_ds_mrr(&self) -> bool {
+        true
+    }
 
     fn open(&mut self, cx: &mut HaContext, name: &str, mut flags: u32) -> HaResult<()> {
         let is_temporary = cx.share.tmp_table != TmpTableType::NoTmpTable;

@@ -2,18 +2,18 @@
 // Ported from MySQL 9.7.4, sql/sql_executor.cc (the creation of access paths).
 
 //! From the order of the tables and their conditions to the tree of access paths.
-//! Not here: batched key access.
 
 use crate::Resolver;
 use crate::access_path::TableFunctionPath;
 use crate::access_path::*;
 use crate::cost_model::CostModel;
-use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind};
+use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind, RANGE_INFO_SIZE};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
 use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::HA_POS_ERROR;
 use crate::sql_optimizer::{Optimizer, Weedout};
 use crate::table_function::TableFunctionJson;
+use handler::PARTITION_BYTES_IN_POS;
 use item::item_cmpfunc::{ItemFuncComparison, TrigType};
 use item::*;
 use session::Reported;
@@ -72,7 +72,19 @@ impl Optimizer<'_, '_> {
     }
 
     /// `PossiblyAttachFilter`
-    fn attach_filter(&mut self, path: AccessPath, conditions: Vec<ItemId>, outer: &mut TableMap) -> AccessPath {
+    fn attach_filter(&mut self, path: AccessPath, mut conditions: Vec<ItemId>, outer: &mut TableMap) -> AccessPath {
+        let mut impossible = false;
+        conditions.retain(|&c| match self.constant_truth(c) {
+            Some(false) => {
+                // BKAIterator needs the table that is read by many ranges.
+                impossible |= !path.contains_mrr();
+                true
+            }
+            known => known.is_none(),
+        });
+        if impossible {
+            return AccessPath::pruned(path, "Impossible filter");
+        }
         for &c in &conditions {
             *outer |= self.r.items[c].base.used_tables;
         }
@@ -136,8 +148,44 @@ impl Optimizer<'_, '_> {
         self.r.items[cond].base.used_tables & !self.map_of(tab) != 0
     }
 
+    fn op_type(&self, i: usize) -> OpType {
+        self.j.tabs[self.j.best_ref[i]].op_type
+    }
+
+    /// `QueryMixesOuterBKAAndBNL`: a hash join below a batched outer join would hide from it which rows have a match, so neither is used.
+    fn mixes_outer_bka_and_bnl(&self) -> bool {
+        let mut all = self.j.const_tables..self.j.primary_tables;
+        all.clone().any(|i| self.op_type(i) == OpType::Bnl)
+            && all.any(|i| self.op_type(i) == OpType::Bka && self.j.tabs[self.j.best_ref[i]].last_inner.is_some())
+    }
+
     fn uses_hash_join(&self, i: usize) -> bool {
-        self.j.tabs[self.j.best_ref[i]].op_type == OpType::Bnl
+        self.op_type(i) == OpType::Bnl && !self.mixes_outer_bka_and_bnl()
+    }
+
+    /// `UseBKA`: not for an outer join with several inner tables.
+    fn uses_bka(&self, i: usize) -> bool {
+        let last_inner = self.j.tabs[self.j.best_ref[i]].last_inner;
+        self.op_type(i) == OpType::Bka && last_inner.is_none_or(|l| l == i) && !self.mixes_outer_bka_and_bnl()
+    }
+
+    /// `CreateBKAAccessPath`
+    fn bka_join(&self, outer: AccessPath, inner: AccessPath, tab: usize, kind: JoinKind) -> AccessPath {
+        let t = &self.j.tabs[tab];
+        let open = &self.r.tables[t.table()];
+        let key = t.lookup.key.expect("the table is read by an index");
+        let batch = inner.mrr_batch().expect("the table is read by many ranges");
+        let path = BkaJoinPath {
+            outer,
+            inner,
+            kind,
+            // The engine does not count what it puts before the position of a partitioned table (`ha_innopart::info_low`).
+            mrr_length_per_rec: open.file.ref_length() as usize + RANGE_INFO_SIZE
+                - open.part_info.as_ref().map_or(0, |_| PARTITION_BYTES_IN_POS),
+            rec_per_key: open.records_per_key(key, t.lookup.key_parts as usize - 1),
+            batch,
+        };
+        AccessPath::new(AccessPathKind::BkaJoin(Box::new(path)), -1.0)
     }
 
     fn tables_between(&self, first: usize, end: usize) -> TableMap {
@@ -304,8 +352,11 @@ impl Optimizer<'_, '_> {
         conditions.drain(..).for_each(|c| self.conjuncts(c, &mut parts));
         let (mut equalities, mut extra) = (Vec::new(), Vec::new());
         for part in parts {
-            if let Some((_, true)) = self.constant_truth(part) {
+            if self.constant_truth(part) == Some(true) {
                 continue;
+            }
+            if self.functype(part) == Some(Functype::Eq) {
+                self.ensure_fields_are_available(part, probe_tables, build_tables);
             }
             match self.hash_condition(part, build_tables, probe_tables) {
                 Some(c) => equalities.push(c),
@@ -323,6 +374,13 @@ impl Optimizer<'_, '_> {
             *conditions = std::mem::take(&mut extra);
         } else {
             let used = |o: &Self, c: ItemId| o.r.items[c].base.used_tables;
+            // A condition that only knows the other side, since its columns were replaced by those of the first table, may be one of this side.
+            for &c in &extra {
+                if used(self, c) & probe_tables != 0 && used(self, c) & (build_tables | RAND_TABLE_BIT) == 0 {
+                    self.adjust_equal_fields(c, build_tables);
+                    self.r.items.update_used_tables(c);
+                }
+            }
             let of_build = extra
                 .extract_if(.., |c| used(self, *c) & (probe_tables | RAND_TABLE_BIT) == 0)
                 .collect();
@@ -333,6 +391,20 @@ impl Optimizer<'_, '_> {
         }
         if kind == JoinKind::Anti && equalities.is_empty() && extra.is_empty() {
             build = build.limit_offset(1, 0, false, false);
+        }
+        // A column of a table that is not read can only be NULL, and an equality with it never holds.
+        let pruned = [&probe, &build].map(|path| {
+            let mut tables = Vec::new();
+            path.pruned_tables(&mut tables);
+            tables.iter().fold(0, |all, &t| all | self.r.lex[t].map)
+        });
+        let pruned = pruned[0] | pruned[1];
+        let needs_pruned = |c: &HashJoinCondition| self.r.items[c.condition].base.not_null_tables & pruned != 0;
+        if pruned != 0 && equalities.iter().any(needs_pruned) {
+            if !matches!(build.kind, AccessPathKind::ZeroRows { .. }) {
+                build = AccessPath::pruned(build, "Join condition requires pruned table");
+            }
+            equalities.clear();
         }
         let (outer_rows, inner_rows, inner_cost) = (probe.num_output_rows, build.num_output_rows, build.cost);
         let mut path = AccessPath::hash_join(probe, build, kind, equalities, extra);
@@ -347,13 +419,70 @@ impl Optimizer<'_, '_> {
         path
     }
 
-    /// A constant condition and whether it holds (`ConditionIsAlwaysTrue`).
-    fn constant_truth(&mut self, cond: ItemId) -> Option<(ItemId, bool)> {
+    /// A constant condition: whether it holds (`ConditionIsAlwaysTrue`).
+    fn constant_truth(&mut self, cond: ItemId) -> Option<bool> {
         if !self.r.items[cond].base.const_item() {
             return None;
         }
         let holds = self.r.eval_item(cond, |cx| cx.val_bool(cond)).ok()?.ok()?;
-        Some((cond, holds == Some(true)))
+        Some(holds == Some(true))
+    }
+
+    /// `FindEqualField`: another column of the multiple equality that `field` was taken from, in one of these tables.
+    fn find_equal_field(&self, field: ItemId, tables: TableMap) -> Option<ItemId> {
+        let ItemKind::Field(f) = self.kind(field) else {
+            return None;
+        };
+        let (fields, _) = self.multi_eq(f.item_equal?);
+        let of_tables = |f: &ItemId| self.r.items[*f].base.used_tables & !tables == 0;
+        let mut others = fields.iter().filter(|&&f| self.field_pos(f) != self.field_pos(field));
+        others.find(|f| of_tables(f)).copied()
+    }
+
+    /// `find_and_adjust_equal_fields`: columns of functions below `item` become equal ones of these tables.
+    fn adjust_equal_fields(&mut self, item: ItemId, tables: TableMap) {
+        if matches!(self.kind(item), ItemKind::Subselect(_) | ItemKind::Sum(_)) {
+            return;
+        }
+        let is_func = matches!(self.kind(item), ItemKind::Func(_) | ItemKind::Cond(_));
+        for (i, child) in self.args(item).into_iter().enumerate() {
+            match self.find_equal_field(child, tables).filter(|_| is_func) {
+                Some(other) => self.r.items.set_child(item, i, other),
+                None => self.adjust_equal_fields(child, tables),
+            }
+        }
+    }
+
+    /// `Item_func_eq::ensure_multi_equality_fields_are_available`: an equality that one side of the join cannot know gets an equal column that
+    /// it does know.
+    fn ensure_fields_are_available(&mut self, eq: ItemId, left: TableMap, right: TableMap) {
+        let args = self.args(eq);
+        let used = |o: &Self, i: usize| o.r.items[args[i]].base.used_tables;
+        let (first, second) = (used(self, 0), used(self, 1));
+        let within = |used: TableMap, tables: TableMap| used & !tables == 0;
+        if first == 0
+            || second == 0
+            || within(first, left) && within(second, right)
+            || within(first, right) && within(second, left)
+        {
+            return;
+        }
+        let (arg, tables) = match () {
+            () if within(first, left) => (1, right),
+            () if within(first, right) => (1, left),
+            () if within(second, left) => (0, right),
+            () if within(second, right) => (0, left),
+            () => return,
+        };
+        match self.kind(args[arg]) {
+            ItemKind::Field(_) => {
+                if let Some(other) = self.find_equal_field(args[arg], tables) {
+                    self.r.items.set_child(eq, arg, other);
+                }
+            }
+            _ => self.adjust_equal_fields(args[arg], tables),
+        }
+        self.r.items.update_used_tables(eq);
     }
 
     /// `IsHashEquijoinCondition`: `=` with one operand of each side.
@@ -624,6 +753,10 @@ impl Optimizer<'_, '_> {
                         }
                     }
                     None => subtree,
+                    Some(left) if self.uses_bka(i) => {
+                        let joined = self.bka_join(left, subtree, tab, kind);
+                        self.attach_filter(joined, join_conditions, outer)
+                    }
                     Some(left) if self.uses_hash_join(i) && inner_outer & left_tables == 0 => {
                         let (build, probe) = ((subtree, right_tables), (left, left_tables));
                         let joined = self.hash_join(tab, build, probe, kind, &mut join_conditions, outer);
@@ -675,6 +808,13 @@ impl Optimizer<'_, '_> {
                 let (joins, rest) = below.into_iter().partition(|&c| self.is_join_condition(c, tab));
                 (join_conditions, below) = (joins, rest);
             }
+            let is_bka = self.uses_bka(i);
+            if is_bka {
+                let (table, lookup) = (self.j.tabs[tab].table(), self.j.tabs[tab].lookup.clone());
+                let is_on = self.r.mrr_hints(table, lookup.key.expect("it is read by an index")).0;
+                table_path = AccessPath::mrr(table, lookup, is_on);
+                self.set_table_cost(tab, false, &mut table_path);
+            }
             if !self.j.tabs[tab].condition_is_pushed_to_sort {
                 let has_filter = !below.is_empty();
                 let expected = table_path.num_output_rows;
@@ -712,6 +852,7 @@ impl Optimizer<'_, '_> {
                     let joined = self.hash_join(tab, build, probe, JoinKind::Inner, &mut join_conditions, outer);
                     self.attach_filter(joined, join_conditions, outer)
                 }
+                Some(left) if is_bka => self.bka_join(left, table_path, tab, JoinKind::Inner),
                 Some(left) => self.nested_loop(left, table_path, JoinKind::Inner, tab),
             });
             if let Some(lists) = lists {

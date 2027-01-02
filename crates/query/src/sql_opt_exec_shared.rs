@@ -7,6 +7,8 @@ use crate::{AccessPath, Weedout};
 use handler::{Field, KeyPart, KeyPartMap, Record, TypeConversionStatus};
 use item::{EvalContext, INNER_TABLE_BIT, ItemId, ItemKind, Items, Place, Saving, TableId, TableMap};
 use session::{CheckFields, MODE_NO_ZERO_DATE, MODE_NO_ZERO_IN_DATE};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// `join_type`
@@ -207,6 +209,8 @@ pub struct IndexLookup {
     /// Where the NULL byte of a part stands that is looked up as NULL, too.
     pub null_ref_key: Option<u32>,
     pub disable_cache: bool,
+    /// The last lookup found nothing that can be kept, or the record has another row since.
+    pub key_err: Rc<Cell<bool>>,
     /// `keypart_hash`: the key is a hash number of all the items, as they are in the columns of this table.
     pub hash_table: Option<TableId>,
     /// `pushed_idx_cond`: what the engine tests on the entries of the index.
@@ -320,6 +324,8 @@ pub struct JoinTab {
     pub used_fieldlength: u32,
     pub use_quick: QuickType,
     pub use_join_cache: JoinCache,
+    /// The keys whose ranges `test_if_skip_sort_order` has looked at.
+    pub quick_order_tested: u64,
     pub embedding_map: u64,
     pub reversed_access: bool,
     // `QEP_TAB`

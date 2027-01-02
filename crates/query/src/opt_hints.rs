@@ -2,9 +2,9 @@
 // Ported from MySQL 9.7.4, sql/opt_hints.h, sql/opt_hints.cc, sql/parse_tree_hints.cc (the `do_contextualize` and `append_args` of each hint).
 
 //! The optimizer hints of a statement, `/*+ ... */`: what each of them names, whether that is there, and what the optimizer asks.
-//! Not here: what INDEX_MERGE, SKIP_SCAN, MRR and BKA switch on, for the optimizer has none of these access methods yet.
+//! Not here: what INDEX_MERGE switches on, for the optimizer has no such access method yet.
 
-use crate::optimizer_switch::{OPTIMIZER_SWITCH_SEMIJOIN, OptimizerSwitch};
+use crate::optimizer_switch::{OPTIMIZER_SWITCH_MRR, OPTIMIZER_SWITCH_SEMIJOIN, OptimizerSwitch};
 use crate::sql_optimizer::Optimizer;
 use crate::{Lex, Resolver, same_name, same_table_name};
 use errors::*;
@@ -871,6 +871,14 @@ impl Resolver<'_> {
                 .or_else(|| t.map.state(hint))
         });
         of_hint.unwrap_or_else(|| self.thd.optimizer_switch(switch))
+    }
+
+    /// Whether multi-range reads in the order of the rows are on, and whether a hint asks for them (`choose_mrr_impl`).
+    pub(crate) fn mrr_hints(&self, table: TableId, key: u32) -> (bool, bool) {
+        let is_on = self.hint_key_state(table, key, OptHints::Mrr, OPTIMIZER_SWITCH_MRR);
+        let forced =
+            self.hint_key_state(table, key, OptHints::Mrr, 0) || self.hint_table_state(table, OptHints::Bka, 0);
+        (is_on, forced)
     }
 
     /// `Query_block::semijoin_enabled`

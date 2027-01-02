@@ -17,6 +17,7 @@ mod field_num;
 mod field_str;
 mod field_temporal;
 mod field_val;
+mod ha_clone;
 mod ha_table;
 mod handler;
 mod inplace;

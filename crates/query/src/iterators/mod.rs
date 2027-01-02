@@ -4,7 +4,9 @@
 //! What runs a plan: every access path becomes an iterator, which has the next row in the record buffers of its tables.
 
 mod basic_row_iterators;
+mod bka_iterator;
 mod composite_iterators;
+mod ds_mrr;
 mod group_index_skip_scan;
 mod hash_join_iterator;
 mod index_condition;
@@ -19,7 +21,9 @@ mod window_iterators;
 
 pub(crate) use basic_row_iterators::check;
 pub use basic_row_iterators::*;
+pub use bka_iterator::*;
 pub use composite_iterators::*;
+pub use ds_mrr::*;
 pub use group_index_skip_scan::GroupIndexSkipScanIterator;
 pub use hash_join_iterator::*;
 pub use index_condition::PushedCondition;

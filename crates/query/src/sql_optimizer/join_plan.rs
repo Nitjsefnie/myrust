@@ -10,9 +10,11 @@ use super::order::Which;
 use crate::AccessPathKind;
 use crate::OrderDirection;
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
-use crate::opt_costmodel::TableCosts;
+use crate::iterators::RANGE_INFO_SIZE;
+use crate::opt_costmodel::{TableCosts, choose_ds_mrr};
+use crate::opt_explain::used_key_parts;
 use crate::optimizer_switch::*;
-use crate::range_optimizer::{RangeRequest, RangeResult};
+use crate::range_optimizer::{IndexRangeScan, RangeRequest, RangeResult};
 use crate::sql_derived::PLACEHOLDER_TABLE_ROW_ESTIMATE;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_planner::TableOrder;
@@ -771,8 +773,14 @@ impl Optimizer<'_, '_> {
 
     /// `can_switch_from_ref_to_range`: the range has the same key, with more of its parts, and the reference only constants.
     fn can_switch_from_ref_to_range(&self, tab: usize) -> bool {
+        let range = self.j.tabs[tab].index_range();
+        range.is_some_and(|range| self.range_uses_more_than_ref(tab, range))
+    }
+
+    /// Whether the keys of a range are longer than the constants that the table is looked up by.
+    pub(crate) fn range_uses_more_than_ref(&self, tab: usize, range: &IndexRangeScan) -> bool {
         let t = &self.j.tabs[tab];
-        let Some((range, first)) = t.index_range().zip(t.pos().key) else {
+        let Some(first) = t.pos().key else {
             return false;
         };
         let u = &self.j.keyuses[first];
@@ -860,23 +868,33 @@ impl Optimizer<'_, '_> {
         Ok(true)
     }
 
+    /// `make_reverse`: reads the range backwards, if it can be. `used_key_parts`: more than the key has of its own are those of the primary key.
+    pub(crate) fn make_reverse(&mut self, tab: usize, used_key_parts: u32) -> bool {
+        if let Some(path) = &mut self.j.tabs[tab].range_scan
+            && let AccessPathKind::IndexRangeScan(scan) = &mut path.kind
+        {
+            let key = &self.r.tables[scan.table].share.keys[scan.index as usize];
+            scan.using_extended_key_parts = used_key_parts > key.user_defined_key_parts.into();
+            scan.reverse = true;
+            return true;
+        }
+        false
+    }
+
     /// The part of `make_join_query_block` for a small LIMIT: the keys that a range is looked for again, and the order that it has to have.
     /// `None`: the access method stays.
     fn keys_for_low_limit(&mut self, tab: usize, usable: u64, limit: u64) -> Option<(u64, OrderDirection)> {
         let (list, table) = (self.j.order.clone(), self.j.tabs[tab].table());
         if let Some(key) = self.j.tabs[tab].range_key() {
             let order = self.test_if_order_by_key(&list, tab, key);
-            let own = self.r.tables[table].share.keys[key as usize].user_defined_key_parts;
-            if !order.skip_quick && order.direction == 1 {
-                return None;
-            }
+            let used = self.j.tabs[tab]
+                .range_scan
+                .as_ref()
+                .map_or(0, |r| used_key_parts(&r.kind));
             if !order.skip_quick
-                && order.direction == -1
-                && let Some(path) = &mut self.j.tabs[tab].range_scan
-                && let AccessPathKind::IndexRangeScan(scan) = &mut path.kind
+                && (order.direction == 1
+                    || order.direction == -1 && self.make_reverse(tab, order.used_key_parts.max(used)))
             {
-                scan.reverse = true;
-                scan.using_extended_key_parts = order.used_key_parts.max(scan.num_used_key_parts) > own.into();
                 return None;
             }
         }
@@ -1361,7 +1379,9 @@ impl Optimizer<'_, '_> {
             let p = &self.j.best_positions[k];
             p.sj_strategy == SjStrategy::FirstMatch && i < k + p.n_sj_tables
         });
-        first.is_none_or(|first| self.j.best_positions[first].n_sj_tables == 1)
+        // A row in the buffer has one mark for a match only, which an outer join needs, too.
+        let of_outer_join = self.j.tabs[self.j.best_ref[i]].first_inner.is_some();
+        first.is_none_or(|first| self.j.best_positions[first].n_sj_tables == 1 && !of_outer_join)
     }
 
     fn is_in_loose_scan(&self, i: usize) -> bool {
@@ -1369,6 +1389,29 @@ impl Optimizer<'_, '_> {
             let p = &self.j.best_positions[k];
             p.sj_strategy == SjStrategy::LooseScan && i < k + p.n_sj_tables
         })
+    }
+
+    /// Whether the engine can read the keys of many rows at once.
+    fn may_use_bka(&self, tab: usize) -> bool {
+        let t = &self.j.tabs[tab];
+        let (table, lookup) = (&self.r.lex[t.table()], &t.lookup);
+        let Some(key) = lookup.key.filter(|_| lookup.key_parts > 0) else {
+            return false;
+        };
+        let open = &self.r.tables[t.table()];
+        // What `multi_range_read_info` is asked: ten keys with twenty rows, and a buffer of 4096 bytes.
+        let (size, cost) = (4096, open.read_cost(key, 10.0, 20.0));
+        let hints = self.r.mrr_hints(t.table(), key);
+        self.r.hint_table_state(t.table(), OptHints::Bka, OPTIMIZER_SWITCH_BKA)
+            && !table.uses_materialization()
+            && table.covering_keys >> key & 1 == 0
+            && choose_ds_mrr(self.r.thd, hints, open, key, 20, RANGE_INFO_SIZE, cost, size).is_some()
+    }
+
+    /// Whether the table is the first of a materialized semijoin nest.
+    fn is_first_materialized(&self, i: usize) -> bool {
+        let mut execs = self.j.tabs.iter().filter_map(|t| t.sj_mat_exec.as_ref());
+        execs.any(|e| e.inner_table_index == i)
     }
 
     /// `setup_join_buffering`; `no_jbuf_after`: from this table on rows have to come in order.
@@ -1380,25 +1423,27 @@ impl Optimizer<'_, '_> {
         }
         let buffered = |o: &Self, i: usize| o.j.tabs[o.j.best_ref[i]].use_join_cache != JoinCache::None;
         let t = &self.j.tabs[tab];
-        // shortcut: batched key access is not used, since no engine here can read several ranges at once yet.
         let is_lateral_function = self.r.lex[t.table()].table_function.is_some() && t.dependent != 0;
-        let bnl_on = self.r.hint_table_state(t.table(), OptHints::Bnl, OPTIMIZER_SWITCH_BNL);
-        let possible = bnl_on
-            && !is_lateral_function
+        let cache = match t.join_type {
+            JoinType::All | JoinType::IndexScan | JoinType::Range | JoinType::IndexMerge => JoinCache::Bnl,
+            JoinType::System | JoinType::Const | JoinType::Ref | JoinType::EqRef => JoinCache::Bka,
+            _ => JoinCache::None,
+        };
+        let possible = match cache {
+            JoinCache::Bnl => self.r.hint_table_state(t.table(), OptHints::Bnl, OPTIMIZER_SWITCH_BNL),
+            JoinCache::Bka => self.may_use_bka(tab),
+            JoinCache::None => false,
+        } && !is_lateral_function
+            && t.use_quick != QuickType::DynamicRange
             && !t.lookup.has_guarded_conds()
             && i <= no_jbuf_after
-            && t.sj_mat_exec.is_none()
-            && i != self.j.primary_tables
+            && !self.is_first_materialized(i)
             && self.firstmatch_allows_buffer(i)
             && !self.is_in_loose_scan(i)
             && t.first_inner.is_none_or(|f| f == i || buffered(self, f))
-            && t.first_upper.is_none_or(|f| buffered(self, f))
-            && matches!(
-                t.join_type,
-                JoinType::All | JoinType::IndexScan | JoinType::Range | JoinType::IndexMerge
-            );
+            && t.first_upper.is_none_or(|f| buffered(self, f));
         if possible {
-            self.j.tabs[tab].use_join_cache = JoinCache::Bnl;
+            self.j.tabs[tab].use_join_cache = cache;
             return;
         }
         // `revise_cache_usage`: the tables of the same outer join before it do not, either.
@@ -1424,8 +1469,10 @@ impl Optimizer<'_, '_> {
             if prep_for_pos {
                 self.r.tables[table].prepare_for_position();
             }
-            if self.j.tabs[tab].use_join_cache == JoinCache::Bnl {
-                self.j.tabs[tab].op_type = OpType::Bnl;
+            match self.j.tabs[tab].use_join_cache {
+                JoinCache::None => {}
+                JoinCache::Bnl => self.j.tabs[tab].op_type = OpType::Bnl,
+                JoinCache::Bka => self.j.tabs[tab].op_type = OpType::Bka,
             }
             let filter = self.j.tabs[tab].pos().filter_effect;
             match self.j.tabs[tab].join_type {
@@ -1523,14 +1570,20 @@ impl Optimizer<'_, '_> {
         let mut index_only = Vec::new();
         let pushed = self.make_cond_for_index(condition, table, key, other_tables_ok, &mut index_only)?;
         self.r.items.update_used_tables(pushed);
-        if self.r.items[pushed].base.used_tables & self.map_of(tab) == 0 {
+        let used = self.r.items[pushed].base.used_tables;
+        if used & self.map_of(tab) == 0 {
             return None;
         }
-        if !self.r.tables[table].file.idx_cond_push(key) {
-            return None;
+        // With a join buffer the outer row is not at hand while the index is read.
+        let of_others = used & !(self.map_of(tab) | self.j.const_table_map) != 0;
+        let has_buffer = self.j.tabs[tab].use_join_cache != JoinCache::None;
+        let refused = has_buffer && other_tables_ok && of_others || !self.r.tables[table].file.idx_cond_push(key);
+        let mut remainder = self.make_cond_remainder(condition, true, &index_only);
+        if refused {
+            remainder = self.and_conditions(remainder, Some(pushed));
         }
-        self.j.tabs[tab].condition = self.make_cond_remainder(condition, true, &index_only);
-        Some(pushed)
+        self.j.tabs[tab].condition = remainder;
+        (!refused).then_some(pushed)
     }
 
     /// `make_cond_for_index`. `index_only`: what needs nothing but the index (`MARKER_ICP_COND_USES_INDEX_ONLY`).

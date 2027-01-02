@@ -3,8 +3,8 @@
 
 //! Iterators that take the rows of others.
 
-use super::RowIterator;
 use super::basic_row_iterators::no_rows_in_result;
+use super::{RowIterator, SingleRowLookups};
 use crate::item_buff::{CachedItem, update_item_cache_if_changed};
 use crate::pack_rows::TableCollection;
 use crate::sql_select::RefSlices;
@@ -203,6 +203,7 @@ pub struct AggregateIterator {
     level: usize,
     last_unchanged: usize,
     seen_eof: bool,
+    single_row_lookups: SingleRowLookups,
 }
 
 impl AggregateIterator {
@@ -216,6 +217,7 @@ impl AggregateIterator {
         tables: TableCollection,
         slices: Arc<RefSlices>,
         rollup: Option<Vec<ItemId>>,
+        single_row_lookups: SingleRowLookups,
     ) -> AggregateIterator {
         AggregateIterator {
             source,
@@ -235,6 +237,7 @@ impl AggregateIterator {
             level: NO_ROLLUP_LEVEL,
             last_unchanged: 0,
             seen_eof: false,
+            single_row_lookups,
         }
     }
 
@@ -326,6 +329,7 @@ impl AggregateIterator {
         self.set_level(cx, parts);
         std::mem::swap(&mut self.first_row_this_group, &mut self.first_row_next_group);
         self.tables.load(cx.thd, cx.tables, &self.first_row_this_group);
+        self.single_row_lookups.invalidate_null_rows(cx.tables);
         if self.rollup.is_none() {
             self.clear_sums(cx);
         }
@@ -360,6 +364,7 @@ impl RowIterator for AggregateIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
         // It may have been left before its last row.
         self.restore_fields(cx);
+        self.single_row_lookups.invalidate();
         self.source.init(cx)?;
         self.output_slice = (!self.is_implicit).then(|| self.slices.current());
         self.state = AggregateState::ReadingFirstRow;

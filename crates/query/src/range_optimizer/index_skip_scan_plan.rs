@@ -136,7 +136,7 @@ impl Optimizer<'_, '_> {
             let quick = &mut self.j.tabs[param.tab].quick;
             quick.possible_keys |= 1 << index;
             let prefix_records = self
-                .check_quick_select(param, idx, root, true, false)
+                .check_quick_select(param, idx, root, true, false, OrderDirection::Asc)
                 .map(|scan| scan.rows);
             let (cost, records) = self.cost_skip_scan(param.table, index, part, prefix_records);
             if best.as_ref().is_some_and(|b| cost >= b.cost - cost * f64::EPSILON) {
