@@ -1549,7 +1549,7 @@ impl FuncImpl for ItemFuncMakeSet {
                 continue;
             }
             if !is_first {
-                out.append(b",");
+                out.append_converted(b",", my_charset_bin);
             }
             is_first = false;
             out.append(part.as_bytes());

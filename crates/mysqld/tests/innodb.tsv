@@ -2443,3 +2443,8 @@
 1: SELECT HEX(name) FROM other_cs WHERE name = _greek x'E1' COLLATE greek_bin	3854 'Cannot convert string '\\xE1' from greek to latin1'
 1: SELECT HEX(name) FROM other_cs WHERE name = _greek 'smith' COLLATE greek_bin	('536D697468')('534D495448')
 1: DROP TABLE other_cs	OK 0 0 0 ''
+== the comma of MAKE_SET in character sets of several bytes
+1: CREATE TABLE wide (v VARCHAR(10) CHARACTER SET utf16, x VARCHAR(10) CHARACTER SET utf32)	OK 0 0 0 ''
+1: INSERT INTO wide VALUES ('a', 'b')	OK 1 0 0 ''
+1: SELECT HEX(MAKE_SET(7, v, NULL, v)), HEX(MAKE_SET(3, x, x)), MAKE_SET(3, v, v) FROM wide	('0061002C0061','000000620000002C00000062','a,a')
+1: DROP TABLE wide	OK 0 0 0 ''
