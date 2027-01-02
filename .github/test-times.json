@@ -31,7 +31,8 @@
       ],
       "crates/filesort/Cargo.toml": [
         3.16,
-        2.15
+        2.15,
+        3.75
       ],
       "crates/gis/Cargo.toml": [
         0.07
@@ -62,7 +63,6 @@
         61.31
       ],
       "crates/item/Cargo.toml": [
-        2.28,
         4.31,
         5.64,
         4.3,
@@ -71,7 +71,8 @@
         5.6,
         5.72,
         3.63,
-        3.54
+        3.54,
+        6.61
       ],
       "crates/json/Cargo.toml": [
         0.45
@@ -80,7 +81,6 @@
         1.11
       ],
       "crates/mysqld/Cargo.toml": [
-        49.04,
         54.02,
         56.03,
         56.2,
@@ -89,7 +89,8 @@
         66.96,
         71.53,
         84.36,
-        70.81
+        70.81,
+        78.61
       ],
       "crates/mysys/Cargo.toml": [
         0.09
@@ -102,7 +103,8 @@
         5.29,
         3.41,
         5.37,
-        3.34
+        3.34,
+        5.27
       ],
       "crates/perfschema/Cargo.toml": [
         0.06
