@@ -48,6 +48,8 @@ pub(crate) struct Column {
     clust_pos: Option<usize>,
     /// In the index that is read
     index_pos: Option<usize>,
+    /// `icp_rec_field_no`: there, too, but the index may have the beginning of the value only.
+    icp_pos: Option<usize>,
 }
 
 /// `calculate_delete_length_stat`: the free space in the file of the table
@@ -274,7 +276,7 @@ impl RowSink for ToRecord<'_, '_> {
     /// `row_search_idx_cond_check`
     fn check_cond(&mut self, index: &dict_index_t, p: &[u8], rec: usize, offsets: &Offsets) -> DbResult<icp_result> {
         for c in self.template {
-            if let Some(pos) = c.index_pos {
+            if let Some(pos) = c.icp_pos {
                 self.put(c, pos, index, p, rec, offsets)?;
             }
         }
@@ -434,6 +436,7 @@ impl HaInnobase {
             blob: f.blob_index as usize,
             clust_pos: None,
             index_pos: None,
+            icp_pos: None,
         })
     }
 
@@ -448,6 +451,7 @@ impl HaInnobase {
             blob: f.blob_index as usize,
             clust_pos: None,
             index_pos: None,
+            icp_pos: None,
         };
         all.map(column).collect()
     }
@@ -463,9 +467,10 @@ impl HaInnobase {
         for c in &self.columns {
             let wanted = cx.read_set.is_set(c.field as u32) || cx.write_set.is_set(c.field as u32);
             let index_pos = index.get_col_pos(c.col, false, false);
+            let icp_pos = index_pos.or_else(|| index.get_col_pos(c.col, true, false));
             // `build_template_needs_field`: what only a virtual column is computed from is not wanted when the index has that.
             // A column of which the index has the beginning is read from the row.
-            if cx.key_read && !whole_row && index_pos.is_none() && index.get_col_pos(c.col, true, false).is_none() {
+            if cx.key_read && !whole_row && icp_pos.is_none() {
                 continue;
             }
             // The columns of the index are wanted for its condition and for the end of the range.
@@ -473,13 +478,21 @@ impl HaInnobase {
                 continue;
             }
             self.prebuilt.need_to_access_clustered |= index_pos.is_none() && wanted;
-            self.template.push(Column { index_pos, ..*c });
+            self.template.push(Column {
+                index_pos,
+                icp_pos,
+                ..*c
+            });
         }
         // The server computes a virtual column, unless it reads the index alone.
         for c in &self.v_columns {
             let index_pos = index.get_col_pos(c.col, false, true);
             if index_pos.is_some() {
-                self.template.push(Column { index_pos, ..*c });
+                self.template.push(Column {
+                    index_pos,
+                    icp_pos: index_pos,
+                    ..*c
+                });
             }
         }
         self.built = true;

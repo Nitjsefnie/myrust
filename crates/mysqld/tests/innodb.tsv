@@ -3486,3 +3486,11 @@
 1: INSERT INTO ap VALUES ()	OK 1 200 0 ''
 1: SELECT MAX(id) FROM ap	('200')
 1: DROP TABLE am, ah, ap	OK 0 0 0 ''
+== The end of a range is compared with the beginning of a value when the index has no more of it
+1: CREATE TABLE rp (pk INT PRIMARY KEY, a VARCHAR(20), b TEXT, c CHAR(12), d BINARY(8), KEY ab (a, b(2)), KEY ac (a, c(3)), KEY ad (a, d(2)), KEY ba (b(2), a))	OK 0 0 0 ''
+1: INSERT INTO rp (pk, a, b, c, d) SELECT * FROM (VALUES ROW(0, 'a', 'b', 'b', 'b'), ROW(1, 'ab', 'A', 'A', 'A'), ROW(2, 'a', 'abcd', 'abcd', 'abcd'), ROW(3, NULL, 'ab', 'ab', 'ab'), ROW(4, 'b', '', '', ''), ROW(5, 'a', 'yy', 'yy', 'yy'), ROW(6, 'b', NULL, NULL, NULL), ROW(7, 'b', 'a', 'a', 'a'), ROW(8, 'a', 'xyz', 'xyz', 'xyz'), ROW(9, 'b', 'bb', 'bb', 'bb')) AS v	OK 10 0 0 'Records: 10  Duplicates: 0  Warnings: 0'
+1: SELECT pk, a, b FROM rp FORCE INDEX (ab) WHERE (a = 'a' AND b < 'z' OR a = 'b' AND b < 'b') ORDER BY a, b	('2','a','abcd')('0','a','b')('8','a','xyz')('5','a','yy')('4','b','')('7','b','a')
+1: SELECT pk, a, c FROM rp FORCE INDEX (ac) WHERE (a = 'a' AND c <= 'yy' OR a = 'b' AND c <= 'aa') AND pk <> 2 ORDER BY a, c	('0','a','b')('8','a','xyz')('5','a','yy')('4','b','')('7','b','a')
+1: SELECT pk, a, HEX(d) FROM rp FORCE INDEX (ad) WHERE (a = 'a' AND d > 'yx' OR a = 'b' AND d < 'b') ORDER BY a, d	('5','a','7979000000000000')('4','b','0000000000000000')('7','b','6100000000000000')
+1: SELECT pk, a, b FROM rp FORCE INDEX (ba) WHERE (b > 'x' AND a >= 'a' OR b < 'ab') AND a <> 'zz' ORDER BY b, pk	('4','b','')('1','ab','A')('7','b','a')('8','a','xyz')('5','a','yy')
+1: DROP TABLE rp	OK 0 0 0 ''
