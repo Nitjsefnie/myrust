@@ -214,10 +214,10 @@ impl ArgComparator {
         let results = (a.result_type(), b.result_type());
         if compare_type == ItemResult::String {
             let mut coll = a.base.collation;
-            if coll.aggregate(&b.base.collation, MY_COLL_FOR_COMPARISON) {
-                cx.convert_const_strings(&coll, std::slice::from_mut(left))?;
-                cx.convert_const_strings(&coll, std::slice::from_mut(right))?;
-            }
+            // When the two do not go together, `coll` stays the left one's: a constant on the right is converted to it.
+            coll.aggregate(&b.base.collation, MY_COLL_FOR_COMPARISON);
+            cx.convert_const_strings(&coll, std::slice::from_mut(left))?;
+            cx.convert_const_strings(&coll, std::slice::from_mut(right))?;
         } else if let Some(how) = year_comparison(a, b) {
             return done(how);
         } else if compare_type == ItemResult::Real {

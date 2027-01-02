@@ -2428,3 +2428,18 @@
 1: SET NAMES latin1	OK 0 0 0 ''
 1: DROP DATABASE `größ`	OK 0 0 0 ''
 1: DROP TABLE `über`	OK 0 0 0 ''
+== a comparison of a column with a text whose collation belongs to another character set
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: CREATE TABLE other_cs (name VARCHAR(30)) CHARSET=utf8mb3	OK 0 0 1 ''
+1: INSERT INTO other_cs VALUES ('Smith'), ('SMITH'), ('Müller')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SET NAMES latin1	OK 0 0 0 ''
+1: SELECT HEX(name) FROM other_cs WHERE name = 'Smith' COLLATE latin1_bin	('536D697468')('534D495448')
+1: SELECT HEX(name) FROM other_cs WHERE name <> 'Smith' COLLATE latin1_bin	('4DC3BC6C6C6572')
+1: SELECT HEX(name) FROM other_cs WHERE (name, 1) = ('smith' COLLATE latin1_bin, 1)	('536D697468')('534D495448')
+1: SELECT HEX(name) FROM other_cs WHERE 'Smith' COLLATE latin1_bin = name	1267 'Illegal mix of collations (latin1_bin,EXPLICIT) and (utf8mb3_general_ci,IMPLICIT) for operation '=''
+1: SELECT HEX(name) FROM other_cs WHERE name = _greek x'E1' COLLATE greek_bin	no rows
+1: SELECT NULLIF(name, 'smith' COLLATE latin1_bin) FROM other_cs	(NULL)(NULL)('M�ller')
+1: ALTER TABLE other_cs MODIFY name VARCHAR(30) CHARACTER SET latin1	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT HEX(name) FROM other_cs WHERE name = _greek x'E1' COLLATE greek_bin	3854 'Cannot convert string '\\xE1' from greek to latin1'
+1: SELECT HEX(name) FROM other_cs WHERE name = _greek 'smith' COLLATE greek_bin	('536D697468')('534D495448')
+1: DROP TABLE other_cs	OK 0 0 0 ''
