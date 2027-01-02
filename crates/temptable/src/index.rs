@@ -383,6 +383,16 @@ impl Index {
     }
 
     /// `index_prev`
+    /// The first row in the order of the index, or the last
+    pub fn edge(&self, cursor: &mut Cursor, last: bool) -> HaResult<u32> {
+        let Kind::Tree(tree) = &self.kind else {
+            return Err(HaError::UNSUPPORTED);
+        };
+        cursor.unposition();
+        cursor.row = tree.search_edge(&mut cursor.path, last);
+        cursor.row.ok_or(HaError::END_OF_FILE)
+    }
+
     pub fn previous(&self, cursor: &mut Cursor) -> HaResult<u32> {
         let Kind::Tree(tree) = &self.kind else {
             return Err(HaError::UNSUPPORTED);

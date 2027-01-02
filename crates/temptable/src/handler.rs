@@ -217,6 +217,23 @@ impl Handler for HaTemptable {
         Ok(())
     }
 
+    // MySQL has neither, and gives no row or a wrong one where a plan asks for it.
+    fn index_first(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        cx.status().ha_read_first_count.add(1);
+        let table = self.opened_table.as_ref().expect("the table is open").read();
+        let row = table.indexes[cx.state.active_index as usize].edge(&mut self.cursor, false)?;
+        table.copy_to(row, buf);
+        Ok(())
+    }
+
+    fn index_last(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        cx.status().ha_read_last_count.add(1);
+        let table = self.opened_table.as_ref().expect("the table is open").read();
+        let row = table.indexes[cx.state.active_index as usize].edge(&mut self.cursor, true)?;
+        table.copy_to(row, buf);
+        Ok(())
+    }
+
     fn index_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
         cx.status().ha_read_next_count.add(1);
         let table = self.opened_table.as_ref().expect("the table is open").read();

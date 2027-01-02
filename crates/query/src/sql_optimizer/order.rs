@@ -536,7 +536,8 @@ impl Optimizer<'_, '_> {
                     let clustered = c.key == self.r.tables[table].share.primary_key
                         && self.r.tables[table].file.primary_key_is_clustered();
                     new_limit = c.select_limit;
-                    if new_limit >= self.stats_records(tab) && join_type == JoinType::All && more_tables && !clustered {
+                    let records = self.r.tables[table].file.stats().records;
+                    if new_limit >= records && join_type == JoinType::All && more_tables && !clustered {
                         return Ok((false, Some(c.key)));
                     }
                     (best_key, changed_key, direction, set_up_ref) = (Some(c.key), Some(c.key), c.direction, false);
