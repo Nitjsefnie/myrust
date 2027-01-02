@@ -316,6 +316,13 @@ impl Default for JoinList {
 }
 
 impl TableRef {
+    /// `no_keyread`: none for a table whose rows are changed
+    pub fn keys_for_keyread(&self) -> u64 {
+        match self.updated || self.deleted {
+            true => 0,
+            false => self.covering_keys,
+        }
+    }
     /// `algorithm`: what the view was made with.
     pub fn algorithm(&self) -> ViewAlgorithm {
         self.view.as_ref().map_or(ViewAlgorithm::Undefined, |v| v.algorithm)

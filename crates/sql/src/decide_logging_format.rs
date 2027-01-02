@@ -9,6 +9,7 @@ use crate::sql_foreign_key_constraint::is_referenced_by_foreign_key;
 use crate::xa::in_xa;
 use binlog::gtid_mode;
 use binlog::rpl_filter::db_ok;
+pub(crate) use binlog::session_log::BINLOG_FORMAT_ROW;
 use binlog::session_log::{self, SessionLog};
 use binlog_event::gtid::GtidSpecification;
 use errors::*;
@@ -21,7 +22,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// `binlog_format`
 const BINLOG_FORMAT_MIXED: u64 = 0;
 pub(crate) const BINLOG_FORMAT_STMT: u64 = 1;
-pub(crate) const BINLOG_FORMAT_ROW: u64 = 2;
 
 /// `binlog_unsafe_warning_flags`: told when the text is written.
 #[derive(Default)]

@@ -85,9 +85,16 @@ pub fn logs_rows(thd: &mut Thd) -> bool {
     logs(thd) && thd.slot::<SessionLog>().row_format
 }
 
-/// `mark_columns_per_binlog_row_image`, when it is decided what the log gets
+/// `BINLOG_FORMAT_ROW`
+pub const BINLOG_FORMAT_ROW: u64 = 2;
+
+/// `mark_columns_per_binlog_row_image`, when it is decided what the log gets. A session that has turned the log off marks them as well.
 pub fn mark_row_image(thd: &mut Thd, table: &mut Table) {
-    if logs_rows(thd) && !table.no_replicate {
+    let by_row = match logs(thd) {
+        true => logs_rows(thd),
+        false => is_open() && thd.variables.binlog_format == BINLOG_FORMAT_ROW,
+    };
+    if by_row && !table.no_replicate {
         table.mark_columns_per_binlog_row_image(thd.variables.binlog_row_image);
     }
 }

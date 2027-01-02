@@ -225,13 +225,10 @@ impl SqlCmdDml for SqlCmdDelete {
         r.apply_local_transforms(block)?;
         for t in r.lex[block].leaf_tables.clone() {
             if r.lex[t].deleted {
-                // Whole rows are read, and what the engine needs to delete them. The plan of several tables is chosen before that is known.
+                // The plan of several tables is chosen before it is known what the engine needs to delete a row.
                 if !self.multitable {
-                    r.lex[t].covering_keys = 0;
+                    set_up_table_for_delete(r, t);
                 }
-                r.tables[t].prepare_for_position();
-                r.tables[t].mark_columns_needed_for_delete(false);
-                mark_fields(&mut r.tables[t], EnumEventType::Delete);
             }
         }
         let unit = r.lex.unit.expect("the statement has a query");
@@ -246,8 +243,9 @@ impl SqlCmdDml for SqlCmdDelete {
             r.optimize_expression(unit)?;
             for t in r.lex[r.lex.current()].leaf_tables.clone() {
                 if r.lex[t].deleted {
-                    r.lex[t].covering_keys = 0;
+                    set_up_table_for_delete(r, t);
                     r.tables[t].set_keyread(false);
+                    mark_row_image(r.thd, &mut r.tables[t]);
                 }
             }
             return Ok(None);
@@ -377,6 +375,15 @@ fn immediate_tables(r: &Resolver, targets: &[TableId]) -> Vec<TableId> {
     candidates.map(|&tab| join.tabs[tab].table()).collect()
 }
 
+/// `SetUpTablesForDelete` for one table, but for the columns of the binary log: whole rows are read, and what the engine needs to delete them.
+fn set_up_table_for_delete(r: &mut Resolver, t: TableId) {
+    r.lex[t].covering_keys = 0;
+    let table = &mut r.tables[t];
+    table.prepare_for_position();
+    table.mark_columns_needed_for_delete(false);
+    mark_fields(table, EnumEventType::Delete);
+}
+
 /// `Sql_cmd_dml::execute_inner` with a `Query_result_delete`.
 fn delete_from_tables(r: &mut Resolver) -> Result<(), Reported> {
     let block = r.lex.current();
@@ -385,7 +392,6 @@ fn delete_from_tables(r: &mut Resolver) -> Result<(), Reported> {
     let immediate = immediate_tables(r, &deleted);
     let mut targets = Vec::new();
     for table in deleted {
-        mark_row_image(r.thd, &mut r.tables[table]);
         if r.lex.ignore {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
         }

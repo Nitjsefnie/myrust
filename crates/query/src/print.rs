@@ -385,11 +385,21 @@ impl Lex {
         first.map_or(ThrLockType::ReadDefault, |&t| self[t].lock_type)
     }
 
-    /// The only table of a statement, with what selects its rows.
+    /// What a statement changes, with what selects the rows.
     fn print_changed_table(&self, p: &mut Printer, block: QueryBlockId, print_list: impl FnOnce(&mut Printer)) {
         let b = &self[block];
-        self.print_join(p, &b.table_nest);
-        print_list(p);
+        match matches!(self.sql_command, Sqlcom::Update | Sqlcom::Delete) {
+            true => {
+                let table = b.table_list[0];
+                self.print_table(p, table);
+                print_list(p);
+                self.print_join_cond(p, table);
+            }
+            false => {
+                self.print_join(p, &b.table_nest);
+                print_list(p);
+            }
+        }
         self.print_where_cond(p, block);
         if b.is_ordered() {
             p.text(" order by ");
@@ -603,11 +613,15 @@ impl Lex {
             p.text(op);
             self.print_table(p, t);
             self.print_hints_of_view(p, t);
-            if let Some(cond) = table.join_cond {
-                p.text(" on(");
-                p.item(cond);
-                p.text(")");
-            }
+            self.print_join_cond(p, t);
+        }
+    }
+
+    fn print_join_cond(&self, p: &mut Printer, table: TableId) {
+        if let Some(cond) = self[table].join_cond {
+            p.text(" on(");
+            p.item(cond);
+            p.text(")");
         }
     }
 

@@ -743,7 +743,7 @@ impl Optimizer<'_, '_> {
         for i in self.j.const_tables..self.j.tables {
             let tab = self.j.best_ref[i];
             let table = self.j.tabs[tab].table();
-            let covering = self.r.lex[table].covering_keys;
+            let covering = self.r.lex[table].keys_for_keyread();
             let is_filled = !self.r.lex[table].uses_materialization();
             if self.j.tabs[tab].join_type == JoinType::All && covering != 0 && is_filled {
                 if self.j.tabs[tab].pos().sj_strategy != SjStrategy::LooseScan {
@@ -1493,7 +1493,7 @@ impl Optimizer<'_, '_> {
             match self.j.tabs[tab].join_type {
                 JoinType::EqRef | JoinType::RefOrNull | JoinType::Ref => {
                     let key = self.j.tabs[tab].lookup.key.unwrap();
-                    if self.r.lex[table].covering_keys >> key & 1 != 0 {
+                    if self.r.lex[table].keys_for_keyread() >> key & 1 != 0 {
                         self.r.tables[table].set_keyread(true);
                     } else if let Some(pushed) = self.push_index_cond(tab, key) {
                         self.j.tabs[tab].lookup.index_condition = Some(pushed);
@@ -1502,7 +1502,7 @@ impl Optimizer<'_, '_> {
                 }
                 JoinType::Range if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
                     let key = self.j.tabs[tab].index_range().map(|r| r.index);
-                    if let Some(key) = key.filter(|k| self.r.lex[table].covering_keys >> k & 1 == 0)
+                    if let Some(key) = key.filter(|k| self.r.lex[table].keys_for_keyread() >> k & 1 == 0)
                         && let Some(pushed) = self.push_index_cond(tab, key)
                         && let Some(path) = &mut self.j.tabs[tab].range_scan
                         && let AccessPathKind::IndexRangeScan(scan) = &mut path.kind

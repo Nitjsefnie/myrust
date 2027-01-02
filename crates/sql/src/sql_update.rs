@@ -65,6 +65,8 @@ struct SqlCmdUpdate {
     columns: Vec<ItemId>,
     values: Vec<ItemId>,
     updates: Vec<TableUpdate>,
+    /// Of several tables the one whose rows are changed while the others are read, chosen with the plan.
+    immediate: Option<TableId>,
 }
 
 /// `PT_update::make_cmd`
@@ -116,6 +118,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtUpdate) -> Result<Box<dyn SqlCmdDml>, 
         columns,
         values,
         updates: Vec::new(),
+        immediate: None,
     }))
 }
 
@@ -156,9 +159,12 @@ impl SqlCmdUpdate {
                 } = table;
                 read_set.union(write_set);
             }
-            table.mark_columns_needed_for_update(false, merge_keys);
             mark_fields(table, EnumEventType::Update);
-            table.prepare_for_position();
+            // Of several tables the plan is chosen before.
+            if !self.multitable {
+                table.mark_columns_needed_for_update(false, merge_keys);
+                table.prepare_for_position();
+            }
         }
     }
 }
@@ -317,15 +323,22 @@ impl SqlCmdDml for SqlCmdUpdate {
         if self.multitable {
             let unit = r.lex.unit.expect("the statement has a query");
             r.optimize_expression(unit)?;
+            self.immediate = self.immediate_table(r);
+            for update in &self.updates {
+                let table = &mut r.tables[update.table];
+                table.mark_columns_needed_for_update(false, r.lex[update.table].merge_keys);
+                table.prepare_for_position();
+                mark_row_image(r.thd, table);
+            }
             return Ok(None);
         }
         let plan = r.plan_modification(self.updates[0].table, ModType::Update, false)?;
         Ok(Some(plan))
     }
 
-    fn changed_tables(&self, r: &Resolver) -> Option<Vec<(TableId, bool)>> {
-        let immediate = self.immediate_table(r);
-        let tables = self.updates.iter().map(|u| (u.table, Some(u.table) == immediate));
+    fn changed_tables(&self, _: &Resolver) -> Option<Vec<(TableId, bool)>> {
+        let tables = self.updates.iter();
+        let tables = tables.map(|u| (u.table, Some(u.table) == self.immediate));
         Some(tables.collect())
     }
 
@@ -529,10 +542,10 @@ impl SqlCmdUpdate {
         }
         // `CollectColumnsReferencedInJoinConditions`
         let mut columns = Bitmap::new(table.share.fields.len() as u32);
-        for tab in &tabs[1..] {
-            let mut conditions = tab.lookup.items.clone();
+        for (i, tab) in tabs.iter().enumerate().skip(1) {
+            // The key of the second table is made before the first one's row changes.
+            let mut conditions = if i > 1 { tab.lookup.items.clone() } else { Vec::new() };
             conditions.extend(tab.condition);
-            conditions.extend(tab.join_cond_ref.and_then(|t| r.lex[t].join_cond));
             columns_in(r.items, &conditions, id, &mut columns);
         }
         if columns.overlaps(&table.write_set) {
@@ -560,10 +573,7 @@ impl SqlCmdUpdate {
 
     /// `Sql_cmd_dml::execute_inner` with a `Query_result_update`.
     fn update_tables(&self, r: &mut Resolver, counts: &mut Counts) -> Result<(), Reported> {
-        let immediate = self.immediate_table(r);
-        for update in &self.updates {
-            mark_row_image(r.thd, &mut r.tables[update.table]);
-        }
+        let immediate = self.immediate;
         let block = r.lex.current();
         let context = r.lex[block].context.expect("every block has one");
         let mut delayed = Vec::new();
