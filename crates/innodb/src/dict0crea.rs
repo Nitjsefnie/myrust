@@ -20,11 +20,6 @@ use crate::mtr0mtr::*;
 use crate::sync0rw::*;
 use crate::univ::*;
 
-/// `fsp_is_shared_tablespace`: the tablespaces of the server, which hold many tables. There are no others yet.
-pub fn fsp_is_shared(space: space_id_t) -> bool {
-    matches!(space, TRX_SYS_SPACE | DICT_SPACE_ID)
-}
-
 /// `dict_tf_to_fsp_flags` for a tablespace of one table
 pub fn dict_tf_to_fsp_flags(table_flags: u32) -> u32 {
     let atomic = table_flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 != 0;
@@ -42,19 +37,18 @@ pub fn btr_sdi_create_index(space: space_id_t) -> DbResult<()> {
     Ok(())
 }
 
-/// `dict_build_tablespace_for_table`: the file `path` for the table `name`
-pub fn dict_build_tablespace_for_table(
+/// `dict_build_tablespace`, `dict_build_tablespace_for_table`: the file `path` of the tablespace `name`
+pub fn dict_build_tablespace(
     space: space_id_t,
     name: &str,
     path: &str,
-    table_flags: u32,
+    flags: u32,
     autoextend_size: u64,
 ) -> DbResult<()> {
     let size = match autoextend_size {
         0 => FIL_IBD_FILE_INITIAL_SIZE,
         size => (size / srv_page_size() as u64) as page_no_t,
     };
-    let flags = dict_tf_to_fsp_flags(table_flags);
     fil_create_tablespace(space, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
     let mut mtr = mtr_t::start();
     fsp_header_init(&mut mtr, space, size)?;
@@ -81,7 +75,7 @@ pub fn dict_drop_table_log(table: &dict_table_t) -> Vec<DDL_Record> {
         typ: REMOVE_CACHE_LOG,
         ..all[0].clone()
     });
-    if let Some(space) = fil_space_get(table.space).filter(|_| !fsp_is_shared(table.space)) {
+    if let Some(space) = fil_space_get(table.space).filter(|_| table.is_file_per_table()) {
         all.push(DDL_Record {
             typ: DELETE_SPACE_LOG,
             space_id: Some(table.space),
@@ -107,7 +101,7 @@ pub fn dict_drop_table(table: &dict_table_t) -> DbResult<()> {
     if table.autoinc_col.is_some() {
         dict_persist_remove(table.id);
     }
-    if !table.is_temporary() && !fsp_is_shared(table.space) {
+    if table.is_file_per_table() {
         dict_sys().remove(DICT_SDI_TABLE_ID_BASE | table.space as u64);
         return fil_delete_tablespace(table.space);
     }
@@ -126,7 +120,7 @@ pub fn dict_free_trees(table: &dict_table_t) -> DbResult<()> {
 pub fn dict_rename_table(table: &dict_table_t, new_name: &str, new_path: &str) -> DbResult<()> {
     let _no_purge = dict_sys().operation_lock.write();
     dict_sys().rename(table);
-    if table.is_temporary() || fsp_is_shared(table.space) {
+    if !table.is_file_per_table() {
         return Ok(());
     }
     dict_sys().remove(DICT_SDI_TABLE_ID_BASE | table.space as u64);

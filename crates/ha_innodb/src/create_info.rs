@@ -15,7 +15,7 @@ use innodb::univ::*;
 use session::{GLOBAL, Reported, Severity, Str, Thd};
 use std::path::{Path, PathBuf};
 
-const FILE_PER_TABLE: &str = "innodb_file_per_table";
+pub(crate) const FILE_PER_TABLE: &str = "innodb_file_per_table";
 const TEMP_SPACE: &str = "innodb_temporary";
 const SYS_SPACE: &str = "innodb_system";
 /// The greatest KEY_BLOCK_SIZE

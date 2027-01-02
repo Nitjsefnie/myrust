@@ -1598,10 +1598,17 @@ fn copy_table(
     let tmp_path = build_table_filename(&target.db, &tmp_name, "", FN_IS_TMP);
     let final_name = std::mem::replace(&mut new.name, tmp_name.clone());
     new.hidden = TableHidden::HiddenDdl;
-    let info = HaCreateInfo {
+    let mut info = HaCreateInfo {
         options_checked: in_place,
         ..create_info.info.clone()
     };
+    // `altered_is_file_per_table`: a table with a file of its own gets one again.
+    let part = old.partitions.first();
+    let leaf = part.map(|p| p.subpartitions.first().unwrap_or(p));
+    let space = leaf.map_or(old.tablespace_id, |p| p.tablespace_id);
+    if in_place && info.tablespace.is_none() && space.0 == dd::INVALID_OBJECT_ID {
+        info.tablespace = Some("innodb_file_per_table".into());
+    }
     ha_create_table(thd, &tmp_path, &target.db, &info, &hton, new)?;
     let whole = Arc::new(new.clone());
     let opened = open_table_def(thd, &whole, &open_as(&target.db, &tmp_name, &tmp_path), hton.clone());

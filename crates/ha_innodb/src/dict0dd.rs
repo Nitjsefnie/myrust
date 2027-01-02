@@ -131,13 +131,17 @@ pub(crate) fn dd_space_id(t: &Table) -> Option<space_id_t> {
 /// `dd_fill_dict_table`: the table as InnoDB works with it, from the dictionary's object with InnoDB's private data
 pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     let bad = dberr_t::DB_CORRUPTION;
-    let flags = match t.row_format {
+    let mut flags = match t.row_format {
         EnumRowFormat::Redundant => 0,
         EnumRowFormat::Compact => DICT_TF_COMPACT,
         EnumRowFormat::Compressed => return Err(dberr_t::DB_UNSUPPORTED),
         _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
     };
     let space = dd_space_id(t).ok_or(bad)?;
+    // `dd_tablespace_is_implicit`: a table that shares its tablespace names it in the dictionary.
+    if t.tablespace_id.0 != dd::INVALID_OBJECT_ID {
+        flags |= 1 << DICT_TF_POS_SHARED_SPACE;
+    }
     let mut def = dict_table_def {
         state: dict_sys().state_of(t.se_private_id),
         id: t.se_private_id,
@@ -145,10 +149,10 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         name: format!("{}/{}", t.schema_ref, t.name),
         space,
         flags,
-        flags2: if space == innodb::fsp0types::SRV_TMP_SPACE_ID {
-            DICT_TF2_TEMPORARY
-        } else {
-            DICT_TF2_USE_FILE_PER_TABLE
+        flags2: match space {
+            innodb::fsp0types::SRV_TMP_SPACE_ID => DICT_TF2_TEMPORARY,
+            _ if t.tablespace_id.0 != dd::INVALID_OBJECT_ID => 0,
+            _ => DICT_TF2_USE_FILE_PER_TABLE,
         },
         stats_persistent: t.options.get::<i32>("stats_persistent").map(|v| v != 0),
         stats_auto_recalc: t

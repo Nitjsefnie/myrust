@@ -305,6 +305,11 @@ impl dict_table_def {
         self.flags2 & DICT_TF2_TEMPORARY != 0
     }
 
+    /// `dict_table_is_file_per_table`
+    pub fn is_file_per_table(&self) -> bool {
+        self.space != TRX_SYS_SPACE && !self.is_temporary() && self.flags >> DICT_TF_POS_SHARED_SPACE & 1 == 0
+    }
+
     pub fn is_intrinsic(&self) -> bool {
         self.flags2 & DICT_TF2_INTRINSIC != 0
     }

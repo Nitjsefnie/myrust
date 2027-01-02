@@ -3,7 +3,7 @@
 
 //! The engine as a whole: start and end, tables made and dropped, statements and transactions of sessions.
 
-use crate::create_info::{create_table_info_t, validate_tablespace_name};
+use crate::create_info::{FILE_PER_TABLE, create_table_info_t, is_shared_tablespace, validate_tablespace_name};
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
@@ -387,11 +387,13 @@ impl InnobaseHton {
             HaError(-1)
         })?;
         let temporary = info.is_temporary();
-        // The tablespace of the dictionary holds the server's other tables, too.
-        let shared = info.tablespace.as_deref() == Some(DICT_SPACE_NAME);
         let table_id = dict_hdr_get_new_table_id().map_err(convert_error)?;
-        let mut space = if shared { DICT_SPACE_ID } else { SRV_TMP_SPACE_ID };
-        if shared {
+        let shared = match temporary {
+            true => None,
+            false => shared_space_of(thd, info, t)?,
+        };
+        let mut space = shared.unwrap_or(SRV_TMP_SPACE_ID);
+        if shared.is_some() {
             t.indexes.iter_mut().for_each(|i| i.tablespace_id = t.tablespace_id);
         } else if !temporary {
             let known = fil_space_ids().into_iter().chain(fil_system().scanned_ids());
@@ -401,15 +403,28 @@ impl InnobaseHton {
             let space_name = fil_path_to_space_name(&path);
             ddl::make_way(thd, &path).map_err(convert_error)?;
             ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
-            dict_build_tablespace_for_table(space, &space_name, &path, table_flags, info.autoextend_size)
-                .map_err(convert_error)?;
+            let flags = dict_tf_to_fsp_flags(table_flags);
+            dict_build_tablespace(space, &space_name, &path, flags, info.autoextend_size).map_err(convert_error)?;
         }
-        let made = Self::create_trees(t, table_id, space, comp).and_then(|()| dd_fill_dict_table(t));
-        let table = match made {
-            Ok(table) => table,
-            // The file goes as the log says.
-            Err(e) => return Err(convert_error(e)),
-        };
+        Self::create_trees(t, table_id, space, comp).map_err(convert_error)?;
+        if shared.is_some() {
+            // Else the file goes, if the statement fails.
+            for i in &t.indexes {
+                let p = &i.se_private_data;
+                if let (Some(root), Some(id)) = (p.get("root"), p.get("id")) {
+                    ddl::write_free_tree_log(thd, space, root, id).map_err(convert_error)?;
+                }
+            }
+        }
+        // Only when it is opened again does a table without the option look like one that names `innodb_system`.
+        let not_named = shared == Some(TRX_SYS_SPACE) && !is_shared_tablespace(info.tablespace.as_deref());
+        let tablespace_id = t.tablespace_id;
+        if not_named {
+            t.tablespace_id = dd::TablespaceId::default();
+        }
+        let made = dd_fill_dict_table(t);
+        t.tablespace_id = tablespace_id;
+        let table = made.map_err(convert_error)?;
         for _ in table.indexes.iter().filter(|index| dict_index_too_big_for_tree(index)) {
             // `trx_is_strict`
             if thd.variables.innodb_strict_mode && thd.sql_command != Sqlcom::Truncate {
@@ -434,7 +449,7 @@ impl InnobaseHton {
         if t.columns.iter().any(|c| c.is_auto_increment) {
             dd_set_autoinc(&mut t.se_private_data, info.auto_increment_value);
         }
-        if !temporary && !shared {
+        if !temporary && shared.is_none() {
             Self::create_implicit_tablespace(thd, name, space, table_flags, info.autoextend_size, t)
                 .map_err(|_| HaError::GENERIC)?;
         }
@@ -758,8 +773,35 @@ fn implicit_tablespace(t: &DdTable) -> Option<dd::ObjectId> {
     (id != dd::INVALID_OBJECT_ID && t.tablespace_id.0 == dd::INVALID_OBJECT_ID).then_some(id)
 }
 
-/// `dict_sys_t::s_dd_dict_space_id`: the number of the tablespace `mysql` in the dictionary
+/// `dict_sys_t::s_dd_dict_space_id`, `s_dd_sys_space_id`: the numbers of the tablespaces `mysql` and `innodb_system` in the dictionary
 const DD_DICT_SPACE_ID: dd::ObjectId = 1;
+const DD_SYS_SPACE_ID: dd::ObjectId = 2;
+
+/// `create_table_info_t::create_table_update_global_dd`: the tablespace that a new table shares with others, because the statement
+/// names it or because tables get no file of their own. `None`: the table gets one.
+fn shared_space_of(thd: &mut Thd, info: &HaCreateInfo, t: &mut DdTable) -> HaResult<Option<space_id_t>> {
+    let own_file = GLOBAL.innodb_file_per_table.get() || info.tablespace.as_deref() == Some(FILE_PER_TABLE);
+    if t.tablespace_id.0 == dd::INVALID_OBJECT_ID {
+        if own_file {
+            return Ok(None);
+        }
+        t.tablespace_id = dd::TablespaceId(DD_SYS_SPACE_ID);
+    }
+    match t.tablespace_id.0 {
+        DD_DICT_SPACE_ID => return Ok(Some(DICT_SPACE_ID)),
+        DD_SYS_SPACE_ID => return Ok(Some(TRX_SYS_SPACE)),
+        id => {
+            let found = DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id).map_err(|_| HaError::GENERIC)?;
+            if let Some(Object::Tablespace(space)) = found
+                && let Some(id) = space.se_private_data.get("id")
+            {
+                return Ok(Some(id));
+            }
+        }
+    }
+    let _ = thd.my_error(ER_TABLESPACE_MISSING, &[(&t.name).into()]);
+    Err(HaError::TABLESPACE_MISSING)
+}
 
 /// The dictionary is being made or opened, and this is one of its tables.
 fn is_dd_table(thd: &Thd, info: &HaCreateInfo) -> bool {
@@ -940,7 +982,7 @@ impl Handlerton for InnobaseHton {
         let table = open_dict_table(t).map_err(convert_error)?;
         let path = format!("{to}.ibd");
         let name = fil_path_to_space_name(&path);
-        if !table.is_temporary() && !fsp_is_shared(table.space) {
+        if table.is_file_per_table() {
             ddl::make_way(thd, &path).map_err(convert_error)?;
             ddl::write_rename_log(thd, &table, &path).map_err(convert_error)?;
         }

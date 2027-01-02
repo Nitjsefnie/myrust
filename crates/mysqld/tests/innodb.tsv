@@ -3568,3 +3568,36 @@
 1: SELECT (1, 2) IN ((1/0, 2), (3, 4))	(NULL)
 1: SHOW WARNINGS	('Warning','1365','Division by 0')('Warning','1365','Division by 0')
 1: DROP TABLE c1	OK 0 0 0 ''
+== tables in the system tablespace
+1: CREATE TABLE s1 (a INT PRIMARY KEY, b INT, KEY(b)) TABLESPACE=innodb_system	OK 0 0 0 ''
+1: INSERT INTO s1 VALUES (1,2),(2,3)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT NAME, FLAG, SPACE, SPACE_TYPE FROM information_schema.INNODB_TABLES WHERE NAME='innodb_s/s1'	('innodb_s/s1','161','0','System')
+1: ALTER TABLE s1 ADD c INT, ADD KEY(c)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE s1 ENGINE=InnoDB	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: TRUNCATE s1	OK 0 0 0 ''
+1: INSERT INTO s1 VALUES (1,2,3)	OK 1 0 0 ''
+1: RENAME TABLE s1 TO s2	OK 0 0 0 ''
+1: SELECT NAME, FLAG, SPACE, SPACE_TYPE FROM information_schema.INNODB_TABLES WHERE NAME LIKE 'innodb\_s/s_'	('innodb_s/s2','161','0','System')
+1: SELECT * FROM s2	('1','2','3')
+1: CREATE TABLE s1 (a INT PRIMARY KEY) TABLESPACE=innodb_system	OK 0 0 0 ''
+1: CREATE TABLE s1 (a INT PRIMARY KEY) TABLESPACE=innodb_system	1050 'Table 's1' already exists'
+1: ALTER TABLE s1 TABLESPACE=innodb_file_per_table	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT NAME, FLAG, SPACE=0, SPACE_TYPE FROM information_schema.INNODB_TABLES WHERE NAME='innodb_s/s1'	('innodb_s/s1','33','0','Single')
+1: DROP TABLE s1, s2	OK 0 0 0 ''
+== tables without a file of their own
+1: SET GLOBAL innodb_file_per_table=OFF	OK 0 0 0 ''
+1: CREATE TABLE o1 (a INT PRIMARY KEY, b INT, KEY(b))	OK 0 0 0 ''
+1: CREATE TABLE o2 (a INT) TABLESPACE=innodb_file_per_table	OK 0 0 0 ''
+1: CREATE TABLE o4 (a INT PRIMARY KEY) PARTITION BY HASH(a) PARTITIONS 2	OK 0 0 0 ''
+1: SELECT NAME, FLAG, SPACE=0, SPACE_TYPE FROM information_schema.INNODB_TABLES WHERE NAME REGEXP '^innodb_s/o[0-9]' ORDER BY NAME	('innodb_s/o1','33','1','System')('innodb_s/o2','33','0','Single')('innodb_s/o4#p#p0','33','1','System')('innodb_s/o4#p#p1','33','1','System')
+1: SET GLOBAL innodb_file_per_table=ON	OK 0 0 0 ''
+1: INSERT INTO o1 VALUES (1,1)	OK 1 0 0 ''
+1: TRUNCATE o1	OK 0 0 0 ''
+1: TRUNCATE o4	OK 0 0 0 ''
+1: CREATE TABLE o5 LIKE o1	OK 0 0 0 ''
+1: SET GLOBAL innodb_file_per_table=OFF	OK 0 0 0 ''
+1: TRUNCATE o5	OK 0 0 0 ''
+1: ALTER TABLE o5 FORCE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT NAME, FLAG, SPACE=0, SPACE_TYPE FROM information_schema.INNODB_TABLES WHERE NAME REGEXP '^innodb_s/o[0-9]' ORDER BY NAME	('innodb_s/o1','33','1','System')('innodb_s/o2','33','0','Single')('innodb_s/o4#p#p0','33','1','System')('innodb_s/o4#p#p1','33','1','System')('innodb_s/o5','33','0','Single')
+1: SET GLOBAL innodb_file_per_table=ON	OK 0 0 0 ''
+1: DROP TABLE o1, o2, o4, o5	OK 0 0 0 ''

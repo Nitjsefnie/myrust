@@ -62,12 +62,22 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
         let autoextend_size = get_implicit_tablespace_options(thd, &def)?;
         let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, true);
         without_engine_data(&mut new);
-        new.id = def.id;
+        // It stays where it is, whatever `innodb_file_per_table` says by now.
+        (new.id, new.tablespace_id) = (def.id, def.tablespace_id);
+        for (to, from) in new.partitions.iter_mut().zip(&def.partitions) {
+            to.tablespace_id = from.tablespace_id;
+            for (to, from) in to.subpartitions.iter_mut().zip(&from.subpartitions) {
+                to.tablespace_id = from.tablespace_id;
+            }
+        }
         let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
         let is_explicit = def.options.get_bool("explicit_tablespace").unwrap_or(false);
         let info = HaCreateInfo {
             db_type: Some(hton.clone()),
-            tablespace: share.tablespace.filter(|_| is_explicit),
+            tablespace: share
+                .tablespace
+                .filter(|_| is_explicit)
+                .or(Some("innodb_file_per_table".into())),
             row_type: share.real_row_type,
             autoextend_size,
             ..HaCreateInfo::default()

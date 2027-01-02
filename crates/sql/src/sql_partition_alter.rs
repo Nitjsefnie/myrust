@@ -403,7 +403,11 @@ pub fn truncate_partition(
     numbers.dedup();
     let mut new = DdTable::clone(&def);
     let hton = share.db_type.clone();
-    let info = HaCreateInfo::default();
+    // A partition with a file of its own gets one again.
+    let info = HaCreateInfo {
+        tablespace: Some("innodb_file_per_table".into()),
+        ..HaCreateInfo::default()
+    };
     let changed = hton.change_partitions(thd, &path, &share, &info, &*def, &mut new, &numbers, &numbers);
     if let Err(e) = changed {
         return Err(Table::new(share).print_error(thd, e));
