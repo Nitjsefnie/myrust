@@ -289,6 +289,8 @@ pub struct JoinTab {
     pub range_scan: Option<Box<AccessPath>>,
     pub quick: QuickStats,
     pub skip_scan_keys: u64,
+    /// How many rows a range has is not asked for: its index is forced.
+    pub skip_records_in_range: bool,
     /// `reginfo.impossible_range`
     pub impossible_range: bool,
     pub prefix_tables: TableMap,

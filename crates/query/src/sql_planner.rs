@@ -669,6 +669,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         prefix_rowcount: f64,
         found_condition: bool,
         disable_jbuf: bool,
+        has_ref: bool,
     ) -> (f64, f64) {
         let (found, records) = (
             self.o.j.tabs[tab].found_records as f64,
@@ -688,7 +689,12 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             return (prefix_rowcount * (range.cost + row_evaluate_cost(found - rows)), rows);
         }
         let stats_records = self.o.j.tabs[tab].stats_records;
-        let scan = self.o.r.tables[self.o.j.tabs[tab].table()].scan_cost_with(stats_records);
+        let table = self.o.j.tabs[tab].table();
+        let scan = match self.o.r.lex[table].force_index && !has_ref {
+            // By an index that is not known yet
+            true => self.o.r.tables[table].read_cost(u32::MAX, 1.0, records),
+            false => self.o.r.tables[table].scan_cost_with(stats_records),
+        };
         let once = scan + row_evaluate_cost(records - rows);
         let times = if disable_jbuf {
             prefix_rowcount
@@ -766,9 +772,11 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             range.index == u.key && used >= t.quick.key_parts[u.key as usize]
         });
         let on_index = scan_on_index && covering && best.is_some() && t.range_scan.is_none();
-        let ref_is_better = rows_fetched < found as f64 && read_cost <= scan_time || same_key || on_index;
+        let forced = self.o.r.lex[table].force_index && best.is_some() && t.range_scan.is_none();
+        let ref_is_better = rows_fetched < found as f64 && read_cost <= scan_time || same_key || on_index || forced;
         if !ref_is_better {
-            let (scan_cost, rows) = self.calculate_scan_cost(tab, idx, prefix_rowcount, found_condition, disable_jbuf);
+            let (scan_cost, rows) =
+                self.calculate_scan_cost(tab, idx, prefix_rowcount, found_condition, disable_jbuf, best.is_some());
             let total = scan_cost + row_evaluate_cost(prefix_rowcount * rows);
             if best.is_none() || total < read_cost + row_evaluate_cost(prefix_rowcount * rows_fetched) {
                 (read_cost, rows_fetched) = (scan_cost, rows);

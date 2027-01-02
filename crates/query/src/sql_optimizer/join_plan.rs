@@ -767,7 +767,6 @@ impl Optimizer<'_, '_> {
                 limit: if self.j.calc_found_rows { u64::MAX } else { limit },
                 force_quick_range: false,
                 direction: OrderDirection::NotRelevant,
-                ignore_table_scan: false,
             };
             let had_range = t.range_scan.is_some();
             match self.test_quick_select(request, Some(cond))? {

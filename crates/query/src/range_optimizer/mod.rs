@@ -249,7 +249,6 @@ pub struct RangeRequest {
     pub limit: u64,
     pub force_quick_range: bool,
     pub direction: OrderDirection,
-    pub ignore_table_scan: bool,
 }
 
 impl Optimizer<'_, '_> {
@@ -276,6 +275,7 @@ impl Optimizer<'_, '_> {
         sequence.walk(root, &Partial::default());
         let limit = self.r.thd.variables.eq_range_index_dive_limit;
         let sql_mode = self.r.thd.variables.sql_mode;
+        let skip_records_in_range = self.j.tabs[param.tab].skip_records_in_range;
         let use_statistics = eq_ranges_exceeds_limit(root, &mut 0, limit, sql_mode);
         let open = &mut self.r.tables[table];
         let mut total = 0u64;
@@ -283,11 +283,13 @@ impl Optimizer<'_, '_> {
             let parts = range.min_keypart_map.count_ones() as usize;
             let rows = if range.flag & UNIQUE_RANGE != 0 && range.flag & NULL_RANGE == 0 {
                 1
-            } else if use_statistics
+            } else if (use_statistics || skip_records_in_range)
                 && range.flag & (EQ_RANGE | NULL_RANGE) == EQ_RANGE
                 && open.has_records_per_key(keyno, parts - 1)
             {
                 open.records_per_key(keyno, parts - 1) as u64
+            } else if skip_records_in_range {
+                1
             } else {
                 open.records_in_range(self.r.thd, keyno, range.start_key(), range.end_key())
             };
@@ -376,10 +378,10 @@ impl Optimizer<'_, '_> {
         }
         let records = self.j.tabs[request.tab].stats_records.max(1);
         let open = &self.r.tables[table];
-        let scan_time = row_evaluate_cost(records as f64) + 1.0;
+        let mut scan_time = row_evaluate_cost(records as f64) + 1.0;
         let mut cost_est = open.table_scan_cost() + 1.1 + scan_time;
-        if request.ignore_table_scan {
-            cost_est = f64::MAX;
+        if self.r.lex[table].force_index {
+            (scan_time, cost_est) = (f64::MAX, f64::MAX);
         }
         if request.limit < records {
             // The index is wanted for its order.
@@ -431,6 +433,19 @@ impl Optimizer<'_, '_> {
         }
     }
 
+    /// `check_skip_records_in_range_qualification`: where one index is forced on the only table, nobody needs to know how many rows it gives.
+    fn check_skip_records_in_range_qualification(&self, tab: usize) -> bool {
+        let (table, block) = (self.j.tabs[tab].table(), &self.r.lex[self.block]);
+        let t = &self.r.lex[table];
+        let is_simple = self.r.lex.query_blocks.len() == 1 && self.r.lex.sroutines.is_empty();
+        let has_one = t.force_index && t.keys_in_use_for_query.count_ones() == 1 && block.table_nest.len() == 1;
+        if !is_simple || !has_one || block.is_grouped() || block.is_distinct() {
+            return false;
+        }
+        let key = t.keys_in_use_for_query.trailing_zeros();
+        !block.is_ordered() || self.test_if_order_by_key(&block.order_list, tab, key).direction != 0
+    }
+
     /// `get_quick_record_count`: how many rows the keys leave; `None`: they say nothing.
     pub(crate) fn get_quick_record_count(
         &mut self,
@@ -438,6 +453,7 @@ impl Optimizer<'_, '_> {
         limit: u64,
         cond: Option<ItemId>,
     ) -> Result<RangeResult, Reported> {
+        self.j.tabs[tab].skip_records_in_range = self.check_skip_records_in_range_qualification(tab);
         let t = &self.j.tabs[tab];
         let request = RangeRequest {
             tab,
@@ -448,7 +464,6 @@ impl Optimizer<'_, '_> {
             limit,
             force_quick_range: false,
             direction: OrderDirection::NotRelevant,
-            ignore_table_scan: false,
         };
         self.test_quick_select(request, cond)
     }

@@ -524,7 +524,10 @@ impl Optimizer<'_, '_> {
         if ref_key.is_none() || direction <= 0 {
             let hint = ref_key.filter(|_| !(direction == 0 && join_type == JoinType::IndexScan));
             let mut cheaper = None;
-            if self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX) || ref_key.is_none() {
+            // `force_index` is on for an index that is forced for the order or the groups, too.
+            let is_forced = self.r.lex[table].force_index;
+            let prefers = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX);
+            if prefers || is_forced || ref_key.is_none() {
                 cheaper = self.test_if_cheaper_ordering(tab, which, &list, usable, hint, select_limit);
             }
             match cheaper {
@@ -537,7 +540,7 @@ impl Optimizer<'_, '_> {
                         && self.r.tables[table].file.primary_key_is_clustered();
                     new_limit = c.select_limit;
                     let records = self.r.tables[table].file.stats().records;
-                    if new_limit >= records && join_type == JoinType::All && more_tables && !clustered {
+                    if !is_forced && new_limit >= records && join_type == JoinType::All && more_tables && !clustered {
                         return Ok((false, Some(c.key)));
                     }
                     (best_key, changed_key, direction, set_up_ref) = (Some(c.key), Some(c.key), c.direction, false);
@@ -637,6 +640,7 @@ impl Optimizer<'_, '_> {
             }
         }
         let covering = self.r.lex[table].covering_keys;
+        let forced = self.r.lex[table].force_index_order;
         let mut best: Option<(Cheaper, bool, u32, u64)> = None;
         for key in 0..open.share.keys.len() as u32 {
             if usable >> key & 1 == 0 {
@@ -648,7 +652,7 @@ impl Optimizer<'_, '_> {
             }
             let is_covering =
                 covering >> key & 1 != 0 || key == open.share.primary_key && open.file.primary_key_is_clustered();
-            if !(is_covering || limit != HA_POS_ERROR || ref_key.is_none() && group) {
+            if !(is_covering || limit != HA_POS_ERROR || ref_key.is_none() && (group || forced)) {
                 continue;
             }
             let info = &open.share.keys[key as usize];
@@ -682,7 +686,7 @@ impl Optimizer<'_, '_> {
             let per_key = open.records_per_key(key, user_parts as usize - 1).max(1.0);
             let scan_time = limit as f64 / per_key * open.page_read_cost(per_key).min(open.table_scan_cost());
             let scans = matches!(t.join_type, JoinType::All | JoinType::IndexScan);
-            if !(scans && (is_covering || group) || scan_time < read_time) {
+            if !(scans && (is_covering || group || forced) || scan_time < read_time) {
                 continue;
             }
             let refkey_limit = match ref_key {

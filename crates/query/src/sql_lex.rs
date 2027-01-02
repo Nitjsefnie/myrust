@@ -272,6 +272,10 @@ pub struct TableRef {
     pub keys_in_use_for_query: u64,
     pub keys_in_use_for_group_by: u64,
     pub keys_in_use_for_order_by: u64,
+    /// `TABLE::force_index`, `force_index_group`, `force_index_order`: no scan where a key can be used.
+    pub force_index: bool,
+    pub force_index_group: bool,
+    pub force_index_order: bool,
     pub nested_join: Option<NestedJoin>,
     pub embedding: Option<TableId>,
     /// `join_list`: the nest it is in, or the top one of its query block.

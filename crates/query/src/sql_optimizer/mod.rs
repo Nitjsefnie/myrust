@@ -508,7 +508,12 @@ impl Optimizer<'_, '_> {
             self.r.items_context().cast_incompatible_args(cond)?;
         }
         self.optimize_distinct_group_order()?;
-        let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 {
+        let first = self.j.best_ref[self.j.const_tables..].first();
+        let first = first.and_then(|&tab| self.j.tabs[tab].table).map(|t| &self.r.lex[t]);
+        let keeps_order = first.is_some_and(|t| {
+            t.force_index_order && !self.j.order.is_empty() || t.force_index_group && !self.j.group_list.is_empty()
+        });
+        let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 || keeps_order {
             0
         } else {
             usize::MAX

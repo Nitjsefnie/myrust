@@ -2753,3 +2753,32 @@
 1: DROP PROCEDURE metp	OK 0 0 0 ''
 1: DROP PROCEDURE metq	OK 0 0 0 ''
 1: DROP TABLE met	OK 0 0 0 ''
+== MIN and MAX at the end of a range of an index
+1: CREATE TABLE ends (id INT PRIMARY KEY, a INT, b INT, t DATETIME, c VARCHAR(9) COLLATE utf8mb4_general_ci, KEY (a, b), KEY (a, t), KEY (c))	OK 0 0 0 ''
+1: INSERT INTO ends VALUES (1,1,NULL,'2024-01-01','a'),(2,1,NULL,'2024-01-02','B'),(3,2,NULL,NULL,'c'),(4,2,5,'2024-01-04','d'),(5,2,7,'2024-01-05','e'),(6,NULL,1,NULL,NULL),(7,3,1,'2024-01-07','f')	OK 7 0 0 'Records: 7  Duplicates: 0  Warnings: 0'
+1: SELECT MIN(b), MAX(b) FROM ends WHERE a = 2	('5','7')
+1: SELECT MIN(b), MAX(b) FROM ends WHERE a = 1	(NULL,NULL)
+1: SELECT MIN(b) FROM ends WHERE a = 9	(NULL)
+1: SELECT MIN(b), MAX(b) FROM ends WHERE a = 2 AND b > 5	('7','7')
+1: SELECT MIN(b), MAX(b) FROM ends WHERE 7 > b AND a = 2	('5','5')
+1: SELECT MIN(b) FROM ends WHERE a = 2 AND b < 5	(NULL)
+1: SELECT MIN(b) FROM ends WHERE a <=> NULL	('1')
+1: SELECT MIN(a), MAX(a) FROM ends WHERE a > 1 AND a > 2	('3','3')
+1: SELECT MAX(t) FROM ends WHERE a = 2 AND t BETWEEN '2024-01-01' AND '2024-01-04 12:00:00' AND t BETWEEN '2024-01-02' AND '2024-01-30'	('2024-01-04 00:00:00')
+1: SELECT MIN(t) FROM ends WHERE a = 2 AND t BETWEEN '2024-01-06' AND '2024-01-30'	(NULL)
+1: SELECT MIN(c), MAX(c) FROM ends WHERE c > 'b ' AND c < 'F'	('c','e')
+1: SELECT MIN(id), MAX(id) FROM ends WHERE id > 1.5 AND id < 6.5	('2','6')
+1: SELECT id, (SELECT MAX(b) FROM ends e WHERE e.a = o.a) FROM ends o	('6',NULL)('1',NULL)('2',NULL)('3','7')('4','7')('5','7')('7','1')
+1: SELECT MAX(id) FROM ends WHERE id < 4 OR id = 5	('5')
+1: EXPLAIN FORMAT=TREE SELECT MAX(t) FROM ends WHERE a = 2	('-> Rows fetched before execution  (cost=0..0 rows=1)\n')
+1: FLUSH STATUS	OK 0 0 0 ''
+1: SELECT MAX(t) FROM ends WHERE a = 2	('2024-01-05 00:00:00')
+1: SHOW SESSION STATUS LIKE 'Handler_read%'	('Handler_read_first','0')('Handler_read_key','1')('Handler_read_last','0')('Handler_read_next','0')('Handler_read_prev','0')('Handler_read_rnd','0')('Handler_read_rnd_next','0')
+== FORCE INDEX
+1: EXPLAIN FORMAT=TREE SELECT c FROM ends FORCE INDEX (a) WHERE a > 0	('-> Index range scan on ends using a over (0 < a), with index condition: (`ends`.a > 0)  (cost=0.71 rows=1)\n')
+1: EXPLAIN FORMAT=TREE SELECT c FROM ends FORCE INDEX (a) ORDER BY a	('-> Index scan on ends using a  (cost=2.7 rows=7)\n')
+1: EXPLAIN FORMAT=TREE SELECT c FROM ends FORCE INDEX FOR ORDER BY (a) ORDER BY a	('-> Index scan on ends using a  (cost=2.7 rows=7)\n')
+1: EXPLAIN FORMAT=TREE SELECT x.c FROM ends x JOIN ends y FORCE INDEX (a) ON x.id = y.a WHERE y.a > 0	('-> Nested loop inner join  (cost=3.56 rows=6)\n    -> Filter: ((y.a > 0) and (y.a is not null))  (cost=1.46 rows=6)\n        -> Covering index range scan on y using a over (0 < a)  (cost=1.46 rows=6)\n    -> Single-row index lookup on x using PRIMARY (id = y.a)  (cost=0.267 rows=1)\n')
+1: EXPLAIN FORMAT=TREE SELECT c FROM ends FORCE INDEX (a) WHERE b = 1	('-> Filter: (`ends`.b = 1)  (cost=2.7 rows=1)\n    -> Table scan on ends  (cost=2.7 rows=7)\n')
+1: SELECT id, c FROM ends FORCE INDEX (a) WHERE a > 0 ORDER BY a DESC, b DESC LIMIT 3	('7','f')('5','e')('4','d')
+1: DROP TABLE ends	OK 0 0 0 ''

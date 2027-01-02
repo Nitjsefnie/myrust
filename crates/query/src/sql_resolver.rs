@@ -455,7 +455,6 @@ impl Resolver<'_> {
                 .thd
                 .my_error(ER_WRONG_USAGE, &["USE INDEX".into(), "FORCE INDEX".into()]));
         }
-        // shortcut: FORCE chooses the keys as USE does; that a scan of the table costs more then (`force_index`) is not known to the planner.
         let of = |i: usize| {
             let named = used[i] | forced[i];
             let allowed = if named != 0 || uses_none[i] { named } else { !0 };
@@ -467,6 +466,7 @@ impl Resolver<'_> {
             r.keys_in_use_for_group_by,
             r.keys_in_use_for_order_by,
         ) = (of(0), of(1), of(2));
+        (r.force_index, r.force_index_group, r.force_index_order) = (is_named(&forced), forced[1] != 0, forced[2] != 0);
         r.covering_keys = share.keys_for_keyread & r.keys_in_use_for_query;
         r.merge_keys = 0;
         Ok(())

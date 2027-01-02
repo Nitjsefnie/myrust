@@ -187,7 +187,7 @@ impl Optimizer<'_, '_> {
         }
     }
 
-    fn imp<T: 'static>(&self, id: ItemId) -> Option<&T> {
+    pub(crate) fn imp<T: 'static>(&self, id: ItemId) -> Option<&T> {
         match self.kind(id) {
             ItemKind::Func(f) => f.imp.as_any().downcast_ref(),
             _ => None,
@@ -417,7 +417,7 @@ impl Optimizer<'_, '_> {
     }
 
     /// `comparable_in_index` of the range optimizer: the collation of the comparison has to be that of the key, too.
-    fn may_compare_in_index(&self, cond: ItemId, column: ItemId, op: Functype, value: ItemId) -> bool {
+    pub(crate) fn may_compare_in_index(&self, cond: ItemId, column: ItemId, op: Functype, value: ItemId) -> bool {
         let field = self.r.items.field_of(column).expect("it is a column");
         let is_text =
             field.result_type() == ItemResult::String && self.r.items[value].result_type() == ItemResult::String;
