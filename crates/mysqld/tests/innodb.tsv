@@ -2231,3 +2231,17 @@
 1: SELECT lf(), @a, @i	('5','5','1')
 1: SELECT * FROM lv	('1')
 1: COMMIT	OK 0 0 0 ''
+== dates and times as text in character sets that change characters of ASCII
+1: SET NAMES sjis	OK 0 0 0 ''
+1: CREATE TABLE da_s (id INT, d DATE, t DATETIME DEFAULT '2001-01-01 00:00:00', s TIMESTAMP NULL DEFAULT '2001-01-01 00:00:00', i TIME(3)) CHARSET=sjis	OK 0 0 0 ''
+1: INSERT INTO da_s VALUES (1, '2020-02-03', '2020-02-03 10:11:12', '2020-02-03 10:11:12.6', '10:11:12.3456')	OK 1 0 0 ''
+1: INSERT INTO da_s (id, d) VALUES (2, '2020~02~03')	OK 1 0 1 ''
+1: INSERT INTO da_s (id, d) VALUES (2, '2020\\02\\03')	OK 1 0 1 ''
+1: SELECT * FROM da_s WHERE d = '2020-02-03' AND t < '2021-01-01' AND i > '10:00'	('1','2020-02-03','2020-02-03 10:11:12','2020-02-03 10:11:13','10:11:12.346')
+1: SELECT DATE('2020-02-03 1:2:3'), DATE_ADD('2020-02-03', INTERVAL 1 DAY), DATE_FORMAT('2020-02-03', '%Y/%m'), CAST('2020-02-03 1:2' AS DATETIME), TIME('1:2:3.5'), STR_TO_DATE('3.2.2020', '%d.%m.%Y')	('2020-02-03','2020-02-04','2020/02','2020-02-03 01:02:00','01:02:03.5','2020-02-03')
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: SELECT DATE(CONVERT('2020-02-03' USING sjis)), DATE(CONVERT('2020-02-03' USING swe7)), TIME(CONVERT('10:11:12.5' USING swe7)), TIMESTAMP(CONVERT('2020-02-03 1:2:3' USING swe7))	('2020-02-03','2020-02-03','10:11:12.5','2020-02-03 01:02:03')
+1: SELECT DATE(CONVERT('2020-02-03' USING ucs2)), DATE(CONVERT('2020-02-03' USING utf16)), TIME(CONVERT('10:11:12.5' USING utf16le)), TIMESTAMP(CONVERT('2020-02-03 1:2:3.123456789' USING utf32))	('2020-02-03','2020-02-03','10:11:12.5','2020-02-03 01:02:03.123457')
+1: SELECT DATE(CONVERT('2020\\02\\03' USING sjis)), DATE(CONVERT('2020^02^03' USING swe7)), DATE(CONVERT('2020~02~03' USING sjis)), DATE(CONVERT('2020-02-03ア' USING sjis)), DATE(CONVERT('2020-02-03é' USING swe7))	('2020-02-03','2020-02-03','2020-02-03','2020-02-03','2020-02-03')
+1: SHOW WARNINGS	('Warning','4095','Delimiter '\\' in position 4 in datetime value '2020\\02\\03' at row 1 is deprecated. Prefer the standard '-'.')('Warning','4095','Delimiter '?' in position 4 in datetime value '2020?02?03' at row 1 is deprecated. Prefer the standard '-'.')('Warning','4095','Delimiter '~' in position 4 in datetime value '2020~02~03' at row 1 is deprecated. Prefer the standard '-'.')
+1: DROP TABLE da_s	OK 0 0 0 ''

@@ -193,20 +193,15 @@ fn err_conv(text: &[u8], cs: &CharsetInfo) -> Vec<u8> {
     out
 }
 
-/// The leading ASCII characters of a text in UCS-2, UTF-16 or UTF-32, `max` at most.
-fn to_ascii(cs: &CharsetInfo, text: &[u8], max: usize) -> Vec<u8> {
-    let (width, place) = match cs.csname {
-        "utf16le" => (2, 0),
-        "utf32" => (4, 3),
-        _ => (2, 1),
+/// The leading ASCII characters of a text, `max` at most; what stands for the backslash or the tilde elsewhere is none.
+fn to_ascii(cs: &CharsetInfo, mut text: &[u8], max: usize) -> Vec<u8> {
+    let next = || {
+        let (length, wc) = cs.mb_wc(text);
+        let ascii = u8::try_from(wc).ok().filter(|c| length > 0 && c.is_ascii())?;
+        text = &text[length as usize..];
+        Some(ascii)
     };
-    text.chunks_exact(width)
-        .map_while(|c| {
-            let ascii = c[place] < 128 && c.iter().enumerate().all(|(i, &b)| i == place || b == 0);
-            ascii.then_some(c[place])
-        })
-        .take(max)
-        .collect()
+    std::iter::from_fn(next).take(max).collect()
 }
 
 /// `str_to_time` of a text in any character set, rounded to microseconds.
