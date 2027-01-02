@@ -4,15 +4,17 @@
 //! Functions that measure geometries or make simpler ones of them. The algorithms are those of crate `gis`.
 
 use crate::item_geofunc::*;
+use crate::item_geofunc_buffer::{ItemFuncBufferStrategy, ItemFuncStBuffer};
 use crate::item_geofunc_cast::*;
 use crate::item_geofunc_setops::ItemFuncSetOperation;
 use crate::*;
 use errors::*;
+use gis::interrupt::interruptible;
 use gis::measure::{self, Metric};
 use gis::relate::{Relation, relation};
 use gis::set_operation::SetOperation;
 use gis::{Geometry, Mbr, Point};
-use session::{Reported, Thd};
+use session::{KilledState, Reported, Thd};
 use strings::{SqlString, my_charset_utf8mb4_0900_ai_ci, my_charset_utf8mb4_bin};
 
 /// `units`: the metres in a unit
@@ -70,8 +72,19 @@ fn out_of_range(thd: &mut Thd, what: &str, func: &str) -> Reported {
     thd.my_error(ER_DATA_OUT_OF_RANGE, &[what.into(), func.into()])
 }
 
+/// Runs a computation that may last, and that ends early when the statement is killed.
+pub(crate) fn while_wanted<T>(thd: &mut Thd, work: impl FnOnce() -> T) -> Result<T, Reported> {
+    let shared = thd.shared.clone();
+    let found = interruptible(move || shared.killed() != KilledState::NotKilled, work);
+    let killed = |thd: &mut Thd| match thd.check_killed() {
+        Err(reported) => reported,
+        Ok(()) => thd.my_error(ER_QUERY_INTERRUPTED, &[]),
+    };
+    found.ok_or_else(|| killed(thd))
+}
+
 /// `not_implemented_exception`, for the kind of system that the geometries have.
-fn not_implemented(thd: &mut Thd, func: &str, srs: &Srs, geometries: &[&Geometry]) -> Reported {
+pub(crate) fn not_implemented(thd: &mut Thd, func: &str, srs: &Srs, geometries: &[&Geometry]) -> Reported {
     let names: Vec<&str> = geometries.iter().map(|g| g.geometry_type().name()).collect();
     let code = match geographic(srs) {
         Some(_) => ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS,
@@ -366,7 +379,7 @@ impl FuncImpl for ItemFuncStSimplify {
             let args = [func.into(), (&types).into()];
             return Err(cx.thd.my_error(ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS, &args));
         }
-        let simple = geometry.simplify(max_distance).filter(|g| !g.is_empty());
+        let simple = while_wanted(cx.thd, || geometry.simplify(max_distance))?.filter(|g| !g.is_empty());
         Ok(simple.map(|g| write_geometry(srid, &srs, g, out)))
     }
 }
@@ -600,6 +613,8 @@ pub fn make(kind: &str) -> Option<Box<dyn FuncImpl>> {
         "intersection" => Box::new(ItemFuncSetOperation(SetOperation::Intersection)),
         "difference" => Box::new(ItemFuncSetOperation(SetOperation::Difference)),
         "symdifference" => Box::new(ItemFuncSetOperation(SetOperation::SymDifference)),
+        "buffer" => Box::new(ItemFuncStBuffer),
+        "buffer_strategy" => Box::new(ItemFuncBufferStrategy),
         "isvalid" => Box::new(ItemFuncIsvalid::Valid),
         "issimple" => Box::new(ItemFuncIsvalid::Simple),
         "validate" => Box::new(ItemFuncValidate),

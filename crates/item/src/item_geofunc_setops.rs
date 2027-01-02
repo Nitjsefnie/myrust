@@ -5,7 +5,7 @@
 //! Union, intersection and differences of geometries. The algorithms are those of crate `gis`.
 
 use crate::item_geofunc::*;
-use crate::item_geofunc_measure::check_plane;
+use crate::item_geofunc_measure::{check_plane, while_wanted};
 use crate::*;
 use gis::set_operation::{SetOperation, set_operation};
 use session::Reported;
@@ -34,7 +34,7 @@ impl FuncImpl for ItemFuncSetOperation {
             return Ok(None);
         };
         check_plane(cx.thd, func, &srs, &[&a, &b])?;
-        let Ok(geometry) = set_operation(self.0, &a, &b) else {
+        let Ok(geometry) = while_wanted(cx.thd, || set_operation(self.0, &a, &b))? else {
             return Err(invalid_data(cx.thd, func));
         };
         write_geometry(srs.as_ref().map_or(0, |srs| srs.id), &srs, geometry, out);

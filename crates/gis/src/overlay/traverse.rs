@@ -9,6 +9,7 @@ use super::{
     Cluster, Clusters, Operation, OverlayType, RingId, RingTurnInfo, SegmentId, Turn, TurnOperation, View, Visit,
     direction_code, same_point, side,
 };
+use crate::interrupt::is_stopped;
 use crate::{Point, Ring};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -214,7 +215,7 @@ mod regions {
                 () => Isolation::No,
             };
         }
-        for _ in 0..regions.len() {
+        for _ in (0..regions.len()).take_while(|_| !is_stopped()) {
             let mut is_changed = false;
             for id in Vec::from_iter(regions.keys().copied()) {
                 let is_open = regions[&id].isolated == Isolation::No;
@@ -250,6 +251,7 @@ struct Traversal<'a> {
     clusters: &'a Clusters,
     views: &'a [View; 2],
     target: Operation,
+    is_buffer: bool,
 }
 
 /// A turn and one of its operations
@@ -305,6 +307,13 @@ impl Traversal<'_> {
         let closes = [0, 1].map(|i| is_possible[i] && next[i] == Some(start));
         if closes[0] != closes[1] {
             return Some(closes[1] as usize);
+        }
+        if self.is_buffer && is_possible == [true; 2] {
+            let is_target =
+                [0, 1].map(|i| next[i].is_some_and(|next| self.turns[next].ops[i].operation == self.target));
+            if is_target[0] != is_target[1] {
+                return Some(is_target[1] as usize);
+            }
         }
         let [a, b] = turn.ops.map(|op| op.remaining_distance);
         match is_possible {
@@ -466,7 +475,16 @@ impl Traversal<'_> {
             Some(next) => next,
             None => {
                 let next = op.travels_to_turn.ok_or(DeadEnd)?;
-                self.copy_segments(op.seg_id, op.travels_to_vertex, ring);
+                let other = &self.turns[from.0].ops[1 - from.1];
+                // `change_index_for_self_turn`: from a turn to itself by the shorter way
+                let is_shorter = self.is_buffer
+                    && is_start
+                    && next == start.0
+                    && !self.turns[from.0].both(Operation::Union)
+                    && op.seg_id.ring == other.seg_id.ring
+                    && op.seg_id.segment == op.travels_to_vertex;
+                let source = if is_shorter { other } else { &op };
+                self.copy_segments(op.seg_id, source.travels_to_vertex, ring);
                 next
             }
         };
@@ -508,7 +526,7 @@ impl Traversal<'_> {
             self.turns[at.0].ops[at.1].visit = Visit::Finished;
             return Ok(ring);
         }
-        for _ in 0..=2 + 2 * self.turns.len() {
+        for _ in (0..=2 + 2 * self.turns.len()).take_while(|_| !is_stopped()) {
             at = self.travel(start, at, &mut ring, false)?;
             if at == start {
                 self.turns[start.0].ops[start.1].visit = Visit::Finished;
@@ -550,10 +568,11 @@ pub(super) fn traverse(
         clusters,
         views,
         target,
+        is_buffer: overlay_type == OverlayType::Buffer,
     };
     let (mut rings, mut info) = (Vec::new(), BTreeMap::new());
     for with_clusters in [false, true] {
-        for i in 0..traversal.turns.len() {
+        for i in (0..traversal.turns.len()).take_while(|_| !is_stopped()) {
             let turn = &traversal.turns[i];
             if turn.discarded || turn.both(Operation::Blocked) || !with_clusters && turn.is_clustered() {
                 continue;

@@ -8,7 +8,10 @@
 //! direction, and the sections are brought together by halving the space, as Boost does it.
 
 use super::segments::{Meeting, Ratio, meet};
-use super::{Method, Operation, Position, RingId, SegmentId, Turn, View, direction_code, same_point, side, side_value};
+use super::{
+    Method, Operation, Position, RingId, SegmentId, Turn, View, direction_code, same_point, side, side_value, widened,
+};
+use crate::interrupt::is_stopped;
 use crate::{Mbr, Point};
 
 /// Which geometries meet, and with what flaws they are to be expected (`verify_policy_aa`, `_ll`, `_la`, `assign_policy`).
@@ -31,15 +34,25 @@ impl Policy {
 
 /// `unique_sub_range_from_section`: a segment and where its line goes on.
 #[derive(Clone, Copy)]
-struct SubRange {
-    i: Point,
-    j: Point,
+pub(super) struct SubRange {
+    pub i: Point,
+    pub j: Point,
     k: Point,
     is_first: bool,
     is_last: bool,
 }
 
 impl SubRange {
+    pub(super) fn of_ring(i: Point, j: Point, k: Point) -> SubRange {
+        SubRange {
+            i,
+            j,
+            k,
+            is_first: false,
+            is_last: false,
+        }
+    }
+
     fn at(&self, index: usize) -> Point {
         [self.i, self.j, self.k][index]
     }
@@ -533,6 +546,15 @@ fn areal_turns(info: &Info, model: &Turn, include_start: bool, out: &mut Vec<Tur
         }
         out.push(turn);
     }
+}
+
+/// `get_turn_info::apply`
+pub(super) fn areal_turns_of(p: &SubRange, q: &SubRange, meeting: Meeting, model: &Turn, out: &mut Vec<Turn>) {
+    let info = Info {
+        sides: Sides { p, q },
+        meeting,
+    };
+    areal_turns(&info, model, true, out);
 }
 
 /// `linear_intersections::ip_info`: what the lines do at a common point, and which ends it is.
@@ -1165,22 +1187,22 @@ fn push_collinear(
 }
 
 /// `section`: segments of a ring or line that run in one direction.
-struct Section {
-    ring: RingId,
-    directions: [i32; 2],
-    bounds: Mbr,
-    begin: usize,
-    end: usize,
+pub(super) struct Section {
+    /// Of a buffer, the source is the piece.
+    pub ring: RingId,
+    pub directions: [i32; 2],
+    pub bounds: Mbr,
+    pub begin: usize,
+    pub end: usize,
     /// How many points the whole ring has
     range_count: usize,
-    is_duplicate: bool,
+    pub is_duplicate: bool,
     is_first: bool,
     is_last: bool,
 }
 
 /// `sectionalize`
 fn sections(view: &View, source: usize) -> Vec<Section> {
-    const MAX_COUNT: usize = 10;
     let mut sections: Vec<Section> = Vec::new();
     for (n, rings) in view.parts.iter().enumerate() {
         for (k, ring) in rings.iter().enumerate().filter(|(_, ring)| ring.len() > 1) {
@@ -1189,49 +1211,61 @@ fn sections(view: &View, source: usize) -> Vec<Section> {
                 multi: if view.is_multi { n as isize } else { -1 },
                 ring: k as isize - 1,
             };
-            let begin = sections.len();
-            let mut is_first = true;
-            for (index, w) in ring.windows(2).enumerate() {
-                let direction = |a: f64, b: f64| (b > a) as i32 - (b < a) as i32;
-                let mut directions = [direction(w[0].x, w[1].x), direction(w[0].y, w[1].y)];
-                let is_duplicate = directions[0] == 0 && same_point(w[0], w[1]);
-                if is_duplicate {
-                    directions = [-99; 2];
-                }
-                let goes_on = sections[begin..]
-                    .last()
-                    .is_some_and(|s| s.directions == directions && s.end - s.begin <= MAX_COUNT);
-                if !goes_on {
-                    sections.push(Section {
-                        ring: id,
-                        directions,
-                        bounds: Mbr::default(),
-                        begin: index,
-                        end: index,
-                        range_count: ring.len(),
-                        is_duplicate,
-                        is_first: is_first && !is_duplicate,
-                        is_last: false,
-                    });
-                    is_first &= is_duplicate;
-                }
-                let section = sections.last_mut().expect("there is one");
-                section.bounds.add(w[0]);
-                section.bounds.add(w[1]);
-                section.end = index + 1;
-            }
-            if let Some(last) = sections[begin..].iter_mut().rev().find(|s| !s.is_duplicate) {
-                last.is_last = true;
-            }
+            sectionalize(ring, id, 2, &mut sections);
         }
     }
-    // `corner_by_epsilon` hands its factor of 1000 on for x alone.
-    let widen = |v: f64, by: f64| v + by * f64::EPSILON * v.abs().max(1.0);
-    for Section { bounds: b, .. } in &mut sections {
-        (b.xmin, b.ymin) = (widen(b.xmin, -1000.0), widen(b.ymin, -1.0));
-        (b.xmax, b.ymax) = (widen(b.xmax, 1000.0), widen(b.ymax, 1.0));
-    }
+    enlarge(&mut sections);
     sections
+}
+
+/// `sectionalize_part`, by the direction in x, or in x and y
+pub(super) fn sectionalize(points: &[Point], id: RingId, dimensions: usize, sections: &mut Vec<Section>) {
+    const MAX_COUNT: usize = 10;
+    let begin = sections.len();
+    let mut is_first = true;
+    for (index, w) in points.windows(2).enumerate() {
+        let direction = |a: f64, b: f64| (b > a) as i32 - (b < a) as i32;
+        let mut directions = [direction(w[0].x, w[1].x), direction(w[0].y, w[1].y)];
+        if dimensions == 1 {
+            directions[1] = 0;
+        }
+        let is_duplicate = directions[0] == 0 && same_point(w[0], w[1]);
+        if is_duplicate {
+            directions = [-99; 2];
+        }
+        let goes_on = sections[begin..]
+            .last()
+            .is_some_and(|s| s.directions == directions && s.end - s.begin <= MAX_COUNT);
+        if !goes_on {
+            sections.push(Section {
+                ring: id,
+                directions,
+                bounds: Mbr::default(),
+                begin: index,
+                end: index,
+                range_count: points.len(),
+                is_duplicate,
+                is_first: is_first && !is_duplicate,
+                is_last: false,
+            });
+            is_first &= is_duplicate;
+        }
+        let section = sections.last_mut().expect("there is one");
+        section.bounds.add(w[0]);
+        section.bounds.add(w[1]);
+        section.end = index + 1;
+    }
+    if let Some(last) = sections[begin..].iter_mut().rev().find(|s| !s.is_duplicate) {
+        last.is_last = true;
+    }
+}
+
+/// `enlarge_sections`
+pub(super) fn enlarge(sections: &mut [Section]) {
+    // `corner_by_epsilon` hands its factor of 1000 on for x alone.
+    for section in sections {
+        section.bounds = widened(&section.bounds, 1000.0);
+    }
 }
 
 /// How few boxes are compared each with each
@@ -1282,9 +1316,12 @@ type Visit<'a> = dyn FnMut(usize, usize) + 'a;
 /// `partition_one_range`
 fn partition_one(bounds: &Mbr, items: &Items, input: &[usize], level: usize, visit: &mut Visit) {
     if input.len() < MIN_ELEMENTS || level > 100 {
-        for (n, &i) in input.iter().enumerate() {
+        for (n, &i) in input.iter().enumerate().take_while(|_| !is_stopped()) {
             input[n + 1..].iter().for_each(|&j| visit(i, j));
         }
+        return;
+    }
+    if is_stopped() {
         return;
     }
     let halves = halves(bounds, level % 2 == 1);
@@ -1306,11 +1343,15 @@ fn partition_one(bounds: &Mbr, items: &Items, input: &[usize], level: usize, vis
 
 /// `handle_two`
 fn visit_all(a: &[usize], b: &[usize], visit: &mut Visit) {
-    a.iter().for_each(|&i| b.iter().for_each(|&j| visit(i, j)));
+    let wanted = a.iter().take_while(|_| !is_stopped());
+    wanted.for_each(|&i| b.iter().for_each(|&j| visit(i, j)));
 }
 
 /// `partition_two_ranges`; `level` counts from 1 and says by what is halved.
 fn partition_two(bounds: &Mbr, items: [&Items; 2], input: [&[usize]; 2], level: usize, visit: &mut Visit) {
+    if is_stopped() {
+        return;
+    }
     let halves = halves(bounds, level % 2 == 1);
     let [lower_1, upper_1, both_1] = divide(&halves, items[0], input[0]);
     let [lower_2, upper_2, both_2] = divide(&halves, items[1], input[1]);
@@ -1422,6 +1463,7 @@ fn turns_in_sections(views: [&View; 2], sections: [&Section; 2], policy: Policy,
             for (op, (ring, segment)) in model.ops.iter_mut().zip([(a.ring, i), (b.ring, j)]) {
                 op.seg_id = SegmentId {
                     ring,
+                    piece: 0,
                     segment: segment as isize,
                 };
             }

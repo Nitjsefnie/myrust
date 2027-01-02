@@ -39,6 +39,21 @@ OF_NUMBERS = tuple(f"ST_AsText(ST_{name}(ST_GeomFromText('{shape}')))" for name,
     "ST_AsText(x'000000000104000000020000000101000000000000000000f07f000000000000000001010000000000000000000000000000000000f87f')",
 )
 
+STRATEGIES = ("'end_flat'", "'END_Flat'", "'end_flat', 1", "'end_round'", "'end_round', 0", "'end_round', NULL", "'end_round', '7abc'", "'end_round', 65537",
+              "'join_miter', 65537", "'invalid_strategy', 1", "'invalid_strategy'", "NULL", "NULL, 1", "'abc', 1", "1, 1", "'end_round ', 3")
+
+OF_BUFFERS = tuple(f"HEX(ST_Buffer_Strategy({arguments}))" for arguments in STRATEGIES) + tuple(f"ST_AsText(ST_Buffer({arguments}))" for arguments in (
+    "NULL, 1", "POINT(1, 1), NULL", "POINT(1, 1), 1, NULL", "'abc', 1", "'abc', NULL", "'', 1", "5, 1", "POINT(1, 1), 'a'", "POINT(1, 1), 1e309",
+    "POINT(1, 1), 1e-12", "POINT(1, 1), 0",
+    "POINT(1, 1), 1, 'abc'", "POINT(1, 1), 1, x'060000000000000000000000'", "POINT(1, 1), 1, x'070000000000000000000000'",
+    "POINT(1, 1), 1, x'0600000000000000000000'",
+    "POINT(1, 1), 1, ST_Buffer_Strategy('point_square'), ST_Buffer_Strategy('point_square')",
+    "ST_GeomFromText('linestring(0 0,4 4)'), 1, ST_Buffer_Strategy('end_flat'), ST_Buffer_Strategy('end_round', 4)",
+    "ST_GeomFromText('linestring(1 1,1 1)'), 1, ST_Buffer_Strategy('point_square')", "ST_GeomFromText('point(1 1)', 4326), 1000",
+    "ST_GeomFromText('point(-90 180)', 4326), 1000", "ST_GeomFromText('point(89.999 -180)', 4326), 1000", "ST_GeomFromText('point(1 1)', 4326), -1",
+    "ST_GeomFromText('point(1 1)', 4326), 1, ST_Buffer_Strategy('point_circle', 8)", "ST_GeomFromText('linestring(1 1,2 2)', 4326), 1",
+))
+
 
 def geometries():
     """`item_geofunc.cc`"""
@@ -65,7 +80,11 @@ def geometries():
     types = ("POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION")
     out += [f"ST_AsText(CAST({shape} AS {t}))" for shape in shapes for t in types]
     out += [f"ST_{name}Distance({a}, {b})" for name in ("Hausdorff", "Frechet") for a in shapes[3:7] for b in shapes[3:7]]
-    return out + list(GEOMETRY_OTHERS) + list(OF_SET_OPERATIONS) + list(OF_NUMBERS)
+    few = ("ST_Buffer_Strategy('point_circle', 6)", "ST_Buffer_Strategy('join_round', 8)", "ST_Buffer_Strategy('end_round', 7)")
+    chosen = ((), *((f,) for f in few), few[1:], few, ("ST_Buffer_Strategy('join_miter', 3)", "ST_Buffer_Strategy('end_flat')"),
+              ("ST_Buffer_Strategy('point_square')",))
+    out += [f"ST_AsText(ST_Buffer({', '.join((shape, distance, *c))}))" for shape in shapes for distance in ("0.75", "-0.25") for c in chosen]
+    return out + list(GEOMETRY_OTHERS) + list(OF_SET_OPERATIONS) + list(OF_NUMBERS) + list(OF_BUFFERS)
 
 
 GEOMETRY_OTHERS = (

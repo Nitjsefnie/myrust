@@ -6,8 +6,9 @@
 //! The order of the points and parts of a result is seen, so this follows Boost step by step: every place where the two meet becomes a
 //! turn ([`turns`]), which says what each line does there; the turns of a ring are put in order ([`enrich`]), and the rings of the
 //! result are walked from turn to turn ([`traverse`]). Rings that meet nothing are chosen as a whole ([`rings`]). Lines are followed
-//! along their turns ([`linear`]).
+//! along their turns ([`linear`]). What lies within a distance of a geometry is found in the same way ([`buffer`]).
 
+pub(crate) mod buffer;
 mod enrich;
 pub(crate) mod linear;
 mod rings;
@@ -16,7 +17,7 @@ mod sort;
 mod traverse;
 mod turns;
 
-use crate::{Geometry, Point, Ring};
+use crate::{Geometry, Mbr, Point, Ring};
 use segments::Ratio;
 use sort::sort;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,13 +28,15 @@ pub(crate) enum OverlayType {
     Union,
     Intersection,
     Difference,
+    /// Of the pieces of a buffer with each other
+    Buffer,
 }
 
 impl OverlayType {
     /// `operation_from_overlay`
     fn target(self) -> Operation {
         match self {
-            OverlayType::Union => Operation::Union,
+            OverlayType::Union | OverlayType::Buffer => Operation::Union,
             _ => Operation::Intersection,
         }
     }
@@ -85,6 +88,8 @@ struct RingId {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct SegmentId {
     ring: RingId,
+    /// Of a buffer: the number of the piece, from 1
+    piece: usize,
     segment: isize,
 }
 
@@ -418,19 +423,35 @@ pub(crate) fn side(a: Point, b: Point, p: Point) -> i32 {
     }
 }
 
+/// `expand_by_epsilon`, in x by so many of them
+fn widened(b: &Mbr, by_x: f64) -> Mbr {
+    let widen = |v: f64, by: f64| v + by * f64::EPSILON * v.abs().max(1.0);
+    Mbr {
+        xmin: widen(b.xmin, -by_x),
+        ymin: widen(b.ymin, -1.0),
+        xmax: widen(b.xmax, by_x),
+        ymax: widen(b.ymax, 1.0),
+    }
+}
+
 /// `side_value` of the line from `a` to `b`: how far to its left a point lies, times its length.
 fn side_value(a: Point, b: Point, p: Point) -> f64 {
     let (la, lb) = (a.y - b.y, b.x - a.x);
     la * p.x + lb * p.y + (-la * a.x - lb * a.y)
 }
 
+/// `side_value` of `make_perpendicular_line`: how far `p` lies beyond `origin` in the direction from `a` to `b`, times the length of that.
+fn along(a: Point, b: Point, origin: Point, p: Point) -> f64 {
+    let (la, lb) = (b.x - a.x, -(a.y - b.y));
+    la * p.x + lb * p.y + (-la * origin.x - lb * origin.y)
+}
+
 /// `direction_code`: 1 if `p` lies beyond `b` as seen from `a`, -1 if it lies back.
 fn direction_code(a: Point, b: Point, p: Point) -> i32 {
-    let (la, lb) = (b.x - a.x, -(a.y - b.y));
-    if equals(la, 0.0) && equals(lb, 0.0) {
+    if equals(b.x - a.x, 0.0) && equals(b.y - a.y, 0.0) {
         return 0;
     }
-    let value = la * p.x + lb * p.y + (-la * b.x - lb * b.y);
+    let value = along(a, b, b, p);
     (value > 0.0) as i32 - (value < 0.0) as i32
 }
 
@@ -452,22 +473,33 @@ pub(crate) fn on_segment(p: Point, a: Point, b: Point) -> bool {
 }
 
 /// 0: on one of the segments. 1, -1: the sum of how they go round the point is not 0, or is.
-fn winding(p: Point, segments: impl Iterator<Item = (Point, Point)>) -> i32 {
-    let mut count = 0;
-    for (a, b) in segments {
+fn winding(p: Point, mut segments: impl Iterator<Item = (Point, Point)>) -> i32 {
+    let mut state = WindingState::default();
+    segments.try_for_each(|(a, b)| state.step(p, a, b));
+    state.result()
+}
+
+/// `cartesian_winding`, segment by segment
+#[derive(Default)]
+struct WindingState {
+    count: i32,
+    touches: bool,
+}
+
+impl WindingState {
+    /// `None`: the point is on it, no other one needs to be asked.
+    fn step(&mut self, p: Point, a: Point, b: Point) -> Option<()> {
         let (at_a, at_b) = (equals(a.x, p.x), equals(b.x, p.x));
         if at_a && at_b {
-            if a.y <= p.y && b.y >= p.y || b.y <= p.y && a.y >= p.y {
-                return 0;
-            }
-            continue;
+            self.touches = a.y <= p.y && b.y >= p.y || b.y <= p.y && a.y >= p.y;
+            return (!self.touches).then_some(());
         }
         let round = match () {
             () if at_a => 1 - 2 * (b.x <= p.x) as i32,
             () if at_b => 1 - 2 * (a.x > p.x) as i32,
             () if a.x < p.x && b.x > p.x => 2,
             () if b.x < p.x && a.x > p.x => -2,
-            () => continue,
+            () => return Some(()),
         };
         let side = if round.abs() == 1 {
             let y = if at_a { a.y } else { b.y };
@@ -479,14 +511,20 @@ fn winding(p: Point, segments: impl Iterator<Item = (Point, Point)>) -> i32 {
         } else {
             side(a, b, p)
         };
-        if side == 0 {
-            return 0;
-        }
+        self.touches = side == 0;
         if side * round > 0 {
-            count += round;
+            self.count += round;
+        }
+        (!self.touches).then_some(())
+    }
+
+    fn result(&self) -> i32 {
+        match () {
+            () if self.touches => 0,
+            () if self.count == 0 => -1,
+            () => 1,
         }
     }
-    if count == 0 { -1 } else { 1 }
 }
 
 fn in_polygon(p: Point, rings: &[Ring]) -> i32 {
