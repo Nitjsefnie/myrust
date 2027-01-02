@@ -484,18 +484,27 @@ pub fn recover(names: &Names) -> HashSet<u64> {
     };
     let (mut valid, mut in_transaction) = (reader.pos, false);
     while let Ok(Some((_, event))) = reader.next_event() {
-        match &event.body {
-            Body::Query(e) if e.query == b"BEGIN" || e.query.starts_with(b"XA START") => in_transaction = true,
-            Body::Query(e) if e.query == b"COMMIT" || e.query == b"ROLLBACK" => in_transaction = false,
-            Body::Query(e) => xids.extend(e.status.ddl_xid),
-            Body::Xid(xid) => {
-                xids.insert(*xid);
-                in_transaction = false;
+        let is_gtid = matches!(event.body, Body::Gtid(_));
+        let events = if let Body::TransactionPayload(payload) = &event.body {
+            crate::payload::events_of(payload, event.header.log_pos)
+        } else {
+            Ok(vec![event])
+        };
+        let Ok(events) = events else { break };
+        for event in events {
+            match &event.body {
+                Body::Query(e) if e.query == b"BEGIN" || e.query.starts_with(b"XA START") => in_transaction = true,
+                Body::Query(e) if e.query == b"COMMIT" || e.query == b"ROLLBACK" => in_transaction = false,
+                Body::Query(e) => xids.extend(e.status.ddl_xid),
+                Body::Xid(xid) => {
+                    xids.insert(*xid);
+                    in_transaction = false;
+                }
+                Body::XaPrepare(_) => in_transaction = false,
+                _ => {}
             }
-            Body::XaPrepare(_) => in_transaction = false,
-            _ => {}
         }
-        if !in_transaction && !matches!(event.body, Body::Gtid(_)) {
+        if !in_transaction && !is_gtid {
             valid = reader.pos;
         }
     }
@@ -1065,4 +1074,44 @@ fn take_original_commit_timestamp(thd: &mut Thd) -> Option<u64> {
     const UNDEFINED_COMMIT_TIMESTAMP: u64 = 1 << 55;
     let time = std::mem::replace(&mut thd.variables.original_commit_timestamp, UNDEFINED_COMMIT_TIMESTAMP);
     (time != UNDEFINED_COMMIT_TIMESTAMP).then_some(time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_knows_the_transactions_inside_a_payload() {
+        let dir = std::env::temp_dir().join(format!("myrust-binlog-recover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        let names = Names {
+            base: path("log"),
+            index: path("log.index"),
+        };
+        let name = path("log.000001");
+        std::fs::write(&names.index, format!("{name}\n")).unwrap();
+        let mut log = LogFile::open(name.clone(), 0, None).unwrap();
+        log.write_body(LogEventType::XID_EVENT, 0, &Body::Xid(5));
+        let mut events = Vec::new();
+        let header = Header::new(LogEventType::XID_EVENT, 1, 1, 0);
+        write_event(&mut events, &header, |out| Body::Xid(6).write(out));
+        let payload = Body::TransactionPayload(crate::payload::compress(&events));
+        log.write_body(LogEventType::TRANSACTION_PAYLOAD_EVENT, 0, &payload);
+        log.flush().unwrap();
+        let whole = log.pos;
+        // The crash came in the middle of the next one.
+        log.write_body(LogEventType::TRANSACTION_PAYLOAD_EVENT, 0, &payload);
+        log.flush().unwrap();
+        File::options()
+            .write(true)
+            .open(&name)
+            .unwrap()
+            .set_len(log.pos - 3)
+            .unwrap();
+        drop(log);
+        assert_eq!(recover(&names), HashSet::from([5, 6]));
+        assert_eq!(std::fs::metadata(&name).unwrap().len(), whole);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
