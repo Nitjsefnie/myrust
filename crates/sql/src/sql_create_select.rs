@@ -194,7 +194,7 @@ impl CreateSelect<'_> {
             }
         }
         resolve(r)?;
-        sql_prepare::keep_types(r);
+        sql_prepare::keep_types_of_columns(r);
         Ok(false)
     }
 

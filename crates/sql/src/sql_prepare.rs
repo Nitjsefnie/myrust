@@ -67,6 +67,8 @@ struct ParamType {
     pinned: bool,
     /// `m_type_inherited`: any value does, since a cast follows.
     inherited: bool,
+    /// A column of a new table gets this type.
+    makes_column: bool,
 }
 
 /// The text and digest of PREPARE, EXECUTE and DEALLOCATE are those of the statement that they are about, behind the first word of their own.
@@ -521,15 +523,27 @@ pub fn keep_types(r: &mut Resolver) {
             base,
             pinned,
             inherited,
+            makes_column: false,
         }
     };
     let types = r.lex.param_list.iter().map(of).collect();
     r.thd.slot::<PreparedStatements>().types = types;
 }
 
+/// The same for CREATE TABLE ... SELECT, whose columns get the types of the parameters.
+pub fn keep_types_of_columns(r: &mut Resolver) {
+    keep_types(r);
+    let types = &mut r.thd.slot::<PreparedStatements>().types;
+    types.iter_mut().for_each(|t| t.makes_column = true);
+}
+
 /// `check_parameter_types`: whether the value can be taken with the type that the parameter has.
 fn fits(value: &mut ParamValue, to: &ParamType) -> bool {
     use CachedValue::*;
+    // A text that is no such value would be stored as 0, and NULL makes a column of text.
+    if to.makes_column && !to.pinned && matches!(value.value, Null | String(_)) && !to.base.data_type.is_string() {
+        return false;
+    }
     if to.pinned || to.inherited || matches!(value.value, Null) {
         return true;
     }

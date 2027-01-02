@@ -2869,3 +2869,12 @@
 1: EXECUTE p USING @z	('2020-11-29 05:00:00.000000')
 1: SET @z = '2021-00-00'	OK 0 0 0 ''
 1: EXECUTE p USING @z	('2020-12-31 05:00:00.000000')
+== a prepared CREATE TABLE ... SELECT with values of other types
+1: PREPARE c FROM 'CREATE TEMPORARY TABLE filled AS SELECT ? AS v'	OK 0 0 0 'Statement prepared'
+1: SET @v = 5	OK 0 0 0 ''
+1: EXECUTE c USING @v	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: DROP TEMPORARY TABLE filled	OK 0 0 0 ''
+1: SET @v = 'abc'	OK 0 0 0 ''
+1: EXECUTE c USING @v	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SELECT v FROM filled	('abc')
+1: DROP TEMPORARY TABLE filled	OK 0 0 0 ''
