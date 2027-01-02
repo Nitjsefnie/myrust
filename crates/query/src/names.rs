@@ -47,7 +47,10 @@ impl NameResolver for Lex {
         let keys = table.share.keys.iter().enumerate();
         let short = keys.filter(|(i, key)| field.part_of_prefixkey >> i & 1 != 0 && key.key_part.iter().any(is_short));
         let short = short.fold(0, |all, (i, _)| all | 1 << i);
-        self[id].covering_keys &= !short;
+        // An expression of the table itself (a generated column, a CHECK, a default) is resolved outside of a statement.
+        if let Some(table) = self.table_refs.get_mut(id.0 as usize) {
+            table.covering_keys &= !short;
+        }
     }
     fn security_ctx(&self, context: u32) -> Option<Arc<SecurityContext>> {
         self[ContextId(context)].security_ctx.clone()

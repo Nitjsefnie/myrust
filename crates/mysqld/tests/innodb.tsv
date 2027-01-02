@@ -3147,3 +3147,12 @@
 1: SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u WHERE y > 77) ORDER BY id	('4','4')
 1: EXPLAIN SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u)	('-> Inner hash join (LooseScan) (loo_w.q = loo_u.x)  (cost=241 rows=400)\n    -> Table scan on loo_w  (cost=0.35 rows=6)\n    -> Hash\n        -> Remove duplicates from input sorted on xy  (cost=0.92 rows=400)\n            -> Covering index scan on loo_u using xy  (cost=0.92 rows=400)\n')
 1: DROP TABLE loo_u, loo_w, loo_t	OK 0 0 0 ''
+== LIKE in the expressions of a table: a generated column, a CHECK, a default, a functional index
+1: CREATE TABLE lik_g (a VARCHAR(10), b BOOL GENERATED ALWAYS AS (a LIKE 'H%o') VIRTUAL, KEY p (a(3)))	OK 0 0 0 ''
+1: INSERT INTO lik_g (a) VALUES ('Hello'), ('x')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM lik_g ORDER BY a	('Hello','1')('x','0')
+1: CREATE TABLE lik_c (a VARCHAR(10), d VARCHAR(10) DEFAULT (a LIKE 'H%'), CHECK (a NOT LIKE '%y'), KEY k ((a LIKE 'H%')))	OK 0 0 0 ''
+1: INSERT INTO lik_c (a) VALUES ('Hello'), ('x')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO lik_c (a) VALUES ('by')	3819 'Check constraint 'lik_c_chk_1' is violated.'
+1: SELECT * FROM lik_c WHERE (a LIKE 'H%') = 1	('Hello','1')
+1: DROP TABLE lik_g, lik_c	OK 0 0 0 ''
