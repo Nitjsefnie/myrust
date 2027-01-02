@@ -110,6 +110,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtUpdate) -> Result<Box<dyn SqlCmdDml>, 
         r.lex[block].select_limit = Some(r.itemize(&mut pc, limit)?);
         r.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_LIMIT;
     }
+    r.contextualize_hints(block, tree.opt_hints.as_deref());
     Ok(Box::new(SqlCmdUpdate {
         multitable,
         columns,

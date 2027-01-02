@@ -10,6 +10,7 @@ use crate::sp::sp_find_routine;
 use crate::sp_head::SpHead;
 use crate::sql_foreign_key_constraint::{FkTableRef, skip_foreign_key_checks, tables_of_foreign_keys};
 use crate::sql_parse::command_of;
+use crate::sql_timer;
 use crate::sql_trigger::{TRG_DELETE, TRG_UPDATE, has_triggers_of, triggers_of_events};
 use crate::table::{TableName, same_ident};
 use crate::thread_tables::{close_table_of_statement, is_wanted, open_one, statement_events};
@@ -43,6 +44,8 @@ struct SpTable {
 pub struct UsedByProgram {
     tables: Vec<SpTable>,
     routines: Vec<Sroutine>,
+    /// `MODIFIES_DATA`: one of its statements does.
+    modifies_data: bool,
 }
 
 impl UsedByProgram {
@@ -122,6 +125,10 @@ fn used_by_program(thd: &mut Thd, sp: &SpHead) -> Rc<UsedByProgram> {
 fn merge_instr(thd: &mut Thd, sp: &SpHead, kind: &SpInstrKind, used: &mut UsedByProgram) {
     type Make<'a> = Box<dyn FnOnce(&mut Resolver) -> Result<(), Reported> + 'a>;
     let (mut sql_command, mut temporary) = (Sqlcom::Select, None);
+    let changes = matches!(kind, SpInstrKind::Stmt { statement, .. } if matches!(
+        &**statement,
+        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_) | Statement::LoadTable(_) | Statement::CreateTable(_)
+    ));
     let expressions = |exprs: Vec<parser::Expr>| -> Make {
         Box::new(move |r| {
             let block = r.new_top_level_query()?;
@@ -140,6 +147,10 @@ fn merge_instr(thd: &mut Thd, sp: &SpHead, kind: &SpInstrKind, used: &mut UsedBy
             r.contextualize_select((**select).clone())
         }),
         SpInstrKind::Stmt { statement, .. } => match &**statement {
+            Statement::DropTable { .. } => {
+                used.modifies_data = true;
+                return;
+            }
             Statement::Call {
                 proc_name,
                 opt_expr_list,
@@ -200,6 +211,7 @@ fn merge_instr(thd: &mut Thd, sp: &SpHead, kind: &SpInstrKind, used: &mut UsedBy
         tables: &mut OpenTables::default(),
         lex: &mut lex,
     });
+    used.modifies_data |= changes;
     used.merge(&lex, &lex.query_tables, None);
 }
 
@@ -250,6 +262,8 @@ struct PrelockingSet<'a, 'b> {
     /// The triggers whose tables were added, by table and event.
     triggers: Vec<(u64, u8)>,
     foreign_keys: Vec<FkTableRef>,
+    /// `some_routine_modifies_data`
+    modifies_data: bool,
 }
 
 impl PrelockingSet<'_, '_> {
@@ -363,6 +377,7 @@ impl PrelockingSet<'_, '_> {
                 let sp = sp_find_routine(self.r.thd, type_, &text(&routine.db), &text(&routine.name))?;
                 if let Some(sp) = sp {
                     let used = used_by_program(self.r.thd, &sp);
+                    self.modifies_data |= used.modifies_data;
                     self.add_used(&used);
                 }
             } else {
@@ -438,12 +453,16 @@ pub fn prelock(r: &mut Resolver) -> Result<(), Reported> {
         routines: r.lex.sroutines.clone(),
         triggers: Vec::new(),
         foreign_keys: Vec::new(),
+        modifies_data: false,
     };
     let mut done = Ok(());
     for t in changed {
         done = done.and_then(|()| set.handle_table(&r.tables[t], events, checks_fks));
     }
     let done = done.and_then(|()| set.extend());
+    if set.modifies_data {
+        sql_timer::is_not_read_only(own.thd);
+    }
     own.thd.prelocked = true;
     let prelocked = own.thd.slot::<Prelocked>();
     for (i, table) in own.tables.tables.drain(..).enumerate() {

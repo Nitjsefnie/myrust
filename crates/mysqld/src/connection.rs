@@ -72,6 +72,7 @@ pub fn connection_event_loop(listener: MysqldSocketListener, server: &Arc<Server
         log_err!(ERROR_LEVEL, ER_CANT_CREATE_INTERRUPT_THREAD, errno, errno);
         return;
     }
+    sql::sql_timer::start();
     thread::scope(|scope| {
         if listener.has_separate_admin_interface() {
             let admin = || {

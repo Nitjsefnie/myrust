@@ -64,6 +64,7 @@ pub mod sql_show;
 mod sql_show_program;
 mod sql_signal;
 pub mod sql_table;
+pub mod sql_timer;
 pub mod sql_trigger;
 mod sql_update;
 mod sql_view;

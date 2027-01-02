@@ -12,11 +12,11 @@ use errors::*;
 use handler::{MdlType, ThrLockType, ThrLockedRowAction, mdl_type_for_dml};
 use item::*;
 use parser::{
-    JoinCondition, LexString, LockStrength, LockedRowAction, PtBorder, PtDerivedTable, PtGroup, PtInsertValuesList,
-    PtIntoDestination, PtJoinedTable, PtLimitClause, PtLockingClause, PtOrderList, PtQueryExpression,
-    PtQueryExpressionBody, PtQuerySpecification, PtSelectStmt, PtSetOperation, PtSubquery, PtTableFactorTableIdent,
-    PtTableReference, PtWindow, PtWithClause, QueryExpressionBody, QueryExpressionBodyKind, SetopType, TableIdent,
-    TableReference, TableReferenceKind,
+    JoinCondition, LexString, LockStrength, LockedRowAction, PtBorder, PtDerivedTable, PtGroup, PtHint, PtHintList,
+    PtInsertValuesList, PtIntoDestination, PtJoinedTable, PtLimitClause, PtLockingClause, PtOrderList,
+    PtQueryExpression, PtQueryExpressionBody, PtQuerySpecification, PtSelectStmt, PtSetOperation, PtSubquery,
+    PtTableFactorTableIdent, PtTableReference, PtWindow, PtWithClause, QueryExpressionBody, QueryExpressionBodyKind,
+    SetopType, TableIdent, TableReference, TableReferenceKind,
 };
 use session::query_options::*;
 use session::{GLOBAL, Reported, STACK_MIN_SIZE, Severity, Sqlcom};
@@ -672,8 +672,36 @@ impl Resolver<'_> {
         self.lex[select].qualify_cond = self.itemize_clause(pc, node.opt_qualify_clause, ParsingContext::Qualify)?;
         self.lex[select].parsing_place = ParsingContext::None;
         self.end_of_block(pc);
+        self.contextualize_hints(select, node.opt_hints.as_deref());
         self.lex[select].opt_hints = node.opt_hints;
         Ok(())
+    }
+
+    /// `PT_hint_list::do_contextualize`, of MAX_EXECUTION_TIME only
+    pub fn contextualize_hints(&mut self, select: QueryBlockId, hints: Option<&PtHintList>) {
+        let is_program = self.thd.in_stored_program;
+        let is_top = self
+            .lex
+            .unit
+            .is_some_and(|unit| self.lex[unit].query_blocks[0] == select);
+        let is_view = self.lex.sql_command == Sqlcom::CreateView;
+        for hint in hints.iter().flat_map(|list| &list.hints) {
+            let PtHint::MaxExecutionTime { milliseconds } = hint else {
+                continue;
+            };
+            if self.lex.sql_command != Sqlcom::Select || is_program || !is_top {
+                if !is_view && !self.thd.is_resolved_again {
+                    self.thd
+                        .push_warning(Severity::Warning, ER_WARN_UNSUPPORTED_MAX_EXECUTION_TIME, &[]);
+                }
+            } else if self.lex.max_execution_time.is_none() {
+                self.lex.max_execution_time = Some(*milliseconds);
+            } else if !self.thd.is_resolved_again {
+                let hint = format!("MAX_EXECUTION_TIME({milliseconds})");
+                self.thd
+                    .push_warning(Severity::Warning, ER_WARN_CONFLICTING_HINT, &[hint.as_str().into()]);
+            }
+        }
     }
 
     /// `Query_block::validate_base_options`

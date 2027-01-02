@@ -499,13 +499,20 @@ pub(crate) fn ends_gtid(thd: &Thd, causes_implicit_commit: bool) -> bool {
 pub fn after_statement(
     thd: &mut Thd,
     causes_implicit_commit: bool,
-    result: Result<(), Reported>,
+    mut result: Result<(), Reported>,
 ) -> Result<(), Reported> {
     if thd.in_sub_stmt != 0 {
         return result;
     }
+    // The next statement of the same text is not killed with this one. A program ends.
+    if matches!(thd.shared.killed(), KilledState::KillQuery | KilledState::KillTimeout) && thd.sp_runtime_ctx.is_none()
+    {
+        if result.is_ok() && !thd.da().is_set() {
+            result = thd.check_killed();
+        }
+        thd.shared.set_killed(KilledState::NotKilled);
+    }
     session_log::forget_accessed_dbs(thd);
-    let mut result = result;
     if thd.slot::<TransactionCtx>().rollback_request {
         note_rollback(thd);
         let _ = trans_rollback_implicit(thd);

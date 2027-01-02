@@ -2630,3 +2630,126 @@
 1: CHANGE REPLICATION FILTER REPLICATE_DO_DB=(a) FOR CHANNEL 'no'	1794 'Replica is not configured or failed to initialize properly. You must at least set --server-id to enable either a source or a replica. Additional error messages can be found in the MySQL error log.'
 1: SELECT SOURCE_POS_WAIT('binlog.000001', 4, 1)	(NULL)
 1: SELECT * FROM mysql.slave_master_info	no rows
+== max_execution_time
+1: CREATE TABLE met (a INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: INSERT INTO met WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 900) SELECT i, i FROM n	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: SET SESSION max_execution_time = 100	OK 0 0 0 ''
+1: SELECT COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < 0	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: SHOW WARNINGS	('Error','3024','Query execution was interrupted, maximum statement execution time exceeded')
+1: SELECT 1 FROM met a, met b, met c WHERE a.b + b.b + c.b < 0 UNION SELECT 2	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: SELECT (SELECT COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < 0)	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: PREPARE p FROM 'SELECT COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < 0'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: EXECUTE p	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: DO SLEEP(0.2)	OK 0 0 0 ''
+1: SELECT COUNT(*) FROM met a, met b WHERE SLEEP(0.0001) = 9	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: BEGIN	OK 0 0 0 ''
+1: UPDATE met SET b = -1 WHERE a = 1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < -9	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: COMMIT	OK 0 0 0 ''
+2: BEGIN	OK 0 0 0 ''
+2: UPDATE met SET b = 5 WHERE a = 2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT * FROM met WHERE a = 2 FOR UPDATE	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+2: COMMIT	OK 0 0 0 ''
+2: SELECT GET_LOCK('met', 1)	('1')
+1: SELECT GET_LOCK('met', 5)	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: SET SESSION max_execution_time = 0	OK 0 0 0 ''
+1: SHOW SESSION STATUS LIKE 'Max_execution_time_set%'	('Max_execution_time_set','9')('Max_execution_time_set_failed','0')
+1: SHOW SESSION STATUS LIKE 'Max_execution_time_exceeded'	('Max_execution_time_exceeded','9')
+1: SELECT b FROM met WHERE a = 1	('-1')
+1: DROP TABLE met	OK 0 0 0 ''
+== the hint MAX_EXECUTION_TIME
+1: CREATE TABLE met (a INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: INSERT INTO met WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 900) SELECT i, i FROM n	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: SELECT /*+ MAX_EXECUTION_TIME(100) */ COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < 0	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: SELECT /*+ MAX_EXECUTION_TIME(100) MAX_EXECUTION_TIME(100000) */ COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < 0	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: SELECT /*+ MAX_EXECUTION_TIME(100000) MAX_EXECUTION_TIME(1) */ COUNT(*) FROM met	('900')
+1: SHOW WARNINGS	('Warning','3126','Hint MAX_EXECUTION_TIME(1) is ignored as conflicting/duplicated')
+1: SELECT /*+ MAX_EXECUTION_TIME(0) */ COUNT(*) FROM met	('900')
+1: SHOW WARNINGS	no rows
+1: SELECT /*+ MAX_EXECUTION_TIME(4294967296) */ COUNT(*) FROM met	('900')
+1: SHOW WARNINGS	('Warning','1064','Unsupported MAX_EXECUTION_TIME near ') */ COUNT(*) FROM met' at line 1')
+1: SELECT /*+ MAX_EXECUTION_TIME(x) */ COUNT(*) FROM met	('900')
+1: SHOW WARNINGS	('Warning','1064','Optimizer hint syntax error near 'x) */ COUNT(*) FROM met' at line 1')
+1: SELECT (SELECT /*+ MAX_EXECUTION_TIME(1) */ COUNT(*) FROM met)	('900')
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: SELECT 1 UNION SELECT /*+ MAX_EXECUTION_TIME(1) */ COUNT(*) FROM met	('1')('900')
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: (SELECT /*+ MAX_EXECUTION_TIME(100000) */ 1) UNION SELECT COUNT(*) FROM met	('1')('900')
+1: SHOW WARNINGS	no rows
+1: WITH c AS (SELECT /*+ MAX_EXECUTION_TIME(1000) */ 1) SELECT /*+ MAX_EXECUTION_TIME(100000) */ COUNT(*) FROM met, c	('900')
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: SELECT 1 FROM (SELECT /*+ MAX_EXECUTION_TIME(1000) */ 1) AS d	('1')
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: UPDATE /*+ MAX_EXECUTION_TIME(1) */ met SET b = b + 1 WHERE a < 3	OK 2 0 1 'Rows matched: 2  Changed: 2  Warnings: 1'
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: INSERT /*+ MAX_EXECUTION_TIME(1) */ INTO met VALUES (-5, 1)	OK 1 0 1 ''
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: INSERT INTO met SELECT /*+ MAX_EXECUTION_TIME(1) */ -6, 1	OK 1 0 1 'Records: 1  Duplicates: 0  Warnings: 1'
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: DELETE /*+ MAX_EXECUTION_TIME(1) */ FROM met WHERE a < 0	OK 2 0 1 ''
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: REPLACE /*+ MAX_EXECUTION_TIME(1) */ INTO met VALUES (-5, 1)	OK 1 0 1 ''
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: CREATE TABLE met2 SELECT /*+ MAX_EXECUTION_TIME(1) */ 1 AS a	OK 1 0 1 'Records: 1  Duplicates: 0  Warnings: 1'
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: CREATE VIEW metv AS SELECT /*+ MAX_EXECUTION_TIME(1) */ 1 AS a	OK 0 0 0 ''
+1: SHOW WARNINGS	no rows
+1: SELECT * FROM metv	('1')
+1: SHOW WARNINGS	no rows
+1: SET @a = (SELECT /*+ MAX_EXECUTION_TIME(1) */ 1)	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: DO (SELECT /*+ MAX_EXECUTION_TIME(1) */ 1)	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','3125','MAX_EXECUTION_TIME hint is supported by top-level standalone SELECT statements only')
+1: PREPARE p FROM 'SELECT /*+ MAX_EXECUTION_TIME(100) MAX_EXECUTION_TIME(1) */ COUNT(*) FROM met a, met b, met c WHERE a.b + b.b + c.b < 0'	OK 0 0 1 'Statement prepared'
+1: SHOW WARNINGS	('Warning','3126','Hint MAX_EXECUTION_TIME(1) is ignored as conflicting/duplicated')
+1: EXECUTE p	3024 'Query execution was interrupted, maximum statement execution time exceeded'
+1: SHOW WARNINGS	('Error','3024','Query execution was interrupted, maximum statement execution time exceeded')
+1: EXPLAIN SELECT /*+ MAX_EXECUTION_TIME(100000) */ b FROM met WHERE a = 1	('-> Rows fetched before execution  (cost=0..0 rows=1)\n')
+1: SHOW WARNINGS	no rows
+1: CREATE PROCEDURE metq() SELECT SUM(SLEEP(0.05)) INTO @x FROM met WHERE a IN (10, 11)	OK 0 0 0 ''
+1: SET SESSION max_execution_time = 50	OK 0 0 0 ''
+1: CALL metq()	OK 1 0 0 ''
+1: SET SESSION max_execution_time = DEFAULT	OK 0 0 0 ''
+1: SELECT @x	('0')
+1: DROP PROCEDURE metq	OK 0 0 0 ''
+1: DROP VIEW metv	OK 0 0 0 ''
+1: DROP TABLE met, met2	OK 0 0 0 ''
+== a function that changes data takes the limit away
+1: CREATE TABLE met (a INT)	OK 0 0 0 ''
+1: CREATE FUNCTION metf() RETURNS INT DETERMINISTIC BEGIN INSERT INTO met VALUES (1); RETURN SLEEP(0.1); END	OK 0 0 0 ''
+1: CREATE FUNCTION metg() RETURNS INT DETERMINISTIC RETURN metf()	OK 0 0 0 ''
+1: CREATE FUNCTION meth() RETURNS INT DETERMINISTIC RETURN (SELECT COUNT(*) FROM met)	OK 0 0 0 ''
+1: CREATE FUNCTION meti() RETURNS INT DETERMINISTIC BEGIN CREATE TEMPORARY TABLE IF NOT EXISTS mett (a INT); INSERT INTO mett VALUES (1); DROP TEMPORARY TABLE mett; RETURN 1; END	OK 0 0 0 ''
+1: SELECT /*+ MAX_EXECUTION_TIME(20) */ metf()	('0')
+1: SHOW WARNINGS	('Note','3025','Select is not a read only statement, disabling timer')
+1: SELECT /*+ MAX_EXECUTION_TIME(20) */ metg()	('0')
+1: SHOW WARNINGS	('Note','3025','Select is not a read only statement, disabling timer')
+1: SELECT /*+ MAX_EXECUTION_TIME(100000) */ meth()	('2')
+1: SHOW WARNINGS	no rows
+1: SELECT /*+ MAX_EXECUTION_TIME(100000) */ meti()	('1')
+1: SHOW WARNINGS	('Note','3025','Select is not a read only statement, disabling timer')
+1: SELECT metf()	('0')
+1: SHOW WARNINGS	no rows
+1: SELECT COUNT(*) FROM met	('3')
+1: DROP FUNCTION metf	OK 0 0 0 ''
+1: DROP FUNCTION metg	OK 0 0 0 ''
+1: DROP FUNCTION meth	OK 0 0 0 ''
+1: DROP FUNCTION meti	OK 0 0 0 ''
+1: DROP TABLE met	OK 0 0 0 ''
+== KILL QUERY in a procedure with a handler
+1: CREATE TABLE met (a INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: INSERT INTO met WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 900) SELECT i, i FROM n	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: CREATE PROCEDURE metp() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @h = 1; SET @h = 0, @i = 0; SELECT COUNT(*) INTO @x FROM met a, met b, met c, met d WHERE a.b + b.b + c.b < 0; SET @i = 2; END	OK 0 0 0 ''
+1> CALL metp()	waits
+2: KILL QUERY $1	OK 0 0 0 ''
+1<	1317 'Query execution was interrupted'
+1: SELECT @h, @i	('0','0')
+1: CREATE PROCEDURE metq() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET @h = 1; SET @h = 0, @i = 0; SET @x = (SELECT COUNT(*) FROM met a, met b, met c, met d WHERE a.b + b.b + c.b < 0); SET @i = 2; END	OK 0 0 0 ''
+1> CALL metq()	waits
+2: KILL QUERY $1	OK 0 0 0 ''
+1<	1317 'Query execution was interrupted'
+1: SELECT @h, @i	('0','0')
+1: DROP PROCEDURE metp	OK 0 0 0 ''
+1: DROP PROCEDURE metq	OK 0 0 0 ''
+1: DROP TABLE met	OK 0 0 0 ''

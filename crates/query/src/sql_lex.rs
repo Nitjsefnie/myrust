@@ -632,7 +632,7 @@ pub struct QueryBlock {
     pub recursive_reference: Option<TableId>,
     pub n_stored_func_calls: usize,
     pub number_of_grouping_sets: u32,
-    /// The hints behind SELECT, not applied yet.
+    /// The hints behind SELECT; few are applied yet.
     pub opt_hints: Option<Box<PtHintList>>,
     /// Once it is optimized.
     pub join: Option<Box<Join>>,
@@ -751,6 +751,8 @@ pub struct Lex {
     pub ignore: bool,
     pub is_explain: bool,
     pub is_explain_analyze: bool,
+    /// Of its hint, in milliseconds
+    pub max_execution_time: Option<u64>,
     /// What EXPLAIN prints for columns of constant tables.
     pub const_values: HashMap<(TableId, u16), Option<Vec<u8>>>,
     pub safe_to_cache_query: bool,

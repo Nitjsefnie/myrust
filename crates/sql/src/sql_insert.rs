@@ -166,6 +166,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         update_value_list = r.itemize_all(&mut pc, update.values)?;
         r.lex[block].parsing_place = ParsingContext::None;
     }
+    r.contextualize_hints(block, tree.opt_hints.as_deref());
     r.lex.insert_privilege = INSERT_ACL
         | match duplicates {
             Duplicates::Replace => DELETE_ACL,

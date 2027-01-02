@@ -7,9 +7,9 @@ use crate::error_handler::IgnoreErrorHandler;
 use crate::query_text::subst_spvars;
 use crate::sql_cursor::{CursorWish, QueryResultMaterialize};
 use crate::sql_parse::Command;
-use crate::sql_prepare;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
 use crate::transaction::statement_ends;
+use crate::{sql_prepare, sql_timer};
 use item::{Items, OpenTables, TableId};
 use parser::PtSelectStmt;
 use protocol::Protocol;
@@ -69,7 +69,13 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
         thd.push_internal_handler(Box::new(IgnoreErrorHandler));
     }
     thd.strict_error_handler = changes && !is_ignore && thd.is_strict_mode();
+    let max_execution_time = resolver.lex.max_execution_time;
+    let is_timed =
+        command.only_prepare.is_none() && sql_timer::set_statement_timer(resolver.thd, sql_command, max_execution_time);
     let result = execute_prepared(&mut *cmd, &mut resolver, command.protocol, command.only_prepare);
+    if is_timed {
+        sql_timer::reset_statement_timer(resolver.thd);
+    }
     let thd = &mut *resolver.thd;
     thd.strict_error_handler = false;
     if is_ignore {
