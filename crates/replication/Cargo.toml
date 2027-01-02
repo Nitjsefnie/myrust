@@ -15,6 +15,7 @@ error_log.workspace = true
 errors.workspace = true
 handler.workspace = true
 item.workspace = true
+json.workspace = true
 mysys.workspace = true
 parking_lot.workspace = true
 parser.workspace = true

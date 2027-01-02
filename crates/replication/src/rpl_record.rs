@@ -3,8 +3,12 @@
 
 //! The rows of an event as rows of a table here, whose columns may have other types.
 
+use binlog_event::Reader;
 use binlog_event::rows_event::TableMapEvent;
+use errors::{ER_CORRUPTED_JSON_DIFF, ER_COULD_NOT_APPLY_JSON_DIFF};
 use handler::*;
+use json::json_diff::read_diffs;
+use json::{JsonDom, JsonRef};
 use mysys::MyDecimal;
 use session::{GLOBAL, Reported, Thd};
 
@@ -287,6 +291,50 @@ fn store_value(thd: &mut Thd, field: &Field, row: &mut Record, column: &ColumnDe
     };
 }
 
+/// `start_partial_bit_reader`: what stands before the image after the change in an event of partial updates: a number, and when it is 1 a
+/// bit for each JSON column, whether its value is a list of changes. Gives the bits and their length with the number.
+fn partial_bits<'a>(columns: &[ColumnDef], from: &'a [u8]) -> Option<(&'a [u8], usize)> {
+    let mut reader = Reader(from);
+    let options = reader.packed().ok().filter(|&options| options <= 1)?;
+    let json_columns = columns.iter().filter(|c| c.type_ == FieldType::Json).count();
+    let bits = match options {
+        0 => &[][..],
+        _ => reader.bytes(json_columns.div_ceil(8)).ok()?,
+    };
+    Some((bits, from.len() - reader.0.len()))
+}
+
+/// `Field_json::unpack_diff`, `apply_json_diffs`: changes the document that the row has.
+fn unpack_diff(thd: &mut Thd, field: &Field, row: &mut Record, mut value: &[u8]) -> Result<(), Reported> {
+    let names = [(&field.table_name[..]).into(), (&field.field_name).into()];
+    let Some(diffs) = read_diffs(&mut value) else {
+        return Err(thd.my_error(ER_CORRUPTED_JSON_DIFF, &names));
+    };
+    let mut document = match field.is_null(row) {
+        true => None,
+        false => JsonDom::from_binary(field.val_json(thd, row)?),
+    };
+    let applied = document.as_mut().is_some_and(|document| {
+        let mut diffs = diffs.iter();
+        diffs.all(|diff| !diff.path.legs.is_empty() && diff.apply(document))
+    });
+    let Some(document) = document.filter(|_| applied) else {
+        return Err(thd.my_error(ER_COULD_NOT_APPLY_JSON_DIFF, &names));
+    };
+    let _ = field.store_json(thd, row, JsonRef::Dom(&document));
+    thd.check_error()
+}
+
+/// How `unpack_row` reads an image
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Image {
+    Plain,
+    /// The one after the change in an event of partial updates
+    Partial,
+    /// The same when the row was not found: its changes are passed over.
+    PassedOver,
+}
+
 /// `unpack_row`: one image of a row into `row`. Gives how many bytes it has; `None` when they are no row.
 pub fn unpack_row(
     thd: &mut Thd,
@@ -295,7 +343,16 @@ pub fn unpack_row(
     columns: &[ColumnDef],
     present: &[u8],
     from: &[u8],
+    image: Image,
 ) -> Result<Option<usize>, Reported> {
+    let (partial, skipped) = match image != Image::Plain {
+        true => match partial_bits(columns, from) {
+            Some(read) => read,
+            None => return Ok(None),
+        },
+        false => (&[][..], 0),
+    };
+    let (from, mut json_columns) = (&from[skipped..], 0);
     let count = (0..columns.len()).filter(|i| is_set(present, *i)).count();
     let nulls_len = count.div_ceil(8);
     let Some(nulls) = from.get(..nulls_len) else {
@@ -305,6 +362,9 @@ pub fn unpack_row(
     let mut fields = logged_fields(share);
     for (i, column) in columns.iter().enumerate() {
         let field = fields.next();
+        let is_json = column.type_ == FieldType::Json;
+        let is_partial = is_json && is_set(partial, json_columns);
+        json_columns += usize::from(is_json);
         if !is_set(present, i) {
             continue;
         }
@@ -327,6 +387,16 @@ pub fn unpack_row(
         let value = &from[at..at + size];
         at += size;
         let Some(field) = field else { continue };
+        if is_partial && image == Image::PassedOver {
+            continue;
+        }
+        if is_partial {
+            if field.field_type() != FieldType::Json {
+                return Ok(None);
+            }
+            unpack_diff(thd, field, row, value)?;
+            continue;
+        }
         field.set_notnull(row);
         match conversion(column, field) {
             Some((Convert::Same, _)) => {
@@ -336,7 +406,7 @@ pub fn unpack_row(
         }
     }
     thd.check_error()?;
-    Ok(Some(at))
+    Ok(Some(skipped + at))
 }
 
 #[cfg(test)]
@@ -360,5 +430,19 @@ mod tests {
         assert_eq!(sizes, [4, 4, 6, 1, 7, 2, 5]);
         assert_eq!(columns[1].size(&[3, 0]), None);
         assert_eq!(columns[2].name(), "decimal(10,3)");
+    }
+
+    #[test]
+    fn the_options_before_an_image_of_a_partial_update() {
+        let map = TableMapEvent {
+            column_types: vec![245, 3, 245],
+            field_metadata: vec![4, 4],
+            ..TableMapEvent::default()
+        };
+        let columns = columns_of(&map).unwrap();
+        assert_eq!(partial_bits(&columns, &[0, 9]), Some((&[][..], 1)));
+        assert_eq!(partial_bits(&columns, &[1, 2, 9]), Some((&[2][..], 2)));
+        assert_eq!(partial_bits(&columns, &[2, 2, 9]), None);
+        assert_eq!(partial_bits(&columns, &[1]), None);
     }
 }

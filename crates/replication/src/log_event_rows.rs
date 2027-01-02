@@ -98,10 +98,11 @@ fn decide_lookup(share: &TableShare, present: &[bool]) -> Lookup {
 fn is_wanted(table: &Table, present: &[bool]) -> bool {
     let share = &table.share;
     let (row, wanted) = (&table.record[0], &table.record[1]);
-    share.fields.iter().zip(present).filter(|(_, p)| **p).all(|(field, _)| {
+    let fields = share.fields.iter().zip(present);
+    fields.filter(|(f, p)| **p && !f.is_virtual_gcol()).all(|(field, _)| {
         match (field.is_null(row), field.is_null(wanted)) {
             (true, true) => true,
-            (false, false) => field.cmp(0, row, wanted).is_eq(),
+            (false, false) => field.cmp_binary(row, wanted, u32::MAX).is_eq(),
             _ => false,
         }
     })
@@ -287,8 +288,7 @@ impl Applier<'_> {
         let mut present = vec![false; share.fields.len()];
         let fields = logged_fields(&share).map(|f| usize::from(f.field_index));
         for (i, field) in fields.enumerate().take(mapped.columns.len()) {
-            present[field] = is_set(&event.columns_before, i) && share.fields[field].field_type() != FieldType::Json
-                || is_set(&event.columns_before, i) && share.has_primary_key();
+            present[field] = is_set(&event.columns_before, i);
         }
         let thd = &mut *self.thd;
         let mut rest = &event.rows[..];
@@ -303,8 +303,13 @@ impl Applier<'_> {
                 return Err(Failed::Stopped);
             }
             thd.set_query(None);
-            let mut unpack = |thd: &mut Thd, table: &mut Table, bits: &[u8]| {
-                let unpacked = unpack_row(thd, &share, &mut table.record[0], &mapped.columns, bits, rest);
+            let after = |image| match event.type_code {
+                LogEventType::PARTIAL_UPDATE_ROWS_EVENT => image,
+                _ => Image::Plain,
+            };
+            let mut unpack = |thd: &mut Thd, table: &mut Table, bits: &[u8], image: Image| {
+                let row = &mut table.record[0];
+                let unpacked = unpack_row(thd, &share, row, &mapped.columns, bits, rest, image);
                 match unpacked {
                     Ok(Some(length)) => {
                         rest = &rest[length..];
@@ -315,7 +320,7 @@ impl Applier<'_> {
             };
             table.restore_default_values();
             let done = if writes {
-                unpack(thd, table, &event.columns_after).and_then(|()| {
+                unpack(thd, table, &event.columns_after, Image::Plain).and_then(|()| {
                     table.autoinc_field_has_explicit_non_null_value.set(true);
                     match table.ha_write_row(thd) {
                         Err(HaError::FOUND_DUPP_KEY | HaError::FOUND_DUPP_UNIQUE) if idempotent => {
@@ -325,7 +330,7 @@ impl Applier<'_> {
                     }
                 })
             } else {
-                let before = unpack(thd, table, &event.columns_before);
+                let before = unpack(thd, table, &event.columns_before, Image::Plain);
                 let found = before.and_then(|()| find_row(thd, table, &present));
                 let changed = match (found, deletes) {
                     (Err(e), deletes) => {
@@ -333,16 +338,18 @@ impl Applier<'_> {
                         let skipped = if deletes {
                             Ok(())
                         } else {
-                            unpack(thd, table, &event.columns_after)
+                            unpack(thd, table, &event.columns_after, after(Image::PassedOver))
                         };
                         skipped.and(Err(e))
                     }
                     (Ok(()), true) => table.ha_delete_row(thd, 0),
                     (Ok(()), false) => {
                         table.store_record();
-                        unpack(thd, table, &event.columns_after).and_then(|()| match table.ha_update_row(thd) {
-                            Err(HaError::RECORD_IS_THE_SAME) => Ok(()),
-                            done => done,
+                        unpack(thd, table, &event.columns_after, after(Image::Partial)).and_then(|()| {
+                            match table.ha_update_row(thd) {
+                                Err(HaError::RECORD_IS_THE_SAME) => Ok(()),
+                                done => done,
+                            }
                         })
                     }
                 };
