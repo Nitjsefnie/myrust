@@ -15,6 +15,7 @@ use crate::sql_base::{TemporaryTables, find_temporary_table};
 use crate::sql_show::create::is_encrypted;
 use crate::statement_log;
 use crate::table::{TableName, table_name};
+use crate::table_generators::print_as_resolved;
 use dd::dd_table::get_implicit_tablespace_options;
 use dd::dd_table_share::{dd_get_old_field_type, dd_get_old_row_format};
 use dd::utils::my_time_t_to_ull_datetime;
@@ -151,6 +152,7 @@ pub(super) fn create_like_table(
         warn_on_deprecated_type(thd, t, !column.numeric_scale_null, flags);
     }
     def.sort_constraints();
+    print_as_resolved(thd, &mut def)?;
     def.name.clone_from(&name.table_name);
     def.schema_ref.clone_from(&schema.name);
     def.schema_id = schema.id;

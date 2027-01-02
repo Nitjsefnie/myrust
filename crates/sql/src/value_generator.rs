@@ -52,6 +52,12 @@ pub(crate) fn with_parse_mode<R>(thd: &mut Thd, f: impl FnOnce(&mut Thd) -> R) -
     result
 }
 
+/// `Value_generator::print_expr`
+pub(crate) fn print_expr(thd: &mut Thd, items: &Items, item: ItemId) -> Vec<u8> {
+    let flags = QT_NO_DB | QT_NO_TABLE | QT_FORCE_INTRODUCERS;
+    with_parse_mode(thd, |thd| items.to_text(thd, item, flags))
+}
+
 impl StatementItems {
     /// `text` is the statement, in which the positions of its tree count.
     pub fn new(text: &[u8]) -> StatementItems {
@@ -145,10 +151,9 @@ impl StatementItems {
         }))
     }
 
-    /// `Value_generator::print_expr`, `Sql_check_constraint_spec::print_expr`
+    /// `Sql_check_constraint_spec::print_expr`
     pub fn print(&self, thd: &mut Thd, item: ItemId) -> Vec<u8> {
-        let flags = QT_NO_DB | QT_NO_TABLE | QT_FORCE_INTRODUCERS;
-        with_parse_mode(thd, |thd| self.items.to_text(thd, item, flags))
+        print_expr(thd, &self.items, item)
     }
 
     /// Whether DEFAULT(column) is in the expression.

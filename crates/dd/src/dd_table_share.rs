@@ -71,7 +71,7 @@ fn collation(id: u64) -> Option<&'static CharsetInfo> {
 /// `get_auto_flags`
 fn get_auto_flags(column: &Column) -> u8 {
     let mut flags = 0;
-    if column.default_option.starts_with("CURRENT_TIMESTAMP") {
+    if column.default_option.starts_with(b"CURRENT_TIMESTAMP") {
         flags |= DEFAULT_NOW;
     } else if !column.default_option.is_empty() {
         flags |= GENERATED_FROM_EXPRESSION;
@@ -149,9 +149,9 @@ fn column_definition<'a>(
         return Err(thd.my_message(ER_UNKNOWN_COLLATION, text.into_bytes()));
     };
     let field = field_definition(column, charset);
-    let generator = |expr: &str, stored| {
+    let generator = |expr: &[u8], stored| {
         Some(Box::new(ValueGenerator {
-            expr: expr.as_bytes().to_vec(),
+            expr: expr.to_vec(),
             stored,
             base_columns: Bitmap::new(0),
         }))

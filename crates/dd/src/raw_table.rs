@@ -6,6 +6,7 @@
 
 use crate::object_id::INVALID_OBJECT_ID;
 use crate::properties::Properties;
+use crate::types::ExpressionText;
 use errors::{ER_UPDATING_DD_TABLE, HaError};
 use handler::*;
 use session::{Reported, Thd};
@@ -217,6 +218,12 @@ impl Exchange<'_> {
 
     pub fn bytes(&mut self, name: &str, value: &mut Vec<u8>) {
         self.opt_bytes(name, value, &mut false);
+    }
+
+    /// NULL for an empty text
+    pub fn expression_or_null(&mut self, name: &str, value: &mut ExpressionText) {
+        let mut is_null = value.is_empty();
+        self.opt_bytes(name, &mut value.0, &mut is_null);
     }
 
     /// NULL for none

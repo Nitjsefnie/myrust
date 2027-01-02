@@ -52,6 +52,27 @@ impl SdiField for SrsId {
     }
 }
 
+/// `dd::String_type` where it has bytes of any character set: the text of an expression, with its literals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpressionText(pub Vec<u8>);
+
+impl std::ops::Deref for ExpressionText {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl SdiField for ExpressionText {
+    fn write(&self, key: &str, w: &mut Writer, _: &dyn SdiContext) {
+        w.key(key);
+        w.string(self);
+    }
+    fn read(from: &Json, key: &str, _: &dyn SdiContext) -> Option<ExpressionText> {
+        from.get(key)?.as_bytes().map(|text| ExpressionText(text.to_vec()))
+    }
+}
+
 dd_object!(
     /// One name of an ENUM or a SET, in the character set of the column.
     ColumnTypeElement {
@@ -86,10 +107,10 @@ dd_object!(Column {
     default_value: Vec<u8> = Vec::new(), "default_value";
     default_value_utf8_null: bool = true, "default_value_utf8_null";
     default_value_utf8: String = String::new(), "default_value_utf8";
-    default_option: String = String::new(), "default_option";
+    default_option: ExpressionText = Default::default(), "default_option";
     update_option: String = String::new(), "update_option";
     comment: String = String::new(), "comment";
-    generation_expression: String = String::new(), "generation_expression";
+    generation_expression: ExpressionText = Default::default(), "generation_expression";
     generation_expression_utf8: String = String::new(), "generation_expression_utf8";
     options: Properties = Properties::default(), "options";
     se_private_data: Properties = Properties::default(), "se_private_data";

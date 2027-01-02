@@ -52,6 +52,18 @@ impl InternalErrorHandler for Silence {
     }
 }
 
+/// What is read a second time here and once by MySQL warns once. Errors are told.
+pub struct WarningsStand;
+
+impl InternalErrorHandler for WarningsStand {
+    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
+        condition.severity != Severity::Error
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
+
 /// `Functional_index_error_handler`: what is said of the hidden column of a functional index names the index instead.
 pub struct FunctionalIndexErrorHandler {
     name: String,

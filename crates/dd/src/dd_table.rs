@@ -164,7 +164,7 @@ fn prepare_default_value_string(
         return Ok(None);
     }
     if field.default_val_expr.is_some() {
-        return Ok(Some(convert_and_print(column.default_option.as_bytes())));
+        return Ok(Some(convert_and_print(&column.default_option)));
     }
     if f.auto_flags & DEFAULT_NOW != 0 {
         return Ok(Some(now_with_opt_decimals(f.dec.into())));
@@ -278,17 +278,17 @@ fn fill_dd_column(thd: &mut Thd, field: &CreateField) -> Result<Column, Reported
         (col.datetime_precision, col.datetime_precision_null) = (precision, 0);
     }
     if field.auto_flags & DEFAULT_NOW != 0 {
-        col.default_option = now_with_opt_decimals(field.decimals);
+        col.default_option = ExpressionText(now_with_opt_decimals(field.decimals).into_bytes());
     }
     if field.auto_flags & ON_UPDATE_NOW != 0 {
         col.update_option = now_with_opt_decimals(field.decimals);
     }
     if let Some(expr) = &field.default_val_expr {
-        col.default_option = utf8(&expr.expr);
+        col.default_option = ExpressionText(expr.expr.clone());
     }
     if let Some(expr) = &field.gcol_info {
         col.is_virtual = !expr.stored;
-        col.generation_expression = utf8(&expr.expr);
+        col.generation_expression = ExpressionText(expr.expr.clone());
         col.generation_expression_utf8 = convert_and_print(&expr.expr);
     }
     let options = &mut col.options;

@@ -154,11 +154,11 @@ pub fn columns(p: &mut Part<Column>, x: &mut Exchange) {
         &mut c.default_value_utf8,
         &mut c.default_value_utf8_null,
     );
-    x.text_or_null("default_option", &mut c.default_option);
+    x.expression_or_null("default_option", &mut c.default_option);
     x.text_or_null("update_option", &mut c.update_option);
     x.flag("is_auto_increment", &mut c.is_auto_increment);
     x.flag("is_virtual", &mut c.is_virtual);
-    x.text_or_null("generation_expression", &mut c.generation_expression);
+    x.expression_or_null("generation_expression", &mut c.generation_expression);
     x.text_or_null("generation_expression_utf8", &mut c.generation_expression_utf8);
     x.text("comment", &mut c.comment);
     x.enumeration("hidden", &mut c.hidden);

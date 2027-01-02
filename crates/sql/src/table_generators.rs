@@ -4,18 +4,20 @@
 
 //! The expressions of an opened table: its generated columns, defaults and CHECK constraints, made from their texts and computed for a row.
 
-use crate::error_handler::FunctionalIndexErrorHandler;
+use crate::error_handler::{FunctionalIndexErrorHandler, WarningsStand};
 use crate::handler::open_as;
 use crate::sql_partition::{open_partitioning, set_part_info};
 use crate::sql_table::build_table_filename;
 use crate::table::same_ident;
+use crate::value_generator::{print_expr, with_parse_mode};
+use dd::ExpressionText;
+use dd::dd_table::convert_and_print;
 use dd::dd_table_share::open_table_def;
 use errors::*;
 use handler::*;
 use item::{EvalContext, ItemId, ItemKind, Items, NoServices, OpenTables, Place, TableId, Walk};
 use parser::{GrammarSelector, ParserOptions, PartialTree, Statement};
 use query::{Lex, ParseContext, Resolver, parse_sql, parser_options};
-use session::sql_mode::*;
 use session::{Reported, Thd};
 use std::sync::Arc;
 
@@ -57,31 +59,77 @@ pub fn has_enforced_checks(share: &TableShare) -> bool {
     enforced_checks(share).next().is_some()
 }
 
-/// Finds out which columns the expressions of a new description read (`base_columns_map`).
+/// Finds out which columns the expressions of a new description read (`base_columns_map`). Their texts become those of the resolved items, which are what
+/// MySQL prints: a literal is in the character set that it is compared in.
 pub fn set_base_columns(thd: &mut Thd, share: TableShare) -> Result<TableShare, Reported> {
     if share.vfields == 0 && share.gen_def_field_count == 0 {
         return set_part_info(thd, share);
     }
     let shared = Arc::new(share);
-    let expressions = Expressions::new(thd, &shared)?;
+    thd.push_internal_handler(Box::new(WarningsStand));
+    let expressions = Expressions::new(thd, &shared);
+    thd.pop_internal_handler();
+    let expressions = expressions?;
     let columns: Vec<_> = expressions
         .generated
         .iter()
         .chain(&expressions.defaults)
-        .map(|&(column, item)| (column, expressions.base_columns(item)))
+        .map(|&(column, item)| (column, expressions.base_columns(item), expressions.print(thd, item)))
         .collect();
     drop(expressions);
     let mut share = Arc::try_unwrap(shared).unwrap_or_else(|shared| TableShare::clone(&shared));
-    for (column, base_columns) in columns {
+    for (column, base_columns, text) in columns {
         let field = &mut share.fields[column as usize];
         for generator in [&mut field.gcol_info, &mut field.default_val_expr]
             .into_iter()
             .flatten()
         {
             generator.base_columns = base_columns.clone();
+            generator.expr.clone_from(&text);
         }
     }
     set_part_info(thd, share)
+}
+
+/// Gives a description the texts of its table's resolved expressions, which ALTER TABLE and CREATE TABLE ... LIKE store.
+pub fn print_resolved(thd: &mut Thd, share: &Arc<TableShare>, def: &mut dd::Table) -> Result<(), Reported> {
+    for field in &share.fields {
+        let Some(column) = def.columns.iter_mut().find(|c| c.name == field.field_name) else {
+            continue;
+        };
+        if let Some(generator) = &field.gcol_info {
+            column.generation_expression = ExpressionText(generator.expr.clone());
+            column.generation_expression_utf8 = convert_and_print(&generator.expr);
+        }
+        if let Some(generator) = &field.default_val_expr {
+            column.default_option = ExpressionText(generator.expr.clone());
+            column.default_value_utf8 = convert_and_print(&generator.expr);
+        }
+    }
+    if def.check_constraints.is_empty() {
+        return Ok(());
+    }
+    let mut expressions = Expressions::empty(share);
+    for check in &mut def.check_constraints {
+        thd.push_internal_handler(Box::new(WarningsStand));
+        let item = with_parse_mode(thd, |thd| expressions.unpack_value_generator(thd, &check.check_clause));
+        thd.pop_internal_handler();
+        let item = item?;
+        check.check_clause = expressions.print(thd, item);
+        check.check_clause_utf8 = convert_and_print(&check.check_clause);
+    }
+    Ok(())
+}
+
+/// The same for a description whose table is not open.
+pub fn print_as_resolved(thd: &mut Thd, def: &mut dd::Table) -> Result<(), Reported> {
+    let has_expression = |c: &dd::Column| c.is_generated() || !c.default_option.is_empty();
+    if def.check_constraints.is_empty() && !def.columns.iter().any(has_expression) {
+        return Ok(());
+    }
+    let whole: Arc<dyn std::any::Any + Send + Sync> = Arc::new(def.clone());
+    let share = unpack_table(thd, &whole)?.share.clone();
+    print_resolved(thd, &share, def)
 }
 
 /// Gives a table that was opened what its expressions are computed with.
@@ -105,8 +153,8 @@ pub fn unpack_table(thd: &mut Thd, def: &Arc<dyn std::any::Any + Send + Sync>) -
 }
 
 impl Expressions {
-    fn new(thd: &mut Thd, share: &Arc<TableShare>) -> Result<Expressions, Reported> {
-        let mut all = Expressions {
+    fn empty(share: &Arc<TableShare>) -> Expressions {
+        Expressions {
             items: Items::default(),
             tables: OpenTables {
                 tables: vec![Some(Box::new(Table::new(share.clone())))],
@@ -114,14 +162,18 @@ impl Expressions {
             generated: Vec::new(),
             defaults: Vec::new(),
             checks: Vec::new(),
-        };
-        // `Sql_mode_parse_guard`: the texts are those that the default SQL mode reads.
-        let saved = thd.variables.sql_mode;
-        thd.variables.sql_mode &=
-            !(MODE_ANSI_QUOTES | MODE_PIPES_AS_CONCAT | MODE_IGNORE_SPACE | MODE_NO_BACKSLASH_ESCAPES | MODE_ANSI);
-        let made = all.unpack(thd, share);
-        thd.variables.sql_mode = saved;
-        made.map(|()| all)
+        }
+    }
+
+    fn new(thd: &mut Thd, share: &Arc<TableShare>) -> Result<Expressions, Reported> {
+        let mut all = Expressions::empty(share);
+        with_parse_mode(thd, |thd| all.unpack(thd, share))?;
+        Ok(all)
+    }
+
+    /// `Value_generator::print_expr`
+    fn print(&self, thd: &mut Thd, item: ItemId) -> Vec<u8> {
+        print_expr(thd, &self.items, item)
     }
 
     fn unpack(&mut self, thd: &mut Thd, share: &TableShare) -> Result<(), Reported> {

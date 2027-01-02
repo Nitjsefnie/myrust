@@ -29,7 +29,7 @@ use crate::sql_data_change::{check_constraints, store_default, update_generated_
 use crate::sql_foreign_key_constraint::{FkDmlType, check_all_parent_fk_ref, close_fk_tables, fill_foreign_keys};
 use crate::sql_partition_alter::*;
 use crate::table::{TableName, same_ident, table_name};
-use crate::table_generators::{open_generators, set_base_columns};
+use crate::table_generators::{open_generators, print_resolved, set_base_columns};
 use crate::value_generator::{DefaultLiteral, Source, StatementItems};
 use dd::dd_table::{CheckConstraintSpec as StoredCheck, ForeignKeySpec, get_implicit_tablespace_options};
 use dd::dd_table_share::open_table_def;
@@ -310,13 +310,13 @@ fn check_dependent(thd: &mut Thd, old: &Table, alter_info: &AlterInfo, column: &
         if is_dropped || same_ident(&other.name, column) {
             continue;
         }
-        let code = if names_column(&other.generation_expression, column) {
+        let code = if names_column(&utf8(&other.generation_expression), column) {
             if other.hidden == dd::ColumnHidden::HiddenSql {
                 ER_DEPENDENT_BY_FUNCTIONAL_INDEX
             } else {
                 ER_DEPENDENT_BY_GENERATED_COLUMN
             }
-        } else if names_column(&other.default_option, column) {
+        } else if names_column(&utf8(&other.default_option), column) {
             ER_DEPENDENT_BY_DEFAULT_GENERATED_VALUE
         } else {
             continue;
@@ -1099,6 +1099,11 @@ fn alter_open_table(
             let share = open_table_def(thd, &old, &how, old_hton.clone())?;
             Arc::new(set_base_columns(thd, share)?)
         }
+    };
+    let old = {
+        let mut resolved = Table::clone(&old);
+        print_resolved(thd, &share, &mut resolved)?;
+        Arc::new(resolved)
     };
     init_create_options(&mut create_info, &share, &old);
     if !create_info.uses(HA_CREATE_USED_AUTOEXTEND_SIZE) {
