@@ -130,6 +130,10 @@ impl Mbr {
         self.ymax = self.ymax.max(other.ymax);
     }
 
+    pub(crate) fn covers(&self, p: Point) -> bool {
+        self.xmin <= p.x && p.x <= self.xmax && self.ymin <= p.y && p.y <= self.ymax
+    }
+
     /// The rectangle has a point in common with another (`mbr_intersects`).
     pub fn intersects(&self, other: &Mbr) -> bool {
         self.xmin <= other.xmax && other.xmin <= self.xmax && self.ymin <= other.ymax && other.ymin <= self.ymax
@@ -189,15 +193,6 @@ impl Mbr {
 
 fn is_ring_closed(line: &[Point]) -> bool {
     line.first() == line.last()
-}
-
-/// Twice the area that a ring encloses, positive where it runs against the clock.
-fn signed_area(ring: &[Point]) -> f64 {
-    let Some(&origin) = ring.first() else {
-        return 0.0;
-    };
-    let cross = |w: &[Point]| (w[0].x - origin.x) * (w[1].y - origin.y) - (w[1].x - origin.x) * (w[0].y - origin.y);
-    ring.windows(2).map(cross).sum()
 }
 
 impl Geometry {
@@ -343,7 +338,7 @@ impl Geometry {
                 if !is_ring_closed(ring) {
                     ring.push(ring[0]);
                 }
-                let area = signed_area(ring);
+                let area = crate::measure::ring_area(ring);
                 if if i == 0 { area < 0.0 } else { area > 0.0 } {
                     ring.reverse();
                 }

@@ -4,12 +4,16 @@
 //! The polygons of the result, from the rings that were walked and those of the geometries that meet nothing.
 
 use super::turns::partition_self;
-use super::{Clusters, Operation, OverlayType, RingId, RingTurnInfo, Shape, Turn, equals, in_ring, range_in_geometry};
+use super::{
+    Clusters, Operation, OverlayType, RingId, RingTurnInfo, Shape, Turn, equals, in_ring, range_in_geometry, widened,
+};
+use crate::interrupt::is_stopped;
+use crate::measure::ring_area;
 use crate::{Mbr, Point, Ring};
 use std::collections::BTreeMap;
 
 /// The source of the rings that were walked
-const RESULT: isize = 2;
+pub(super) const RESULT: isize = 2;
 
 /// `ring_properties`
 struct Properties {
@@ -18,18 +22,24 @@ struct Properties {
     is_reversed: bool,
     parent: Option<(RingId, f64)>,
     children: Vec<RingId>,
+    is_discarded: bool,
 }
 
 impl Properties {
+    fn of(ring: &Ring, is_reversed: bool) -> Properties {
+        Properties {
+            point: ring[0],
+            area: ring_area(ring),
+            is_reversed,
+            parent: None,
+            children: Vec::new(),
+            is_discarded: false,
+        }
+    }
+
     fn area(&self) -> f64 {
         if self.is_reversed { -self.area } else { self.area }
     }
-}
-
-/// `strategy::area::cartesian`, positive for a ring against the clock
-fn ring_area(ring: &[Point]) -> f64 {
-    let sides = ring.windows(2).rev();
-    sides.fold(0.0, |sum, w| sum + (w[1].x + w[0].x) * (w[1].y - w[0].y)) / 2.0
 }
 
 /// `get_ring_turn_info`: which rings meet another one, so that they are not in the result as they are.
@@ -88,11 +98,13 @@ fn assign_parents(
         .filter(|(_, area)| *area > 0.0)
         .map(|(id, _)| *id)
         .collect();
-    if outer.len() == items.len() {
+    let is_buffer = overlay_type == OverlayType::Buffer;
+    if outer.len() == items.len() && !is_buffer {
         return;
     }
     if let [outer] = outer[..]
         && overlay_type != OverlayType::Difference
+        && !is_buffer
     {
         let inner = items.iter().map(|(id, _)| *id).filter(|&id| id != outer).collect();
         selected.entry(outer).and_modify(|outer| outer.children = inner);
@@ -102,19 +114,16 @@ fn assign_parents(
         return;
     }
     let rings: Vec<Ring> = items.iter().map(|(id, _)| ring_of(*id)).collect();
-    let widen = |v: f64, sign: f64| v + sign * v.abs().max(1.0) * f64::EPSILON;
     let envelope = |ring: &Ring| {
-        let mut b = Mbr::default();
-        ring.iter().for_each(|&p| b.add(p));
-        Mbr {
-            xmin: widen(b.xmin, -1.0),
-            ymin: widen(b.ymin, -1.0),
-            xmax: widen(b.xmax, 1.0),
-            ymax: widen(b.ymax, 1.0),
-        }
+        let mut bounds = Mbr::default();
+        ring.iter().for_each(|&p| bounds.add(p));
+        widened(&bounds, 1.0)
     };
     let envelopes: Vec<Mbr> = rings.iter().map(envelope).collect();
     partition_self(&envelopes, &mut |i, j| {
+        if is_stopped() {
+            return;
+        }
         let (outer, inner) = if items[i].1.abs() < items[j].1.abs() {
             (j, i)
         } else {
@@ -122,29 +131,65 @@ fn assign_parents(
         };
         let (outer_area, inner_area) = (items[outer].1, items[inner].1);
         let is_zero = |area: f64| equals(area, 0.0);
-        if outer_area <= 0.0 || is_zero(outer_area) || inner_area >= 0.0 || is_zero(inner_area) {
+        let fits = outer_area > 0.0 && !is_zero(outer_area) && inner_area < 0.0 && !is_zero(inner_area);
+        if !fits && !is_buffer {
             return;
         }
         let Some(properties) = selected.get_mut(&items[inner].0) else {
             return;
         };
-        let (p, b) = (properties.point, &envelopes[outer]);
-        let is_covered = b.xmin <= p.x && p.x <= b.xmax && b.ymin <= p.y && p.y <= b.ymax;
+        let p = properties.point;
         let places = || {
             let points = std::iter::once(p).chain(rings[inner].iter().skip(1).copied());
             points.map(|p| in_ring(p, &rings[outer])).find(|&place| place != 0)
         };
         let is_nearer = properties.parent.is_none_or(|(_, area)| outer_area.abs() < area);
-        if is_covered && is_nearer && places() != Some(-1) {
+        if envelopes[outer].covers(p) && is_nearer && places() != Some(-1) {
             properties.parent = Some((items[outer].0, outer_area.abs()));
         }
     });
+    if is_buffer {
+        check_orientation(selected);
+    }
     let pairs: Vec<(RingId, RingId)> = (selected.iter())
         .filter_map(|(&id, properties)| properties.parent.map(|(parent, _)| (parent, id)))
         .collect();
     for (parent, id) in pairs {
         selected.entry(parent).and_modify(|parent| parent.children.push(id));
     }
+}
+
+/// `assign_parents` with `check_for_orientation`: of the rings of a buffer, those within another one that run as it does do not count.
+fn check_orientation(selected: &mut BTreeMap<RingId, Properties>) {
+    let signs: BTreeMap<RingId, i32> = (selected.iter())
+        .map(|(&id, p)| (id, if equals(p.area, 0.0) { 0 } else { p.area.signum() as i32 }))
+        .collect();
+    for (id, properties) in selected {
+        match (signs[id], properties.parent) {
+            (0, _) => properties.is_discarded = true,
+            (1, Some((parent, _))) => {
+                properties.is_discarded = signs[&parent] == 1;
+                properties.parent = None;
+            }
+            (-1, None) => properties.is_reversed = true,
+            _ => {}
+        }
+    }
+}
+
+/// `buffered_piece_collection::assign`: the rings by where they come from and their number
+pub(super) fn assemble_buffer(rings: BTreeMap<(isize, usize), Ring>) -> Vec<Vec<Ring>> {
+    let id = |(source, i): (isize, usize)| RingId {
+        source,
+        multi: i as isize,
+        ring: -1,
+    };
+    let mut selected = (rings.iter())
+        .map(|(&key, ring)| (id(key), Properties::of(ring, false)))
+        .collect();
+    let ring_of = |id: RingId| rings[&(id.source, id.multi as usize)].clone();
+    assign_parents(&mut selected, &ring_of, OverlayType::Buffer);
+    add_rings(&selected, &ring_of)
 }
 
 /// `select_rings`, `assign_parents`, `add_rings`
@@ -171,14 +216,7 @@ pub(super) fn assemble(
             let within_other = range_in_geometry(points, other) > 0;
             let is_subtracted = overlay_type == OverlayType::Difference && source == 1;
             if within_other == (overlay_type == OverlayType::Intersection || is_subtracted) {
-                let properties = Properties {
-                    point: ring[0],
-                    area: ring_area(ring),
-                    is_reversed: is_subtracted,
-                    parent: None,
-                    children: Vec::new(),
-                };
-                selected.insert(id, properties);
+                selected.insert(id, Properties::of(ring, is_subtracted));
             }
         }
     }
@@ -188,20 +226,17 @@ pub(super) fn assemble(
             multi: multi as isize,
             ring: -1,
         };
-        let properties = Properties {
-            point: ring[0],
-            area: ring_area(ring),
-            is_reversed: true,
-            parent: None,
-            children: Vec::new(),
-        };
-        selected.insert(id, properties);
+        selected.insert(id, Properties::of(ring, true));
     }
     let ring_of = |id: RingId| match id.source {
         RESULT => walked[id.multi as usize].clone(),
         source => shapes[source as usize].ring(id).clone(),
     };
     assign_parents(&mut selected, &ring_of, overlay_type);
+    add_rings(&selected, &ring_of)
+}
+
+fn add_rings(selected: &BTreeMap<RingId, Properties>, ring_of: &dyn Fn(RingId) -> Ring) -> Vec<Vec<Ring>> {
     let turned = |id: RingId| {
         let mut ring = ring_of(id);
         if selected[&id].is_reversed {
@@ -210,8 +245,10 @@ pub(super) fn assemble(
         ring
     };
     let mut polygons = Vec::new();
-    for (&id, properties) in selected.iter().filter(|(_, properties)| properties.parent.is_none()) {
-        let children = properties.children.iter().map(|&child| turned(child));
+    let is_outer = |p: &Properties| p.parent.is_none() && !p.is_discarded;
+    for (&id, properties) in selected.iter().filter(|(_, p)| is_outer(p)) {
+        let children = properties.children.iter().filter(|child| !selected[child].is_discarded);
+        let children = children.map(|&child| turned(child));
         let mut rings = vec![turned(id)];
         rings.extend(children.filter(|ring| ring.len() >= 4));
         let area: f64 = rings

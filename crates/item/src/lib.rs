@@ -17,6 +17,7 @@ pub mod item_func;
 pub mod item_func_sp;
 pub mod item_func_var;
 pub mod item_geofunc;
+mod item_geofunc_buffer;
 pub mod item_geofunc_cast;
 mod item_geofunc_geojson;
 mod item_geofunc_measure;

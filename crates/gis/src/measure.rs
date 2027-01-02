@@ -4,6 +4,7 @@
 
 //! Areas, lengths, distances, centroids and hulls. The sums run in Boost's order, since the last digits are seen.
 
+use crate::interrupt::is_stopped;
 use crate::overlay::{in_ring, on_segment, same_point, segments_meet};
 use crate::side::side;
 use crate::{Geometry, Point, Ring, SpatialReferenceSystem};
@@ -84,13 +85,9 @@ fn spheroid_distance(p: Point, q: Point, major: f64, minor: f64) -> f64 {
 }
 
 /// `strategy::area::cartesian`, positive against the clock; from the end, as Boost sees such a ring.
-fn ring_area(ring: &[Point]) -> f64 {
-    let sum: f64 = ring
-        .windows(2)
-        .rev()
-        .map(|w| (w[1].x + w[0].x) * (w[1].y - w[0].y))
-        .sum();
-    sum / 2.0
+pub(crate) fn ring_area(ring: &[Point]) -> f64 {
+    let sides = ring.windows(2).rev();
+    sides.fold(0.0, |sum, w| sum + (w[1].x + w[0].x) * (w[1].y - w[0].y)) / 2.0
 }
 
 /// The square of the distance of a point to a segment (`projected_point`).
@@ -177,23 +174,26 @@ fn hull_of(mut points: Vec<Point>) -> Ring {
     ring
 }
 
-/// `douglas_peucker` between two points that stay.
+/// `douglas_peucker` between two points that stay. Boost calls itself, for a line of many points too often for a thread's stack.
 fn consider(points: &[Point], keep: &mut [bool], from: usize, to: usize, limit: f64) {
-    let (mut farthest, mut at) = (-1.0, to);
-    for i in from + 1..to {
-        let d = to_segment_squared(points[i], points[from], points[to]);
-        if farthest < d {
-            (farthest, at) = (d, i);
+    let mut todo = vec![(from, to)];
+    while let Some((from, to)) = todo.pop().filter(|_| !is_stopped()) {
+        let (mut farthest, mut at) = (-1.0, to);
+        for i in from + 1..to {
+            let d = to_segment_squared(points[i], points[from], points[to]);
+            if farthest < d {
+                (farthest, at) = (d, i);
+            }
         }
-    }
-    if limit < farthest && at != to {
-        keep[at] = true;
-        consider(points, keep, from, at, limit);
-        consider(points, keep, at, to, limit);
+        if limit < farthest && at != to {
+            keep[at] = true;
+            todo.extend([(from, at), (at, to)]);
+        }
     }
 }
 
-fn simplify_line(points: &[Point], max_distance: f64) -> Ring {
+/// `simplify_range_insert`
+pub(crate) fn simplify_line(points: &[Point], max_distance: f64) -> Ring {
     if points.len() <= 2 {
         return points.to_vec();
     }

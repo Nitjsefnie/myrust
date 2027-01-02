@@ -9,6 +9,7 @@ use super::{
     direction_code, equals_by, segment_distance, segment_point, side, sort,
 };
 use crate::Point;
+use crate::interrupt::is_stopped;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `approximately_equals`
@@ -17,13 +18,13 @@ fn nearly_same(p: Point, q: Point) -> bool {
     equals_by(p.x, q.x, factor) && equals_by(p.y, q.y, factor)
 }
 
-/// `get_clusters`
+/// `get_clusters`, `assign_cluster_ids`
 fn get_clusters(turns: &mut [Turn]) -> Clusters {
     let numbered = turns.iter().enumerate().filter(|(_, turn)| !turn.discarded);
     let mut points: Vec<(usize, Point)> = numbered.map(|(i, turn)| (i, turn.point)).collect();
     sort(&mut points, &mut |a, b| a.1.y > b.1.y);
     let mut found: Vec<(Point, BTreeSet<usize>)> = Vec::new();
-    for (n, &(i, p)) in points.iter().enumerate() {
+    for (n, &(i, p)) in points.iter().enumerate().take_while(|_| !is_stopped()) {
         for &(j, q) in points[n + 1..].iter().take_while(|(_, q)| p.y - q.y <= 0.01) {
             if nearly_same(p, q) {
                 let at = found.iter().position(|(point, _)| nearly_same(*point, p));
@@ -42,6 +43,17 @@ fn get_clusters(turns: &mut [Turn]) -> Clusters {
     let clusters: Clusters = (1..).zip(found.into_iter().map(cluster)).collect();
     for (&number, cluster) in &clusters {
         cluster.turns.iter().for_each(|&i| turns[i].cluster = number);
+    }
+    clusters
+}
+
+/// `handle_colocations`
+pub(super) fn find_clusters(turns: &mut [Turn], overlay_type: OverlayType) -> Clusters {
+    let mut clusters = get_clusters(turns);
+    set_colocations(turns, &clusters, overlay_type.target());
+    // The second geometry of a difference is turned round, and then Boost finds none.
+    if overlay_type == OverlayType::Intersection {
+        discard_interior_exterior_turns(turns, &mut clusters);
     }
     clusters
 }
@@ -197,23 +209,30 @@ impl SideSorter {
     }
 
     /// `find_open`: of how many polygons the space left and right of each segment is a part.
-    fn find_open(&mut self) {
-        for source in [0, 1] {
-            let is_first = |p: &RankedPoint| p.direction == Direction::From && p.seg_id.ring.source == source;
-            if let Some(start) = self.points.iter().position(is_first) {
-                self.find_polygons_for_source(source, start);
+    fn find_open(&mut self, overlay_type: OverlayType) {
+        // `find_open_by_piece_index`, `find_open_by_source_index`
+        let of = |p: &RankedPoint| match overlay_type {
+            OverlayType::Buffer => p.seg_id.piece,
+            _ => p.seg_id.ring.source as usize,
+        };
+        let mut handled = BTreeSet::new();
+        for start in 0..self.points.len() {
+            if self.points[start].direction == Direction::From && handled.insert(of(&self.points[start])) {
+                self.find_polygons(start, of);
             }
         }
     }
 
-    fn find_polygons_for_source(&mut self, source: isize, start: usize) {
+    /// `find_polygons_for_source`
+    fn find_polygons(&mut self, start: usize, of: impl Fn(&RankedPoint) -> usize) {
+        let source = of(&self.points[start]);
         let mut in_polygon = true;
         let mut last_from = self.points[start].rank;
         let mut previous = last_from;
         let n = self.points.len();
         for index in (start + 1..=start + n).map(|i| i % n) {
             let point = self.points[index];
-            if point.seg_id.ring.source != source {
+            if of(&point) != source {
                 continue;
             }
             if point.rank != previous && !in_polygon {
@@ -290,7 +309,7 @@ impl SideSorter {
 }
 
 /// `gather_cluster_properties`
-fn gather_cluster_properties(
+pub(super) fn gather_cluster_properties(
     turns: &mut [Turn],
     clusters: &mut Clusters,
     views: &[View; 2],
@@ -311,7 +330,7 @@ fn gather_cluster_properties(
             }
         }
         sorter.apply(turns[first].point);
-        sorter.find_open();
+        sorter.find_open(overlay_type);
         cluster.open_count = sorter.assign_zones(target);
         cluster.spike_count = sorter.points.windows(2).filter(|w| is_spike(w)).count();
         for point in &sorter.points {
@@ -382,7 +401,10 @@ fn discard_duplicate_turns(turns: &mut [Turn], views: &[View; 2]) {
         (0..turns.len()).filter(|&i| turns[i].method == method).collect()
     };
     let touches = of(turns, Method::Touch);
-    for i in of(turns, Method::TouchInterior) {
+    for i in of(turns, Method::TouchInterior)
+        .into_iter()
+        .take_while(|_| !is_stopped())
+    {
         for &t in &touches {
             let (ops, others) = (turns[i].ops, turns[t].ops);
             let common = [0, 1].map(|k| ops[k].seg_id == others[k].seg_id);
@@ -511,33 +533,40 @@ fn calculate_remaining_distance(turns: &mut [Turn]) {
     }
 }
 
-/// `enrich_intersection_points`
+/// `enrich_intersection_points` of two geometries
 pub(super) fn enrich(
     turns: &mut [Turn],
     views: &[View; 2],
     shapes: [&Shape; 2],
     overlay_type: OverlayType,
 ) -> Clusters {
+    let mut clusters = find_clusters(turns, overlay_type);
+    gather_cluster_properties(turns, &mut clusters, views, overlay_type);
+    enrich_turns(turns, &mut clusters, views, Some(shapes), overlay_type);
+    clusters
+}
+
+/// `enrich_intersection_points`, when the clusters are known. Without `shapes` there are no turns of a geometry with itself.
+pub(super) fn enrich_turns(
+    turns: &mut [Turn],
+    clusters: &mut Clusters,
+    views: &[View; 2],
+    shapes: Option<[&Shape; 2]>,
+    overlay_type: OverlayType,
+) {
     let target = overlay_type.target();
     let opposite = if target == Operation::Union {
         Operation::Intersection
     } else {
         Operation::Union
     };
-    let mut clusters = get_clusters(turns);
-    set_colocations(turns, &clusters, target);
-    // The second geometry of a difference is turned round, and then Boost finds none.
-    if overlay_type == OverlayType::Intersection {
-        discard_interior_exterior_turns(turns, &mut clusters);
-    }
-    gather_cluster_properties(turns, &mut clusters, views, overlay_type);
     discard_duplicate_turns(turns, views);
     let mut has_cc = false;
     for turn in turns.iter_mut() {
         if turn.both(Operation::None)
             || turn.both(opposite)
             || turn.both(Operation::Blocked)
-            || turn.is_self() && !turn.is_clustered() && !turn.both(target)
+            || shapes.is_some() && turn.is_self() && !turn.is_clustered() && !turn.both(target)
         {
             turn.discarded = true;
             turn.cluster = 0;
@@ -545,7 +574,9 @@ pub(super) fn enrich(
         }
         has_cc |= !turn.discarded && turn.both(Operation::Continue);
     }
-    discard_self_turns(turns, &clusters, shapes, overlay_type);
+    if let Some(shapes) = shapes {
+        discard_self_turns(turns, clusters, shapes, overlay_type);
+    }
     // `create_map`
     let mut on_rings: BTreeMap<RingId, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, turn) in turns.iter().enumerate().filter(|(_, turn)| !turn.discarded) {
@@ -582,7 +613,6 @@ pub(super) fn enrich(
     if has_cc {
         calculate_remaining_distance(turns);
     }
-    clusters
 }
 
 /// `discard_interior_exterior_turns`: where a hole touches the outer ring and the other geometry passes there, only the turn of the outer ring
