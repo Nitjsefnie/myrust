@@ -153,9 +153,4 @@ impl GlobalThdManager {
         status.add_to(&finished);
         status.clear();
     }
-
-    /// FLUSH STATUS
-    pub fn clear_finished(&self) {
-        lock(&self.finished).clear();
-    }
 }

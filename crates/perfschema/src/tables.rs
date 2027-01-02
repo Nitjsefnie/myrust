@@ -56,12 +56,8 @@ pub fn init() {
     }
 }
 
-/// `reset_pfs_status_stats`, and the counters of the server
+/// `reset_global_status`: the sessions and their sum keep what they have.
 fn reset_status(_: &mut Thd) -> Result<(), Reported> {
-    for thd in THD_MANAGER.all_thds() {
-        thd.status.clear();
-    }
-    THD_MANAGER.clear_finished();
     status_vars::flush_global_status();
     Ok(())
 }

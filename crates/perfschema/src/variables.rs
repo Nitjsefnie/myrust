@@ -31,14 +31,8 @@ pub(crate) fn init() {
     for (name, rows) in tables {
         register(name, StateTable::readonly(rows));
     }
-    let truncate: fn(&mut Thd) -> Result<(), Reported> = |_| {
-        // `reset_pfs_status_stats`: what the sessions have counted goes into the sum.
-        for thd in THD_MANAGER.all_thds() {
-            THD_MANAGER.add_to_finished(&thd.status);
-            thd.status.clear();
-        }
-        Ok(())
-    };
+    // What MySQL takes away is what ended sessions have left to an account, a user or a host, and that is not kept here.
+    let truncate: fn(&mut Thd) -> Result<(), Reported> = |_| Ok(());
     let tables: [Table; 4] = [
         ("status_by_thread", |_| {
             let rows = sessions()

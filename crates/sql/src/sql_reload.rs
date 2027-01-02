@@ -248,10 +248,10 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent], number: Option<u64>) 
         flushed?;
     }
     if type_ & REFRESH_STATUS != 0 {
-        // The session's counters go into the sum, as if it had ended.
-        THD_MANAGER.add_to_finished(&thd.shared.status);
-        thd.shared.status.clear();
-        THD_MANAGER.clear_finished();
+        // What the sessions have counted goes into the sum, as if they had ended.
+        for thd in THD_MANAGER.all_thds() {
+            THD_MANAGER.add_to_finished(&thd.status);
+        }
         flush_global_status();
         crate::status_readers::status_is_flushed();
     }
