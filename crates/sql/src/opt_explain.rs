@@ -217,7 +217,7 @@ impl SqlCmdExplain {
                 services: &services,
             };
             ItemFuncSetUserVar::new(name).check(cx, &[value])?.update(cx.thd)?;
-            r.thd.my_ok(1, 0, b"");
+            r.thd.my_ok(0, 0, b"");
             return Ok(());
         }
         let column = SendField {
