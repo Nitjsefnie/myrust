@@ -476,7 +476,7 @@ impl FuncImpl for ItemFuncGeometryAs {
             wkb::to_wkb(&geometry, out.as_mut_vec());
             return Ok(Some(()));
         }
-        if !geometry.is_finite() {
+        if !gis::wkt::has_wkt(&geometry) {
             return Ok(None);
         }
         let mut text = Vec::new();

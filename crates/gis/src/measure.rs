@@ -7,6 +7,7 @@
 use crate::overlay::{in_ring, on_segment, same_point, segments_meet};
 use crate::side::side;
 use crate::{Geometry, Point, Ring, SpatialReferenceSystem};
+use std::cmp::Ordering;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 /// `math::equals`
@@ -143,9 +144,14 @@ fn average(points: &[Point]) -> Option<Point> {
     (n > 0.0).then(|| Point::new(x / n, y / n))
 }
 
+/// By x, then by y; 0 and -0 are the same, so that the first one stays in front.
+fn sort_points(points: &mut [Point]) {
+    points.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).unwrap_or(Ordering::Equal));
+}
+
 /// `graham_andrew`: a ring against the clock.
 fn hull_of(mut points: Vec<Point>) -> Ring {
-    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    sort_points(&mut points);
     let (Some(&left), Some(&right)) = (points.first(), points.last()) else {
         return Ring::new();
     };
@@ -459,6 +465,9 @@ impl Geometry {
 
     /// `bg_centroid`, `geometry_collection_centroid`: of a collection that of its parts with the most dimensions.
     pub fn centroid(&self) -> Option<Point> {
+        if let Geometry::Point(p) = self {
+            return Some(*p);
+        }
         let parts = Parts::of(self);
         if let Some(polygon) = parts.polygons.first() {
             // `point_on_border`
@@ -481,10 +490,10 @@ impl Geometry {
         let lines = parts.lines.iter().copied().chain(outer);
         let mut points: Vec<Point> = lines.flatten().copied().collect();
         points.extend(&parts.points);
-        points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-        points.dedup();
-        let (&first, &last) = (points.first()?, points.last()?);
-        if points.len() == 1 {
+        sort_points(&mut points);
+        let first = *points.first()?;
+        let last = *points.iter().find(|p| Some(*p) == points.last())?;
+        if first == last {
             return Some(Geometry::Point(first));
         }
         if points.iter().all(|&p| side(first, last, p) == 0) {

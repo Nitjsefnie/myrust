@@ -30,6 +30,15 @@ OF_SET_OPERATIONS = tuple(f"ST_AsText(ST_{o}({arguments}))" for o in SET_OPERATI
     "ST_GeomFromText('geometrycollection(geometrycollection())'), ST_GeomFromText('geometrycollection()')",
 ))
 
+# Zeros with a sign, and numbers that only a binary value can hold
+OF_NUMBERS = tuple(f"ST_AsText(ST_{name}(ST_GeomFromText('{shape}')))" for name, shapes in (
+    ("Centroid", ("point(-0 1)", "multipoint(-0 1)", "multipoint(-0 1,-0 1)", "linestring(-0 1,-0 2)", "linestring(-0 1,-0 1)")),
+    ("ConvexHull", ("point(-0 1)", "multipoint(0 0,-0 0,0 0)", "linestring(0 0,-0 0,-0 -0)", "linestring(0 0,0 5,-0 0,0 5,-0 5,3 3)")),
+) for shape in shapes) + (
+    "ST_AsText(x'0000000001010000000000000000000000000000000000f07f')", "ST_AsText(x'0000000001070000000100000001010000000000000000000000000000000000f0ff')",
+    "ST_AsText(x'000000000104000000020000000101000000000000000000f07f000000000000000001010000000000000000000000000000000000f87f')",
+)
+
 
 def geometries():
     """`item_geofunc.cc`"""
@@ -56,7 +65,7 @@ def geometries():
     types = ("POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION")
     out += [f"ST_AsText(CAST({shape} AS {t}))" for shape in shapes for t in types]
     out += [f"ST_{name}Distance({a}, {b})" for name in ("Hausdorff", "Frechet") for a in shapes[3:7] for b in shapes[3:7]]
-    return out + list(GEOMETRY_OTHERS) + list(OF_SET_OPERATIONS)
+    return out + list(GEOMETRY_OTHERS) + list(OF_SET_OPERATIONS) + list(OF_NUMBERS)
 
 
 GEOMETRY_OTHERS = (
