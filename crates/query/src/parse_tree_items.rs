@@ -21,8 +21,8 @@ use item::item_strfunc::*;
 use item::item_timefunc::*;
 use item::*;
 use parser::{
-    CastTarget, CompCreator, Expr, FuncClass, FuncDecClass, GrammarSelector, JsonOnResponse, LexString, PartialTree,
-    PtExpr, PtExprKind, PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
+    CastTarget, CompCreator, Expr, FuncClass, FuncDecClass, GrammarSelector, JsonConstructorNullClause, JsonOnResponse,
+    LexString, PartialTree, PtExpr, PtExprKind, PtSubquery, PtiTextLiteral, Statement, SumClass, TextLiteralClass,
 };
 use session::set_var::{SystemVariableRef, VarType};
 use session::{Reported, STACK_MIN_SIZE, Sqlcom};
@@ -779,6 +779,9 @@ impl Resolver<'_> {
             } => {
                 // MIN and MAX leave DISTINCT out.
                 let distinct = distinct && matches!(class, SumClass::Count | SumClass::Sum | SumClass::Avg);
+                if class == SumClass::JsonArray(JsonConstructorNullClause::AbsentOnNull) {
+                    return Err(self.not_supported("JSON constructor null clause ABSENT ON NULL in JSON_ARRAYAGG"));
+                }
                 let Some(imp) = new_sum(class, distinct) else {
                     return Err(self.not_supported(&format!("{class:?}")));
                 };

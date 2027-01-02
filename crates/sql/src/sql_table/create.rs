@@ -699,6 +699,20 @@ fn ignore_directories(thd: &mut Thd, create_info: &mut CreateInfo) {
     }
 }
 
+/// `engine_supports_provided_srs_id`: an engine that knows planes only gets no column of a system on the globe.
+fn engine_supports_provided_srs_id(thd: &mut Thd, fields: &[CreateField], file: &dyn Handler) -> Result<(), Reported> {
+    if file.table_flags(thd) & HA_SUPPORTS_GEOGRAPHIC_GEOMETRY_COLUMN != 0 {
+        return Ok(());
+    }
+    for srid in fields.iter().filter_map(|field| field.srid).filter(|&srid| srid != 0) {
+        if crate::sql_cmd_srs::acquire(thd, srid)?.is_some_and(|srs| srs.is_geographic) {
+            let what = "geographic spatial reference systems";
+            return Err(thd.my_error(ER_CHECK_NOT_IMPLEMENTED, &[what.into()]));
+        }
+    }
+    Ok(())
+}
+
 /// `dd::create_table`: the dictionary's object of the table that the statement describes. `old_checks` are those that ALTER TABLE
 /// leaves as they are.
 #[allow(clippy::too_many_arguments)]
@@ -743,6 +757,7 @@ pub(super) fn table_definition(
         engine: &*hton,
         index_flags: &|key, part| file.index_flags(&asked, key, part, false),
     };
+    engine_supports_provided_srs_id(thd, &alter_info.create_list, file)?;
     let mut def = dd_table::create_table(thd, schema, &info)?;
     let now = my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     (def.created, def.last_altered) = (now, now);

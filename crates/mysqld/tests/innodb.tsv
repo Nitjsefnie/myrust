@@ -3376,3 +3376,24 @@
 1: EXECUTE s	('1','6')('1','4')('2','3')
 1: SELECT DISTINCT a, CONCAT(SUM(b)) FROM dis GROUP BY a, b WITH ROLLUP	('1','1')('1','4')('1','6')('1','11')('2','3')(NULL,'14')
 1: DROP TABLE dis	OK 0 0 0 ''
+== Engines that know planes only, two reference systems of one name, and what is nested too deep
+1: CREATE TABLE geo_m (p POINT SRID 4326) ENGINE = MyISAM	1178 'The storage engine for the table doesn't support geographic spatial reference systems'
+1: CREATE TABLE geo_m (p POINT SRID 3857, q POINT SRID 0) ENGINE = MyISAM	OK 0 0 0 ''
+1: ALTER TABLE geo_m ADD r GEOMETRY SRID 4326	1178 'The storage engine for the table doesn't support geographic spatial reference systems'
+1: CREATE TABLE geo_i (p POINT SRID 4326)	OK 0 0 0 ''
+1: ALTER TABLE geo_i ENGINE = MyISAM	1178 'The storage engine for the table doesn't support geographic spatial reference systems'
+1: DROP TABLE geo_m, geo_i	OK 0 0 0 ''
+1: CREATE SPATIAL REFERENCE SYSTEM 1000000100 NAME 'srs one' ORGANIZATION 'srs one' IDENTIFIED BY 7 DEFINITION 'GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	OK 0 0 0 ''
+1: CREATE SPATIAL REFERENCE SYSTEM 1000000101 NAME 'SRS ONE' DEFINITION 'GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	1062 'Duplicate entry '1-SRS ONE' for key 'st_spatial_reference_systems.SRS_NAME''
+1: CREATE SPATIAL REFERENCE SYSTEM 1000000101 NAME 'srs two' ORGANIZATION 'srs ONE' IDENTIFIED BY 7 DEFINITION 'GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	1062 'Duplicate entry '1-srs ONE-7' for key 'st_spatial_reference_systems.ORGANIZATION_AND_ID''
+1: CREATE SPATIAL REFERENCE SYSTEM 1000000101 NAME 'srs two' DEFINITION 'GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	OK 0 0 0 ''
+1: CREATE OR REPLACE SPATIAL REFERENCE SYSTEM 1000000101 NAME 'srs one' DEFINITION 'GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943278],AXIS["Lat",NORTH],AXIS["Lon",EAST]]'	1062 'Duplicate entry '1-srs one' for key 'st_spatial_reference_systems.SRS_NAME''
+1: SELECT SRS_ID, SRS_NAME, ORGANIZATION FROM information_schema.ST_SPATIAL_REFERENCE_SYSTEMS WHERE SRS_ID IN (1000000100, 1000000101)	('1000000100','srs one','srs one')('1000000101','srs two',NULL)
+1: DROP SPATIAL REFERENCE SYSTEM 1000000100	OK 0 0 0 ''
+1: DROP SPATIAL REFERENCE SYSTEM 1000000101	OK 0 0 0 ''
+1: SELECT LENGTH(ST_AsGeoJSON(CONCAT(0x00000000, REPEAT(0x010700000001000000, 120000), 0x010700000000000000)))	3157 'The JSON document exceeds the maximum depth.'
+1: SELECT LENGTH(ST_AsGeoJSON(CONCAT(0x00000000, REPEAT(0x010700000001000000, 100), 0x010700000000000000)))	3157 'The JSON document exceeds the maximum depth.'
+1: SELECT LENGTH(ST_AsGeoJSON(CONCAT(0x00000000, REPEAT(0x010700000001000000, 99), 0x010700000000000000)))	3157 'The JSON document exceeds the maximum depth.'
+1: SELECT ST_AsGeoJSON(CONCAT(0x00000000, REPEAT(0x010700000001000000, 99), 0x0107))	3037 'Invalid GIS data provided to function st_asgeojson.'
+1: SELECT JSON_ARRAYAGG(a ABSENT ON NULL) FROM (SELECT 1 a) d	1235 'This version of MySQL doesn't yet support 'JSON constructor null clause ABSENT ON NULL in JSON_ARRAYAGG''
+1: SELECT JSON_ARRAYAGG(a NULL ON NULL) FROM (SELECT 1 a) d	('[1]')

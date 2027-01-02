@@ -8,7 +8,7 @@ use crate::item_geofunc_measure::{check_plane, not_implemented};
 use crate::*;
 use errors::*;
 use gis::cast::CastError;
-use gis::wkb::{self, Reading};
+use gis::wkb::{self, Unreadable};
 use gis::{Geometry, GeometryType, Mbr, Point, Ring};
 use handler::FieldType;
 use json::{JsonDom, JsonObject, JsonWrapper};
@@ -301,12 +301,10 @@ pub(crate) fn geometry_to_json(
     max_decimal_digits: i64,
     options: i64,
 ) -> Result<JsonWrapper<'static>, Reported> {
-    let Some((srid, geometry)) = wkb::from_value(value, Reading::Stored) else {
-        return Err(invalid_data(thd, func));
-    };
-    if nesting(&geometry) > json::JSON_DOCUMENT_MAX_DEPTH {
-        return Err(thd.my_error(ER_JSON_DOCUMENT_TOO_DEEP, &[]));
-    }
+    let (srid, geometry) = wkb::from_value_within(value, json::JSON_DOCUMENT_MAX_DEPTH).map_err(|e| match e {
+        Unreadable::TooDeep => thd.my_error(ER_JSON_DOCUMENT_TOO_DEEP, &[]),
+        Unreadable::Invalid => invalid_data(thd, func),
+    })?;
     let authority = if srid == 0 { "MySQL" } else { "EPSG" };
     let crs = match options {
         o if o & 4 != 0 => Some(format!("urn:ogc:def:crs:{authority}::{srid}")),
@@ -319,12 +317,4 @@ pub(crate) fn geometry_to_json(
         crs,
     };
     Ok(style.geometry(&geometry, &mut Mbr::default(), true).into())
-}
-
-/// How many geometries stand in one another.
-fn nesting(geometry: &Geometry) -> usize {
-    match geometry {
-        Geometry::Collection(parts) => 1 + parts.iter().map(nesting).max().unwrap_or(0),
-        _ => 1,
-    }
 }

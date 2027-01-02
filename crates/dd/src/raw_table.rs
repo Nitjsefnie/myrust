@@ -7,7 +7,7 @@
 use crate::object_id::INVALID_OBJECT_ID;
 use crate::properties::Properties;
 use crate::types::ExpressionText;
-use errors::{ER_UPDATING_DD_TABLE, HaError};
+use errors::HaError;
 use handler::*;
 use session::{Reported, Thd};
 use strings::{SqlString, my_charset_bin, my_charset_utf8mb3_general_ci as system_charset_info};
@@ -358,7 +358,6 @@ impl OpenTables<'_> {
         table.autoinc_field_has_explicit_non_null_value.set(false);
         table.state.insert_id_for_cur_row = 0;
         if let Err(e) = table.ha_write_row(thd) {
-            thd.my_error(ER_UPDATING_DD_TABLE, &[name.into()]);
             return Err(table.print_error(thd, e));
         }
         Ok(table.state.insert_id_for_cur_row)

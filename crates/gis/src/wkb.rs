@@ -19,9 +19,23 @@ pub enum Reading {
 struct Reader<'a> {
     data: &'a [u8],
     reading: Reading,
+    /// How many geometries may stand in one another; `check_stack_overrun` in MySQL.
+    most: usize,
+    too_deep: bool,
 }
 
-impl Reader<'_> {
+const MOST_NESTED: usize = 1001;
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8], reading: Reading, most: usize) -> Reader<'a> {
+        Reader {
+            data,
+            reading,
+            most,
+            too_deep: false,
+        }
+    }
+
     fn bytes<const N: usize>(&mut self, little: bool) -> Option<[u8; N]> {
         let (&first, rest) = self.data.split_first_chunk::<N>()?;
         self.data = rest;
@@ -103,9 +117,9 @@ impl Reader<'_> {
             .collect()
     }
 
-    fn geometry(&mut self, depth: u32) -> Option<Geometry> {
-        // `check_stack_overrun`
-        if depth > 1000 {
+    fn geometry(&mut self, depth: usize) -> Option<Geometry> {
+        if depth > self.most {
+            self.too_deep = true;
             return None;
         }
         let (little, found) = self.header(None)?;
@@ -131,8 +145,8 @@ impl Reader<'_> {
 
 /// `None`: the bytes are no geometry, or more than one.
 pub fn from_wkb(data: &[u8], reading: Reading) -> Option<Geometry> {
-    let mut reader = Reader { data, reading };
-    let geometry = reader.geometry(0)?;
+    let mut reader = Reader::new(data, reading, MOST_NESTED);
+    let geometry = reader.geometry(1)?;
     reader.data.is_empty().then_some(geometry)
 }
 
@@ -140,6 +154,25 @@ pub fn from_wkb(data: &[u8], reading: Reading) -> Option<Geometry> {
 pub fn from_value(value: &[u8], reading: Reading) -> Option<(Srid, Geometry)> {
     let (srid, data) = value.split_first_chunk::<4>()?;
     Some((Srid::from_le_bytes(*srid), from_wkb(data, reading)?))
+}
+
+/// Why a value cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    Invalid,
+    /// More geometries stand in one another than the caller can take.
+    TooDeep,
+}
+
+/// A value of which at most `most` geometries stand in one another; what follows it is not looked at.
+pub fn from_value_within(value: &[u8], most: usize) -> Result<(Srid, Geometry), Unreadable> {
+    let (srid, data) = value.split_first_chunk::<4>().ok_or(Unreadable::Invalid)?;
+    let mut reader = Reader::new(data, Reading::Stored, most);
+    match reader.geometry(1) {
+        Some(geometry) => Ok((Srid::from_le_bytes(*srid), geometry)),
+        None if reader.too_deep => Err(Unreadable::TooDeep),
+        None => Err(Unreadable::Invalid),
+    }
 }
 
 /// Cuts off the first `n` bytes.
