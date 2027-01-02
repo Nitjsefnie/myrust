@@ -91,6 +91,23 @@ fn check(thd: &mut Thd, table: &str) {
     }
 }
 
+/// The tables whose serialized form lies in a file of a server that has stopped
+fn texts_in(file: &Path) -> Vec<String> {
+    let space = innodb::fil0fil::Datafile::open_read_only(file).unwrap();
+    let all = innodb::dict0sdi::dict_sdi_read_all(&space, space.space_id)
+        .unwrap()
+        .unwrap();
+    let tables = all
+        .into_iter()
+        .filter(|(typ, ..)| *typ == innodb::dict0sdi::SDI_TYPE_TABLE);
+    let name = |json: Vec<u8>| {
+        let json = String::from_utf8(json).unwrap();
+        let (_, name) = json.split_once("\"name\":\"").unwrap();
+        name.split('"').next().unwrap().to_owned()
+    };
+    tables.map(|(.., json)| name(json)).collect()
+}
+
 fn step(number: &str) {
     let hton = start(number == "1");
     let mut thd = Thd::new(8);
@@ -166,7 +183,18 @@ fn step(number: &str) {
             // The rolled back row has used up the numbers to 50.
             run(
                 thd,
-                &["insert into a(n) values (1)", "rename table b to c", "truncate table c"],
+                &[
+                    "insert into a(n) values (1)",
+                    "rename table b to c",
+                    "truncate table c",
+                    "create table q (id int primary key) engine=innodb partition by range(id) (partition p0 values less than (5), \
+                     partition p1 values less than (9), partition p2 values less than (20))",
+                    "create table e0 (id int primary key) engine=innodb",
+                    "create table e2 like e0",
+                    "alter table q exchange partition p2 with table e2",
+                    "alter table q exchange partition p0 with table e0",
+                    "alter table q drop partition p0",
+                ],
             );
             session::GLOBAL.innodb_fast_shutdown.set(0);
         }
@@ -202,6 +230,21 @@ fn a_directory_is_made_and_opened_again() {
             "step {number}: {}",
             String::from_utf8_lossy(&done.stderr)
         );
+        if number == "2" {
+            // MySQL can only alter a table whose serialized form is where it looks: in the first partition.
+            let none: &[&str] = &[];
+            let of = [
+                ("p#p#p0", &["p"][..]),
+                ("p#p#p1", none),
+                ("q#p#p1", &["q"]),
+                ("q#p#p2", none),
+                ("e0", &["e0"]),
+                ("e2", &["e2"]),
+            ];
+            for (file, tables) in of {
+                assert_eq!(texts_in(&dir.join(format!("test/{file}.ibd"))), tables, "{file}");
+            }
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

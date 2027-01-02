@@ -8,7 +8,7 @@
 //! these tables.
 
 use super::storage_adapter::*;
-use crate::object_id::{INVALID_OBJECT_ID, ObjectId, TablespaceId};
+use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::properties::Properties;
 use crate::raw_table::{Exchange, OpenTables};
 use crate::sdi::{SdiContext, serialize};
@@ -448,19 +448,11 @@ impl DictionaryTables {
         })
     }
 
-    /// Where the serialized form of the table is: in the tablespace that has its rows
-    fn tablespace_of(&self, t: &Table) -> Option<Arc<Tablespace>> {
-        let implicit = t.indexes.first().map(|i| i.tablespace_id);
-        let found = implicit.filter(|id| id.0 != INVALID_OBJECT_ID);
-        let TablespaceId(id) = found.unwrap_or(t.tablespace_id);
-        self.tablespaces.read().get(&id).cloned()
-    }
-
     /// `sdi::store`
     fn store_sdi(&self, o: &mut OpenTables, object: &Object) -> Result<(), Reported> {
         let (space, type_, id, text) = match object {
             Object::Table(t) if t.engine == self.engine.name() => {
-                let Some(space) = self.tablespace_of(t) else {
+                let Some(space) = self.tablespaces.read().get(&t.first_tablespace_id()).cloned() else {
                     return Ok(());
                 };
                 (space, SDI_TYPE_TABLE, t.id, serialize("Table", &**t, self))
@@ -489,12 +481,21 @@ impl DictionaryTables {
         })
     }
 
-    /// `sdi::drop`: of a table in a tablespace that stays; any other goes with its file.
-    fn drop_sdi(&self, o: &mut OpenTables, id: ObjectId) -> Result<(), Reported> {
-        let Some(t) = o.read("tables", "id", id, rows::table)?.pop() else {
+    /// `sdi::drop`, and `drop_all_for_table` after EXCHANGE PARTITION: the text stays only where `changes` leave it. A tablespace
+    /// that they drop takes it along.
+    fn drop_sdi(&self, o: &mut OpenTables, id: ObjectId, changes: &[Change]) -> Result<(), Reported> {
+        let Some(space) = read_table(o, id)?.map(|t| t.first_tablespace_id()) else {
             return Ok(());
         };
-        let space = self.tablespaces.read().get(&t.tablespace_id.0).cloned();
+        let keeps = |c: &Change| match c {
+            Change::Store(Object::Table(t)) => t.id == id && t.first_tablespace_id() == space,
+            Change::Drop(Kind::Tablespace, dropped) => *dropped == space,
+            _ => false,
+        };
+        if changes.iter().any(keeps) {
+            return Ok(());
+        }
+        let space = self.tablespaces.read().get(&space).cloned();
         space.map_or(Ok(()), |s| self.sdi_set(o, &s, (SDI_TYPE_TABLE, id), None))
     }
 
@@ -653,10 +654,8 @@ impl StorageAdapter for Arc<DictionaryTables> {
             for change in changes {
                 let (kind, id) = change.target();
                 // A view lies in no tablespace.
-                if let Change::Drop(Kind::AbstractTable, id) = change
-                    && !self.views.read().contains(id)
-                {
-                    self.drop_sdi(o, *id)?;
+                if kind == Kind::AbstractTable && !self.views.read().contains(&id) {
+                    self.drop_sdi(o, id, changes)?;
                 }
                 delete(o, kind, id)?;
             }

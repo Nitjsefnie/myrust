@@ -285,6 +285,24 @@ impl Index {
     }
 }
 
+impl Table {
+    /// `fetch_first_tablespace_id`: the tablespace with the serialized form of the table. One with partitions has it in the first alone.
+    pub fn first_tablespace_id(&self) -> ObjectId {
+        let leaves = self
+            .partitions
+            .iter()
+            .flat_map(|p| std::iter::once(p).chain(&p.subpartitions));
+        let of_leaf = |p: &Partition| {
+            std::iter::once(p.tablespace_id)
+                .chain(p.indexes.iter().map(|i| i.tablespace_id))
+                .collect::<Vec<_>>()
+        };
+        let own = std::iter::once(self.tablespace_id).chain(self.indexes.iter().map(|i| i.tablespace_id));
+        let mut all = own.chain(leaves.flat_map(of_leaf)).map(|id| id.0);
+        all.find(|id| *id != INVALID_OBJECT_ID).unwrap_or(INVALID_OBJECT_ID)
+    }
+}
+
 fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     system_charset_info.strcasecmp(a.as_bytes(), b.as_bytes()).cmp(&0)
 }
