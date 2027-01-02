@@ -8,6 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
+use error_log::{ERROR_LEVEL, log_message};
+use errors::{ER_IB_MSG_354, ER_IB_MSG_1139};
+
 use crate::btr0btr::*;
 use crate::btr0cur::*;
 use crate::buf0buf::*;
@@ -17,6 +20,7 @@ use crate::dict0mem::*;
 use crate::fil0fil::*;
 use crate::fil0types::*;
 use crate::fsp0fsp::*;
+use crate::fsp0types::*;
 use crate::fut0lst::*;
 use crate::ibuf0ibuf::*;
 use crate::log0files_io::*;
@@ -423,6 +427,25 @@ impl recv_sys_t {
         }
     }
 
+    /// `Fil_system::check_missing_tablespaces`
+    fn check_missing_tablespaces(&self) -> DbResult<()> {
+        // The start before this one may have deleted an undo tablespace that was not finished, and the log does not tell.
+        let mut missing = self
+            .missing_ids
+            .iter()
+            .filter(|&&id| !fsp_is_undo_tablespace(id))
+            .peekable();
+        if missing.peek().is_none() {
+            return Ok(());
+        }
+        for id in missing {
+            let text = format!("Could not find any file associated with the tablespace ID: {id}");
+            ib_log(ERROR_LEVEL, ER_IB_MSG_354, &text);
+        }
+        log_message(ERROR_LEVEL, ER_IB_MSG_1139, "InnoDB", &[]);
+        Err(dberr_t::DB_ERROR)
+    }
+
     /// `recv_add_to_hash_table`, and what files the log has made, grown or dropped
     fn add_record(
         &mut self,
@@ -653,10 +676,7 @@ fn recv_recovery_begin(dir: &Path, files: &[log_file_t], checkpoint_lsn: lsn_t) 
         }
     }
     sys.apply_hashed_log_recs()?;
-    if let Some(id) = sys.missing_ids.iter().next() {
-        eprintln!("InnoDB: the log has changes of tablespace {id}, whose file is missing");
-        return Err(dberr_t::DB_TABLESPACE_NOT_FOUND);
-    }
+    sys.check_missing_tablespaces()?;
     if sys.recovered_lsn < checkpoint_lsn {
         return Err(dberr_t::DB_CORRUPTION);
     }

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 use common::engine::*;
 use common::rows::*;
+use innodb::log0log::*;
 use innodb::trx0purge::*;
 use innodb::trx0sys::*;
 use innodb::trx0trx::*;
@@ -55,6 +56,16 @@ fn not_used_before_it_is_made() {
     assert!(of(num).0 < first && of(num).3 == ACTIVE);
     assert!(!undo_spaces().is_active_truncate_log_present(num));
     assert_eq!(sessions[0].read(0, 10).unwrap().len(), 6);
+    for (k, s) in (10..).zip(&mut sessions) {
+        s.insert((k, k, 10)).unwrap();
+    }
+    log_sys().flush_to_disk();
     drop((sessions, t));
-    srv.shutdown().unwrap();
+    srv.crash();
+    // A start that deletes what was not finished is killed: the log has changes of a file that is gone.
+    std::fs::write(dir.path.join(format!("undo_{num}_trunc.log")), [0; 16384]).unwrap();
+    std::fs::remove_file(dir.path.join("u3.ibu")).unwrap();
+    let srv = dir.start();
+    assert_eq!(undo_spaces().all().len(), 2);
+    srv.crash();
 }
