@@ -145,8 +145,7 @@ pub fn warn_processlist(thd: &mut Thd) {
 pub fn processlist(thd: &Thd, full: bool) -> Vec<Row> {
     let now = session::my_micro_time() / 1_000_000;
     let ctx = &thd.security_ctx;
-    // PROCESS_ACL
-    let sees_all = ctx.check_access(1 << 10);
+    let sees_all = ctx.check_access(session::auth_acls::PROCESS_ACL);
     let user = ctx.priv_user.clone();
     let mut threads = THD_MANAGER.all_thds();
     threads.sort_by_key(|t| t.thread_id);

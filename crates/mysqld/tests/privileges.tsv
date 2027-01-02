@@ -424,3 +424,13 @@ p: SELECT us_i()	1370 'execute command denied to user 'us_poor'@'%' for routine 
 1: DROP PROCEDURE us_p	OK 0 0 0 ''
 1: DROP TABLE us_price, us_audit, us_mine	OK 0 0 0 ''
 1: DROP USER us_app, us_boss, us_poor	OK 0 0 0 ''
+== who sees the sessions of others
+1: CREATE USER watcher, program	OK 0 0 0 ''
+1: GRANT PROCESS ON *.* TO watcher	OK 0 0 0 ''
+1: GRANT SELECT ON *.* TO program	OK 0 0 0 ''
+2@watcher	connected
+2: SELECT COUNT(DISTINCT USER) > 1 FROM information_schema.PROCESSLIST	('1')
+2: SELECT COUNT(DISTINCT USER) > 1 FROM performance_schema.processlist	('1')
+3@program	connected
+3: SELECT COUNT(DISTINCT USER) FROM information_schema.PROCESSLIST	('1')
+1: DROP USER watcher, program	OK 0 0 0 ''
