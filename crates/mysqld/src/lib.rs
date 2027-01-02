@@ -11,6 +11,7 @@ pub mod connection;
 pub mod crypt_genhash;
 mod fix_paths;
 pub mod hooks;
+mod manifest;
 pub mod my_default;
 pub mod my_getopt;
 mod my_path;
@@ -55,6 +56,8 @@ impl Exit {
     pub const SUCCESS: Exit = Exit(0);
     /// `MYSQLD_ABORT_EXIT`
     pub const ABORT: Exit = Exit(1);
+    /// `mysqld_main` returns before there is anything for `unireg_abort` to end.
+    pub const AT_ONCE: Exit = Exit(-1);
 }
 
 /// `mysqld_main`. Returns the exit code.
@@ -83,6 +86,10 @@ pub fn mysqld_main(args: &[Vec<u8>], server: Server) -> i32 {
     let started = start_and_serve(&mut words, &defaults, &home, &server);
     let Exit(code) = match started {
         Ok(()) => Exit::SUCCESS,
+        Err(Exit::AT_ONCE) => {
+            error_log::flush_error_log_messages();
+            return Exit::ABORT.0;
+        }
         Err(exit) => {
             // unireg_abort
             if opt_initialize() && exit != Exit::SUCCESS && !OPT.validate_config.get() {
@@ -227,6 +234,7 @@ fn start_and_serve(
         adjust_related_options();
     }
     sys::set_umask();
+    manifest::load_components(words)?;
     let file = format!(
         "{}mysqld-auto.cnf",
         peek(words, "datadir").map_or(String::new(), |d| d + "/")

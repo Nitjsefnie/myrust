@@ -96,6 +96,19 @@ pub fn handle_early_options(words: &mut Vec<Word>) -> Result<(), ExitCode> {
     Ok(())
 }
 
+/// The options that say where the files are, and no others.
+pub fn handle_directory_options(words: &[Word]) -> Result<(), ExitCode> {
+    let is_wanted = |v: &&SysVar| ["basedir", "datadir", "plugin_dir"].contains(&v.name);
+    let options = options_of(server_variables().filter(is_wanted), false);
+    handle_options(&mut words.to_vec(), &options, Unknown::Skip, &mut |_, _| Ok(()))
+}
+
+/// What the variables of a component read that is there before the options are: every other option is unknown to them.
+pub fn handle_component_options(words: &[Word], owner: &'static str) -> Result<(), ExitCode> {
+    let options = options_of(variables_of(owner), false);
+    handle_options(&mut words.to_vec(), &options, Unknown::IsError, &mut |_, _| Ok(()))
+}
+
 /// `my_error` where there is no session: what the client would be told goes to the log.
 pub fn log_my_error(code: u32, args: &[Arg]) {
     let message = format(text(code), args);

@@ -75,20 +75,28 @@ pub fn set_ports() {
     }
 }
 
-/// `fix_paths`
-pub fn fix_paths(hostname: &str) -> Result<(), Exit> {
-    let given = |cell: &session::sys_vars::CellStr| Some(text_of(cell.get())).filter(|t| !t.is_empty());
+fn given(cell: &session::sys_vars::CellStr) -> Option<String> {
+    Some(text_of(cell.get())).filter(|t| !t.is_empty())
+}
+
+/// The directories of the program, the data and the plugins, as the options have them now.
+pub fn directories() -> [String; 3] {
     let home = convert_dirname(&text_of(GLOBAL.basedir.get()));
     let home = convert_dirname(&my_realpath(&home).unwrap_or(home));
-    set_text(&GLOBAL.basedir, &home);
+    let below = |cell, default: &str| my_load_path(&convert_dirname(&given(cell).unwrap_or(default.into())), &home);
+    let data = below(&GLOBAL.datadir, MYSQL_DATADIR);
+    let plugins = below(&GLOBAL.plugin_dir, PLUGINDIR);
+    [home, data, plugins]
+}
 
-    let data = given(&GLOBAL.datadir).unwrap_or(MYSQL_DATADIR.into());
-    let data = my_load_path(&convert_dirname(&data), &home);
+/// `fix_paths`
+pub fn fix_paths(hostname: &str) -> Result<(), Exit> {
+    let [home, data, plugins] = directories();
+    set_text(&GLOBAL.basedir, &home);
     set_text(&GLOBAL.datadir, &data);
     let pid_file = given(&GLOBAL.pid_file).unwrap_or(format!("{hostname}.pid"));
     set_text(&GLOBAL.pid_file, &my_load_path(&pid_file, &data));
-    let plugins = given(&GLOBAL.plugin_dir).unwrap_or(PLUGINDIR.into());
-    set_text(&GLOBAL.plugin_dir, &my_load_path(&convert_dirname(&plugins), &home));
+    set_text(&GLOBAL.plugin_dir, &plugins);
 
     let share = convert_dirname(&format!("{home}{SHAREDIR}"));
     let messages = given(&GLOBAL.lc_messages_dir).unwrap_or_default();
