@@ -592,6 +592,14 @@ impl Resolver<'_> {
             }
         }
         self.refresh_used_tables(parent);
+        // `Table_function::fix_after_pullout`
+        for table in self.lex[parent].leaf_tables.clone() {
+            if let Some(function) = &self.lex[table].table_function {
+                let source = function.source;
+                self.items.update_used_tables(source);
+                self.lex[table].dep_tables = self.items[source].base.used_tables;
+            }
+        }
     }
 
     /// The tables used by all expressions of a block, those of the queries in it first.

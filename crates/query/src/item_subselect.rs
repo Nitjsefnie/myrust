@@ -354,6 +354,7 @@ impl Resolver<'_> {
             active: true.into(),
             trig_type: TrigType::OuterFieldIsNotNull,
             idx: usize::MAX,
+            tables: OUTER_REF_TABLE_BIT,
             guard: Some((id, col)),
             note: "outer_field_is_not_null".to_owned(),
         };

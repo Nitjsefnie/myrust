@@ -388,6 +388,10 @@ impl Resolver<'_> {
             if let Some(query) = self.lex[t].derived.filter(|_| self.lex[t].uses_materialization()) {
                 corr_tables |= self.lex[query].m_lateral_deps;
             }
+            // MySQL does not see this and may materialize the rows of one document for all.
+            if self.lex[t].table_function.is_some() {
+                corr_tables |= self.lex[t].dep_tables;
+            }
         }
         // `build_sj_cond`
         let (mut kept_outers, mut kept_inners, mut is_false) = (Vec::new(), Vec::new(), false);

@@ -962,8 +962,9 @@ impl Optimizer<'_, '_> {
     /// `Item_func_trig_cond`: `cond` as it is to be tested in the outer join whose first inner table is number `idx` of the plan.
     pub(crate) fn trig_cond(&mut self, cond: ItemId, idx: usize, trig_type: TrigType) -> ItemId {
         let (first, last) = (idx, self.j.tabs[self.j.best_ref[idx]].last_inner.unwrap_or(idx));
-        let names = (first..=last).filter_map(|i| self.j.tabs[self.j.best_ref[i]].table);
-        let names = names.map(|t| String::from_utf8_lossy(&self.r.lex[t].alias).into_owned());
+        let inner = (first..=last).filter_map(|i| self.j.tabs[self.j.best_ref[i]].table);
+        let tables = inner.clone().fold(0, |all, t| all | self.r.lex[t].map);
+        let names = inner.map(|t| String::from_utf8_lossy(&self.r.lex[t].alias).into_owned());
         let names = names.collect::<Vec<_>>().join(", ");
         let note = match trig_type {
             TrigType::IsNotNullCompl => format!("is_not_null_compl({names})"),
@@ -974,6 +975,7 @@ impl Optimizer<'_, '_> {
             active: true.into(),
             trig_type,
             idx,
+            tables,
             guard: None,
             note,
         };

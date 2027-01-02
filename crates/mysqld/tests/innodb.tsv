@@ -2132,3 +2132,11 @@
 1: SHOW WARNINGS	('Warning','1739','Cannot use range access on index 'name' due to type or collation conversion on field 'name'')
 1: EXPLAIN SELECT id FROM art WHERE name = 5	('-> Filter: (art.`name` = 5)  (cost=0.75 rows=1)\n    -> Covering index scan on art using name  (cost=0.75 rows=5)\n')
 1: SHOW WARNINGS	('Warning','1739','Cannot use ref access on index 'name' due to type or collation conversion on field 'name'')('Warning','1739','Cannot use range access on index 'name' due to type or collation conversion on field 'name'')
+== JSON_TABLE of a column outside
+1: DROP TABLE IF EXISTS post	OK 0 0 1 ''
+1: CREATE TABLE post (id INT PRIMARY KEY, tags JSON)	OK 0 0 0 ''
+1: INSERT INTO post VALUES (1,'["red","blue"]'),(2,'[]'),(3,'["green"]')	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT id FROM post WHERE EXISTS (SELECT 1 FROM JSON_TABLE(tags, '$[*]' COLUMNS (t VARCHAR(20) PATH '$')) j WHERE j.t = 'green')	('3')
+1: SELECT id FROM post WHERE 'red' IN (SELECT t FROM JSON_TABLE(tags, '$[*]' COLUMNS (t VARCHAR(20) PATH '$')) j)	('1')
+1: DELETE FROM post WHERE NOT EXISTS (SELECT 1 FROM JSON_TABLE(tags, '$[*]' COLUMNS (t VARCHAR(20) PATH '$')) j)	OK 1 0 0 ''
+1: SELECT id FROM post	('1')('3')

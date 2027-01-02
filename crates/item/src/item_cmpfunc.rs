@@ -2202,6 +2202,8 @@ pub struct ItemFuncTrigCond {
     pub trig_type: TrigType,
     /// `m_idx`: the first inner table of the outer join it belongs to, by its place in the plan.
     pub idx: usize,
+    /// `add_trig_func_tables`: the inner tables of that join, or those outside. Their rows decide, so it is no constant.
+    pub tables: TableMap,
     /// The subquery and the column of its left operand that turn it instead (`get_cond_guard`).
     pub guard: Option<(ItemId, usize)>,
     /// What `print` says about the reason.
@@ -2221,6 +2223,9 @@ pub enum TrigType {
 
 impl FuncImpl for ItemFuncTrigCond {
     bool_func!("trigcond", TrigCond);
+    fn initial_pseudo_tables(&self) -> TableMap {
+        self.tables
+    }
     fn resolve_type(&mut self, _: &mut ResolveContext, _: &mut ItemBase, _: &mut [ItemId]) -> Result<(), Reported> {
         Ok(())
     }
