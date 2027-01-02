@@ -698,6 +698,15 @@ enum Change {
     Update(usize),
 }
 
+/// `No_fk_checks_guard`: the log has the change of the child before that of the parent, so a replica must not check it.
+fn without_fk_checks<T>(thd: &mut Thd, change: impl FnOnce(&mut Thd) -> T) -> T {
+    let saved = thd.variables.option_bits;
+    thd.variables.option_bits |= OPTION_NO_FOREIGN_KEY_CHECKS;
+    let changed = change(thd);
+    thd.variables.option_bits = saved;
+    changed
+}
+
 /// `on_delete_cascade`, `on_update_cascade`, `on_delete_on_update_set_null`: from the first row of the child that was found on
 fn change_children(
     thd: &mut Thd,
@@ -721,7 +730,7 @@ fn change_children(
                 Ok(())
             } else {
                 process_before_triggers(thd, child, fk, EnumEventType::Delete, false)?;
-                child.ha_delete_row(thd, 0)
+                without_fk_checks(thd, |thd| child.ha_delete_row(thd, 0))
             }
         } else {
             child.store_record();
@@ -733,7 +742,7 @@ fn change_children(
                 return Err(report_row_referenced_error(thd, &share, fk));
             }
             process_before_triggers(thd, child, fk, EnumEventType::Update, true)?;
-            child.ha_update_row(thd)
+            without_fk_checks(thd, |thd| child.ha_update_row(thd))
         };
         let skipped = deletes && is_self && changed.is_ok() && is_self_fk_value_same(thd, child, fk);
         if let Err(error) = changed {

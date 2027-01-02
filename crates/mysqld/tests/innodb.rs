@@ -239,6 +239,7 @@ fn plain(text: &str, uuid: &str) -> String {
 /// The server on a data directory of its own, which goes with it
 struct Server {
     base: PathBuf,
+    options: &'static [&'static str],
     child: Option<Child>,
 }
 
@@ -249,14 +250,23 @@ impl Server {
         command.arg(format!("--datadir={}/data", self.base.display()));
         command.arg(format!("--socket={}/s", self.base.display()));
         command.arg(format!("--log-error={}/log", self.base.display()));
+        command.args(self.options);
         command
     }
 
     fn start(name: &str) -> Server {
+        Server::start_with(name, &[])
+    }
+
+    fn start_with(name: &str, options: &'static [&'static str]) -> Server {
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir(&base).unwrap();
-        let mut server = Server { base, child: None };
+        let mut server = Server {
+            base,
+            options,
+            child: None,
+        };
         assert!(
             server
                 .command()
@@ -423,8 +433,31 @@ fn log_is_as_mysqls() {
     end_as_on_mysql(&mut Server::start("binlog"), include_str!("binlog.tsv"));
 }
 
-/// Three sessions insert until the server is killed: then the table has the rows that the log has, and no others. A
-/// temporary table does not keep the server from starting.
+/// What the options name stays out of the log. A comma belongs to the name.
+#[test]
+fn databases_stay_out_of_the_log() {
+    let server = Server::start_with("filter", &["--binlog-ignore-db=other", "--binlog-ignore-db=a,b"]);
+    let mut client = Client::connect(&server.base.join("s"), "root");
+    for db in ["other", "a,b", "a"] {
+        client.run(&format!("CREATE DATABASE `{db}`"));
+        client.run(&format!("USE `{db}`"));
+        client.run("CREATE TABLE t (i INT)");
+        assert_eq!(client.run("INSERT INTO t VALUES (1)"), "OK 1 0 0 ''");
+    }
+    let status = client.run("SHOW BINARY LOG STATUS");
+    assert!(status.contains("'','other,a,b'"), "{status}");
+    let logs = client.run("SHOW BINARY LOGS");
+    let last = logs.rsplit("('").next().unwrap().split('\'').next().unwrap();
+    let events = client.run(&format!("SHOW BINLOG EVENTS IN '{last}'"));
+    assert!(!events.contains("other") && !events.contains("a,b"), "{events}");
+    assert!(
+        events.contains("use `a`; CREATE TABLE t") && events.contains("(a.t)"),
+        "{events}"
+    );
+}
+
+/// Three sessions insert until the server is killed, while the log is changed for a new one: then the table has the rows
+/// that the logs have, and no others, and no GTID is missing. A temporary table does not keep the server from starting.
 #[test]
 fn rows_and_log_agree_after_a_kill() {
     let mut server = Server::start("crash");
@@ -437,8 +470,11 @@ fn rows_and_log_agree_after_a_kill() {
             std::thread::spawn(move || while client.run("INSERT INTO mysql.t (a) VALUES (1), (2)").starts_with("OK") {})
         };
         let sessions: Vec<_> = (0..3).map(inserts).collect();
-        std::thread::sleep(Duration::from_millis(600));
         let mut own = Client::connect(&socket, "root");
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(own.run("FLUSH BINARY LOGS"), "OK 0 0 0 ''");
+        }
         assert_eq!(own.run("CREATE TEMPORARY TABLE mysql.q (a INT)"), "OK 0 0 0 ''");
         assert_eq!(own.run("INSERT INTO mysql.q VALUES (1)"), "OK 1 0 0 ''");
         std::thread::sleep(Duration::from_millis(100));
@@ -461,6 +497,12 @@ fn rows_and_log_agree_after_a_kill() {
             .sum();
         assert!(logged > 0);
         assert_eq!(client.run("SELECT COUNT(*) FROM mysql.t"), format!("('{logged}')"));
+        let executed = client.run("SELECT @@GLOBAL.gtid_executed");
+        assert!(
+            executed.contains(":1-") && executed.matches(':').count() == 1,
+            "{executed}"
+        );
+        assert_eq!(client.run("SELECT @@GLOBAL.gtid_purged"), "('')");
     }
 }
 

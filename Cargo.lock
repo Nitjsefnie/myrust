@@ -61,6 +61,7 @@ dependencies = [
  "parking_lot",
  "ruzstd",
  "session",
+ "strings",
  "xxhash-rust",
 ]
 

@@ -162,6 +162,13 @@ impl Handlerton for BinlogHton {
     ) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }
+    /// `binlog_rollback`: the log came into the transaction after the savepoint. Else the coordinator calls [`rollback`] itself.
+    fn rollback(&self, thd: &mut Thd, all: bool) -> HaResult<()> {
+        if thd.sql_command != Sqlcom::RollbackToSavepoint {
+            return Ok(());
+        }
+        rollback(thd, all).map_err(|_| HaError::INTERNAL_ERROR)
+    }
     /// `binlog_savepoint_set`: the statement itself stands in the log, since what comes after it may have to stay.
     fn savepoint_set(&self, thd: &mut Thd, name: &str) -> HaResult<()> {
         let mut query = b"SAVEPOINT ".to_vec();
@@ -906,7 +913,6 @@ fn write_out(
     } else {
         log.trx.prev_position = None;
     }
-    update_on_end(thd, result.is_ok());
     result
 }
 
@@ -947,7 +953,6 @@ pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     let ends = ending_trans(thd, all);
     let (temp_tables, unsafe_stmt) = (thd.temp_tables_stmt, thd.cannot_safely_rollback_stmt);
     let is_statement_format = thd.variables.binlog_format == 1;
-    let to_savepoint = thd.sql_command == Sqlcom::RollbackToSavepoint;
     let log = thd.slot::<SessionLog>();
     if log.stmt.is_empty() && log.trx.is_empty() {
         log.trx.prev_position = None;
@@ -982,7 +987,7 @@ pub fn rollback(thd: &mut Thd, all: bool) -> Result<(), Reported> {
                 }
             }
         }
-    } else if !to_savepoint {
+    } else {
         // A temporary table that was made or dropped, or a table without transactions: the text of the statement stays.
         let stays = temp_tables != 0 || unsafe_stmt && is_statement_format;
         if let Some(pos) = log.trx.prev_position.filter(|_| !stays) {

@@ -9,7 +9,7 @@
 use crate::binlog_cache::CacheData;
 use crate::binlog_index::{BinlogIndex, create};
 use crate::binlog_reader::BinlogFileReader;
-use crate::rpl_gtid_state::{gtid_state, save_gtids_of_last_binlog_into_table};
+use crate::rpl_gtid_state::{gtid_state, save_gtids_of_last_binlog_into_table, update_on_end};
 use crate::write_set::{Dependencies, DependencyTracker, WriteSet};
 use binlog_event::control_events::*;
 use binlog_event::gtid::{GtidSet, GtidSpecification, OwnedGtid};
@@ -104,7 +104,8 @@ impl EndPos {
 
 pub static END_POS: LazyLock<Arc<EndPos>> = LazyLock::new(Arc::default);
 
-/// Whose turn it is to commit in the engines, and how many prepared transactions of the log have not (`m_atomic_prep_xids`)
+/// Whose turn it is to commit in the engines, and how many transactions of the log have not. MySQL counts only the prepared
+/// ones (`m_atomic_prep_xids`); the next log has to know the GTIDs of the others, too.
 #[derive(Default)]
 struct Turns {
     given: u64,
@@ -940,7 +941,7 @@ fn lead(mut guard: MutexGuard<'static, Option<LogFile>>) {
             break;
         }
         let mut turns = TURNS.lock();
-        state.prepared = state.caches.iter().any(|c| c.with_xid && c.finalized);
+        state.prepared = true;
         turns.prepared += u64::from(state.prepared);
         if order {
             state.turn = Some(turns.given);
@@ -997,8 +998,8 @@ pub struct ToCommit {
     pub dependencies: Dependencies,
 }
 
-/// `ordered_commit`: writes the transaction, then commits it in the engines when its turn comes. The caches come back empty. The GTID is the session's until
-/// the caller tells that the transaction has ended.
+/// `ordered_commit`: writes the transaction, then commits it in the engines when its turn comes. The caches come back empty, and the
+/// GTID is one of those executed.
 pub fn ordered_commit(
     thd: &mut Thd,
     to_commit: ToCommit,
@@ -1055,6 +1056,8 @@ pub fn ordered_commit(
         },
         None => commit(thd),
     };
+    // A log that is made from then on names the GTID among those before it.
+    update_on_end(thd, result.is_ok());
     let mut turns = TURNS.lock();
     turns.now += u64::from(turn.is_some());
     turns.prepared -= u64::from(prepared);

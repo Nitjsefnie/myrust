@@ -494,6 +494,7 @@ fn default_from_others(name: &'static str, default: u64) {
 fn init_common_variables(words: &mut Vec<Word>, hostname: &str) -> Result<(), Exit> {
     set_text(&GLOBAL.build_id, &my_find_build_id().unwrap_or_default());
     get_options(words)?;
+    binlog::rpl_filter::set_filters([collected("binlog_do_db"), collected("binlog_ignore_db")]);
     fix_paths(hostname)?;
     let (version, update) = (text_of(GLOBAL.version.get()), text_of(GLOBAL.version_with_update.get()));
     if !is_help_or_validate_option() {
