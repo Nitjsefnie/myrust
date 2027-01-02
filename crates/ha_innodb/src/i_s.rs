@@ -9,6 +9,7 @@ use auth::check_global_access;
 use dd::cache::Object;
 use dd::{DictionaryClient, Kind, Table as DdTable};
 use innodb::db0err::DbResult;
+use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::*;
 use innodb::dict0stats::dict_stats_update_if_needed;
 use innodb::fsp0types::*;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 pub fn init() {
-    let tables: [(&str, fn(&mut Thd) -> Result<Vec<Row>, Reported>); 13] = [
+    let tables: [(&str, fn(&mut Thd) -> Result<Vec<Row>, Reported>); 14] = [
         ("INNODB_TRX", |thd| {
             allowed(thd).map(|()| crate::srv0srv::innodb_trx_rows())
         }),
@@ -35,6 +36,7 @@ pub fn init() {
         ("INNODB_SESSION_TEMP_TABLESPACES", |thd| {
             allowed(thd).map(|()| Vec::new())
         }),
+        ("INNODB_TEMP_TABLE_INFO", innodb_temp_table_info),
         ("INNODB_CMP", innodb_cmp),
         ("INNODB_CMP_RESET", innodb_cmp),
         ("INNODB_CMPMEM", innodb_cmpmem),
@@ -330,6 +332,16 @@ fn dd_tablespace_get_state(p: &dd::Properties, id: space_id_t) -> String {
     }
     let discarded = p.get_bool("discard") == Some(true);
     if discarded { "discarded" } else { "normal" }.into()
+}
+
+/// `i_s_innodb_temp_table_info_fill_table`
+fn innodb_temp_table_info(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
+    allowed(thd)?;
+    let row = |t: Arc<dict_table_t>| {
+        let name = t.name.rsplit('/').next().unwrap_or_default();
+        vec![n(t.id), text(name), n(t.n_cols as u64), n(t.space)]
+    };
+    Ok(dict_sys().temporary_tables().into_iter().map(row).collect())
 }
 
 /// Of each size of a compressed page. Nothing is compressed yet.

@@ -181,6 +181,8 @@ pub(super) fn create_like_table(
             used_fields: HA_CREATE_USED_ENGINE,
             autoextend_size,
             row_type,
+            key_block_size: def.options.get("key_block_size").unwrap_or(0),
+            compress: def.options.get_str("compress").unwrap_or_default().as_bytes().to_vec(),
             options: if if_not_exists { HA_LEX_CREATE_IF_NOT_EXISTS } else { 0 }
                 | if is_temporary { HA_LEX_CREATE_TMP_TABLE } else { 0 },
             ..HaCreateInfo::default()

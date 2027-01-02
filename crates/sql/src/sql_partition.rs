@@ -9,6 +9,7 @@ use crate::sp::append_unescaped;
 use crate::sql_show::append_identifier;
 use crate::table::same_ident;
 use crate::value_generator::with_parse_mode;
+use dd::dd_table::fill_dd_tablespace_id_or_name;
 use dd::{
     EnumDefaultPartitioning as Default_, EnumPartitionType as Type, EnumSubpartitionType as SubType, Partition,
     PartitionValue, Table as DdTable,
@@ -1011,18 +1012,19 @@ fn fill_dd_partition(
         ) {
             continue;
         }
-        let mut object = dd_partition(part, &def.engine, number);
+        let mut object = dd_partition(thd, part, &def.engine, number)?;
         number += 1;
         fill_values(info, part, &mut object);
         for (j, sub) in part.subpartitions.iter().enumerate() {
-            object.subpartitions.push(dd_partition(sub, &def.engine, j as u32));
+            let sub = dd_partition(thd, sub, &def.engine, j as u32)?;
+            object.subpartitions.push(sub);
         }
         def.partitions.push(object);
     }
     Ok(())
 }
 
-fn dd_partition(part: &PartitionElement, engine: &str, number: u32) -> Partition {
+fn dd_partition(thd: &mut Thd, part: &PartitionElement, engine: &str, number: u32) -> Result<Partition, Reported> {
     let mut object = Partition {
         name: part.partition_name.clone(),
         number,
@@ -1049,7 +1051,9 @@ fn dd_partition(part: &PartitionElement, engine: &str, number: u32) -> Partition
         options.set("nodegroup_id", n);
     }
     options.set("secondary_load", 0);
-    object
+    let space = part.tablespace_name.as_deref();
+    object.tablespace_id = fill_dd_tablespace_id_or_name(thd, options, space, engine == "InnoDB")?;
+    Ok(object)
 }
 
 fn fill_values(info: &PartitionInfo, part: &PartitionElement, object: &mut Partition) {
@@ -1209,6 +1213,7 @@ fn element_from_dd(part: &Partition) -> PartitionElement {
         data_file_name: path("data_file_name"),
         index_file_name: path("index_file_name"),
         nodegroup_id: part.options.get("nodegroup_id"),
+        tablespace_name: part.options.get_str("tablespace").map(str::to_owned),
         engine: Some(part.engine.clone()),
         ..PartitionElement::default()
     }

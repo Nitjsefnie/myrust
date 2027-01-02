@@ -348,6 +348,7 @@ pub fn alter_inplace(
     let named = HA_CREATE_USED_ROW_FORMAT | HA_CREATE_USED_KEY_BLOCK_SIZE | HA_CREATE_USED_TABLESPACE;
     let mut info = AlterInplaceInfo {
         handler_flags: flags_of_statement(alter_info, flags),
+        create_info: &create_info.info,
         old_share,
         new_share: Arc::new(new_share),
         create_list: &alter_info.create_list,
@@ -392,10 +393,11 @@ pub fn alter_inplace(
         }
         _ => {}
     }
-    if info.rebuilds {
+    let prepared = hton.prepare_inplace_alter_table(thd, &info, new);
+    if info.rebuilds && prepared.is_ok() {
         return Ok(Algorithm::Rebuild);
     }
-    if let Err(error) = hton.inplace_alter_table(thd, &info, &**old, new) {
+    if let Err(error) = prepared.and_then(|()| hton.inplace_alter_table(thd, &info, &**old, new)) {
         thd.check_error()?;
         return Err(handler::Table::new(info.new_share.clone()).print_error(thd, error));
     }

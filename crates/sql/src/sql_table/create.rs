@@ -91,9 +91,12 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt, params:
     }
     alter_info.flags &= !ALTER_OPTIONS;
     choose_engine(thd, &mut create_info, &name)?;
+    let hton = create_info.hton().clone();
+    validate_tablespace_name(thd, create_info.info.tablespace.as_deref(), &hton)?;
     if let Some(tree) = elements.opt_partitioning {
         let (mut info, _) = partition_info_of(thd, text, *tree)?;
         fix_parser_data(thd, &mut info)?;
+        validate_partition_tablespace_names(thd, &info, &hton)?;
         create_info.part_info = Some(Box::new(info));
     }
     let refused = match () {
@@ -591,6 +594,13 @@ pub(super) fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &m
     }
     let value = &create_info.info.encrypt_type;
     let requested = !value.is_empty() && !value.eq_ignore_ascii_case(b"n");
+    // `validate_table_encryption`. shortcut: no tablespace that tables share is encrypted, until CREATE TABLESPACE is there.
+    let space = create_info.info.tablespace.as_deref();
+    let is_shared = space.is_some_and(|name| !name.is_empty() && name != "innodb_file_per_table");
+    if requested && is_shared && create_info.hton().name() == "InnoDB" {
+        let args = ["'encrypted'".into(), "'unencrypted'".into()];
+        return Err(thd.my_error(ER_INVALID_ENCRYPTION_REQUEST, &args));
+    }
     if (has_clause || create_info.info.tablespace.is_some()) && default != requested {
         if GLOBAL.table_encryption_privilege_check.get() {
             if !thd.security_ctx.has_global_grant("TABLE_ENCRYPTION_ADMIN") {
@@ -613,6 +623,34 @@ pub(super) fn check_engine(thd: &mut Thd, create_info: &CreateInfo) -> Result<()
     let encrypted = !matches!(&create_info.info.encrypt_type[..], b"" | b"n" | b"N");
     if encrypted && flags & HTON_SUPPORTS_TABLE_ENCRYPTION == 0 {
         return Err(thd.my_error(ER_CHECK_NOT_IMPLEMENTED, &["ENCRYPTION".into()]));
+    }
+    Ok(())
+}
+
+/// `validate_tablespace_name`
+pub(super) fn validate_tablespace_name(
+    thd: &mut Thd,
+    name: Option<&str>,
+    hton: &Arc<dyn Handlerton>,
+) -> Result<(), Reported> {
+    let Some(name) = name else { return Ok(()) };
+    check_ident_length(thd, name)?;
+    if name.is_empty() || !hton.is_valid_tablespace_name(thd, name) {
+        return Err(thd.my_error(ER_WRONG_TABLESPACE_NAME, &[name.into()]));
+    }
+    Ok(())
+}
+
+/// `validate_partition_tablespace_names`
+pub(super) fn validate_partition_tablespace_names(
+    thd: &mut Thd,
+    info: &PartitionInfo,
+    hton: &Arc<dyn Handlerton>,
+) -> Result<(), Reported> {
+    for part in &info.partitions {
+        for element in std::iter::once(part).chain(&part.subpartitions) {
+            validate_tablespace_name(thd, element.tablespace_name.as_deref(), hton)?;
+        }
     }
     Ok(())
 }
@@ -787,6 +825,7 @@ pub(super) fn create_temporary_table(
     mut def: Table,
 ) -> Result<TemporaryTable, Reported> {
     ha_create_table(thd, path, &table.db, create_info, hton, &mut def)?;
+    def.name.clone_from(&table.table_name);
     let whole = Arc::new(def.clone());
     let how = dd::dd_table_share::OpenAs {
         category: TableCategory::Temporary,

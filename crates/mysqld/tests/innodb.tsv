@@ -2987,3 +2987,113 @@
 1: SHOW WARNINGS	('Note','1003','/* select#1 */ select `innodb_s`.`hint_f`.`id` AS `id`,`innodb_s`.`hint_f`.`a` AS `a`,`innodb_s`.`hint_f`.`b` AS `b` from `innodb_s`.`hint_f` semi join (`innodb_s`.`hint_g` /*+ NO_INDEX(`hint_g`@`select#2` `b1`) */ ) where (`<subquery3>`.`b` = `innodb_s`.`hint_f`.`a`)')
 1: DROP VIEW hint_v	OK 0 0 0 ''
 1: DROP TABLE hint_fk, hint_f, hint_g	OK 0 0 0 ''
+== options that a table of InnoDB cannot have
+1: CREATE TEMPORARY TABLE opt_t (a TEXT, FULLTEXT (a))	1796 'Cannot create FULLTEXT index on temporary InnoDB table'
+1: SHOW WARNINGS	('Error','1796','Cannot create FULLTEXT index on temporary InnoDB table')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) ROW_FORMAT=COMPRESSED	3500 'CREATE TEMPORARY TABLE is not allowed with ROW_FORMAT=COMPRESSED or KEY_BLOCK_SIZE.'
+1: SHOW WARNINGS	('Error','3500','CREATE TEMPORARY TABLE is not allowed with ROW_FORMAT=COMPRESSED or KEY_BLOCK_SIZE.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) KEY_BLOCK_SIZE=8	3500 'CREATE TEMPORARY TABLE is not allowed with ROW_FORMAT=COMPRESSED or KEY_BLOCK_SIZE.'
+1: SHOW WARNINGS	('Error','3500','CREATE TEMPORARY TABLE is not allowed with ROW_FORMAT=COMPRESSED or KEY_BLOCK_SIZE.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) COMPRESSION='zlib'	1031 'Table storage engine for 'opt_t' doesn't have this option'
+1: SHOW WARNINGS	('Warning','138','InnoDB: Page Compression is not supported for temporary tables')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) COMPRESSION='none'	1112 'Table 'opt_t' uses an extension that doesn't exist in this MySQL version'
+1: SHOW WARNINGS	('Warning','138','InnoDB: Compression not supported for temporary tables')('Error','1112','Table 'opt_t' uses an extension that doesn't exist in this MySQL version')
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=innodb_file_per_table	1478 'InnoDB: TABLESPACE=innodb_file_per_table option is disallowed for temporary tables with INNODB_STRICT_MODE=ON. This option is deprecated and will be removed in a future release'
+1: SHOW WARNINGS	('Error','1478','InnoDB: TABLESPACE=innodb_file_per_table option is disallowed for temporary tables with INNODB_STRICT_MODE=ON. This option is deprecated and will be removed in a future release')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=innodb_system	1478 'InnoDB: Tablespace `innodb_system` cannot contain TEMPORARY tables.'
+1: SHOW WARNINGS	('Error','1478','InnoDB: Tablespace `innodb_system` cannot contain TEMPORARY tables.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=nosuch	1812 'InnoDB: A general tablespace named `nosuch` cannot be found.'
+1: SHOW WARNINGS	('Error','1812','InnoDB: A general tablespace named `nosuch` cannot be found.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=innodb_undo_001	3119 'InnoDB: Tablespace names starting with `innodb_` are reserved.'
+1: SHOW WARNINGS	('Error','3119','InnoDB: Tablespace names starting with `innodb_` are reserved.')('Error','3119','Incorrect tablespace name `innodb_undo_001`')
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=innodb_temporary ROW_FORMAT=COMPRESSED	1478 'InnoDB: Temporary tablespace `innodb_temporary` cannot contain COMPRESSED tables.'
+1: SHOW WARNINGS	('Warning','1478','InnoDB: TABLESPACE=innodb_temporary option is ignored. All temporary tables are created in a session temporary tablespace. This option is deprecated and will be removed in a future release.')('Error','1478','InnoDB: Temporary tablespace `innodb_temporary` cannot contain COMPRESSED tables.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) INDEX DIRECTORY='/tmp'	1031 'Table storage engine for 'opt_t' doesn't have this option'
+1: SHOW WARNINGS	('Warning','1478','InnoDB: INDEX DIRECTORY is not supported')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) DATA DIRECTORY='/nowhere'	3121 'The DATA DIRECTORY location must be in a known directory.'
+1: SHOW WARNINGS	('Warning','1478','InnoDB: DATA DIRECTORY cannot be used for TEMPORARY tables.')('Error','3121','The DATA DIRECTORY location must be in a known directory.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (a INT) ROW_FORMAT=FIXED	1031 'Table storage engine for 'opt_t' doesn't have this option'
+1: SHOW WARNINGS	('Warning','1478','InnoDB: invalid ROW_FORMAT specifier.')('Error','1031','Table storage engine for 'opt_t' doesn't have this option')
+1: CREATE TEMPORARY TABLE opt_t (FTS_DOC_ID INT)	1166 'Incorrect column name 'FTS_DOC_ID''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: FTS_DOC_ID column must be of BIGINT NOT NULL type, and named in all capitalized characters')('Error','1166','Incorrect column name 'FTS_DOC_ID'')('Error','1030','Got error 168 - 'Unknown (generic) error from engine' from storage engine')
+1: CREATE TEMPORARY TABLE opt_t (db_row_id INT)	1166 'Incorrect column name 'db_row_id''
+1: SHOW WARNINGS	('Error','1166','Incorrect column name 'db_row_id'')
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=innodb_temporary	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: TABLESPACE=innodb_temporary option is ignored. All temporary tables are created in a session temporary tablespace. This option is deprecated and will be removed in a future release.')
+1: SELECT COUNT(*) > 0, MIN(SPACE) > 4000000000 FROM information_schema.INNODB_TEMP_TABLE_INFO WHERE N_COLS = 4	('1','1')
+1: ALTER TABLE opt_t ADD FULLTEXT (a)	1283 'Column 'a' cannot be part of FULLTEXT index'
+1: DROP TABLE opt_t	OK 0 0 0 ''
+1: CREATE TABLE opt_p (a INT) TABLESPACE=innodb_temporary	1478 'InnoDB: Tablespace `innodb_temporary` can only contain TEMPORARY tables.'
+1: SHOW WARNINGS	('Error','1478','InnoDB: Tablespace `innodb_temporary` can only contain TEMPORARY tables.')('Error','1031','Table storage engine for 'opt_p' doesn't have this option')
+1: CREATE TABLE opt_p (a INT) COMPRESSION='foo'	1031 'Table storage engine for 'opt_p' doesn't have this option'
+1: SHOW WARNINGS	('Warning','1112','InnoDB: Unsupported compression algorithm 'foo'')('Error','1031','Table storage engine for 'opt_p' doesn't have this option')
+1: CREATE TABLE opt_p (a INT) KEY_BLOCK_SIZE=5	1031 'Table storage engine for 'opt_p' doesn't have this option'
+1: SHOW WARNINGS	('Warning','1478','InnoDB: invalid KEY_BLOCK_SIZE = 5. Valid values are [1, 2, 4, 8, 16]')('Error','1031','Table storage engine for 'opt_p' doesn't have this option')
+1: CREATE TABLE opt_p (a INT) KEY_BLOCK_SIZE=8 ROW_FORMAT=COMPACT	1031 'Table storage engine for 'opt_p' doesn't have this option'
+1: SHOW WARNINGS	('Warning','1478','InnoDB: cannot specify ROW_FORMAT=COMPACT with KEY_BLOCK_SIZE.')('Error','1031','Table storage engine for 'opt_p' doesn't have this option')
+1: CREATE TABLE opt_p (a INT) KEY_BLOCK_SIZE=8 COMPRESSION='zlib'	1031 'Table storage engine for 'opt_p' doesn't have this option'
+1: SHOW WARNINGS	('Warning','1112','InnoDB: Page Compression is not supported with row_format=compressed or key_block_size > 0')('Error','1031','Table storage engine for 'opt_p' doesn't have this option')
+1: CREATE TABLE opt_p (a INT) ENCRYPTION='foo'	3184 'Invalid encryption option.'
+1: SHOW WARNINGS	('Error','3184','Invalid encryption option.')('Error','1031','Table storage engine for 'opt_p' doesn't have this option')
+1: CREATE TABLE opt_p (a INT) TABLESPACE=`a/b`	3119 'InnoDB: A general tablespace name cannot contain '/'.'
+1: SHOW WARNINGS	('Error','3119','InnoDB: A general tablespace name cannot contain '/'.')('Error','3119','Incorrect tablespace name `a/b`')
+1: CREATE TABLE opt_p (a INT) TABLESPACE=innodb_system ENCRYPTION='Y'	3825 'Request to create 'encrypted' table while using an 'unencrypted' tablespace.'
+1: SHOW WARNINGS	('Error','3825','Request to create 'encrypted' table while using an 'unencrypted' tablespace.')
+1: CREATE TABLE opt_p (a INT) TABLESPACE=innodb_system PARTITION BY HASH (a)	1478 'InnoDB : A partitioned table is not allowed in a shared tablespace.'
+1: SHOW WARNINGS	('Error','1478','InnoDB : A partitioned table is not allowed in a shared tablespace.')('Error','1030','Got error 122 - 'Internal (unspecified) error in handler' from storage engine')
+1: CREATE TABLE opt_p (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (3) TABLESPACE=innodb_system)	1478 'InnoDB : A partitioned table is not allowed in a shared tablespace.'
+1: SHOW WARNINGS	('Error','1478','InnoDB : A partitioned table is not allowed in a shared tablespace.')('Error','1030','Got error 122 - 'Internal (unspecified) error in handler' from storage engine')
+1: CREATE TABLE opt_p (a INT, KEY (a)) COMPRESSION='none'	OK 0 0 0 ''
+1: SHOW WARNINGS	no rows
+1: ALTER TABLE opt_p COMPRESSION='foo'	1478 'Table storage engine 'InnoDB' does not support the create option 'COMPRESSION''
+1: SHOW WARNINGS	('Warning','1112','InnoDB: Unsupported compression algorithm 'foo'')('Error','1478','Table storage engine 'InnoDB' does not support the create option 'COMPRESSION'')
+1: ALTER TABLE opt_p KEY_BLOCK_SIZE=5	1478 'Table storage engine 'InnoDB' does not support the create option 'KEY_BLOCK_SIZE''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: invalid KEY_BLOCK_SIZE = 5. Valid values are [1, 2, 4, 8, 16]')('Error','1478','Table storage engine 'InnoDB' does not support the create option 'KEY_BLOCK_SIZE'')
+1: ALTER TABLE opt_p ROW_FORMAT=FIXED	1478 'Table storage engine 'InnoDB' does not support the create option 'ROW_TYPE''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: invalid ROW_FORMAT specifier.')('Error','1478','Table storage engine 'InnoDB' does not support the create option 'ROW_TYPE'')
+1: ALTER TABLE opt_p TABLESPACE=innodb_temporary	1478 'InnoDB: Tablespace `innodb_temporary` can only contain TEMPORARY tables.'
+1: SHOW WARNINGS	('Error','1478','InnoDB: Tablespace `innodb_temporary` can only contain TEMPORARY tables.')('Error','1478','Table storage engine 'InnoDB' does not support the create option 'TABLESPACE'')
+1: ALTER TABLE opt_p TABLESPACE=innodb_undo_001	3119 'InnoDB: Tablespace names starting with `innodb_` are reserved.'
+1: SHOW WARNINGS	('Error','3119','InnoDB: Tablespace names starting with `innodb_` are reserved.')('Error','3119','Incorrect tablespace name `innodb_undo_001`')
+1: SET innodb_strict_mode=OFF	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE opt_t (a INT) ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8	OK 0 0 3 ''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: KEY_BLOCK_SIZE is ignored for TEMPORARY TABLE.')('Warning','1478','InnoDB: ROW_FORMAT=COMPRESSED is ignored for TEMPORARY TABLE.')('Warning','1478','InnoDB: assuming ROW_FORMAT=DYNAMIC.')
+1: SHOW CREATE TABLE opt_t	('opt_t','CREATE TEMPORARY TABLE `opt_t` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8')
+1: DROP TABLE opt_t	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE opt_t (a INT) TABLESPACE=innodb_file_per_table	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: TABLESPACE=innodb_file_per_table option is ignored. All temporary tables are created in a session temporary tablespace. This option is deprecated and will be removed in a future release.')
+1: SHOW CREATE TABLE opt_t	('opt_t','CREATE TEMPORARY TABLE `opt_t` (\n  `a` int DEFAULT NULL\n) /*!50100 TABLESPACE `innodb_file_per_table` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE opt_t	OK 0 0 0 ''
+1: CREATE TEMPORARY TABLE opt_t (a INT) DATA DIRECTORY='/nowhere' INDEX DIRECTORY='/nowhere'	OK 0 0 4 ''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: DATA DIRECTORY cannot be used for TEMPORARY tables.')('Warning','3121','The DATA DIRECTORY location must be in a known directory. The DATA DIRECTORY location will be ignored and the file will be put into the default datadir location.')('Warning','1618','<DATA DIRECTORY> option ignored')('Warning','1618','<INDEX DIRECTORY> option ignored')
+1: SHOW CREATE TABLE opt_t	('opt_t','CREATE TEMPORARY TABLE `opt_t` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE opt_t	OK 0 0 0 ''
+1: ALTER TABLE opt_p COMPRESSION='foo', KEY_BLOCK_SIZE=5, ROW_FORMAT=FIXED	OK 0 0 4 'Records: 0  Duplicates: 0  Warnings: 4'
+1: SHOW WARNINGS	('Warning','1112','InnoDB: Unsupported compression algorithm 'foo'')('Warning','1478','InnoDB: ignoring KEY_BLOCK_SIZE=5.')('Warning','1478','InnoDB: assuming ROW_FORMAT=DYNAMIC.')('Warning','1525','Incorrect COMPRESSION value: 'foo'')
+1: SHOW CREATE TABLE opt_p	('opt_p','CREATE TABLE `opt_p` (\n  `a` int DEFAULT NULL,\n  KEY `a` (`a`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC COMPRESSION='foo'')
+1: ALTER TABLE opt_p ADD INDEX b (a)	OK 0 0 2 'Records: 0  Duplicates: 0  Warnings: 2'
+1: SHOW WARNINGS	('Warning','1831','Duplicate index 'b' defined on the table 'innodb_s.opt_p'. This is deprecated and will be disallowed in a future release.')('Warning','1112','InnoDB: Unsupported compression algorithm 'foo'')
+1: OPTIMIZE TABLE opt_p	('innodb_s.opt_p','optimize','note','Table does not support optimize, doing recreate + analyze instead')('innodb_s.opt_p','optimize','status','OK')
+1: SHOW WARNINGS	('Warning','1112','InnoDB: Unsupported compression algorithm 'foo'')('Warning','1525','Incorrect COMPRESSION value: 'foo'')
+1: DROP TABLE opt_p	OK 0 0 0 ''
+1: CREATE TABLE opt_p (a INT) KEY_BLOCK_SIZE=5	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1478','InnoDB: ignoring KEY_BLOCK_SIZE=5.')
+1: SHOW CREATE TABLE opt_p	('opt_p','CREATE TABLE `opt_p` (\n  `a` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE opt_p	OK 0 0 0 ''
+== innodb_default_row_format and long key columns
+1: SET GLOBAL innodb_default_row_format = compact	OK 0 0 0 ''
+1: CREATE TABLE fmt_a (c VARCHAR(768) PRIMARY KEY) CHARSET latin1	1709 'Index column size too large. The maximum column size is 767 bytes.'
+1: CREATE TABLE fmt_a (c VARCHAR(767) PRIMARY KEY, b TEXT) CHARSET latin1	OK 0 0 0 ''
+1: INSERT INTO fmt_a VALUES ('x', REPEAT('y', 20000))	OK 1 0 0 ''
+1: CREATE TABLE fmt_p (a INT, b TEXT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (3))	OK 0 0 0 ''
+1: INSERT INTO fmt_p VALUES (1, REPEAT('y', 20000))	OK 1 0 0 ''
+1: SET GLOBAL innodb_default_row_format = DEFAULT	OK 0 0 0 ''
+1: ALTER TABLE fmt_a ADD INDEX (b(768))	1709 'Index column size too large. The maximum column size is 767 bytes.'
+1: ALTER TABLE fmt_a ADD INDEX (b(700)), ADD d INT DEFAULT 4, ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE fmt_a ADD INDEX e (b(768))	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE fmt_p ADD PARTITION (PARTITION p1 VALUES LESS THAN (5))	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO fmt_p VALUES (4, REPEAT('z', 20000))	OK 1 0 0 ''
+1: SELECT a, LENGTH(b), LEFT(b, 2), RIGHT(b, 2) FROM fmt_p ORDER BY a	('1','20000','yy','yy')('4','20000','zz','zz')
+1: SELECT c, LENGTH(b), RIGHT(b, 2), d FROM fmt_a	('x','20000','yy','4')
+1: SELECT TABLE_NAME, ROW_FORMAT FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'innodb_s' AND TABLE_NAME LIKE 'fmt%' ORDER BY 1	('fmt_a','Dynamic')('fmt_p','Compact')
+1: DROP TABLE fmt_a, fmt_p	OK 0 0 0 ''

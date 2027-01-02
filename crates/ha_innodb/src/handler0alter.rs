@@ -5,6 +5,7 @@
 //! ALTER TABLE without a copy of the rows: what only the dictionary has to know (INSTANT), and indexes that come and go. Where
 //! C++ rebuilds the table in place, the server copies it (`AlterInplaceInfo::rebuilds`).
 
+use crate::create_info::{check_column_names, create_table_info_t};
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
@@ -562,6 +563,34 @@ fn report_duplicate(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable, entry
     table.print_keydup_error(thd, key, None)
 }
 
+/// The part of `prepare_inplace_alter_table_impl` about the options
+pub fn prepare_inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable) -> HaResult<()> {
+    let flags = info.handler_flags & !INNOBASE_INPLACE_IGNORE;
+    let instant = ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN | ALTER_COLUMN_NAME;
+    let adds_column = flags & (ADD_STORED_BASE_COLUMN | DROP_STORED_COLUMN) != 0;
+    if flags & !instant != 0 && (info.rebuilds || !adds_column) {
+        let mut options = create_table_info_t::new(thd, info.create_info, true);
+        if flags & CHANGE_CREATE_OPTION != 0
+            && let Some(option) = options.create_options_are_invalid(None)
+        {
+            let _ = thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &["InnoDB".into(), option.into()]);
+            return Err(HaError::GENERIC);
+        }
+        let made = options.innobase_table_flags(new, &info.new_share);
+        let made = made.map_err(|_| HaError::GENERIC)?;
+        if info.rebuilds && made.is_compressed {
+            return Err(HaError::UNSUPPORTED);
+        }
+    }
+    if adds_column {
+        check_column_names(thd, &info.new_share)?;
+    }
+    if info.rebuilds || adds_column {
+        create_table_info_t::new(thd, info.create_info, true).warn_of_wrong_compression();
+    }
+    Ok(())
+}
+
 /// `inplace_alter_table` with `prepare_…` and `commit_…`
 pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable, new: &mut DdTable) -> HaResult<()> {
     if info.any(ADD_FOREIGN_KEY) && has_fk_on_s_base_col(new, &info.new_share) {
@@ -570,6 +599,10 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     }
     check_index_names(thd, new)?;
     let table = open_dict_table(old).map_err(convert_error)?;
+    check_index_col_length(new, table.flags).map_err(|e| {
+        let _ = convert_error_code_to_mysql(e, table.flags, thd);
+        HaError::GENERIC
+    })?;
     let _ = dict_stats_update_before_ddl(&table);
     let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
     copy_private(old, new, info);

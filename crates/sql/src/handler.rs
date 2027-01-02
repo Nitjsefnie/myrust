@@ -144,6 +144,10 @@ pub fn ha_create_table(
             Ok(())
         }
         Err(e) => {
+            // The engine has told it already.
+            if e == HaError(-1) {
+                thd.check_error()?;
+            }
             let reported = Table::new(share).print_error(thd, e);
             thd.check_error().and(Err(reported))
         }

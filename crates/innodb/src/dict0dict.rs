@@ -536,6 +536,19 @@ impl dict_sys_t {
         self.tables.read().get(&id).cloned()
     }
 
+    /// Those of all sessions, in the order in which they were made
+    pub fn temporary_tables(&self) -> Vec<Arc<dict_table_t>> {
+        let mut all: Vec<_> = self
+            .tables
+            .read()
+            .values()
+            .filter(|t| t.is_temporary())
+            .cloned()
+            .collect();
+        all.sort_unstable_by_key(|t| t.id);
+        all
+    }
+
     /// `dd_table_open_on_id`
     pub fn open_on_id(&self, id: table_id_t) -> DbResult<Option<Arc<dict_table_t>>> {
         if let Some(t) = self.get(id) {

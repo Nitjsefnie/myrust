@@ -13,6 +13,7 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
 mod charsets;
+mod create_info;
 mod ddl;
 mod dict0dd;
 mod ha_innodb;

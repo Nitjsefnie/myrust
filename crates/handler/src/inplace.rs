@@ -3,7 +3,7 @@
 
 //! What an ALTER TABLE changes, for an engine that is asked whether it can do that without copying the rows.
 
-use crate::{CreateField, TableShare};
+use crate::{CreateField, HaCreateInfo, TableShare};
 use std::sync::Arc;
 
 /// `Alter_inplace_info::HA_ALTER_FLAGS`
@@ -72,6 +72,7 @@ pub enum RequestedAlgorithm {
 /// `Alter_inplace_info`
 pub struct AlterInplaceInfo<'a> {
     pub handler_flags: u64,
+    pub create_info: &'a HaCreateInfo,
     pub old_share: Arc<TableShare>,
     pub new_share: Arc<TableShare>,
     /// The columns of the new table. `field` is the number of the old one that each was.

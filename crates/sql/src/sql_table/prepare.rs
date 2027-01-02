@@ -584,7 +584,9 @@ impl Prepare<'_> {
         match spec.key_type {
             KeyType::Multiple => {}
             KeyType::Fulltext => {
-                if table_flags & HA_CAN_FULLTEXT == 0 {
+                // shortcut: InnoDB has no FULLTEXT indexes yet; for a temporary table it tells its own reason, until it has them.
+                let engine_tells = self.create_info.is_temporary() && self.create_info.hton().name() == "InnoDB";
+                if table_flags & HA_CAN_FULLTEXT == 0 && !engine_tells {
                     return Err(thd.my_error(ER_TABLE_CANT_HANDLE_FT, &[]));
                 }
                 key.flags |= HA_FULLTEXT;

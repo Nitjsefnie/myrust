@@ -503,7 +503,7 @@ fn fill_dd_check_constraints(specs: &[CheckConstraintSpec]) -> Vec<CheckConstrai
 }
 
 /// `fill_dd_tablespace_id_or_name`
-fn fill_dd_tablespace_id_or_name(
+pub fn fill_dd_tablespace_id_or_name(
     thd: &mut Thd,
     options: &mut Properties,
     name: Option<&str>,

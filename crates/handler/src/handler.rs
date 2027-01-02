@@ -103,6 +103,8 @@ pub struct HaCreateInfo {
     pub secondary_engine_attribute: Vec<u8>,
     /// `HA_LEX_CREATE_TMP_TABLE` and friends.
     pub options: u32,
+    /// The engine has looked at the options already, in `prepare_inplace_alter_table`.
+    pub options_checked: bool,
 }
 
 /// In `HaCreateInfo::options`
@@ -663,6 +665,10 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     ) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }
+    /// `is_valid_tablespace_name`: whether a table can be put there; why not is told.
+    fn is_valid_tablespace_name(&self, _thd: &mut Thd, _name: &str) -> bool {
+        true
+    }
     /// `create`: a handler that has not opened a table yet; `partitioned`: for a table with partitions.
     fn create_handler(&self, partitioned: bool) -> Box<dyn Handler>;
     /// `handler::create`. `dd_table` is the dictionary's object of the new table, into which the engine writes its private data.
@@ -745,6 +751,15 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
         _new: &dyn std::any::Any,
     ) -> AlterInplaceResult {
         AlterInplaceResult::NotSupported
+    }
+    /// The part of `prepare_inplace_alter_table` about the options of the table, also where a new one is made (`rebuilds`)
+    fn prepare_inplace_alter_table(
+        &self,
+        _thd: &mut Thd,
+        _info: &AlterInplaceInfo,
+        _new: &dyn std::any::Any,
+    ) -> HaResult<()> {
+        Ok(())
     }
     /// `prepare_inplace_alter_table` to `commit_inplace_alter_table`, where the engine makes no new table (`rebuilds`): writes its
     /// private data into `new`.

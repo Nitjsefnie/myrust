@@ -6,7 +6,7 @@
 
 use super::create::{
     check_constraint_names, check_engine, create_temporary_table, end_statement, prepare_check_constraints,
-    prepare_encryption, promote_first_timestamp_column, table_definition, temporary_path,
+    prepare_encryption, promote_first_timestamp_column, table_definition, temporary_path, validate_tablespace_name,
 };
 use super::drop::delete_temporary_table;
 use super::foreign_key::{
@@ -1132,6 +1132,10 @@ fn alter_open_table(
         print_resolved(thd, &share, &mut resolved)?;
         Arc::new(resolved)
     };
+    if create_info.info.tablespace.is_some() || create_info.uses(HA_CREATE_USED_ENGINE) {
+        let space = create_info.info.tablespace.clone().or_else(|| share.tablespace.clone());
+        validate_tablespace_name(thd, space.as_deref(), &hton)?;
+    }
     init_create_options(&mut create_info, &share, &old);
     if !create_info.uses(HA_CREATE_USED_AUTOEXTEND_SIZE) {
         create_info.info.autoextend_size = get_implicit_tablespace_options(thd, &old)?;
@@ -1272,6 +1276,8 @@ fn alter_open_table(
     if let Some(own) = temporary {
         check_may_copy(thd, &flags)?;
         let path = temporary_path(thd);
+        // An error names it so.
+        new.name = temporary_name(thd);
         let mut made = create_temporary_table(thd, &target, &path, &create_info.info, &hton, new)?;
         let (Some(from), Some(to)) = (&mut own.table, &mut made.table) else {
             unreachable!("both are open")
@@ -1552,6 +1558,11 @@ fn keep_auto_increment(
     told
 }
 
+/// `Alter_table_ctx::tmp_name`
+fn temporary_name(thd: &Thd) -> String {
+    format!("{TMP_FILE_PREFIX}-{:x}_{:x}", std::process::id(), thd.shared.thread_id)
+}
+
 /// The copy algorithm: a new table under a name of the server's, the rows, then the exchange of the two.
 #[allow(clippy::too_many_arguments)]
 fn copy_table(
@@ -1566,11 +1577,15 @@ fn copy_table(
     in_place: bool,
 ) -> Result<u64, Reported> {
     let hton = create_info.hton().clone();
-    let tmp_name = format!("{TMP_FILE_PREFIX}-{:x}_{:x}", std::process::id(), thd.shared.thread_id);
+    let tmp_name = temporary_name(thd);
     let tmp_path = build_table_filename(&target.db, &tmp_name, "", FN_IS_TMP);
     let final_name = std::mem::replace(&mut new.name, tmp_name.clone());
     new.hidden = TableHidden::HiddenDdl;
-    ha_create_table(thd, &tmp_path, &target.db, &create_info.info, &hton, new)?;
+    let info = HaCreateInfo {
+        options_checked: in_place,
+        ..create_info.info.clone()
+    };
+    ha_create_table(thd, &tmp_path, &target.db, &info, &hton, new)?;
     let whole = Arc::new(new.clone());
     let opened = open_table_def(thd, &whole, &open_as(&target.db, &tmp_name, &tmp_path), hton.clone());
     let copied = opened.and_then(|new_share| {

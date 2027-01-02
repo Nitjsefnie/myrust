@@ -587,11 +587,12 @@ impl Admin<'_> {
             done = matches!(result, HaAdmin::Ok | HaAdmin::AlreadyDone);
             self.end_transaction(done);
         }
+        // The warnings about the options of the table stay.
         if let Some(text) = self.thd.da().error().map(|e| e.message_text.clone()) {
             self.row("error", &text)?;
+            self.thd.da().reset_conditions();
         }
         self.thd.da().reset_status();
-        self.thd.da().reset_conditions();
         self.row("status", if done { b"OK" } else { b"Operation failed" })
     }
 

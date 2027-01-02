@@ -3,6 +3,7 @@
 
 //! The engine as a whole: start and end, tables made and dropped, statements and transactions of sessions.
 
+use crate::create_info::{create_table_info_t, validate_tablespace_name};
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
@@ -16,8 +17,8 @@ use dd::{
 };
 use error_log::{ERROR_LEVEL, log_err};
 use errors::{
-    ER_ILLEGAL_HA_CREATE_OPTION, ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE,
-    ER_LOG_PRINTF_MSG, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError,
+    ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE, ER_LOG_PRINTF_MSG,
+    ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError,
 };
 use handler::*;
 use innodb::db0err::*;
@@ -308,14 +309,10 @@ impl InnobaseHton {
         info: &HaCreateInfo,
         t: &mut DdTable,
     ) -> HaResult<()> {
-        let unsupported = info.row_type == RowType::Compressed
-            || info.key_block_size != 0
-            || !info.compress.is_empty()
-            || !t.partitions.is_empty()
-            || t.indexes.iter().any(|i| {
-                matches!(i.type_, EnumIndexType::Fulltext | EnumIndexType::Spatial)
-                    || i.elements.iter().any(|e| is_array(t, e))
-            });
+        let unsupported = !t.partitions.is_empty()
+            || t.indexes
+                .iter()
+                .any(|i| i.type_ == EnumIndexType::Spatial || i.elements.iter().any(|e| is_array(t, e)));
         if unsupported {
             return Err(HaError::UNSUPPORTED);
         }
@@ -326,32 +323,38 @@ impl InnobaseHton {
             return Err(HaError::WRONG_TABLE_NAME);
         }
         check_index_names(thd, t)?;
-        if info.autoextend_size > 0 {
-            if info.tablespace.as_deref() == Some("innodb_system") {
-                let text = b"InnoDB : AUTOEXTEND_SIZE is not accepted for system tablespace.".to_vec();
-                let _ = thd.my_message(ER_ILLEGAL_HA_CREATE_OPTION, text);
-                return Err(HaError::WRONG_CREATE_OPTION);
+        let of_dictionary = is_dd_table(thd, info);
+        let mut flags = None;
+        if !of_dictionary {
+            let mut options = create_table_info_t::new(thd, info, false);
+            let made = if info.options_checked {
+                options.row_format_of(share)
+            } else {
+                options.prepare_create_table(name, t, share)?
+            };
+            if made.is_compressed || t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) {
+                return Err(HaError::UNSUPPORTED);
             }
-            validate_autoextend_size_value(thd, info.autoextend_size).map_err(|_| HaError::WRONG_CREATE_OPTION)?;
+            flags = Some(made.row_format);
         }
         if has_fk_on_s_base_col(t, share) {
             return Err(convert_error(dberr_t::DB_NO_FK_ON_S_BASE_COL));
         }
-        if is_dd_table(thd, info) {
+        let Some(row_format) = flags else {
             return Self::create_dd_table(thd, t).map_err(convert_error);
-        }
-        get_extra_columns_and_keys(t);
-        t.row_format = match info.row_type {
-            RowType::Redundant => EnumRowFormat::Redundant,
-            RowType::Compact => EnumRowFormat::Compact,
-            _ => EnumRowFormat::Dynamic,
         };
+        get_extra_columns_and_keys(t);
+        t.row_format = row_format;
         let comp = t.row_format != EnumRowFormat::Redundant;
         let table_flags = match t.row_format {
             EnumRowFormat::Redundant => 0,
             EnumRowFormat::Compact => DICT_TF_COMPACT,
             _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
         };
+        check_index_col_length(t, table_flags).map_err(|e| {
+            let _ = convert_error_code_to_mysql(e, table_flags, thd);
+            HaError(-1)
+        })?;
         let temporary = info.is_temporary();
         // The tablespace of the dictionary holds the server's other tables, too.
         let shared = info.tablespace.as_deref() == Some(DICT_SPACE_NAME);
@@ -387,6 +390,14 @@ impl InnobaseHton {
             }
             let code = HaError::TOO_BIG_ROW.0 as u32;
             thd.push_warning_text(Severity::Warning, code, row_too_big(table_flags).into_bytes());
+        }
+        // `dd_set_table_options`: what the table did not get is not kept.
+        if !temporary {
+            t.options.set("key_block_size", 0);
+            t.indexes.iter_mut().for_each(|i| i.options.remove("block_size"));
+            if t.options.exists("row_type") {
+                t.options.set("row_type", row_format as u32);
+            }
         }
         *table.state.autoinc.enter() = info.auto_increment_value;
         if t.columns.iter().any(|c| c.is_auto_increment) {
@@ -600,7 +611,7 @@ pub(crate) fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
 }
 
 /// `validate_autoextend_size_value`
-fn validate_autoextend_size_value(thd: &mut Thd, size: u64) -> Result<(), session::Reported> {
+pub(crate) fn validate_autoextend_size_value(thd: &mut Thd, size: u64) -> Result<(), session::Reported> {
     const MIB: u64 = 1 << 20;
     // `FSP_FREE_ADD` extents, `FSP_MAX_AUTOEXTEND_SIZE`
     let (least, most) = (4 * MIB, 4096 * MIB);
@@ -735,6 +746,10 @@ impl Handlerton for InnobaseHton {
     ) -> HaResult<()> {
         let (part, swap) = two_tables(part_table, swap_table)?;
         self.exchange_leaf(thd, name, swap_name, part_id, part, swap)
+    }
+
+    fn is_valid_tablespace_name(&self, thd: &mut Thd, name: &str) -> bool {
+        validate_tablespace_name(thd, name)
     }
 
     fn create_handler(&self, partitioned: bool) -> Box<dyn Handler> {
@@ -971,6 +986,11 @@ impl Handlerton for InnobaseHton {
         }
     }
 
+    fn prepare_inplace_alter_table(&self, thd: &mut Thd, info: &AlterInplaceInfo, new: &dyn Any) -> HaResult<()> {
+        let new = new.downcast_ref().ok_or(HaError::INTERNAL_ERROR)?;
+        handler0alter::prepare_inplace_alter_table(thd, info, new)
+    }
+
     fn inplace_alter_table(
         &self,
         thd: &mut Thd,
@@ -1014,6 +1034,19 @@ impl Handlerton for InnobaseHton {
             _ => log.flush_to_disk(),
         }
         Ok(())
+    }
+}
+
+/// `DICT_MAX_FIELD_LEN_BY_FORMAT`: whether an index has more of a column than the row format of the table can hold
+pub(crate) fn check_index_col_length(t: &DdTable, table_flags: u32) -> DbResult<()> {
+    let most = match table_flags >> DICT_TF_POS_ATOMIC_BLOBS & 1 {
+        0 => 767,
+        _ => 3072,
+    };
+    let mut parts = t.indexes.iter().filter(|i| !i.hidden).flat_map(|i| &i.elements);
+    match parts.any(|e| !e.hidden && e.length > most) {
+        true => Err(dberr_t::DB_TOO_BIG_INDEX_COL),
+        false => Ok(()),
     }
 }
 

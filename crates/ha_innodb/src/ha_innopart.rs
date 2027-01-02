@@ -3,10 +3,11 @@
 
 //! Tables with partitions. InnoDB has a table of its own for each of them (`t#p#p0.ibd`), and `HaInnopart` a `HaInnobase` for each of these.
 
+use crate::create_info::is_shared_tablespace;
 use crate::ha_innodb::{HaInnobase, autoinc_max, convert_error};
 use crate::hton::{InnobaseHton, dd_set_autoinc, open_dict_table};
 use dd::{Partition, PartitionIndex, Table as DdTable};
-use errors::HaError;
+use errors::{ER_ILLEGAL_HA_CREATE_OPTION, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0dict::dict_sys;
@@ -173,6 +174,21 @@ impl InnobaseHton {
         t: &mut DdTable,
         numbers: &[u32],
     ) -> HaResult<()> {
+        // `partition_get_tablespace`: only the name of `innodb_file_per_table` is kept as an option.
+        let is_shared = |p: &Partition| {
+            let named = p.options.get_bool("explicit_tablespace").unwrap_or(false);
+            named.then(|| p.options.get_str("tablespace").is_none())
+        };
+        let of_table = is_shared_tablespace(info.tablespace.as_deref());
+        let of_leaf = |(part, sub): &(&Partition, Option<&Partition>)| {
+            let own = sub.and_then(is_shared).or_else(|| is_shared(part));
+            own.unwrap_or(of_table)
+        };
+        if of_table || leaf_partitions(t).iter().any(of_leaf) {
+            let text = b"InnoDB : A partitioned table is not allowed in a shared tablespace.".to_vec();
+            let _ = thd.my_message(ER_ILLEGAL_HA_CREATE_OPTION, text);
+            return Err(HaError::INTERNAL_ERROR);
+        }
         crate::dict0dd::get_extra_columns_and_keys(t);
         for &number in numbers {
             let leaf = leaf_partitions(t)[number as usize];
@@ -232,10 +248,12 @@ impl InnobaseHton {
             dd_set_autoinc(&mut new.se_private_data, info.auto_increment_value);
         }
         info.autoextend_size = dd::dd_table::get_implicit_tablespace_options(thd, old).map_err(|_| HaError::GENERIC)?;
-        info.row_type = match new.row_format {
+        // Those that stay have theirs, whatever the default is by now.
+        let row_format = if all { new.row_format } else { old.row_format };
+        info.row_type = match row_format {
             dd::EnumRowFormat::Redundant => RowType::Redundant,
             dd::EnumRowFormat::Compact => RowType::Compact,
-            _ => RowType::Default,
+            _ => RowType::Dynamic,
         };
         Self::create_leaves(thd, name, share, &info, new, create)
     }

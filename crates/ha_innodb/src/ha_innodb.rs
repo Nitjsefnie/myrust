@@ -3,6 +3,7 @@
 
 //! `ha_innobase`: one opening of a table.
 
+use crate::create_info::{KBS_MAX, is_shared_tablespace};
 use crate::hton::*;
 use crate::intrinsic;
 use dd::Table as DdTable;
@@ -829,8 +830,18 @@ impl Handler for HaInnobase {
     }
 
     fn get_real_row_type(&self, info: &HaCreateInfo) -> RowType {
+        let may_compress = !info.is_temporary()
+            && (GLOBAL.innodb_file_per_table.get() || is_shared_tablespace(info.tablespace.as_deref()));
+        let kbs = info.key_block_size;
         match info.row_type {
-            RowType::Redundant | RowType::Compact | RowType::Compressed => info.row_type,
+            RowType::Redundant | RowType::Compact => info.row_type,
+            RowType::Compressed if may_compress => info.row_type,
+            RowType::Default if may_compress && kbs.is_power_of_two() && kbs <= KBS_MAX => RowType::Compressed,
+            RowType::Default => match GLOBAL.innodb_default_row_format.get() {
+                0 => RowType::Redundant,
+                1 => RowType::Compact,
+                _ => RowType::Dynamic,
+            },
             _ => RowType::Dynamic,
         }
     }
