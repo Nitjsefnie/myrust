@@ -87,6 +87,8 @@ fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> Vec<u8> {
     }
     let mut out = Vec::with_capacity(PBKDF2_DIGEST_LENGTH);
     base64_encode(&result, &mut out);
+    // `oci::ssl::base64_encode` breaks no lines.
+    out.retain(|&c| c != b'\n');
     out
 }
 
@@ -256,14 +258,7 @@ mod tests {
         assert!(!password_fits(&real, b"password1"));
         assert!(!password_fits(b"", b"Password1"));
         // RFC 7914's vector of the same kind for SHA-512: PBKDF2-HMAC-SHA-512 of "password", "salt", 1 round.
-        let mut known = Vec::new();
-        base64_encode(
-            &bytes(
-                "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252c02d470a285a0501bad999bfe943c08f\
-                 050235d7d68b1da55e63f73b60a57fce",
-            ),
-            &mut known,
-        );
+        let known = b"hn9wzxreAs/zdSWZo6U9xK80x6ZpgVrl1RNVThyM8lLALUcKKFoFAbrZmb/pQ8CPBQI119aLHaVeY/c7YKV/zg==";
         assert_eq!(pbkdf2(b"password", b"salt", 1), known);
     }
 }
