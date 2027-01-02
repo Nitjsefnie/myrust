@@ -8,7 +8,7 @@ use super::basic_row_iterators::{check, handle_error, table_row_iterator};
 use super::{PushedCondition, RowIterator};
 use crate::range_optimizer::{EQ_RANGE, IndexRangeScan, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, UNIQUE_RANGE};
 use errors::HaError;
-use handler::{HaResult, Inited, KeyRange, RkeyFunction, key_cmp};
+use handler::{HaResult, IndexRead, Inited, KeyRange, RkeyFunction, key_cmp};
 use item::{EvalContext, TableId};
 use session::Reported;
 
@@ -68,40 +68,46 @@ impl IndexRangeScanIterator {
     }
 
     fn read_backward(&mut self, cx: &mut EvalContext) -> HaResult<()> {
-        let table = &mut cx.tables[self.table];
+        let id = self.table;
+        let share = cx.tables[id].share.clone();
+        let key = &share.keys[self.scan.index as usize];
         while let Some(place) = self.scan.ranges.len().checked_sub(self.current + 1) {
             let range = &self.scan.ranges[place];
-            let share = table.share.clone();
-            let key = &share.keys[self.scan.index as usize];
             // Rows with the same key are wanted backwards, too, if the order goes on with the primary key.
             // So they are when the value is only that of the first columns.
             let is_whole = range.max_key.len() == key.key_length as usize;
             let is_eq = range.flag & EQ_RANGE != 0 && is_whole && !self.scan.using_extended_key_parts;
-            let read = if self.started {
+            if !self.started && self.scan.index_condition.is_some() {
+                // Without it the engine would go on behind the range until a row meets the condition.
+                let end = range.first_key().filter(|_| !is_eq);
+                cx.tables[id].set_end_range(end.as_ref(), !is_eq);
+            }
+            let how = if self.started {
                 match () {
-                    () if is_eq && range.flag & UNIQUE_RANGE != 0 => Err(HaError::END_OF_FILE),
-                    () if is_eq => table.ha_index_next_same(cx.thd, &range.min_key),
-                    () => table.ha_index_prev(cx.thd),
+                    () if is_eq && range.flag & UNIQUE_RANGE != 0 => None,
+                    () if is_eq => Some(IndexRead::NextSame(&range.min_key)),
+                    () => Some(IndexRead::Prev),
                 }
             } else if is_eq {
                 let how = key.range(&range.min_key, range.min_keypart_map, RkeyFunction::ReadKeyExact);
-                table.ha_index_read(cx.thd, how)
+                Some(IndexRead::Key(how))
             } else if range.flag & NO_MAX_RANGE != 0 {
-                table.ha_index_last(cx.thd)
+                Some(IndexRead::LastRow)
             } else {
                 let flag = match range.flag & NEAR_MAX != 0 {
                     true => RkeyFunction::ReadBeforeKey,
                     false => RkeyFunction::ReadPrefixLastOrPrev,
                 };
-                table.ha_index_read(
-                    cx.thd,
-                    KeyRange {
-                        key: &range.max_key,
-                        keypart_map: range.max_keypart_map,
-                        flag,
-                    },
-                )
+                Some(IndexRead::Key(KeyRange {
+                    key: &range.max_key,
+                    keypart_map: range.max_keypart_map,
+                    flag,
+                }))
             };
+            let read = how.map_or(Err(HaError::END_OF_FILE), |how| {
+                self.pushed
+                    .read(cx, id, |table, thd, cond| table.ha_index(thd, how, cond))
+            });
             self.started = true;
             let is_before = || {
                 // `cmp_prev`
@@ -111,7 +117,7 @@ impl IndexRangeScanIterator {
                 let mode = cx.thd.variables.sql_mode;
                 let order = key_cmp(
                     mode,
-                    &table.record[0],
+                    &cx.tables[id].record[0],
                     &share.fields,
                     &key.key_part,
                     &range.min_key,
