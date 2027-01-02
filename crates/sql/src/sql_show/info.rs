@@ -5,10 +5,11 @@
 //! The SHOW statements that are queries: a SELECT over a derived table over a view of `information_schema`, in which the columns have
 //! the names that SHOW gives them, so that LIKE and WHERE can use these.
 
+use crate::sql_base::find_temporary_table;
 use crate::sql_parse::Command;
 use crate::sql_select;
 use crate::system_tables::TableStatistics;
-use crate::table::{check_and_convert_db_name, lower_case};
+use crate::table::{TableName, check_and_convert_db_name, lower_case};
 use dd::DictionaryClient;
 use errors::{ER_BAD_DB_ERROR, ER_NO_DB_ERROR, ER_NO_SUCH_TABLE, ER_UNKNOWN_TABLE};
 use parser::client_charset::Utf8mb4;
@@ -31,6 +32,8 @@ struct ShowQuery<'a> {
     conditions: Vec<String>,
     order: &'a [&'a str],
     extended: bool,
+    /// The temporary table that it is about: `from` is the table of its columns or keys then.
+    temporary: Option<TableName>,
 }
 
 const INFORMATION_SCHEMA: &str = "information_schema";
@@ -152,6 +155,7 @@ impl ShowQuery<'_> {
         }
         let slot = thd.slot::<TableStatistics>();
         (slot.sql_command, slot.extended_show) = (self.sql_command, self.extended);
+        slot.temporary = self.temporary;
         let sql_command = self.sql_command;
         let command = Command {
             thd: &mut *thd,
@@ -224,6 +228,7 @@ pub fn show_charsets(command: Command, filter: WildOrWhere) -> Result<(), Report
         conditions: Vec::new(),
         order: &["Charset"],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Charset", filter)
 }
@@ -256,6 +261,7 @@ pub fn show_collations(command: Command, filter: WildOrWhere) -> Result<(), Repo
         conditions: Vec::new(),
         order: &["Collation"],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Collation", filter)
 }
@@ -271,6 +277,7 @@ pub fn show_databases(command: Command, mut filter: WildOrWhere) -> Result<(), R
         conditions: Vec::new(),
         order: &[],
         extended: false,
+        temporary: None,
     };
     // WHERE asks for the column by its plain name, which it has when there is no pattern.
     let order = [alias.as_str()];
@@ -329,6 +336,7 @@ pub fn show_tables(
         conditions,
         order: &order,
         extended: matches!(how, Some(ShowCmdType::ExtendedShow | ShowCmdType::ExtendedFullShow)),
+        temporary: None,
     };
     query.run(command, &alias, filter)
 }
@@ -352,6 +360,12 @@ fn existing_table(thd: &mut Thd, ident: &TableIdent) -> Result<Vec<String>, Repo
     ])
 }
 
+/// The temporary table of that name. Its columns and keys are in no dictionary.
+fn temporary_table(thd: &mut Thd, ident: &TableIdent) -> Result<Option<TableName>, Reported> {
+    let name = crate::table::table_name(thd, ident)?;
+    Ok(find_temporary_table(thd, &name.db, &name.table_name).map(|_| name))
+}
+
 /// SHOW COLUMNS, DESCRIBE
 pub fn show_columns(
     command: Command,
@@ -359,7 +373,11 @@ pub fn show_columns(
     ident: &TableIdent,
     filter: WildOrWhere,
 ) -> Result<(), Reported> {
-    let conditions = existing_table(command.thd, ident)?;
+    let temporary = temporary_table(command.thd, ident)?;
+    let conditions = match temporary {
+        Some(_) => Vec::new(),
+        None => existing_table(command.thd, ident)?,
+    };
     let is_full = matches!(how, ShowCmdType::FullShow | ShowCmdType::ExtendedFullShow);
     let mut names = columns(&[("COLUMN_NAME", "Field"), ("COLUMN_TYPE", "Type")]);
     if is_full {
@@ -374,13 +392,20 @@ pub fn show_columns(
     if is_full {
         names.extend(columns(&[("PRIVILEGES", "Privileges"), ("COLUMN_COMMENT", "Comment")]));
     }
-    names.push(("ORDINAL_POSITION", ".Position".into()));
+    let (from, order): (_, &[_]) = match temporary {
+        Some(_) => ("TMP_TABLE_COLUMNS", &[]),
+        None => {
+            names.push(("ORDINAL_POSITION", ".Position".into()));
+            ("COLUMNS", &[".Position"])
+        }
+    };
     let query = ShowQuery {
         sql_command: Sqlcom::ShowFields,
-        from: (INFORMATION_SCHEMA, "COLUMNS"),
+        from: (INFORMATION_SCHEMA, from),
         columns: names,
         conditions,
-        order: &[".Position"],
+        temporary,
+        order,
         extended: matches!(how, ShowCmdType::ExtendedShow | ShowCmdType::ExtendedFullShow),
     };
     query.run(command, "Field", filter)
@@ -388,7 +413,11 @@ pub fn show_columns(
 
 /// SHOW INDEX
 pub fn show_keys(command: Command, extended: bool, ident: &TableIdent, where_: Option<Expr>) -> Result<(), Reported> {
-    let conditions = existing_table(command.thd, ident)?;
+    let temporary = temporary_table(command.thd, ident)?;
+    let conditions = match temporary {
+        Some(_) => Vec::new(),
+        None => existing_table(command.thd, ident)?,
+    };
     let mut names = columns(&[
         ("TABLE_NAME", "Table"),
         ("NON_UNIQUE", "Non_unique"),
@@ -406,16 +435,23 @@ pub fn show_keys(command: Command, extended: bool, ident: &TableIdent, where_: O
         ("IS_VISIBLE", "Visible"),
         ("EXPRESSION", "Expression"),
     ]);
-    names.extend(columns(&[
-        ("INDEX_ORDINAL_POSITION", ".Index"),
-        ("COLUMN_ORDINAL_POSITION", ".Column"),
-    ]));
+    let (from, order): (_, &[_]) = match temporary {
+        Some(_) => ("TMP_TABLE_KEYS", &[]),
+        None => {
+            names.extend(columns(&[
+                ("INDEX_ORDINAL_POSITION", ".Index"),
+                ("COLUMN_ORDINAL_POSITION", ".Column"),
+            ]));
+            ("SHOW_STATISTICS", &[".Index", ".Column"])
+        }
+    };
     let query = ShowQuery {
         sql_command: Sqlcom::ShowKeys,
-        from: (INFORMATION_SCHEMA, "SHOW_STATISTICS"),
+        from: (INFORMATION_SCHEMA, from),
         columns: names,
         conditions,
-        order: &[".Index", ".Column"],
+        temporary,
+        order,
         extended,
     };
     query.run(command, "Key_name", WildOrWhere { wild: None, where_ })
@@ -449,6 +485,7 @@ pub fn show_triggers(command: Command, db: Option<&LexString>, filter: WildOrWhe
         conditions: vec![format!("EVENT_OBJECT_SCHEMA = {}", literal(command.thd, db.as_bytes()))],
         order: &["Table", "Event", "Timing", ".Order"],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Table", filter)
 }
@@ -479,6 +516,7 @@ pub fn show_routines(
         conditions: vec![format!("ROUTINE_TYPE = '{routine_type}'")],
         order: &["Db", "Name"],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Name", filter)
 }
@@ -500,6 +538,7 @@ pub fn show_libraries(command: Command, filter: WildOrWhere) -> Result<(), Repor
         conditions: Vec::new(),
         order: &["Db", "Name"],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Name", filter)
 }
@@ -530,6 +569,7 @@ pub fn show_events(command: Command, db: Option<&LexString>, filter: WildOrWhere
         conditions: vec![format!("EVENT_SCHEMA = {}", literal(command.thd, db.as_bytes()))],
         order: &["Db", "Name"],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Name", filter)
 }
@@ -553,6 +593,7 @@ pub fn show_variables(command: Command, is_status: bool, scope: VarType, filter:
         conditions: Vec::new(),
         order: &[],
         extended: false,
+        temporary: None,
     };
     query.run(command, "Variable_name", filter)
 }
@@ -575,6 +616,7 @@ pub fn show_state(
         conditions,
         order: &[],
         extended: false,
+        temporary: None,
     };
     query.run(command, like, filter)
 }

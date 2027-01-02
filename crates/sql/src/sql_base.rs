@@ -247,6 +247,13 @@ pub fn open_base_table(thd: &mut Thd, name: &TableName, type_: MdlType) -> Resul
 }
 
 fn open_base_table_with(thd: &mut Thd, name: &TableName, type_: MdlType, flags: u32) -> Result<OpenedTable, Reported> {
+    // What SHOW reads of a temporary table is for SHOW alone.
+    if name.db == dd::bootstrapper::INFORMATION_SCHEMA_NAME
+        && name.table_name.starts_with("TMP_TABLE_")
+        && thd.slot::<system_tables::TableStatistics>().temporary.is_none()
+    {
+        return Err(thd.my_error(ER_UNKNOWN_TABLE, &[(&name.table_name).into(), (&name.db).into()]));
+    }
     // `is_write_lock_request`
     if type_ >= MdlType::SharedWrite && type_ != MdlType::SharedReadOnly {
         if thd.tx_read_only {

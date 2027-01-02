@@ -3,15 +3,22 @@
 
 //! The tables of `information_schema` whose rows are the state of the server.
 
-use handler::{HTON_HIDDEN, HTON_TEMPORARY_NOT_SUPPORTED, installed_engines};
+use super::functions::{TableStatistics, names_of_column_acls};
+use crate::mdl::MdlType;
+use crate::sql_base::{OpenedTable, close_table, open_table};
+use crate::sql_show::create::{current_timestamp, has_generated_invisible_primary_key, print_default_clause};
+use crate::table::TableName;
+use handler::*;
 use perfschema::{Row, StateTable, Value, register, text};
+use session::auth_acls::COL_ACLS;
 use session::sql_plugin::LoadOption;
 use session::thd_manager::THD_MANAGER;
 use session::{EnumServerCommand, Reported, Severity, Thd};
+use strings::{SqlString, my_charset_utf8mb3_general_ci};
 
 pub fn init() {
     type Rows = fn(&mut Thd) -> Result<Vec<Row>, Reported>;
-    let tables: [(&str, Rows); 9] = [
+    let tables: [(&str, Rows); 11] = [
         ("metadata_locks", |_| Ok(metadata_locks())),
         ("USER_PRIVILEGES", |thd| Ok(privileges(thd, "USER_PRIVILEGES"))),
         ("SCHEMA_PRIVILEGES", |thd| Ok(privileges(thd, "SCHEMA_PRIVILEGES"))),
@@ -24,6 +31,8 @@ pub fn init() {
         }),
         ("PLUGINS", |_| Ok(plugins())),
         ("OPEN_TABLES", |thd| Ok(open_tables(thd))),
+        ("TMP_TABLE_COLUMNS", |thd| of_temporary(thd, tmp_table_columns)),
+        ("TMP_TABLE_KEYS", |thd| of_temporary(thd, tmp_table_keys)),
     ];
     for (name, rows) in tables {
         register(name, StateTable::readonly(rows));
@@ -104,6 +113,153 @@ fn open_tables(thd: &Thd) -> Vec<Row> {
         .filter(|(db, table, _)| sees(db, table).is_some())
         .map(|(db, table, used)| vec![text(db), text(table), Value::Uint(used), Value::Uint(0)])
         .collect()
+}
+
+/// The rows that `make` gives for the temporary table of SHOW COLUMNS or SHOW INDEX
+fn of_temporary(
+    thd: &mut Thd,
+    make: fn(&mut Thd, &TableName, &mut Table) -> Result<Vec<Row>, Reported>,
+) -> Result<Vec<Row>, Reported> {
+    let Some(name) = thd.slot::<TableStatistics>().temporary.clone() else {
+        return Ok(Vec::new());
+    };
+    let OpenedTable::Table(mut table) = open_table(thd, &name, MdlType::SharedRead)? else {
+        return Ok(Vec::new());
+    };
+    let rows = make(thd, &name, &mut table);
+    close_table(thd, table);
+    rows
+}
+
+/// Whether the key that the server has made itself is left out
+fn hides_gipk(thd: &Thd, share: &TableShare) -> bool {
+    !thd.variables.show_gipk_in_create_table_and_information_schema && has_generated_invisible_primary_key(share)
+}
+
+/// `get_schema_tmp_table_columns_record`; the pattern of LIKE is looked at later.
+fn tmp_table_columns(thd: &mut Thd, name: &TableName, table: &mut Table) -> Result<Vec<Row>, Reported> {
+    let share = table.share.clone();
+    let (db, table_name) = (name.db.as_bytes(), name.table_name.as_bytes());
+    let grant = ::auth::fill_effective_table_privileges(&thd.security_ctx, db, table_name);
+    let mut rows = Vec::new();
+    for field in share.fields.iter().skip(hides_gipk(thd, &share).into()) {
+        let column = field.field_name.as_bytes();
+        let rights = ::auth::get_column_grant(&thd.security_ctx, grant, db, table_name, column) & COL_ACLS;
+        if rights == 0 {
+            continue;
+        }
+        let mut sql_type = SqlString::new(my_charset_utf8mb3_general_ci);
+        field.sql_type(&mut sql_type);
+        let has = |flag: u32| field.flags & flag != 0;
+        let default = print_default_clause(thd, field, &share.default_values, false)?;
+        let mut extra = Vec::new();
+        if field.has_update_default_datetime_value_expression() {
+            extra.push(format!("on update {}", current_timestamp(field)));
+        }
+        if field.auto_flags & NEXT_NUMBER != 0 {
+            extra.push("auto_increment".to_owned());
+        } else if field.is_gcol() {
+            extra.push(
+                if field.is_virtual_gcol() {
+                    "VIRTUAL GENERATED"
+                } else {
+                    "STORED GENERATED"
+                }
+                .to_owned(),
+            );
+        }
+        if field.hidden == HiddenType::HiddenUser {
+            extra.push("INVISIBLE".to_owned());
+        }
+        rows.push(vec![
+            text(&*field.field_name),
+            text(sql_type.as_bytes()),
+            if field.has_charset() {
+                text(field.charset.m_coll_name)
+            } else {
+                Value::Null
+            },
+            text(if has(NOT_NULL_FLAG) { "NO" } else { "YES" }),
+            text(match () {
+                () if has(PRI_KEY_FLAG) => "PRI",
+                () if has(UNIQUE_KEY_FLAG) => "UNI",
+                () if has(MULTIPLE_KEY_FLAG) => "MUL",
+                () => "",
+            }),
+            default.map_or(Value::Null, |(value, _)| text(value)),
+            // MySQL writes this word, not the value NULL.
+            text(if extra.is_empty() {
+                "NULL".to_owned()
+            } else {
+                extra.join(" ")
+            }),
+            text(names_of_column_acls(rights)),
+            text(&field.comment),
+            field.gcol_info.as_ref().map_or(Value::Null, |g| text(&g.expr)),
+        ]);
+    }
+    Ok(rows)
+}
+
+/// `get_schema_tmp_table_keys_record`
+fn tmp_table_keys(thd: &mut Thd, name: &TableName, table: &mut Table) -> Result<Vec<Row>, Reported> {
+    let share = table.share.clone();
+    if let Err(error) = table.info(thd, HA_STATUS_VARIABLE | HA_STATUS_TIME) {
+        return Err(table.print_error(thd, error));
+    }
+    let mut rows = Vec::new();
+    for (i, key) in share.keys.iter().enumerate().skip(hides_gipk(thd, &share).into()) {
+        for (j, part) in key.user_parts().iter().enumerate() {
+            let field = &share.fields[part.field_index as usize];
+            let is_ordered = table.file.index_flags(&share, i as u32, j as u32, false) & HA_READ_ORDER != 0;
+            let stats = table.file.stats();
+            let per_key = stats.rec_per_key.get(i).and_then(|k| k.get(j)).filter(|&&n| n >= 0.0);
+            let is_part = key.flags & HA_FULLTEXT == 0 && u32::from(part.length) != field.key_length();
+            let is_disabled = share.keys_in_use >> i & 1 == 0 && key.is_visible;
+            let yes = |is: bool, no: &str| text(if is { "YES" } else { no });
+            rows.push(vec![
+                text(&name.table_name),
+                Value::Int((key.flags & HA_NOSAME == 0).into()),
+                text(""),
+                text(&*key.name),
+                Value::Int(j as i64 + 1),
+                if field.is_hidden_by_system() {
+                    Value::Null
+                } else {
+                    text(&*field.field_name)
+                },
+                match is_ordered {
+                    true => text(if part.is_reverse() { "D" } else { "A" }),
+                    false => Value::Null,
+                },
+                per_key.map_or(Value::Null, |&n| {
+                    Value::Int((stats.records as f64 / f64::from(n)).round() as i64)
+                }),
+                match is_part {
+                    true => Value::Int((u32::from(part.length) / field.charset.mbmaxlen).into()),
+                    false => Value::Null,
+                },
+                Value::Null,
+                yes(field.flags & NOT_NULL_FLAG == 0, ""),
+                text(match key.algorithm {
+                    _ if key.flags & HA_SPATIAL != 0 => "SPATIAL",
+                    KeyAlgorithm::SeSpecific => "",
+                    KeyAlgorithm::Btree => "BTREE",
+                    KeyAlgorithm::Rtree => "RTREE",
+                    KeyAlgorithm::Hash => "HASH",
+                    KeyAlgorithm::Fulltext => "FULLTEXT",
+                }),
+                text(if is_disabled { "disabled" } else { "" }),
+                text(&key.comment),
+                yes(key.is_visible, "NO"),
+                match field.is_field_for_functional_index() {
+                    true => field.gcol_info.as_ref().map_or(Value::Null, |g| text(&g.expr)),
+                    false => Value::Null,
+                },
+            ]);
+        }
+    }
+    Ok(rows)
 }
 
 /// `iter_schema_engines`. MySQL lists the engines in the order of a hash table.

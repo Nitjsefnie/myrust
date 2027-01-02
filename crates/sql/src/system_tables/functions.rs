@@ -364,6 +364,8 @@ pub struct TableStatistics {
     /// `lex->sql_command` and `lex->m_extended_show` of the statement that runs.
     pub sql_command: Sqlcom,
     pub extended_show: bool,
+    /// The temporary table that SHOW COLUMNS or SHOW INDEX is about
+    pub temporary: Option<TableName>,
     query_id: u64,
     key: Option<(String, String, Option<String>)>,
     stats: Option<HaStatistics>,
@@ -590,7 +592,12 @@ fn column_privileges(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
     }
     let (ctx, db, table) = (&cx.thd.security_ctx, db.as_bytes(), table.as_bytes());
     let grant = ::auth::fill_effective_table_privileges(ctx, db, table);
-    let rights = ::auth::get_column_grant(ctx, grant, db, table, column.as_bytes()) & COL_ACLS;
+    let rights = ::auth::get_column_grant(ctx, grant, db, table, column.as_bytes());
+    Ok(Some(names_of_column_acls(rights).into_bytes()))
+}
+
+/// The privileges on a column by their names
+pub(super) fn names_of_column_acls(rights: u64) -> String {
     let all = [
         (SELECT_ACL, "select"),
         (INSERT_ACL, "insert"),
@@ -598,7 +605,7 @@ fn column_privileges(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
         (REFERENCES_ACL, "references"),
     ];
     let has = all.iter().filter(|(acl, _)| rights & acl != 0).map(|(_, name)| *name);
-    Ok(Some(has.collect::<Vec<_>>().join(",").into_bytes()))
+    has.collect::<Vec<_>>().join(",")
 }
 
 fn create_options(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {

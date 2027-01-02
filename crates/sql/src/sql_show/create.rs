@@ -284,7 +284,7 @@ pub fn print_default_clause(
     Ok(Some((out, as_a_comment)))
 }
 
-fn current_timestamp(field: &Field) -> String {
+pub(crate) fn current_timestamp(field: &Field) -> String {
     match field.dec {
         0 => "CURRENT_TIMESTAMP".to_owned(),
         dec => format!("CURRENT_TIMESTAMP({dec})"),
