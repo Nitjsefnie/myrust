@@ -556,7 +556,7 @@ impl Resolver<'_> {
             ..Default::default()
         };
         self.create_tmp_table_as(table, block, &mut param, request, &mut Default::default())?;
-        self.tables[table].read_set.set_all();
+        self.tables[table].use_all_columns();
         let share = self.tables[table].share.clone();
         let (hidden, hash_field) = (self.tables[table].hidden_field_count, self.tables[table].hash_field);
         let key = &share.keys[0];

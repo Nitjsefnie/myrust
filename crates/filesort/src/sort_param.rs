@@ -253,7 +253,7 @@ impl AddonFields {
 
 /// `SortWillBeOnRowId`, but for tables with a full text search: a column that is read may be very long.
 pub fn sort_will_be_on_row_id(table: &Table) -> bool {
-    let read = table.read_set.iter().map(|i| &table.share.fields[i as usize]);
+    let read = table.read_set_internal.iter().map(|i| &table.share.fields[i as usize]);
     // Small are TINYBLOB and BLOB by their type, and most JSON and geometries by what they hold.
     read.into_iter()
         .any(|field| field.field_type() == FieldType::Blob && field.max_packed_col_length() > 70000)
@@ -342,7 +342,7 @@ impl SortParam {
         // The bits of the tables come first.
         let mut null_bits = all().filter(|(_, table)| table.nullable).count() as u32;
         for (table_number, table) in all() {
-            for i in table.read_set.iter() {
+            for i in table.read_set_internal.iter() {
                 let field = &table.share.fields[i as usize];
                 let max_length = field.max_packed_col_length();
                 total = total.saturating_add(max_length);

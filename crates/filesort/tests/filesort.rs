@@ -148,9 +148,9 @@ fn sort(thd: &mut Thd, table: &mut Table, rows_in_table: u64, words: &[&str]) ->
     thd.variables.sort_buffer_size = memory.parse().unwrap();
     thd.variables.max_sort_length = max_sort_length.parse().unwrap();
     let limit = limit.parse().unwrap_or(HA_POS_ERROR);
-    table.read_set.clear_all();
+    table.read_set_internal.clear_all();
     read.split(',')
-        .for_each(|c| table.read_set.set(c[1..].parse().unwrap()));
+        .for_each(|c| table.read_set_internal.set(c[1..].parse().unwrap()));
     let number = |key: &str| key[1..].trim_end_matches('-').parse::<u32>().unwrap();
     let share = table.share.clone();
     let sortorder = keys.split(',');

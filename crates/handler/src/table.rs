@@ -277,6 +277,8 @@ pub struct Table {
     /// `record[0]` is the current row, `record[1]` the one before a change.
     pub record: [Record; 2],
     pub read_set: Bitmap,
+    /// The columns that the query names. `read_set` has also what virtual generated columns are computed from, which no buffer of rows needs.
+    pub read_set_internal: Bitmap,
     pub write_set: Bitmap,
     /// The row is the all-NULL one of an outer join.
     pub null_row: bool,
@@ -341,6 +343,7 @@ impl Table {
         Table {
             record,
             read_set: Bitmap::new(n),
+            read_set_internal: Bitmap::new(n),
             write_set: Bitmap::new(n),
             null_row: false,
             status: STATUS_NOT_STARTED | STATUS_NOT_FOUND,
@@ -446,6 +449,7 @@ impl Table {
         self.next_number_field = None;
         self.autoinc_field_has_explicit_non_null_value.set(false);
         self.read_set.clear_all();
+        self.read_set_internal.clear_all();
         self.write_set.clear_all();
         self.fields_set_during_insert = None;
         self.insert_values = None;
@@ -457,6 +461,7 @@ impl Table {
 
     pub fn use_all_columns(&mut self) {
         self.read_set.set_all();
+        self.read_set_internal.set_all();
         self.write_set.set_all();
         self.file.column_bitmaps_signal();
     }

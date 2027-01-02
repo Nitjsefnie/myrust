@@ -49,7 +49,7 @@ impl TableCollection {
             let table = &open[id];
             all.tables_bitmap |= map;
             all.ref_and_null_bytes_size += table.file.ref_length() as usize + usize::from(table.nullable);
-            let columns: Vec<u16> = table.read_set.iter().map(|i| i as u16).collect();
+            let columns: Vec<u16> = table.read_set_internal.iter().map(|i| i as u16).collect();
             let fields = || columns.iter().map(|&i| &table.share.fields[i as usize]);
             all.has_blob_column |= fields().any(has_blob);
             let copy_null_flags =

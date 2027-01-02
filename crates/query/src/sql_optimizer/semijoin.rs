@@ -288,7 +288,7 @@ impl Optimizer<'_, '_> {
         let nullable = self.r.lex.is_inner_table_of_outer_join(table);
         self.r.lex[table].nullable = nullable;
         self.r.tables[table].nullable = nullable;
-        self.r.tables[table].read_set.set_all();
+        self.r.tables[table].use_all_columns();
         let context = self.r.lex[self.block].context.expect("every block has one");
         let first = self.r.tables[table].hidden_field_count;
         let columns = first..first + fields.len() as u16;

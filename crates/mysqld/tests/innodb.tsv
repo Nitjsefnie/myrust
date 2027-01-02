@@ -2367,3 +2367,23 @@
 1: SELECT cug(), cug()	('405450,900,pp900','405450,900,pp900')
 1: SET tmp_table_size = DEFAULT, max_heap_table_size = DEFAULT	OK 0 0 0 ''
 1: DROP FUNCTION cug	OK 0 0 0 ''
+== rows with a generated column of a large document in the buffers of sorts and joins
+1: CREATE TABLE gd (id INT PRIMARY KEY, body JSON, n INT AS (body->'$.n'), t VARCHAR(20) AS (CONCAT(body->>'$.text', id)), at INT, m INT AS (n + 1))	OK 0 0 0 ''
+1: INSERT INTO gd (id, body, at) VALUES (1, JSON_OBJECT('n', 1, 'text', 'a', 'x', REPEAT('x', 300000)), 10), (2, JSON_OBJECT('n', 2, 'text', 'short'), 20), (3, NULL, 15)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE gk (n INT, k VARCHAR(5))	OK 0 0 0 ''
+1: INSERT INTO gk VALUES (1, 'one'), (2, 'two'), (2, 'zwei'), (7, 'x')	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: SELECT id, n FROM gd ORDER BY at DESC	('2','2')('3',NULL)('1','1')
+1: SELECT id, t, m FROM gd ORDER BY at	('1','a1','2')('3',NULL,NULL)('2','short2','3')
+1: SELECT id, LENGTH(body) FROM gd ORDER BY at	1038 'Out of sort memory, consider increasing server sort buffer size'
+1: SELECT id, body->'$.n' + 0 FROM gd WHERE id > 1 ORDER BY at	('3',NULL)('2','2')
+1: SELECT n FROM gd ORDER BY n DESC LIMIT 2	('2')('1')
+1: SELECT gd.id, gk.k, gd.m FROM gd JOIN gk ON gd.n = gk.n ORDER BY gd.at, gk.k	('1','one','2')('2','two','3')('2','zwei','3')
+1: SELECT gd.id, gk.k, gd.t FROM gk LEFT JOIN gd ON gd.m = gk.n + 1 ORDER BY gk.k	('1','one','a1')('2','two','short2')(NULL,'x',NULL)('2','zwei','short2')
+1: SELECT n, COUNT(*), MAX(t) FROM gd GROUP BY n ORDER BY MAX(at)	('1','1','a1')(NULL,'1',NULL)('2','1','short2')
+1: SELECT id, SUM(n) OVER (ORDER BY at), LAG(t) OVER (ORDER BY at) FROM gd ORDER BY id	('1','1',NULL)('2','3',NULL)('3','1','a1')
+1: UPDATE gd SET at = at + 1 WHERE n > 0 ORDER BY at DESC LIMIT 1	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE gd JOIN gk ON gd.n = gk.n SET gd.at = gd.at + 100, gk.k = 'u' WHERE gk.n = 2	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
+1: DELETE gd FROM gk JOIN gd ON gd.n = gk.n WHERE gk.k = 'one'	OK 1 0 0 ''
+1: SELECT id, n, t, at FROM gd ORDER BY at	('3',NULL,NULL,'15')('2','2','short2','121')
+1: SELECT * FROM gk ORDER BY n, k	('1','one')('2','u')('2','u')('7','x')
+1: DROP TABLE gd, gk	OK 0 0 0 ''
