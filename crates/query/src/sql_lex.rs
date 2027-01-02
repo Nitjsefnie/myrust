@@ -333,6 +333,10 @@ impl TableRef {
     pub fn is_derived(&self) -> bool {
         self.is_view_or_derived() && !self.is_view
     }
+    /// Without `TABLE::pos_in_table_list`
+    pub fn is_between_steps(&self) -> bool {
+        self.internal_tmp_table && self.table_name.is_empty() && self.set_operation.is_none()
+    }
     /// `is_internal`: nobody has granted anything on it.
     pub fn is_internal(&self) -> bool {
         self.is_derived()

@@ -6,6 +6,7 @@
 use crate::item_buff::{CachedItem, update_item_cache_if_changed};
 use crate::iterators::RowIterator;
 use crate::range_optimizer::{RangeContext, RangeOptimizer, RangeRequest, RangeResult};
+use crate::status_variables::collect_status_variables;
 use crate::{
     AccessPath, HA_POS_ERROR, Lex, OrderDirection, QueryResult, QuickStats, SubqueryEngine, UNCACHEABLE_DEPENDENT,
 };
@@ -20,7 +21,7 @@ use session::{Reported, Thd};
 use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The running statement: the iterators of its queries, each made when it is first needed.
 pub struct Executor<'a> {
@@ -29,6 +30,8 @@ pub struct Executor<'a> {
     roots: RefCell<Vec<Option<Box<dyn RowIterator>>>>,
     /// The subqueries of IN whose rows were put into a table.
     in_tables: RefCell<HashMap<QueryExpressionId, InTable>>,
+    /// `is_executed`: the queries whose plans were counted.
+    executed: RefCell<HashSet<QueryExpressionId>>,
 }
 
 /// What `subselect_hash_sj_engine` and the cache of the left operand know.
@@ -70,6 +73,7 @@ impl<'a> Executor<'a> {
             lex,
             roots: RefCell::default(),
             in_tables: RefCell::default(),
+            executed: RefCell::default(),
         }
     }
 
@@ -105,6 +109,7 @@ impl<'a> Executor<'a> {
         result.start_execution(thd)?;
         result.send_result_set_metadata(thd, items, fields, SEND_NUM_ROWS | SEND_EOF)?;
         thd.da().current_row_for_condition = 1;
+        self.count_plan(thd, expression);
         let mut root = self.take_root(tables, expression);
         let cx = &mut EvalContext {
             thd,
@@ -146,6 +151,20 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
+    /// The plan of a query that runs for the first time. UPDATE and DELETE of one table have none in their `JOIN`, and do not count.
+    fn count_plan(&self, thd: &mut Thd, expression: QueryExpressionId) {
+        let e = &self.lex[expression];
+        let of_join = self.lex[e.query_blocks[0]].join.as_ref();
+        let of_join = of_join.and_then(|join| join.root_access_path.as_ref());
+        if let Some(of_join) = of_join
+            && self.executed.borrow_mut().insert(expression)
+        {
+            // A subquery that is a lookup has no path of its own any more.
+            let path = e.root_access_path.as_ref().unwrap_or(of_join);
+            collect_status_variables(self.lex, thd, path, self.lex.global_parameters(expression));
+        }
+    }
+
     /// The rows of a subquery, each given to `row`, until that returns `false`.
     fn each_row(
         &self,
@@ -176,6 +195,7 @@ impl Executor<'_> {
     /// `ExecuteExistsQuery`: whether there is a row.
     fn has_row(&self, cx: &mut EvalContext, query: QueryExpressionId) -> Result<bool, Reported> {
         let mut found = false;
+        self.count_plan(cx.thd, query);
         self.each_row(cx, query, &mut |_| {
             found = true;
             Ok(false)
@@ -388,6 +408,7 @@ impl ExprServices for Executor<'_> {
         match subselect.kind {
             SubselectKind::SingleRow => {
                 let mut values = Vec::new();
+                self.count_plan(cx.thd, query);
                 self.each_row(cx, query, &mut |cx| {
                     if let Some(how) = subselect.max_min {
                         let mut fields = self.lex.get_field_list(query).iter();

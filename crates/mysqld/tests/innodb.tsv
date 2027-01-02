@@ -4266,3 +4266,139 @@
 1: UPDATE hm SET b=b+1 WHERE a=4 OR b=4	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
 1: SELECT * FROM hm	('0','f','0')('1','f','1')('2','f','2')('3','f','3')('4','f','5')('5','f','5')('6','f','6')('7','f','7')('8','f','8')('9','f','9')('4','5','1')('4','new','5')('4','qq','6')('5','qq','5')('4','zz','5')
 1: DROP TABLE hm	OK 0 0 0 ''
+== Select_scan and its like count the plan of each query, once for each statement
+1: drop table if exists t, u	OK 0 0 2 ''
+1: create table t (a int, b int, c int, primary key (a), key b (b))	OK 0 0 0 ''
+1: create table u (a int, b int, key a (a), key b (b))	OK 0 0 0 ''
+1: insert into t values (1,1,1),(2,2,2),(3,3,3),(4,4,4),(5,5,5),(6,6,6),(7,7,7),(8,8,8)	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: insert into u select a, b from t	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: insert into u select a+10, b+10 from t	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: analyze table t, u	('innodb_s.t','analyze','status','OK')('innodb_s.u','analyze','status','OK')
+1: flush status	OK 0 0 0 ''
+1: select count(*) from t	('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select * from t where c = 1	('1','1','1')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select a from t where a > 6	('7')('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','1')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select b from u where b > 1 order by b	('2')('3')('4')('5')('6')('7')('8')('11')('12')('13')('14')('15')('16')('17')('18')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','1')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select count(*) from t x join t y on x.c = y.c	('8')
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select count(*) from t x straight_join t y on x.c = y.c and y.a > 6	('2')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','1')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select count(*) from t x straight_join u y where y.a > x.c	('92')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','1')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select * from t where a = 1	('1','1','1')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select * from t where a = (select max(c) from t where c < 3)	('2','2','2')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select a, (select count(*) from u where u.b > t.c) q from t	('1','15')('2','14')('3','13')('4','12')('5','11')('6','10')('7','9')('8','8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','1')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select a from t where exists (select 1 from u where u.b = t.c + 1 and u.a > 2)	('2')('3')('4')('5')('6')('7')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select a from t where c in (select b + 1 from u)	('2')('3')('4')('5')('6')('7')('8')
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select a from t where c + 1 not in (select c from t)	('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','2')
+1: flush status	OK 0 0 0 ''
+1: select a from t where (c, 1) not in (select c, count(*) from t group by c)	no rows
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','2')
+1: flush status	OK 0 0 0 ''
+1: select a from t where exists (select 1 from t x where x.c > 7 union select 1 from u where u.b > 3)	('1')('2')('3')('4')('5')('6')('7')('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','1')('Select_range_check','0')('Select_scan','3')
+1: flush status	OK 0 0 0 ''
+1: select c from t union select a from u order by 1	('1')('2')('3')('4')('5')('6')('7')('8')('11')('12')('13')('14')('15')('16')('17')('18')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','3')
+1: flush status	OK 0 0 0 ''
+1: select c from t union all select a from u	('1')('2')('3')('4')('5')('6')('7')('8')('1')('2')('3')('4')('5')('6')('7')('8')('11')('12')('13')('14')('15')('16')('17')('18')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','2')
+1: flush status	OK 0 0 0 ''
+1: (select c from t union all select a from u) intersect select b + 1 from t	('2')('3')('4')('5')('6')('7')('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','5')
+1: flush status	OK 0 0 0 ''
+1: select * from (select c from t union select a from u) d, t where t.a = d.c	('1','1','1','1')('2','2','2','2')('3','3','3','3')('4','4','4','4')('5','5','5','5')('6','6','6','6')('7','7','7','7')('8','8','8','8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','3')
+1: flush status	OK 0 0 0 ''
+1: select * from (select c, count(*) from t group by c) d where c < 5	('1','1')('2','1')('3','1')('4','1')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','2')
+1: flush status	OK 0 0 0 ''
+1: select distinct c from t order by c	('1')('2')('3')('4')('5')('6')('7')('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select c, sum(a), row_number() over (order by c) from t group by c	('1','1','1')('2','2','2')('3','3','3')('4','4','4')('5','5','5')('6','6','6')('7','7','7')('8','8','8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: with recursive r as (select 1 n union all select n + 1 from r where n < 4) select * from r, t where t.c = r.n	('1','1','1','1')('2','2','2','2')('3','3','3','3')('4','4','4','4')
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: with e as (select c from t limit 3) select count(*) from e x, e y	('9')
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','3')
+1: flush status	OK 0 0 0 ''
+1: select * from t where b = 1 or a = 2	('1','1','1')('2','2','2')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','1')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select /*+ index_merge(t) */ a from t where b = 1 or a = 2	('1')('2')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','1')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select u.a from u left join t on t.c = u.a where t.a is null	('11')('12')('13')('14')('15')('16')('17')('18')
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select /*+ no_hash_join() */ count(*) from t, u where t.c = u.a + 1	('7')
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select 1	('1')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: select * from t where 1 = 0	no rows
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: insert into u select c, c from t	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: update t set c = 9 where c = 8	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','0')
+1: flush status	OK 0 0 0 ''
+1: update t, u set t.c = 9 where t.c = u.a	OK 7 0 0 'Rows matched: 7  Changed: 7  Warnings: 0'
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: delete u from t, u where t.c = u.a	OK 0 0 0 ''
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: delete from u where b in (select c from t)	OK 0 0 0 ''
+1: show status like 'Select%'	('Select_full_join','1')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: set @x = (select count(*) from t where c > 1)	OK 0 0 0 ''
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: do (select count(*) from t where c > 1)	OK 0 0 0 ''
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select * from json_table('[1,2]', '$[*]' columns (j int path '$')) j, t where t.c = j.j	no rows
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: flush status	OK 0 0 0 ''
+1: select min(b) from u group by a	('1')('2')('3')('4')('5')('6')('7')('8')('11')('12')('13')('14')('15')('16')('17')('18')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','1')
+1: prepare p from 'select count(*) from t where c > ?'	OK 0 0 0 'Statement prepared'
+1: set @a = 1	OK 0 0 0 ''
+1: flush status	OK 0 0 0 ''
+1: execute p using @a	('8')
+1: execute p using @a	('8')
+1: show status like 'Select%'	('Select_full_join','0')('Select_full_range_join','0')('Select_range','0')('Select_range_check','0')('Select_scan','2')
+1: select a from t where c = 1	no rows
+1: select no_index_used, no_good_index_used, select_scan, select_full_join, select_range_check from performance_schema.events_statements_history where thread_id = ps_current_thread_id() order by event_id desc limit 1	('1','0','1','0','0')
+1: select count(*) from t x straight_join u y where y.a > x.c	('64')
+1: select no_index_used, no_good_index_used, select_scan, select_full_join, select_range_check from performance_schema.events_statements_history where thread_id = ps_current_thread_id() order by event_id desc limit 1	('1','1','1','0','1')
+1: drop table t, u	OK 0 0 0 ''

@@ -46,6 +46,7 @@ mod sql_resolver;
 mod sql_select;
 mod sql_tmp_table;
 mod sql_union;
+mod status_variables;
 mod table_function;
 mod view;
 
