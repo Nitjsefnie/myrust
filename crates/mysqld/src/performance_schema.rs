@@ -81,8 +81,25 @@ pub fn configure() {
         size.store(usize::try_from(value).unwrap_or(usize::MAX), Relaxed);
     }
     // -1: what it is made with
-    if let Ok(size) = usize::try_from(GLOBAL.performance_schema_digests_size.get()) {
-        psi::DIGESTS_SIZE.store(size, Relaxed);
+    macro_rules! made_with {
+        ($($place:expr => $variable:ident),* $(,)?) => {
+            $(if let Ok(size) = usize::try_from(GLOBAL.$variable.get()) {
+                $place.store(size, Relaxed);
+            })*
+        };
+    }
+    made_with! {
+        psi::DIGESTS_SIZE => performance_schema_digests_size,
+        psi::WAITS_HISTORY[0] => performance_schema_events_waits_history_size,
+        psi::WAITS_HISTORY[1] => performance_schema_events_waits_history_long_size,
+        psi::STAGES_HISTORY[0] => performance_schema_events_stages_history_size,
+        psi::STAGES_HISTORY[1] => performance_schema_events_stages_history_long_size,
+        psi::STATEMENTS_HISTORY[0] => performance_schema_events_statements_history_size,
+        psi::STATEMENTS_HISTORY[1] => performance_schema_events_statements_history_long_size,
+        psi::TRANSACTIONS_HISTORY[0] => performance_schema_events_transactions_history_size,
+        psi::TRANSACTIONS_HISTORY[1] => performance_schema_events_transactions_history_long_size,
+        psi::STATEMENT_STACK => performance_schema_max_statement_stack,
+        psi::MAX_SQL_TEXT => performance_schema_max_sql_text_length,
     }
     macro_rules! consumers {
         ($($consumer:ident => $variable:ident),* $(,)?) => {
