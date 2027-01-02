@@ -420,15 +420,9 @@ fn from_func(r: &Resolver, item: ItemId) -> CreateField {
     }
 }
 
-/// A number without a fixed point.
 fn double(r: &Resolver, item: ItemId) -> CreateField {
-    let mut column = tmp_column(
-        r,
-        item,
-        FieldType::Double,
-        r.items[item].base.max_length,
-        DECIMAL_NOT_SPECIFIED,
-    );
+    let base = &r.items[item].base;
+    let mut column = tmp_column(r, item, FieldType::Double, base.max_length, base.decimals);
     column.is_unsigned = false;
     column
 }

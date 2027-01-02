@@ -2031,3 +2031,13 @@
 1: SHOW WARNINGS	('Error','1062','Duplicate entry '1' for key 'w.PRIMARY'')
 1: SET @a = 1	OK 0 0 0 ''
 1: DROP TABLE w, m, x, y	OK 0 0 0 ''
+== decimals of aggregates in CREATE TABLE ... SELECT
+1: CREATE TABLE d1 (g INT, a DOUBLE(9,4), f FLOAT(7,2), p DOUBLE)	OK 0 0 2 ''
+1: INSERT INTO d1 VALUES (1,1.5,3.14,0.1),(2,2.25,1.1,7)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE d2 AS SELECT SUM(a) v, AVG(a) w, SUM(f) z, MAX(a+1.123) t, STD(f) s, SUM(p) p FROM d1	OK 1 0 4 'Records: 1  Duplicates: 0  Warnings: 4'
+1: SELECT * FROM d2	('3.7500','1.87500000','4.24','3.3730','1.0200000405311584','7.1')
+1: SHOW COLUMNS FROM d2	('v','double(21,4)','YES','',NULL,'')('w','double(25,8)','YES','',NULL,'')('z','double(19,2)','YES','',NULL,'')('t','double(9,4)','YES','',NULL,'')('s','double','YES','',NULL,'')('p','double','YES','',NULL,'')
+1: CREATE TABLE d3 AS SELECT MAX(a) OVER () v, LAG(a) OVER (ORDER BY g) x, SUM(f) OVER () z FROM d1	OK 2 0 3 'Records: 2  Duplicates: 0  Warnings: 3'
+1: SELECT * FROM d3	('2.2500',NULL,'4.24')('2.2500','1.5000','4.24')
+1: SHOW COLUMNS FROM d3	('v','double(9,4)','YES','',NULL,'')('x','double(9,4)','YES','',NULL,'')('z','double(19,2)','YES','',NULL,'')
+1: DROP TABLE d1, d2, d3	OK 0 0 0 ''
