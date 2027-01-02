@@ -3554,3 +3554,17 @@
 1: SELECT asynchronous_connection_failover_reset()	('The UDF asynchronous_connection_failover_reset() executed successfully.')
 1: SELECT * FROM performance_schema.replication_asynchronous_connection_failover	no rows
 1: DROP TABLE lt	OK 0 0 0 ''
+== a subquery without tables is a constant, and is run where one is looked at while the statement is resolved
+1: SELECT lpad('a', 3, EXISTS(SELECT 1)), rpad('a', 3, (SELECT 1 UNION SELECT 1)), replace('a1b', (SELECT 1 UNION SELECT 1), 'x')	('11a','a11','axb')
+1: SELECT insert('abc', 1, 1, (1 > ANY (SELECT 2 UNION SELECT 0))), interval(1, 0, 1, 2, 3, 4, 5, 6, 7, 8, EXISTS(SELECT 1))	('1bc','2')
+1: SELECT 1 IN (EXISTS(SELECT 1), 2, 3), '1' LIKE '1' ESCAPE (SELECT 1 UNION SELECT 1), lpad('a', 3, ('1' > ALL (SELECT '')))	('1','1','11a')
+1: SELECT round(1.25, (SELECT 1 UNION SELECT 1)), truncate(1.25, EXISTS(SELECT 1)), sha2('a', EXISTS(SELECT 1))	('1.3','1.2',NULL)
+1: SHOW WARNINGS	('Warning','1583','Incorrect parameters in the call to native function 'sha2'')
+1: SELECT lpad('a', 3, (SELECT 1 UNION SELECT 2))	1242 'Subquery returns more than 1 row'
+1: SELECT lpad('a', 3, IF(0, (SELECT 1 UNION SELECT 2), 5)), json_schema_valid((SELECT '{}' UNION SELECT '{}'), '1')	('55a','1')
+1: CREATE TABLE c1 AS SELECT left('abc', (SELECT 2 UNION SELECT 2)) a, round(1.255, (SELECT 2 UNION SELECT 2)) b	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE c1	('c1','CREATE TABLE `c1` (\n  `a` varchar(2) DEFAULT NULL,\n  `b` decimal(4,2) NOT NULL DEFAULT '0.00'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT ROW(ST_Intersection(POINT(1, 1), 1), (SELECT 1))	3037 'Invalid GIS data provided to function st_intersection.'
+1: SELECT (1, 2) IN ((1/0, 2), (3, 4))	(NULL)
+1: SHOW WARNINGS	('Warning','1365','Division by 0')('Warning','1365','Division by 0')
+1: DROP TABLE c1	OK 0 0 0 ''

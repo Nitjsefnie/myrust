@@ -66,7 +66,7 @@ pub trait ExprServices {
     fn print_window(&self, _p: &mut Printer, _window: u32) {}
 }
 
-/// For constants that are evaluated while resolving: a subquery is no constant then.
+/// Where no subquery can be: see [`ResolveContext::eval_const`].
 pub struct NoServices;
 
 impl ExprServices for NoServices {
@@ -88,7 +88,23 @@ pub struct ResolveContext<'a> {
 }
 
 impl ResolveContext<'_> {
-    /// To evaluate a constant (`may_evaluate_const`).
+    /// Evaluates what the constants `ids` are for. A subquery without tables is one, too, and is run.
+    pub fn eval_const<T>(
+        &mut self,
+        ids: &[ItemId],
+        f: impl FnOnce(&mut EvalContext) -> Result<T, Reported>,
+    ) -> Result<T, Reported> {
+        if !ids.iter().any(|&id| self.items[id].base.has(crate::PROP_SUBQUERY)) {
+            return f(&mut self.eval());
+        }
+        let (mut f, mut result) = (Some(f), None);
+        let run = &mut |cx: &mut EvalContext| result = f.take().map(|f| f(cx));
+        self.names
+            .eval_with_subqueries(self.thd, self.items, self.tables, ids, run)?;
+        result.expect("it was called")
+    }
+
+    /// To evaluate a constant without subqueries.
     pub fn eval(&mut self) -> EvalContext<'_> {
         EvalContext {
             thd: self.thd,
@@ -126,6 +142,17 @@ pub trait NameResolver {
         tables: &mut OpenTables,
         item: &mut ItemId,
     ) -> Result<(), Reported>;
+    /// Optimizes the subqueries in `ids` and calls `f` with what can run them.
+    fn eval_with_subqueries(
+        &mut self,
+        _thd: &mut Thd,
+        _items: &mut Items,
+        _tables: &mut OpenTables,
+        _ids: &[ItemId],
+        _f: &mut dyn FnMut(&mut EvalContext),
+    ) -> Result<(), Reported> {
+        unreachable!("there is no subquery")
+    }
     /// `Name_resolution_context::security_ctx`
     fn security_ctx(&self, _context: u32) -> Option<Arc<SecurityContext>> {
         None

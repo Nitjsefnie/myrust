@@ -295,19 +295,24 @@ impl Resolver<'_> {
 
     /// Evaluates `item`, whose subqueries are optimized first.
     pub fn eval_item<T>(&mut self, item: ItemId, f: impl FnOnce(&mut EvalContext) -> T) -> Result<T, Reported> {
-        if self.items[item].base.has(item::PROP_SUBQUERY) {
-            let mut queries = Vec::new();
-            self.items.walk(item, item::Walk::Postfix, &mut |items, id| {
-                if let item::ItemKind::Subselect(s) = &items[id].kind {
-                    queries.push(s.query);
-                }
-                false
-            });
-            queries
-                .into_iter()
-                .try_for_each(|query| self.optimize_expression(query))?;
-        }
+        self.optimize_subqueries(item)?;
         Ok(self.eval(f))
+    }
+
+    pub(crate) fn optimize_subqueries(&mut self, item: ItemId) -> Result<(), Reported> {
+        if !self.items[item].base.has(item::PROP_SUBQUERY) {
+            return Ok(());
+        }
+        let mut queries = Vec::new();
+        self.items.walk(item, item::Walk::Postfix, &mut |items, id| {
+            if let item::ItemKind::Subselect(s) = &items[id].kind {
+                queries.push(s.query);
+            }
+            false
+        });
+        queries
+            .into_iter()
+            .try_for_each(|query| self.optimize_expression(query))
     }
 
     /// Evaluates something while the plan is being made. Subqueries in it have to be optimized already.

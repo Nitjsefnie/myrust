@@ -1185,7 +1185,7 @@ impl FuncImpl for ItemXmlStrFunc {
         let may_evaluate = cx.may_evaluate_const(args[1]) || cx.items[args[1]].basic_const_item();
         if query.const_item() && may_evaluate {
             let mut text = Buf::new();
-            let found = cx.eval().val_str(args[1], &mut text)?;
+            let found = cx.eval_const(&[args[1]], |cx| cx.val_str(args[1], &mut text))?;
             cx.thd.check_error()?;
             if found.is_some() {
                 let query = Query::parse(cx.thd, cx.tables, text.as_bytes(), cs)?;

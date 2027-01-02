@@ -454,10 +454,10 @@ fn get_date_from_const(cx: &mut ResolveContext, date: ItemId, string: ItemId) ->
         return Ok(None);
     }
     let packed = if cx.base(string).data_type == FieldType::Time {
-        cx.eval().val_date_temporal(string)?
+        cx.eval_const(&[string], |cx| cx.val_date_temporal(string))?
     } else {
         let mut text = SqlString::default();
-        if cx.eval().val_str(string, &mut text)?.is_none() {
+        if cx.eval_const(&[string], |cx| cx.val_str(string, &mut text))?.is_none() {
             return Ok(None);
         }
         let to = cx.base(date).data_type;

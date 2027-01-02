@@ -99,7 +99,7 @@ pub(crate) fn convert_constant_item(
     let constant = &cx.items[*item];
     if !cx.may_evaluate_const(*item)
         || constant.base.data_type == field_type && constant.basic_const_item()
-        || cx.eval().is_null(*item)?
+        || cx.eval_const(&[*item], |cx| cx.is_null(*item))?
     {
         return Ok(false);
     }
@@ -133,51 +133,52 @@ fn stored_constant(
     mut row: Record,
     item: ItemId,
 ) -> Result<Option<Item>, Reported> {
-    let mut eval = cx.eval();
-    let how = Saving {
-        no_conversions: true,
-        ..Default::default()
-    };
-    let status = eval.save_in_field(item, field, Place::Row(&mut row), how);
-    eval.thd.check_error()?;
-    if !matches!(
-        status,
-        TypeConversionStatus::Ok | TypeConversionStatus::NoteTimeTruncated
-    ) {
-        return Ok(None);
-    }
-    let field_type = field.field_type();
-    if field_type == FieldType::Longlong && eval.stored_field_cmp_to_item(field, &row, item)? != Ordering::Equal {
-        return Ok(None);
-    }
-    let mut base = ItemBase::default();
-    let value = match field_type {
-        FieldType::Time => {
-            base.set_data_type_time(field.dec);
-            field.val_time(eval.thd, &row)?.map(CachedValue::Time)
+    cx.eval_const(&[item], |eval| {
+        let how = Saving {
+            no_conversions: true,
+            ..Default::default()
+        };
+        let status = eval.save_in_field(item, field, Place::Row(&mut row), how);
+        eval.thd.check_error()?;
+        if !matches!(
+            status,
+            TypeConversionStatus::Ok | TypeConversionStatus::NoteTimeTruncated
+        ) {
+            return Ok(None);
         }
-        FieldType::Date => {
-            base.set_data_type_date();
-            field.val_date(eval.thd, &row, 0)?.map(CachedValue::Date)
+        let field_type = field.field_type();
+        if field_type == FieldType::Longlong && eval.stored_field_cmp_to_item(field, &row, item)? != Ordering::Equal {
+            return Ok(None);
         }
-        FieldType::Datetime | FieldType::Timestamp => {
-            base.set_data_type_datetime(field.dec);
-            base.data_type = field_type;
-            field.val_datetime(eval.thd, &row, 0)?.map(CachedValue::Datetime)
+        let mut base = ItemBase::default();
+        let value = match field_type {
+            FieldType::Time => {
+                base.set_data_type_time(field.dec);
+                field.val_time(eval.thd, &row)?.map(CachedValue::Time)
+            }
+            FieldType::Date => {
+                base.set_data_type_date();
+                field.val_date(eval.thd, &row, 0)?.map(CachedValue::Date)
+            }
+            FieldType::Datetime | FieldType::Timestamp => {
+                base.set_data_type_datetime(field.dec);
+                base.data_type = field_type;
+                field.val_datetime(eval.thd, &row, 0)?.map(CachedValue::Datetime)
+            }
+            _ => {
+                let unsigned = field.is_unsigned();
+                base = Item::int(0, unsigned, 21).base;
+                base.data_type = field_type;
+                Some(CachedValue::Int(field.val_int(eval.thd, &row)?))
+            }
+        };
+        let mut new = Item::literal(base, value.unwrap_or(CachedValue::Null));
+        if let ItemKind::Literal(l) = &mut new.kind {
+            l.typed = matches!(field_type, FieldType::Time | FieldType::Date);
+            l.converted_from = (!l.typed && field_type != FieldType::Year).then_some(item);
         }
-        _ => {
-            let unsigned = field.is_unsigned();
-            base = Item::int(0, unsigned, 21).base;
-            base.data_type = field_type;
-            Some(CachedValue::Int(field.val_int(eval.thd, &row)?))
-        }
-    };
-    let mut new = Item::literal(base, value.unwrap_or(CachedValue::Null));
-    if let ItemKind::Literal(l) = &mut new.kind {
-        l.typed = matches!(field_type, FieldType::Time | FieldType::Date);
-        l.converted_from = (!l.typed && field_type != FieldType::Year).then_some(item);
-    }
-    Ok(Some(new))
+        Ok(Some(new))
+    })
 }
 
 /// `Item_bool_func2::convert_constant_arg`
@@ -697,12 +698,12 @@ impl FuncImpl for ItemFuncInterval {
             let mut bounds = Vec::with_capacity(args.len() - 1);
             for &arg in &args[1..] {
                 let decimal = self.use_decimal_comparison && exact(cx.result_type(arg));
-                let mut eval = cx.eval();
-                let bound = if decimal {
-                    eval.val_decimal(arg)?.map(Bound::Decimal)
-                } else {
-                    eval.val_real(arg)?.map(Bound::Real)
-                };
+                let bound = cx.eval_const(&[arg], |cx| {
+                    Ok(match decimal {
+                        true => cx.val_decimal(arg)?.map(Bound::Decimal),
+                        false => cx.val_real(arg)?.map(Bound::Real),
+                    })
+                })?;
                 bounds.extend(bound);
             }
             if bounds.len() == args.len() - 1 {
@@ -1759,7 +1760,8 @@ impl FuncImpl for ItemFuncIn {
                 _ => InVector::Real,
             });
             if !need_populate && !cx.view_context_analysis {
-                let filled = self.bisect.expect("just set").fill(&mut cx.eval(), args)?;
+                let bisect = self.bisect.expect("just set");
+                let filled = cx.eval_const(&args[1..], |cx| bisect.fill(cx, args))?;
                 self.filled = RefCell::new(Some(filled));
             }
             return Ok(());
@@ -1900,7 +1902,7 @@ impl FuncImpl for ItemFuncIsnull {
             me.used_tables = 0;
             self.cached_value = Some(false);
         } else if cx.may_evaluate_const(args[0]) {
-            self.cached_value = Some(cx.eval().is_null(args[0])?);
+            self.cached_value = Some(cx.eval_const(&[args[0]], |cx| cx.is_null(args[0]))?);
         }
         Ok(())
     }
@@ -2126,7 +2128,9 @@ impl FuncImpl for ItemFuncLike {
         self.escape_is_const = args.get(2).is_none_or(|&e| cx.base(e).const_item());
         self.escape.set(None);
         if self.escape_is_const && !cx.view_context_analysis {
-            let escape = self.eval_escape_clause(&mut cx.eval(), args)?;
+            let escape = cx.eval_const(args.get(2..).unwrap_or_default(), |cx| {
+                self.eval_escape_clause(cx, args)
+            })?;
             self.escape.set(Some(escape));
         }
         let field = cx.items.real_item(args[0]);
@@ -2136,7 +2140,10 @@ impl FuncImpl for ItemFuncLike {
                 && cx.may_evaluate_const(args[1])
             {
                 let mut text = SqlString::default();
-                if cx.eval().val_str(args[1], &mut text)?.is_none() {
+                if cx
+                    .eval_const(&[args[1]], |cx| cx.val_str(args[1], &mut text))?
+                    .is_none()
+                {
                     return Ok(());
                 }
                 let (candidate, length, open_ended) =

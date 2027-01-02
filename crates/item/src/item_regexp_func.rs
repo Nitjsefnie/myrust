@@ -265,7 +265,7 @@ impl FuncImpl for ItemFuncRegexp {
         }
         if let Some(&arg) = retopt.and_then(|r| args.get(r))
             && cx.may_evaluate_const(arg)
-            && !matches!(cx.eval().val_int(arg)?, None | Some(0 | 1))
+            && !matches!(cx.eval_const(&[arg], |cx| cx.val_int(arg))?, None | Some(0 | 1))
         {
             return Err(self.wrong_arguments(&mut cx.eval(), "regexp_instr: return_option must be 1 or 0."));
         }

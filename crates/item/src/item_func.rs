@@ -662,7 +662,7 @@ impl FuncImpl for ItemFuncNeg {
         numhybrid_resolve_type(self, cx, me, args)?;
         if me.result_type() == ItemResult::Int && cx.may_eval_const_item(args[0]) {
             // The negation of what is beyond the least integer is a decimal; the literal 9223372036854775808 has the least one.
-            let value = cx.eval().val_int(args[0])?.unwrap_or(0) as u64;
+            let value = cx.eval_const(&[args[0]], |cx| cx.val_int(args[0]))?.unwrap_or(0) as u64;
             let is_int_literal =
                 matches!(&cx.items[args[0]].kind, ItemKind::Literal(l) if matches!(l.value, CachedValue::Int(_)));
             if value > 1 << 63 || value == 1 << 63 && !is_int_literal {
@@ -1286,7 +1286,7 @@ impl FuncImpl for ItemFuncRound {
             ItemResult::Decimal => {
                 let mut scale = cx.base(args[0]).decimals;
                 let digits = if cx.may_eval_const_item(args[1]) {
-                    let digits = cx.eval().val_int(args[1])?.unwrap_or(0);
+                    let digits = cx.eval_const(&[args[1]], |cx| cx.val_int(args[1]))?.unwrap_or(0);
                     let most = DECIMAL_MAX_SCALE as i64;
                     if cx.base(args[1]).unsigned_flag && digits < 0 {
                         most

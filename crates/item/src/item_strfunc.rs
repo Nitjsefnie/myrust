@@ -50,7 +50,7 @@ impl ResolveContext<'_> {
             return Ok(None);
         }
         let unsigned = self.base(arg).unsigned_flag;
-        let value = self.eval().val_int(arg)?;
+        let value = self.eval_const(&[arg], |cx| cx.val_int(arg))?;
         Ok(Some(value.map(|v| wide(v, unsigned))))
     }
 

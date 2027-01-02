@@ -1613,7 +1613,10 @@ impl FuncImpl for ItemFuncJsonSchema {
             return Ok(None);
         }
         let mut schema = SqlString::default();
-        if cx.eval().val_str(args[0], &mut schema)?.is_none() {
+        if cx
+            .eval_const(&[args[0]], |cx| cx.val_str(args[0], &mut schema))?
+            .is_none()
+        {
             return Ok(Some(Item::null()));
         }
         let validator = Validator::new(schema.as_bytes(), &make_pattern);

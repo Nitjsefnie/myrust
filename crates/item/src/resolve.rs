@@ -108,9 +108,7 @@ impl ResolveContext<'_> {
 
     /// `may_evaluate_const`, while resolving.
     pub fn may_evaluate_const(&self, id: ItemId) -> bool {
-        // A subquery can only be run by the crate above.
-        let base = &self.items[id].base;
-        !self.view_context_analysis && base.const_item() && !base.has(PROP_SUBQUERY)
+        !self.view_context_analysis && self.items[id].base.const_item()
     }
 
     /// `const_item() && may_eval_const_item()`: a literal is looked at in a view that is being made, too.
@@ -188,16 +186,21 @@ impl ResolveContext<'_> {
         }
     }
 
-    /// `Item_row::fix_fields`. Whether a constant row holds a NULL is asked where it matters (`null_inside`).
+    /// `Item_row::fix_fields`. The values of a constant row are looked at for a NULL here; what that says is asked where it matters
+    /// (`null_inside`), but its warnings and errors belong here.
     fn fix_row(&mut self, id: ItemId) -> Result<(), Reported> {
         self.thd.check_stack_overrun(4 * STACK_MIN_SIZE)?;
         let mut nullable = false;
-        let mut types_assigned = true;
+        let (mut types_assigned, mut is_const) = (true, true);
         for (i, mut child) in self.items.children(id).into_iter().enumerate() {
             self.fix_fields(&mut child)?;
             self.items.set_child(id, i, child);
             nullable |= self.base(child).nullable;
             types_assigned &= self.base(child).data_type != FieldType::Invalid;
+            is_const &= self.base(child).const_item();
+            if is_const && !self.view_context_analysis && self.items.cols(child) == 1 {
+                self.eval_const(&[child], |cx| cx.is_null(child))?;
+            }
         }
         self.items.gather_used_tables(id);
         let base = &mut self.items[id].base;
@@ -266,7 +269,7 @@ impl ResolveContext<'_> {
         let mut text = SqlString::default();
         if !self.base(value).const_item()
             || !self.base(name).const_item()
-            || self.eval().val_str(name, &mut text)?.is_none()
+            || self.eval_const(&[name], |cx| cx.val_str(name, &mut text))?.is_none()
         {
             return Err(self.thd.my_error(errors::ER_RESERVED_SYNTAX, &["NAME_CONST".into()]));
         }
@@ -672,7 +675,7 @@ impl ResolveContext<'_> {
     fn convert_charset(&mut self, id: ItemId, to: &'static CharsetInfo) -> Result<ItemId, Reported> {
         let mut value = SqlString::default();
         let base = self.items[id].base.clone();
-        if self.eval().val_str(id, &mut value)?.is_none() {
+        if self.eval_const(&[id], |cx| cx.val_str(id, &mut value))?.is_none() {
             let mut null = Item::null();
             null.base.collation.set_collation(to);
             return Ok(self.items.add(null));

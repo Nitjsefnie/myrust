@@ -169,7 +169,7 @@ impl ResolveContext<'_> {
             return Ok(decimals);
         }
         let mut text = SqlString::default();
-        if self.eval().val_str(id, &mut text)?.is_none() {
+        if self.eval_const(&[id], |cx| cx.val_str(id, &mut text))?.is_none() {
             return Ok(decimals);
         }
         let mut t = MysqlTime::ZERO_DATETIME;
@@ -210,7 +210,7 @@ impl ResolveContext<'_> {
                 continue;
             }
             let mut value = SqlString::default();
-            let new = if self.eval().val_str(*arg, &mut value)?.is_none() {
+            let new = if self.eval_const(&[*arg], |cx| cx.val_str(*arg, &mut value))?.is_none() {
                 Item::null()
             } else {
                 let mut converted = SqlString::default();

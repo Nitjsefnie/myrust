@@ -52,6 +52,25 @@ impl NameResolver for Lex {
             table.covering_keys &= !short;
         }
     }
+    fn eval_with_subqueries(
+        &mut self,
+        thd: &mut Thd,
+        items: &mut Items,
+        tables: &mut OpenTables,
+        ids: &[ItemId],
+        f: &mut dyn FnMut(&mut EvalContext),
+    ) -> Result<(), Reported> {
+        let mut resolver = Resolver {
+            thd,
+            items,
+            tables,
+            lex: self,
+        };
+        ids.iter().try_for_each(|&id| resolver.optimize_subqueries(id))?;
+        resolver.eval(f);
+        Ok(())
+    }
+
     fn security_ctx(&self, context: u32) -> Option<Arc<SecurityContext>> {
         self[ContextId(context)].security_ctx.clone()
     }
