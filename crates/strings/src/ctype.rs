@@ -478,10 +478,11 @@ impl CharsetInfo {
         let src = if pads { &src[..self.lengthsp(src)] } else { src };
         let start = out.len();
         out.resize(start + self.strnxfrmlen(src.len().max(1) * self.mbmaxlen as usize), 0);
-        // One character can have two weights here.
+        // Only where spaces count is the key filled up to that many weights. One character can have two in German.
         let nweights = match self.coll {
             CollationHandler::German2Ci => 2 * src.len(),
-            _ => self.numchars(src),
+            _ if pads => self.numchars(src),
+            _ => src.len(),
         };
         let length = self.strnxfrm(&mut out[start..], nweights as u32, src, 0);
         out.truncate(start + length);

@@ -346,6 +346,7 @@ fn distinct_key(cx: &mut EvalContext, me: &ItemBase, value: &CachedValue, key: &
 pub struct ItemSumCount {
     pub distinct: bool,
     count: Cell<i64>,
+    key: RefCell<Vec<u8>>,
     /// Of DISTINCT: the rows seen.
     seen: RefCell<HashSet<Box<[u8]>>>,
     /// Of DISTINCT with constants only: whether none is NULL (`const_distinct`).
@@ -377,7 +378,9 @@ impl ItemSumCount {
             self.count.set(known as i64);
             return Ok(());
         }
-        let mut key = Vec::new();
+        // One buffer for all rows: only a key that is new gets memory of its own.
+        let mut key = self.key.take();
+        key.clear();
         let mut has_null = false;
         for &arg in args {
             let value = cx.val_native(arg)?;
@@ -385,9 +388,12 @@ impl ItemSumCount {
             has_null |= matches!(value, CachedValue::Null);
             distinct_key(cx, &cx.items[arg].base, &value, &mut key);
         }
-        if !has_null && self.seen.borrow_mut().insert(key.into()) {
+        let mut seen = self.seen.borrow_mut();
+        if !has_null && !seen.contains(&key[..]) {
+            seen.insert(key[..].into());
             self.count.set(self.count.get() + 1);
         }
+        self.key.replace(key);
         Ok(())
     }
 }
