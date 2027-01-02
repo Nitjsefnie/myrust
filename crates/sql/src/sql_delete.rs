@@ -211,6 +211,7 @@ impl SqlCmdDml for SqlCmdDelete {
             r.setup_base_ref_items(block);
             r.setup_order(block)?;
         }
+        r.setup_ftfuncs(block)?;
         r.lex[block].exclude_from_table_unique_test = true;
         let all = r.lex.query_tables.clone();
         for t in deleted {
@@ -280,6 +281,12 @@ impl SqlCmdDml for SqlCmdDelete {
             let _ = r.tables[table].file.extra(HaExtra::IgnoreDupKey);
         }
         mark_row_image(r.thd, &mut r.tables[table]);
+        // Where the rows are sorted first, MySQL searches only after that, when the condition has been asked already: it holds for every row.
+        // So the search is made for its errors alone.
+        r.init_ftfuncs(r.lex.current())?;
+        if plan.is_sorted {
+            r.close_ftfuncs(r.lex.current());
+        }
         let mut deleted_rows = 0;
         let done = for_each_row(r, table, &plan, plan.is_sorted, &mut |cx| {
             delete_current_row(cx, table, &mut deleted_rows)

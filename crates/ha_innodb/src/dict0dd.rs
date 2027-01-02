@@ -5,19 +5,26 @@
 //! Between the tables of the data dictionary and those of InnoDB.
 
 use crate::hton::is_array;
+use dd::cache::{Kind, Object, dictionary};
 use dd::{
     Column, ColumnHidden, EnumColumnTypes as T, EnumIndexAlgorithm, EnumIndexElementOrder, EnumIndexType,
-    EnumRowFormat, Index, IndexElement, Table,
+    EnumRowFormat, Index, IndexElement, Table, TableHidden,
+};
+use errors::{
+    ER_INNODB_FT_WRONG_DOCID_COLUMN, ER_INNODB_FT_WRONG_DOCID_INDEX, ER_WRONG_COLUMN_NAME, ER_WRONG_NAME_FOR_INDEX,
 };
 use handler::{MAX_DATETIME_WIDTH, MAX_TIME_WIDTH};
 use innodb::data0type::*;
 use innodb::db0err::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
+use innodb::fts0types::{fts_index_t, fts_parser_t};
 use innodb::univ::*;
 use mysys::my_decimal::{DECIMAL_MAX_PRECISION, my_decimal_length_to_precision};
+use session::{Reported, Severity, Thd};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use strings::find_by_id;
 
 /// `get_innobase_type_from_mysql_type`, and the length and precise type that go with it
 pub(crate) fn column_type(c: &Column) -> DbResult<dtype_t> {
@@ -88,8 +95,10 @@ pub(crate) fn column_type(c: &Column) -> DbResult<dtype_t> {
         _ => return Err(dberr_t::DB_UNSUPPORTED),
     };
     let flag = |on: bool, f| if on { f } else { 0 };
+    // `dd_set_fts_nullability`: what the dictionary says of the key of an auxiliary table is not how its records are made.
+    let is_nullable = c.is_nullable || c.se_private_data.get::<u32>("nullable") == Some(1);
     let mut prtype = mysql
-        | flag(!c.is_nullable, DATA_NOT_NULL)
+        | flag(!is_nullable, DATA_NOT_NULL)
         | flag(unsigned, DATA_UNSIGNED)
         | flag(binary, DATA_BINARY_TYPE)
         | flag(long, DATA_LONG_TRUE_VARCHAR)
@@ -128,18 +137,25 @@ pub(crate) fn dd_space_id(t: &Table) -> Option<space_id_t> {
     t.indexes.first()?.se_private_data.get("space_id")
 }
 
+/// The flags of a table that is not compressed
+pub(crate) fn table_flags_of(row_format: EnumRowFormat) -> u32 {
+    match row_format {
+        EnumRowFormat::Redundant => 0,
+        EnumRowFormat::Compact => DICT_TF_COMPACT,
+        _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
+    }
+}
+
 /// `dd_fill_dict_table`: the table as InnoDB works with it, from the dictionary's object with InnoDB's private data
 pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     let bad = dberr_t::DB_CORRUPTION;
-    let mut flags = match t.row_format {
-        EnumRowFormat::Redundant => 0,
-        EnumRowFormat::Compact => DICT_TF_COMPACT,
-        EnumRowFormat::Compressed => return Err(dberr_t::DB_UNSUPPORTED),
-        _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
-    };
+    if t.row_format == EnumRowFormat::Compressed {
+        return Err(dberr_t::DB_UNSUPPORTED);
+    }
+    let mut flags = table_flags_of(t.row_format);
     let space = dd_space_id(t).ok_or(bad)?;
     // `dd_tablespace_is_implicit`: a table that shares its tablespace names it in the dictionary.
-    if t.tablespace_id.0 != dd::INVALID_OBJECT_ID {
+    if is_shared(t) {
         flags |= 1 << DICT_TF_POS_SHARED_SPACE;
     }
     let mut def = dict_table_def {
@@ -151,10 +167,14 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         flags,
         flags2: match space {
             innodb::fsp0types::SRV_TMP_SPACE_ID => DICT_TF2_TEMPORARY,
-            _ if t.tablespace_id.0 != dd::INVALID_OBJECT_ID => 0,
+            _ if is_shared(t) => 0,
             _ => DICT_TF2_USE_FILE_PER_TABLE,
         },
-        stats_persistent: t.options.get::<i32>("stats_persistent").map(|v| v != 0),
+        // The statistics of auxiliary tables are not kept.
+        stats_persistent: match t.hidden {
+            TableHidden::HiddenSe => Some(false),
+            _ => t.options.get::<i32>("stats_persistent").map(|v| v != 0),
+        },
         stats_auto_recalc: t
             .options
             .get::<i32>("stats_auto_recalc")
@@ -163,7 +183,7 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         stats_sample_pages: t.options.get("stats_sample_pages").unwrap_or(0),
         ..Default::default()
     };
-    let mut dropped = Vec::new();
+    let (mut dropped, mut doc_col) = (Vec::new(), None);
     let mut sys_pos = [None; 3];
     // Where the columns of the dictionary went: number, and whether it is virtual
     let mut place = Vec::new();
@@ -189,6 +209,9 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
         }
         if c.is_auto_increment {
             def.autoinc_col = Some(def.cols.len());
+        }
+        if c.name == FTS_DOC_ID && !c.is_virtual && !col.is_instant_dropped() {
+            doc_col = Some(def.cols.len());
         }
         if c.is_virtual {
             place.push(Some((def.v_cols.len(), true)));
@@ -227,6 +250,8 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
             EnumIndexType::Multiple => 0,
             EnumIndexType::Fulltext => {
                 def.flags2 |= DICT_TF2_FTS;
+                def.fts_indexes
+                    .push(Arc::new(fill_fts_index(ix, &def, &place).ok_or(bad)?));
                 continue;
             }
             EnumIndexType::Spatial => DICT_SPATIAL,
@@ -274,6 +299,12 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     if specs.is_empty() {
         return Err(bad);
     }
+    if def.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 {
+        def.doc_col = doc_col;
+    } else if def.has_fts() {
+        // The last FULLTEXT index is gone.
+        def.state = Arc::new(def.state.renewed(None));
+    }
     if specs.iter().flat_map(|s| &s.key).any(|k| k.1) {
         def.vc_templ = VcTempl(Some(Arc::new(t.clone())));
     }
@@ -308,6 +339,31 @@ pub(crate) fn rtr_srs(t: &Table, ix: &dd::Index) -> Option<Arc<gis::SpatialRefer
         .map(Arc::new)
 }
 
+/// `dd_tablespace_is_implicit`, the other way round: a table that shares its tablespace names it in the dictionary, except an auxiliary one.
+pub(crate) fn is_shared(t: &Table) -> bool {
+    let named = |id: dd::TablespaceId| match dictionary().get(Kind::Tablespace, id.0) {
+        Ok(Some(Object::Tablespace(s))) => s.name != format!("{}/{}", t.schema_ref, t.name),
+        _ => false,
+    };
+    t.tablespace_id.0 != dd::INVALID_OBJECT_ID
+        || t.hidden == TableHidden::HiddenSe && t.indexes.first().is_some_and(|i| named(i.tablespace_id))
+}
+
+/// Of a FULLTEXT index the dictionary has the number and the columns; `place`: where the columns are in InnoDB's table.
+fn fill_fts_index(ix: &Index, def: &dict_table_def, place: &[Option<(usize, bool)>]) -> Option<fts_index_t> {
+    let keys = ix.elements.iter().filter(|e| !e.hidden);
+    let of = |e: &IndexElement| place.get(e.column_opx as usize).copied().flatten();
+    let cols: Vec<usize> = keys.map(|e| of(e).map(|(n, _)| n)).collect::<Option<_>>()?;
+    let charset = find_by_id(dtype_get_charset_coll(def.cols[*cols.first()?].typ.prtype))?;
+    Some(fts_index_t {
+        id: ix.se_private_data.get("id")?,
+        name: ix.name.clone(),
+        cols,
+        charset,
+        parser: ix.options.get_str("parser_name").map(|_| fts_parser_t::Ngram),
+    })
+}
+
 fn hidden_column(t: &mut Table, name: &str, len: u32, typ: T) -> u32 {
     let n = t.columns.len() as u32;
     t.columns.push(Column {
@@ -317,7 +373,6 @@ fn hidden_column(t: &mut Table, name: &str, len: u32, typ: T) -> u32 {
         hidden: ColumnHidden::HiddenSe,
         ordinal_position: n + 1,
         char_length: len as u64,
-        numeric_scale_null: false,
         collation_id: DATA_MYSQL_BINARY_CHARSET_COLL as u64,
         ..Default::default()
     });
@@ -334,11 +389,91 @@ fn hidden_element(ix: &mut Index, column: u32) {
     });
 }
 
+pub(crate) fn has_fulltext(t: &Table) -> bool {
+    t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext)
+}
+
+/// The column with this name, in any case of letters: `dd_find_column`
+fn find_doc_id(t: &Table) -> Option<usize> {
+    t.columns.iter().position(|c| c.name.eq_ignore_ascii_case(FTS_DOC_ID))
+}
+
+/// The part of `get_extra_columns_and_keys` that refuses a column or an index of the user's that has the name of the one that documents are
+/// found by, and is something else
+pub(crate) fn check_doc_id(thd: &mut Thd, t: &Table) -> Result<(), Reported> {
+    if !has_fulltext(t) {
+        return Ok(());
+    }
+    let doc_id = find_doc_id(t);
+    let index = (t.indexes.iter()).find(|i| !i.hidden && i.name.eq_ignore_ascii_case(FTS_DOC_ID_INDEX));
+    if let Some(i) = index {
+        // `dd_is_only_column`
+        let keys: Vec<_> = i
+            .elements
+            .iter()
+            .filter(|e| !e.hidden)
+            .map(|e| Some(e.column_opx as usize))
+            .collect();
+        if i.type_ != EnumIndexType::Unique || doc_id.is_none() || keys != [doc_id] {
+            let done = thd.my_error(ER_INNODB_FT_WRONG_DOCID_INDEX, &[(&i.name).into()]);
+            let text = " InnoDB: Index name FTS_DOC_ID_INDEX is reserved for UNIQUE INDEX(FTS_DOC_ID) for  FULLTEXT Document ID indexing.";
+            thd.push_warning_text(Severity::Warning, ER_WRONG_NAME_FOR_INDEX, text.into());
+            return Err(done);
+        }
+    }
+    if let Some(c) = doc_id.map(|n| &t.columns[n])
+        && (c.type_ != T::Longlong || c.is_nullable || c.name != FTS_DOC_ID)
+    {
+        let done = thd.my_error(ER_INNODB_FT_WRONG_DOCID_COLUMN, &[(&c.name).into()]);
+        let text = " InnoDB: Column name FTS_DOC_ID is reserved for FULLTEXT Document ID indexing.";
+        thd.push_warning_text(Severity::Warning, ER_WRONG_COLUMN_NAME, text.into());
+        return Err(done);
+    }
+    Ok(())
+}
+
+/// The column with the numbers of the documents and its index, where the user has made none
+fn add_doc_id(t: &mut Table) {
+    let column = find_doc_id(t).unwrap_or_else(|| {
+        let col = t.add_column();
+        col.hidden = ColumnHidden::HiddenSe;
+        col.name = FTS_DOC_ID.into();
+        col.type_ = T::Longlong;
+        col.is_nullable = false;
+        col.is_unsigned = true;
+        col.collation_id = 1;
+        t.columns.len() - 1
+    });
+    if t.indexes.iter().any(|i| i.name.eq_ignore_ascii_case(FTS_DOC_ID_INDEX)) {
+        return;
+    }
+    add_doc_id_index(t, column as u32);
+}
+
+fn add_doc_id_index(t: &mut Table, column: u32) {
+    let engine = t.engine.clone();
+    let index = t.add_index();
+    (index.name, index.engine) = (FTS_DOC_ID_INDEX.into(), engine);
+    index.hidden = true;
+    index.type_ = EnumIndexType::Unique;
+    index.algorithm = EnumIndexAlgorithm::Btree;
+    hidden_element(index, column);
+}
+
+/// `dd_add_fts_doc_id_index`: the same, hidden, for a table whose last FULLTEXT index goes. They stand behind all others.
+pub(crate) fn keep_doc_id(t: &mut Table) {
+    let column = hidden_column(t, FTS_DOC_ID, 8, T::Longlong);
+    add_doc_id_index(t, column);
+}
+
 /// `ha_innobase::get_extra_columns_and_keys`: the system columns, the clustered index of a table that has no key fit for it,
 /// and the fields that each index has beside those of its key
 pub fn get_extra_columns_and_keys(t: &mut Table) {
     if t.columns.iter().any(|c| c.name == "DB_TRX_ID") {
         return;
+    }
+    if has_fulltext(t) || crate::fts::has_hidden_doc_id(t) {
+        add_doc_id(t);
     }
     let has_key = t.indexes.first().is_some_and(|i| i.can_be_primary(&t.columns));
     if !has_key {
@@ -368,14 +503,15 @@ pub fn get_extra_columns_and_keys(t: &mut Table) {
     let mut have = whole(t, &t.indexes[0]);
     let mut add = vec![trx_id, roll_ptr];
     have.extend([trx_id, roll_ptr]);
-    let rest = (0..t.columns.len() as u32).filter(|c| !have.contains(c) && !t.columns[*c as usize].is_virtual);
+    let is_kept = |c: &Column| !c.is_se_hidden() && !c.is_virtual;
+    let rest = (0..t.columns.len() as u32).filter(|c| !have.contains(c) && is_kept(&t.columns[*c as usize]));
     add.extend(rest);
     add.into_iter().for_each(|c| hidden_element(&mut t.indexes[0], c));
     for i in 1..t.indexes.len() {
-        if t.indexes[i].type_ == EnumIndexType::Fulltext {
-            continue;
-        }
-        let have = whole(t, &t.indexes[i]);
+        let have: Vec<u32> = match t.indexes[i].type_ {
+            EnumIndexType::Fulltext => t.indexes[i].elements.iter().map(|e| e.column_opx).collect(),
+            _ => whole(t, &t.indexes[i]),
+        };
         for &c in key.iter().filter(|c| !have.contains(c)) {
             hidden_element(&mut t.indexes[i], c);
         }

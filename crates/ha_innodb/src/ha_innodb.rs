@@ -27,6 +27,10 @@ use innodb::dict0stats::*;
 use innodb::fil0fil::fil_space_acquire;
 use innodb::fsp0fsp::fsp_get_available_space_in_free_extents;
 use innodb::fsp0types::DICT_SPACE_ID;
+use innodb::fts0fts::*;
+use innodb::fts0opt::fts_optimize_table;
+use innodb::fts0que::*;
+use innodb::fts0sql::fts_read_doc_id;
 use innodb::gis0rtree::rtr_estimate_n_rows_in_range;
 use innodb::lob0lob::btr_copy_externally_stored_field;
 use innodb::lock0lock::*;
@@ -40,10 +44,12 @@ use innodb::row0sel::*;
 use innodb::row0upd::*;
 use innodb::srv0srv::*;
 use innodb::trx0trx::*;
-use session::{GLOBAL, KilledState, Severity, Sqlcom, Thd};
+use session::{GLOBAL, KilledState, Reported, Severity, Sqlcom, Thd};
+use std::any::Any;
 use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use strings::CharsetInfo;
 
 /// `mysql_row_templ_t`: a column of the server's row and where it is in a record
 #[derive(Clone, Copy)]
@@ -198,6 +204,7 @@ pub(crate) fn convert_error(e: dberr_t) -> HaError {
         DB_TOO_BIG_INDEX_COL => HaError::INDEX_COL_TOO_LONG,
         DB_NO_SAVEPOINT => HaError::NO_SAVEPOINT,
         DB_LOCK_TABLE_FULL => HaError::LOCK_TABLE_FULL,
+        DB_FTS_INVALID_DOCID => HaError::FTS_INVALID_DOCID,
         DB_FTS_EXCEED_RESULT_CACHE_LIMIT => HaError::FTS_EXCEED_RESULT_CACHE_LIMIT,
         DB_TOO_MANY_CONCURRENT_TRXS => HaError::TOO_MANY_CONCURRENT_TRXS,
         DB_UNSUPPORTED | DB_IO_NO_PUNCH_HOLE | DB_IO_NO_PUNCH_HOLE_FS | DB_IO_NO_PUNCH_HOLE_TABLESPACE => {
@@ -250,6 +257,9 @@ struct ToRecord<'a, 'c> {
     template: &'a [Column],
     defaults: &'a [u8],
     row_id: &'a mut [u8; DATA_ROW_ID_LEN],
+    /// Of a table with FULLTEXT indexes: the column with the number of the document, and that of the row
+    doc_col: Option<usize>,
+    fts_doc_id: u64,
     /// The columns of the index, and the condition on them
     cond: Option<&'a mut (dyn FnMut(&mut Thd, &Record) -> Result<IcpResult, session::Reported> + 'c)>,
     end_range: Option<(&'a EndRange, &'a Arc<TableShare>, &'a Key)>,
@@ -332,6 +342,10 @@ impl RowSink for ToRecord<'_, '_> {
             {
                 self.row_id.copy_from_slice(v);
             }
+        }
+        // `fts_get_doc_id_from_rec`
+        if let Some(pos) = self.doc_col.and_then(|c| index.get_col_pos(c, false, false)) {
+            self.fts_doc_id = rec_get_nth_field(p, rec, offsets, index, pos).map_or(0, fts_read_doc_id);
         }
         Ok(())
     }
@@ -580,13 +594,16 @@ impl HaInnobase {
     }
 
     fn fetch(&mut self, cx: &mut HaContext, buf: &mut Record, f: Fetch) -> DbResult<()> {
+        let active = cx.share.keys.get(cx.state.active_index as usize);
+        if active.is_some_and(|k| k.flags & HA_FULLTEXT != 0) {
+            return Err(dberr_t::DB_END_OF_INDEX);
+        }
         if !self.built {
             self.build_template(cx).map_err(|_| dberr_t::DB_ERROR)?;
         }
         let table = self.table.clone().ok_or(dberr_t::DB_ERROR)?;
         self.prebuilt.idx_cond = cx.index_cond.is_some();
-        let active = cx.state.active_index as usize;
-        let end_range = cx.state.end_range.as_ref().zip(cx.share.keys.get(active));
+        let end_range = cx.state.end_range.as_ref().zip(active);
         let timeout = cx.thd.variables.innodb_lock_wait_timeout;
         thd_to_trx(cx.thd);
         let mut own = cx.thd.slot::<innodb_session_t>().trx.take().expect("just made");
@@ -608,12 +625,15 @@ impl HaInnobase {
             template: &self.template,
             defaults: &cx.share.default_values.buf,
             row_id: &mut self.row_id,
+            doc_col: table.doc_col.filter(|_| table.has_fts_index()),
+            fts_doc_id: self.prebuilt.fts_doc_id,
             cond: cx.index_cond.as_deref_mut(),
             end_range: end_range.map(|(e, k)| (e, cx.share, k)),
             blob: Vec::new(),
         };
         let p = &mut self.prebuilt;
         let mut r = p.row_search_mvcc(&table, trx, f.mode, f.match_mode, f.direction, &mut sink);
+        p.fts_doc_id = sink.fts_doc_id;
         if r == Err(dberr_t::DB_DEADLOCK) {
             r = trx.rollback().and(r);
         }
@@ -688,7 +708,11 @@ impl HaInnobase {
 
     fn failed(&mut self, thd: &mut Thd, e: dberr_t) -> HaError {
         let flags = self.table.as_ref().map_or(0, |t| t.flags);
-        convert_error_code_to_mysql(e, flags, thd)
+        let error = convert_error_code_to_mysql(e, flags, thd);
+        if error == HaError::FTS_INVALID_DOCID {
+            thd.my_message(error.0 as u32, error.text().into());
+        }
+        error
     }
 
     /// The row in the form of InnoDB, column by column
@@ -898,6 +922,9 @@ fn innobase_next_autoinc(current: u64, need: u64, step: u64, offset: u64, max_va
 }
 
 const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
+    | HA_CAN_FULLTEXT
+    | HA_CAN_FULLTEXT_EXT
+    | HA_CAN_FULLTEXT_HINTS
     | HA_CAN_GEOMETRY
     | HA_CAN_INDEX_BLOBS
     | HA_CAN_SQL_HANDLER
@@ -914,6 +941,52 @@ const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
     | HA_SUPPORTS_DEFAULT_EXPRESSION
     | HA_SUPPORTS_GEOGRAPHIC_GEOMETRY_COLUMN
     | HA_BINLOG_ROW_CAPABLE;
+
+/// `NEW_FT_INFO`
+struct NewFtInfo(fts_result_t);
+
+impl NewFtInfo {
+    /// The next document by its rank, and after the last the first again: a subquery that is executed once more does not search once more.
+    fn next(&mut self) -> Option<u64> {
+        let r = &mut self.0;
+        let next = match r.current {
+            None => {
+                r.rankings_by_id.as_ref()?;
+                r.sort_on_rank();
+                0
+            }
+            Some(n) => n + 1,
+        };
+        r.current = Some(next).filter(|n| *n < r.rankings_by_rank.len());
+        self.at().map(|r| r.0)
+    }
+
+    fn at(&self) -> Option<(u64, f32)> {
+        self.0.rankings_by_rank.get(self.0.current?).copied()
+    }
+}
+
+impl FtInfo for NewFtInfo {
+    fn find_relevance(&mut self, doc_id: u64) -> f32 {
+        self.0.retrieve_ranking(doc_id)
+    }
+
+    fn get_relevance(&self) -> f32 {
+        self.at().map_or(0.0, |r| r.1)
+    }
+
+    fn get_docid(&self) -> u64 {
+        self.at().map_or(0, |r| r.0)
+    }
+
+    fn count_matches(&self) -> u64 {
+        self.0.rankings_by_id.as_ref().map_or(0, |r| r.len() as u64)
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
 
 impl Handler for HaInnobase {
     fn table_type(&self) -> &'static str {
@@ -1160,6 +1233,10 @@ impl Handler for HaInnobase {
         Ok(())
     }
 
+    fn end_bulk_insert(&mut self, cx: &mut HaContext) -> HaResult<()> {
+        crate::handler0alter::build_fulltext_indexes(cx.thd, self.table()?)
+    }
+
     fn rnd_init(&mut self, cx: &mut HaContext, _scan: bool) -> HaResult<()> {
         self.follow_intrinsic(cx)?;
         cx.state.active_index = u32::MAX;
@@ -1232,6 +1309,14 @@ impl Handler for HaInnobase {
 
     fn index_init(&mut self, cx: &mut HaContext, idx: u32, _sorted: bool) -> HaResult<()> {
         self.follow_intrinsic(cx)?;
+        if cx
+            .share
+            .keys
+            .get(idx as usize)
+            .is_some_and(|k| k.flags & HA_FULLTEXT != 0)
+        {
+            return Ok(());
+        }
         let index = self.key_map.get(idx as usize).filter(|i| **i != usize::MAX);
         let index = *index.ok_or(HaError::WRONG_INDEX)?;
         self.change_active_index(index);
@@ -1357,11 +1442,33 @@ impl Handler for HaInnobase {
             row_init(t, &table);
             Self::row_to_tuple(&self.columns, comp, r, t);
         }
+        let (mut changes_fts_column, mut changes_doc_col) = (false, false);
         for c in &self.columns {
             let v = self.ins.row.field(c.col);
             if v != self.old_row.field(c.col) {
                 let pos = c.clust_pos.expect("a stored column");
                 self.upd.update.push(pos, table.cols[c.col].typ, v);
+                changes_fts_column |= table.fts_indexes.iter().any(|i| i.cols.contains(&c.col));
+                changes_doc_col |= table.doc_col == Some(c.col);
+            }
+        }
+        if let Some(col) = table.doc_col.filter(|_| table.has_fts()) {
+            let given = self
+                .ins
+                .row
+                .field(col)
+                .map(fts_read_doc_id)
+                .filter(|_| !table.has_hidden_doc_id());
+            let next = fts_next_doc_id_of_update(&table, given, changes_fts_column, changes_doc_col);
+            if let Some(next) = next.map_err(|e| self.failed(cx.thd, e))? {
+                let pos = table
+                    .first_index()
+                    .get_col_pos(col, false, false)
+                    .ok_or(HaError::CRASHED)?;
+                self.upd
+                    .update
+                    .push(pos, table.cols[col].typ, Some(&next.to_be_bytes()));
+                self.upd.fts_next_doc_id = Some(next);
             }
         }
         if !self.v_columns.is_empty() {
@@ -1490,7 +1597,7 @@ impl Handler for HaInnobase {
             st.mean_rec_length = st.data_file_length.checked_div(st.records).unwrap_or(0) as u32;
             let rows = table.state.n_rows() as f64;
             let per_key = |(key, &i): (&Key, &usize)| {
-                if key.flags & HA_SPATIAL != 0 {
+                if key.flags & (HA_SPATIAL | HA_FULLTEXT) != 0 {
                     return vec![1.0; key.key_part.len()];
                 }
                 let n_diff = s.indexes.get(i).map(|i| &i.n_diff[..]).unwrap_or_default();
@@ -1531,7 +1638,110 @@ impl Handler for HaInnobase {
 
     /// `ha_innobase::optimize`: the table is made again.
     fn optimize(&mut self, _: &mut HaContext, _: u32) -> HaAdmin {
-        HaAdmin::TryAlter
+        if !GLOBAL.innodb_optimize_fulltext_only.get() {
+            return HaAdmin::TryAlter;
+        }
+        if let Some(table) = self.table.as_ref().filter(|t| t.has_fts()) {
+            crate::fts::fts_follow_params();
+            // As in C++ nobody hears of an error.
+            let _ = fts_sync(table, false, true);
+            let _ = fts_optimize_table(table);
+        }
+        HaAdmin::Ok
+    }
+
+    fn ft_init(&mut self, cx: &mut HaContext) -> HaResult<()> {
+        self.rnd_init(cx, false)
+    }
+
+    fn ft_init_ext_with_hints(
+        &mut self,
+        cx: &mut HaContext,
+        inx: u32,
+        key: &[u8],
+        cs: &'static CharsetInfo,
+        hints: &FtHints,
+    ) -> Result<Box<dyn FtInfo>, Reported> {
+        let mut query = key.to_vec();
+        if matches!(cs.csname, "utf32" | "utf16") {
+            let to_cs = strings::my_charset_utf8mb3_general_ci;
+            query.resize(key.len() * 3, 0);
+            let (len, _) = strings::my_convert(&mut query, to_cs, key, cs);
+            query.truncate(len);
+        }
+        let no_index = errors::ER_TABLE_HAS_NO_FT;
+        let Some(table) = self.table.clone() else {
+            return Err(cx.thd.my_error(no_index, &[]));
+        };
+        let index = match cx.share.keys.get(inx as usize) {
+            None if inx == NO_SUCH_KEY => table.fts_indexes.first(),
+            key => key.and_then(|k| table.fts_indexes.iter().find(|i| i.name.eq_ignore_ascii_case(&k.name))),
+        };
+        let Some(index) = index else {
+            return Err(cx.thd.my_error(no_index, &[]));
+        };
+        crate::fts::fts_follow_params();
+        let limit = (hints.flags & FT_NO_RANKING != 0)
+            .then_some(hints.limit)
+            .filter(|l| *l != HA_POS_ERROR);
+        let shared = cx.thd.shared.clone();
+        let is_killed = move || shared.killed() != KilledState::NotKilled;
+        match fts_query(&table, index, hints.flags, &query, limit, &is_killed) {
+            Ok(fts_result_t {
+                parse_error: Some(text),
+                ..
+            }) => Err(cx.thd.my_message(errors::ER_PARSE_ERROR, text.into())),
+            Ok(result) => Ok(Box::new(NewFtInfo(result))),
+            Err(e) => {
+                let e = convert_error_code_to_mysql(e, 0, cx.thd);
+                Err(cx.thd.my_error(e.0 as u32, &[]))
+            }
+        }
+    }
+
+    fn ft_read(&mut self, cx: &mut HaContext, ft: &mut dyn FtInfo, buf: &mut Record) -> HaResult<()> {
+        let ft = ft
+            .as_any_mut()
+            .downcast_mut::<NewFtInfo>()
+            .ok_or(HaError::INTERNAL_ERROR)?;
+        let table = self.table()?.clone();
+        let index = table.fts_doc_id_index().ok_or(HaError::CRASHED)?;
+        loop {
+            let Some(doc_id) = ft.next() else {
+                return Err(HaError::END_OF_FILE);
+            };
+            if cx.key_read {
+                self.prebuilt.fts_doc_id = doc_id;
+                // `innobase_fts_store_docid`
+                let field = cx.share.fields.iter().find(|f| f.field_name == FTS_DOC_ID);
+                if let Some(f) = field.filter(|f| cx.read_set.is_set(f.field_index.into())) {
+                    let at = f.offset as usize;
+                    buf.buf[at..at + 8].copy_from_slice(&doc_id.to_le_bytes());
+                }
+                return Ok(());
+            }
+            if self.prebuilt.index != index {
+                self.change_active_index(index);
+            }
+            let p = &mut self.prebuilt;
+            p.stop_tuple.reset(0);
+            p.search_tuple.reset(0);
+            p.search_tuple
+                .push(table.indexes[index].get_col(0).typ, Some(&doc_id.to_be_bytes()));
+            let f = Fetch {
+                mode: PAGE_CUR_GE,
+                match_mode: ROW_SEL_EXACT,
+                direction: ROW_SEL_FIRST,
+            };
+            match self.fetch(cx, buf, f) {
+                Err(dberr_t::DB_RECORD_NOT_FOUND) => {}
+                done => return done.map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE)),
+            }
+        }
+    }
+
+    fn ft_doc_id(&self) -> u64 {
+        self.prebuilt.fts_doc_id
     }
 
     /// `ha_innobase::check`

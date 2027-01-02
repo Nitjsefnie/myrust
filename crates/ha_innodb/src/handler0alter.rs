@@ -8,6 +8,7 @@
 use crate::create_info::{check_column_names, create_table_info_t};
 use crate::ddl;
 use crate::dict0dd::*;
+use crate::fts::*;
 use crate::ha_innodb::*;
 use crate::hton::*;
 use dd::{Column, ColumnHidden, DictionaryClient, EnumIndexType, Table as DdTable};
@@ -18,16 +19,21 @@ use innodb::data0data::dtuple_t;
 use innodb::data0type::dtype_is_string_type;
 use innodb::db0err::*;
 use innodb::ddl0ddl::ddl_build_index;
+use innodb::ddl0fts::ddl_build_fts_index;
 use innodb::dict0boot::*;
 use innodb::dict0crea::*;
+use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::*;
 use innodb::dict0persist::dict_persist_evict;
-use innodb::dict0stats::{dict_stats_update, dict_stats_update_before_ddl};
+use innodb::dict0stats::{dict_stats_forget_copied_rows, dict_stats_update, dict_stats_update_before_ddl};
 use innodb::fsp0types::DICT_SPACE_ID;
+use innodb::fts0fts::*;
+use innodb::fts0sql::*;
+use innodb::fts0types::*;
 use innodb::row0row::row_init;
 use innodb::srv0srv::*;
 use innodb::univ::*;
-use session::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES, Reported, Thd};
+use session::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES, Reported, Severity, Thd};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -41,6 +47,7 @@ const INNOBASE_ALTER_REBUILD: u64 = ADD_PK_INDEX
     | DROP_STORED_COLUMN
     | ADD_STORED_BASE_COLUMN
     | RECREATE_TABLE;
+const INNOBASE_ALTER_DATA: u64 = INNOBASE_ONLINE_CREATE | INNOBASE_ALTER_REBUILD;
 const INNOBASE_INPLACE_IGNORE: u64 = ALTER_COLUMN_DEFAULT
     | ALTER_RENAME
     | CHANGE_INDEX_OPTION
@@ -112,6 +119,10 @@ fn innobase_support_instant(info: &AlterInplaceInfo, table: &dict_table_t) -> In
     if flags & !INNOBASE_INSTANT_ALLOWED != 0 {
         return InstantType::Impossible;
     }
+    // `ok_to_rename_column`
+    if flags & !ALTER_COLUMN_NAME == 0 && renames_doc_id(info) {
+        return InstantType::Impossible;
+    }
     let virtual_only = ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN;
     if flags & !ALTER_COLUMN_NAME == 0 {
         return InstantType::NoChange;
@@ -122,11 +133,47 @@ fn innobase_support_instant(info: &AlterInplaceInfo, table: &dict_table_t) -> In
     let adds = flags & ADD_STORED_BASE_COLUMN != 0 && flags & DROP_VIRTUAL_COLUMN == 0;
     let drops = flags & DROP_STORED_COLUMN != 0 && check_v_col_in_order(info);
     // `support_instant_add_drop`
-    let may = !table.is_temporary() && table.space != DICT_SPACE_ID;
+    let may = !table.is_temporary() && table.space != DICT_SPACE_ID && !table.has_hidden_doc_id();
     if (adds || drops) && may {
         return InstantType::AddDropColumn;
     }
     InstantType::Impossible
+}
+
+fn is_doc_id(name: &str) -> bool {
+    name.eq_ignore_ascii_case(FTS_DOC_ID)
+}
+
+fn has_fulltext_key(share: &TableShare) -> bool {
+    share.keys.iter().any(|k| k.flags & HA_FULLTEXT != 0)
+}
+
+/// Whether the column with the numbers of documents gets another name while a FULLTEXT index needs it
+fn renames_doc_id(info: &AlterInplaceInfo) -> bool {
+    let of = |f: &CreateField| f.field.map(|n| &info.old_share.fields[n as usize].field_name);
+    let renamed = |f: &CreateField| of(f).is_some_and(|old| is_doc_id(old) && !is_doc_id(&f.field_name));
+    has_fulltext_key(&info.new_share) && info.create_list.iter().any(renamed)
+}
+
+/// Whether the table has to be made again, to give every row the number of its document
+fn adds_doc_id(new: &DdTable, old: &dict_table_t) -> bool {
+    let has = |t: &DdTable| t.columns.iter().any(|c| c.name == FTS_DOC_ID);
+    has_fulltext(new) && !has(new) && !old.has_hidden_doc_id()
+}
+
+/// The part of `check_if_supported_inplace_alter` about the columns and indexes that FULLTEXT indexes need: why it is not possible
+fn fts_refusal(info: &AlterInplaceInfo, old: &DdTable) -> Option<u32> {
+    let drops_index = || {
+        let mut gone = info.old_share.keys.iter().enumerate();
+        gone.any(|(i, k)| k.name.eq_ignore_ascii_case(FTS_DOC_ID_INDEX) && !info.indexes.contains(&Some(i)))
+    };
+    let drops_column = || {
+        info.dropped_columns
+            .iter()
+            .any(|&c| is_doc_id(&old.columns[c as usize].name))
+    };
+    (drops_index() || drops_column() || renames_doc_id(info))
+        .then_some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_CHANGE_FTS)
 }
 
 /// Whether the clustered index has no record: `btr_is_index_empty`
@@ -244,10 +291,8 @@ pub fn check_if_supported_inplace_alter(
     if table.is_temporary() {
         return NotSupported;
     }
-    // A copy has no column for the numbers of documents once the last FULLTEXT index is gone; with one it is refused.
-    if table.flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_HAS_DOC_ID) != 0 {
-        info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FTS);
-        return NotSupported;
+    if check_doc_id(thd, new).is_err() {
+        return Error;
     }
     let flags = info.handler_flags;
     if flags & !(INNOBASE_INPLACE_IGNORE | INNOBASE_ALTER_NOREBUILD | INNOBASE_ALTER_REBUILD) != 0 {
@@ -287,6 +332,15 @@ pub fn check_if_supported_inplace_alter(
     {
         return unless(info, ER_UNSUPPORTED_ALTER_INPLACE_ON_VIRTUAL_COLUMN);
     }
+    let new_fulltext = info.new_share.keys.iter().zip(&info.indexes);
+    let adds_fulltext = new_fulltext
+        .filter(|(k, from)| from.is_none() && k.flags & HA_FULLTEXT != 0)
+        .count()
+        > 0;
+    if adds_fulltext && flags & virtual_columns != 0 && !table.has_hidden_doc_id() {
+        return unless(info, ER_UNSUPPORTED_ALTER_INPLACE_ON_VIRTUAL_COLUMN);
+    }
+    let fulltext = has_fulltext(new);
     // The key parts that are new columns
     let mut online = true;
     for e in new.indexes.iter().flat_map(|i| &i.elements) {
@@ -297,6 +351,9 @@ pub fn check_if_supported_inplace_alter(
         else {
             continue;
         };
+        if table.has_fts() && fulltext && is_doc_id(&c.field_name) {
+            return unless(info, ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_HIDDEN_FTS);
+        }
         if new.columns[e.column_opx as usize].is_auto_increment {
             info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_AUTOINC);
             online = false;
@@ -313,10 +370,30 @@ pub fn check_if_supported_inplace_alter(
             online = false;
         }
     }
-    info.rebuilds = innobase_need_rebuild(info);
-    let keeps_spatial = || new.indexes.iter().any(|i| i.type_ == EnumIndexType::Spatial);
-    if flags & ADD_SPATIAL_INDEX != 0 || online && (flags & ADD_PK_INDEX != 0 || info.rebuilds) && keeps_spatial() {
+    if flags & ADD_SPATIAL_INDEX != 0 {
         info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_GIS);
+        online = false;
+    }
+    if table.has_fts()
+        && fulltext
+        && let Some(reason) = fts_refusal(info, old)
+    {
+        return unless(info, reason);
+    }
+    let rebuilds = innobase_need_rebuild(info);
+    info.rebuilds = rebuilds || adds_doc_id(new, &table);
+    let spatial = new.indexes.iter().any(|i| i.type_ == EnumIndexType::Spatial);
+    if online && (flags & ADD_PK_INDEX != 0 || rebuilds) && (fulltext || spatial) {
+        if table.has_fts() {
+            return unless(info, ER_INNODB_FT_LIMIT);
+        }
+        info.unsupported_reason = Some(match spatial {
+            true => ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_GIS,
+            false => ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FTS,
+        });
+        online = false;
+    } else if online && adds_fulltext {
+        info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FTS);
         online = false;
     }
     if flags & ADD_FOREIGN_KEY != 0 && check_parent_keys(thd, old, new).is_err() {
@@ -333,6 +410,9 @@ pub fn check_if_supported_inplace_alter(
 /// object, and the columns that only the engine sees.
 fn copy_private(old: &DdTable, new: &mut DdTable, info: &AlterInplaceInfo) {
     get_extra_columns_and_keys(new);
+    if has_hidden_doc_id(old) && !new.columns.iter().any(|c| is_doc_id(&c.name)) {
+        keep_doc_id(new);
+    }
     let n = info.create_list.len();
     for (c, to) in new.columns.iter_mut().enumerate() {
         let from = if c < n {
@@ -522,7 +602,7 @@ fn instant_add_drop(
     Ok(())
 }
 
-/// Makes the new indexes and fills them.
+/// Makes the new indexes and fills them, but for a FULLTEXT index.
 fn add_indexes(
     thd: &mut Thd,
     table: &dict_table_t,
@@ -545,27 +625,121 @@ fn add_indexes(
             EnumIndexType::Spatial => DICT_SPATIAL,
             _ => 0,
         };
-        let root = dict_create_index_tree(table.space, typ, id, table.is_comp()).map_err(failed)?;
-        ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
+        let root = match is_fulltext(&new.indexes[i]) {
+            true => FIL_NULL,
+            false => {
+                let root = dict_create_index_tree(table.space, typ, id, table.is_comp()).map_err(failed)?;
+                ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
+                root
+            }
+        };
         let p = &mut new.indexes[i].se_private_data;
-        p.set("id", id);
-        p.set("space_id", table.space);
-        p.set("table_id", table.id);
-        p.set("root", root);
-        p.set("trx_id", trx_id);
+        set_index_data(p, id, table.space, table.id, root, trx_id);
     }
     let def = dd_fill_dict_table(new).map_err(failed)?;
     let shared = thd.shared.clone();
     let is_killed = move || shared.killed() != session::KilledState::NotKilled;
-    for i in added {
+    let only_fulltext = added.iter().all(|&i| is_fulltext(&new.indexes[i]));
+    for i in added.into_iter().filter(|&i| !is_fulltext(&new.indexes[i])) {
         let n = def.indexes.iter().position(|d| d.name == new.indexes[i].name);
         let n = n.ok_or(failed(dberr_t::DB_CORRUPTION))?;
         let built = crate::vcol::with_sql_mode(thd, || ddl_build_index(&def, n, trx_id, &is_killed));
         built.map_err(|(e, entry)| (e, entry.map(|t| (t, i))))?;
     }
     innodb::log0log::log_sys().flush_to_disk();
-    // `alter_stats_norebuild`
-    let _ = dict_stats_update(&Arc::new(def));
+    // `alter_stats_norebuild`: a FULLTEXT index has no statistics.
+    if !only_fulltext {
+        let _ = dict_stats_update(&Arc::new(def));
+    }
+    Ok(())
+}
+
+fn is_fulltext(i: &dd::Index) -> bool {
+    i.type_ == EnumIndexType::Fulltext
+}
+
+/// The tables of the new FULLTEXT index and, if it is the first, those that all share, and the words of all rows. Returns what the table
+/// has in memory of its documents from now on.
+fn add_fulltext_index(
+    thd: &mut Thd,
+    table: &dict_table_t,
+    old: &DdTable,
+    new: &DdTable,
+    index: usize,
+) -> HaResult<Arc<fts_t>> {
+    let shared = is_shared(old).then(|| (table.space, old.indexes[0].tablespace_id));
+    let (mut aux, is_first) = (Aux::new(), !has_common_tables(old));
+    fts_create_index_tables(thd, new, &new.indexes[index], shared, &mut aux)?;
+    if is_first {
+        fts_create_common_tables(thd, new, shared, &mut aux)?;
+    } else {
+        // What is in the cache is in the rows, too, and comes only once into the new index.
+        fts_sync(table, false, true).map_err(convert_error)?;
+    }
+    let fts = match is_first {
+        true => Arc::new(fts_t::default()),
+        false => table.fts().map_err(convert_error)?.clone(),
+    };
+    // The definition that is made now finds it there.
+    dict_sys().set_fts(table.id, fts.clone());
+    let def = dd_fill_dict_table(new).map_err(convert_error)?;
+    if is_first {
+        fts_init_new(thd, &def, aux)?;
+    } else {
+        fts_add_aux(&def, aux)?;
+        fts_load_stopword(&def, &stopword_choice(thd)).map_err(convert_error)?;
+    }
+    let id = new.indexes[index].se_private_data.get::<index_id_t>("id");
+    let index = def
+        .fts_indexes
+        .iter()
+        .find(|i| Some(i.id) == id)
+        .ok_or(HaError::CRASHED)?;
+    build_fulltext_index(thd, &def, index)?;
+    Ok(fts)
+}
+
+/// Puts the words of all rows into the tables of the index, which are empty.
+fn build_fulltext_index(thd: &mut Thd, def: &dict_table_t, index: &fts_index_t) -> HaResult<()> {
+    let shared = thd.shared.clone();
+    let is_killed = move || shared.killed() != session::KilledState::NotKilled;
+    let build = || {
+        let suffix = |n| fts_open_aux(def, &fts_index_suffix(index.id, n));
+        let tables = (0..FTS_NUM_AUX_INDEX).map(suffix).collect::<DbResult<Vec<_>>>()?;
+        let stopwords = def.fts()?.lock.lock().stopword_info.clone();
+        let most = ddl_build_fts_index(def, index, &tables, &stopwords, &is_killed)?;
+        match most {
+            0 => Ok(()),
+            _ => fts_update_next_doc_id(def, most.max(def.next_doc_id().saturating_sub(1))),
+        }
+    };
+    build().map_err(|e| convert_error_code_to_mysql(e, def.flags, thd))
+}
+
+/// The end of an in-place rebuild, which has copied the rows
+pub(crate) fn build_fulltext_indexes(thd: &mut Thd, table: &dict_table_t) -> HaResult<()> {
+    if table.has_fts() && table.fts().map_err(convert_error)?.is_rebuild.swap(false, Relaxed) {
+        for index in &table.fts_indexes {
+            build_fulltext_index(thd, table, index)?;
+        }
+        dict_stats_forget_copied_rows(table);
+    }
+    Ok(())
+}
+
+/// `fts_drop_index` for the indexes that the new table has no more
+fn drop_fulltext_indexes(thd: &mut Thd, table: &dict_table_t, old: &DdTable, new: &DdTable) -> HaResult<()> {
+    let id = |i: &dd::Index| i.se_private_data.get::<index_id_t>("id");
+    let kept: Vec<_> = new.indexes.iter().map(id).collect();
+    if has_fulltext(old) && !has_fulltext(new) && !has_hidden_doc_id(old) {
+        return fts_drop_tables(thd, old, "");
+    }
+    for i in old.indexes.iter().filter(|i| is_fulltext(i) && !kept.contains(&id(i))) {
+        fts_drop_tables(thd, old, &format!("{:016x}_", id(i).unwrap_or(0)))?;
+    }
+    if has_fulltext(old) && !has_fulltext(new) {
+        fts_empty_common_tables(table).map_err(convert_error)?;
+    }
     Ok(())
 }
 
@@ -580,6 +754,26 @@ fn report_duplicate(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable, entry
         store_entry_field(f, &mut table.record[0], entry, n);
     }
     table.print_keydup_error(thd, key, None)
+}
+
+/// `innobase_fts_check_doc_id_col`, and the warning that a column will be added
+fn check_doc_id_col(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable) -> HaResult<()> {
+    if let Some(f) = info.new_share.fields.iter().find(|f| is_doc_id(&f.field_name)) {
+        let is_number = f.field_type() == FieldType::Longlong && !f.is_nullable() && f.is_unsigned();
+        let error = match (f.field_name == FTS_DOC_ID, is_number && !f.is_virtual_gcol()) {
+            (false, _) => ER_WRONG_COLUMN_NAME,
+            (true, false) => ER_INNODB_FT_WRONG_DOCID_COLUMN,
+            (true, true) => return Ok(()),
+        };
+        let _ = thd.my_error(error, &[(&f.field_name).into()]);
+        return Err(HaError::GENERIC);
+    }
+    let old: Option<&DdTable> = info.old_share.dd_table.as_ref().and_then(|d| d.downcast_ref());
+    if !has_hidden_doc_id(new) && old.is_some_and(|old| !has_hidden_doc_id(old)) {
+        let text = b"InnoDB rebuilding table to add column FTS_DOC_ID".to_vec();
+        thd.push_warning_text(Severity::Warning, HaError::WRONG_INDEX.0 as u32, text);
+    }
+    Ok(())
 }
 
 /// The part of `prepare_inplace_alter_table_impl` about the options
@@ -607,6 +801,16 @@ pub fn prepare_inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, new: 
     }
     if info.rebuilds || adds_column {
         create_table_info_t::new(thd, info.create_info, true).warn_of_wrong_compression();
+    }
+    let only_options = info.handler_flags & INNOBASE_ALTER_DATA == CHANGE_CREATE_OPTION && !info.rebuilds;
+    if info.any(INNOBASE_ALTER_DATA) && !only_options && has_fulltext(new) {
+        check_doc_id_col(thd, info, new)?;
+    }
+    let all = info.new_share.keys.iter().zip(&info.indexes);
+    let added = all.filter(|(k, from)| k.flags & HA_FULLTEXT != 0 && (info.rebuilds || from.is_none()));
+    if added.count() > 1 {
+        let _ = thd.my_error(ER_INNODB_FT_LIMIT, &[]);
+        return Err(HaError::GENERIC);
     }
     Ok(())
 }
@@ -648,17 +852,28 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
         }
         return Err(convert_error_code_to_mysql(e, flags, thd));
     }
+    let fulltext = pairs
+        .iter()
+        .find(|(to, from)| from.is_none() && is_fulltext(&new.indexes[*to]));
+    let fts = match fulltext {
+        Some((i, _)) => Some(add_fulltext_index(thd, &table, old, new, *i)?),
+        None => None,
+    };
+    drop_fulltext_indexes(thd, &table, old, new)?;
     // What is dropped goes when the dictionary has forgotten it.
     for (i, ix) in old.indexes.iter().enumerate() {
         if !pairs.iter().any(|(_, from)| *from == Some(i)) {
             let p = &ix.se_private_data;
-            let (Some(root), Some(id)) = (p.get("root"), p.get("id")) else {
+            let (Some(root), Some(id)) = (p.get("root").filter(|r| *r != FIL_NULL), p.get("id")) else {
                 continue;
             };
             ddl::drop_tree_log(thd, table.space, root, id);
         }
     }
     dict_persist_evict(table.id);
+    if let Some(fts) = fts {
+        dict_sys().set_fts(table.id, fts);
+    }
     ddl::write_remove_cache_log(thd, table.id);
     Ok(())
 }

@@ -563,7 +563,7 @@ impl<'a> create_table_info_t<'a> {
         if is_temp {
             return Err(self.thd.my_error(ER_INNODB_NO_FT_TEMP_TABLE, &[]));
         }
-        let named = |i: &&dd::Index| i.name.eq_ignore_ascii_case(FTS_DOC_ID_INDEX);
+        let named = |i: &&dd::Index| !i.hidden && i.name.eq_ignore_ascii_case(FTS_DOC_ID_INDEX);
         let is_bad = |i: &&dd::Index| {
             let first = i.elements.iter().find(|e| !e.hidden);
             let on_doc_id = first.is_some_and(|e| {

@@ -7,7 +7,7 @@ use crate::ha_innopart::{file_name, leaf_partitions, open_leaf, partition_suffix
 use crate::hton::*;
 use auth::check_global_access;
 use dd::cache::Object;
-use dd::{DictionaryClient, Kind, Table as DdTable};
+use dd::{ColumnHidden, DictionaryClient, Kind, Table as DdTable};
 use innodb::db0err::DbResult;
 use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::*;
@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 pub fn init() {
+    crate::fts::i_s_init();
     let tables: [(&str, fn(&mut Thd) -> Result<Vec<Row>, Reported>); 14] = [
         ("INNODB_TRX", |thd| {
             allowed(thd).map(|()| crate::srv0srv::innodb_trx_rows())
@@ -178,6 +179,21 @@ fn innodb_indexes(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
             ];
             rows.push((i.id, row));
         }
+        for i in &t.fts_indexes {
+            // `DICT_FTS`, `DICT_INDEX_MERGE_THRESHOLD_DEFAULT`. There is no tree.
+            let (fields, root) = (n(i.cols.len() as u64), Value::Int(-1));
+            let row = vec![
+                n(i.id),
+                text(&i.name),
+                n(t.id),
+                n(32u32),
+                fields,
+                root,
+                n(t.space),
+                n(50u32),
+            ];
+            rows.push((i.id, row));
+        }
     }
     // The dictionary numbers them in the same order.
     rows.sort_by_key(|(id, _)| *id);
@@ -210,7 +226,10 @@ fn innodb_columns(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
                 v += 1;
                 (&t.v_cols[v - 1], v_col_pos(v - 1, places[v - 1]))
             };
-            if !c.is_visible {
+            let is_hidden = |d: &dd::Column| {
+                d.name == *c.name && matches!(d.hidden, ColumnHidden::HiddenSe | ColumnHidden::HiddenSql)
+            };
+            if !c.is_visible || d.columns.iter().any(is_hidden) {
                 continue;
             }
             let default = match &c.instant_default {

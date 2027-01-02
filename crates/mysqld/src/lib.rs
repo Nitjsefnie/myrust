@@ -314,6 +314,10 @@ fn start_and_serve(
     if GLOBAL.report_port.get() == 0 {
         GLOBAL.report_port.set(GLOBAL.port.get());
     }
+    // `ft_init_stopwords`
+    if GLOBAL.ft_stopword_file.get().is_none() {
+        set_text(&GLOBAL.ft_stopword_file, "(built-in)");
+    }
     let pid_file = create_pid_file();
     check_remaining(words).and(pid_file).map_err(abort)?;
     let no_acl = OPT.skip_grant_tables.get();

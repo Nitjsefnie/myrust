@@ -64,6 +64,16 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
         let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
         let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, false);
         without_engine_data(&mut new);
+        // The engine keeps the columns and indexes that it has added, but for columns that are gone (`dd_clear_instant_table`).
+        let is_there = |c: &&dd::Column| !c.se_private_data.exists("version_dropped");
+        new.columns = def.columns.iter().filter(is_there).cloned().collect();
+        new.columns
+            .iter_mut()
+            .for_each(|c| c.se_private_data = Default::default());
+        new.indexes = def.indexes.clone();
+        for index in &mut new.indexes {
+            (index.se_private_data, index.tablespace_id) = Default::default();
+        }
         // It stays where it is, whatever `innodb_file_per_table` says by now.
         (new.id, new.tablespace_id) = (def.id, def.tablespace_id);
         for (to, from) in new.partitions.iter_mut().zip(&def.partitions) {

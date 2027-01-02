@@ -499,6 +499,9 @@ fn rows_and_log_agree_after_a_kill() {
                     format!("CREATE TABLE mysql.d{round}_{i} (a INT)"),
                     format!("CREATE PROCEDURE mysql.p{round}_{i}() SELECT 1"),
                     format!("DROP PROCEDURE mysql.p{round}_{i}"),
+                    format!("CREATE TABLE mysql.f{round}_{i} (a TEXT, FULLTEXT (a))"),
+                    format!("ALTER TABLE mysql.f{round}_{i} ADD FULLTEXT b (a)"),
+                    format!("DROP TABLE mysql.f{round}_{i}"),
                 ];
                 statements.iter().all(|sql| client.run(sql).starts_with("OK"))
             };
@@ -534,6 +537,14 @@ fn rows_and_log_agree_after_a_kill() {
         let kept = count(" PROCEDURE `mysql`.`p") - count("DROP PROCEDURE mysql.p");
         let routines = "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = 'mysql'";
         assert_eq!(client.run(routines), format!("('{kept}')"));
+        // Five auxiliary tables of each table, and six of each of its FULLTEXT indexes
+        let dropped = count("DROP TABLE `mysql`.`f");
+        let (kept, altered) = (
+            count("CREATE TABLE mysql.f") - dropped,
+            count("ALTER TABLE mysql.f") - dropped,
+        );
+        let auxiliary = "SELECT COUNT(*) FROM information_schema.innodb_tables WHERE name LIKE 'mysql/fts\\_%'";
+        assert_eq!(client.run(auxiliary), format!("('{}')", 11 * kept + 6 * altered));
         let executed = client.run("SELECT @@GLOBAL.gtid_executed");
         assert!(
             executed.contains(":1-") && executed.matches(':').count() == 1,
@@ -594,6 +605,32 @@ fn tablespaces_outlast_a_kill() {
     assert!(!other.join("b.ibd").exists() && !server.base.join("data/a.ibd").exists());
     drop(server);
     std::fs::remove_dir(&other).unwrap();
+}
+
+/// The binary log brings a commit back after a kill, but not what it did to the documents of a FULLTEXT index.
+#[test]
+fn deleted_documents_outlast_a_kill() {
+    let mut server = Server::start("documents");
+    let socket = server.base.join("s");
+    let mut client = Client::connect(&socket, "root");
+    for sql in [
+        "CREATE TABLE mysql.a (FTS_DOC_ID BIGINT UNSIGNED NOT NULL PRIMARY KEY, b TEXT, FULLTEXT (b))",
+        "INSERT INTO mysql.a VALUES (1, 'one word'), (2, 'other word')",
+        "SET GLOBAL innodb_optimize_fulltext_only = 1",
+    ] {
+        assert!(client.run(sql).starts_with("OK"), "{sql}");
+    }
+    // The documents go to the auxiliary tables.
+    client.run("OPTIMIZE TABLE mysql.a");
+    client.run("DELETE FROM mysql.a WHERE FTS_DOC_ID = 1");
+    let mut child = server.child.take().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let _ = std::fs::remove_file(&socket);
+    server.child = Some(server.command().spawn().unwrap());
+    let mut client = Client::connect(&socket, "root");
+    let sql = "SELECT COUNT(*) FROM mysql.a WHERE MATCH (b) AGAINST ('word')";
+    assert_eq!(client.run(sql), "('1')");
 }
 
 /// Two servers on one directory would write over each other. The second one changes nothing and waits.

@@ -9,6 +9,7 @@ use crate::create_info::{
 };
 use crate::ddl;
 use crate::dict0dd::*;
+use crate::fts::*;
 use crate::ha_innodb::*;
 use crate::ha_innopart::{HaInnopart, leaf_partitions, open_table_or_partition, space_name, two_tables};
 use crate::handler0alter;
@@ -33,6 +34,7 @@ use innodb::dict0stats::*;
 use innodb::fil0fil::*;
 use innodb::fsp0fsp::*;
 use innodb::fsp0types::*;
+use innodb::fts0fts::fts_create;
 use innodb::lock0lock::*;
 use innodb::os0file::{ib_log, os_is_o_direct_supported, srv_unix_file_flush_method_set, srv_unix_flush_t};
 use innodb::row0mysql::{MODIFICATIONS_NOT_ALLOWED_MSG_FORCE_RECOVERY, row_rollback_on_timeout};
@@ -96,6 +98,7 @@ pub fn innodb_init_params() -> srv_config_t {
         sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
         Ok(())
     });
+    fts_init_params();
     let var = find_definition("innodb_flush_method");
     if var.is_some_and(|v| v.state().source == VariableSource::Compiled) && os_is_o_direct_supported(&cfg.datadir) {
         GLOBAL.innodb_flush_method.set(srv_unix_flush_t::O_DIRECT as u64);
@@ -234,6 +237,9 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
         };
         open_tablespace(d.space, &path, space)?;
     }
+    if d.has_fts_index() || d.has_hidden_doc_id() {
+        fts_create(&d);
+    }
     dict_sys().add(d);
     dict_sys().get(t.se_private_id).ok_or(dberr_t::DB_TABLE_NOT_FOUND)
 }
@@ -330,6 +336,15 @@ impl InnobaseHton {
         dict_sys().set_loader(Some(Box::new(move |id| {
             found(id).map(|t| open_table_or_partition(&t, id)).transpose()
         })));
+        dict_sys().set_name_loader(Some(Box::new(|name| {
+            let (schema, table) = name.split_once('/').ok_or(dberr_t::DB_TABLE_NOT_FOUND)?;
+            let found = dictionary()
+                .table_by_name(schema, table)
+                .map_err(|_| dberr_t::DB_ERROR)?;
+            // Another engine may have a table of stopwords.
+            let own = found.filter(|t| t.engine == ENGINE_NAME && t.partitions.is_empty());
+            own.map(|t| open_dict_table(&t)).transpose()
+        })));
         let keep = |srv: &mut srv_t, trx: trx_t, table_id| {
             let name = find(table_id).map_or(format!("number {table_id}"), |t| format!("{}.{}", t.schema_ref, t.name));
             let text = format!(
@@ -395,6 +410,7 @@ impl InnobaseHton {
         if unsupported {
             return Err(HaError::UNSUPPORTED);
         }
+        check_doc_id(thd, t).map_err(|_| HaError(-1))?;
         refuse_geographic_rtrees(thd, t).map_err(|_| HaError(-1))?;
         if is_aux_table_name(name) {
             let name = name.trim_start_matches("./");
@@ -412,7 +428,7 @@ impl InnobaseHton {
             } else {
                 options.prepare_create_table(name, t, share)?
             };
-            if made.is_compressed || t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) {
+            if made.is_compressed {
                 return Err(HaError::UNSUPPORTED);
             }
             flags = Some(made.row_format);
@@ -425,12 +441,7 @@ impl InnobaseHton {
         };
         get_extra_columns_and_keys(t);
         t.row_format = row_format;
-        let comp = t.row_format != EnumRowFormat::Redundant;
-        let table_flags = match t.row_format {
-            EnumRowFormat::Redundant => 0,
-            EnumRowFormat::Compact => DICT_TF_COMPACT,
-            _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
-        };
+        let table_flags = table_flags_of(t.row_format);
         check_index_col_length(t, table_flags).map_err(|e| {
             let _ = convert_error_code_to_mysql(e, table_flags, thd);
             HaError(-1)
@@ -445,24 +456,9 @@ impl InnobaseHton {
         if shared.is_some() {
             t.indexes.iter_mut().for_each(|i| i.tablespace_id = t.tablespace_id);
         } else if !temporary {
-            space = new_space_id().map_err(convert_error)?;
-            let path = format!("{name}.ibd");
-            let space_name = fil_path_to_space_name(&path);
-            ddl::make_way(thd, &path).map_err(convert_error)?;
-            ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
-            let flags = dict_tf_to_fsp_flags(table_flags);
-            dict_build_tablespace(space, &space_name, &path, flags, info.autoextend_size).map_err(convert_error)?;
+            space = Self::create_file(thd, name, table_flags, info.autoextend_size)?;
         }
-        Self::create_trees(t, table_id, space, comp).map_err(convert_error)?;
-        if shared.is_some() {
-            // Else the file goes, if the statement fails.
-            for i in &t.indexes {
-                let p = &i.se_private_data;
-                if let (Some(root), Some(id)) = (p.get("root"), p.get("id")) {
-                    ddl::write_free_tree_log(thd, space, root, id).map_err(convert_error)?;
-                }
-            }
-        }
+        let aux = Self::create_trees(thd, t, table_id, space, shared.map(|space| (space, t.tablespace_id)))?;
         // Only when it is opened again does a table without the option look like one that names `innodb_system`.
         let not_named = shared == Some(TRX_SYS_SPACE) && !is_shared_tablespace(info.tablespace.as_deref());
         let tablespace_id = t.tablespace_id;
@@ -499,6 +495,12 @@ impl InnobaseHton {
         if !temporary && shared.is_none() {
             Self::create_implicit_tablespace(thd, name, space, table_flags, info.autoextend_size, t)
                 .map_err(|_| HaError::GENERIC)?;
+        }
+        if has_common_tables(t) {
+            fts_init_new(thd, &table, aux)?;
+            let fts = table.fts().map_err(convert_error)?;
+            fts.is_rebuild
+                .store(info.options_checked && table.has_fts_index(), Relaxed);
         }
         dict_sys().add(Arc::new(table));
         if !temporary && let Some(table) = dict_sys().get(table_id) {
@@ -553,37 +555,75 @@ impl InnobaseHton {
         Ok(())
     }
 
-    /// `row_create_index_for_mysql`, `dd_write_table`: an empty tree for each index, and what the dictionary keeps of it
-    fn create_trees(t: &mut DdTable, table_id: table_id_t, space: space_id_t, comp: bool) -> DbResult<()> {
+    /// The file `path` without its ending, for one table. It goes if the statement fails.
+    pub(crate) fn create_file(
+        thd: &mut Thd,
+        path: &str,
+        table_flags: u32,
+        autoextend_size: u64,
+    ) -> HaResult<space_id_t> {
+        let space = new_space_id().map_err(convert_error)?;
+        let path = format!("{path}.ibd");
+        let space_name = fil_path_to_space_name(&path);
+        ddl::make_way(thd, &path).map_err(convert_error)?;
+        ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
+        let flags = dict_tf_to_fsp_flags(table_flags);
+        dict_build_tablespace(space, &space_name, &path, flags, autoextend_size).map_err(convert_error)?;
+        Ok(space)
+    }
+
+    /// `row_create_index_for_mysql`, `dd_write_table`: an empty tree for each index, and what the dictionary keeps of it. A FULLTEXT index has
+    /// tables of its own in place of a tree, which are returned.
+    pub(crate) fn create_trees(
+        thd: &mut Thd,
+        t: &mut DdTable,
+        table_id: table_id_t,
+        space: space_id_t,
+        shared: Shared,
+    ) -> HaResult<Aux> {
+        let comp = t.row_format != EnumRowFormat::Redundant;
         t.se_private_id = table_id;
         // Who has read before the table was there is told that it is another one (`row_merge_is_index_usable`).
         let trx_id = match space {
             SRV_TMP_SPACE_ID => 0,
-            _ => ddl::new_trx_id()?,
+            _ => ddl::new_trx_id().map_err(convert_error)?,
         };
-        for (n, ix) in t.indexes.iter_mut().enumerate() {
-            let id = dict_hdr_get_new_index_id()?;
-            let typ = match ix.type_ {
+        let mut aux = Aux::new();
+        // The index that the engine adds for documents comes before those of the user.
+        let mut order: Vec<usize> = (0..t.indexes.len()).collect();
+        order[1..].sort_by_key(|&n| !t.indexes[n].hidden);
+        for n in order {
+            if n != 0 && aux.is_empty() && has_common_tables(t) {
+                fts_create_common_tables(thd, t, shared, &mut aux)?;
+            }
+            let id = dict_hdr_get_new_index_id().map_err(convert_error)?;
+            let typ = match t.indexes[n].type_ {
                 _ if n == 0 => DICT_CLUSTERED | DICT_UNIQUE,
                 EnumIndexType::Spatial => DICT_SPATIAL,
                 _ => 0,
             };
-            let root = dict_create_index_tree(space, typ, id, comp)?;
-            let p = &mut ix.se_private_data;
-            p.set("id", id);
-            p.set("space_id", space);
-            p.set("table_id", table_id);
-            p.set("root", root);
-            p.set("trx_id", trx_id);
+            let is_fulltext = t.indexes[n].type_ == EnumIndexType::Fulltext;
+            let root = match is_fulltext {
+                true => FIL_NULL,
+                false => dict_create_index_tree(space, typ, id, comp).map_err(convert_error)?,
+            };
+            if shared.is_some() && !is_fulltext {
+                // Else the file goes, if the statement fails.
+                ddl::write_free_tree_log(thd, space, root, id).map_err(convert_error)?;
+            }
+            set_index_data(&mut t.indexes[n].se_private_data, id, space, table_id, root, trx_id);
+            if is_fulltext {
+                fts_create_index_tables(thd, t, &t.indexes[n], shared, &mut aux)?;
+            }
         }
         for c in &mut t.columns {
             c.se_private_data.set("table_id", table_id);
         }
-        Ok(())
+        Ok(aux)
     }
 
     /// `dd_create_implicit_tablespace`
-    fn create_implicit_tablespace(
+    pub(crate) fn create_implicit_tablespace(
         thd: &mut Thd,
         name: &str,
         space: space_id_t,
@@ -609,6 +649,24 @@ impl InnobaseHton {
         Ok(())
     }
 
+    /// `row_drop_table_for_mysql`, `dd_drop_tablespace`, without the auxiliary tables
+    pub(crate) fn drop_table(thd: &mut Thd, t: &DdTable) -> HaResult<()> {
+        if let Some(id) = implicit_tablespace(t) {
+            DictionaryClient::drop(thd, Kind::Tablespace, id);
+        }
+        match open_dict_table(t) {
+            Ok(table) if table.is_temporary() => dict_drop_table(&table).map_err(convert_error),
+            Ok(table) => {
+                ddl::write_drop_log(thd, &table);
+                let _ = dict_stats_rename_table(&table.name, None);
+                Ok(())
+            }
+            // A file that is gone already needs no dropping.
+            Err(dberr_t::DB_TABLESPACE_NOT_FOUND | dberr_t::DB_NOT_FOUND) => Ok(()),
+            Err(e) => Err(convert_error(e)),
+        }
+    }
+
     fn end(
         &self,
         thd: &mut Thd,
@@ -622,6 +680,22 @@ impl InnobaseHton {
         srv_flush_log_at_trx_commit.store(GLOBAL.innodb_flush_log_at_trx_commit.get() as u8, Relaxed);
         if whole_transaction { whole(trx) } else { statement(trx) }.map_err(convert_error)
     }
+}
+
+/// `dd_write_index`
+pub(crate) fn set_index_data(
+    p: &mut Properties,
+    id: index_id_t,
+    space: space_id_t,
+    table_id: table_id_t,
+    root: page_no_t,
+    trx_id: trx_id_t,
+) {
+    p.set("id", id);
+    p.set("space_id", space);
+    p.set("table_id", table_id);
+    p.set("root", root);
+    p.set("trx_id", trx_id);
 }
 
 /// `innobase_check_fk_base_col`: a cascade would have to compute a stored column anew.
@@ -821,7 +895,7 @@ fn alter_autoextend_size(thd: &mut Thd, t: &DdTable, size: u64) -> Result<(), se
 /// The number of the tablespace that is the table's own, if it has one
 fn implicit_tablespace(t: &DdTable) -> Option<dd::ObjectId> {
     let id = t.indexes.first()?.tablespace_id.0;
-    (id != dd::INVALID_OBJECT_ID && t.tablespace_id.0 == dd::INVALID_OBJECT_ID).then_some(id)
+    (id != dd::INVALID_OBJECT_ID && !is_shared(t)).then_some(id)
 }
 
 /// `dict_sys_t::s_dd_dict_space_id`, `s_dd_sys_space_id`: the numbers of the tablespaces `mysql` and `innodb_system` in the dictionary
@@ -1015,24 +1089,8 @@ impl Handlerton for InnobaseHton {
         if !t.partitions.is_empty() {
             return Self::for_each_partition(t, |suffix, t| self.delete_table(thd, &(name.to_owned() + suffix), t));
         }
-        if let Some(id) = implicit_tablespace(t) {
-            DictionaryClient::drop(thd, Kind::Tablespace, id);
-        }
-        for aux in fts_tables(thd, t)? {
-            self.delete_table(thd, name, &*aux)?;
-            DictionaryClient::drop(thd, Kind::AbstractTable, aux.id);
-        }
-        match open_dict_table(t) {
-            Ok(table) if table.is_temporary() => dict_drop_table(&table).map_err(convert_error),
-            Ok(table) => {
-                ddl::write_drop_log(thd, &table);
-                let _ = dict_stats_rename_table(&table.name, None);
-                Ok(())
-            }
-            // A file that is gone already needs no dropping.
-            Err(dberr_t::DB_TABLESPACE_NOT_FOUND | dberr_t::DB_NOT_FOUND) => Ok(()),
-            Err(e) => Err(convert_error(e)),
-        }
+        fts_drop_tables(thd, t, "")?;
+        Self::drop_table(thd, t)
     }
 
     fn rename_table(
@@ -1295,7 +1353,8 @@ pub(crate) fn check_index_col_length(t: &DdTable, table_flags: u32) -> DbResult<
         0 => 767,
         _ => 3072,
     };
-    let mut parts = t.indexes.iter().filter(|i| !i.hidden).flat_map(|i| &i.elements);
+    let of_columns = |i: &&dd::Index| !i.hidden && i.type_ != EnumIndexType::Fulltext;
+    let mut parts = t.indexes.iter().filter(of_columns).flat_map(|i| &i.elements);
     match parts.any(|e| !e.hidden && e.length > most) {
         true => Err(dberr_t::DB_TOO_BIG_INDEX_COL),
         false => Ok(()),
@@ -1314,45 +1373,6 @@ pub(crate) fn check_index_names(thd: &mut Thd, t: &DdTable) -> HaResult<()> {
     thd.push_warning_text(Severity::Warning, ER_WRONG_NAME_FOR_INDEX, text.into_bytes());
     let _ = thd.my_error(ER_WRONG_NAME_FOR_INDEX, &[innobase_index_reserve_name.into()]);
     Err(HaError::GENERIC)
-}
-
-/// The auxiliary tables of its FULLTEXT indexes, which only the engine sees (`fts_get_table_name`)
-fn fts_tables(thd: &mut Thd, t: &DdTable) -> HaResult<Vec<Arc<DdTable>>> {
-    if !t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) && !t.columns.iter().any(|c| c.name == FTS_DOC_ID)
-    {
-        return Ok(Vec::new());
-    }
-    let prefix = format!("fts_{:016x}_", t.se_private_id);
-    DictionaryClient::fetch_tables_hidden_by_se(thd, t.schema_id, &prefix).map_err(|_| HaError::GENERIC)
-}
-
-/// `fts_is_aux_table_name`: `fts_`, the number of a table, and what the table is for, or the number of an index and its part.
-fn is_aux_table_name(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let Some(rest) = name.strip_prefix("fts_").or_else(|| name.strip_prefix("FTS_")) else {
-        return false;
-    };
-    let is_number = |s: &str| s.bytes().next().is_some_and(|c| c.is_ascii_hexdigit());
-    let Some((table, rest)) = rest.split_once('_').filter(|(table, _)| is_number(table)) else {
-        return false;
-    };
-    let common = [
-        "being_deleted",
-        "being_deleted_cache",
-        "config",
-        "deleted",
-        "deleted_cache",
-    ];
-    let is_common = |c: &&str| rest == *c || rest == c.to_ascii_uppercase();
-    let is_obsolete = ["added", "stopwords"].iter().any(|o| rest.eq_ignore_ascii_case(o));
-    let of_index = rest.split_once('_').filter(|(index, _)| is_number(index));
-    let parts = [
-        "index_1", "index_2", "index_3", "index_4", "index_5", "index_6", "doc_id",
-    ];
-    let is_part = |part: &str| parts.iter().any(|p| part == *p || part == p.to_ascii_uppercase());
-    name.len() > 20
-        && !table.is_empty()
-        && (common.iter().any(is_common) || is_obsolete || of_index.is_some_and(|(_, part)| is_part(part)))
 }
 
 #[cfg(test)]

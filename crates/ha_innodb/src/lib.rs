@@ -16,6 +16,7 @@ mod charsets;
 mod create_info;
 mod ddl;
 mod dict0dd;
+mod fts;
 mod ha_innodb;
 mod ha_innopart;
 mod handler0alter;

@@ -778,6 +778,10 @@ fn change_children(
             ];
             Err(thd.my_error(ER_FOREIGN_DUPLICATE_KEY_WITH_CHILD_INFO, &args))
         }
+        HaError::FTS_INVALID_DOCID if matches!(change, Change::Update(_)) => {
+            thd.da().reset_status();
+            Err(report_row_referenced_error(thd, &share, fk))
+        }
         // MySQL leaves the statement without a message of its own here.
         error => Err(child.print_error(thd, error)),
     }

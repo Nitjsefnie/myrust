@@ -303,6 +303,7 @@ impl SqlCmdDml for SqlCmdUpdate {
         if r.lex[block].is_ordered() {
             r.setup_order(block)?;
         }
+        r.setup_ftfuncs(block)?;
         self.split_by_table(r);
         if r.lex[block].sj_candidates.take().is_some() {
             r.flatten_subqueries(block)?;
@@ -556,7 +557,7 @@ impl SqlCmdUpdate {
             JoinType::Ref | JoinType::RefOrNull => {
                 !is_key_used(table, first.lookup.key.expect("it has a key"), &table.write_set)
             }
-            JoinType::IndexScan => false,
+            JoinType::IndexScan | JoinType::Ft => false,
             _ if (first.range_scan.as_ref())
                 .is_some_and(|range| range_uses_columns(table, range, &table.write_set)) =>
             {

@@ -19,6 +19,7 @@ use parser::{
 };
 use query::create_field::{field_type, geometry_type};
 use session::sql_mode::MODE_NO_ENGINE_SUBSTITUTION;
+use session::sql_plugin::find_plugin;
 use session::{GLOBAL, Reported, Severity, Thd};
 use strings::{CharsetInfo, SqlString};
 
@@ -705,7 +706,7 @@ impl AlterInfo {
                 PtIndexOption::FulltextIndexParserName(parser) => {
                     let parser = text(&parser);
                     // The one parser that comes with the server.
-                    if !parser.eq_ignore_ascii_case("ngram") {
+                    if !parser.eq_ignore_ascii_case("ngram") || !find_plugin("ngram").is_some_and(|p| p.is_active()) {
                         return Err(thd.my_error(ER_FUNCTION_NOT_DEFINED, &[(&parser).into()]));
                     }
                     info.parser_name = Some(parser);

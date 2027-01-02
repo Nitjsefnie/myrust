@@ -193,7 +193,7 @@ struct Seen {
 
 impl Seen {
     /// One table that the log knows; gives what makes the statement unsafe.
-    fn note(&mut self, table: &Table, on_duplicate_update: bool) -> u32 {
+    fn note(&mut self, table: &Table, on_duplicate_update: bool, using_match: bool) -> u32 {
         self.replicated += 1;
         let mut flags = 0;
         let engine = table.state.cached_table_flags;
@@ -214,9 +214,10 @@ impl Seen {
             if on_duplicate_update && unique > 1 {
                 flags |= UNSAFE_INSERT_TWO_KEYS;
             }
-            if table.share.keys.iter().any(|k| k.parser_name.is_some()) {
-                flags |= UNSAFE_FULLTEXT_PLUGIN;
-            }
+        }
+        // `fulltext_unsafe_set`
+        if (writes || using_match) && table.share.keys.iter().any(|k| k.parser_name.is_some()) {
+            flags |= UNSAFE_FULLTEXT_PLUGIN;
         }
         if !(self.creates && writes) {
             self.accessed |= kind([READS_TRANS, READS_NON_TRANS, READS_TEMP_TRANS, READS_TEMP_NON_TRANS]);
@@ -278,6 +279,7 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
     let sql_command = r.lex.sql_command;
     let creates = sql_command == Sqlcom::CreateTable;
     let on_duplicate_update = sql_command == Sqlcom::Insert && r.lex.on_duplicate_update;
+    let using_match = r.lex.using_match;
     let mut flags = r.lex.binlog_stmt_flags;
     let mut seen = Seen {
         write_all: HA_BINLOG_ROW_CAPABLE | HA_BINLOG_STMT_CAPABLE,
@@ -303,7 +305,7 @@ pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Res
                 continue;
             }
         }
-        flags |= seen.note(table, on_duplicate_update);
+        flags |= seen.note(table, on_duplicate_update, using_match);
         if writes && table.share.tmp_table == TmpTableType::NoTmpTable {
             let trans = table.state.cached_table_flags & HA_NO_TRANSACTIONS == 0;
             write_tables.push((table.share.clone(), trans || creates));
