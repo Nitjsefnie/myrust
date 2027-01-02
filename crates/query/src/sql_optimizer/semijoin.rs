@@ -210,6 +210,23 @@ impl Optimizer<'_, '_> {
         }
     }
 
+    /// `get_tmp_table_rec_length`: about how long a row with these columns is; the sum may overflow, as that of MySQL does.
+    fn tmp_table_rec_length(&self, fields: &[ItemId]) -> u32 {
+        let length = |&f: &ItemId| {
+            let item = &self.r.items[f];
+            match item.result_type() {
+                ItemResult::Real => 8,
+                ItemResult::Int if item.base.max_length >= 10 => 8,
+                ItemResult::Int => 4,
+                ItemResult::Decimal => 10,
+                _ if item.base.is_temporal() || item.base.data_type == FieldType::Geometry => 8,
+                _ => item.base.max_length,
+            }
+        };
+        let visible = fields.iter().filter(|&&f| !self.r.items[f].base.hidden);
+        visible.map(length).fold(0, u32::wrapping_add)
+    }
+
     /// `calculate_materialization_costs`: `cost` and `rows` are those of the query whose columns `fields` go into the table.
     pub(crate) fn calculate_materialization_costs(
         &self,
@@ -221,7 +238,7 @@ impl Optimizer<'_, '_> {
         let tabs = (0..self.j.tabs.len()).filter(|&t| self.map_of(t) & used != 0);
         let most: f64 = tabs.map(|t| self.j.tabs[t].quick.condition_rows as f64).product();
         let distinct = rows.min(most);
-        let length: f64 = fields.iter().map(|&f| f64::from(self.r.items[f].base.max_length)).sum();
+        let length = f64::from(self.tmp_table_rec_length(fields));
         let (create, per_row) = tmptable_costs(length * distinct, self.r.thd.variables.max_heap_table_size);
         SemijoinMatOptimize {
             expected_rowcount: distinct,
