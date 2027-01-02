@@ -5,6 +5,7 @@
 //! Whether InnoDB can make a table with the options that the statement gives it, and what it makes of them.
 
 use crate::hton::validate_autoextend_size_value;
+use crate::tablespace::is_undo;
 use dd::{DictionaryClient, EnumIndexType, EnumRowFormat, Table as DdTable};
 use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
@@ -154,10 +155,9 @@ pub(crate) struct Directories {
 impl Directories {
     pub fn new() -> Directories {
         let others = known_directories();
-        let undo = text(GLOBAL.innodb_undo_directory.get());
         Directories {
             datadir: real_path(Path::new(".")),
-            undo: undo.map(|d| real_path(Path::new(&d))),
+            undo: undo_directory().map(|d| real_path(&d)),
             others: others.iter().map(|d| real_path(d)).collect(),
         }
     }
@@ -177,6 +177,11 @@ impl Directories {
 fn text(v: Option<Str>) -> Option<String> {
     v.map(|v| String::from_utf8_lossy(&v).into_owned())
         .filter(|v| !v.is_empty())
+}
+
+/// `innodb_undo_directory`
+pub(crate) fn undo_directory() -> Option<PathBuf> {
+    text(GLOBAL.innodb_undo_directory.get()).map(PathBuf::from)
 }
 
 /// `fil_set_scan_dirs`: the directories that the options name beside the data directory
@@ -261,6 +266,10 @@ impl<'a> create_table_info_t<'a> {
             let text = format!("InnoDB: A general tablespace named `{name}` cannot be found.");
             return Err(self.thd.my_message(ER_TABLESPACE_MISSING, text.into_bytes()));
         };
+        if space.se_private_data.get("id").is_some_and(is_undo) {
+            let text = b"InnoDB: An undo tablespace cannot contain tables.";
+            return Err(self.thd.my_message(ER_WRONG_TABLESPACE_NAME, text.to_vec()));
+        }
         let flags: u32 = space.se_private_data.get("flags").unwrap_or(0);
         if info.data_file_name.as_ref().is_some_and(|d| !d.is_empty())
             && self.thd.sql_command == session::sql_command::Sqlcom::CreateTable

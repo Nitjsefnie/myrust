@@ -4,7 +4,8 @@
 //! The engine as a whole: start and end, tables made and dropped, statements and transactions of sessions.
 
 use crate::create_info::{
-    FILE_PER_TABLE, create_table_info_t, is_shared_tablespace, known_directories, validate_tablespace_name,
+    FILE_PER_TABLE, create_table_info_t, is_shared_tablespace, known_directories, undo_directory,
+    validate_tablespace_name,
 };
 use crate::ddl;
 use crate::dict0dd::*;
@@ -61,6 +62,9 @@ pub(crate) const ENGINE_NAME: &str = "InnoDB";
 pub fn innodb_init_params() -> srv_config_t {
     let mut cfg = srv_config_t::new(".");
     cfg.directories = known_directories();
+    if let Some(dir) = undo_directory() {
+        cfg.undo_directory = dir;
+    }
     cfg.buffer_pool_size = GLOBAL.innodb_buffer_pool_size.get() as usize;
     cfg.redo_log_capacity = GLOBAL.innodb_redo_log_capacity.get();
     // OFF and `DETECT_ONLY` write no copies.
@@ -72,6 +76,7 @@ pub fn innodb_init_params() -> srv_config_t {
         Ok(())
     });
     cfg.rollback_segments = GLOBAL.innodb_rollback_segments.get() as usize;
+    crate::tablespace::init_undo_variables();
     sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
     register_update("innodb_autoextend_increment", |_, _, _| {
         sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
@@ -320,6 +325,7 @@ impl InnobaseHton {
         };
         let mut srv = self.srv.lock();
         let Some(srv) = &mut *srv else { return Ok(()) };
+        crate::tablespace::boot_undo_tablespaces()?;
         dict_persist_load(&srv.recovery.metadata)?;
         let (prepared, stuck) = srv.rollback_recovered(cfg)?;
         for stuck in stuck {
@@ -353,6 +359,7 @@ impl InnobaseHton {
             return Ok(());
         };
         if GLOBAL.innodb_fast_shutdown.get() == 0 {
+            purge_sys().in_shutdown.store(true, Relaxed);
             purge_sys().purge_all()?;
         }
         srv.shutdown()
@@ -651,19 +658,8 @@ pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Table
         tablespace(DICT_SPACE_ID, DICT_SPACE_NAME, DICT_SPACE_FILE, flags, "normal"),
         tablespace(TRX_SYS_SPACE, "innodb_system", &cfg.data_files[0], flags, "normal"),
     ];
-    let mut spaces: Vec<space_id_t> = fil_space_ids();
-    spaces.retain(|&id| id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id));
-    spaces.sort_unstable_by(|a, b| b.cmp(a));
-    let undo = spaces.into_iter().map(|id| {
-        let num = innodb::trx0sys::undo_id2num(id);
-        (
-            id,
-            format!("innodb_undo_{num:03}"),
-            format!("./undo_{num:03}"),
-            0,
-            "active",
-        )
-    });
+    let undo = innodb::undo::undo_spaces().all().into_iter();
+    let undo = undo.map(|(id, name, file, _)| (id, name, file, 0, "active"));
     // The bit of temporary tablespaces
     let temporary = (
         SRV_TMP_SPACE_ID,

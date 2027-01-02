@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering::*};
 use std::time::Duration;
 
+use parking_lot::RwLock;
+
 use crate::db0err::*;
 use crate::dict0mem::{dict_table_def, dict_table_state};
 use crate::fsp0types::*;
@@ -21,6 +23,7 @@ use crate::trx0purge::*;
 use crate::trx0rseg::*;
 use crate::trx0sys::*;
 use crate::trx0undo::*;
+use crate::undo::*;
 use crate::univ::*;
 
 pub type trx_state_t = u8;
@@ -76,7 +79,7 @@ impl trx_shared_t {
 /// The undo logs of a transaction in one rollback segment
 #[derive(Default)]
 pub struct trx_undo_ptr_t {
-    pub rseg: Option<Arc<trx_rseg_t>>,
+    pub rseg: Option<rseg_ref_t>,
     pub insert_undo: Option<trx_undo_t>,
     pub update_undo: Option<trx_undo_t>,
 }
@@ -205,14 +208,14 @@ impl trx_t {
         }
         if read_write && self.id == 0 {
             // `trx_set_rw_mode`
-            self.rsegs[M_REDO].rseg = Some(trx_sys().assign_rseg()?);
+            self.rsegs[M_REDO].rseg = Some(undo_spaces().get_next_redo_rseg()?);
             self.id = trx_sys().register(&self.shared);
         }
         Ok(())
     }
 
     /// The rollback segment for changes of temporary tables or of others
-    pub(crate) fn rseg(&mut self, which: usize) -> DbResult<Arc<trx_rseg_t>> {
+    pub(crate) fn rseg(&mut self, which: usize) -> DbResult<rseg_ref_t> {
         if which == M_NOREDO && self.rsegs[which].rseg.is_none() {
             // `trx_assign_rseg_temp`
             self.rsegs[which].rseg = Some(trx_sys().assign_temp_rseg()?);
@@ -433,17 +436,16 @@ impl Drop for trx_t {
 /// `trx_sys_init_at_db_start`, `trx_lists_init_at_db_start`: reads all rollback segments. Returns the transactions that
 /// had not ended: those to be rolled back and the prepared ones.
 /// `temp_rsegs` are the pages of the rollback segments in the temporary tablespace.
-pub fn trx_sys_init_at_db_start(undo_spaces: &[space_id_t], temp_rsegs: &[page_no_t]) -> DbResult<Vec<trx_t>> {
+pub fn trx_sys_init_at_db_start(temp_rsegs: &[page_no_t]) -> DbResult<Vec<trx_t>> {
     let pool = crate::buf0buf::buf_pool();
     let id = page_id_t::new(TRX_SYS_SPACE, TRX_SYS_PAGE_NO);
     let stored = crate::fil0fil::PageSource::with_page(&pool, id, trx_sys_read_trx_id_store)?;
     let margin = TRX_SYS_TRX_ID_WRITE_MARGIN;
     trx_sys_set(trx_sys_t::new(2 * margin + stored.next_multiple_of(margin)));
-    let mut sys_rsegs = Vec::new();
-    let mut undo_rsegs: Vec<Vec<Arc<trx_rseg_t>>> = Vec::new();
     let mut found: BTreeMap<trx_id_t, trx_t> = BTreeMap::new();
     let mut max_id = 0;
-    for &space in std::iter::once(&TRX_SYS_SPACE).chain(undo_spaces) {
+    let mut all = Vec::new();
+    let mut read = |space: space_id_t| -> DbResult<Vec<Arc<trx_rseg_t>>> {
         let mut of_space = Vec::new();
         for page in trx_rsegs_of(space)? {
             let (rseg, active) = trx_rseg_mem_create(page)?;
@@ -457,7 +459,7 @@ pub fn trx_sys_init_at_db_start(undo_spaces: &[space_id_t], temp_rsegs: &[page_n
                 let trx = found.entry(undo.trx_id).or_default();
                 trx.id = undo.trx_id;
                 trx.is_recovered = true;
-                trx.rsegs[M_REDO].rseg = Some(rseg.clone());
+                trx.rsegs[M_REDO].rseg = Some(rseg_ref_t::new(rseg.clone()));
                 trx.undo_no = trx.undo_no.max(undo.top.map_or(0, |t| t.2 + 1));
                 let prepared = matches!(
                     undo.state,
@@ -473,30 +475,20 @@ pub fn trx_sys_init_at_db_start(undo_spaces: &[space_id_t], temp_rsegs: &[page_n
             }
             of_space.push(rseg);
         }
-        if space == TRX_SYS_SPACE {
-            sys_rsegs = of_space;
-        } else {
-            undo_rsegs.push(of_space);
-        }
-    }
+        all.extend(of_space.iter().cloned());
+        Ok(of_space)
+    };
+    let sys_rsegs = read(TRX_SYS_SPACE)?;
+    undo_spaces().read_rsegs(read)?;
     let history = trx_sys().rseg_history_len.load(Relaxed);
     let mut sys = trx_sys_t::new(trx_sys().next_trx_id().max(max_id + 1));
     sys.rseg_history_len = history.into();
-    sys.undo_spaces = undo_spaces.to_vec();
-    // One of each tablespace in turn
-    let n = undo_rsegs.iter().map(Vec::len).max().unwrap_or(0);
-    sys.rsegs = (0..n)
-        .flat_map(|i| undo_rsegs.iter().filter_map(move |r| r.get(i).cloned()))
-        .collect();
-    if sys.rsegs.is_empty() {
-        sys.rsegs = sys_rsegs.clone();
-    }
-    let all: Vec<_> = undo_rsegs.into_iter().flatten().chain(sys_rsegs).collect();
-    sys.all_rsegs = all.iter().map(|r| ((r.space_id, r.page_no), r.clone())).collect();
-    for &page_no in temp_rsegs {
-        sys.tmp_rsegs
-            .push(trx_rseg_mem_create(page_id_t::new(SRV_TMP_SPACE_ID, page_no))?.0);
-    }
+    sys.sys_rsegs = sys_rsegs;
+    let tmp_rsegs = temp_rsegs.iter().map(|&page_no| {
+        let page = page_id_t::new(SRV_TMP_SPACE_ID, page_no);
+        Ok(trx_rseg_mem_create(page)?.0)
+    });
+    sys.tmp_rsegs = RwLock::new(tmp_rsegs.collect::<DbResult<_>>()?);
     trx_sys_close();
     trx_sys_set(sys);
     for (id, trx) in &found {

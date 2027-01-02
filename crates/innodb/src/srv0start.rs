@@ -3,6 +3,7 @@
 //! Starting on a data directory, with recovery if it was not closed cleanly, and stopping.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
 
 use error_log::{ERROR_LEVEL, log_message};
 use errors::{ER_IB_MSG_390, ER_IB_MSG_1105, ER_IB_MSG_1134};
@@ -33,6 +34,7 @@ use crate::trx0roll::*;
 use crate::trx0rseg::*;
 use crate::trx0sys::*;
 use crate::trx0trx::*;
+use crate::undo::*;
 use crate::univ::*;
 use crate::ut0mem::*;
 
@@ -42,6 +44,8 @@ pub struct srv_config_t {
     pub datadir: PathBuf,
     /// Others where tablespaces may lie: `innodb_directories` and its kind
     pub directories: Vec<PathBuf>,
+    /// `innodb_undo_directory`
+    pub undo_directory: PathBuf,
     /// Names of the files of the system tablespace: `innodb_data_file_path`
     pub data_files: Vec<String>,
     pub buffer_pool_size: usize,
@@ -62,6 +66,7 @@ impl srv_config_t {
         srv_config_t {
             datadir: datadir.into(),
             directories: Vec::new(),
+            undo_directory: ".".into(),
             data_files: vec!["ibdata1".into()],
             buffer_pool_size: 128 << 20,
             redo_log_capacity: 100 << 20,
@@ -125,25 +130,8 @@ pub fn srv_create_files(cfg: &srv_config_t) -> DbResult<()> {
     log_files_create(&cfg.datadir, cfg.log_start_lsn, cfg.redo_log_capacity, uuid)
 }
 
-/// The rollback segments of a new undo tablespace or of the temporary one
-fn create_rsegs(space: space_id_t, n: usize) -> DbResult<Vec<page_no_t>> {
-    let temporary = fsp_is_system_temporary(space);
-    let mut mtr = mtr_t::start_for(temporary);
-    if !temporary {
-        trx_rseg_array_create(&mut mtr, space)?;
-        mtr.restart();
-    }
-    let mut pages = Vec::new();
-    for slot in 0..n {
-        pages.push(trx_rseg_header_create(&mut mtr, space, slot)?);
-        mtr.restart();
-    }
-    Ok(pages)
-}
-
-/// `create_log_files` … `trx_sys_create_sys_pages`, `dict_create`, `srv_undo_tablespaces_create`: what is in a new system
-/// tablespace, and two undo tablespaces
-fn create_new_db(cfg: &srv_config_t) -> DbResult<()> {
+/// `create_log_files` … `trx_sys_create_sys_pages`, `dict_create`: what is in a new system tablespace
+fn create_new_db() -> DbResult<()> {
     let mut mtr = mtr_t::start();
     let size = (SYSTEM_SPACE_SIZE / srv_page_size() as u64) as page_no_t;
     fsp_header_init(&mut mtr, TRX_SYS_SPACE, size)?;
@@ -161,23 +149,6 @@ fn create_new_db(cfg: &srv_config_t) -> DbResult<()> {
     drop(mtr);
     btr_sdi_create_index(TRX_SYS_SPACE)?;
     dblwr_v1_create()?;
-    let flags = fsp_flags_init(
-        page_size_t::uncompressed(srv_page_size()),
-        false,
-        false,
-        false,
-        false,
-        false,
-    );
-    for n in 1..=2 {
-        let (id, size) = (DICT_LOG_SPACE_ID - n, undo_initial_size_in_pages());
-        let name = format!("innodb_undo_{n:03}");
-        fil_create_tablespace(id, &name, &format!("./undo_{n:03}"), flags, size, FIL_TYPE_TABLESPACE)?;
-        let mut mtr = mtr_t::start();
-        fsp_header_init(&mut mtr, id, size)?;
-        drop(mtr);
-        create_rsegs(id, cfg.rollback_segments)?;
-    }
     Ok(())
 }
 
@@ -253,7 +224,11 @@ fn open_tmp_tablespace(cfg: &srv_config_t) -> DbResult<Vec<page_no_t>> {
     let mut mtr = mtr_t::start_for(true);
     fsp_header_init(&mut mtr, SRV_TMP_SPACE_ID, size)?;
     drop(mtr);
-    create_rsegs(SRV_TMP_SPACE_ID, cfg.rollback_segments)
+    let create = |slot| {
+        let mut mtr = mtr_t::start_for(true);
+        trx_rseg_header_create(&mut mtr, SRV_TMP_SPACE_ID, slot)
+    };
+    (0..cfg.rollback_segments).map(create).collect()
 }
 
 /// `srv_start` on a data directory. An empty one gets the files first. The page size has been set.
@@ -302,7 +277,9 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     let space = space.ok_or(dberr_t::DB_ERROR)?;
     copies.recover(&space)?;
     fil_space_read_header(&space)?;
-    fil_system().scan(&cfg.directories).map_err(io)?;
+    fil_system().scan(&cfg.directories, &cfg.undo_directory).map_err(io)?;
+    undo_spaces_init(&cfg.undo_directory.to_string_lossy());
+    srv_rollback_segments.store(cfg.rollback_segments, Relaxed);
     let dblwr = if cfg.doublewrite {
         dblwr_t::open(&cfg.datadir)?
     } else {
@@ -319,26 +296,19 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
         recovered: Vec::new(),
     };
     if create {
-        create_new_db(cfg)?;
+        create_new_db()?;
+        undo_spaces().init()?;
         create_dict_space()?;
     } else if let Some(path) = fil_system().get_scanned_filename_by_space_id(DICT_SPACE_ID) {
         // `dd_open_hardcoded`
         fil_ibd_open(DICT_SPACE_ID, DICT_SPACE_NAME, &path)?;
     }
-    // `srv_undo_tablespaces_open`
-    let mut undo_spaces: Vec<_> = fil_system().scanned_ids();
-    undo_spaces.extend(fil_space_ids());
-    undo_spaces.retain(|&id| id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id));
-    undo_spaces.sort_unstable_by_key(|&id| std::cmp::Reverse(id));
-    undo_spaces.dedup();
-    for &id in &undo_spaces {
-        if let Some(path) = fil_system().get_scanned_filename_by_space_id(id) {
-            let num = undo_id2num(id);
-            fil_ibd_open(id, &format!("innodb_undo_{num:03}"), &path)?;
-        }
+    if !create {
+        undo_spaces().init()?;
     }
     let temp_rsegs = open_tmp_tablespace(cfg)?;
-    srv.recovered = trx_sys_init_at_db_start(&undo_spaces, &temp_rsegs)?;
+    srv.recovered = trx_sys_init_at_db_start(&temp_rsegs)?;
+    undo_spaces().adjust_rollback_segments(cfg.rollback_segments)?;
     dict_boot()?;
     Ok(srv)
 }
@@ -377,6 +347,7 @@ impl srv_t {
         }
         trx_purge_sys_close();
         trx_sys_close();
+        undo_spaces_deinit();
         dict_sys().clear();
         crate::dict0persist::dict_persist_close();
     }

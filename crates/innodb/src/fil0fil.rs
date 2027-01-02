@@ -312,10 +312,12 @@ impl fil_system_t {
         Ok(f)
     }
 
-    /// `Fil_system::scan`: the tablespace files below the data directory and `others`, which may be missing
-    pub fn scan(&self, others: &[PathBuf]) -> io::Result<usize> {
+    /// `Fil_system::scan`: the tablespace files below the data directory and `others`, which may be missing. Files of undo logs
+    /// without an ending lie in `undo_dir` only.
+    pub fn scan(&self, others: &[PathBuf], undo_dir: &Path) -> io::Result<usize> {
         let mut found = HashMap::new();
         let root = self.root.canonicalize()?;
+        let undo_dir = self.root.join(undo_dir).canonicalize().ok();
         let is_outside = |dir: &&PathBuf| dir.canonicalize().is_ok_and(|dir| !dir.starts_with(&root));
         let mut dirs: Vec<PathBuf> = others.iter().filter(is_outside).cloned().collect();
         dirs.push(self.root.clone());
@@ -328,8 +330,8 @@ impl fil_system_t {
                     }
                     continue;
                 }
-                let in_root = dir == self.root;
-                if !(name.ends_with(".ibd") || name.ends_with(".ibu") || in_root && name.starts_with("undo_")) {
+                let has_undo_logs = || name.starts_with("undo_") && dir.canonicalize().ok() == undo_dir;
+                if !(name.ends_with(".ibd") || name.ends_with(".ibu") || has_undo_logs()) {
                     continue;
                 }
                 let mut head = vec![0; UNIV_PAGE_SIZE_MIN];

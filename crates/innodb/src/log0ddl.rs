@@ -16,10 +16,12 @@ use crate::dict0mem::*;
 use crate::dict0persist::{dict_persist_evict, dict_persist_remove};
 use crate::dict0sdi::DICT_SDI_TABLE_ID_BASE;
 use crate::fil0fil::*;
+use crate::fsp0types::fsp_is_undo_tablespace;
 use crate::log0log::log_sys;
 use crate::mach0data::*;
 use crate::row0sys::*;
 use crate::trx0trx::*;
+use crate::undo::*;
 use crate::univ::*;
 
 /// `dict_sys->ddl_log`
@@ -143,10 +145,15 @@ fn replay(rec: &DDL_Record) -> DbResult<()> {
         DELETE_SPACE_LOG => {
             dict_sys().remove(DICT_SDI_TABLE_ID_BASE | space as u64);
             let path = rec.old_file_path.as_deref().unwrap_or_default();
-            if fil_space_get(space).is_none() && fil_ibd_open(space, &fil_path_to_space_name(path), path).is_err() {
-                return Ok(());
+            let delete = || {
+                let is_there =
+                    fil_space_get(space).is_some() || fil_ibd_open(space, &fil_path_to_space_name(path), path).is_ok();
+                if is_there { fil_delete_tablespace(space) } else { Ok(()) }
+            };
+            match space != TRX_SYS_SPACE && fsp_is_undo_tablespace(space) {
+                true => undo_spaces().delete_file(space, delete)?,
+                false => delete()?,
             }
-            fil_delete_tablespace(space)?;
         }
         RENAME_SPACE_LOG => {
             // `fil_op_replay_rename_for_ddl`

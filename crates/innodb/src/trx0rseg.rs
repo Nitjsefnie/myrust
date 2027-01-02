@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::*};
 
 use crate::db0err::*;
 use crate::fil0fil::*;
@@ -46,7 +47,39 @@ pub struct trx_rseg_t {
     pub space_id: space_id_t,
     pub page_no: page_no_t,
     pub max_size: page_no_t,
+    /// Transactions that have it: see [`rseg_ref_t`]
+    pub trx_ref_count: AtomicUsize,
     pub inner: ib_mutex_t<trx_rseg_inner>,
+}
+
+/// A transaction's hold on its rollback segment. As long as there is one, the undo tablespace is not made anew.
+pub struct rseg_ref_t(Arc<trx_rseg_t>);
+
+impl rseg_ref_t {
+    pub fn new(rseg: Arc<trx_rseg_t>) -> Self {
+        rseg.trx_ref_count.fetch_add(1, AcqRel);
+        rseg_ref_t(rseg)
+    }
+}
+
+impl Clone for rseg_ref_t {
+    fn clone(&self) -> Self {
+        Self::new(self.0.clone())
+    }
+}
+
+impl std::ops::Deref for rseg_ref_t {
+    type Target = Arc<trx_rseg_t>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for rseg_ref_t {
+    fn drop(&mut self) {
+        self.0.trx_ref_count.fetch_sub(1, AcqRel);
+    }
 }
 
 impl trx_rseg_t {
@@ -144,9 +177,7 @@ pub fn trx_rseg_mem_create(id: page_id_t) -> DbResult<(Arc<trx_rseg_t>, Vec<trx_
         }
     }
     if history > 0 {
-        trx_sys()
-            .rseg_history_len
-            .fetch_add(history as u64, std::sync::atomic::Ordering::Relaxed);
+        trx_sys().rseg_history_len.fetch_add(history as u64, Relaxed);
         let offset = last.boffset - TRX_UNDO_HISTORY_NODE;
         let b = mtr.page_get(page_id_t::new(id.space, last.page), RW_S_LATCH)?;
         let log = &mtr.page(b)[offset..];
@@ -161,6 +192,7 @@ pub fn trx_rseg_mem_create(id: page_id_t) -> DbResult<(Arc<trx_rseg_t>, Vec<trx_
         space_id: id.space,
         page_no: id.page_no,
         max_size,
+        trx_ref_count: AtomicUsize::new(0),
         inner: ib_mutex_t::new(level, inner),
     };
     Ok((Arc::new(rseg), active))

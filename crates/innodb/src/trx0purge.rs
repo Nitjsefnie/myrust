@@ -25,13 +25,14 @@ use crate::trx0rec::*;
 use crate::trx0rseg::*;
 use crate::trx0sys::*;
 use crate::trx0undo::*;
+use crate::undo::*;
 use crate::univ::*;
 use crate::ut0mem::*;
 
 /// `innodb_purge_batch_size`: undo pages handled at a time
 pub static srv_purge_batch_size: AtomicU64 = AtomicU64::new(300);
-/// Batches between two truncations of the history
-const TRUNCATE_FREQUENCY: u64 = 128;
+/// `innodb_purge_rseg_truncate_frequency`: batches between two truncations of the history
+pub static srv_purge_rseg_truncate_frequency: AtomicU64 = AtomicU64::new(128);
 
 /// `purge_iter_t`: how far purge has come
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +75,10 @@ pub struct trx_purge_t {
     queue: Mutex<BTreeMap<(trx_id_t, space_id_t, page_no_t), Arc<trx_rseg_t>>>,
     state: Mutex<purge_state_t>,
     wake: os_event_t,
+    /// A slow shutdown makes all undo tablespaces small again that are too large.
+    pub in_shutdown: AtomicBool,
+    /// An undo tablespace is to be made anew once its transactions have ended.
+    undo_space_waits: AtomicBool,
 }
 
 static purge_sys_global: Global<trx_purge_t> = Global::new();
@@ -102,6 +107,8 @@ pub fn trx_purge_sys_initialize(rsegs: &[Arc<trx_rseg_t>]) {
             untruncated: true,
         }),
         wake: os_event_t::new(),
+        in_shutdown: AtomicBool::new(false),
+        undo_space_waits: AtomicBool::new(false),
     };
     purge_sys_global.set(sys);
     for r in rsegs {
@@ -191,11 +198,23 @@ impl trx_purge_t {
         }
         s.untruncated |= n_pages > 0;
         s.n_batches += (n_pages > 0) as u64;
-        if s.untruncated && (n_pages == 0 || s.n_batches.is_multiple_of(TRUNCATE_FREQUENCY)) {
+        let frequency = srv_purge_rseg_truncate_frequency.load(Relaxed);
+        let truncates = n_pages == 0 || s.n_batches.is_multiple_of(frequency);
+        if truncates && s.untruncated {
             s.untruncated = false;
             s.truncate()?;
         }
+        drop(s);
+        if truncates {
+            let waits = undo_spaces().truncate_undo_spaces(self.in_shutdown.load(Relaxed));
+            self.undo_space_waits.store(waits, Relaxed);
+        }
         Ok(n_pages)
+    }
+
+    /// `srv_wake_purge_thread_if_not_active`
+    pub fn wake_up(&self) {
+        self.wake.set();
     }
 
     /// Purges all that no view needs: for tests and a slow shutdown.
@@ -350,10 +369,12 @@ impl purge_state_t {
         }
         let limit = *limit;
         let sys = trx_sys();
-        sys.all_rsegs
-            .values()
-            .chain(&sys.tmp_rsegs)
-            .try_for_each(|r| truncate_rseg_history(r, &limit))
+        undo_spaces().with_rsegs(|rsegs| {
+            let mut all = rsegs.iter().chain(&sys.sys_rsegs);
+            all.try_for_each(|r| truncate_rseg_history(r, &limit))
+        })?;
+        let tmp_rsegs = sys.tmp_rsegs.read().clone();
+        tmp_rsegs.iter().try_for_each(|r| truncate_rseg_history(r, &limit))
     }
 }
 
@@ -447,7 +468,8 @@ impl srv_purge_thread {
                 let sys = purge_sys();
                 match sys.purge() {
                     Ok(0) => {
-                        sys.wake.wait_for(Duration::from_secs(1));
+                        let millis = if sys.undo_space_waits.load(Relaxed) { 50 } else { 1000 };
+                        sys.wake.wait_for(Duration::from_millis(millis));
                     }
                     Ok(_) => (),
                     Err(e) => panic!("purge: {e}"),

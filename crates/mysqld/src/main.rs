@@ -54,6 +54,7 @@ impl ServerHooks for Hooks {
         ha_innodb::srv0mon::init();
         ha_innodb::i_s::init();
         replication::init_relay_log_names()?;
+        let _ = innodb::undo::dd_change_undo_space.set(sql::sql_tablespace::change_undo_space);
         log_err!(SYSTEM_LEVEL, ER_IB_MSG_INNODB_START_INITIALIZE);
         let hton = InnobaseHton::start(&cfg).map_err(|e| {
             // InnoDB has told the reason of this one.

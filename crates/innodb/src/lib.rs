@@ -94,6 +94,7 @@ pub mod trx0rseg;
 pub mod trx0sys;
 pub mod trx0trx;
 pub mod trx0undo;
+pub mod undo;
 pub mod univ;
 pub mod ut0crc32;
 pub mod ut0mem;

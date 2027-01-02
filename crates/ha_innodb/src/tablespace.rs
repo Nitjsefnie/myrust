@@ -4,28 +4,39 @@
 
 //! Tablespaces that tables share: made, altered and dropped by statements of their own.
 
-use crate::create_info::{Directories, real_path};
+use crate::create_info::{Directories, real_path, undo_directory};
 use crate::ddl;
 use crate::ha_innodb::convert_error;
 use crate::hton::{dd_write_tablespace, new_space_id, open_tablespace, validate_autoextend_size_value};
-use dd::Tablespace;
-use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
+use dd::cache::Object;
+use dd::{DictionaryClient, Kind, Tablespace};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, WARNING_LEVEL, log_err, log_message};
 use errors::*;
 use handler::*;
+use innodb::db0err::*;
 use innodb::dict0crea::dict_build_tablespace;
 use innodb::fil0fil::*;
 use innodb::fsp0types::*;
 use innodb::srv0start::DICT_SPACE_NAME;
+use innodb::trx0purge::srv_purge_rseg_truncate_frequency;
+use innodb::trx0sys::undo_id2num;
+use innodb::undo::undo_space_state::*;
+use innodb::undo::*;
 use innodb::univ::*;
-use session::Thd;
+use session::status_vars::register_status;
+use session::sys_vars::Value;
+use session::sys_vars_hooks::register_update;
+use session::{GLOBAL, Thd, ThdShared};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 fn say(thd: &mut Thd, code: u32, text: &str) {
     let _ = thd.my_message(code, text.as_bytes().to_vec());
 }
 
 /// `fsp_is_undo_tablespace` of a tablespace that has a name of its own
-fn is_undo(id: space_id_t) -> bool {
+pub(crate) fn is_undo(id: space_id_t) -> bool {
     id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id)
 }
 
@@ -41,9 +52,20 @@ fn validate_data_file(thd: &mut Thd, name: &str, file: &str, suffix: &str) -> Ha
         say(thd, ER_WRONG_FILE_NAME, text);
         wrong = true;
     };
-    let path = file.replace('\\', "/");
+    let is_undo = suffix == ".ibu";
+    let mut path = file.replace('\\', "/");
     if path != file {
         log_err!(WARNING_LEVEL, ER_IB_MSG_568, &path);
+    }
+    if is_undo && path.contains('/') && !path.starts_with('/') {
+        tell(
+            thd,
+            "The ADD DATAFILE filepath for an UNDO TABLESPACE cannot be a relative path.",
+        );
+    }
+    let (known, datadir) = (Directories::new(), Path::new("."));
+    if is_undo && !path.contains('/') && undo_directory().is_some_and(|dir| real_path(&dir) != real_path(datadir)) {
+        path = undo_spaces().file_name(&path);
     }
     // `is_circular`
     let first = path.find(|c| c != '/' && c != '.').unwrap_or(path.len());
@@ -76,8 +98,7 @@ fn validate_data_file(thd: &mut Thd, name: &str, file: &str, suffix: &str) -> Ha
         log_err!(ERROR_LEVEL, ER_IB_MSG_WRONG_TABLESPACE_DIR, name);
         tell(thd, "The directory does not exist or is incorrect.");
     }
-    let (dir, known) = (real_path(dir), Directories::new());
-    let is_undo = suffix == ".ibu";
+    let dir = real_path(dir);
     let in_datadir = dir.starts_with(&known.datadir);
     let location = if is_undo {
         "The UNDO DATAFILE location must be in a known directory."
@@ -105,9 +126,10 @@ fn validate_data_file(thd: &mut Thd, name: &str, file: &str, suffix: &str) -> Ha
 
 /// `validate_create_tablespace_info` for a tablespace that tables share
 fn validate_create_tablespace_info(thd: &mut Thd, info: &StAlterTablespace, file: &str) -> HaResult<()> {
+    let is_undo = info.ts_cmd_type == TsCommandType::CreateUndoTablespace;
     let (size, page_size) = (info.file_block_size, srv_page_size() as u64);
     let text = match () {
-        () if size == 0 => None,
+        () if size == 0 || is_undo => None,
         () if !size.is_power_of_two() || !(1024..=65536).contains(&size) => {
             Some(format!("InnoDB does not support FILE_BLOCK_SIZE={size}"))
         }
@@ -124,7 +146,7 @@ fn validate_create_tablespace_info(thd: &mut Thd, info: &StAlterTablespace, file
     }
     let extends = info.autoextend_size.filter(|&size| size > 0);
     let extends_badly = extends.is_some_and(|size| validate_autoextend_size_value(thd, size).is_err());
-    validate_data_file(thd, &info.name, file, ".ibd")?;
+    validate_data_file(thd, &info.name, file, if is_undo { ".ibu" } else { ".ibd" })?;
     if text.is_some() || extends_badly {
         return Err(HaError::WRONG_CREATE_OPTION);
     }
@@ -235,6 +257,160 @@ fn drop(thd: &mut Thd, info: &StAlterTablespace, old: &Tablespace) -> HaResult<(
     Ok(())
 }
 
+/// The number of an undo tablespace among them
+fn undo_num(thd: &mut Thd, info: &StAlterTablespace, old: &Tablespace, command: &str) -> HaResult<u8> {
+    let id = old
+        .se_private_data
+        .get::<space_id_t>("id")
+        .ok_or(HaError::TABLESPACE_MISSING)?;
+    if is_undo(id) {
+        return Ok(undo_id2num(id));
+    }
+    let text = format!(
+        "Cannot {command} UNDO TABLESPACE `{}` because it is a general tablespace.  Please use {command} TABLESPACE.",
+        info.name
+    );
+    say(thd, ER_WRONG_TABLESPACE_NAME, &text);
+    Err(HaError::NOT_ALLOWED_COMMAND)
+}
+
+/// `innodb_create_undo_tablespace`
+fn create_undo(thd: &mut Thd, info: &StAlterTablespace, new: &mut Tablespace) -> HaResult<()> {
+    let file = info.data_file_name.as_deref().unwrap_or_default();
+    validate_create_tablespace_info(thd, info, file)?;
+    let made = undo_spaces()
+        .create(&info.name, &file.replace('\\', "/"))
+        .map_err(convert_error)?;
+    let Some(id) = made else {
+        let most = (FSP_MAX_UNDO_TABLESPACES as u32).into();
+        let args = [(&info.name).into(), file.into(), most];
+        log_message(ERROR_LEVEL, ER_IB_MSG_MAX_UNDO_SPACES_REACHED, "InnoDB", &args);
+        return Err(HaError::TABLESPACE_EXISTS);
+    };
+    dd_write_tablespace(&mut new.se_private_data, id, 0, ACTIVE.dd_state());
+    log_err!(INFORMATION_LEVEL, ER_IB_MSG_CREATED_UNDO_SPACE, &info.name);
+    Ok(())
+}
+
+/// `innodb_alter_undo_tablespace`
+fn alter_undo(thd: &mut Thd, info: &StAlterTablespace, old: &Tablespace, new: &mut Tablespace) -> HaResult<()> {
+    let num = undo_num(thd, info, old, "ALTER")?;
+    if undo_spaces().num2id(num).is_none() {
+        return Err(HaError::TABLESPACE_MISSING);
+    }
+    let was = old.se_private_data.get_str("state").unwrap_or_default();
+    // The purge thread may have given it another number since.
+    let state = match info.ts_alter_tablespace_type {
+        TsAlterTablespaceType::SetActive => {
+            undo_spaces().alter_active(num);
+            ACTIVE
+        }
+        TsAlterTablespaceType::SetInactive => match undo_spaces().alter_inactive(num, was == EMPTY.dd_state()) {
+            Ok(true) => INACTIVE_EXPLICIT,
+            Ok(false) => return Ok(()),
+            Err(name) => {
+                let text = format!(
+                    "Cannot set {name} inactive since there would be less than 2 undo tablespaces left active."
+                );
+                say(thd, ER_DISALLOWED_OPERATION, &text);
+                return Err(HaError::NOT_ALLOWED_COMMAND);
+            }
+        },
+        _ => return Err(HA_ADMIN_NOT_IMPLEMENTED),
+    };
+    new.se_private_data.set("state", state.dd_state());
+    Ok(())
+}
+
+/// `innodb_drop_undo_tablespace`
+fn drop_undo(thd: &mut Thd, info: &StAlterTablespace, old: &Tablespace) -> HaResult<()> {
+    let num = undo_num(thd, info, old, "DROP")?;
+    let id = undo_spaces().num2id(num);
+    match undo_spaces().drop_space(num) {
+        Ok(None) => return Ok(()),
+        Ok(Some(path)) => ddl::drop_space_log(thd, id.ok_or(HaError::TABLESPACE_MISSING)?, path),
+        Err((name, why)) => {
+            let why = match why {
+                not_droppable::Implicit => "it was not created explicitly.".into(),
+                not_droppable::Active => {
+                    format!("it is active. Please do: ALTER UNDO TABLESPACE {name} SET INACTIVE;")
+                }
+                not_droppable::NotYetEmpty => "it is still being truncated. Please try again later.".into(),
+            };
+            let text = format!("Cannot drop undo tablespace '{name}' because {why}");
+            log_err!(ERROR_LEVEL, ER_LOG_PRINTF_MSG, &text);
+            return Err(HaError::TABLESPACE_IS_NOT_EMPTY);
+        }
+    }
+    log_err!(INFORMATION_LEVEL, ER_IB_MSG_DROPPED_UNDO_SPACE, &info.name);
+    Ok(())
+}
+
+/// `Validate_files::check` of the undo tablespaces: they get the names and states that the dictionary has.
+pub(crate) fn boot_undo_tablespaces() -> DbResult<()> {
+    let thd = &mut Thd::from_shared(Arc::new(ThdShared::new_system(error_log::thread_id())));
+    let spaces = DictionaryClient::fetch_components(thd, Kind::Tablespace).map_err(|_| dberr_t::DB_ERROR)?;
+    for space in spaces {
+        let Object::Tablespace(space) = space else { continue };
+        let id = space.se_private_data.get("id").filter(|&id| is_undo(id));
+        let (Some(id), Some(file)) = (id, space.files.first()) else {
+            continue;
+        };
+        let state = match space.se_private_data.get_str("state") {
+            Some("inactive") => INACTIVE_EXPLICIT,
+            Some("empty") => EMPTY,
+            _ => ACTIVE,
+        };
+        if undo_spaces().apply_dd(id, &space.name, &file.filename, state).is_err() {
+            let args = [(&space.name).into(), (&file.filename).into()];
+            log_message(ERROR_LEVEL, ER_IB_MSG_CANNOT_FIND_DD_UNDO_SPACE, "InnoDB", &args);
+        }
+    }
+    Ok(())
+}
+
+/// The variables and the status variables about undo tablespaces
+pub(crate) fn init_undo_variables() {
+    fn read() {
+        srv_undo_log_truncate.store(GLOBAL.innodb_undo_log_truncate.get(), Relaxed);
+        srv_max_undo_tablespace_size.store(GLOBAL.innodb_max_undo_log_size.get(), Relaxed);
+        let frequency = GLOBAL.innodb_purge_rseg_truncate_frequency.get();
+        srv_purge_rseg_truncate_frequency.store(frequency, Relaxed);
+    }
+    read();
+    for name in [
+        "innodb_undo_log_truncate",
+        "innodb_max_undo_log_size",
+        "innodb_purge_rseg_truncate_frequency",
+    ] {
+        register_update(name, |_, _, _| {
+            read();
+            Ok(())
+        });
+    }
+    register_update("innodb_rollback_segments_update", |_, _, _| {
+        let target = GLOBAL.innodb_rollback_segments.get();
+        if undo_spaces().adjust_rollback_segments(target as usize).is_err() {
+            let text = format!("Failed to set innodb_rollback_segments to {target}");
+            log_message(WARNING_LEVEL, ER_IB_MSG_580, "InnoDB", &[(&text).into()]);
+        }
+        Ok(())
+    });
+    register_status("Innodb_undo_tablespaces_implicit", |_| {
+        Value::Uint(FSP_IMPLICIT_UNDO_TABLESPACES as u64)
+    });
+    register_status("Innodb_undo_tablespaces_total", |_| {
+        Value::Uint(undo_spaces().all().len() as u64)
+    });
+    register_status("Innodb_undo_tablespaces_explicit", |_| {
+        Value::Uint((undo_spaces().all().len() - FSP_IMPLICIT_UNDO_TABLESPACES) as u64)
+    });
+    register_status("Innodb_undo_tablespaces_active", |_| {
+        let all = undo_spaces().all();
+        Value::Uint(all.iter().filter(|space| space.3 == ACTIVE).count() as u64)
+    });
+}
+
 /// `innobase_alter_tablespace`
 pub(crate) fn alter_tablespace(
     thd: &mut Thd,
@@ -247,11 +423,9 @@ pub(crate) fn alter_tablespace(
         (CreateTablespace, _, Some(new)) => create(thd, info, new),
         (AlterTablespace, Some(old), Some(new)) => alter(thd, info, old, new),
         (DropTablespace, Some(old), _) => drop(thd, info, old),
-        (CreateUndoTablespace | AlterUndoTablespace | DropUndoTablespace, ..) => {
-            // shortcut: there are the two undo tablespaces of the start, until more can be made and emptied.
-            let _ = thd.my_error(ER_NOT_SUPPORTED_YET, &["UNDO TABLESPACE".into()]);
-            Err(HA_ADMIN_NOT_IMPLEMENTED)
-        }
+        (CreateUndoTablespace, _, Some(new)) => create_undo(thd, info, new),
+        (AlterUndoTablespace, Some(old), Some(new)) => alter_undo(thd, info, old, new),
+        (DropUndoTablespace, Some(old), _) => drop_undo(thd, info, old),
         _ => Err(HA_ADMIN_NOT_IMPLEMENTED),
     };
     done.inspect_err(|_| {

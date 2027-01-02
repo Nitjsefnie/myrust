@@ -7,7 +7,7 @@ use crate::handler::{
     ha_default_handlerton, ha_is_storage_engine_disabled, ha_resolve_by_name, ha_resolve_by_name_raw,
 };
 use crate::lock::{lock_tablespace_names, table_lock};
-use crate::mdl::{MdlContext, MdlDuration, MdlType};
+use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sp::invalid_part;
 use crate::sql_alter::{check_ident_length, resolve_engine};
 use crate::sql_base::tdc_remove_table;
@@ -21,7 +21,7 @@ use handler::*;
 use parser::{LexString, TablespaceOption, TablespaceStatement};
 use session::auth_acls::CREATE_TABLESPACE_ACL;
 use session::uuid::mysql_generate_uuid;
-use session::{GLOBAL, Reported, Severity, Thd};
+use session::{GLOBAL, Reported, Severity, Thd, ThdShared, ThreadType};
 use std::sync::Arc;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
@@ -492,6 +492,53 @@ fn drop_undo(thd: &mut Thd, name: &str, options: Options) -> Result<(), Reported
     alter_tablespace(thd, &hton, "DROP UNDO TABLEPSPACE", &info, Some(&space), None)?;
     DictionaryClient::drop(thd, Kind::Tablespace, space.id);
     Ok(())
+}
+
+/// `dd_tablespace_get_mdl` without waiting, `dd_tablespace_set_id_and_state`: InnoDB makes an undo tablespace anew while nobody else has its name,
+/// and the dictionary gets its new number and state.
+pub fn change_undo_space(name: &str, change: &mut dyn FnMut() -> Option<(u32, &'static str)>) -> bool {
+    let thd = &mut Thd::from_shared(Arc::new(ThdShared::new_system(error_log::thread_id())));
+    thd.system_thread = ThreadType::Background;
+    thd.skip_readonly_check = true;
+    thd.set_time();
+    let changed = change_undo_space_low(thd, name, change).unwrap_or(false);
+    if !changed {
+        DictionaryClient::rollback_modified_objects(thd);
+    }
+    MdlContext::release_transactional_locks(thd);
+    ha_close_connection(thd);
+    changed
+}
+
+fn change_undo_space_low(
+    thd: &mut Thd,
+    name: &str,
+    change: &mut dyn FnMut() -> Option<(u32, &'static str)>,
+) -> Result<bool, Reported> {
+    let backup = MdlRequest::new(
+        Namespace::BackupLock,
+        "",
+        "",
+        MdlType::IntentionExclusive,
+        MdlDuration::Transaction,
+    );
+    let own = MdlRequest::new(
+        Namespace::Tablespace,
+        "",
+        name,
+        MdlType::Exclusive,
+        MdlDuration::Transaction,
+    );
+    if !MdlContext::try_acquire_lock(thd, &backup)? || !MdlContext::try_acquire_lock(thd, &own)? {
+        return Ok(false);
+    }
+    let Some((id, state)) = change() else { return Ok(false) };
+    let mut space = Tablespace::clone(&*acquire(thd, name)?);
+    space.se_private_data.set("id", id);
+    space.se_private_data.set("state", state);
+    DictionaryClient::update(thd, Arc::new(space));
+    DictionaryClient::commit_modified_objects(thd)?;
+    Ok(true)
 }
 
 /// `Sql_cmd_logfile_group::execute`

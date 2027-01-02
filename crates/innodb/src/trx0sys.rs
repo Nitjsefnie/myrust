@@ -24,6 +24,7 @@ use crate::sync0sync::*;
 use crate::sync0types::*;
 use crate::trx0rseg::*;
 use crate::trx0trx::*;
+use crate::undo::*;
 use crate::univ::*;
 use crate::ut0mem::*;
 
@@ -162,14 +163,11 @@ pub struct trx_sys_t {
     min_active_id: AtomicU64,
     /// Undo logs in all histories
     pub rseg_history_len: AtomicU64,
-    /// Rollback segments that transactions are given, and all of them by tablespace and page
-    pub rsegs: Vec<Arc<trx_rseg_t>>,
-    pub all_rsegs: HashMap<(space_id_t, page_no_t), Arc<trx_rseg_t>>,
-    /// The same for temporary tables, whose undo logs are not redone
-    pub tmp_rsegs: Vec<Arc<trx_rseg_t>>,
-    next_rseg: AtomicUsize,
+    /// Rollback segments of the system tablespace, which no transaction is given any more
+    pub sys_rsegs: Vec<Arc<trx_rseg_t>>,
+    /// Those for temporary tables, whose undo logs are not redone
+    pub tmp_rsegs: RwLock<Vec<Arc<trx_rseg_t>>>,
     next_tmp_rseg: AtomicUsize,
-    pub undo_spaces: Vec<space_id_t>,
 }
 
 static trx_sys_global: Global<trx_sys_t> = Global::new();
@@ -195,12 +193,7 @@ pub fn trx_undo_num_to_space_id(num: u8, is_temp: bool) -> DbResult<space_id_t> 
     if num == 0 {
         return Ok(TRX_SYS_SPACE);
     }
-    let sys = trx_sys();
-    sys.undo_spaces
-        .iter()
-        .copied()
-        .find(|&s| undo_id2num(s) == num)
-        .ok_or(dberr_t::DB_CORRUPTION)
+    undo_spaces().num2id(num).ok_or(dberr_t::DB_CORRUPTION)
 }
 
 impl trx_sys_t {
@@ -213,12 +206,9 @@ impl trx_sys_t {
             active_rw_trxs: Default::default(),
             min_active_id: AtomicU64::new(0),
             rseg_history_len: AtomicU64::new(0),
-            rsegs: Vec::new(),
-            all_rsegs: HashMap::new(),
-            tmp_rsegs: Vec::new(),
-            next_rseg: AtomicUsize::new(0),
+            sys_rsegs: Vec::new(),
+            tmp_rsegs: Default::default(),
             next_tmp_rseg: AtomicUsize::new(0),
-            undo_spaces: Vec::new(),
         }
     }
 
@@ -340,20 +330,13 @@ impl trx_sys_t {
         }
     }
 
-    /// `get_next_redo_rseg`
-    pub fn assign_rseg(&self) -> DbResult<Arc<trx_rseg_t>> {
-        let n = self.next_rseg.fetch_add(1, Relaxed);
-        self.rsegs
-            .get(n % self.rsegs.len().max(1))
-            .cloned()
-            .ok_or(dberr_t::DB_READ_ONLY)
-    }
-
     /// `get_next_temp_rseg`
-    pub fn assign_temp_rseg(&self) -> DbResult<Arc<trx_rseg_t>> {
-        let n = self.next_tmp_rseg.fetch_add(1, Relaxed);
-        let n = n % self.tmp_rsegs.len().max(1);
-        self.tmp_rsegs.get(n).cloned().ok_or(dberr_t::DB_READ_ONLY)
+    pub fn assign_temp_rseg(&self) -> DbResult<rseg_ref_t> {
+        let rsegs = self.tmp_rsegs.read();
+        let n_used = rsegs.len().min(srv_rollback_segments.load(Relaxed)).max(1);
+        let n = self.next_tmp_rseg.fetch_add(1, Relaxed) % n_used;
+        let rseg = rsegs.get(n).ok_or(dberr_t::DB_READ_ONLY)?;
+        Ok(rseg_ref_t::new(rseg.clone()))
     }
 }
 

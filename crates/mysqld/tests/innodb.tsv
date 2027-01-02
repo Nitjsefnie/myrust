@@ -3971,3 +3971,73 @@
 1: SELECT COUNT(*) FROM gn	('0')
 1: SET GLOBAL local_infile = 0	OK 0 0 0 ''
 1: DROP TABLE gn	OK 0 0 0 ''
+== Undo tablespaces
+1: CREATE UNDO TABLESPACE us1 ADD DATAFILE 'us1.ibu'	OK 0 0 0 ''
+1: SELECT NAME, ROW_FORMAT, SPACE_TYPE, FLAG, STATE FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'us_'	('us1','Undo','Undo','0','active')
+1: SELECT TABLESPACE_NAME, FILE_NAME, FILE_TYPE, ENGINE, STATUS FROM information_schema.FILES WHERE TABLESPACE_NAME LIKE 'us_'	('us1','./us1.ibu','UNDO LOG','InnoDB','NORMAL')
+1: CREATE UNDO TABLESPACE us1 ADD DATAFILE 'us2.ibu'	1813 'Tablespace 'us1' exists.'
+1: CREATE UNDO TABLESPACE us2 ADD DATAFILE 'us1.ibu'	3606 'Duplicate file name for tablespace 'us2''
+1: SHOW WARNINGS	('Error','3606','Duplicate file name for tablespace 'us2'')
+1: CREATE UNDO TABLESPACE us2 ADD DATAFILE 'us2.ibd'	3121 'The ADD DATAFILE filepath must end with '.ibu'.'
+1: SHOW WARNINGS	('Error','3121','The ADD DATAFILE filepath must end with '.ibu'.')('Error','1528','Failed to create UNDO TABLESPACE us2')('Error','3121','Incorrect File Name 'us2.ibd'.')
+1: CREATE UNDO TABLESPACE us2 ADD DATAFILE './us2.ibu'	3121 'The ADD DATAFILE filepath for an UNDO TABLESPACE cannot be a relative path.'
+1: SHOW WARNINGS	('Error','3121','The ADD DATAFILE filepath for an UNDO TABLESPACE cannot be a relative path.')('Error','1528','Failed to create UNDO TABLESPACE us2')('Error','3121','Incorrect File Name './us2.ibu'.')
+1: CREATE UNDO TABLESPACE us2 ADD DATAFILE '/nowhere/us2.ibu'	3121 'The directory does not exist or is incorrect.'
+1: SHOW WARNINGS	('Error','3121','The directory does not exist or is incorrect.')('Error','3121','The UNDO DATAFILE location must be in a known directory.')('Error','1528','Failed to create UNDO TABLESPACE us2')('Error','3121','Incorrect File Name '/nowhere/us2.ibu'.')
+1: CREATE UNDO TABLESPACE innodb_us ADD DATAFILE 'us2.ibu'	3119 'InnoDB: Tablespace names starting with `innodb_` are reserved.'
+1: CREATE UNDO TABLESPACE `a/b` ADD DATAFILE 'us2.ibu'	3119 'InnoDB: A general tablespace name cannot contain '/'.'
+1: CREATE TABLE us_t (a INT) TABLESPACE=us1	3119 'InnoDB: An undo tablespace cannot contain tables.'
+1: SHOW WARNINGS	('Error','3119','InnoDB: An undo tablespace cannot contain tables.')('Error','1031','Table storage engine for 'us_t' doesn't have this option')
+1: DROP TABLESPACE us1	3119 'Cannot DROP TABLESPACE `us1` because it is an undo tablespace.  Please use DROP UNDO TABLESPACE.'
+1: ALTER TABLESPACE us1 RENAME TO us9	3119 'Cannot ALTER TABLESPACE `us1` because it is an undo tablespace.  Please use ALTER UNDO TABLESPACE.'
+1: DROP UNDO TABLESPACE us1	1529 'Failed to drop UNDO TABLESPACE us1'
+1: SHOW WARNINGS	('Error','1529','Failed to drop UNDO TABLESPACE us1')('Error','3120','Tablespace `us1` is not empty.')
+1: DROP UNDO TABLESPACE innodb_undo_001	3119 'InnoDB: Tablespace names starting with `innodb_` are reserved.'
+1: ALTER UNDO TABLESPACE nosuch SET ACTIVE	3510 'Tablespace nosuch doesn't exist.'
+1: DROP UNDO TABLESPACE nosuch	3510 'Tablespace nosuch doesn't exist.'
+1: CREATE TABLESPACE usg ADD DATAFILE 'usg.ibd'	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE usg SET INACTIVE	3119 'Cannot ALTER UNDO TABLESPACE `usg` because it is a general tablespace.  Please use ALTER TABLESPACE.'
+1: SHOW WARNINGS	('Error','3119','Cannot ALTER UNDO TABLESPACE `usg` because it is a general tablespace.  Please use ALTER TABLESPACE.')('Error','1533','Failed to alter: UNDO TABLESPACE usg')('Error','3655','ALTER UNDO TABLEPSPACE operation is disallowed on usg')
+1: DROP UNDO TABLESPACE usg	3119 'Cannot DROP UNDO TABLESPACE `usg` because it is a general tablespace.  Please use DROP TABLESPACE.'
+1: SHOW WARNINGS	('Error','3119','Cannot DROP UNDO TABLESPACE `usg` because it is a general tablespace.  Please use DROP TABLESPACE.')('Error','1529','Failed to drop UNDO TABLESPACE usg')('Error','3655','DROP UNDO TABLEPSPACE operation is disallowed on usg')
+1: DROP TABLESPACE usg	OK 0 0 0 ''
+1: SHOW GLOBAL STATUS LIKE 'Innodb_undo_tablespaces%'	('Innodb_undo_tablespaces_total','3')('Innodb_undo_tablespaces_implicit','2')('Innodb_undo_tablespaces_explicit','1')('Innodb_undo_tablespaces_active','3')
+1: ALTER UNDO TABLESPACE us1 SET ACTIVE	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE us1 SET INACTIVE	OK 0 0 0 ''
+1: SHOW GLOBAL STATUS LIKE 'Innodb_undo_tablespaces_active'	('Innodb_undo_tablespaces_active','2')
+1: DO SLEEP(2)	OK 0 0 0 ''
+1: SELECT NAME, STATE FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'us_'	('us1','empty')
+1: ALTER UNDO TABLESPACE us1 SET INACTIVE	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE us1 SET ACTIVE	OK 0 0 0 ''
+1: SELECT NAME, STATE FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'us_'	('us1','active')
+1: ALTER UNDO TABLESPACE us1 SET INACTIVE	OK 0 0 0 ''
+1: DO SLEEP(2)	OK 0 0 0 ''
+1: DROP UNDO TABLESPACE us1	OK 0 0 0 ''
+1: SELECT NAME, STATE FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'us_'	no rows
+1: SHOW GLOBAL STATUS LIKE 'Innodb_undo_tablespaces%'	('Innodb_undo_tablespaces_total','2')('Innodb_undo_tablespaces_implicit','2')('Innodb_undo_tablespaces_explicit','0')('Innodb_undo_tablespaces_active','2')
+== An undo tablespace that a transaction uses is not emptied before its end
+1: CREATE TABLE us_r (a INT PRIMARY KEY, b INT)	OK 0 0 0 ''
+1: INSERT INTO us_r VALUES (1,1),(2,2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: CREATE UNDO TABLESPACE us3 ADD DATAFILE 'us3.ibu'	OK 0 0 0 ''
+1: CREATE UNDO TABLESPACE us4 ADD DATAFILE 'us4.ibu'	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE innodb_undo_001 SET INACTIVE	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE innodb_undo_002 SET INACTIVE	OK 0 0 0 ''
+1: ALTER UNDO TABLESPACE us3 SET INACTIVE	3655 'Cannot set us3 inactive since there would be less than 2 undo tablespaces left active.'
+1: SHOW WARNINGS	('Error','3655','Cannot set us3 inactive since there would be less than 2 undo tablespaces left active.')('Error','1533','Failed to alter: UNDO TABLESPACE us3')('Error','3655','ALTER UNDO TABLEPSPACE operation is disallowed on us3')
+1: BEGIN	OK 0 0 0 ''
+1: UPDATE us_r SET b = b + 10	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+2: UPDATE us_r SET b = 7 WHERE a = 3	OK 0 0 0 'Rows matched: 0  Changed: 0  Warnings: 0'
+2: ALTER UNDO TABLESPACE innodb_undo_001 SET ACTIVE	OK 0 0 0 ''
+2: ALTER UNDO TABLESPACE innodb_undo_002 SET ACTIVE	OK 0 0 0 ''
+2: ALTER UNDO TABLESPACE us3 SET INACTIVE	OK 0 0 0 ''
+2: ALTER UNDO TABLESPACE us4 SET INACTIVE	OK 0 0 0 ''
+2: DO SLEEP(2)	OK 0 0 0 ''
+2: SELECT SUM(STATE = 'inactive') i, SUM(STATE = 'empty') e FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'us_'	('1','1')
+2: SELECT * FROM us_r	('1','1')('2','2')
+1: ROLLBACK	OK 0 0 0 ''
+2: DO SLEEP(2)	OK 0 0 0 ''
+2: SELECT NAME, STATE FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'us_' ORDER BY NAME	('us3','empty')('us4','empty')
+1: SELECT * FROM us_r	('1','1')('2','2')
+1: DROP UNDO TABLESPACE us3	OK 0 0 0 ''
+1: DROP UNDO TABLESPACE us4	OK 0 0 0 ''
+1: DROP TABLE us_r	OK 0 0 0 ''
