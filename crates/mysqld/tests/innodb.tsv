@@ -2166,3 +2166,19 @@
 1: INSERT INTO jobs VALUES (1,1),(2,1)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
 1: UPDATE jobs STRAIGHT_JOIN one SET jobs.step = jobs.step + 1 WHERE one.id = 1	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
 1: SELECT * FROM jobs ORDER BY id	('1','2')('2','2')
+== DELETE and UPDATE with a subquery and LIMIT or ORDER BY
+1: CREATE TABLE todo (id INT PRIMARY KEY, state INT)	OK 0 0 0 ''
+1: INSERT INTO todo VALUES (1,0),(2,0),(3,0),(4,0)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE finished (job INT NOT NULL)	OK 0 0 0 ''
+1: INSERT INTO finished VALUES (2)	OK 1 0 0 ''
+1: UPDATE todo SET state = 1 WHERE id IN (SELECT job FROM finished) ORDER BY id	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE todo SET state = 2 WHERE id NOT IN (SELECT job FROM finished) LIMIT 2	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: SELECT * FROM todo	('1','2')('2','1')('3','2')('4','0')
+1: CREATE VIEW todo_in AS SELECT * FROM todo WHERE id IN (SELECT job FROM finished)	OK 0 0 0 ''
+1: UPDATE todo_in SET state = 3 ORDER BY id LIMIT 3	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM todo WHERE id IN (SELECT job FROM finished) LIMIT 1000	OK 1 0 0 ''
+1: SELECT * FROM todo	('1','2')('3','2')('4','0')
+1: ROLLBACK	OK 0 0 0 ''
+1: DELETE FROM todo WHERE id NOT IN (SELECT job FROM finished) ORDER BY id DESC	OK 3 0 0 ''
+1: SELECT * FROM todo	('2','3')

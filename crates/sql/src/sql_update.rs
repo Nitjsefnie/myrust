@@ -194,7 +194,7 @@ impl SqlCmdDml for SqlCmdUpdate {
         let block = r.lex.current();
         let nest = r.lex[block].table_nest.clone();
         r.propagate_nullability(&nest, false);
-        r.setup_tables(block)?;
+        r.setup_tables(block, false)?;
         r.lex.mark_used_columns = MarkColumns::Read;
         r.lex.want_privilege = session::auth_acls::SELECT_ACL;
         let is_single_table_syntax = !self.multitable;
@@ -216,6 +216,7 @@ impl SqlCmdDml for SqlCmdUpdate {
         if self.multitable {
             let added = SELECT_NO_JOIN_CACHE | SELECT_NO_UNLOCK;
             r.lex[block].make_active_options(session, added, OPTION_BUFFER_RESULT);
+            r.lex[block].sj_candidates = Some(Vec::new());
         } else {
             r.lex[block].make_active_options(session, SELECT_NO_JOIN_CACHE, 0);
         }
@@ -296,7 +297,7 @@ impl SqlCmdDml for SqlCmdUpdate {
             r.setup_order(block)?;
         }
         self.split_by_table(r);
-        if self.multitable {
+        if r.lex[block].sj_candidates.take().is_some() {
             r.flatten_subqueries(block)?;
         }
         r.apply_local_transforms(block)?;

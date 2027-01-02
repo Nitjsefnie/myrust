@@ -21,7 +21,11 @@ pub const PLACEHOLDER_TABLE_ROW_ESTIMATE: u64 = 2;
 
 impl Resolver<'_> {
     /// `Query_block::resolve_placeholder_tables`
-    pub(crate) fn resolve_placeholder_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    pub(crate) fn resolve_placeholder_tables(
+        &mut self,
+        block: QueryBlockId,
+        apply_semijoin: bool,
+    ) -> Result<(), Reported> {
         for table in self.lex[block].table_list.clone() {
             if self.lex[table].table_function.is_some() {
                 self.setup_table_function(table)?;
@@ -31,7 +35,7 @@ impl Resolver<'_> {
             if !t.is_view_or_derived() || t.is_merged() || t.uses_materialization() {
                 continue;
             }
-            self.resolve_derived(block, table)?;
+            self.resolve_derived(block, table, apply_semijoin)?;
             self.lex.current_query_block = Some(block);
             if !self.lex.is_view_context_analysis() && self.is_mergeable(table) && self.merge_derived(block, table)? {
                 continue;
@@ -47,7 +51,7 @@ impl Resolver<'_> {
 
     /// The view that INSERT names: its query is resolved and, if that can be, merged. Else the view is not insertable.
     pub fn resolve_view_for_insert(&mut self, block: QueryBlockId, table: TableId) -> Result<(), Reported> {
-        self.resolve_derived(block, table)?;
+        self.resolve_derived(block, table, true)?;
         self.lex.current_query_block = Some(block);
         let is_merged = self.is_mergeable(table) && self.merge_derived(block, table)?;
         self.lex[table].insertable &= is_merged;
@@ -96,7 +100,7 @@ impl Resolver<'_> {
     }
 
     /// `Table_ref::resolve_derived`
-    fn resolve_derived(&mut self, block: QueryBlockId, table: TableId) -> Result<(), Reported> {
+    fn resolve_derived(&mut self, block: QueryBlockId, table: TableId, apply_semijoin: bool) -> Result<(), Reported> {
         let expression = self.lex[table].derived.expect("the caller looked");
         let is_lateral = self.lex[table].is_derived() && self.lex[expression].m_lateral_deps != 0;
         if is_lateral {
@@ -104,7 +108,7 @@ impl Resolver<'_> {
         }
         let saved = (self.lex.deny_window_func, self.lex.derived_tables_processing);
         (self.lex.deny_window_func, self.lex.derived_tables_processing) = (0, true);
-        let result = self.resolve_derived_query(table, expression);
+        let result = self.resolve_derived_query(table, expression, apply_semijoin);
         (self.lex.deny_window_func, self.lex.derived_tables_processing) = saved;
         result?;
         if is_lateral {
@@ -114,7 +118,12 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn resolve_derived_query(&mut self, table: TableId, expression: QueryExpressionId) -> Result<(), Reported> {
+    fn resolve_derived_query(
+        &mut self,
+        table: TableId,
+        expression: QueryExpressionId,
+        apply_semijoin: bool,
+    ) -> Result<(), Reported> {
         if let Some((clause, element)) = self.lex[table].common_table_expr
             && self.lex.with_clauses[clause as usize].list[element as usize].recursive
             && self.lex[expression].first_recursive.is_none()
@@ -123,7 +132,8 @@ impl Resolver<'_> {
         }
         self.lex[expression].derived_table = Some(table);
         if !self.lex[expression].prepared {
-            self.prepare_expression(expression, 0, 0)?;
+            let added = if apply_semijoin { 0 } else { SELECT_NO_SEMI_JOIN };
+            self.prepare_expression(expression, added, 0)?;
         }
         let types = self.unit_column_types(expression);
         let names: Vec<Box<[u8]>> = match &self.lex[table].derived_column_names {

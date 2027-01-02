@@ -147,7 +147,7 @@ impl SqlCmdDml for SqlCmdDelete {
     /// `Sql_cmd_delete::prepare_inner`
     fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported> {
         let block = r.lex.current();
-        r.setup_tables(block)?;
+        r.setup_tables(block, self.multitable)?;
         r.lex.mark_used_columns = MarkColumns::Read;
         r.lex.want_privilege = session::auth_acls::SELECT_ACL;
         let mut deleted = Vec::new();
@@ -194,6 +194,7 @@ impl SqlCmdDml for SqlCmdDelete {
             r.propagate_nullability(&nest, false);
             let added = SELECT_NO_JOIN_CACHE | SELECT_NO_UNLOCK;
             r.lex[block].make_active_options(session, added, OPTION_BUFFER_RESULT);
+            r.lex[block].sj_candidates = Some(Vec::new());
         } else {
             r.lex[block].make_active_options(session, 0, 0);
         }
@@ -217,7 +218,7 @@ impl SqlCmdDml for SqlCmdDelete {
             }
         }
         r.lex[block].exclude_from_table_unique_test = false;
-        if self.multitable {
+        if r.lex[block].sj_candidates.take().is_some() {
             r.flatten_subqueries(block)?;
         }
         r.apply_local_transforms(block)?;

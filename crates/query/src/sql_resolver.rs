@@ -111,7 +111,7 @@ impl Resolver<'_> {
         self.lex.mark_used_columns = if marks { MarkColumns::Read } else { MarkColumns::None };
         self.lex.want_privilege = if marks { SELECT_ACL } else { 0 };
         self.lex[block].is_item_list_lookup = false;
-        self.setup_tables(block)?;
+        self.setup_tables(block, true)?;
         if self.lex[block].table_func_count > 0 {
             return Err(self.not_supported("table functions"));
         }
@@ -258,7 +258,7 @@ impl Resolver<'_> {
     /// `Query_block::prepare_values`: `VALUES ROW(…), ROW(…)`.
     fn prepare_values(&mut self, block: QueryBlockId) -> Result<(), Reported> {
         self.resolve_table_value_constructor_values(block)?;
-        self.setup_tables(block)?;
+        self.setup_tables(block, true)?;
         let count = self.lex[block].fields.len();
         if self.lex[block].is_ordered() {
             self.setup_order(block)?;
@@ -376,13 +376,13 @@ impl Resolver<'_> {
         }
     }
 
-    /// `Query_block::setup_tables`, `resolve_placeholder_tables`
-    pub fn setup_tables(&mut self, block: QueryBlockId) -> Result<(), Reported> {
+    /// `Query_block::setup_tables`, `resolve_placeholder_tables`. Without `apply_semijoin` the views and derived tables keep their subqueries.
+    pub fn setup_tables(&mut self, block: QueryBlockId, apply_semijoin: bool) -> Result<(), Reported> {
         let expression = self.lex[block].master.expect("it is part of a query");
         self.lex[block].allow_merge_derived = self.may_merge_derived(block, expression);
         let tables = self.lex[block].table_list.clone();
         self.setup_tables_of(block, &tables)?;
-        self.resolve_placeholder_tables(block)
+        self.resolve_placeholder_tables(block, apply_semijoin)
     }
 
     /// `Query_block::setup_tables` of these tables, which for INSERT is the one that it writes alone.

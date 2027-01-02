@@ -461,7 +461,7 @@ impl Read {
 
     fn read<'a>(&'a self, r: &mut Resolver, mut scan: Scan<'a>, send: &mut QueryResultSend) -> Result<(), Reported> {
         let (t, block) = (scan.table, scan.block);
-        r.setup_tables(block)?;
+        r.setup_tables(block, true)?;
         r.lex.mark_used_columns = MarkColumns::Read;
         r.lex.want_privilege = 0;
         if let Some(cond) = &mut scan.cond {

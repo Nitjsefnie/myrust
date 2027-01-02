@@ -8,8 +8,8 @@ use crate::optimizer_switch::{OPTIMIZER_SWITCH_MATERIALIZATION, OPTIMIZER_SWITCH
 use crate::sql_lex::*;
 use crate::*;
 use item::*;
+use session::Reported;
 use session::query_options::*;
-use session::{Reported, Sqlcom};
 
 /// A predicate that can become a join, and the ON condition it stands in.
 struct Candidate {
@@ -175,7 +175,7 @@ impl Resolver<'_> {
             && !b.leaf_tables.is_empty()
             && !outer.leaf_tables.is_empty()
             && outer.and_top_subqueries.contains(&item)
-            && self.has_subquery_transforms()
+            && outer.sj_candidates.is_some()
             && (b.active_options | outer.active_options) & SELECT_STRAIGHT_JOIN == 0
             && outer.active_options & SELECT_NO_SEMI_JOIN == 0
             && keeps_first_row;
@@ -205,23 +205,6 @@ impl Resolver<'_> {
         matches!(
             s.value_transform,
             BoolTest::IsFalse | BoolTest::NotTrue | BoolTest::Negated
-        )
-    }
-
-    /// `has_subquery_transforms`: not in a statement that changes one table by itself.
-    fn has_subquery_transforms(&self) -> bool {
-        matches!(
-            self.lex.sql_command,
-            Sqlcom::Select
-                | Sqlcom::InsertSelect
-                | Sqlcom::ReplaceSelect
-                | Sqlcom::SetOption
-                | Sqlcom::Do
-                | Sqlcom::CreateTable
-                | Sqlcom::UpdateMulti
-                | Sqlcom::DeleteMulti
-                | Sqlcom::Update
-                | Sqlcom::Delete
         )
     }
 
