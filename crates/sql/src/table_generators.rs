@@ -250,7 +250,13 @@ impl Expressions {
             };
             r.items.set_field(id, TABLE, &r.tables[TABLE], number as u16);
         }
-        r.fix_fields(&mut item)?;
+        // A function that makes a text has it in the character set of the table, whatever the session's is.
+        let of_table = r.tables[TABLE].share.table_charset.number as u16;
+        let connection = &mut r.thd.variables.collation_connection;
+        let saved = std::mem::replace(connection, session::charset::CollationId(of_table));
+        let fixed = r.fix_fields(&mut item);
+        r.thd.variables.collation_connection = saved;
+        fixed?;
         Ok(item)
     }
 

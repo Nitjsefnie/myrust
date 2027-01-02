@@ -3176,3 +3176,26 @@
 1: INSERT INTO vec_d VALUES (5, TO_VECTOR('[1,x]'))	6138 'Data cannot be converted to a valid vector: '[1,x]''
 1: SELECT id, FROM_VECTOR(v), VECTOR_DIM(v), LENGTH(v) FROM vec_d ORDER BY id	('1','[1.00000e+00,2.50000e+00,-3.00000e+00]','3','12')('2','[0.00000e+00,0.00000e+00,1.00000e+03]','3','12')('3',NULL,NULL,NULL)
 1: DROP TABLE vec_d	OK 0 0 0 ''
+== Columns in the expressions of a table are no constants, and its texts are in the character set of the table
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: CREATE TABLE gcol_n (a INT, b INT GENERATED ALWAYS AS (a IS NULL) VIRTUAL, c INT GENERATED ALWAYS AS (NOT (a IS NULL)) STORED, d INT DEFAULT (a IS NULL), KEY ((a IS NULL)), CONSTRAINT gcol_k CHECK (a IS NULL OR a > 3))	OK 0 0 0 ''
+1: INSERT INTO gcol_n (a) VALUES (7), (NULL)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO gcol_n (a) VALUES (1)	3819 'Check constraint 'gcol_k' is violated.'
+1: SELECT * FROM gcol_n ORDER BY a	(NULL,'1','0','1')('7','0','1','0')
+1: SELECT a FROM gcol_n WHERE (a IS NULL) = 1	(NULL)
+1: UPDATE gcol_n SET a = NULL	OK 1 0 0 'Rows matched: 2  Changed: 1  Warnings: 0'
+1: SELECT * FROM gcol_n	(NULL,'1','0','0')(NULL,'1','0','1')
+1: DROP TABLE gcol_n	OK 0 0 0 ''
+1: CREATE TABLE gcol_f (a VARCHAR(10), b VARCHAR(10), c INT GENERATED ALWAYS AS (FIELD('aa', a, b)) VIRTUAL, d VARCHAR(20) GENERATED ALWAYS AS (CONCAT(a, SPACE(2), b)) STORED, e INT DEFAULT (FIELD('bb', a, b))) CHARSET latin1	OK 0 0 0 ''
+1: INSERT INTO gcol_f (a, b) VALUES ('aa', 'bb'), ('bb', 'aa'), ('x', NULL)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM gcol_f ORDER BY a	('aa','bb','1','aa  bb','2')('bb','aa','2','bb  aa','1')('x',NULL,'0',NULL,'0')
+1: SHOW CREATE TABLE gcol_f	('gcol_f','CREATE TABLE `gcol_f` (\n  `a` varchar(10) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL,\n  `c` int GENERATED ALWAYS AS (field(_utf8mb4'aa',`a`,`b`)) VIRTUAL,\n  `d` varchar(20) GENERATED ALWAYS AS (concat(`a`,space(2),`b`)) STORED,\n  `e` int DEFAULT (field(_utf8mb4'bb',`a`,`b`))\n) ENGINE=InnoDB DEFAULT CHARSET=latin1')
+1: ALTER TABLE gcol_f ADD f INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE gcol_f	('gcol_f','CREATE TABLE `gcol_f` (\n  `a` varchar(10) DEFAULT NULL,\n  `b` varchar(10) DEFAULT NULL,\n  `c` int GENERATED ALWAYS AS (field(_utf8mb4'aa',`a`,`b`)) VIRTUAL,\n  `d` varchar(20) GENERATED ALWAYS AS (concat(`a`,space(2),`b`)) STORED,\n  `e` int DEFAULT (field(_utf8mb4'bb',`a`,`b`)),\n  `f` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=latin1')
+1: DROP TABLE gcol_f	OK 0 0 0 ''
+1: CREATE TABLE gcol_s (a VARCHAR(10), b VARCHAR(30) GENERATED ALWAYS AS (CONCAT(a, SPACE(3), CAST(5 AS CHAR), HEX(65))) VIRTUAL) CHARSET latin1	OK 0 0 0 ''
+1: INSERT INTO gcol_s (a) VALUES ('x'), (NULL)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT a, b, LENGTH(b) FROM gcol_s ORDER BY a	(NULL,NULL,NULL)('x','x   541','7')
+1: ALTER TABLE gcol_s ADD c INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE gcol_s	('gcol_s','CREATE TABLE `gcol_s` (\n  `a` varchar(10) DEFAULT NULL,\n  `b` varchar(30) GENERATED ALWAYS AS (concat(`a`,_utf8mb4'   ',cast(5 as char charset utf8mb4),_utf8mb4'41')) VIRTUAL,\n  `c` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=latin1')
+1: DROP TABLE gcol_s	OK 0 0 0 ''

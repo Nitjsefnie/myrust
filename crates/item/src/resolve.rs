@@ -778,13 +778,15 @@ impl Items {
 
     /// `Item_field::set_field`: the column has been found; the item takes over its type.
     ///
-    /// The names (`ItemIdent`) and what only the query knows of the table are the caller's: `used_tables`, `not_null_tables`, and that
-    /// it is nullable because of an outer join.
+    /// The names (`ItemIdent`) and what only the query knows of the table are the caller's: its bit in `used_tables` and
+    /// `not_null_tables`, and that it is nullable because of an outer join.
     pub fn set_field(&mut self, id: ItemId, table_id: TableId, table: &handler::Table, field_index: u16) {
         let field = &table.share.fields[field_index as usize];
         let Item { base, kind } = &mut self[id];
         base.set_field_properties(field);
         base.nullable |= field.is_tmp_nullable(&table.record[0]);
+        // A column is no constant, in the expressions of a table either.
+        (base.used_tables, base.not_null_tables) = (1, 1);
         base.fixed = true;
         if let ItemKind::Field(f) = kind {
             f.table = Some(table_id);
