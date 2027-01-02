@@ -178,12 +178,28 @@ pub struct dict_table_state {
     pub n_rows: AtomicI64,
     /// `stat_modified_counter`
     pub n_modified: AtomicU64,
+    /// `n_rows` and `n_modified` outlive the other statistics: those of a table without persistent ones, which an in-place ALTER does not touch.
+    pub keeps_rows: AtomicBool,
     /// `stats` are newer than what is stored of them.
     pub stats_unsaved: AtomicBool,
     /// When a transaction that changed rows last committed, in seconds; 0: not since the start.
     pub update_time: AtomicI64,
     /// `sess_row_id`: the last row number of an intrinsic table
     pub sess_row_id: AtomicU64,
+}
+
+impl dict_table_state {
+    /// What a table that is made anew keeps
+    pub fn renewed(&self) -> dict_table_state {
+        let new = dict_table_state::default();
+        new.update_time.store(self.update_time.load(Relaxed), Relaxed);
+        if self.keeps_rows.load(Relaxed) {
+            new.n_rows.store(self.n_rows.load(Relaxed), Relaxed);
+            new.n_modified.store(self.n_modified.load(Relaxed), Relaxed);
+            new.keeps_rows.store(true, Relaxed);
+        }
+        new
+    }
 }
 
 impl Default for dict_table_state {
@@ -194,6 +210,7 @@ impl Default for dict_table_state {
             stats: RwLock::default(),
             n_rows: AtomicI64::new(0),
             n_modified: AtomicU64::new(0),
+            keeps_rows: AtomicBool::new(false),
             stats_unsaved: AtomicBool::new(false),
             update_time: AtomicI64::new(0),
             sess_row_id: AtomicU64::new(0),

@@ -251,9 +251,13 @@ fn analyze_index(index: &dict_index_t, n_sample_pages: u64) -> DbResult<dict_ind
 }
 
 /// `dict_stats_is_persistent_enabled`
+pub(crate) fn is_persistent_enabled(table: &dict_table_t) -> bool {
+    !table.is_temporary() && table.stats_persistent.unwrap_or(srv_stats_persistent.load(Relaxed))
+}
+
+/// Whether there is, as well, a table that keeps them
 fn is_persistent(table: &dict_table_t) -> bool {
-    let wanted = table.stats_persistent.unwrap_or(srv_stats_persistent.load(Relaxed));
-    !table.is_temporary() && wanted && dict_sys().get(TABLE_STATS_ID).is_some()
+    is_persistent_enabled(table) && dict_sys().get(TABLE_STATS_ID).is_some()
 }
 
 /// `dict_stats_auto_recalc_is_enabled`
@@ -284,6 +288,10 @@ fn recalc(table: &dict_table_t) -> DbResult<()> {
         } else {
             analyze_index(i, n_sample_pages)?
         });
+    }
+    if table.state.keeps_rows.swap(false, Relaxed) && !is_persistent_enabled(table) {
+        set_stats(table, table.state.n_rows(), indexes);
+        return Ok(());
     }
     let rows = indexes[0].n_diff.last().copied().unwrap_or(0);
     set_stats(table, rows, indexes);
@@ -334,14 +342,44 @@ pub fn dict_stats_empty_table(table: &dict_table_t) -> DbResult<()> {
     }
 }
 
-/// `dict_stats_init`, and `row_update_statistics_if_needed`: anew once more than a tenth of the rows has changed
+/// `row_update_statistics_if_needed`, after a change of `n` rows. Persistent statistics are made by who next asks for them.
+pub fn row_update_statistics_if_needed(table: &dict_table_t, n: i64) {
+    let s = &table.state;
+    s.changed(n);
+    if s.n_modified.load(Relaxed) > 17 + s.n_rows() / 16 && !is_persistent_enabled(table) && s.stats.read().initialized
+    {
+        // As in C++, a failure leaves the old ones.
+        let _ = recalc(table);
+    }
+}
+
+/// What an in-place rebuild leaves of a table without persistent statistics: they are made anew when it is opened.
+pub fn dict_stats_forget_copied_rows(table: &dict_table_t) {
+    if !is_persistent_enabled(table) {
+        *table.state.stats.write() = dict_stats_t::default();
+        table.state.n_modified.store(0, Relaxed);
+    }
+}
+
+/// `dict_stats_init`
+pub fn dict_stats_init(table: &Arc<dict_table_t>) -> DbResult<()> {
+    let initialized = table.state.stats.read().initialized;
+    if initialized {
+        Ok(())
+    } else {
+        dict_stats_update_if_needed(table)
+    }
+}
+
+/// `dict_stats_init`, and for persistent statistics `row_update_statistics_if_needed`: anew once more than a tenth of the rows has changed
 pub fn dict_stats_update_if_needed(table: &Arc<dict_table_t>) -> DbResult<()> {
     let s = &table.state;
     let initialized = s.stats.read().initialized;
-    if initialized && (s.n_modified.load(Relaxed) <= s.n_rows() / 10 || !is_auto_recalc(table)) {
+    let persistent = is_persistent(table);
+    let is_old = persistent && s.n_modified.load(Relaxed) > s.n_rows() / 10 && is_auto_recalc(table);
+    if initialized && !is_old {
         return Ok(());
     }
-    let persistent = is_persistent(table);
     if !initialized && persistent && dict_stats_fetch_from_ps(table)? {
         return Ok(());
     }

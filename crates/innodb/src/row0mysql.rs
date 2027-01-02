@@ -11,6 +11,7 @@ use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0boot::is_dd_table_id;
 use crate::dict0mem::*;
+use crate::dict0stats::row_update_statistics_if_needed;
 use crate::lock0lock::*;
 use crate::os0file::ib_log;
 use crate::row0ins::*;
@@ -177,7 +178,7 @@ pub fn row_insert_for_mysql(
     while let Err(e) = node.row_ins(table, trx) {
         row_mysql_handle_errors(e, trx, Some(savept))?;
     }
-    table.state.changed(1);
+    row_update_statistics_if_needed(table, 1);
     Ok(())
 }
 
@@ -202,7 +203,7 @@ pub fn row_update_for_mysql(
         }
         row_mysql_handle_errors(e, trx, Some(savept))?;
     }
-    table.state.changed(-(node.is_delete as i64));
+    row_update_statistics_if_needed(table, -(node.is_delete as i64));
     Ok(())
 }
 

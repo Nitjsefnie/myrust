@@ -227,11 +227,6 @@ pub(crate) fn row_undo_mod(node: &mut undo_node_t, table: &dict_table_t) -> DbRe
         }
     }
     leaf_then_tree(&mut |tree| clust_low(node, clust, tree))?;
-    match node.rec_type {
-        TRX_UNDO_DEL_MARK_REC => table.state.changed(1),
-        TRX_UNDO_UPD_DEL_REC => table.state.changed(-1),
-        _ => (),
-    }
     if node.rec_type == TRX_UNDO_UPD_DEL_REC {
         leaf_then_tree(&mut |tree| remove_clust_low(node, clust, tree))?;
     }

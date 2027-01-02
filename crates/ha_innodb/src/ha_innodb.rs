@@ -26,6 +26,7 @@ use innodb::dict0persist::dict_table_autoinc_loaded;
 use innodb::dict0stats::*;
 use innodb::fil0fil::fil_space_acquire;
 use innodb::fsp0fsp::fsp_get_available_space_in_free_extents;
+use innodb::fsp0types::DICT_SPACE_ID;
 use innodb::gis0rtree::rtr_estimate_n_rows_in_range;
 use innodb::lob0lob::btr_copy_externally_stored_field;
 use innodb::lock0lock::*;
@@ -106,6 +107,15 @@ pub struct HaInnobase {
     errkey: Option<u32>,
     allow_duplicates: bool,
     autoinc_last_value: u64,
+}
+
+/// The system variables that the statistics go by
+fn use_stats_variables() {
+    srv_stats_persistent.store(GLOBAL.innodb_stats_persistent.get(), Relaxed);
+    srv_stats_include_delete_marked.store(GLOBAL.innodb_stats_include_delete_marked.get(), Relaxed);
+    srv_stats_auto_recalc.store(GLOBAL.innodb_stats_auto_recalc.get(), Relaxed);
+    srv_stats_persistent_sample_pages.store(GLOBAL.innodb_stats_persistent_sample_pages.get(), Relaxed);
+    srv_stats_transient_sample_pages.store(GLOBAL.innodb_stats_transient_sample_pages.get(), Relaxed);
 }
 
 impl Default for HaInnobase {
@@ -1001,6 +1011,13 @@ impl Handler for HaInnobase {
         if table.is_intrinsic() {
             // Every row that is read may be changed next; no lock is taken for it.
             self.prebuilt.select_lock_type = LOCK_X;
+        } else {
+            use_stats_variables();
+            // `dict_stats_init`: before a statement counts the rows that it changes. An error comes again with `info`. For the tables of the
+            // dictionary, all of which a start opens, they wait for who asks.
+            if table.space != DICT_SPACE_ID {
+                let _ = dict_stats_init(&table);
+            }
         }
         self.open_dict(cx, table)
     }
@@ -1456,11 +1473,7 @@ impl Handler for HaInnobase {
             return Ok(());
         }
         if flag & (HA_STATUS_VARIABLE | HA_STATUS_CONST) != 0 {
-            srv_stats_persistent.store(GLOBAL.innodb_stats_persistent.get(), Relaxed);
-            srv_stats_include_delete_marked.store(GLOBAL.innodb_stats_include_delete_marked.get(), Relaxed);
-            srv_stats_auto_recalc.store(GLOBAL.innodb_stats_auto_recalc.get(), Relaxed);
-            srv_stats_persistent_sample_pages.store(GLOBAL.innodb_stats_persistent_sample_pages.get(), Relaxed);
-            srv_stats_transient_sample_pages.store(GLOBAL.innodb_stats_transient_sample_pages.get(), Relaxed);
+            use_stats_variables();
             dict_stats_update_if_needed(&table).map_err(convert_error)?;
             let s = table.state.stats.read();
             let page = innodb::univ::srv_page_size() as u64;

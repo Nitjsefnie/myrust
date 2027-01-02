@@ -13,6 +13,7 @@ use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::dict0sdi::*;
+use crate::dict0stats::is_persistent_enabled;
 use crate::mach0data::*;
 use crate::page0page::*;
 use crate::rem0rec::*;
@@ -549,14 +550,18 @@ impl dict_sys_t {
 
     /// Removes a table that will be made anew from the dictionary; the time of its last change is kept.
     pub fn evict(&self, id: table_id_t) {
-        let open = self.get(id).map(|t| t.state.clone());
+        let open = self.get(id).map(|t| {
+            if !is_persistent_enabled(&t) && t.state.stats.read().initialized {
+                t.state.keeps_rows.store(true, Relaxed);
+            }
+            t.state.clone()
+        });
         let state = open.or_else(|| self.renamed.lock().get(&id).cloned());
         self.remove(id);
-        let time = state.map_or(0, |s| s.update_time.load(Relaxed));
-        if time != 0 {
-            let state = dict_table_state::default();
-            state.update_time.store(time, Relaxed);
-            self.renamed.lock().insert(id, Arc::new(state));
+        if let Some(state) = state
+            && (state.update_time.load(Relaxed) != 0 || state.keeps_rows.load(Relaxed))
+        {
+            self.renamed.lock().insert(id, Arc::new(state.renewed()));
         }
     }
 
