@@ -1,0 +1,16 @@
+[package]
+name = "x509"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustls.workspace = true
+
+[dev-dependencies]
+rustls-graviola.workspace = true
+
+[lints]
+workspace = true

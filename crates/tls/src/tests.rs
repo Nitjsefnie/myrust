@@ -109,7 +109,7 @@ fn a_client_gets_a_hybrid_key_exchange_and_its_session_again() {
     let without = |change: fn(&mut Parameters)| {
         let mut parameters = parameters.clone();
         change(&mut parameters);
-        let (channel, error) = parameters.build("test");
+        let (channel, error) = parameters.build("test", false);
         assert_eq!(channel.have_ssl(), error.is_none());
         (Arc::new(channel), error)
     };
@@ -217,21 +217,26 @@ fn a_server_is_checked_as_far_as_it_is_asked_for() {
         ("short", "*.test", &key, "ca", &constraints(false)),
         ("foreign", "db.site.test", &key, "another", &constraints(false)),
         ("v1", "db.site.test", &key, "ca", &Vec::new()),
+        ("foreignv1", "db.site.test", &key, "another", &Vec::new()),
+        ("authority", "db.site.test", &key, "ca", &constraints(true)),
+        ("foreignauthority", "db.site.test", &key, "another", &constraints(true)),
     ] {
         let made = certificate(2, subject, key, issuer, &ca_key, extensions).unwrap();
         std::fs::write(file(name), pem("CERTIFICATE", &made)).unwrap();
     }
     const FAILED: &str = "error:0A000086:SSL routines::certificate verify failed";
     let run = |server: &str, versions: &str, client: &Parameters, host: Option<&str>| {
-        let key = if server == "ca" { "ca.key" } else { "server.key" };
+        let is_ca = server == "ca";
+        let key = if is_ca { "ca.key" } else { "server.key" };
         let parameters = Parameters {
             cert: Some(file(server)),
             key: Some(file(key)),
             version: Some(versions.into()),
             ..Parameters::default()
         };
-        let (channel, error) = parameters.build("test");
-        assert_eq!(error, None);
+        // It has no authority here.
+        let (channel, error) = parameters.build("test", false);
+        assert_eq!(error.is_none(), is_ca);
         let (ours, theirs) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || {
             let mut vio = accept(Box::new(Socket(ours)), &channel)?;
@@ -260,6 +265,12 @@ fn a_server_is_checked_as_far_as_it_is_asked_for() {
         ("plain", &none, None, "TLSv1.3"),
         ("foreign", &none, None, "TLSv1.3"),
         ("v1", &none, None, "TLSv1.3"),
+        ("v1", &with_ca, None, "TLSv1.3"),
+        ("v1", &with_ca, Some("db.site.test"), "TLSv1.3"),
+        ("v1", &with_ca, Some("site.test"), FAILED),
+        ("foreignv1", &with_ca, None, FAILED),
+        ("authority", &with_ca, Some("db.site.test"), "TLSv1.3"),
+        ("foreignauthority", &with_ca, None, FAILED),
         ("plain", &with_ca, None, "TLSv1.3"),
         ("foreign", &with_ca, None, FAILED),
         ("ca", &with_ca, None, "TLSv1.3"),

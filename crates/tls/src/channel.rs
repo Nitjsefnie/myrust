@@ -4,6 +4,9 @@
 //! A channel: the options of TLS for one port, what was made of them, and what it has counted.
 
 use crate::certificates::{self, About};
+use crate::verifier::{Authorities, ClientVerifier};
+use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
+use errors::*;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer};
@@ -14,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
+use x509::Context as Verification;
 
 // `ssl_error_string`
 const NO_CERTIFICATE: &str = "Unable to get certificate";
@@ -23,6 +27,7 @@ pub(crate) const BAD_PATHS: &str = "SSL_CTX_set_default_verify_paths failed";
 const BAD_CIPHERS: &str = "Failed to set ciphers to use";
 const NO_USABLE_CONTEXT: &str = "SSL context is not usable without certificate and private key";
 const BAD_VERSION: &str = "TLS version is invalid";
+pub(crate) const INVALID_CERTIFICATES: &str = "Invalid certificates";
 pub(crate) const NO_PROCESSOR: &str = "TLS needs a processor with AVX2 and ADX";
 
 /// `default_tls12_ciphers` and `default_tls13_ciphers`, as far as `rustls` has them, in the order in which the server prefers them
@@ -136,6 +141,12 @@ fn files(file: &Option<String>, dir: &Option<String>) -> Vec<PathBuf> {
     file.iter().map(PathBuf::from).chain(of_dir).collect()
 }
 
+/// `my_message_local` of `vio_set_cert_stuff`
+fn cannot_read(why: &'static str, file: &str) -> &'static str {
+    log_err!(ERROR_LEVEL, EE_SSL_ERROR_FROM_FILE, why, file);
+    why
+}
+
 impl Parameters {
     /// Whether no option names a file
     pub(crate) fn is_empty(&self) -> bool {
@@ -207,10 +218,14 @@ impl Parameters {
         let lists = lists.flat_map(|file| CertificateRevocationListDer::pem_file_iter(file).into_iter().flatten());
         let lists: Vec<_> = lists.flatten().collect();
         // Without a list nothing would be checked, and who gives the option wants that it is.
-        match lists.is_empty() && (self.crl.is_some() || self.crlpath.is_some()) {
+        match lists.is_empty() && self.asks_lists() {
             true => Err(BAD_PATHS),
             false => Ok(lists),
         }
+    }
+
+    fn asks_lists(&self) -> bool {
+        self.crl.is_some() || self.crlpath.is_some()
     }
 
     /// `vio_set_cert_stuff`: the certificate of this side and its key. One file may have both.
@@ -225,14 +240,15 @@ impl Parameters {
             .and_then(Iterator::collect::<Result<Vec<_>, _>>)
             .ok()
             .filter(|chain| !chain.is_empty())
-            .ok_or(NO_CERTIFICATE)?;
-        let key = PrivateKeyDer::from_pem_file(key).map_err(|_| NO_KEY)?;
-        let key = provider
+            .ok_or_else(|| cannot_read(NO_CERTIFICATE, cert))?;
+        let no_key = || cannot_read(NO_KEY, key);
+        let secret = PrivateKeyDer::from_pem_file(key).map_err(|_| no_key())?;
+        let secret = provider
             .key_provider
-            .load_private_key(certificates::key_for_signing(key));
-        let key = key.map_err(|_| NO_KEY)?;
+            .load_private_key(certificates::key_for_signing(secret))
+            .map_err(|_| no_key())?;
         let version_1 = certificates::public_key_of_version_1(&chain[0]).map(|(whole, ..)| whole.to_vec());
-        let certified = CertifiedKey::new(chain, key);
+        let certified = CertifiedKey::new(chain, secret);
         let is_match = match version_1 {
             Some(public) => certified.key.public_key().is_none_or(|key| key.as_ref() == public),
             None => matches!(
@@ -242,7 +258,10 @@ impl Parameters {
         };
         match is_match {
             true => Ok(Some(Arc::new(certified.into()))),
-            false => Err(NO_MATCH),
+            false => {
+                log_err!(ERROR_LEVEL, EE_SSL_ERROR, NO_MATCH);
+                Err(NO_MATCH)
+            }
         }
     }
 
@@ -254,19 +273,24 @@ impl Parameters {
         let builder = ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&versions)
             .map_err(|_| BAD_CIPHERS)?;
-        let roots = Self::roots(&self.trusted()?);
+        let trusted = self.trusted()?;
+        let roots = Self::roots(&trusted);
         let builder = if roots.is_empty() {
             builder.with_no_client_auth()
         } else {
             let lists = self.revocation_lists()?;
-            // A certificate is checked if the client has one; whether it must is the account's.
-            let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-                .with_crls(lists)
+            let webpki = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .with_crls(lists.clone())
                 .allow_unauthenticated()
                 .enforce_revocation_expiration()
                 .build()
                 .map_err(|_| BAD_PATHS)?;
-            builder.with_client_cert_verifier(verifier)
+            let authorities = Authorities {
+                trusted,
+                lists,
+                algorithms: provider.signature_verification_algorithms,
+            };
+            builder.with_client_cert_verifier(Arc::new(ClientVerifier { webpki, authorities }))
         };
         let certificate = self.certificate(&provider)?.ok_or(NO_USABLE_CONTEXT)?;
         let about = self.cert.as_ref().or(self.key.as_ref());
@@ -287,13 +311,83 @@ impl Parameters {
         })
     }
 
-    /// With the reason if the channel has no TLS
-    pub fn build(self, name: &'static str) -> (Channel, Option<&'static str>) {
-        let context = match graviola::util::is_cpu_supported() {
+    /// `verify_individual_certificate`: the first certificate of a file, with the authorities and with itself. False if it is not good; the
+    /// log says why.
+    fn is_good(&self, file: &Path, authorities: &[PathBuf]) -> bool {
+        let Ok(text) = std::fs::read(file) else {
+            if file.exists() {
+                log_err!(ERROR_LEVEL, ER_WARN_CANT_OPEN_CERTIFICATE, &*file.to_string_lossy());
+            }
+            return !file.exists();
+        };
+        // What is no certificate is not looked at.
+        let Ok(certificate) = CertificateDer::from_pem_slice(&text) else {
+            return true;
+        };
+        let trusted = match authorities {
+            [] => Ok(Vec::new()),
+            _ => self.trusted(),
+        };
+        // A file with certificates only is taken, and then there is no list for anybody.
+        let lists = self.revocation_lists().or_else(|error| {
+            let mut files = files(&self.crl, &self.crlpath).into_iter();
+            let is_taken = files.any(|file| CertificateDer::from_pem_file(file).is_ok());
+            is_taken.then(Vec::new).ok_or(error)
+        });
+        let (Ok(mut trusted), Ok(lists)) = (trusted, lists) else {
+            log_err!(ERROR_LEVEL, ER_TLS_LIBRARY_ERROR_INTERNAL);
+            return false;
+        };
+        trusted.push(certificate.clone());
+        let lists: Vec<&[u8]> = lists.iter().map(|c| &**c).collect();
+        let context = Verification {
+            trusted: &trusted.iter().map(|c| &**c).collect::<Vec<_>>(),
+            untrusted: &[],
+            crls: self.asks_lists().then_some(&lists),
+            purpose: None,
+            now: now(),
+            algorithms: &rustls_graviola::default_provider().signature_verification_algorithms,
+        };
+        let verified = context.verify(&certificate);
+        if let Err(flaw) = verified {
+            log_err!(
+                WARNING_LEVEL,
+                ER_WARN_CERTIFICATE_ERROR_STRING,
+                &*file.to_string_lossy(),
+                flaw
+            );
+        }
+        verified.is_ok()
+    }
+
+    /// What the constructor of `Ssl_acceptor_context_data` asks of the server's certificate
+    fn has_good_certificate(&self) -> bool {
+        let Some(cert) = self.cert.as_deref() else { return true };
+        if self.is_good(Path::new(cert), &self.authorities()) {
+            return true;
+        }
+        log_err!(WARNING_LEVEL, ER_SERVER_CERT_VERIFY_FAILED, cert);
+        // `verify_ca_certificates`: of a directory the last file counts.
+        let ca = self.ca.as_ref().is_none_or(|ca| self.is_good(Path::new(ca), &[]));
+        let of_dir = self.capath.iter().flat_map(|dir| files_of(Path::new(dir)));
+        if !of_dir.fold(ca, |_, file| self.is_good(&file, &[])) {
+            log_err!(WARNING_LEVEL, ER_WARN_CA_CERT_VERIFY_FAILED);
+        }
+        false
+    }
+
+    /// With what is wrong: the channel has TLS in spite of a certificate that is not good, unless `enforces`
+    /// (`tls_certificates_enforced_validation`).
+    pub fn build(self, name: &'static str, enforces: bool) -> (Channel, Option<&'static str>) {
+        let is_supported = graviola::util::is_cpu_supported();
+        let is_good = !is_supported || self.has_good_certificate();
+        let context = match is_supported {
+            true if enforces && !is_good => Err(INVALID_CERTIFICATES),
             true => self.context(),
             false => Err(NO_PROCESSOR),
         };
         let error = context.as_ref().err().copied();
+        let error = error.or((!is_good).then_some(INVALID_CERTIFICATES));
         let channel = Channel {
             name,
             parameters: self,

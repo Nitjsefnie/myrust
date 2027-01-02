@@ -64,6 +64,7 @@ jobs:
           mkdir -p "$name/bin" dist
           cp target/release/mysqld "$name/bin/"
           cp LICENSE NOTICE README.md "$name/"
+          cp crates/x509/LICENSE "$name/LICENSE-x509"
           tar --owner=0 --group=0 -cJf "dist/$name.tar.xz" "$name"
           (cd dist && sha256sum -- *.tar.xz | tee SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

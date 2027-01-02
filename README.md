@@ -29,6 +29,6 @@ What there is so far:
 
 ## Licence
 
-GPL-2.0-only, the licence of the MySQL Community Server this is ported from. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+GPL-2.0-only, the licence of the MySQL Community Server this is ported from. The crate `x509`, ported from OpenSSL, is under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 MySQL is a trademark of Oracle Corporation. This project is not made, endorsed or supported by Oracle.

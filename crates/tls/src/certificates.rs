@@ -21,6 +21,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
+use x509::{civil, element};
 
 pub const CA_CERT: &str = "ca.pem";
 const CA_KEY: &str = "ca-key.pem";
@@ -91,43 +92,12 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// One element at the start of `from`: its tag and content; `from` goes on behind it.
-fn element<'a>(from: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
-    let (&[tag, first], mut rest) = from.split_first_chunk()?;
-    let mut length = usize::from(first);
-    if first > 0x80 {
-        let (bytes, behind) = rest.split_at_checked(usize::from(first & 0x7F))?;
-        length = bytes
-            .iter()
-            .try_fold(0usize, |n, &b| n.checked_mul(256)?.checked_add(b.into()))?;
-        rest = behind;
-    }
-    let (content, behind) = rest.split_at_checked(length)?;
-    *from = behind;
-    Some((tag, content))
-}
-
 fn name(common_name: &str) -> Vec<u8> {
     let text = der(UTF8_STRING, &[common_name.as_bytes()]);
     der(
         SEQUENCE,
         &[&der(SET, &[&der(SEQUENCE, &[&der(OID, &[COMMON_NAME]), &text])])],
     )
-}
-
-/// Year, month, day, hour, minute, second of a number of seconds since 1970, in UTC
-fn civil(seconds: u64) -> [u64; 6] {
-    let (days, rest) = (seconds / 86400, seconds % 86400);
-    // The calendar counted from March of the year 0
-    let z = days + 719_468;
-    let (era, of_era) = (z / 146_097, z % 146_097);
-    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let month = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    let year = year + era * 400 + u64::from(month <= 2);
-    [year, month, day, rest / 3600, rest / 60 % 60, rest % 60]
 }
 
 fn utc_time(seconds: u64) -> Vec<u8> {

@@ -3,18 +3,19 @@
 
 //! TLS from this server to another one.
 
-use crate::certificates::{has_name, public_key_of_version_1};
+use crate::certificates::has_name;
 use crate::channel::{BAD_PATHS, NO_PROCESSOR, Parameters};
+use crate::verifier::Authorities;
 use crate::{Plain, TlsVio, shake_hands};
 use protocol::Vio;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{Resumption, WebPkiServerVerifier, verify_server_name};
-use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
-use rustls::pki_types::{CertificateDer, IpAddr, ServerName, SubjectPublicKeyInfoDer, UnixTime};
+use rustls::pki_types::{CertificateDer, IpAddr, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
 use rustls::{CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, Error, SignatureScheme};
 use std::io;
 use std::sync::Arc;
+use x509::Purpose;
 
 const NO_CIPHERS: &str = "error:0A0000B5:SSL routines::no ciphers available";
 
@@ -30,14 +31,11 @@ enum Check {
 #[derive(Debug)]
 struct Verifier {
     check: Check,
-    /// What the files of the authorities have
-    trusted: Vec<CertificateDer<'static>>,
-    provider: Arc<CryptoProvider>,
+    authorities: Authorities,
 }
 
 impl Verifier {
-    /// Whether an authority stands for the certificate. OpenSSL takes one of the authorities as the server's own, too, which `webpki` refuses
-    /// after it has looked at the time.
+    /// Whether an authority stands for the certificate
     fn verify_authority(
         &self,
         verifier: &WebPkiServerVerifier,
@@ -45,17 +43,15 @@ impl Verifier {
         others: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<(), Error> {
+        if self.authorities.is_for_us(certificate) {
+            return self.authorities.verify(certificate, others, Purpose::SslServer, now);
+        }
         // The name is looked at last and apart from this.
         let any = ServerName::IpAddress(IpAddr::V4([0; 4].into()));
         match verifier.verify_server_cert(certificate, others, &any, &[], now) {
             Err(Error::InvalidCertificate(
                 CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
             )) => Ok(()),
-            Err(Error::InvalidCertificate(CertificateError::Other(e)))
-                if e.to_string() == "CaUsedAsEndEntity" && self.trusted.iter().any(|known| known == certificate) =>
-            {
-                Ok(())
-            }
             verified => verified.map(drop),
         }
     }
@@ -78,8 +74,10 @@ impl ServerCertVerifier for Verifier {
         };
         self.verify_authority(verifier, certificate, others, now)?;
         let Some(host) = host else { return verified };
-        let parsed = ParsedCertificate::try_from(certificate)?;
-        let by_name = ServerName::try_from(host.as_str()).is_ok_and(|name| verify_server_name(&parsed, &name).is_ok());
+        let parsed = ParsedCertificate::try_from(certificate);
+        let by_name = parsed.is_ok_and(|parsed| {
+            ServerName::try_from(host.as_str()).is_ok_and(|name| verify_server_name(&parsed, &name).is_ok())
+        });
         match by_name || has_name(certificate, host) {
             true => verified,
             false => Err(CertificateError::NotValidForName.into()),
@@ -92,19 +90,7 @@ impl ServerCertVerifier for Verifier {
         certificate: &CertificateDer<'_>,
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        let known = &self.provider.signature_verification_algorithms;
-        let Some((_, algorithm, key)) = public_key_of_version_1(certificate) else {
-            return rustls::crypto::verify_tls12_signature(message, certificate, signed, known);
-        };
-        let of_scheme = known.mapping.iter().filter(|(scheme, _)| *scheme == signed.scheme);
-        let mut algorithms = of_scheme.flat_map(|(_, algorithms)| algorithms.iter());
-        let is_valid = algorithms.any(|a| {
-            a.public_key_alg_id().as_ref() == algorithm && a.verify_signature(key, message, signed.signature()).is_ok()
-        });
-        match is_valid {
-            true => Ok(HandshakeSignatureValid::assertion()),
-            false => Err(CertificateError::BadSignature.into()),
-        }
+        self.authorities.verify_tls12_signature(message, certificate, signed)
     }
 
     fn verify_tls13_signature(
@@ -113,17 +99,11 @@ impl ServerCertVerifier for Verifier {
         certificate: &CertificateDer<'_>,
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
-        let known = &self.provider.signature_verification_algorithms;
-        match public_key_of_version_1(certificate) {
-            Some((whole, ..)) => {
-                verify_tls13_signature_with_raw_key(message, &SubjectPublicKeyInfoDer::from(whole), signed, known)
-            }
-            None => rustls::crypto::verify_tls13_signature(message, certificate, signed, known),
-        }
+        self.authorities.verify_tls13_signature(message, certificate, signed)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
+        self.authorities.algorithms.supported_schemes()
     }
 }
 
@@ -147,7 +127,7 @@ fn config(parameters: &Parameters, host: Option<&str>) -> Result<ClientConfig, &
             true => None,
             false => {
                 let builder = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone());
-                let builder = builder.with_crls(lists).enforce_revocation_expiration();
+                let builder = builder.with_crls(lists.clone()).enforce_revocation_expiration();
                 Some(builder.build().map_err(|_| BAD_PATHS)?)
             }
         };
@@ -155,8 +135,11 @@ fn config(parameters: &Parameters, host: Option<&str>) -> Result<ClientConfig, &
     };
     let verifier = Verifier {
         check,
-        trusted,
-        provider: provider.clone(),
+        authorities: Authorities {
+            trusted,
+            lists,
+            algorithms: provider.signature_verification_algorithms,
+        },
     };
     let builder = builder.dangerous().with_custom_certificate_verifier(Arc::new(verifier));
     let mut config = match parameters.certificate(&provider)? {

@@ -5,8 +5,8 @@
 //! The channels of the server itself, and the keys for passwords without TLS.
 
 use crate::certificates::{self, CA_CERT, PRIVATE_KEY, PUBLIC_KEY, RsaKeys, SERVER_CERT, SERVER_KEY};
-use crate::channel::{Channel, Parameters};
-use error_log::{INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
+use crate::channel::{Channel, INVALID_CERTIFICATES, Parameters};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
 use session::status_vars::register_status;
 use session::sys_vars::CellStr;
@@ -135,13 +135,19 @@ fn provision_certs() -> Result<(), Logged> {
 }
 
 /// `TLS_channel::singleton_init`
-fn singleton_init(parameters: Parameters, name: &'static str, initialize: bool) -> Channel {
+fn singleton_init(parameters: Parameters, name: &'static str, initialize: bool) -> Result<Channel, Logged> {
     let authorities = parameters.authorities();
-    let (channel, error) = parameters.build(name);
-    if let Some(error) = error {
+    let enforces = GLOBAL.tls_certificates_enforced_validation.get();
+    let (channel, error) = parameters.build(name, enforces);
+    if let Some(error) = error.filter(|error| !channel.have_ssl() && *error != INVALID_CERTIFICATES) {
         log_err!(WARNING_LEVEL, ER_WARN_TLS_CHANNEL_INITIALIZATION_ERROR, name);
         log_err!(WARNING_LEVEL, ER_SSL_LIBRARY_ERROR, error);
-    } else if !initialize {
+    }
+    if enforces && error.is_some() {
+        log_err!(ERROR_LEVEL, ER_FAILED_TO_VALIDATE_CERTIFICATES_SERVER_EXIT);
+        return Err(Logged);
+    }
+    if channel.have_ssl() && !initialize {
         // `warn_self_signed_ca_certs`
         for file in authorities {
             if certificates::about_file(&file).is_some_and(|about| about.issuer == about.subject) {
@@ -150,7 +156,7 @@ fn singleton_init(parameters: Parameters, name: &'static str, initialize: bool) 
         }
         log_err!(SYSTEM_LEVEL, ER_TLS_CONFIGURED_FOR_CHANNEL, name);
     }
-    channel
+    Ok(channel)
 }
 
 fn put(place: &RwLock<Option<Arc<Channel>>>, channel: Channel) {
@@ -161,11 +167,11 @@ fn put(place: &RwLock<Option<Arc<Channel>>>, channel: Channel) {
 pub fn init(initialize: bool) -> Result<(), Logged> {
     register();
     provision_certs()?;
-    let main = singleton_init(main_parameters(), MAIN_CHANNEL, initialize);
+    let main = singleton_init(main_parameters(), MAIN_CHANNEL, initialize)?;
     let have_ssl = main.have_ssl();
     put(&MAIN, main);
     if !initialize && GLOBAL.admin_address.get().is_some() {
-        put(&ADMIN, singleton_init(admin_parameters(), ADMIN_CHANNEL, initialize));
+        put(&ADMIN, singleton_init(admin_parameters(), ADMIN_CHANNEL, initialize)?);
         if !ADMIN_IS_CONFIGURED.load(Relaxed) && have_ssl {
             log_err!(SYSTEM_LEVEL, ER_TLS_CONFIGURATION_REUSED, ADMIN_CHANNEL, MAIN_CHANNEL);
         }
@@ -242,7 +248,7 @@ pub fn reload(thd: &mut Thd, channel: &[u8], rollback_on_error: bool) -> Result<
     if read(place).is_none() {
         return Ok(());
     }
-    let (channel, error) = parameters().build(name);
+    let (channel, error) = parameters().build(name, GLOBAL.tls_certificates_enforced_validation.get());
     if let Some(error) = error {
         if rollback_on_error {
             return Err(thd.my_error(ER_DA_SSL_LIBRARY_ERROR, &[error.into()]));

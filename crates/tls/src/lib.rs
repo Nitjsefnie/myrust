@@ -9,6 +9,7 @@ mod certificates;
 mod channel;
 mod connector;
 mod init;
+mod verifier;
 
 pub use certificates::{About, RsaKeys, encrypt_password};
 pub use channel::{Channel, Parameters};
