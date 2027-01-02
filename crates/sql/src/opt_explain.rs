@@ -18,11 +18,14 @@ use parser::ExplainFormatType;
 use protocol::{Protocol, SEND_EOF, SEND_NUM_ROWS, SendField};
 use query::{
     Executor, ExplainPaths, Explained, ModType, ModificationPlan, QepRow, QueryResultDo, Resolver, RowsChange,
+    raw_bytes,
 };
 use session::thd_manager::THD_MANAGER;
 use session::{Reported, Severity, Sqlcom, Thd};
 use std::sync::atomic::Ordering::Relaxed;
-use strings::{my_charset_bin, my_charset_utf8mb3_general_ci as system_charset_info, my_charset_utf8mb4_0900_ai_ci};
+use strings::{
+    SqlString, my_charset_bin, my_charset_utf8mb3_general_ci as system_charset_info, my_charset_utf8mb4_0900_ai_ci,
+};
 
 /// `Explain_format` and its options.
 #[derive(Clone)]
@@ -193,11 +196,20 @@ impl SqlCmdExplain {
 
     /// Sends the plan as one value, or puts it into the variable.
     fn send_text(&self, r: &mut Resolver, protocol: &mut Protocol, text: Vec<u8>) -> Result<(), Reported> {
+        let utf8 = system_charset_info;
+        let services = Executor::new(r.lex);
+        let cx = &mut EvalContext {
+            thd: r.thd,
+            items: r.items,
+            tables: r.tables,
+            services: &services,
+        };
+        let mut plan = SqlString::from_bytes(&raw_bytes(&text), utf8);
+        let _ = cx.check_well_formed_result(&mut plan, false, false);
         if let Some(name) = &self.format.into {
             let cs = my_charset_utf8mb4_0900_ai_ci;
-            let value = Item::string(text, cs, Derivation::Implicit);
+            let value = Item::string(plan.as_bytes().to_vec(), cs, Derivation::Implicit);
             let value = r.items.add(value);
-            let services = Executor::new(r.lex);
             let cx = &mut EvalContext {
                 thd: r.thd,
                 items: r.items,
@@ -208,21 +220,20 @@ impl SqlCmdExplain {
             r.thd.my_ok(1, 0, b"");
             return Ok(());
         }
-        let utf8 = system_charset_info;
         let column = SendField {
             db_name: b"",
             table_name: b"",
             org_table_name: b"",
             col_name: b"EXPLAIN",
             org_col_name: b"",
-            length: 78 * 4,
+            length: 78 * 3,
             flags: handler::NOT_NULL_FLAG,
             decimals: 31,
             field_type: handler::FieldType::VarString,
         };
         protocol.send_result_metadata(r.thd, [(column, utf8)].into_iter(), SEND_NUM_ROWS | SEND_EOF)?;
         protocol.start_row();
-        protocol.store_string(&text, utf8);
+        protocol.store_string(plan.as_bytes(), utf8);
         protocol.end_row(r.thd)?;
         r.thd.my_eof();
         Ok(())

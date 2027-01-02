@@ -3930,3 +3930,44 @@
 1: UNLOCK TABLES	OK 0 0 0 ''
 1: DROP TABLE ts_c	OK 0 0 0 ''
 1: DROP TABLESPACE tsp5	OK 0 0 0 ''
+== columns that an ALTER TABLE moves behind others that it moves, drops or adds
+1: CREATE TABLE mv (a INT, p INT, p1 INT)	OK 0 0 0 ''
+1: ALTER TABLE mv DROP COLUMN p1, ADD COLUMN p1 INT, CHANGE COLUMN p pp INT AFTER p1	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE mv ADD COLUMN d INT AFTER a, CHANGE COLUMN a a BIGINT AFTER pp	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE mv	('mv','CREATE TABLE `mv` (\n  `d` int DEFAULT NULL,\n  `p1` int DEFAULT NULL,\n  `pp` int DEFAULT NULL,\n  `a` bigint DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE mv MODIFY a INT AFTER a	1054 'Unknown column 'a' in 'mv''
+1: ALTER TABLE mv ADD g INT AFTER nope, CHANGE nix nix INT	1054 'Unknown column 'nope' in 'mv''
+1: ALTER TABLE mv CHANGE nix nix INT, ADD g INT AFTER nope	1054 'Unknown column 'nix' in 'mv''
+1: ALTER TABLE mv CHANGE a b INT AFTER d, CHANGE d c INT AFTER b	1054 'Unknown column 'd' in 'mv''
+1: SHOW CREATE TABLE mv	('mv','CREATE TABLE `mv` (\n  `d` int DEFAULT NULL,\n  `p1` int DEFAULT NULL,\n  `pp` int DEFAULT NULL,\n  `a` bigint DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE mv	OK 0 0 0 ''
+== a transaction that has changed a table and a temporary one
+1: CREATE TABLE tt (a INT)	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO tt VALUES (1)	OK 1 0 0 ''
+1: CREATE TEMPORARY TABLE tt2 AS SELECT 1 AS a	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: ROLLBACK	OK 0 0 1 ''
+1: SELECT COUNT(*) FROM tt	('0')
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO tt VALUES (1)	OK 1 0 0 ''
+1: CREATE TEMPORARY TABLE tt3 AS SELECT 1 AS a	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: UPDATE tt3 SET a = 5	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: UPDATE tt SET a = 7	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: COMMIT	OK 0 0 0 ''
+1: SELECT * FROM tt, tt3	('7','5')
+1: DROP TABLE tt, tt3	OK 0 0 0 ''
+== a plan with a byte that is not UTF-8
+1: CREATE TABLE bb (id INT PRIMARY KEY, v VARCHAR(5) CHARACTER SET latin1)	OK 0 0 0 ''
+1: EXPLAIN FORMAT=TREE SELECT 1 FROM bb WHERE CONCAT(v, 1) = _latin1 x'E9'	('-> Filter: (concat(bb.v,1) = _latin1'?')  (cost=0.35 rows=1)\n    -> Table scan on bb  (cost=0.35 rows=1)\n')
+1: SHOW WARNINGS	('Warning','1300','Invalid utf8mb3 character string: 'E92729'')
+1: EXPLAIN FORMAT=JSON INTO @p SELECT 1 FROM bb WHERE v = _latin1 x'E9'	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1300','Invalid utf8mb3 character string: 'E92729'')
+1: DROP TABLE bb	OK 0 0 0 ''
+== a line that ends before a geometry that may not be NULL
+1: CREATE TABLE gn (a INT, g GEOMETRY NOT NULL)	OK 0 0 0 ''
+1: SET GLOBAL local_infile = 1	OK 0 0 0 ''
+1: LOAD DATA LOCAL INFILE '7\n' INTO TABLE gn	1263 'Column set to default value; NULL supplied to NOT NULL column 'g' at row 1'
+1: SHOW WARNINGS	('Error','1263','Column set to default value; NULL supplied to NOT NULL column 'g' at row 1')
+1: SELECT COUNT(*) FROM gn	('0')
+1: SET GLOBAL local_infile = 0	OK 0 0 0 ''
+1: DROP TABLE gn	OK 0 0 0 ''

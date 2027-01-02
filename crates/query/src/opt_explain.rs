@@ -4,6 +4,7 @@
 //! EXPLAIN FORMAT=TRADITIONAL, and JSON in its version 1: what there is to say about each table of the plan, read from `Join` and `JoinTab`.
 //! Not here: pushed joins, secondary engines.
 
+use crate::explain_access_path::text;
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::opt_explain_format::*;
 use crate::opt_explain_json::ExplainFormatJson;
@@ -596,7 +597,7 @@ impl Explain<'_, '_> {
                 } else {
                     ""
                 };
-                String::from_utf8_lossy(&out).into_owned() + direction
+                text(&out) + direction
             });
             let functions = own.functions.iter().filter_map(|&f| match &self.r.items[f].kind {
                 ItemKind::Sum(s) => Some(s.imp.func_name().to_string()),
@@ -796,7 +797,7 @@ impl Explain<'_, '_> {
         let mut out = Vec::new();
         let mut p = Printer::new(self.r.items, self.r.thd, &mut out, QT_SHOW_SELECT_NUMBER);
         self.r.lex.print_item(&mut p, condition);
-        String::from_utf8_lossy(&out).into_owned()
+        text(&out)
     }
 
     /// `explain_extra_common`
@@ -1032,7 +1033,7 @@ impl Resolver<'_> {
             .as_ref()
             .filter(|_| field.is_field_for_functional_index());
         match gcol {
-            Some(gcol) => String::from_utf8_lossy(&gcol.expr).into_owned(),
+            Some(gcol) => text(&gcol.expr),
             None => field.field_name.to_string(),
         }
     }

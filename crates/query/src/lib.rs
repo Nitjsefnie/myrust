@@ -50,7 +50,7 @@ mod table_function;
 mod view;
 
 pub use access_path::*;
-pub use explain_access_path::{ExplainPaths, RowsChange};
+pub use explain_access_path::{ExplainPaths, RowsChange, raw_bytes};
 pub use item_subselect::SubqueryEngine;
 pub use iterators::{Filesort, SortField};
 pub use opt_explain::*;

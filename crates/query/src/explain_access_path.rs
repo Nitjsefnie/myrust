@@ -51,8 +51,33 @@ fn string(text: &str) -> JsonDom {
     JsonDom::String(text.as_bytes().into())
 }
 
-fn text(name: &[u8]) -> String {
-    String::from_utf8_lossy(name).into_owned()
+/// The first of 256 characters for private use, each of which stands for a byte of a text in another character set
+const RAW_BYTE: u32 = 0x10_FF00;
+
+/// A text that may hold bytes that are not UTF-8: [`raw_bytes`] gives them back.
+pub(crate) fn text(name: &[u8]) -> String {
+    let mut out = String::with_capacity(name.len());
+    for chunk in name.utf8_chunks() {
+        out += chunk.valid();
+        let raw = chunk.invalid().iter();
+        out.extend(raw.filter_map(|&b| char::from_u32(RAW_BYTE + u32::from(b))));
+    }
+    out
+}
+
+/// The bytes that a plan has in place of the characters of [`text`]
+pub fn raw_bytes(plan: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(plan.len());
+    for chunk in plan.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match u8::try_from((c as u32).wrapping_sub(RAW_BYTE)) {
+                Ok(byte) => out.push(byte),
+                Err(_) => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
+        out.extend_from_slice(chunk.invalid());
+    }
+    out
 }
 
 /// `DecimalFormat`
@@ -731,13 +756,13 @@ impl<'a> ExplainPaths<'a> {
             AccessPathKind::IndexSkipScan(scan) => {
                 let share = self.tables[scan.table].share.clone();
                 let parts = &share.keys[scan.index as usize].key_part;
-                let (mut text, mut list) = (String::new(), Vec::new());
+                let (mut shown, mut list) = (String::new(), Vec::new());
                 for (part, values) in parts.iter().zip(&scan.eq_prefixes) {
                     let name = self.column(scan.table, part);
                     let mut value = |value: &[u8]| {
                         let mut out = Vec::new();
                         self.key_value(scan.table, part, value, &mut out);
-                        String::from_utf8_lossy(&out).into_owned()
+                        text(&out)
                     };
                     let (all, mut short) = match &values[..] {
                         [one] => (format!("{name} = {}", value(one)), None),
@@ -749,21 +774,21 @@ impl<'a> ExplainPaths<'a> {
                         }
                     };
                     list.push(string(&all));
-                    text += &short.take().unwrap_or(all);
-                    text += ", ";
+                    shown += &short.take().unwrap_or(all);
+                    shown += ", ";
                 }
                 let (range, part) = (&scan.range, &parts[scan.num_used_key_parts as usize - 1]);
                 let mut out = Vec::new();
                 self.append_range(scan.table, part, (&range.min_key, &range.max_key), range.flag, &mut out);
-                let out = String::from_utf8_lossy(&out);
+                let out = text(&out);
                 list.push(string(&out));
-                text += &out;
+                shown += &out;
                 self.index_info(
                     obj,
                     (scan.table, scan.index, scan.num_used_key_parts as usize, None),
                     ("index_skip_scan", "", "skip scan"),
                     None,
-                    Some((text, list)),
+                    Some((shown, list)),
                     false,
                 )
             }
