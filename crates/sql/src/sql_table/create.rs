@@ -223,16 +223,29 @@ fn choose_engine(thd: &mut Thd, create_info: &mut CreateInfo, table: &TableName)
     }
     let substitution = is_named && thd.variables.sql_mode & MODE_NO_ENGINE_SUBSTITUTION == 0;
     let alternate = default.filter(|_| substitution);
+    let db_type = viable_engine(thd, &table.table_name, is_temporary, requested, alternate)?;
+    create_info.info.db_type = Some(db_type);
+    Ok(())
+}
+
+/// `get_viable_handlerton_for_create_impl`
+pub(super) fn viable_engine(
+    thd: &mut Thd,
+    table_name: &str,
+    is_temporary: bool,
+    requested: Arc<dyn Handlerton>,
+    alternate: Option<Arc<dyn Handlerton>>,
+) -> Result<Arc<dyn Handlerton>, Reported> {
     let is_viable = |hton: &Arc<dyn Handlerton>| {
         !ha_is_storage_engine_disabled(&**hton) && !(is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0)
     };
     let name = requested.name();
-    create_info.info.db_type = Some(match alternate {
+    Ok(match alternate {
         _ if is_viable(&requested) => requested,
         Some(other) if is_viable(&other) => {
             if ha_is_storage_engine_disabled(&*requested) {
                 thd.push_warning(Severity::Warning, ER_DISABLED_STORAGE_ENGINE, &[name.into()]);
-                let args = [other.name().into(), (&table.table_name).into()];
+                let args = [other.name().into(), table_name.into()];
                 thd.push_warning(Severity::Warning, ER_WARN_USING_OTHER_HANDLER, &args);
             }
             other
@@ -241,8 +254,7 @@ fn choose_engine(thd: &mut Thd, create_info: &mut CreateInfo, table: &TableName)
             return Err(thd.my_error(ER_DISABLED_STORAGE_ENGINE, &[name.into()]));
         }
         _ => return Err(thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &[name.into(), "TEMPORARY".into()])),
-    });
-    Ok(())
+    })
 }
 
 /// `prepare_check_constraints_for_create`: names, and what a check may not be.

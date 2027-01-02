@@ -2487,3 +2487,8 @@
 1: SHOW WARNINGS	('Warning','1366','Incorrect string value: '\\xFFb' for column 'b' at row 2')
 1: SELECT HEX(LOAD_FILE(@file))	('C581C3B364C5BA09780A6109610A6F6B20C581095C4E0A')
 1: DROP TABLE lossy	OK 0 0 0 ''
+== CREATE TEMPORARY TABLE ... LIKE a table whose engine makes no temporary ones
+1: CREATE TEMPORARY TABLE actors LIKE performance_schema.setup_actors	OK 0 0 0 ''
+1: SHOW CREATE TABLE actors	('actors','CREATE TEMPORARY TABLE `actors` (\n  `HOST` char(255) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL DEFAULT '%',\n  `USER` char(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '%',\n  `ROLE` char(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '%',\n  `ENABLED` enum('YES','NO') NOT NULL DEFAULT 'YES',\n  `HISTORY` enum('YES','NO') NOT NULL DEFAULT 'YES',\n  PRIMARY KEY (`HOST`,`USER`,`ROLE`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: INSERT INTO actors SELECT * FROM performance_schema.setup_actors	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: DROP TEMPORARY TABLE actors	OK 0 0 0 ''

@@ -3,10 +3,10 @@
 
 //! CREATE TABLE … LIKE.
 
-use super::create::{create_from_definition, end_statement, table_exists, warn_on_deprecated_type};
+use super::create::{create_from_definition, end_statement, table_exists, viable_engine, warn_on_deprecated_type};
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
-use crate::handler::table_storage_engine;
+use crate::handler::{ha_default_handlerton, ha_default_temp_handlerton, table_storage_engine};
 use crate::lock::{lock_fk_tables, lock_new_table_name, table_lock};
 use crate::lock_tables::check_is_locked;
 use crate::mdl::{MdlContext, MdlDuration, MdlType};
@@ -18,10 +18,14 @@ use crate::table::{TableName, table_name};
 use dd::dd_table::get_implicit_tablespace_options;
 use dd::dd_table_share::{dd_get_old_field_type, dd_get_old_row_format};
 use dd::utils::my_time_t_to_ull_datetime;
-use dd::{AbstractTable, DictionaryClient, EnumRowFormat, INVALID_OBJECT_ID, Properties, Table, TablespaceId};
+use dd::{
+    AbstractTable, DictionaryClient, EnumIndexAlgorithm, EnumRowFormat, INVALID_OBJECT_ID, Properties, Table,
+    TablespaceId,
+};
 use errors::*;
 use handler::*;
 use parser::TableIdent;
+use session::sql_mode::MODE_NO_ENGINE_SUBSTITUTION;
 use session::{Reported, Severity, Thd};
 
 /// The table that a statement reads, a temporary one before one of the dictionary.
@@ -94,10 +98,31 @@ pub(super) fn create_like_table(
     }
     let of_temporary = find_temporary_table(thd, &source.db, &source.table_name).is_some();
     let mut def = source_definition(thd, &source)?;
+    // `get_viable_handlerton_for_create_like`
+    let default = match is_temporary {
+        true => ha_default_temp_handlerton(thd),
+        false => ha_default_handlerton(thd),
+    };
+    let substitution = is_temporary || thd.variables.sql_mode & MODE_NO_ENGINE_SUBSTITUTION == 0;
     let hton = table_storage_engine(thd, &def)?;
-    if is_temporary && hton.flags() & HTON_TEMPORARY_NOT_SUPPORTED != 0 {
-        let args = [hton.name().into(), "TEMPORARY".into()];
-        return Err(thd.my_error(ER_ILLEGAL_HA_CREATE_OPTION, &args));
+    let hton = viable_engine(
+        thd,
+        &name.table_name,
+        is_temporary,
+        hton,
+        default.filter(|_| substitution),
+    )?;
+    if def.engine != hton.name() {
+        def.engine = hton.name().into();
+        let algorithm = match hton.create_handler(false).get_default_index_algorithm() {
+            KeyAlgorithm::Hash => EnumIndexAlgorithm::Hash,
+            _ => EnumIndexAlgorithm::Btree,
+        };
+        for index in &mut def.indexes {
+            if let EnumIndexAlgorithm::Hash | EnumIndexAlgorithm::Btree = index.algorithm {
+                (index.algorithm, index.is_algorithm_explicit) = (algorithm, false);
+            }
+        }
     }
     let may_be_parent = !is_temporary && !exists && hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0;
     if may_be_parent {
