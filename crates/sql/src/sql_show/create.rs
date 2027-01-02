@@ -262,7 +262,11 @@ pub fn print_default_clause(
         return Ok(Some((out, as_a_comment)));
     }
     let mut text = Vec::new();
-    let cs = field.charset;
+    // The bytes of a binary column are text only if they are one in UTF-8.
+    let cs = match field.charset.csname {
+        "binary" => system_charset_info,
+        _ => field.charset,
+    };
     let errors = if cs.csname == system_charset_info.csname {
         text.extend_from_slice(value);
         u32::from(cs.well_formed_len(value, value.len()).0 != value.len())

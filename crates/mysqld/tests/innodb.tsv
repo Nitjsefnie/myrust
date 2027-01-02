@@ -2852,3 +2852,7 @@
 1: INSERT INTO numbered (tenant) VALUES (1)	OK 1 5 0 ''
 1: SELECT MAX(id) FROM numbered	('5')
 1: DROP TABLE numbered	OK 0 0 0 ''
+== binary defaults
+1: CREATE TABLE tags (id INT, tag BINARY(4) DEFAULT x'DEADBEEF', e VARBINARY(4) DEFAULT _binary x'C3A9', z BINARY(4) DEFAULT 'a')	OK 0 0 0 ''
+1: SHOW CREATE TABLE tags	('tags','CREATE TABLE `tags` (\n  `id` int DEFAULT NULL,\n  `tag` binary(4) DEFAULT 0xDEADBEEF,\n  `e` varbinary(4) DEFAULT 'é',\n  `z` binary(4) DEFAULT 'a\\0\\0\\0'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: DROP TABLE tags	OK 0 0 0 ''
