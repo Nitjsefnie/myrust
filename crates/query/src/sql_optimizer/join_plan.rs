@@ -353,7 +353,8 @@ impl Optimizer<'_, '_> {
                     let info = &share.keys[key as usize];
                     let all_parts = make_prev_keypart_map(info.user_defined_key_parts.into());
                     let blocked = self.r.tables[table].state.cached_table_flags & HA_BLOCK_CONST_TABLE != 0;
-                    if eq_part & all_parts != all_parts || nested || blocked {
+                    let runs_program = self.r.lex.is_explain && self.is_expensive(self.j.keyuses[uses[0]].val);
+                    if eq_part & all_parts != all_parts || nested || blocked || runs_program {
                         continue;
                     }
                     if info.flags & HA_NOSAME == 0 {

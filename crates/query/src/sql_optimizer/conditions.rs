@@ -233,9 +233,7 @@ impl Optimizer<'_, '_> {
 
     /// `evaluate_during_optimization`
     pub(crate) fn evaluate_during_optimization(&self, id: ItemId) -> bool {
-        let no_subquery = session::query_options::OPTION_NO_SUBQUERY_DURING_OPTIMIZATION;
-        let base = &self.r.items[id].base;
-        base.const_item() || !base.has(PROP_SUBQUERY) || self.r.lex[self.block].active_options & no_subquery == 0
+        self.r.evaluate_during_optimization(id, self.block)
     }
 
     /// `check_simple_equality`: takes `left = right` into the multiple equalities, if it is one of two columns or of a column and a constant.

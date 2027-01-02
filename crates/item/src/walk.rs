@@ -286,6 +286,7 @@ impl Items {
                 properties |= match f.imp.functype() {
                     Functype::Grouping => PROP_GROUPING_FUNC | PROP_HAS_GROUPING_SET_DEP,
                     Functype::RollupGroupItem => PROP_HAS_GROUPING_SET_DEP,
+                    Functype::FuncSp => PROP_STORED_PROGRAM,
                     _ => 0,
                 };
                 used = f

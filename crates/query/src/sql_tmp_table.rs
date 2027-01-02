@@ -612,7 +612,12 @@ impl Resolver<'_> {
     pub(crate) fn evaluate_during_optimization(&self, item: ItemId, block: QueryBlockId) -> bool {
         let no_subquery = session::query_options::OPTION_NO_SUBQUERY_DURING_OPTIMIZATION;
         let base = &self.items[item].base;
-        base.const_item() || !base.has(PROP_SUBQUERY) || self.lex[block].active_options & no_subquery == 0
+        if base.const_item() {
+            return true;
+        }
+        // EXPLAIN runs no stored function.
+        !(self.lex.is_explain && base.has(item::PROP_STORED_PROGRAM))
+            && (!base.has(PROP_SUBQUERY) || self.lex[block].active_options & no_subquery == 0)
     }
 }
 
