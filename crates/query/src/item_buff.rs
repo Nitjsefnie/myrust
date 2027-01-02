@@ -5,8 +5,10 @@
 
 use handler::{FieldType, ItemResult};
 use item::{Buf, CachedValue, EvalContext, ItemId, MyDecimal};
+use json::JsonRef;
 use mysys::my_decimal::my_decimal_cmp;
 use session::Reported;
+use std::sync::Arc;
 
 /// `Cached_item` and its subclasses. At first it holds NULL.
 pub struct CachedItem {
@@ -33,6 +35,16 @@ impl CachedItem {
             (ItemResult::String, FieldType::Date) => cx.val_date(self.item, 0)?.map(CachedValue::Date),
             (ItemResult::String, FieldType::Datetime | FieldType::Timestamp) => {
                 cx.val_date_temporal(self.item)?.map(CachedValue::Int)
+            }
+            (ItemResult::String, FieldType::Json) => {
+                let mut buf = Buf::new();
+                match (cx.val_json(self.item, &mut buf)?, &self.value) {
+                    (None, _) => None,
+                    (Some(new), CachedValue::Json(old)) if new.get().compare(JsonRef::Dom(old), None).is_eq() => {
+                        return Ok(false);
+                    }
+                    (Some(new), _) => Some(CachedValue::Json(Arc::new(cx.into_dom(new)?))),
+                }
             }
             (ItemResult::String, _) => {
                 let mut text = Buf::new();
