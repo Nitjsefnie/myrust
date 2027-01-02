@@ -296,6 +296,18 @@ impl DictionaryClient {
         Ok(objects)
     }
 
+    /// `fetch_tablespace_table_refs`: the schemas' numbers and the names of the tables in a tablespace that tables share. Those
+    /// that only the engine sees are among them only for `Tablespace::is_empty` (`hidden`).
+    pub fn fetch_tablespace_table_refs(
+        thd: &mut Thd,
+        tablespace_id: ObjectId,
+        hidden: bool,
+    ) -> Vec<(ObjectId, String)> {
+        let fits = |e: &Entry| e.tablespace_id == tablespace_id && (hidden || e.hidden != TableHidden::HiddenSe);
+        let found = Self::entries(thd, Kind::AbstractTable, fits).into_iter();
+        found.map(|e| (e.schema_id, e.name)).collect()
+    }
+
     /// `get_table_name_by_se_private_id`: the schema's number and the name of the table.
     pub fn get_table_name_by_se_private_id(
         thd: &mut Thd,

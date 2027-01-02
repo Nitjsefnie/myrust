@@ -24,6 +24,7 @@ pub mod i_s;
 mod intrinsic;
 pub mod srv0mon;
 mod srv0srv;
+mod tablespace;
 mod vcol;
 
 pub use charsets::charsets_init;

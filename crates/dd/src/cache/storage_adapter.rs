@@ -120,6 +120,8 @@ pub struct Entry {
     pub se_private_id: ObjectId,
     /// The same of its partitions and their parts
     pub partition_ids: Vec<ObjectId>,
+    /// The tablespace that the table names
+    pub tablespace_id: ObjectId,
     /// The schemas and tables that the foreign keys name, or those that a view reads.
     pub references: Vec<(String, String)>,
 }
@@ -136,6 +138,7 @@ impl Entry {
             engine: String::new(),
             se_private_id: crate::INVALID_OBJECT_ID,
             partition_ids: Vec::new(),
+            tablespace_id: crate::INVALID_OBJECT_ID,
             references: Vec::new(),
         };
         match object {
@@ -143,6 +146,7 @@ impl Entry {
                 entry.hidden = t.hidden;
                 entry.engine.clone_from(&t.engine);
                 entry.se_private_id = t.se_private_id;
+                entry.tablespace_id = t.tablespace_id.0;
                 let all = t
                     .partitions
                     .iter()

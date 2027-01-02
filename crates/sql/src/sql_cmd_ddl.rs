@@ -4,7 +4,7 @@
 //! The statements that change the dictionary, each handed to its function.
 
 use crate::sql_parse::Params;
-use crate::{sp, sql_db, sql_table, sql_view};
+use crate::{sp, sql_db, sql_table, sql_tablespace, sql_view};
 use auth::{CheckDb, check_access};
 use dd::{DictionaryClient, EnumRoutineType, EnumSecurityType, EnumSqlDataAccess, Routine};
 use errors::{ER_BAD_DB_ERROR, ER_LANGUAGE_COMPONENT_NOT_AVAILABLE};
@@ -32,6 +32,7 @@ pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
         Statement::CreateLibrary(_) => Sqlcom::CreateLibrary,
         Statement::AlterLibrary { .. } => Sqlcom::AlterLibrary,
         Statement::DropLibrary { .. } => Sqlcom::DropLibrary,
+        Statement::Tablespace(_) => Sqlcom::AlterTablespace,
         _ => return None,
     })
 }
@@ -89,6 +90,7 @@ fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement, params: Par
             let type_ = EnumSpType::Library;
             sp::alter_routine(thd, &AlterRoutine { type_, name, chistics })
         }
+        Statement::Tablespace(statement) => sql_tablespace::execute(thd, *statement),
         Statement::DropLibrary { if_exists, name } => sp::drop_routine(thd, EnumSpType::Library, if_exists, &name),
         _ => unreachable!("`sql_command` knows only the ones above"),
     }

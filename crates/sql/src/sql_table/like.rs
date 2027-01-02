@@ -7,7 +7,7 @@ use super::create::{create_from_definition, end_statement, table_exists, viable_
 use super::foreign_key::adjust_fk_children_after_parent_def_change;
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::{ha_default_handlerton, ha_default_temp_handlerton, table_storage_engine};
-use crate::lock::{lock_fk_tables, lock_new_table_name, table_lock};
+use crate::lock::{lock_fk_tables, lock_new_table_name, lock_tablespaces_of, table_lock};
 use crate::lock_tables::check_is_locked;
 use crate::mdl::{MdlContext, MdlDuration, MdlType};
 use crate::sql_alter::{CreateInfo, HA_CREATE_USED_ENGINE, HA_LEX_CREATE_IF_NOT_EXISTS, HA_LEX_CREATE_TMP_TABLE};
@@ -96,6 +96,7 @@ pub(super) fn create_like_table(
         check_is_locked(thd, &source)?;
         let (read, transaction) = (MdlType::SharedRead, MdlDuration::Transaction);
         MdlContext::acquire_lock(thd, &table_lock(&source.db, &source.table_name, read, transaction))?;
+        lock_tablespaces_of(thd, std::slice::from_ref(&source), None)?;
     }
     let of_temporary = find_temporary_table(thd, &source.db, &source.table_name).is_some();
     let mut def = source_definition(thd, &source)?;

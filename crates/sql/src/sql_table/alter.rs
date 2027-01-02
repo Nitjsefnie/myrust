@@ -5,8 +5,9 @@
 //! ALTER TABLE, CREATE INDEX and DROP INDEX: a new table that takes over the rows, or a new description of the same one.
 
 use super::create::{
-    check_constraint_names, check_engine, create_temporary_table, end_statement, prepare_check_constraints,
-    prepare_encryption, promote_first_timestamp_column, table_definition, temporary_path, validate_tablespace_name,
+    check_constraint_names, check_engine, create_temporary_table, end_statement, named_tablespaces,
+    prepare_check_constraints, prepare_encryption, promote_first_timestamp_column, table_definition, temporary_path,
+    validate_tablespace_name,
 };
 use super::drop::delete_temporary_table;
 use super::foreign_key::{
@@ -19,7 +20,7 @@ use super::rename::mysql_rename_table;
 use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
-use crate::lock::{lock_fk_tables, lock_table_names};
+use crate::lock::{lock_fk_tables, lock_table_names, lock_tablespaces_of};
 use crate::lock_tables::check_is_locked;
 use crate::sql_alter::*;
 use crate::sql_base::{
@@ -1039,6 +1040,7 @@ fn alter_open_table(
         create_info.info.options |= HA_LEX_CREATE_TMP_TABLE;
     } else {
         lock_table_names(thd, &names, true, false)?;
+        lock_tablespaces_of(thd, &[], named_tablespaces(&create_info))?;
     }
     let parents = alter_info.key_list.iter().filter_map(|key| key.foreign.as_ref());
     let parents = parents.map(|fk| TableName {

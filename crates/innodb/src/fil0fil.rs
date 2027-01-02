@@ -312,10 +312,13 @@ impl fil_system_t {
         Ok(f)
     }
 
-    /// `Fil_system::scan`: the tablespace files below the data directory
-    pub fn scan(&self) -> io::Result<usize> {
+    /// `Fil_system::scan`: the tablespace files below the data directory and `others`, which may be missing
+    pub fn scan(&self, others: &[PathBuf]) -> io::Result<usize> {
         let mut found = HashMap::new();
-        let mut dirs = vec![self.root.clone()];
+        let root = self.root.canonicalize()?;
+        let is_outside = |dir: &&PathBuf| dir.canonicalize().is_ok_and(|dir| !dir.starts_with(&root));
+        let mut dirs: Vec<PathBuf> = others.iter().filter(is_outside).cloned().collect();
+        dirs.push(self.root.clone());
         while let Some(dir) = dirs.pop() {
             for e in std::fs::read_dir(&dir)?.flatten() {
                 let (path, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
@@ -337,8 +340,11 @@ impl fil_system_t {
                 if id == 0 || id != fsp_header_get_space_id(&head) {
                     continue;
                 }
-                let rel = path.strip_prefix(&self.root).unwrap_or(&path);
-                found.insert(id, format!("./{}", rel.display()));
+                let name = match path.strip_prefix(&self.root) {
+                    Ok(path) => format!("./{}", path.display()),
+                    Err(_) => path.display().to_string(),
+                };
+                found.insert(id, name);
             }
         }
         let n = found.len();
@@ -689,6 +695,13 @@ pub fn fil_rename_tablespace(space_id: space_id_t, new_name: &str, new_path: &st
     *name = new_path.to_owned();
     *space.name.lock() = new_name.to_owned();
     Ok(())
+}
+
+/// `fil_rename_tablespace_by_id`: the name only, for a tablespace that is not named after its file
+pub fn fil_rename_tablespace_by_id(space_id: space_id_t, new_name: &str) {
+    if let Some(space) = fil_space_get(space_id) {
+        *space.name.lock() = new_name.to_owned();
+    }
 }
 
 /// `fil_space_extend`: until the tablespace has `size` pages. False if the disk is full.

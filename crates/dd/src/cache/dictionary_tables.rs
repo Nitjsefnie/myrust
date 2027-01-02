@@ -58,6 +58,7 @@ fn table_entry(e: &mut EntryRow, x: &mut Exchange) {
     x.enumeration("hidden", &mut e.hidden);
     x.skip(2);
     x.ref_id("se_private_id", &mut e.se_private_id);
+    x.ref_id("tablespace_id", &mut e.tablespace_id);
     x.rest();
 }
 
@@ -82,6 +83,7 @@ struct EntryRow {
     engine: String,
     hidden: TableHidden,
     se_private_id: ObjectId,
+    tablespace_id: ObjectId,
 }
 
 fn has_elements(c: &Column) -> bool {
@@ -571,6 +573,7 @@ impl StorageAdapter for Arc<DictionaryTables> {
                     engine: t.engine,
                     se_private_id: t.se_private_id,
                     partition_ids: partitions.remove(&t.id).unwrap_or_default(),
+                    tablespace_id: t.tablespace_id,
                     references: references.remove(&t.id).unwrap_or_default(),
                 };
                 entries.push((Kind::AbstractTable, entry));

@@ -542,7 +542,6 @@ pub fn check_unported(thd: &mut Thd, statement: &Statement) -> Result<(), Report
             let text = "SUPER, BINLOG_ADMIN or REPLICATION_APPLIER";
             Err(thd.my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, &[text.into()]))
         }
-        Statement::Tablespace(_) => check_global_access(thd, CREATE_TABLESPACE_ACL),
         Statement::CreateServer(_) | Statement::AlterServer(_) | Statement::DropServer { .. } => {
             check_global_access(thd, SUPER_ACL)
         }

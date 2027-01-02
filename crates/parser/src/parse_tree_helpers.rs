@@ -538,13 +538,24 @@ pub(crate) fn alter_one_user(if_exists: bool, user: LexUser) -> Box<Statement> {
     })))
 }
 
-/// `PT_alter_tablespace_option_nodegroup::do_contextualize`
-pub(crate) fn one_nodegroup(options: Vec<TablespaceOption>) -> Result<Vec<TablespaceOption>> {
-    let nodegroups = options.iter().filter(|o| matches!(o, TablespaceOption::Nodegroup(_)));
-    match nodegroups.count() {
-        0 | 1 => Ok(options),
-        _ => Err(reported!(ER_FILEGROUP_OPTION_ONLY_ONCE, "NODEGROUP")),
+/// What `do_contextualize` of the `PT_alter_tablespace_option_…` refuses: an option named twice
+pub(crate) fn tablespace_options(options: Vec<TablespaceOption>) -> Result<Vec<TablespaceOption>> {
+    use TablespaceOption::*;
+    let (mut nodegroup, mut comment, mut engine, mut block_size) = (0, 0, 0, 0);
+    for option in &options {
+        let (times, name) = match option {
+            Nodegroup(_) => (&mut nodegroup, "NODEGROUP"),
+            Comment(_) => (&mut comment, "COMMENT"),
+            Engine(_) => (&mut engine, "STORAGE ENGINE"),
+            FileBlockSize(_) => (&mut block_size, "FILE_BLOCK_SIZE"),
+            _ => continue,
+        };
+        if *times > 0 {
+            return Err(reported!(ER_FILEGROUP_OPTION_ONLY_ONCE, name));
+        }
+        *times += u32::from(*option != FileBlockSize(0));
     }
+    Ok(options)
 }
 
 /// `srs_attributes`: none twice.

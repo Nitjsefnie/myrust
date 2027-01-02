@@ -2018,19 +2018,19 @@ create:
           }
         | CREATE LOGFILE_SYM GROUP_SYM ident ADD lg_undofile opt_logfile_group_options
           {
-            let options = one_nodegroup($7)?;
+            let options = tablespace_options($7)?;
             let create = TablespaceStatement::CreateLogfileGroup { name: $4, undofile: $6, options };
             $$ = Box::new(Statement::Tablespace(Box::new(create)));
           }
         | CREATE TABLESPACE_SYM ident opt_ts_datafile_name opt_logfile_group_name opt_tablespace_options
           {
-            let options = one_nodegroup($6)?;
+            let options = tablespace_options($6)?;
             let create = TablespaceStatement::Create { name: $3, datafile: $4, logfile_group: $5, options };
             $$ = Box::new(Statement::Tablespace(Box::new(create)));
           }
         | CREATE UNDO_SYM TABLESPACE_SYM ident ADD ts_datafile opt_undo_tablespace_options
           {
-            let create = TablespaceStatement::CreateUndo { name: $4, datafile: $6, options: $7 };
+            let create = TablespaceStatement::CreateUndo { name: $4, datafile: $6, options: tablespace_options($7)? };
             $$ = Box::new(Statement::Tablespace(Box::new(create)));
           }
         | CREATE SERVER_SYM ident_or_text FOREIGN DATA_SYM WRAPPER_SYM ident_or_text OPTIONS_SYM '(' server_options_list ')'
@@ -4255,23 +4255,23 @@ alter_event_stmt:
 
 alter_logfile_stmt:
           ALTER LOGFILE_SYM GROUP_SYM ident ADD lg_undofile opt_alter_logfile_group_options
-          { $$ = Box::new(TablespaceStatement::AlterLogfileGroup { name: $4, undofile: $6, options: $7 }); }
+          { $$ = Box::new(TablespaceStatement::AlterLogfileGroup { name: $4, undofile: $6, options: tablespace_options($7)? }); }
         ;
 
 alter_tablespace_stmt:
           ALTER TABLESPACE_SYM ident ADD ts_datafile opt_alter_tablespace_options
-          { $$ = Box::new(TablespaceStatement::AlterAddDatafile { name: $3, datafile: $5, options: $6 }); }
+          { $$ = Box::new(TablespaceStatement::AlterAddDatafile { name: $3, datafile: $5, options: tablespace_options($6)? }); }
         | ALTER TABLESPACE_SYM ident DROP ts_datafile opt_alter_tablespace_options
-          { $$ = Box::new(TablespaceStatement::AlterDropDatafile { name: $3, datafile: $5, options: $6 }); }
+          { $$ = Box::new(TablespaceStatement::AlterDropDatafile { name: $3, datafile: $5, options: tablespace_options($6)? }); }
         | ALTER TABLESPACE_SYM ident RENAME TO_SYM ident
           { $$ = Box::new(TablespaceStatement::AlterRename { name: $3, new_name: $6 }); }
         | ALTER TABLESPACE_SYM ident alter_tablespace_option_list
-          { $$ = Box::new(TablespaceStatement::Alter { name: $3, options: $4 }); }
+          { $$ = Box::new(TablespaceStatement::Alter { name: $3, options: tablespace_options($4)? }); }
         ;
 
 alter_undo_tablespace_stmt:
           ALTER UNDO_SYM TABLESPACE_SYM ident SET_SYM undo_tablespace_state opt_undo_tablespace_options
-          { $$ = Box::new(TablespaceStatement::AlterUndo { name: $4, active: $6, options: $7 }); }
+          { $$ = Box::new(TablespaceStatement::AlterUndo { name: $4, active: $6, options: tablespace_options($7)? }); }
         ;
 
 alter_server_stmt:
@@ -6905,17 +6905,17 @@ drop_trigger_stmt:
 
 drop_tablespace_stmt:
           DROP TABLESPACE_SYM ident opt_drop_ts_options
-          { $$ = Box::new(TablespaceStatement::Drop { name: $3, options: $4 }); }
+          { $$ = Box::new(TablespaceStatement::Drop { name: $3, options: tablespace_options($4)? }); }
         ;
 
 drop_undo_tablespace_stmt:
           DROP UNDO_SYM TABLESPACE_SYM ident opt_undo_tablespace_options
-          { $$ = Box::new(TablespaceStatement::DropUndo { name: $4, options: $5 }); }
+          { $$ = Box::new(TablespaceStatement::DropUndo { name: $4, options: tablespace_options($5)? }); }
         ;
 
 drop_logfile_stmt:
           DROP LOGFILE_SYM GROUP_SYM ident opt_drop_ts_options
-          { $$ = Box::new(TablespaceStatement::DropLogfileGroup { name: $4, options: $5 }); }
+          { $$ = Box::new(TablespaceStatement::DropLogfileGroup { name: $4, options: tablespace_options($5)? }); }
         ;
 
 drop_server_stmt:

@@ -11,6 +11,7 @@ use errors::*;
 use handler::*;
 use innodb::dict0mem::{FTS_DOC_ID, FTS_DOC_ID_INDEX};
 use innodb::fsp0types::*;
+use innodb::srv0start::DICT_SPACE_NAME;
 use innodb::univ::*;
 use session::{GLOBAL, Reported, Severity, Str, Thd};
 use std::path::{Path, PathBuf};
@@ -69,19 +70,30 @@ fn warn(thd: &mut Thd, code: u32, text: String) {
     thd.push_warning_text(Severity::Warning, code, text.into_bytes());
 }
 
-/// `validate_tablespace_name` for a table that is put there
-pub(crate) fn validate_tablespace_name(thd: &mut Thd, name: &str) -> bool {
-    let own = [FILE_PER_TABLE, TEMP_SPACE, SYS_SPACE];
+/// `validate_tablespace_name`; without a command for a table that is put there
+pub(crate) fn validate_tablespace_name(thd: &mut Thd, command: Option<TsCommandType>, name: &str) -> bool {
+    use TsCommandType::*;
+    let wrong = |thd: &mut Thd, text: String| {
+        let _ = thd.my_message(ER_WRONG_TABLESPACE_NAME, text.into_bytes());
+        false
+    };
     let mut valid = true;
-    if name.starts_with("innodb_") && !own.contains(&name) {
-        let text = b"InnoDB: Tablespace names starting with `innodb_` are reserved.";
-        let _ = thd.my_message(ER_WRONG_TABLESPACE_NAME, text.to_vec());
-        valid = false;
+    if [FILE_PER_TABLE, TEMP_SPACE, SYS_SPACE].contains(&name) {
+        if command.is_some() {
+            valid = wrong(thd, format!("InnoDB: `{name}` is a reserved tablespace name."));
+        }
+    } else if name.starts_with("innodb_") {
+        let is_default = matches!(name, "innodb_undo_001" | "innodb_undo_002");
+        if !(command == Some(AlterUndoTablespace) || command == Some(DropUndoTablespace) && !is_default) {
+            let text = "InnoDB: Tablespace names starting with `innodb_` are reserved.";
+            valid = wrong(thd, text.into());
+        }
+    } else if name == DICT_SPACE_NAME && matches!(command, Some(CreateTablespace | DropTablespace)) {
+        valid = wrong(thd, "InnoDB: `mysql` is a reserved tablespace name.".into());
     }
     if name.contains('/') {
-        let text = b"InnoDB: A general tablespace name cannot contain '/'.";
-        let _ = thd.my_message(ER_WRONG_TABLESPACE_NAME, text.to_vec());
-        valid = false;
+        let text = "InnoDB: A general tablespace name cannot contain '/'.";
+        valid = wrong(thd, text.into());
     }
     valid
 }
@@ -115,15 +127,65 @@ pub(crate) fn check_column_names(thd: &mut Thd, share: &TableShare) -> HaResult<
 }
 
 /// Where a path leads, as far as it exists
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     for from in path.ancestors() {
+        // The last of a relative path is empty.
+        let from = if from.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            from
+        };
         if let Ok(real) = from.canonicalize() {
             return rest.iter().rev().fold(real, |path, name| path.join(name));
         }
         rest.extend(from.file_name());
     }
     path.to_owned()
+}
+
+/// Where files may lie: `MySQL_datadir_path`, `MySQL_undo_path` and the others that the start looks through
+pub(crate) struct Directories {
+    pub datadir: PathBuf,
+    undo: Option<PathBuf>,
+    others: Vec<PathBuf>,
+}
+
+impl Directories {
+    pub fn new() -> Directories {
+        let others = known_directories();
+        let undo = text(GLOBAL.innodb_undo_directory.get());
+        Directories {
+            datadir: real_path(Path::new(".")),
+            undo: undo.map(|d| real_path(Path::new(&d))),
+            others: others.iter().map(|d| real_path(d)).collect(),
+        }
+    }
+
+    /// Whether it lies in the directory of the undo logs, which is not the data directory.
+    pub fn is_undo(&self, path: &Path) -> bool {
+        let undo = self.undo.as_ref().filter(|undo| **undo != self.datadir);
+        undo.is_some_and(|undo| path.starts_with(undo))
+    }
+
+    /// `fil_path_is_known`, without the data directory
+    pub fn has(&self, path: &Path) -> bool {
+        self.others.iter().any(|known| path.starts_with(known))
+    }
+}
+
+fn text(v: Option<Str>) -> Option<String> {
+    v.map(|v| String::from_utf8_lossy(&v).into_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// `fil_set_scan_dirs`: the directories that the options name beside the data directory
+pub(crate) fn known_directories() -> Vec<PathBuf> {
+    let named = text(GLOBAL.innodb_directories.get()).unwrap_or_default();
+    let named = named.split(';').filter(|d| !d.is_empty()).map(str::to_owned);
+    let others = [GLOBAL.innodb_data_home_dir.get(), GLOBAL.innodb_undo_directory.get()];
+    let others = others.into_iter().filter_map(text);
+    named.chain(others).map(PathBuf::from).collect()
 }
 
 impl<'a> create_table_info_t<'a> {
@@ -167,6 +229,8 @@ impl<'a> create_table_info_t<'a> {
             ));
         }
         self.encryption_is_valid()?;
+        // An ALTER TABLE takes the size over from the old table without a word about it.
+        let extends = info.autoextend_size > 0 && info.used_fields & HA_CREATE_USED_AUTOEXTEND_SIZE != 0;
         let in_system = if self.use_shared_space {
             name == SYS_SPACE || name == TEMP_SPACE
         } else {
@@ -175,13 +239,17 @@ impl<'a> create_table_info_t<'a> {
         if in_system {
             let option = match () {
                 () if is_encrypted(&info.encrypt_type) => Some("ENCRYPTION=Y"),
-                () if info.autoextend_size > 0 => Some("AUTOEXTEND_SIZE"),
+                () if extends => Some("AUTOEXTEND_SIZE"),
                 () => None,
             };
             if let Some(option) = option {
                 let text = format!("InnoDB : {option} is not accepted for system tablespace.");
                 return Err(self.refuse(text));
             }
+        }
+        if extends && self.use_shared_space && !in_system && !is_temp {
+            let args = ["AUTOEXTEND_SIZE".into()];
+            return Err(self.thd.my_error(ER_INNODB_INCOMPATIBLE_WITH_TABLESPACE, &args));
         }
         if info.autoextend_size > 0 {
             validate_autoextend_size_value(self.thd, info.autoextend_size)?;
@@ -290,25 +358,18 @@ impl<'a> create_table_info_t<'a> {
         let dir = PathBuf::from(String::from_utf8_lossy(dir).into_owned());
         let schema = Path::new(table).parent().and_then(Path::file_name);
         let path = real_path(&dir.join(schema.unwrap_or_default()));
-        let datadir = real_path(Path::new("."));
-
-        let text = |v: Option<Str>| {
-            v.map(|v| String::from_utf8_lossy(&v).into_owned())
-                .filter(|v| !v.is_empty())
-        };
-        let undo = text(GLOBAL.innodb_undo_directory.get()).map(|d| real_path(Path::new(&d)));
-        let directories = text(GLOBAL.innodb_directories.get()).unwrap_or_default();
-        let home = text(GLOBAL.innodb_data_home_dir.get());
-        let named = directories.split(';').filter(|d| !d.is_empty()).map(str::to_owned);
-        let mut known = named.chain(home).map(|d| real_path(Path::new(&d))).chain(undo.clone());
+        let known = Directories::new();
         let wrong = [
             (
-                undo.is_some_and(|undo| undo != datadir && path.starts_with(undo)),
+                known.is_undo(&path),
                 "The DATA DIRECTORY location cannot be the undo directory.",
             ),
-            (path == datadir, "The DATA DIRECTORY location cannot be the datadir."),
             (
-                !path.starts_with(&datadir) && !known.any(|known| path.starts_with(known)),
+                path == known.datadir,
+                "The DATA DIRECTORY location cannot be the datadir.",
+            ),
+            (
+                !path.starts_with(&known.datadir) && !known.has(&path),
                 "The DATA DIRECTORY location must be in a known directory.",
             ),
         ];

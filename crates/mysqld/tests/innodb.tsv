@@ -3884,3 +3884,49 @@
 1: EXPLAIN SELECT * FROM mrr_c c LEFT JOIN (mrr_p p JOIN mrr_c t ON t.grp = p.qty AND t.id < 9) ON p.qty = c.grp AND p.id > 950	('-> Nested loop left join  (cost=2310 rows=20000)\n    -> Table scan on c  (cost=10.2 rows=100)\n    -> Nested loop inner join  (cost=1523 rows=200)\n        -> Index lookup on p using qty (qty = c.grp), with index condition: <if>(is_not_null_compl(p..t), (p.id > 950), true)  (cost=3.02 rows=20)\n        -> Index lookup on t using grp (grp = p.qty), with index condition: <if>(is_not_null_compl(p..t), ((t.grp = c.grp) and (t.id < 9)), true)  (cost=0.75 rows=10)\n')
 1: SELECT COUNT(*), SUM(c.id), SUM(p.id), SUM(t.id) FROM mrr_c c LEFT JOIN (mrr_p p JOIN mrr_c t ON t.grp = p.qty AND t.id < 9) ON p.qty = c.grp AND p.id > 950	('100','5050','66790','290')
 1: DROP TABLE mrr_c, mrr_p	OK 0 0 0 ''
+== Tablespaces that tables share
+1: CREATE TABLESPACE tsp1 ADD DATAFILE 'tsp1.ibd'	OK 0 0 0 ''
+1: CREATE TABLESPACE tsp1 ADD DATAFILE 'tsp2.ibd'	1813 'Tablespace 'tsp1' exists.'
+1: CREATE TABLESPACE tsp2 ADD DATAFILE 'tsp1.ibd'	3606 'Duplicate file name for tablespace 'tsp2''
+1: SHOW WARNINGS	('Error','3606','Duplicate file name for tablespace 'tsp2'')
+1: CREATE TABLESPACE tsp2 ADD DATAFILE 'nowhere/tsp2.ibu'	3121 'The ADD DATAFILE filepath must end with '.ibd'.'
+1: SHOW WARNINGS	('Error','3121','The ADD DATAFILE filepath must end with '.ibd'.')('Error','3121','The directory does not exist or is incorrect.')('Error','3121','The DATAFILE location cannot be under the datadir.')('Error','1528','Failed to create TABLESPACE tsp2')('Error','3121','Incorrect File Name 'nowhere/tsp2.ibu'.')
+1: CREATE TABLESPACE innodb_tsp ADD DATAFILE 'tsp2.ibd'	3119 'InnoDB: Tablespace names starting with `innodb_` are reserved.'
+1: CREATE TABLESPACE tsp2 ADD DATAFILE 'tsp2.ibd' AUTOEXTEND_SIZE=5M	4023 'AUTOEXTEND_SIZE should be a multiple of 4M'
+1: CREATE TABLESPACE tsp2 ADD DATAFILE 'tsp2.ibd' AUTOEXTEND_SIZE=8M COMMENT='two' ENGINE=InnoDB	OK 0 0 0 ''
+1: CREATE TABLE ts_a (a INT PRIMARY KEY, b INT, KEY(b)) TABLESPACE=tsp1	OK 0 0 0 ''
+1: INSERT INTO ts_a VALUES (1,2),(2,3)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE ts_b LIKE ts_a	OK 0 0 0 ''
+1: SHOW CREATE TABLE ts_b	('ts_b','CREATE TABLE `ts_b` (\n  `a` int NOT NULL,\n  `b` int DEFAULT NULL,\n  PRIMARY KEY (`a`),\n  KEY `b` (`b`)\n) /*!50100 TABLESPACE `tsp1` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLE ts_a ADD c INT, ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ts_a TABLESPACE=tsp2	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE ts_a	('ts_a','CREATE TABLE `ts_a` (\n  `a` int NOT NULL,\n  `b` int DEFAULT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`a`),\n  KEY `b` (`b`)\n) /*!50100 TABLESPACE `tsp2` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT * FROM ts_a	('1','2',NULL)('2','3',NULL)
+1: DROP TABLESPACE tsp1	3120 'Tablespace `tsp1` is not empty.'
+1: ALTER TABLESPACE tsp2 RENAME TO tsp1	1813 'Tablespace 'tsp1' exists.'
+1: ALTER TABLESPACE tsp2 RENAME TO tsp3	OK 0 0 0 ''
+1: SHOW CREATE TABLE ts_a	('ts_a','CREATE TABLE `ts_a` (\n  `a` int NOT NULL,\n  `b` int DEFAULT NULL,\n  `c` int DEFAULT NULL,\n  PRIMARY KEY (`a`),\n  KEY `b` (`b`)\n) /*!50100 TABLESPACE `tsp3` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ALTER TABLESPACE tsp3 AUTOEXTEND_SIZE=4M	OK 0 0 0 ''
+1: ALTER TABLESPACE tsp3 ADD DATAFILE 'x.ibd'	1533 'Failed to alter: TABLESPACE tsp3'
+1: SHOW WARNINGS	('Error','1533','Failed to alter: TABLESPACE tsp3')('Error','1178','The storage engine for the table doesn't support ALTER TABLESPACE ... ADD DATAFILE')
+1: SELECT NAME, FLAG, ROW_FORMAT, SPACE_TYPE, STATE, AUTOEXTEND_SIZE FROM information_schema.INNODB_TABLESPACES WHERE NAME LIKE 'tsp_' ORDER BY NAME	('tsp1','18432','Any','General','normal','0')('tsp3','18432','Any','General','normal','4194304')
+1: SELECT TABLESPACE_NAME, FILE_NAME FROM information_schema.FILES WHERE TABLESPACE_NAME LIKE 'tsp_' ORDER BY 1	('tsp1','./tsp1.ibd')('tsp3','./tsp2.ibd')
+1: DROP TABLE ts_a, ts_b	OK 0 0 0 ''
+1: DROP TABLESPACE tsp3	OK 0 0 0 ''
+1: DROP TABLESPACE tsp3	3510 'Tablespace tsp3 doesn't exist.'
+1: DROP TABLESPACE tsp1 ENGINE=InnoDB	1149 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use'
+1: DROP TABLESPACE tsp1	OK 0 0 0 ''
+== A tablespace is not dropped while a table comes into it
+1: CREATE TABLESPACE tsp4 ADD DATAFILE 'tsp4.ibd'	OK 0 0 0 ''
+1: CREATE TABLE ts_c (a INT) TABLESPACE=tsp4	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT * FROM ts_c	no rows
+2> ALTER TABLESPACE tsp4 RENAME TO tsp5	waits
+1: COMMIT	OK 0 0 0 ''
+2<	OK 0 0 0 ''
+1: SHOW CREATE TABLE ts_c	('ts_c','CREATE TABLE `ts_c` (\n  `a` int DEFAULT NULL\n) /*!50100 TABLESPACE `tsp5` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: LOCK TABLES ts_c READ	OK 0 0 0 ''
+1: DROP TABLESPACE tsp5	1192 'Can't execute the given command because you have active locked tables or an active transaction'
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: DROP TABLE ts_c	OK 0 0 0 ''
+1: DROP TABLESPACE tsp5	OK 0 0 0 ''

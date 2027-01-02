@@ -54,6 +54,17 @@ pub fn write_delete_space_log(thd: &mut Thd, space: space_id_t, path: &str) -> D
     write_undo(thd, rec)
 }
 
+/// The same for a file that goes with the statement
+pub fn drop_space_log(thd: &mut Thd, space: space_id_t, path: String) {
+    let rec = DDL_Record {
+        typ: DELETE_SPACE_LOG,
+        space_id: Some(space),
+        old_file_path: Some(path),
+        ..Default::default()
+    };
+    write_later(thd, rec);
+}
+
 /// `write_rename_space_log`, `write_rename_table_log`, before the file gets its new name
 pub fn write_rename_log(thd: &mut Thd, table: &dict_table_t, new_path: &str) -> DbResult<()> {
     let old = fil_space_get(table.space)

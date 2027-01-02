@@ -4,14 +4,21 @@
 
 //! The locks on names that a statement takes before it changes the dictionary.
 
+use crate::lock_tables::is_under_lock_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
 use crate::sql_base::tdc_remove_table;
 use crate::sql_handler::mysql_ha_rm_tables;
+use crate::sql_tablespace::validate_tspnamelen;
 use crate::table::{TableName, lower_case};
-use dd::DictionaryClient;
-use errors::{ER_BAD_DB_ERROR, ER_OPTION_PREVENTS_STATEMENT, ER_SCHEMA_READ_ONLY};
+use dd::{AbstractTable, DictionaryClient, INVALID_OBJECT_ID, Kind, Table};
+use errors::{
+    ER_BAD_DB_ERROR, ER_INVALID_DD_OBJECT_ID, ER_LOCK_OR_ACTIVE_TRANSACTION, ER_OPTION_PREVENTS_STATEMENT,
+    ER_SCHEMA_READ_ONLY,
+};
 use session::security_ctx::SUPER_ACL;
 use session::{GLOBAL, Reported, Thd};
+use std::collections::BTreeSet;
+use std::iter;
 
 /// `check_readonly`: `read_only` and `super_read_only`.
 pub fn check_readonly(thd: &mut Thd) -> Result<(), Reported> {
@@ -126,7 +133,66 @@ pub fn lock_table_names(
         }
         tdc_remove_table(&table.db, &table.table_name);
     }
-    Ok(())
+    lock_tablespaces_of(thd, tables, None)
+}
+
+/// `lock_tablespace_names` of sql_tablespace.cc: exclusively
+pub fn lock_tablespace_names(thd: &mut Thd, names: &[&str]) -> Result<(), Reported> {
+    if is_under_lock_tables(thd) {
+        return Err(thd.my_error(ER_LOCK_OR_ACTIVE_TRANSACTION, &[]));
+    }
+    let mut requests = global_locks(thd)?;
+    let (x, transaction) = (MdlType::Exclusive, MdlDuration::Transaction);
+    for name in names {
+        validate_tspnamelen(thd, name)?;
+        requests.push(MdlRequest::new(Namespace::Tablespace, "", name, x, transaction));
+    }
+    MdlContext::acquire_locks(thd, requests)?;
+    check_readonly(thd)
+}
+
+/// `get_and_lock_tablespace_names`: nobody drops or renames the tablespaces of these tables, or those that a statement names.
+pub fn lock_tablespaces_of(
+    thd: &mut Thd,
+    tables: &[TableName],
+    named: impl IntoIterator<Item = String>,
+) -> Result<(), Reported> {
+    let mut names: BTreeSet<String> = named.into_iter().filter(|name| !name.is_empty()).collect();
+    for table in tables {
+        let def = DictionaryClient::acquire_abstract_table(thd, &table.db, &table.table_name)?;
+        if let Some(AbstractTable::Table(def)) = def {
+            names.extend(fill_table_and_parts_tablespace_names(thd, &def)?);
+        }
+    }
+    let (ix, transaction) = (MdlType::IntentionExclusive, MdlDuration::Transaction);
+    let lock = |name: &String| MdlRequest::new(Namespace::Tablespace, "", name, ix, transaction);
+    MdlContext::acquire_locks(thd, names.iter().map(lock).collect())
+}
+
+/// `dd::fill_table_and_parts_tablespace_names`
+fn fill_table_and_parts_tablespace_names(thd: &mut Thd, def: &Table) -> Result<Vec<String>, Reported> {
+    let parts = || {
+        def.partitions
+            .iter()
+            .flat_map(|p| iter::once(p).chain(&p.subpartitions))
+    };
+    let of_parts = parts().flat_map(|p| iter::once(p.tablespace_id).chain(p.indexes.iter().map(|i| i.tablespace_id)));
+    let of_indexes = def.indexes.iter().map(|i| i.tablespace_id);
+    let ids = iter::once(def.tablespace_id).chain(of_parts).chain(of_indexes);
+    let ids: BTreeSet<_> = ids.map(|id| id.0).filter(|&id| id != INVALID_OBJECT_ID).collect();
+    // Of an engine whose tablespaces the dictionary does not have
+    let options = iter::once(&def.options).chain(parts().map(|p| &p.options));
+    let named = options
+        .filter_map(|o| o.get_str("tablespace"))
+        .filter(|name| !name.is_empty());
+    let mut names: Vec<String> = named.map(str::to_owned).collect();
+    for id in ids {
+        match DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id)? {
+            Some(space) => names.push(space.name().to_owned()),
+            None => return Err(thd.my_error(ER_INVALID_DD_OBJECT_ID, &[id.into()])),
+        }
+    }
+    Ok(names)
 }
 
 /// What `open_tables` locks for CREATE TABLE: a name that is taken is only shared, one that is free is the statement's alone.

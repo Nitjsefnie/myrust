@@ -71,6 +71,50 @@ pub struct HaStatistics {
     pub rec_per_key: Vec<Vec<f32>>,
 }
 
+/// `ts_command_type`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TsCommandType {
+    CreateTablespace,
+    AlterTablespace,
+    DropTablespace,
+    CreateUndoTablespace,
+    AlterUndoTablespace,
+    DropUndoTablespace,
+    CreateLogfileGroup,
+    AlterLogfileGroup,
+    DropLogfileGroup,
+}
+
+/// `ts_alter_tablespace_type`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TsAlterTablespaceType {
+    #[default]
+    NotDefined,
+    AddFile,
+    DropFile,
+    Rename,
+    Options,
+    SetActive,
+    SetInactive,
+}
+
+/// `HA_ADMIN_NOT_IMPLEMENTED`, which `alter_tablespace` may answer
+pub const HA_ADMIN_NOT_IMPLEMENTED: HaError = HaError(-1);
+
+/// `st_alter_tablespace`, without what only NDB reads
+#[derive(Clone, Debug)]
+pub struct StAlterTablespace {
+    /// Of the tablespace or the logfile group
+    pub name: String,
+    pub ts_cmd_type: TsCommandType,
+    pub ts_alter_tablespace_type: TsAlterTablespaceType,
+    pub data_file_name: Option<String>,
+    pub file_block_size: u64,
+    pub autoextend_size: Option<u64>,
+    /// `ENCRYPTION` is named.
+    pub encryption: bool,
+}
+
 /// `ha_tablespace_statistics`, without what only NDB has
 #[derive(Clone, Debug, Default)]
 pub struct HaTablespaceStatistics {
@@ -695,9 +739,23 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     ) -> HaResult<()> {
         Err(HaError::WRONG_COMMAND)
     }
-    /// `is_valid_tablespace_name`: whether a table can be put there; why not is told.
-    fn is_valid_tablespace_name(&self, _thd: &mut Thd, _name: &str) -> bool {
+    /// `is_valid_tablespace_name`: whether the statement may name it, or without one whether a table can be put there; why not is told.
+    fn is_valid_tablespace_name(&self, _thd: &mut Thd, _command: Option<TsCommandType>, _name: &str) -> bool {
         true
+    }
+    /// `handlerton::alter_tablespace` is there.
+    fn has_alter_tablespace(&self) -> bool {
+        false
+    }
+    /// `alter_tablespace`: `old` and `new` are the dictionary's objects; into `new` the engine writes its private data.
+    fn alter_tablespace(
+        &self,
+        _thd: &mut Thd,
+        _info: &StAlterTablespace,
+        _old: Option<&dyn std::any::Any>,
+        _new: Option<&mut dyn std::any::Any>,
+    ) -> HaResult<()> {
+        Err(HaError::UNSUPPORTED)
     }
     /// `get_tablespace_statistics`, by the tablespace's private data in the dictionary; `None`: the engine has no such thing. An error
     /// has been reported.
@@ -913,6 +971,9 @@ pub fn ha_resolve_by_legacy_type(db_type: u8) -> Option<Arc<dyn Handlerton>> {
     let installed = INSTALLED.read().unwrap();
     installed.iter().find(|e| e.db_type() == db_type).cloned()
 }
+
+/// In `HaCreateInfo::used_fields`: the statement names the option.
+pub const HA_CREATE_USED_AUTOEXTEND_SIZE: u64 = 1 << 35;
 
 // `HA_OPTION_…`: options of CREATE TABLE.
 pub const HA_OPTION_PACK_RECORD: u64 = 1;

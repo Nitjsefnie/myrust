@@ -521,6 +521,59 @@ fn rows_and_log_agree_after_a_kill() {
     }
 }
 
+/// Shared tablespaces, one of them in another directory that the options name, and their rows are there after a kill. A dropped one
+/// is gone with its file.
+#[test]
+fn tablespaces_outlast_a_kill() {
+    let other = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tablespaces");
+    let _ = std::fs::remove_dir_all(&other);
+    std::fs::create_dir(&other).unwrap();
+    let option = format!("--innodb-directories={}", other.display());
+    let mut server = Server::start_with("spaces", &[&option]);
+    let socket = server.base.join("s");
+    let mut client = Client::connect(&socket, "root");
+    for sql in [
+        "CREATE TABLESPACE a ADD DATAFILE 'a.ibd'".into(),
+        format!("CREATE TABLESPACE b ADD DATAFILE '{}/b.ibd'", other.display()),
+        "CREATE TABLESPACE c ADD DATAFILE 'c.ibd'".into(),
+        "CREATE TABLE mysql.a (i INT PRIMARY KEY) TABLESPACE=a".into(),
+        "CREATE TABLE mysql.b (i INT PRIMARY KEY) TABLESPACE=b".into(),
+        "INSERT INTO mysql.a VALUES (1), (2)".into(),
+        "INSERT INTO mysql.b VALUES (3)".into(),
+        "ALTER TABLESPACE a RENAME TO d".into(),
+        "DROP TABLESPACE c".into(),
+    ] {
+        assert!(client.run(&sql).starts_with("OK"), "{sql}");
+    }
+    assert!(!server.base.join("data/c.ibd").exists());
+    let mut child = server.child.take().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let _ = std::fs::remove_file(&socket);
+    server.child = Some(server.command().spawn().unwrap());
+    let mut client = Client::connect(&socket, "root");
+    assert_eq!(
+        client.run("SELECT i FROM mysql.b UNION ALL SELECT i FROM mysql.a"),
+        "('3')('1')('2')"
+    );
+    assert!(client.run("SHOW CREATE TABLE mysql.a").contains("TABLESPACE `d`"));
+    assert!(
+        client
+            .run("CREATE TABLE mysql.c (i INT) TABLESPACE=b")
+            .starts_with("OK")
+    );
+    for sql in [
+        "DROP TABLE mysql.a, mysql.b, mysql.c",
+        "DROP TABLESPACE b",
+        "DROP TABLESPACE d",
+    ] {
+        assert!(client.run(sql).starts_with("OK"), "{sql}");
+    }
+    assert!(!other.join("b.ibd").exists() && !server.base.join("data/a.ibd").exists());
+    drop(server);
+    std::fs::remove_dir(&other).unwrap();
+}
+
 /// Two servers on one directory would write over each other. The second one changes nothing and waits.
 #[test]
 fn a_second_server_waits_for_the_first() {

@@ -561,7 +561,7 @@ fn recv_read_log_seg(dir: &Path, files: &[log_file_t], buf: &mut [u8], lsn: lsn_
 }
 
 /// `recv_recovery_from_checkpoint_start`: brings the pages to the end of the log and opens the log to go on there. The
-/// system tablespace is open and the others have been looked for (`fil_system().scan()`). `copies` is what the
+/// system tablespace is open and the others have been looked for (`fil_system_t::scan`). `copies` is what the
 /// doublewrite files have. They are always looked at: a clean end's LSN stays in the system tablespace after the next
 /// start, so it does not tell.
 pub fn recv_recovery_from_checkpoint_start(root: &Path, copies: &Pages, capacity: u64) -> DbResult<recv_result_t> {

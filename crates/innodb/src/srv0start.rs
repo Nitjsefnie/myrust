@@ -40,6 +40,8 @@ use crate::ut0mem::*;
 pub struct srv_config_t {
     /// `datadir`
     pub datadir: PathBuf,
+    /// Others where tablespaces may lie: `innodb_directories` and its kind
+    pub directories: Vec<PathBuf>,
     /// Names of the files of the system tablespace: `innodb_data_file_path`
     pub data_files: Vec<String>,
     pub buffer_pool_size: usize,
@@ -59,6 +61,7 @@ impl srv_config_t {
     pub fn new(datadir: impl Into<PathBuf>) -> Self {
         srv_config_t {
             datadir: datadir.into(),
+            directories: Vec::new(),
             data_files: vec!["ibdata1".into()],
             buffer_pool_size: 128 << 20,
             redo_log_capacity: 100 << 20,
@@ -299,7 +302,7 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     let space = space.ok_or(dberr_t::DB_ERROR)?;
     copies.recover(&space)?;
     fil_space_read_header(&space)?;
-    fil_system().scan().map_err(io)?;
+    fil_system().scan(&cfg.directories).map_err(io)?;
     let dblwr = if cfg.doublewrite {
         dblwr_t::open(&cfg.datadir)?
     } else {

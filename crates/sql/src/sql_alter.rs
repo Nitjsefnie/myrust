@@ -48,7 +48,7 @@ pub const HA_CREATE_USED_SECONDARY_ENGINE: u64 = 1 << 29;
 pub const HA_CREATE_USED_DATADIR: u64 = 1 << 10;
 pub const HA_CREATE_USED_INDEXDIR: u64 = 1 << 11;
 pub const HA_CREATE_USED_DEFAULT_COLLATE: u64 = 1 << 28;
-pub const HA_CREATE_USED_AUTOEXTEND_SIZE: u64 = 1 << 35;
+pub use handler::HA_CREATE_USED_AUTOEXTEND_SIZE;
 
 /// In `HaCreateInfo::options`
 pub use handler::HA_LEX_CREATE_TMP_TABLE;

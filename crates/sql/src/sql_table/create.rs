@@ -10,7 +10,7 @@ use super::prepare::Prepare;
 use super::{FN_REFLEN, build_table_filename, build_tmptable_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
-use crate::lock::{lock_constraint_names, lock_fk_tables_and_parents, lock_new_table_name};
+use crate::lock::{lock_constraint_names, lock_fk_tables_and_parents, lock_new_table_name, lock_tablespaces_of};
 use crate::mdl::{MdlType, Namespace};
 use crate::partition_info::{check_partition_info, fix_parser_data, partition_info_of};
 use crate::sql_alter::*;
@@ -479,6 +479,9 @@ pub fn mysql_create_table(
     let is_temporary = create_info.is_temporary();
     if !is_temporary {
         let exists = lock_new_table_name(thd, table)?;
+        if !exists {
+            lock_tablespaces_of(thd, &[], named_tablespaces(create_info))?;
+        }
         if !exists && hton.flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0 {
             let of_parents = match create_info.select_field_count {
                 0 => MdlType::Exclusive,
@@ -594,7 +597,7 @@ pub(super) fn prepare_encryption(thd: &mut Thd, schema: &Schema, create_info: &m
     }
     let value = &create_info.info.encrypt_type;
     let requested = !value.is_empty() && !value.eq_ignore_ascii_case(b"n");
-    // `validate_table_encryption`. shortcut: no tablespace that tables share is encrypted, until CREATE TABLESPACE is there.
+    // `validate_table_encryption`. shortcut: no tablespace that tables share is encrypted, until there is a keyring.
     let space = create_info.info.tablespace.as_deref();
     let is_shared = space.is_some_and(|name| !name.is_empty() && name != "innodb_file_per_table");
     if requested && is_shared && create_info.hton().name() == "InnoDB" {
@@ -635,10 +638,18 @@ pub(super) fn validate_tablespace_name(
 ) -> Result<(), Reported> {
     let Some(name) = name else { return Ok(()) };
     check_ident_length(thd, name)?;
-    if name.is_empty() || !hton.is_valid_tablespace_name(thd, name) {
+    if name.is_empty() || !hton.is_valid_tablespace_name(thd, None, name) {
         return Err(thd.my_error(ER_WRONG_TABLESPACE_NAME, &[name.into()]));
     }
     Ok(())
+}
+
+/// `fill_partition_tablespace_names`, and the tablespace of the table
+pub(super) fn named_tablespaces(create_info: &CreateInfo) -> Vec<String> {
+    let parts = create_info.part_info.iter().flat_map(|info| &info.partitions);
+    let parts = parts.flat_map(|p| std::iter::once(p).chain(&p.subpartitions));
+    let names = parts.filter_map(|p| p.tablespace_name.clone());
+    names.chain(create_info.info.tablespace.clone()).collect()
 }
 
 /// `validate_partition_tablespace_names`

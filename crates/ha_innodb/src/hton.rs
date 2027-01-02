@@ -3,13 +3,16 @@
 
 //! The engine as a whole: start and end, tables made and dropped, statements and transactions of sessions.
 
-use crate::create_info::{FILE_PER_TABLE, create_table_info_t, is_shared_tablespace, validate_tablespace_name};
+use crate::create_info::{
+    FILE_PER_TABLE, create_table_info_t, is_shared_tablespace, known_directories, validate_tablespace_name,
+};
 use crate::ddl;
 use crate::dict0dd::*;
 use crate::ha_innodb::*;
 use crate::ha_innopart::{HaInnopart, leaf_partitions, open_table_or_partition, space_name, two_tables};
 use crate::handler0alter;
 use crate::intrinsic;
+use crate::tablespace;
 use dd::cache::{Object, dictionary};
 use dd::{
     DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
@@ -57,6 +60,7 @@ pub(crate) const ENGINE_NAME: &str = "InnoDB";
 /// `innodb_init_params`: what the options say, for the data directory that is the current one
 pub fn innodb_init_params() -> srv_config_t {
     let mut cfg = srv_config_t::new(".");
+    cfg.directories = known_directories();
     cfg.buffer_pool_size = GLOBAL.innodb_buffer_pool_size.get() as usize;
     cfg.redo_log_capacity = GLOBAL.innodb_redo_log_capacity.get();
     // OFF and `DETECT_ONLY` write no copies.
@@ -176,10 +180,15 @@ pub(crate) fn statement_unlocks(thd: &mut Thd) -> DbResult<()> {
 }
 
 /// Opens the file of a tablespace, which is at `path` if the start has not found it elsewhere.
-fn open_tablespace(id: space_id_t, path: &str, space: Option<&Tablespace>) -> DbResult<Arc<fil_space_t>> {
+pub(crate) fn open_tablespace(id: space_id_t, path: &str, space: Option<&Tablespace>) -> DbResult<Arc<fil_space_t>> {
     let found = fil_system().get_scanned_filename_by_space_id(id);
     let path = found.as_deref().unwrap_or(path);
-    let opened = fil_ibd_open(id, &fil_path_to_space_name(path), path)?;
+    // Only that of one table is named after its file.
+    let name = match space.filter(|space| !space.name.contains('/')) {
+        Some(space) => space.name.clone(),
+        None => fil_path_to_space_name(path),
+    };
+    let opened = fil_ibd_open(id, &name, path)?;
     if let Some(space) = space {
         fil_set_autoextend_size(id, space.options.get("autoextend_size").unwrap_or(0));
     }
@@ -199,7 +208,12 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
             Some(Object::Tablespace(space)) => Some(&**space),
             _ => None,
         };
-        open_tablespace(d.space, &format!("./{}.ibd", d.name), space)?;
+        let shared = space.filter(|_| t.tablespace_id.0 != dd::INVALID_OBJECT_ID);
+        let path = match shared.and_then(|space| space.files.first()) {
+            Some(file) => file.filename.clone(),
+            None => format!("./{}.ibd", d.name),
+        };
+        open_tablespace(d.space, &path, space)?;
     }
     dict_sys().add(d);
     dict_sys().get(t.se_private_id).ok_or(dberr_t::DB_TABLE_NOT_FOUND)
@@ -406,9 +420,7 @@ impl InnobaseHton {
         if shared.is_some() {
             t.indexes.iter_mut().for_each(|i| i.tablespace_id = t.tablespace_id);
         } else if !temporary {
-            let known = fil_space_ids().into_iter().chain(fil_system().scanned_ids());
-            let used = known.filter(|&id| id < DICT_MIN_UNDO_SPACE_ID).max().unwrap_or(0);
-            space = dict_hdr_get_new_space_id(used).map_err(convert_error)?;
+            space = new_space_id().map_err(convert_error)?;
             let path = format!("{name}.ibd");
             let space_name = fil_path_to_space_name(&path);
             ddl::make_way(thd, &path).map_err(convert_error)?;
@@ -612,13 +624,24 @@ fn tablespace(id: space_id_t, name: &str, file: &str, flags: u32, state: &str) -
         ..Default::default()
     };
     ts.options.set("encryption", "N");
-    let p = &mut ts.se_private_data;
+    dd_write_tablespace(&mut ts.se_private_data, id, flags, state);
+    ts
+}
+
+/// `dd_write_tablespace`
+pub(crate) fn dd_write_tablespace(p: &mut Properties, id: space_id_t, flags: u32, state: &str) {
     p.set("flags", flags);
     p.set("id", id);
     p.set("server_version", dd::sdi::MYSQL_VERSION_ID);
     p.set("space_version", 1);
     p.set("state", state);
-    ts
+}
+
+/// `dict_hdr_get_new_id` of a tablespace, past all whose files are there
+pub(crate) fn new_space_id() -> DbResult<space_id_t> {
+    let known = fil_space_ids().into_iter().chain(fil_system().scanned_ids());
+    let used = known.filter(|&id| id < DICT_MIN_UNDO_SPACE_ID).max().unwrap_or(0);
+    dict_hdr_get_new_space_id(used)
 }
 
 /// The tablespaces that the engine makes itself: those that the dictionary needs first, and the others
@@ -808,6 +831,7 @@ fn shared_space_of(thd: &mut Thd, info: &HaCreateInfo, t: &mut DdTable) -> HaRes
             let found = DictionaryClient::acquire_by_id(thd, Kind::Tablespace, id).map_err(|_| HaError::GENERIC)?;
             if let Some(Object::Tablespace(space)) = found
                 && let Some(id) = space.se_private_data.get("id")
+                && open_tablespace(id, space.files.first().map_or("", |f| &f.filename), Some(&space)).is_ok()
             {
                 return Ok(Some(id));
             }
@@ -906,8 +930,23 @@ impl Handlerton for InnobaseHton {
         self.exchange_leaf(thd, name, swap_name, part_id, part, swap)
     }
 
-    fn is_valid_tablespace_name(&self, thd: &mut Thd, name: &str) -> bool {
-        validate_tablespace_name(thd, name)
+    fn is_valid_tablespace_name(&self, thd: &mut Thd, command: Option<TsCommandType>, name: &str) -> bool {
+        validate_tablespace_name(thd, command, name)
+    }
+
+    fn has_alter_tablespace(&self) -> bool {
+        true
+    }
+
+    fn alter_tablespace(
+        &self,
+        thd: &mut Thd,
+        info: &StAlterTablespace,
+        old: Option<&dyn Any>,
+        new: Option<&mut dyn Any>,
+    ) -> HaResult<()> {
+        let (old, new) = (old.and_then(|o| o.downcast_ref()), new.and_then(|n| n.downcast_mut()));
+        tablespace::alter_tablespace(thd, info, old, new)
     }
 
     fn get_tablespace_statistics(
