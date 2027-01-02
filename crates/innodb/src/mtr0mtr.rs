@@ -21,6 +21,7 @@ use crate::log0log::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
+use crate::page0page::*;
 use crate::page0zip::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
@@ -299,6 +300,14 @@ impl mtr_t {
     #[inline]
     pub fn page(&self, b: block_t) -> &[u8] {
         self.guard(b).data()
+    }
+
+    /// `page_update_max_trx_id`. A page that has a greater number already does not count as changed.
+    pub fn update_max_trx_id(&mut self, b: block_t, trx_id: trx_id_t) {
+        if page_get_max_trx_id(self.page(b)) < trx_id {
+            let (page, log) = self.page_mut(b);
+            page_set_max_trx_id(page, trx_id, log);
+        }
     }
 
     /// What [`mtr_t::unchanged_since`] wants: whether the page was changed before, and how long the log is

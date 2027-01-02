@@ -808,8 +808,7 @@ pub fn lock_rec_insert_check_and_lock(
     }
     drop(l);
     if !index.is_clustered() {
-        let (page, log) = mtr.page_mut(b);
-        page_update_max_trx_id(page, trx.id, log);
+        mtr.update_max_trx_id(b, trx.id);
     }
     Ok(any)
 }
@@ -853,8 +852,7 @@ pub fn lock_sec_rec_modify_check_and_lock(
         heap_no,
         &trx.shared,
     )?;
-    let (page, log) = mtr.page_mut(b);
-    page_update_max_trx_id(page, trx.id, log);
+    mtr.update_max_trx_id(b, trx.id);
     Ok(())
 }
 

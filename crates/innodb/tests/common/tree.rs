@@ -296,7 +296,7 @@ impl Trees {
                 let mut out = Vec::new();
                 btr_copy_externally_stored_field(&pool(), f(4), &mut out)?;
                 b = out;
-                whole = b.len() == want && b.len() > srv_page_size() / 8;
+                whole = b.len() == want && b.len() > if t.has_atomic_blobs() { 0 } else { 768 };
             }
             whole = whole && b == blob(a, b.len());
             out.clust.insert(f(0).to_vec(), (a, whole.then_some(b.len())));
@@ -321,11 +321,13 @@ pub fn validate(t: &dict_table_t) {
 
 pub fn check(t: &dict_table_t, model: &Model) {
     validate(t);
-    let got = Trees::read(t);
+    let (got, want) = (Trees::read(t), Trees::of(model));
     assert!(
-        got == Trees::of(model),
-        "{} rows, {} in the model",
+        got == want,
+        "{} rows, {} in the model; the first that differs: {:?} {:?}",
         got.clust.len(),
-        model.len()
+        model.len(),
+        got.clust.iter().zip(&want.clust).find(|(g, w)| g != w),
+        got.sec.iter().zip(&want.sec).find(|(g, w)| g != w)
     );
 }

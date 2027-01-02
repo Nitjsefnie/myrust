@@ -1099,7 +1099,13 @@ pub fn btr_compress(mtr: &mut mtr_t, index: &dict_index_t, cursor: &mut btr_cur_
         } else if let Some(m) = btr_can_merge_with_page(mtr, index, b, right_no)? {
             let mut cursor2 = btr_page_get_father(mtr, index, m)?;
             let infimum = page_get_infimum_offset(mtr.page(b));
+            let before = mtr.change_mark(m);
+            if left_no == FIL_NULL && index.table.zip_ssize() != 0 {
+                // The page is compressed as what it will be: the first of its level. If that fails it is made from the old one again.
+                mtr.page_mut(m).0[FIL_PAGE_PREV..FIL_PAGE_PREV + 4].fill(0xff);
+            }
             let Some(orig_succ) = btr_copy_rec_list_end(mtr, m, b, infimum, index) else {
+                mtr.unchanged_since(m, before);
                 return Ok(false);
             };
             btr_level_list_remove(mtr, index, b)?;
