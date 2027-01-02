@@ -8,7 +8,7 @@
 
 use crate::eval::{int_as_double, round_to_i64};
 use crate::*;
-use handler::{FieldType, ItemResult, json_to_string};
+use handler::{Field, FieldType, ItemResult, json_to_string};
 use session::Reported;
 use smallvec::SmallVec;
 
@@ -298,7 +298,14 @@ pub trait FuncImpl: Send {
     }
 
     /// `save_in_field_inner`, without storing: what goes into a field. `None`: the value as `Item::save_in_field_inner` takes it.
-    fn to_store(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Result<Option<ToStore>, Reported> {
+    fn to_store(
+        &self,
+        cx: &mut EvalContext,
+        me: &ItemBase,
+        args: &[ItemId],
+        _to: &Field,
+        _buf: &mut SqlString,
+    ) -> Result<Option<ToStore>, Reported> {
         let value = match self.base() {
             Base::Date => self.date_op(cx, me, args, 0)?.map(ToStore::Date),
             Base::Time => self.time_op(cx, me, args)?.map(|t| ToStore::Time(t, me.decimals)),

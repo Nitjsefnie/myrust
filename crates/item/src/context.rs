@@ -186,7 +186,7 @@ pub trait NameResolver {
     ) {
     }
     /// `LEX::locate_var_assignment`: the statement has an `@name := x`, too.
-    fn assigns_variable(&self, _items: &Items, _name: &[u8]) -> bool {
+    fn assigns_variable(&self, _name: &[u8]) -> bool {
         false
     }
     /// `Item_sum::init_sum_func_check`, before the arguments of an aggregate are resolved, and `check_sum_func` after it: they work on the

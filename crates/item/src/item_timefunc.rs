@@ -4,7 +4,7 @@
 //! The functions of dates and times, and the casts to them.
 
 use crate::*;
-use handler::{FieldType, ItemResult};
+use handler::{Field, FieldType, ItemResult};
 use mysys::my_decimal::*;
 use mysys::my_time::*;
 use mysys::tztime::{MY_TZ_OFFSET0, TimeZone};
@@ -1481,7 +1481,14 @@ macro_rules! hybrid_values {
         fn val_str(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId], out: &mut SqlString) -> Val<()> {
             self.str_op(cx, me, args, out)
         }
-        fn to_store(&self, cx: &mut EvalContext, me: &ItemBase, args: &[ItemId]) -> Result<Option<ToStore>, Reported> {
+        fn to_store(
+            &self,
+            cx: &mut EvalContext,
+            me: &ItemBase,
+            args: &[ItemId],
+            _to: &Field,
+            _buf: &mut SqlString,
+        ) -> Result<Option<ToStore>, Reported> {
             if me.data_type == FieldType::String {
                 return Ok(None);
             }

@@ -176,7 +176,7 @@ impl EvalContext<'_> {
                 self.read_to_save(items.ref_item(r), to, target, buf)
             }
             ItemKind::ValuesColumn(r) | ItemKind::NameConst { value: r, .. } => self.read_to_save(*r, to, target, buf),
-            ItemKind::Func(f) => match f.imp.to_store(self, me, &f.args)? {
+            ItemKind::Func(f) => match f.imp.to_store(self, me, &f.args, to, buf)? {
                 Some(value) => Ok(value),
                 None => self.read_generic(id, buf),
             },

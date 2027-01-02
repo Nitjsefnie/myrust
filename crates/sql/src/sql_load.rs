@@ -97,7 +97,7 @@ pub fn make_cmd(r: &mut Resolver, mut tree: PtLoadTable) -> Result<Box<dyn SqlCm
             base.fixed = true;
             let set = Item::func(Box::new(ItemFuncSetUserVar::new(name)), [value]);
             let set = r.items.add(set);
-            r.lex.set_var_list.push(set);
+            r.lex.set_var_list.push(name.as_bytes().into());
             let name = name.clone();
             places.push(Place::Variable { set, value, name });
         } else {

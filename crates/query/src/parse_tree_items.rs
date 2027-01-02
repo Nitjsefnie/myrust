@@ -419,11 +419,9 @@ impl Resolver<'_> {
                 let args = self.itemize_args(pc, [expr], "set_user_var")?;
                 self.variables_allowed()?;
                 self.lex.set_uncacheable(pc.select, UNCACHEABLE_RAND);
-                let id = self
-                    .items
-                    .add(Item::func(Box::new(ItemFuncSetUserVar::new(&name)), args));
-                self.lex.set_var_list.push(id);
-                return Ok(id);
+                let set = ItemFuncSetUserVar::new(&name);
+                self.lex.set_var_list.push(set.name.clone());
+                Item::func(Box::new(set), args)
             }
             PtExprKind::GetSystemVariable {
                 scope,

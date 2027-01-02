@@ -5,7 +5,7 @@
 
 use crate::*;
 use binlog_event::statement_events::{self, UserVarEvent};
-use handler::{FieldType, ItemResult};
+use handler::{Field, FieldType, ItemResult};
 use session::set_var::{SysVarType, SystemVariableRef};
 use session::{Reported, Severity, Slot, Thd, Value};
 use std::cell::RefCell;
@@ -165,6 +165,11 @@ macro_rules! user_var_values {
     };
 }
 
+/// `name.eq(name)`
+pub fn is_same_variable(a: &[u8], b: &[u8]) -> bool {
+    UserVars::key(a) == UserVars::key(b)
+}
+
 /// `Item_func_set_user_var`: `@a := x`
 #[derive(Clone)]
 pub struct ItemFuncSetUserVar {
@@ -176,9 +181,8 @@ impl ItemFuncSetUserVar {
         ItemFuncSetUserVar { name: name.into() }
     }
 
-    /// `name.eq(name)`
     pub fn is_of(&self, name: &[u8]) -> bool {
-        UserVars::key(&self.name) == UserVars::key(name)
+        is_same_variable(&self.name, name)
     }
 
     /// `check`: evaluates the argument in the type of the result. `SET` stores all values once it has all of them.
@@ -378,10 +382,39 @@ impl FuncImpl for ItemFuncSetUserVar {
         self.assign(cx, args)?;
         Ok(user_var_text(cx, &self.name, me.decimals, out))
     }
-    fn to_store(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Result<Option<ToStore>, Reported> {
+    /// `save_in_field`: assigns once, and stores what the variable holds then.
+    fn to_store(
+        &self,
+        cx: &mut EvalContext,
+        me: &ItemBase,
+        args: &[ItemId],
+        to: &Field,
+        buf: &mut SqlString,
+    ) -> Result<Option<ToStore>, Reported> {
         self.assign(cx, args)?;
-        // As text where it is text, and a double in a column of text.
-        Ok(None)
+        let result_type = type_to_result(me.data_type);
+        let is_text = match result_type {
+            ItemResult::String => true,
+            ItemResult::Real => to.result_type() == ItemResult::String,
+            _ => false,
+        };
+        if is_text {
+            let some = user_var_text(cx, &self.name, me.decimals, buf);
+            return Ok(Some(
+                some.map_or(ToStore::Null, |()| ToStore::Str(me.collation.collation)),
+            ));
+        }
+        let Some(value) = UserVarValue::read(cx, &self.name) else {
+            return Ok(Some(match result_type {
+                ItemResult::Int => ToStore::Null,
+                _ => ToStore::PlainNull,
+            }));
+        };
+        Ok(Some(match result_type {
+            ItemResult::Real => ToStore::Real(value.real(cx)),
+            ItemResult::Decimal => ToStore::Decimal(value.decimal(cx)),
+            _ => ToStore::Int(value.int(cx), me.unsigned_flag),
+        }))
     }
     fn print(&self, p: &mut Printer, _me: &ItemBase, args: &[ItemId]) {
         p.text("(@");
@@ -452,7 +485,7 @@ impl FuncImpl for ItemFuncGetUserVar {
         _args: &mut [ItemId],
     ) -> Result<(), Reported> {
         me.nullable = true;
-        self.is_assigned = cx.names.assigns_variable(cx.items, &self.name);
+        self.is_assigned = cx.names.assigns_variable(&self.name);
         self.is_known = false;
         log_user_var(cx.thd, &self.name);
         // What is not known yet takes its type from its place: `propagate_type`.

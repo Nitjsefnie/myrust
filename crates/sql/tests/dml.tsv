@@ -796,3 +796,27 @@ update t set b=b+1	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
 select * from v3	('1')('2')('3')('4')('5')
 update t set b=b+1	OK 3 0 0 'Rows matched: 3  Changed: 3  Warnings: 0'
 drop database dml	OK 4 0 0 ''
+-- new session	
+drop database if exists dml	OK 0 0 1 ''
+create database dml	OK 1 0 0 ''
+use dml	OK 0 0 0 ''
+create table uv(a int, b int, c varchar(5), d double) engine=memory	OK 0 0 0 ''
+insert into uv(a) values (3),(1),(2)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+set @t=0	OK 0 0 0 ''
+update uv set b=(@t:=@t+1)	OK 3 0 1 'Rows matched: 3  Changed: 3  Warnings: 1'
+select a,b,@t from uv	('3','1','3')('1','2','3')('2','3','3')
+set @t=0	OK 0 0 0 ''
+update uv set b=(@t:=@t+1), d=(@t:=@t+1e0)	OK 3 0 2 'Rows matched: 3  Changed: 3  Warnings: 2'
+select b,d,@t from uv	('1','2','6')('3','4','6')('5','6','6')
+update uv set c=(@t:=1e0/3)	1406 'Data too long for column 'c' at row 1'
+update ignore uv set b=(@t:=null), c=(@t:='long text')	OK 3 0 5 'Rows matched: 3  Changed: 3  Warnings: 5'
+select b,c,@t from uv	(NULL,'long ','long text')(NULL,'long ','long text')(NULL,'long ','long text')
+set @t=0	OK 0 0 0 ''
+insert into uv(a) select (@t:=@t+1) from uv	OK 3 0 1 'Records: 3  Duplicates: 0  Warnings: 1'
+select @t	('3')
+set @t=0	OK 0 0 0 ''
+select distinct (@t:=@t+1) x from uv	('1')('2')('3')('4')('5')('6')
+set @t=0	OK 0 0 0 ''
+select (@t:=@t+1) x, count(*) from uv group by x	('1','1')('2','1')('3','1')('4','1')('5','1')('6','1')
+select @t	('6')
+drop database dml	OK 1 0 0 ''

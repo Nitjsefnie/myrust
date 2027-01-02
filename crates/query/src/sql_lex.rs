@@ -801,8 +801,8 @@ pub struct Lex {
     pub result: Option<Box<PtIntoDestination>>,
     /// `binlog_stmt_flags`: why it cannot be logged as a statement, `BINLOG_STMT_UNSAFE_…` as bits.
     pub binlog_stmt_flags: u32,
-    /// `set_var_list`: the `@a := x` of the statement.
-    pub set_var_list: Vec<ItemId>,
+    /// `set_var_list`: the `a` of each `@a := x`
+    pub set_var_list: Vec<Box<[u8]>>,
     pub parsing_options: ParsingOptions,
     /// `THD::parsing_system_view`: it may call the functions that are not for users.
     pub parsing_system_view: bool,

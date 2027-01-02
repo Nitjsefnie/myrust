@@ -10,6 +10,7 @@ use crate::sql_base::*;
 use crate::sql_lex::*;
 use errors::*;
 use handler::{HA_PART_KEY_SEG, HA_PRIMARY_KEY_IN_READ_INDEX, KeyPart};
+use item::item_func_var::is_same_variable;
 use item::*;
 use session::{Reported, SecurityContext, Severity, Thd};
 use std::sync::Arc;
@@ -103,14 +104,8 @@ impl NameResolver for Lex {
             if f.table.is_some_and(|t| self.is_inner_table_of_outer_join(t)))
     }
 
-    fn assigns_variable(&self, items: &Items, name: &[u8]) -> bool {
-        self.set_var_list.iter().any(|&id| match &items[id].kind {
-            ItemKind::Func(f) => {
-                let set = f.imp.as_any().downcast_ref::<item::item_func_var::ItemFuncSetUserVar>();
-                set.is_some_and(|set| set.is_of(name))
-            }
-            _ => false,
-        })
+    fn assigns_variable(&self, name: &[u8]) -> bool {
+        self.set_var_list.iter().any(|set| is_same_variable(set, name))
     }
 
     fn resolve_field(
