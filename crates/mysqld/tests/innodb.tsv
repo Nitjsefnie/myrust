@@ -3454,3 +3454,35 @@
 1: SELECT * FROM ub	('1','b')
 1: DROP VIEW ul, ur, ull, uj, ut, utt, uo, uc	OK 0 0 0 ''
 1: DROP TABLE ua, ub	OK 0 0 0 ''
+== ALTER TABLE ... AUTO_INCREMENT of engines that copy the table for it, and of partitions
+1: CREATE TABLE am (id INT PRIMARY KEY AUTO_INCREMENT) ENGINE = MyISAM	OK 0 0 0 ''
+1: INSERT INTO am VALUES (1),(2),(5)	OK 3 5 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: DELETE FROM am WHERE id > 2	OK 1 0 0 ''
+1: ALTER TABLE am AUTO_INCREMENT = 50	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO am VALUES ()	OK 1 50 0 ''
+1: ALTER TABLE am AUTO_INCREMENT = 51	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE am AUTO_INCREMENT = 1	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO am VALUES ()	OK 1 51 0 ''
+1: SELECT * FROM am	('1')('2')('50')('51')
+1: CREATE TABLE ah (id INT PRIMARY KEY AUTO_INCREMENT) ENGINE = MEMORY	OK 0 0 0 ''
+1: INSERT INTO ah VALUES (),()	OK 2 1 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ah AUTO_INCREMENT = 20	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: INSERT INTO ah VALUES ()	OK 1 20 0 ''
+1: ALTER TABLE ah AUTO_INCREMENT = 0	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ah AUTO_INCREMENT = 2	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: INSERT INTO ah VALUES ()	OK 1 21 0 ''
+1: SELECT * FROM ah ORDER BY id	('1')('2')('20')('21')
+1: CREATE TABLE ap (id INT PRIMARY KEY AUTO_INCREMENT, a INT) PARTITION BY HASH (id) PARTITIONS 3	OK 0 0 0 ''
+1: INSERT INTO ap (a) VALUES (1),(1),(3),(4),(5)	OK 5 1 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: DELETE FROM ap WHERE id > 2	OK 3 0 0 ''
+1: ALTER TABLE ap AUTO_INCREMENT = 50	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO ap VALUES ()	OK 1 50 0 ''
+1: DELETE FROM ap WHERE id > 2	OK 1 0 0 ''
+1: ALTER TABLE ap AUTO_INCREMENT = 1	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO ap VALUES ()	OK 1 3 0 ''
+1: SELECT id FROM ap ORDER BY id	('1')('2')('3')
+1: ALTER TABLE ap AUTO_INCREMENT = 200, COMMENT = 'x'	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE ap ADD PARTITION PARTITIONS 2	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO ap VALUES ()	OK 1 200 0 ''
+1: SELECT MAX(id) FROM ap	('200')
+1: DROP TABLE am, ah, ap	OK 0 0 0 ''

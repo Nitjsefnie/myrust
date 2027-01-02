@@ -12,6 +12,7 @@ use handler::*;
 use innodb::db0err::*;
 use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::dict_table_t;
+use innodb::dict0persist::dict_persist_evict;
 use innodb::fil0fil::fil_path_to_space_name;
 use innodb::univ::{TRX_SYS_SPACE, table_id_t};
 use parking_lot::Mutex;
@@ -137,7 +138,14 @@ pub(crate) fn open_leaf(t: &DdTable, leaf: (&Partition, Option<&Partition>)) -> 
     let id = leaf.1.unwrap_or(leaf.0).se_private_id;
     match dict_sys().get(id) {
         Some(table) => Ok(table),
-        None => open_dict_table(&partition_table(t, leaf)),
+        None => {
+            let mut table = partition_table(t, leaf);
+            // The counter of AUTO_INCREMENT belongs to the whole table, and so does its version.
+            if let Some(version) = t.se_private_data.get::<u64>("version") {
+                table.se_private_data.set("version", version);
+            }
+            open_dict_table(&table)
+        }
     }
 }
 
@@ -230,11 +238,17 @@ impl InnobaseHton {
             autoinc = autoinc.max(*table.state.autoinc.enter());
             counters.push(table);
         }
+        if drop.is_empty() && create.is_empty() {
+            autoinc = info.auto_increment_value;
+        }
         let stay = counters
             .iter()
             .enumerate()
             .filter(|(i, _)| !drop.contains(&(*i as u32)));
-        stay.for_each(|(_, table)| *table.state.autoinc.enter() = autoinc);
+        for (_, table) in stay {
+            dict_persist_evict(table.id);
+            crate::ddl::write_remove_cache_log(thd, table.id);
+        }
         std::mem::drop(counters);
         for &number in drop {
             let leaf = leaf_partitions(old)[number as usize];

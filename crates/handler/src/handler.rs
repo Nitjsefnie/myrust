@@ -502,6 +502,10 @@ pub trait Handler: Send {
     fn repair(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
         HaAdmin::NotImplemented
     }
+    /// The part of `check_if_incompatible_data` about `AUTO_INCREMENT = value` of ALTER TABLE: whether only a copy can have it.
+    fn needs_copy_for_auto_increment(&self, _value: u64) -> bool {
+        false
+    }
     fn analyze(&mut self, _cx: &mut HaContext, _flags: u32) -> HaAdmin {
         HaAdmin::NotImplemented
     }
@@ -654,7 +658,8 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
         false
     }
     /// The partitions of a table that are made and dropped while the others stay (`truncate_partition_low`, `alter_parts`): drops those of
-    /// the numbers `drop` in `old`, then makes those of the numbers `create` in `new`. Both are tables of the dictionary.
+    /// the numbers `drop` in `old`, then makes those of the numbers `create` in `new`. Both are tables of the dictionary. Without any, the
+    /// table gets the AUTO_INCREMENT of `info`.
     #[allow(clippy::too_many_arguments)]
     fn change_partitions(
         &self,

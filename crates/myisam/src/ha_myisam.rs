@@ -881,6 +881,10 @@ impl Handler for HaMyisam {
         Ok(())
     }
 
+    fn needs_copy_for_auto_increment(&self, value: u64) -> bool {
+        value != self.stats.auto_increment_value
+    }
+
     fn stats(&self) -> &HaStatistics {
         &self.stats
     }

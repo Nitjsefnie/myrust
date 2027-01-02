@@ -454,6 +454,10 @@ impl Handler for HaHeap {
         Ok(())
     }
 
+    fn needs_copy_for_auto_increment(&self, value: u64) -> bool {
+        value != 0
+    }
+
     fn stats(&self) -> &HaStatistics {
         &self.stats
     }

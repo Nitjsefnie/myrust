@@ -1350,7 +1350,9 @@ fn alter_open_table(
         || alter_info.flags & (ALTER_RECREATE | ALTER_ORDER) != 0
         || create_info.uses(HA_CREATE_USED_ENGINE)
         || alter_info.flags & ENFORCE_CHECK_CONSTRAINT != 0
-        || !is_description_only(&old, &new);
+        || !is_description_only(&old, &new)
+        || create_info.uses(HA_CREATE_USED_AUTO)
+            && needs_copy_for_auto_increment(thd, &share, create_info.info.auto_increment_value)?;
     let copied = if copies {
         if !(of_partitions && flags.algo == Some(AlterTableAlgorithm::Inplace)) {
             check_may_copy(thd, &flags)?;
@@ -1379,7 +1381,8 @@ fn alter_open_table(
     } else {
         keep_engine_data(&old, &mut new);
         let (drop, create) = keep_partitions(&old, &mut new);
-        if !(drop.is_empty() && create.is_empty())
+        let sets_number = create_info.uses(HA_CREATE_USED_AUTO) && !new.partitions.is_empty();
+        if (sets_number || !(drop.is_empty() && create.is_empty()))
             && let Err(e) = hton.change_partitions(
                 thd,
                 &old_path,
@@ -1561,6 +1564,15 @@ fn keep_auto_increment(
     let told = ask(thd, &mut table);
     let _ = table.close();
     told
+}
+
+fn needs_copy_for_auto_increment(thd: &mut Thd, share: &Arc<TableShare>, value: u64) -> Result<bool, Reported> {
+    let mut table = handler::Table::open(thd, share.clone(), 0)?;
+    let told = table.info(thd, HA_STATUS_AUTO);
+    let needs = table.file.needs_copy_for_auto_increment(value);
+    let needs = told.map(|()| needs).map_err(|e| table.print_error(thd, e));
+    let _ = table.close();
+    needs
 }
 
 /// `Alter_table_ctx::tmp_name`
