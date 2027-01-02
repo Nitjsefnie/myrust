@@ -407,11 +407,11 @@ impl SqlCmdLoadTable {
         let share = target.share.clone();
         let (table, items) = (self.table, cx.items);
         let has_enclosed = file.enclosed_char.is_some();
-        for _ in 0..self.tree.ignore_lines {
-            // Lines to skip are read by their fields, too.
-            while file.read_field().is_some() {}
-            if file.next_line() {
-                return file.check_error(cx.thd);
+        if !file.line_term.is_empty() {
+            for _ in 0..self.tree.ignore_lines {
+                if file.next_line() {
+                    return file.check_error(cx.thd);
+                }
             }
         }
         loop {
@@ -526,6 +526,8 @@ enum Source<'a> {
 enum Failed {
     File(std::io::Error),
     Client(NetError),
+    /// A byte that begins no character: what the field has before it
+    Character(Vec<u8>),
 }
 
 /// `READ_INFO`
@@ -605,6 +607,10 @@ impl ReadInfo<'_> {
         match self.failed.take() {
             None => Ok(()),
             Some(Failed::Client(e)) => Err(e.report(thd)),
+            Some(Failed::Character(text)) => {
+                let args = [self.cs.csname.into(), (&text).into()];
+                Err(thd.my_error(ER_INVALID_CHARACTER_STRING, &args))
+            }
             Some(Failed::File(e)) => {
                 let number = e.raw_os_error().unwrap_or(0);
                 let text = HaError(number).text();
@@ -636,6 +642,24 @@ impl ReadInfo<'_> {
             }
             _ => byte,
         }
+    }
+
+    /// `GET_MBCHARLEN`: how many bytes a character has that begins with this one, which has been read; 0: none does.
+    fn mbcharlen(&self, byte: u8) -> usize {
+        let length = match self.cs.mbcharlen(byte.into()) {
+            // In gb18030 the second byte tells it.
+            0 if self.cs.csname == "gb18030" => {
+                (self.data.get(self.at)).map_or(0, |&next| self.cs.mbcharlen(u32::from(byte) << 8 | u32::from(next)))
+            }
+            length => length,
+        };
+        length as usize
+    }
+
+    /// `PUSH`: these are read next.
+    fn push_back(&mut self, bytes: &[u8]) {
+        self.data.splice(..self.at, bytes.iter().copied());
+        self.at = 0;
     }
 
     /// `terminator`: the text, whose first byte has been read, is there; then it is passed.
@@ -687,28 +711,25 @@ impl ReadInfo<'_> {
         }
         let mut out = Vec::new();
         self.enclosed = false;
-        while let Some(mut byte) = self.get() {
+        let mut escaped_mb = false;
+        'file: while let Some(byte) = self.get() {
             if Some(byte) == self.escape_char {
-                match self.get() {
-                    None => {
-                        out.push(byte);
-                        break;
-                    }
-                    Some(next) if self.escape_char != self.enclosed_char || next == byte => {
+                let Some(next) = self.get() else {
+                    out.push(byte);
+                    break;
+                };
+                if self.escape_char != self.enclosed_char || next == byte {
+                    if self.mbcharlen(next) == 1 {
+                        let meant = self.unescape(next);
+                        out.push(meant);
+                    } else {
+                        // The export escapes the second byte of a character, too, when it is one that means something.
+                        escaped_mb = true;
                         self.at -= 1;
-                        let length = self.cs.ismbchar(&self.data[self.at..]);
-                        if length > 1 {
-                            out.extend(&self.data[self.at..self.at + length]);
-                            self.at += length;
-                        } else {
-                            self.at += 1;
-                            byte = self.unescape(next);
-                            out.push(byte);
-                        }
-                        continue;
                     }
-                    Some(_) => self.at -= 1,
+                    continue;
                 }
+                self.at -= 1;
             }
             if quote.is_none() {
                 if self.terminator(&line_term) {
@@ -734,12 +755,31 @@ impl ReadInfo<'_> {
                 }
                 self.at -= 1;
             }
-            let length = self.cs.ismbchar(&self.data[self.at - 1..]);
-            if length > 1 {
-                out.extend(&self.data[self.at - 1..self.at - 1 + length]);
-                self.at += length - 1;
-            } else {
-                out.push(byte);
+            let length = self.mbcharlen(byte);
+            if length == 0 {
+                let text = quote.into_iter().chain(out).take_while(|&b| b != 0).collect();
+                self.failed = Some(Failed::Character(text));
+                return None;
+            }
+            out.push(byte);
+            if length == 1 {
+                continue;
+            }
+            let start = out.len() - 1;
+            while out.len() < start + length {
+                let Some(mut next) = self.get() else {
+                    out.truncate(start);
+                    break 'file;
+                };
+                if escaped_mb && Some(next) == self.escape_char {
+                    next = self.get().map_or(u8::MAX, |next| self.unescape(next));
+                }
+                out.push(next);
+            }
+            escaped_mb = false;
+            if self.cs.ismbchar(&out[start..]) == 0 {
+                self.push_back(&out[start + 1..]);
+                out.truncate(start + 1);
             }
         }
         // The file ends inside of quotes: they belong to the text.
@@ -763,10 +803,21 @@ impl ReadInfo<'_> {
         }
         let line_term = self.line_term.clone();
         loop {
-            let Some(byte) = self.get() else {
+            let Some(mut byte) = self.get() else {
                 self.eof = true;
                 return true;
             };
+            let length = self.mbcharlen(byte);
+            for _ in 1..length {
+                let Some(next) = self.get() else {
+                    self.eof = true;
+                    return true;
+                };
+                byte = next;
+            }
+            if length > 1 && Some(byte) == self.escape_char {
+                continue;
+            }
             if Some(byte) == self.escape_char {
                 self.line_truncated = true;
                 if self.get().is_none() {

@@ -2199,3 +2199,12 @@
 1: ALTER TABLE counted AUTO_INCREMENT = 5	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
 1: INSERT INTO counted (a) VALUES (9)	OK 1 5 0 ''
 1: SELECT id FROM counted ORDER BY id	('1')('2')('5')
+== LOAD DATA stops at a byte that begins no character
+1: SET GLOBAL local_infile = ON	OK 0 0 0 ''
+1: CREATE TABLE lc (i INT, v VARCHAR(20)) CHARSET utf8mb4	OK 0 0 0 ''
+1: LOAD DATA LOCAL INFILE '1\tabc\n2\tM😀nchen\n' INTO TABLE lc CHARACTER SET utf8mb3	1300 'Invalid utf8mb3 character string: 'M''
+1: LOAD DATA LOCAL INFILE '2\tM😀nchen\n' INTO TABLE lc CHARACTER SET utf8mb3 (i, @v) SET v = @v	1300 'Invalid utf8mb3 character string: 'M''
+1: SELECT * FROM lc	no rows
+1: LOAD DATA LOCAL INFILE '😀\n3\té\n' INTO TABLE lc CHARACTER SET utf8mb3 IGNORE 1 LINES	OK 1 0 1 'Records: 1  Deleted: 0  Skipped: 0  Warnings: 1'
+1: SELECT * FROM lc	('3','é')
+1: SET GLOBAL local_infile = OFF	OK 0 0 0 ''
