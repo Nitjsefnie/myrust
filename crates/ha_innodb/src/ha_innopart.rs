@@ -385,12 +385,17 @@ impl HaInnopart {
         read: impl FnOnce(&mut HaInnobase, &mut HaContext, &mut Record) -> HaResult<()>,
     ) -> HaResult<()> {
         let mut again;
-        let mut cx = inner(cx);
+        let mut in_part = inner(cx);
         if let Some(cond) = cond.as_deref_mut() {
             again = move |thd: &mut Thd, row: &Record| cond(thd, row);
-            cx.index_cond = Some(&mut again);
+            in_part.index_cond = Some(&mut again);
         }
-        read(&mut self.parts[part as usize], &mut cx, buf)
+        read(&mut self.parts[part as usize], &mut in_part, buf)?;
+        if self.is_behind_range(cx, buf) {
+            self.parts[part as usize].unlock_row();
+            return Err(HaError::END_OF_FILE);
+        }
+        Ok(())
     }
 
     /// The first row of the scan in a partition.
@@ -477,13 +482,13 @@ impl HaInnopart {
         }
     }
 
-    /// Whether a row of a partition stands behind the end of the range: the next partition may have some in it.
+    /// Whether a row of a partition stands behind the end of the range, as `read_range_first_in_part` and `read_range_next_in_part` ask; a
+    /// scan that goes down is none of a range for them.
     fn is_behind_range(&self, cx: &HaContext, row: &Record) -> bool {
+        let range = cx.state.end_range.as_ref();
+        let range = range.filter(|range| !range.descending && !cx.state.in_range_check_pushed_down);
         let index = &cx.share.keys[self.index as usize];
-        cx.state.end_range.as_ref().is_some_and(|range| {
-            let order = range.compare(cx.thd.variables.sql_mode, row, cx.share, index);
-            if range.descending { order.is_lt() } else { order.is_gt() }
-        })
+        range.is_some_and(|range| range.compare(cx.thd.variables.sql_mode, row, cx.share, index).is_gt())
     }
 
     /// `handle_unordered_scan_next_partition`
@@ -493,7 +498,6 @@ impl HaInnopart {
         for part in self.in_spec(cx) {
             self.part_spec.start = part;
             match self.first_in_part(cx, part, &mut cond, buf) {
-                Ok(()) if self.is_behind_range(cx, buf) => {}
                 Ok(()) => {
                     self.last_part = part;
                     return Ok(());
@@ -526,7 +530,7 @@ impl HaInnopart {
             Some(key) => h.index_next_same(cx, buf, key),
             None => h.index_next(cx, buf),
         });
-        if read != Err(HaError::END_OF_FILE) && !(read.is_ok() && self.is_behind_range(cx, buf)) {
+        if read != Err(HaError::END_OF_FILE) {
             self.last_part = part;
             return read;
         }

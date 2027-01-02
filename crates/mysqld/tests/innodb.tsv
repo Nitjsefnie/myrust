@@ -2245,3 +2245,57 @@
 1: SELECT DATE(CONVERT('2020\\02\\03' USING sjis)), DATE(CONVERT('2020^02^03' USING swe7)), DATE(CONVERT('2020~02~03' USING sjis)), DATE(CONVERT('2020-02-03ア' USING sjis)), DATE(CONVERT('2020-02-03é' USING swe7))	('2020-02-03','2020-02-03','2020-02-03','2020-02-03','2020-02-03')
 1: SHOW WARNINGS	('Warning','4095','Delimiter '\\' in position 4 in datetime value '2020\\02\\03' at row 1 is deprecated. Prefer the standard '-'.')('Warning','4095','Delimiter '?' in position 4 in datetime value '2020?02?03' at row 1 is deprecated. Prefer the standard '-'.')('Warning','4095','Delimiter '~' in position 4 in datetime value '2020~02~03' at row 1 is deprecated. Prefer the standard '-'.')
 1: DROP TABLE da_s	OK 0 0 0 ''
+== READ COMMITTED leaves the rows behind a range of a partitioned table alone
+1: CREATE TABLE pl (id INT PRIMARY KEY, msg INT, KEY (msg)) PARTITION BY HASH(id) PARTITIONS 4	OK 0 0 0 ''
+1: INSERT INTO pl WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n+1 FROM r WHERE n < 900) SELECT n, n FROM r	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE pr (id INT PRIMARY KEY, msg INT, KEY (msg)) PARTITION BY RANGE(id) (PARTITION a VALUES LESS THAN (50), PARTITION b VALUES LESS THAN (100), PARTITION c VALUES LESS THAN MAXVALUE)	OK 0 0 0 ''
+1: INSERT INTO pr SELECT * FROM pl	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE pl, pr	('innodb_s.pl','analyze','status','OK')('innodb_s.pr','analyze','status','OK')
+1: SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM pl WHERE id < 90	OK 89 0 0 ''
+2: SELECT COUNT(*) FROM pl WHERE id BETWEEN 90 AND 99 FOR UPDATE NOWAIT	('10')
+2: SELECT * FROM pl WHERE id = 89 FOR UPDATE NOWAIT	3572 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: UPDATE pl SET msg = -msg WHERE id BETWEEN 10 AND 89	OK 80 0 0 'Rows matched: 80  Changed: 80  Warnings: 0'
+2: SELECT id FROM pl WHERE id < 99 ORDER BY id FOR UPDATE SKIP LOCKED	('1')('2')('3')('4')('5')('6')('7')('8')('9')('90')('91')('92')('93')('94')('95')('96')('97')('98')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pl WHERE id < 5 ORDER BY id FOR UPDATE	('1')('2')('3')('4')
+2: SELECT id FROM pl WHERE id < 12 ORDER BY id FOR UPDATE SKIP LOCKED	('5')('6')('7')('8')('9')('10')('11')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pl WHERE id BETWEEN 5 AND 9 ORDER BY id DESC FOR UPDATE	('9')('8')('7')('6')('5')
+2: SELECT id FROM pl WHERE id < 15 ORDER BY id FOR UPDATE SKIP LOCKED	('10')('11')('12')('13')('14')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pl FORCE INDEX (msg) WHERE msg > 895 AND msg < 898 FOR UPDATE	('896')('897')
+2: SELECT id FROM pl WHERE id > 890 ORDER BY id FOR UPDATE SKIP LOCKED	('891')('892')('893')('894')('895')('898')('899')('900')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pl FORCE INDEX (msg) WHERE msg BETWEEN 3 AND 6 ORDER BY msg FOR UPDATE	('3')('4')('5')('6')
+2: SELECT id FROM pl WHERE id < 15 ORDER BY id FOR UPDATE SKIP LOCKED	('1')('2')('7')('8')('9')('10')('11')('12')('13')('14')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM pr WHERE id < 45	OK 44 0 0 ''
+2: SELECT COUNT(*) FROM pr WHERE id BETWEEN 45 AND 120 FOR UPDATE NOWAIT	('76')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM pr WHERE id BETWEEN 45 AND 89	OK 45 0 0 ''
+2: SELECT COUNT(*) FROM pr WHERE id BETWEEN 90 AND 120 FOR UPDATE NOWAIT	('31')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pr WHERE msg BETWEEN 48 AND 51 ORDER BY msg FOR UPDATE	('48')('49')('50')('51')
+2: SELECT id FROM pr WHERE id BETWEEN 45 AND 55 ORDER BY id FOR UPDATE SKIP LOCKED	('45')('46')('47')('52')('53')('54')('55')
+1: ROLLBACK	OK 0 0 0 ''
+1: SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pl WHERE id < 5 ORDER BY id FOR UPDATE	('1')('2')('3')('4')
+2: SELECT id FROM pl WHERE id < 12 ORDER BY id FOR UPDATE SKIP LOCKED	('5')('6')('7')('8')('9')('10')('11')
+1: ROLLBACK	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM pl WHERE id BETWEEN 5 AND 9 ORDER BY id DESC FOR UPDATE	('9')('8')('7')('6')('5')
+2: SELECT id FROM pl WHERE id < 15 ORDER BY id FOR UPDATE SKIP LOCKED	('10')('11')('12')('13')('14')
+1: ROLLBACK	OK 0 0 0 ''
+1: DROP TABLE pl, pr	OK 0 0 0 ''
