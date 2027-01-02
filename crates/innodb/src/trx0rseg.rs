@@ -74,9 +74,11 @@ pub fn trx_rseg_header_create(mtr: &mut mtr_t, space_id: space_id_t, slot: usize
     mtr.write_4(rsegf.at(TRX_RSEG_HISTORY_SIZE), 0);
     flst_init(mtr, rsegf.at(TRX_RSEG_HISTORY));
     let n = trx_rseg_n_slots(srv_page_size());
-    for i in 0..n {
-        trx_rsegf_set_nth_undo(mtr, rsegf, i, FIL_NULL);
-    }
+    // All slots at once: the temporary tablespace gets its segments anew at each start.
+    let (page, log) = mtr.page_mut(b);
+    let (at, len) = (TRX_RSEG + TRX_RSEG_UNDO_SLOTS, n * TRX_RSEG_SLOT_SIZE);
+    page[at..at + len].fill(0xFF);
+    mlog_log_string(page, at, len, log);
     mtr.write_8(rsegf.at(TRX_RSEG_UNDO_SLOTS + n * TRX_RSEG_SLOT_SIZE), 0);
     if space_id == TRX_SYS_SPACE {
         let sys = mtr.page_get(page_id_t::new(TRX_SYS_SPACE, TRX_SYS_PAGE_NO), RW_X_LATCH)?;
@@ -128,10 +130,11 @@ pub fn trx_rseg_mem_create(id: page_id_t) -> DbResult<(Arc<trx_rseg_t>, Vec<trx_
     let history = flst_get_len(page, TRX_RSEG + TRX_RSEG_HISTORY);
     let last = flst_get_last(page, TRX_RSEG + TRX_RSEG_HISTORY);
     let slots: Vec<_> = (0..trx_rseg_n_slots(page.len()))
-        .map(|i| trx_rsegf_get_nth_undo(page, i))
+        .map(|i| (i, trx_rsegf_get_nth_undo(page, i)))
+        .filter(|s| s.1 != FIL_NULL)
         .collect();
     let mut active = Vec::new();
-    for (slot, page_no) in slots.into_iter().enumerate().filter(|s| s.1 != FIL_NULL) {
+    for (slot, page_no) in slots {
         let undo = trx_undo_mem_init(&mut mtr, id.space, slot, page_no)?;
         inner.curr_size += undo.size;
         match (undo.state, undo.typ) {
