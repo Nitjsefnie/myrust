@@ -498,6 +498,7 @@ impl Alter<'_> {
             if let Some(place) = changed {
                 let mut def = given.remove(place);
                 def.field = Some(i as u16);
+                def.old_char_length = field.char_length() / field.charset.mbmaxlen;
                 if !same_ident(&def.field_name, name) {
                     check_dependent(thd, self.old, self.alter_info, name)?;
                 }

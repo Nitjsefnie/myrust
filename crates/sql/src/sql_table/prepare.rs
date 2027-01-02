@@ -205,9 +205,15 @@ fn prepare_blob_field(thd: &mut Thd, field: &mut CreateField, convert_character_
         field.sql_type,
         FieldType::Blob | FieldType::TinyBlob | FieldType::MediumBlob
     );
-    let has_width = field.explicit_display_width() || convert_character_set && field.field.is_some();
-    if field.flags & BLOB_FLAG != 0 && sized && has_width {
+    if field.flags & BLOB_FLAG == 0 || !sized {
+        return Ok(());
+    }
+    if field.explicit_display_width() {
         field.sql_type = get_blob_type_from_length(field.max_display_width_in_bytes());
+    } else if convert_character_set && field.field.is_some() {
+        // All the characters that it could hold still fit.
+        let bytes = field.old_char_length as usize * field.charset.mbmaxlen as usize;
+        field.sql_type = get_blob_type_from_length(bytes);
     }
     Ok(())
 }

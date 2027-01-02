@@ -2208,3 +2208,11 @@
 1: LOAD DATA LOCAL INFILE '😀\n3\té\n' INTO TABLE lc CHARACTER SET utf8mb3 IGNORE 1 LINES	OK 1 0 1 'Records: 1  Deleted: 0  Skipped: 0  Warnings: 1'
 1: SELECT * FROM lc	('3','é')
 1: SET GLOBAL local_infile = OFF	OK 0 0 0 ''
+== a text column converted to a character set with longer characters
+1: CREATE TABLE conv (i INT PRIMARY KEY, t TINYTEXT, x TEXT, m MEDIUMTEXT, e TEXT(100)) CHARSET latin1	OK 0 0 0 ''
+1: INSERT INTO conv VALUES (1, REPEAT('é', 200), REPEAT('é', 40000), 'm', 'e')	OK 1 0 0 ''
+1: ALTER TABLE conv CONVERT TO CHARACTER SET utf8mb4	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE conv	('conv','CREATE TABLE `conv` (\n  `i` int NOT NULL,\n  `t` text,\n  `x` mediumtext,\n  `m` longtext,\n  `e` text,\n  PRIMARY KEY (`i`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT CHAR_LENGTH(t), CHAR_LENGTH(x) FROM conv	('200','40000')
+1: ALTER TABLE conv CONVERT TO CHARACTER SET utf8mb4	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE conv	('conv','CREATE TABLE `conv` (\n  `i` int NOT NULL,\n  `t` text,\n  `x` mediumtext,\n  `m` longtext,\n  `e` text,\n  PRIMARY KEY (`i`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')

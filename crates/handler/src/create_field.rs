@@ -403,6 +403,8 @@ pub struct CreateField {
     pub geom_type: GeometryType,
     /// `field`: the number of the column in the table before ALTER TABLE.
     pub field: Option<u16>,
+    /// How many characters that one holds
+    pub old_char_length: u32,
     pub offset: u32,
     pub is_nullable: bool,
     pub is_zerofill: bool,
@@ -440,6 +442,7 @@ impl Default for CreateField {
             has_charset: false,
             geom_type: GeometryType::Geometry,
             field: None,
+            old_char_length: 0,
             offset: 0,
             is_nullable: false,
             is_zerofill: false,
@@ -497,6 +500,7 @@ impl CreateField {
             interval: old.typelib().cloned(),
             charset: old.charset,
             field: Some(old.field_index),
+            old_char_length: old.char_length() / old.charset.mbmaxlen,
             is_nullable: old.is_nullable(),
             gcol_info: old.gcol_info.clone(),
             default_val_expr: old.default_val_expr.clone(),
