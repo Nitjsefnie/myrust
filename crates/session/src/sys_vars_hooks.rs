@@ -13,7 +13,7 @@ use crate::sql_error::{Reported, Severity};
 use crate::sql_locale::{Locale, my_locale_by_name, my_locale_by_number};
 use crate::sql_mode::*;
 use crate::sys_str::Str;
-use crate::sys_vars::{CellBool, CellStr, HA_POS_ERROR, Kind, SysVar, Value};
+use crate::sys_vars::{CellBool, HA_POS_ERROR, Kind, SysVar, Value};
 use crate::system_variables::{
     GLOBAL, SystemVariables, all_definitions, find_sys_var, global_system_variables, global_system_variables_mut,
 };
@@ -35,8 +35,6 @@ pub type ReadFn = fn(&mut Thd, bool) -> Value;
 
 /// `LOCK_global_system_variables`: held while a global value is set and its update function runs.
 pub static LOCK_GLOBAL_SYSTEM_VARIABLES: Mutex<()> = Mutex::new(());
-/// `system_time_zone`, as the program finds it at its start.
-pub static SYSTEM_TIME_ZONE: CellStr = CellStr::new(Some(Str::Static("UTC")));
 /// `TEST_CORE_ON_SIGNAL`: `--core-file`
 pub static CORE_FILE: CellBool = CellBool::new(false);
 
@@ -1557,7 +1555,12 @@ pub(crate) fn read_special(var: &'static SysVar, thd: &mut Thd, global: bool) ->
         "proxy_user" => name(&thd.security_ctx.proxy_user),
         "external_user" => name(&thd.security_ctx.external_user),
         "core_file" => Value::Bool(CORE_FILE.get()),
-        "system_time_zone" => SYSTEM_TIME_ZONE.get().map_or(Value::Null, Value::Str),
+        "system_time_zone" => {
+            let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs() as i64);
+            let mut name = mysys::my_systime::zone_name(now);
+            name.truncate(29);
+            Value::Str(Str::Shared(name.into()))
+        }
         // gtid_executed, gtid_owned: no transaction has a GTID as long as there is no binary log.
         _ => Value::Str(Str::Static("")),
     }

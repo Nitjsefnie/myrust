@@ -4,7 +4,7 @@
 //! The system's time zone, which only the C library knows (`TZ`, `/etc/localtime`).
 //!
 //! Sound: `localtime_r` reads its first argument and writes its second, both ours, and what it shares between threads
-//! (the zone's rules) the library guards itself. `access` reads a text of ours that ends with a zero.
+//! (the zone's rules) the library guards itself; the names of zones that it points to stay for good. `access` reads a text of ours that ends with a zero.
 #![allow(unsafe_code)]
 
 /// `struct tm`: years since 1900, months from 0.
@@ -30,12 +30,34 @@ fn a_directory_that_is_there() {
     assert!(!may_write("/no/such/place"));
 }
 
-/// The local time of a number of seconds since 1970; all zeros if the year does not fit.
-pub fn localtime_r(t: i64) -> Tm {
+fn local(t: i64) -> libc::tm {
     // SAFETY: `tm` is plain data for which zeros are valid.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are valid for the call.
     unsafe { libc::localtime_r(&t, &mut tm) };
+    tm
+}
+
+/// `tzname`: what the zone is called at a time, such as `CET` or `CEST`
+pub fn zone_name(t: i64) -> Vec<u8> {
+    let name = local(t).tm_zone;
+    if name.is_null() {
+        return b"UTC".to_vec();
+    }
+    // SAFETY: it is a text of the library's that ends with a zero.
+    unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes().to_vec()
+}
+
+#[test]
+fn the_name_of_the_zone_is_that_of_the_system() {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let date = std::process::Command::new("date").arg("+%Z").output().unwrap();
+    assert_eq!(zone_name(now), date.stdout.trim_ascii());
+}
+
+/// The local time of a number of seconds since 1970; all zeros if the year does not fit.
+pub fn localtime_r(t: i64) -> Tm {
+    let tm = local(t);
     Tm {
         year: tm.tm_year,
         mon: tm.tm_mon,

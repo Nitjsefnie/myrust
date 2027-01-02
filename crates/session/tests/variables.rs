@@ -137,7 +137,8 @@ fn the_registry_is_mysqls() {
         };
         let mut ours = [scope, &kind, &min, &max, &text(value)].map(str::to_string);
         let mut theirs = [1, 2, 3, 4, 5].map(|i| r[i].to_string());
-        if NOT_COMPILED_IN.contains(&r[0]) {
+        // That of the machine has a test of its own.
+        if NOT_COMPILED_IN.contains(&r[0]) || r[0] == "system_time_zone" {
             (ours[4], theirs[4]) = Default::default();
         }
         if ours != theirs {
