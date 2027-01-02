@@ -207,6 +207,6 @@ fn print_warnings(thd: &mut Thd, prefix: &str) {
             Severity::Note => INFORMATION_LEVEL,
         };
         let text = format!("{prefix}{}", String::from_utf8_lossy(&condition.message_text));
-        log_err!(level, ER_EVENT_MESSAGE_STACK, text.len() as u32, text.as_str());
+        log_err!(level, ER_EVENT_MESSAGE_STACK, text.as_str());
     }
 }

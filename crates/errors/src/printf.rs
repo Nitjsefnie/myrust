@@ -76,6 +76,8 @@ pub fn format(text: &str, args: &[Arg]) -> Vec<u8> {
             }
             n
         };
+        // A `*` has no argument: a text has its length.
+        i += usize::from(bytes.get(i) == Some(&b'*'));
         let width = number(&mut i).unwrap_or(0);
         let mut precision = None;
         if bytes.get(i) == Some(&b'.') {
@@ -175,6 +177,7 @@ mod tests {
             "a|   42|00042|42   |"
         );
         assert_eq!(f("%.*s %s", &["ab".into()]), "ab (null)");
+        assert_eq!(f("%*s|", &["ab".into()]), "ab|");
         let general = [0.0, 90.0, 0.5, 31536000.0, 1e-5, 123456.7].map(|n| f("%g", &[n.into()]));
         assert_eq!(general, ["0", "90", "0.5", "3.1536e+07", "1e-05", "123457"]);
     }
