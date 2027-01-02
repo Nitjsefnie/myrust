@@ -7,6 +7,7 @@
 use super::{Optimizer, OrderedIndexUsage};
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
 use crate::opt_costmodel::TableCosts;
+use crate::opt_explain::{used_index, used_key_parts};
 use crate::optimizer_switch::*;
 use crate::sql_opt_exec_shared::*;
 use crate::{Order, OrderDirection};
@@ -60,8 +61,9 @@ impl Optimizer<'_, '_> {
         let single = self.j.plan_is_single_table();
         let tab = self.j.best_ref.get(self.j.const_tables).copied();
         let sums = self.j.tmp_table_param.sum_func_count;
+        let has_groups = !self.j.group_list.is_empty() || self.j.select_distinct;
         if let Some(tab) =
-            tab.filter(|_| single && (!self.j.group_list.is_empty() || self.j.select_distinct) && sums == 0)
+            tab.filter(|&tab| single && has_groups && sums == 0 && self.j.tabs[tab].group_scan().is_none())
         {
             let of = |o: &Self, ids: Vec<ItemId>| {
                 let real = ids.into_iter().map(|i| o.r.items.real_item(i));
@@ -85,7 +87,7 @@ impl Optimizer<'_, '_> {
                 && self.r.lex[self.block].windows.is_empty()
                 && sums == 0
                 && self.j.select_distinct
-                && single
+                && (single || self.r.lex[self.block].original_tables_map == 1)
         }) {
             let (mut order_idx, mut group_idx) = (None, None);
             let limit = self.j.select_limit;
@@ -488,10 +490,11 @@ impl Optimizer<'_, '_> {
                 ref_key_parts = self.j.tabs[tab].lookup.key_parts;
             }
             JoinType::Range if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
-                let Some(range) = self.j.tabs[tab].index_range() else {
+                let range = self.j.tabs[tab].range_scan.as_ref().map(|r| &r.kind);
+                let Some((key, range)) = range.and_then(|r| Some((used_index(r)?, r))) else {
                     return Ok((false, None));
                 };
-                (ref_key, ref_key_parts) = (Some(range.index), range.num_used_key_parts);
+                (ref_key, ref_key_parts) = (Some(key), used_key_parts(range));
             }
             JoinType::IndexScan => {
                 let index = self.j.tabs[tab].index;
@@ -558,6 +561,7 @@ impl Optimizer<'_, '_> {
                 }
             }
         }
+        skip_quick |= self.j.tabs[tab].index_range().is_none();
         if best_key.is_none() && is_range && direction < 0 && skip_quick {
             return Ok((false, ref_key));
         }
@@ -731,7 +735,8 @@ impl Optimizer<'_, '_> {
         let tab = self.j.best_ref[self.j.const_tables];
         let table = self.j.tabs[tab].table();
         if !self.j.group_list.is_empty() {
-            if self.r.lex[self.block].active_options & SELECT_BIG_RESULT != 0 {
+            let has_big_result = self.r.lex[self.block].active_options & SELECT_BIG_RESULT != 0;
+            if has_big_result && self.j.tabs[tab].group_scan().is_none() {
                 return Ok(());
             }
             if self.j.simple_group && !self.j.select_distinct {

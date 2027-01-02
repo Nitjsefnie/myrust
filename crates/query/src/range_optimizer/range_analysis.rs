@@ -9,7 +9,7 @@ use crate::Resolver;
 use crate::sql_optimizer::Optimizer;
 use errors::{ER_CAPACITY_EXCEEDED, ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER};
 use handler::{FieldType, HA_PART_KEY_SEG, HA_REVERSE_SORT, ItemResult, KeyPart, TypeConversionStatus};
-use item::item_cmpfunc::{ItemFuncBetween, ItemFuncComparison, ItemFuncIn, ItemFuncLike, TrigType};
+use item::item_cmpfunc::{ItemFuncBetween, ItemFuncIn, ItemFuncLike, TrigType};
 use item::*;
 use parser::OptHints;
 use session::{Reported, Severity};
@@ -424,9 +424,8 @@ impl Optimizer<'_, '_> {
             field.result_type() == ItemResult::String && self.r.items[value].result_type() == ItemResult::String;
         let collation = match self.functype(cond) {
             Some(Functype::Like) => self.imp(cond).and_then(ItemFuncLike::compare_collation),
-            Some(Functype::Between) => self.imp(cond).and_then(ItemFuncBetween::compare_collation),
             Some(Functype::In) => self.imp(cond).and_then(ItemFuncIn::compare_collation),
-            _ => self.imp(cond).and_then(ItemFuncComparison::compare_collation),
+            _ => self.compare_collation(cond),
         };
         let of_field = field.sort_charset();
         if is_text

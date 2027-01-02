@@ -722,6 +722,77 @@ impl<'a> ExplainPaths<'a> {
                     scan.reverse,
                 )
             }
+            AccessPathKind::IndexSkipScan(scan) => {
+                let share = self.tables[scan.table].share.clone();
+                let parts = &share.keys[scan.index as usize].key_part;
+                let (mut text, mut list) = (String::new(), Vec::new());
+                for (part, values) in parts.iter().zip(&scan.eq_prefixes) {
+                    let name = self.column(scan.table, part);
+                    let mut value = |value: &[u8]| {
+                        let mut out = Vec::new();
+                        self.key_value(scan.table, part, value, &mut out);
+                        String::from_utf8_lossy(&out).into_owned()
+                    };
+                    let (all, mut short) = match &values[..] {
+                        [one] => (format!("{name} = {}", value(one)), None),
+                        _ => {
+                            let all: Vec<_> = values.iter().map(|v| value(v)).collect();
+                            let short = (all.len() > 3)
+                                .then(|| format!("{name} IN ({}, {}, ({} more))", all[0], all[1], all.len() - 2));
+                            (format!("{name} IN ({})", all.join(", ")), short)
+                        }
+                    };
+                    list.push(string(&all));
+                    text += &short.take().unwrap_or(all);
+                    text += ", ";
+                }
+                let (range, part) = (&scan.range, &parts[scan.num_used_key_parts as usize - 1]);
+                let mut out = Vec::new();
+                self.append_range(scan.table, part, (&range.min_key, &range.max_key), range.flag, &mut out);
+                let out = String::from_utf8_lossy(&out);
+                list.push(string(&out));
+                text += &out;
+                self.index_info(
+                    obj,
+                    (scan.table, scan.index, scan.num_used_key_parts as usize, None),
+                    ("index_skip_scan", "", "skip scan"),
+                    None,
+                    Some((text, list)),
+                    false,
+                )
+            }
+            AccessPathKind::GroupIndexSkipScan(scan) => {
+                let share = self.tables[scan.table].share.clone();
+                let parts = &share.keys[scan.index as usize].key_part;
+                let (mut text, mut list) = (String::new(), Vec::new());
+                // `single_part_only`: the keys of these ranges have no other part than that of MIN and MAX.
+                let mut of_arg = scan.min_max_ranges.clone();
+                for range in &mut of_arg {
+                    (range.min_keypart_map, range.max_keypart_map) = (1, 1);
+                }
+                let arg_part = scan.min_max_arg_part.map_or(&[][..], |p| &parts[p..=p]);
+                for (parts, ranges) in [(&parts[..], &scan.prefix_ranges), (arg_part, &of_arg)] {
+                    if ranges.is_empty() {
+                        continue;
+                    }
+                    let (more, all) = self.ranges(scan.table, parts, ranges);
+                    text += if text.is_empty() { "" } else { ", " };
+                    text += &more;
+                    list.push(all);
+                }
+                let access = match scan.min_max_arg_part {
+                    Some(_) => "skip scan for grouping",
+                    None => "skip scan for deduplication",
+                };
+                self.index_info(
+                    obj,
+                    (scan.table, scan.index, scan.num_used_key_parts as usize, None),
+                    ("group_index_skip_scan", "", access),
+                    None,
+                    Some((text, list)),
+                    false,
+                )
+            }
             AccessPathKind::IndexLookup {
                 table,
                 lookup,

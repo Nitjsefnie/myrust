@@ -847,6 +847,21 @@ impl Resolver<'_> {
         of_hint.unwrap_or_else(|| self.thd.optimizer_switch(switch))
     }
 
+    /// `compound_hint_key_enabled`: whether the hint, if there is one, lets this index be used so.
+    pub(crate) fn compound_hint_key_enabled(&self, table: TableId, key: u32, hint: OptHints) -> bool {
+        let hints = self.lex.table_hints_of(table).filter(|t| t.is_resolved(hint));
+        hints.is_none_or(|t| match t.compound(hint).key_map {
+            0 => t.map.is_on(hint),
+            map => (map >> key & 1 != 0) == t.map.is_on(hint),
+        })
+    }
+
+    /// Whether the table has such a hint that names no index (`is_key_map_clear_all`).
+    pub(crate) fn has_hint_for_all_keys(&self, table: TableId, hint: OptHints) -> bool {
+        let hints = self.lex.table_hints_of(table);
+        hints.is_some_and(|t| t.compound(hint).key_map == 0)
+    }
+
     /// `hint_key_state`: the hint for the index or its table, else the switch.
     pub(crate) fn hint_key_state(&self, table: TableId, key: u32, hint: OptHints, switch: u64) -> bool {
         let of_hint = self.lex.table_hints_of(table).and_then(|t| {

@@ -6,7 +6,7 @@
 use crate::Lex;
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
-use crate::range_optimizer::IndexRangeScan;
+use crate::range_optimizer::{GroupIndexSkipScan, IndexRangeScan, IndexSkipScan};
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_tmp_table::TempTableParam;
 use crate::table_function::{TableFunctionIterator, TableFunctionJson};
@@ -49,6 +49,8 @@ pub enum AccessPathKind {
         reverse: bool,
     },
     IndexRangeScan(Box<IndexRangeScan>),
+    IndexSkipScan(Box<IndexSkipScan>),
+    GroupIndexSkipScan(Box<GroupIndexSkipScan>),
     /// The rows of `VALUES`, of this block.
     TableValueConstructor {
         block: QueryBlockId,
@@ -321,6 +323,11 @@ impl AccessPath {
         AccessPath::new(AccessPathKind::IndexRangeScan(Box::new(scan)), -1.0)
     }
 
+    /// `get_forced_by_hint`
+    pub fn is_forced_by_hint(&self) -> bool {
+        matches!(&self.kind, AccessPathKind::IndexSkipScan(scan) if scan.forced_by_hint)
+    }
+
     /// `NewRefAccessPath`, `NewRefOrNullAccessPath`, `NewEQRefAccessPath`
     pub fn index_lookup(
         table: TableId,
@@ -442,6 +449,12 @@ impl AccessPath {
         AccessPath::with_properties_of(AccessPathKind::Filter { child, condition }, properties)
     }
 
+    /// `NewFilterAccessPath` alone: nobody estimates the filter of a temporary table.
+    pub fn uncosted_filter(self, condition: ItemId) -> AccessPath {
+        let child = Box::new(self);
+        AccessPath::new(AccessPathKind::Filter { child, condition }, -1.0)
+    }
+
     /// `NewLimitOffsetAccessPath`, `EstimateLimitOffsetCost`
     pub fn limit_offset(self, limit: u64, offset: u64, count_all_rows: bool, reject_multiple_rows: bool) -> AccessPath {
         let mut path = AccessPath::new(
@@ -522,6 +535,8 @@ impl AccessPath {
                 let is_covering = lex[scan.table].covering_keys >> scan.index & 1 != 0;
                 Box::new(IndexRangeScanIterator::new((**scan).clone(), is_covering))
             }
+            AccessPathKind::IndexSkipScan(scan) => Box::new(IndexSkipScanIterator::new((**scan).clone())),
+            AccessPathKind::GroupIndexSkipScan(scan) => Box::new(GroupIndexSkipScanIterator::new((**scan).clone())),
             AccessPathKind::TableValueConstructor { block } => Box::new(TableValueConstructorIterator {
                 rows: lex[*block].row_value_list.clone().unwrap_or_default(),
                 slots: lex[*block].values_slots.clone(),
@@ -777,6 +792,8 @@ impl AccessPath {
                 inner.used_tables(out);
             }
             AccessPathKind::IndexRangeScan(scan) => out.push(scan.table),
+            AccessPathKind::IndexSkipScan(scan) => out.push(scan.table),
+            AccessPathKind::GroupIndexSkipScan(scan) => out.push(scan.table),
             AccessPathKind::ZeroRows { pruned_tables, .. } => out.extend(pruned_tables),
             AccessPathKind::FakeSingleRow
             | AccessPathKind::TableValueConstructor { .. }

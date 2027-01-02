@@ -10,7 +10,7 @@
 use crate::sql_opt_exec_shared::{JoinTab, JoinType, OpType, PSEUDO_TABLE_BITS};
 use crate::sql_optimizer::{HA_POS_ERROR, Optimizer, OrderedIndexUsage};
 use crate::sql_tmp_table::{TempTableParam, TmpTableRequest};
-use crate::{Filesort, Order, OrderDirection, SortField};
+use crate::{AccessPathKind, Filesort, Order, OrderDirection, SortField};
 use handler::{FieldType, ItemResult};
 use item::item_func_var::ItemFuncSetUserVar;
 use item::item_rollup::ItemRollupGroupItem;
@@ -159,12 +159,33 @@ impl Optimizer<'_, '_> {
 
     /// `JOIN::make_sum_func_list`
     fn make_sum_func_list(&mut self, fields: &[ItemId]) {
+        self.j.sum_funcs = self.own_sums(fields);
+        // `prepare_sum_aggregators`: the index may give each value of a DISTINCT once.
+        let need_distinct = self.loose_index_scan() != Some(true);
+        for &sum in &self.j.sum_funcs {
+            if let ItemKind::Sum(sum) = &self.r.items[sum].kind {
+                sum.imp.set_aggregator(need_distinct);
+            }
+        }
+    }
+
+    /// `is_loose_index_scan` of the first table, and then `is_agg_loose_index_scan`: aggregates are still to be computed.
+    fn loose_index_scan(&self) -> Option<bool> {
+        let tab = &self.j.tabs[*self.j.best_ref.first()?];
+        match &tab.range_scan.as_ref()?.kind {
+            AccessPathKind::GroupIndexSkipScan(scan) => Some(scan.have_agg_distinct),
+            AccessPathKind::IndexSkipScan(scan) => Some(scan.has_aggregate_function),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn own_sums(&self, fields: &[ItemId]) -> Vec<ItemId> {
         let is_own = |&id: &ItemId| {
             matches!(&self.r.items[id].kind,
                 ItemKind::Sum(s) if s.window.is_none() && s.aggr_query_block.is_none_or(|b| b == self.block))
                 && !self.r.items[id].base.const_item()
         };
-        self.j.sum_funcs = fields.iter().copied().filter(is_own).collect();
+        fields.iter().copied().filter(is_own).collect()
     }
 
     /// `make_group_fields`: from now on groups are told by a change of these.
@@ -674,6 +695,9 @@ impl Optimizer<'_, '_> {
             has_windows && !plan_is_const && !self.j.implicit_grouping && !self.j.group_optimized_away;
         self.j.windowing_steps = windowing_steps;
         self.j.having_for_explain = self.j.having_cond;
+        if let Some(has_aggregates) = self.loose_index_scan() {
+            self.j.tmp_table_param.precomputed_group_by = !has_aggregates;
+        }
         let has_group_by = self.j.grouped;
         let mut exec_has_group = false;
         let hidden = |o: &Self, fields: &[ItemId]| fields.iter().filter(|&&f| o.r.items[f].base.hidden).count();
@@ -733,6 +757,9 @@ impl Optimizer<'_, '_> {
                 if !exec_has_group && !is_distinct {
                     materialize_join = true;
                     self.set_explain_flag(SortClause::BufferResult, SortProperty::UsingTmptable);
+                }
+                if self.loose_index_scan().is_some() {
+                    self.j.tmp_table_param.precomputed_group_by = true;
                 }
                 let tab = self.create_intermediate_table(&curr_fields, &[], true)?;
                 curr = primary + tab;

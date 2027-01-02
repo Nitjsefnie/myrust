@@ -245,20 +245,46 @@ impl RangeMemory {
 fn eq_tree(a: &Key, b: &Key, sql_mode: SqlMode) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => {
-            Rc::ptr_eq(a, b)
-                || a.kind == b.kind
-                    && a.part == b.part
-                    && a.args.len() == b.args.len()
-                    && a.args.iter().zip(&b.args).all(|(x, y)| {
-                        x.start().cmp(&y.start(), &a.field, sql_mode).is_eq()
-                            && x.end().cmp(&y.end(), &a.field, sql_mode).is_eq()
-                            && x.maybe_flag == y.maybe_flag
-                            && eq_tree(&x.next_key_part, &y.next_key_part, sql_mode)
-                    })
-        }
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b) || same_roots(a, b, sql_mode),
         _ => false,
     }
+}
+
+fn same_roots(a: &SelRoot, b: &SelRoot, sql_mode: SqlMode) -> bool {
+    a.kind == b.kind
+        && a.part == b.part
+        && a.args.len() == b.args.len()
+        && a.args.iter().zip(&b.args).all(|(x, y)| {
+            x.start().cmp(&y.start(), &a.field, sql_mode).is_eq()
+                && x.end().cmp(&y.end(), &a.field, sql_mode).is_eq()
+                && x.maybe_flag == y.maybe_flag
+                && eq_tree(&x.next_key_part, &y.next_key_part, sql_mode)
+        })
+}
+
+/// `get_sel_root_for_keypart`: the intervals of a part, where they are the same behind all intervals of the parts before it. `None`: they are
+/// not.
+#[expect(clippy::option_option)]
+pub fn get_sel_root_for_keypart(part: usize, tree: Option<&SelRoot>, sql_mode: SqlMode) -> Option<Option<&SelRoot>> {
+    let Some(root) = tree.filter(|r| r.kind == RootType::KeyRange && usize::from(r.part) != part) else {
+        return Some(tree);
+    };
+    let mut behind = root
+        .args
+        .iter()
+        .map(|arg| get_sel_root_for_keypart(part, arg.next_key_part.as_deref(), sql_mode));
+    let first = behind.next()??;
+    for next in behind {
+        let is_same = match (first, next?) {
+            (None, None) => true,
+            (Some(a), Some(b)) => same_roots(a, b, sql_mode),
+            _ => false,
+        };
+        if !is_same {
+            return None;
+        }
+    }
+    Some(first)
 }
 
 /// `and_all_keys`: every interval of the first goes on with the second.

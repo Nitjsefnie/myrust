@@ -5,9 +5,11 @@
 
 mod basic_row_iterators;
 mod composite_iterators;
+mod group_index_skip_scan;
 mod hash_join_iterator;
 mod index_condition;
 mod index_range_scan;
+mod index_skip_scan;
 mod materialize;
 mod ref_row_iterators;
 mod sorting_iterator;
@@ -18,9 +20,11 @@ mod window_iterators;
 pub(crate) use basic_row_iterators::check;
 pub use basic_row_iterators::*;
 pub use composite_iterators::*;
+pub use group_index_skip_scan::GroupIndexSkipScanIterator;
 pub use hash_join_iterator::*;
 pub use index_condition::PushedCondition;
 pub use index_range_scan::*;
+pub use index_skip_scan::IndexSkipScanIterator;
 pub use materialize::*;
 pub use ref_row_iterators::*;
 pub use sorting_iterator::*;

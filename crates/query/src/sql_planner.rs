@@ -10,6 +10,7 @@ pub(crate) use semijoin::tmptable_costs;
 
 use crate::filtering_effect::{COND_FILTER_ALLPASS, Filtering};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
+use crate::opt_explain::used_key_parts;
 use crate::optimizer_switch::*;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::Optimizer;
@@ -749,7 +750,12 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         let mut found_condition = false;
         let no_index = self.o.r.tables[table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0;
         let mut best = None;
-        if !no_index {
+        // `find_best_ref`: a hint wants the range.
+        let is_forced = self.o.j.tabs[tab]
+            .range_scan
+            .as_ref()
+            .is_some_and(|r| r.is_forced_by_hint());
+        if !no_index && !is_forced {
             best = self.find_best_ref(tab, remaining, idx, prefix_rowcount, &mut found_condition);
         }
         let (mut rows_fetched, mut read_cost) = (f64::MAX, f64::MAX);
@@ -892,9 +898,9 @@ impl Optimizer<'_, '_> {
                 let part = &share.keys[key as usize].key_part[u.keypart as usize];
                 known.set(part.field_index.into());
             }
-        } else if let Some(range) = t.index_range() {
+        } else if let Some((key, range)) = t.range_key().zip(t.range_scan.as_ref()) {
             // `get_fields_used`
-            let parts = &share.keys[range.index as usize].key_part[..range.num_used_key_parts as usize];
+            let parts = &share.keys[key as usize].key_part[..used_key_parts(&range.kind) as usize];
             parts.iter().for_each(|p| known.set(p.field_index.into()));
         }
         if t.cond_set.is_subset(&known) {

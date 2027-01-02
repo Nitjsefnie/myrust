@@ -33,6 +33,8 @@ pub trait SumImpl: Send + std::any::Any {
     /// `resolve_type`, and what `fix_fields` of the class does beyond that of `Item_sum`.
     fn resolve_type(&mut self, cx: &mut ResolveContext, me: &mut ItemBase, args: &mut [ItemId])
     -> Result<(), Reported>;
+    /// `set_aggregator`: whether an aggregate of DISTINCT values has to tell apart those that it has seen; an index can give each once.
+    fn set_aggregator(&self, _need_distinct: bool) {}
     /// Forgets the group. Then its value is that of a group without rows.
     fn clear(&self);
     /// Takes in one row.
@@ -351,6 +353,7 @@ pub struct ItemSumCount {
     seen: RefCell<HashSet<Box<[u8]>>>,
     /// Of DISTINCT with constants only: whether none is NULL (`const_distinct`).
     constants: Cell<Option<bool>>,
+    gets_distinct: Cell<bool>,
 }
 
 impl ItemSumCount {
@@ -430,8 +433,11 @@ impl SumImpl for ItemSumCount {
         self.count.set(0);
         self.seen.borrow_mut().clear();
     }
+    fn set_aggregator(&self, need_distinct: bool) {
+        self.gets_distinct.set(!need_distinct);
+    }
     fn add(&self, cx: &mut EvalContext, _me: &ItemBase, sum: &ItemSum) -> Result<(), Reported> {
-        if self.distinct {
+        if self.distinct && !self.gets_distinct.get() {
             return self.add_distinct(cx, &sum.args);
         }
         for &arg in &sum.args {
@@ -540,6 +546,7 @@ pub struct ItemSumSum {
     is_avg: bool,
     distinct: Option<DistinctValues>,
     is_distinct: bool,
+    gets_distinct: Cell<bool>,
     /// `div_precision_increment`
     prec_increment: u32,
     sum: Cell<f64>,
@@ -569,9 +576,14 @@ impl ItemSumSum {
         self.count.set(self.count.get() + 1);
     }
 
+    /// `Aggregator_distinct`, if it is not `Aggregator_simple` that has to add up the values.
+    fn aggregator(&self) -> Option<&DistinctValues> {
+        self.distinct.as_ref().filter(|_| !self.gets_distinct.get())
+    }
+
     /// Sum and number of the values, once all rows are in (`endup`).
     fn reals(&self) -> (f64, u64) {
-        match &self.distinct {
+        match self.aggregator() {
             Some(d) => {
                 let reals = d.reals.borrow();
                 (
@@ -649,9 +661,12 @@ impl SumImpl for ItemSumSum {
             d.clear();
         }
     }
+    fn set_aggregator(&self, need_distinct: bool) {
+        self.gets_distinct.set(!need_distinct);
+    }
     fn add(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Result<(), Reported> {
         let arg = sum.args[0];
-        if let Some(d) = &self.distinct {
+        if let Some(d) = self.aggregator() {
             if let Some(v) = d.add(cx, arg)? {
                 self.add_decimal(cx, &v);
             }

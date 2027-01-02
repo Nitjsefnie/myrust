@@ -890,7 +890,7 @@ impl Optimizer<'_, '_> {
         }
         let into_table = tab.op_type == OpType::AggregateIntoTmpTable;
         if let Some(having) = tab.having.filter(|_| !into_table) {
-            path = path.filter(having);
+            path = path.uncosted_filter(having);
         }
         let mut filesort = tab.filesort.clone();
         let (mut dup_filesort, mut limit_1) = (None, false);
@@ -910,7 +910,7 @@ impl Optimizer<'_, '_> {
             };
             path = AccessPath::new(AccessPathKind::TemptableAggregate(Box::new(aggregate)), -1.0);
             if let Some(having) = tab.having {
-                path = path.filter(having);
+                path = path.uncosted_filter(having);
             }
         } else if tab.op_type == OpType::WindowingFunction {
             let window = param.window.expect("it is the table of one");
@@ -937,7 +937,7 @@ impl Optimizer<'_, '_> {
             };
         }
         if let Some(cond) = tab.condition {
-            path = path.filter(cond);
+            path = path.uncosted_filter(cond);
         }
         if limit_1 {
             path = path.limit_offset(1, 0, false, false);

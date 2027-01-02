@@ -362,7 +362,7 @@ impl TableOrder<'_, '_, '_> {
         {
             best = Some(Position {
                 tab,
-                loosescan_key: t.index_range().map(|r| r.index),
+                loosescan_key: t.range_key(),
                 loosescan_parts: max_part + 1,
                 read_cost: range.cost,
                 rows_fetched: range.num_output_rows,

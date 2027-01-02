@@ -550,7 +550,7 @@ impl Optimizer<'_, '_> {
             let is_inner = self.r.lex.is_inner_table_of_outer_join(table);
             let mut is_false = false;
             self.add_loose_index_scan_keys(tab);
-            if self.j.tabs[tab].const_keys != 0 {
+            if self.j.tabs[tab].const_keys | self.j.tabs[tab].skip_scan_keys != 0 {
                 let of_nest = || {
                     let nests = [table].into_iter().chain(self.embeddings(table));
                     nests.into_iter().find_map(|t| self.r.lex[t].join_cond)
@@ -594,17 +594,44 @@ impl Optimizer<'_, '_> {
 
     /// `add_loose_index_scan_and_skip_scan_keys`: keys that have all columns of GROUP BY or DISTINCT might give one row for each group.
     fn add_loose_index_scan_keys(&mut self, tab: usize) {
+        let of_distinct = self.is_indexed_agg_distinct();
+        let (table, map) = (self.j.tabs[tab].table(), self.map_of(tab));
+        if let Some(cond) = self.j.where_cond
+            && self.r.lex[self.block].original_tables_map == 1
+            && map == 1
+            && self.j.group_list.is_empty()
+            && of_distinct.is_none()
+            && !self.j.select_distinct
+        {
+            let is_wanted = self.r.hint_table_state(table, OptHints::SkipScan, OPTIMIZER_SKIP_SCAN);
+            if is_wanted || !self.r.has_hint_for_all_keys(table, OptHints::SkipScan) {
+                self.j.tabs[tab].skip_scan_keys = self.keys_with_columns_of(&[cond], table).unwrap_or(!0);
+            }
+            return;
+        }
         let roots: Vec<ItemId> = if !self.j.group_list.is_empty() {
             self.j.group_list.iter().map(|g| self.r.items.slot(g.item)).collect()
         } else if self.j.select_distinct {
             self.r.lex.visible_fields(self.r.items, self.block)
+        } else if let Some(columns) = of_distinct {
+            columns
         } else {
             return;
         };
-        let table = self.j.tabs[tab].table();
+        if let Some(mut keys) = self.keys_with_columns_of(&roots, table) {
+            let usable = &self.r.lex[table];
+            keys &= usable.keys_in_use_for_query | usable.keys_in_use_for_group_by;
+            let t = &mut self.j.tabs[tab];
+            t.const_keys |= keys;
+            t.keys |= keys;
+        }
+    }
+
+    /// The keys that have all columns in these expressions; `None` if there are no columns.
+    fn keys_with_columns_of(&self, roots: &[ItemId], table: TableId) -> Option<u64> {
         let share = &self.r.tables[table].share;
         let (mut keys, mut has_fields) = (!0, false);
-        for root in roots {
+        for &root in roots {
             self.r.items.walk(root, Walk::Postfix, &mut |items, id| {
                 if let ItemKind::Field(f) = &items[id].kind {
                     has_fields = true;
@@ -616,13 +643,7 @@ impl Optimizer<'_, '_> {
                 false
             });
         }
-        if has_fields {
-            let usable = &self.r.lex[table];
-            keys &= usable.keys_in_use_for_query | usable.keys_in_use_for_group_by;
-            let t = &mut self.j.tabs[tab];
-            t.const_keys |= keys;
-            t.keys |= keys;
-        }
+        has_fields.then_some(keys)
     }
 
     fn optimize_keyuse(&mut self) {
@@ -653,7 +674,8 @@ impl Optimizer<'_, '_> {
             let t = &mut self.j.tabs[tab];
             t.idx = i;
             if position.sj_strategy == SjStrategy::LooseScan
-                && t.index_range().is_some_and(|r| Some(r.index) != position.loosescan_key)
+                && t.range_scan.is_some()
+                && t.range_key() != position.loosescan_key
             {
                 // Duplicates are told by the order of the other index.
                 t.range_scan = None;

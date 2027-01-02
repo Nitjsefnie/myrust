@@ -7,6 +7,7 @@
 use handler::Table;
 
 pub const ROW_EVALUATE_COST: f64 = 0.1;
+pub const KEY_COMPARE_COST: f64 = 0.05;
 pub const MEMORY_BLOCK_READ_COST: f64 = 0.25;
 pub const IO_BLOCK_READ_COST: f64 = 1.0;
 

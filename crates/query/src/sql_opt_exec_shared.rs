@@ -372,6 +372,17 @@ impl JoinTab {
             _ => None,
         }
     }
+    /// `used_index(range_scan())`, whatever kind of range it is.
+    pub fn range_key(&self) -> Option<u32> {
+        crate::opt_explain::used_index(&self.range_scan.as_ref()?.kind)
+    }
+    /// The range is `GROUP_INDEX_SKIP_SCAN`.
+    pub fn group_scan(&self) -> Option<&crate::range_optimizer::GroupIndexSkipScan> {
+        match &self.range_scan.as_ref()?.kind {
+            crate::AccessPathKind::GroupIndexSkipScan(scan) => Some(scan),
+            _ => None,
+        }
+    }
     pub fn table(&self) -> TableId {
         self.table.expect("the table is known")
     }

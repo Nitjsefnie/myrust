@@ -189,7 +189,7 @@ impl Optimizer<'_, '_> {
     }
 
     /// `is_simple_predicate`: the column, the constants that it is compared with, and whether the constant comes first
-    fn is_simple_predicate(&self, cond: ItemId) -> Option<(ItemId, Vec<ItemId>, bool)> {
+    pub(crate) fn is_simple_predicate(&self, cond: ItemId) -> Option<(ItemId, Vec<ItemId>, bool)> {
         let is_field = |id: ItemId| matches!(self.kind(id), ItemKind::Field(_));
         let is_const = |id: ItemId| self.r.items[id].base.const_for_execution();
         if self.functype(cond) == Some(Functype::MultiEq) {

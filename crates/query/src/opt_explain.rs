@@ -876,8 +876,16 @@ impl Explain<'_, '_> {
                     Some(k) => t.covering_keys >> k & 1 != 0,
                     None => false,
                 };
-                if covering {
-                    self.push_extra(ExtraTag::UsingIndex);
+                match range {
+                    Some(AccessPathKind::GroupIndexSkipScan(scan)) if covering => {
+                        let how = if scan.is_index_scan { "scanning" } else { "" };
+                        self.push_extra_with(ExtraTag::UsingIndexForGroupBy, how.into());
+                    }
+                    Some(AccessPathKind::IndexSkipScan(_)) if covering => {
+                        self.push_extra(ExtraTag::UsingIndexForSkipScan)
+                    }
+                    _ if covering => self.push_extra(ExtraTag::UsingIndex),
+                    _ => {}
                 }
                 let (need_tmp_table, need_sort) = std::mem::take(sorting);
                 if need_tmp_table && !hierarchical {
@@ -1033,7 +1041,9 @@ impl Resolver<'_> {
 /// `calc_join_type`
 pub(crate) fn calc_join_type(range: &AccessPathKind) -> JoinType {
     match range {
-        AccessPathKind::IndexRangeScan(_) => JoinType::Range,
+        AccessPathKind::IndexRangeScan(_)
+        | AccessPathKind::IndexSkipScan(_)
+        | AccessPathKind::GroupIndexSkipScan(_) => JoinType::Range,
         _ => JoinType::IndexMerge,
     }
 }
@@ -1042,6 +1052,8 @@ pub(crate) fn calc_join_type(range: &AccessPathKind) -> JoinType {
 pub(crate) fn used_index(range: &AccessPathKind) -> Option<u32> {
     match range {
         AccessPathKind::IndexRangeScan(scan) => Some(scan.index),
+        AccessPathKind::IndexSkipScan(scan) => Some(scan.index),
+        AccessPathKind::GroupIndexSkipScan(scan) => Some(scan.index),
         _ => None,
     }
 }
@@ -1050,14 +1062,21 @@ pub(crate) fn used_index(range: &AccessPathKind) -> Option<u32> {
 pub(crate) fn used_key_parts(range: &AccessPathKind) -> u32 {
     match range {
         AccessPathKind::IndexRangeScan(scan) => scan.num_used_key_parts,
+        AccessPathKind::IndexSkipScan(scan) => scan.num_used_key_parts,
+        AccessPathKind::GroupIndexSkipScan(scan) => scan.num_used_key_parts,
         _ => 0,
     }
 }
 
 /// `add_keys_and_lengths`
 fn add_keys_and_lengths(range: &AccessPathKind, add: &mut dyn FnMut(u32, u32)) {
-    if let AccessPathKind::IndexRangeScan(scan) = range {
-        let length = |r: &QuickRange| r.min_key.len().max(r.max_key.len()) as u32;
-        add(scan.index, scan.ranges.iter().map(length).max().unwrap_or(0));
+    match range {
+        AccessPathKind::IndexRangeScan(scan) => {
+            let length = |r: &QuickRange| r.min_key.len().max(r.max_key.len()) as u32;
+            add(scan.index, scan.ranges.iter().map(length).max().unwrap_or(0));
+        }
+        AccessPathKind::IndexSkipScan(scan) => add(scan.index, scan.max_used_key_length),
+        AccessPathKind::GroupIndexSkipScan(scan) => add(scan.index, scan.max_used_key_length),
+        _ => {}
     }
 }

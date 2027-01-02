@@ -3,11 +3,15 @@
 // (multi_range_read_info_const), sql/sql_optimizer.cc (get_quick_record_count).
 
 //! The range optimizer: which rows of a table its keys leave to be read, and what that costs.
-//! Not here: index merge, skip scans, reading many ranges in the order of the rows (MRR).
+//! Not here: index merge, reading many ranges in the order of the rows (MRR).
 
+mod group_index_skip_scan_plan;
+mod index_skip_scan_plan;
 mod range_analysis;
 mod tree;
 
+pub use group_index_skip_scan_plan::GroupIndexSkipScan;
+pub use index_skip_scan_plan::IndexSkipScan;
 pub use range_analysis::RangeOptParam;
 pub use tree::*;
 
@@ -128,6 +132,8 @@ struct Sequence<'a> {
     key: &'a handler::Key,
     ranges: Vec<QuickRange>,
     max_part: u16,
+    /// The ranges go no further than the part before this one.
+    end_part: u16,
 }
 
 impl Sequence<'_> {
@@ -140,7 +146,8 @@ impl Sequence<'_> {
             range.push_max(max, max_flag);
             range.is_null |= arg.is_null_interval(&root.field);
             let mut part = root.part;
-            if let Some(next) = arg.following(root.part) {
+            let end_part = self.end_part;
+            if let Some(next) = arg.following(root.part).filter(|n| n.part < end_part) {
                 let is_equality = min_flag == 0
                     && max_flag == 0
                     && range.min_key.len() == range.max_key.len()
@@ -156,7 +163,7 @@ impl Sequence<'_> {
                     let (min, flag, ..) = get_ends(first, root.is_ascending);
                     range.push_min(min, flag);
                     at = root.part;
-                    match first.following(root.part) {
+                    match first.following(root.part).filter(|n| n.part < end_part) {
                         Some(next) => root = next,
                         None => break,
                     }
@@ -167,7 +174,7 @@ impl Sequence<'_> {
                     let last = root.in_key_order().last().expect("there is an interval");
                     let (.., max, flag) = get_ends(last, root.is_ascending);
                     range.push_max(max, flag);
-                    match last.following(root.part) {
+                    match last.following(root.part).filter(|n| n.part < end_part) {
                         Some(next) => root = next,
                         None => break,
                     }
@@ -275,6 +282,7 @@ impl Optimizer<'_, '_> {
             key,
             ranges: Vec::new(),
             max_part: 0,
+            end_part: u16::MAX,
         };
         sequence.walk(root, &Partial::default());
         let limit = self.r.thd.variables.eq_range_index_dive_limit;
@@ -416,10 +424,25 @@ impl Optimizer<'_, '_> {
             _ => {}
         }
         self.j.tabs[request.tab].quick.condition_rows = records;
-        let Some(tree) = tree else {
-            return Ok(RangeResult::None);
-        };
-        let best = self.get_key_scans_params(&param, &tree, true, cost_est);
+        // With or without ranges, a group may be one look into an index.
+        let mut best = self.get_best_group_skip_scan(&param, tree.as_ref(), request.direction, cost_est);
+        if let Some(path) = &best {
+            self.j.tabs[request.tab].quick.condition_rows = (path.num_output_rows as u64).min(records);
+        }
+        best = best.filter(|path| path.cost < cost_est);
+        let mut cost_est = best.as_ref().map_or(cost_est, |path| path.cost);
+        let mut is_forced = false;
+        if let Some(path) = self.get_best_skip_scan(&param, tree.as_ref(), request.direction) {
+            self.j.tabs[request.tab].quick.condition_rows = (path.num_output_rows as u64).min(records);
+            is_forced = path.is_forced_by_hint();
+            if path.cost < cost_est || is_forced {
+                cost_est = path.cost;
+                best = Some(path);
+            }
+        }
+        if let Some(tree) = tree.filter(|_| !is_forced) {
+            best = self.get_key_scans_params(&param, &tree, true, cost_est).or(best);
+        }
         Ok(match best {
             Some(mut path) => {
                 self.set_scan_order(&mut path, request.direction);
