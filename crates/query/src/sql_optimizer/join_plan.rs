@@ -28,8 +28,16 @@ impl Optimizer<'_, '_> {
     pub(crate) fn make_join_plan(&mut self) -> Result<(), Reported> {
         self.init_planner_arrays()?;
         let outer_join = self.r.lex[self.block].outer_join;
-        if outer_join != 0 {
-            self.propagate_dependencies();
+        let recursive = self.r.lex[self.block].recursive_reference;
+        if outer_join != 0 || recursive.is_some() {
+            if !self.propagate_dependencies()
+                && let Some(table) = recursive
+            {
+                // A LEFT JOIN or STRAIGHT_JOIN wants another table before the recursive one.
+                let alias = &self.r.lex[table].alias[..];
+                let code = errors::ER_CTE_RECURSIVE_FORBIDDEN_JOIN_ORDER;
+                return Err(self.r.thd.my_error(code, &[alias.into()]));
+            }
             for i in 0..self.j.tabs.len() {
                 self.j.tabs[i].key_dependent = self.j.tabs[i].dependent;
             }
@@ -151,6 +159,10 @@ impl Optimizer<'_, '_> {
                     tab.embedding_map |= self.r.lex[e].nested_join.as_ref().unwrap().nj_map;
                     tab.dependent |= self.r.lex[e].dep_tables;
                 }
+            }
+            if let Some(own) = self.r.lex[self.block].recursive_reference.filter(|&own| own != table) {
+                // The recursive table has to be the first.
+                tab.dependent |= self.r.lex[own].map;
             }
             self.j.tabs.push(tab);
             self.j.best_ref.push(i);

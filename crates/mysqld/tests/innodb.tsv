@@ -3199,3 +3199,12 @@
 1: ALTER TABLE gcol_s ADD c INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
 1: SHOW CREATE TABLE gcol_s	('gcol_s','CREATE TABLE `gcol_s` (\n  `a` varchar(10) DEFAULT NULL,\n  `b` varchar(30) GENERATED ALWAYS AS (concat(`a`,_utf8mb4'   ',cast(5 as char charset utf8mb4),_utf8mb4'41')) VIRTUAL,\n  `c` int DEFAULT NULL\n) ENGINE=InnoDB DEFAULT CHARSET=latin1')
 1: DROP TABLE gcol_s	OK 0 0 0 ''
+== The recursive table of a common table expression is the first of its block
+1: CREATE TABLE rec_t (a INT)	OK 0 0 0 ''
+1: INSERT INTO rec_t VALUES (1), (2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: WITH RECURSIVE q AS (SELECT 1 FROM rec_t UNION ALL SELECT 1 FROM rec_t STRAIGHT_JOIN q) SELECT * FROM q	3576 'In recursive query block of Recursive Common Table Expression 'q', the recursive table must neither be in the right argument of a LEFT JOIN, nor be forced to be non-first with join order hints'
+1: WITH RECURSIVE q (n) AS (SELECT 1 FROM rec_t UNION ALL SELECT n + 1 FROM rec_t LEFT JOIN q ON TRUE WHERE n < 3) SELECT * FROM q	('1')('1')('2')('2')('2')('2')('3')('3')('3')('3')('3')('3')('3')('3')
+1: WITH RECURSIVE q (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM q STRAIGHT_JOIN rec_t WHERE n < 3) SELECT n, COUNT(*) FROM q GROUP BY n ORDER BY n	('1','1')('2','2')('3','4')
+1: WITH RECURSIVE q (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM rec_t JOIN q ON n = a) SELECT * FROM q ORDER BY n	('1')('2')('3')
+1: WITH RECURSIVE q (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM q LEFT JOIN rec_t ON n = a WHERE n < 4) SELECT * FROM q ORDER BY n	('1')('2')('3')('4')
+1: DROP TABLE rec_t	OK 0 0 0 ''
