@@ -11,7 +11,7 @@ use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_planner::{TableOrder, tmptable_costs};
 use crate::sql_tmp_table::{TempTableParam, TmpTableRequest};
-use handler::{HA_NOSAME, ItemResult};
+use handler::{CONVERT_IF_BIGGER_TO_BLOB, FieldType, HA_KEY_BLOB_LENGTH, HA_KEY_NULL_LENGTH, HA_NOSAME, ItemResult};
 use item::*;
 use session::Reported;
 
@@ -128,9 +128,10 @@ impl Optimizer<'_, '_> {
             let mut lookup_allowed = true;
             let mut length = 0u32;
             for &(_, inner) in &pairs {
-                let b = &self.r.items[inner].base;
-                lookup_allowed &= b.data_type != handler::FieldType::Bit && b.max_length <= 3072;
-                length = length.wrapping_add(b.max_length);
+                let of_part = self.key_length_tmp_table(inner);
+                let data_type = self.r.items[inner].base.data_type;
+                lookup_allowed &= data_type != FieldType::Bit && !self.is_blob_field(inner) && of_part <= 3072;
+                length = length.saturating_add(of_part);
             }
             let inner = self.r.lex[nest].sj_inner_tables;
             if pairs.is_empty()
@@ -158,6 +159,36 @@ impl Optimizer<'_, '_> {
             join_of(&mut self.r.lex[nest]).sjm = opt;
         }
         Ok(())
+    }
+
+    /// `Item::is_blob_field`
+    fn is_blob_field(&self, item: ItemId) -> bool {
+        let b = &self.r.items[item].base;
+        let characters = b.max_length / b.collation.collation.mbmaxlen;
+        b.data_type.is_blob()
+            || matches!(b.data_type, FieldType::Vector | FieldType::Geometry)
+            || characters > CONVERT_IF_BIGGER_TO_BLOB
+    }
+
+    /// `get_key_length_tmp_table`
+    fn key_length_tmp_table(&self, item: ItemId) -> u32 {
+        let real = self.r.items.real_item(item);
+        let b = &self.r.items[real].base;
+        let length = match self.kind(real) {
+            ItemKind::Field(f) => match f.table {
+                Some(table) => self.r.tables[table].share.fields[f.field_index as usize].key_length(),
+                None => b.max_length,
+            },
+            _ => b.max_length,
+        };
+        let has_length = b.data_type.is_blob()
+            || matches!(
+                b.data_type,
+                FieldType::Vector | FieldType::Varchar | FieldType::Geometry
+            );
+        length
+            .saturating_add(u32::from(b.nullable) * u32::from(HA_KEY_NULL_LENGTH))
+            .saturating_add(u32::from(has_length) * u32::from(HA_KEY_BLOB_LENGTH))
     }
 
     /// `types_allow_materialization`
