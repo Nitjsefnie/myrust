@@ -4,7 +4,7 @@
 //! What the statements of DDL of each session have yet to write into the DDL log (`innodb::log0ddl`): that goes along with the
 //! transaction of the dictionary, which is made only when the statement ends.
 
-use handler::register_ddl;
+use handler::{register_ddl, rm_dir_w_symlink};
 use innodb::db0err::*;
 use innodb::dict0crea::dict_drop_table_log;
 use innodb::dict0mem::*;
@@ -63,6 +63,23 @@ pub fn drop_space_log(thd: &mut Thd, space: space_id_t, path: String) {
         ..Default::default()
     };
     write_later(thd, rec);
+}
+
+/// `write_delete_schema_directory_log`: the directory goes with the statement, or if the statement that makes it fails. `false`: there is no log yet.
+pub fn write_delete_schema_directory_log(thd: &mut Thd, path: &str, is_drop: bool) -> DbResult<bool> {
+    if ddl_log_table().is_none() {
+        return Ok(false);
+    }
+    let rec = DDL_Record {
+        typ: DELETE_SCHEMA_DIRECTORY_LOG,
+        old_file_path: Some(path.into()),
+        ..Default::default()
+    };
+    match is_drop {
+        true => write_later(thd, rec),
+        false => write_undo(thd, rec)?,
+    }
+    Ok(true)
 }
 
 /// `write_rename_space_log`, `write_rename_table_log`, before the file gets its new name
@@ -184,7 +201,8 @@ pub fn write_pending(trx: &mut trx_t, of: u64) -> DbResult<()> {
 }
 
 /// `Log_DDL::post_ddl`
-pub fn post_ddl(thread_id: u64, committed: bool) -> DbResult<()> {
+pub fn post_ddl(thd: &mut Thd, committed: bool) -> DbResult<()> {
+    let thread_id = thd.shared.thread_id.into();
     let left = PENDING.lock().remove(&thread_id);
     if let Some(left) = left.filter(|_| committed) {
         // There was nothing for the dictionary to write.
@@ -193,5 +211,5 @@ pub fn post_ddl(thread_id: u64, committed: bool) -> DbResult<()> {
         write_pending(&mut trx, thread_id)?;
         trx.commit()?;
     }
-    replay_by_thread_id(thread_id)
+    replay_by_thread_id(thread_id, &mut |path| rm_dir_w_symlink(Some(&mut *thd), path))
 }

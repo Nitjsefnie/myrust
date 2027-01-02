@@ -23,13 +23,13 @@ use std::sync::Arc;
 
 /// How tables are dropped. A whole database takes the views along.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct DropTables {
+pub struct DropTables<'a> {
     pub if_exists: bool,
     /// DROP TEMPORARY TABLE
     pub drop_temporary: bool,
     pub drop_database: bool,
-    /// The engines are asked whether the directory of the database may go.
-    pub drops_directory: bool,
+    /// The database whose directory goes, too
+    pub directory_of: Option<&'a str>,
 }
 
 /// `Drop_table_error_handler`: what is wrong with a table that goes away does not matter.
@@ -66,7 +66,7 @@ pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> 
         lock_fk_tables(thd, &base, Vec::new())?;
     }
     thd.push_internal_handler(Box::new(DropTableErrorHandler));
-    let dropped = mysql_rm_table_no_locks(thd, &names, how);
+    let dropped = mysql_rm_table_no_locks(thd, &names, how).map(|_| ());
     thd.pop_internal_handler();
     match dropped.and_then(|()| commit_dictionary(thd)) {
         Ok(()) => thd.my_ok(0, 0, b""),
@@ -222,12 +222,9 @@ fn drop_base_table(thd: &mut Thd, table: &TableName, def: &Table, how: DropTable
 }
 
 /// `mysql_rm_table_no_locks`. The tables of engines whose changes cannot be taken back go first, each with a commit and a
-/// statement in the log of its own; the caller commits the others.
-pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTables) -> Result<(), Reported> {
+/// statement in the log of its own; the caller commits the others. Tells whether an engine sees to the directory of the database.
+pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTables) -> Result<bool, Reported> {
     let ctx = rm_table_sort_into_groups(thd, tables, how)?;
-    if how.drops_directory && ctx.base_non_atomic.is_empty() {
-        crate::sql_db::ha_log_ddl_schema(thd)?;
-    }
     if !how.if_exists && !ctx.nonexistent.is_empty() {
         let names: Vec<String> = ctx.nonexistent.iter().map(TableName::text).collect();
         return Err(thd.my_error(ER_BAD_TABLE_ERROR, &[(&names.join(",")).into()]));
@@ -261,6 +258,11 @@ pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTab
             commit_log(thd)?;
         }
     }
+    // Behind the commits above, which are not the last, and before the tables, whose files have to go first.
+    let is_logged = match how.directory_of {
+        Some(db) => crate::sql_db::ha_log_ddl_schema(thd, db, true)?,
+        None => false,
+    };
     for (table, def) in &ctx.base_atomic {
         drop_base_table(thd, table, def, how)?;
     }
@@ -288,7 +290,7 @@ pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTab
     for trans in [false, true] {
         drop_temporary_tables(thd, &ctx, trans, how)?;
     }
-    Ok(())
+    Ok(is_logged)
 }
 
 /// Temporary tables go last, since that cannot fail; those of each kind with a statement in the log.

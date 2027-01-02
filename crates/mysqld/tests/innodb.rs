@@ -499,6 +499,9 @@ fn rows_and_log_agree_after_a_kill() {
                     format!("CREATE TABLE mysql.d{round}_{i} (a INT)"),
                     format!("CREATE PROCEDURE mysql.p{round}_{i}() SELECT 1"),
                     format!("DROP PROCEDURE mysql.p{round}_{i}"),
+                    format!("CREATE DATABASE k{round}_{i}"),
+                    format!("CREATE TABLE k{round}_{i}.t (a INT)"),
+                    format!("DROP DATABASE k{round}_{i}"),
                 ];
                 statements.iter().all(|sql| client.run(sql).starts_with("OK"))
             };
@@ -534,6 +537,12 @@ fn rows_and_log_agree_after_a_kill() {
         let kept = count(" PROCEDURE `mysql`.`p") - count("DROP PROCEDURE mysql.p");
         let routines = "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = 'mysql'";
         assert_eq!(client.run(routines), format!("('{kept}')"));
+        let kept = count("CREATE DATABASE k") - count("DROP DATABASE k");
+        let databases = "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name LIKE 'k%'";
+        assert_eq!(client.run(databases), format!("('{kept}')"));
+        let files = std::fs::read_dir(server.base.join("data")).unwrap().flatten();
+        let directories = files.filter(|f| f.file_name().to_string_lossy().starts_with('k'));
+        assert_eq!(directories.count(), kept);
         let executed = client.run("SELECT @@GLOBAL.gtid_executed");
         assert!(
             executed.contains(":1-") && executed.matches(':').count() == 1,

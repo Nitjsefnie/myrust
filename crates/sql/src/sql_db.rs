@@ -14,8 +14,9 @@ use auth::{acl_read, check_grant_db};
 use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, is_dd_schema_name};
 use dd::dd_schema::{create_schema, get_default_db_collation};
 use dd::{DictionaryClient, EnumEncryptionType, Kind, Schema};
-use error_log::{WARNING_LEVEL, log_err, my_strerror};
+use error_log::my_strerror;
 use errors::*;
+use handler::rm_dir_w_symlink;
 use parser::{DatabaseOptions, LexString};
 use session::auth_acls::{ALTER_ACL, CREATE_ACL, DB_OP_ACLS, DROP_ACL};
 use session::charset::CollationId;
@@ -123,27 +124,33 @@ pub fn create_database(
         }
         Err(_) => {}
     }
-    ha_log_ddl_schema(thd)?;
+    let is_logged = ha_log_ddl_schema(thd, &db, false)?;
     if let Err(e) = fs::create_dir(path) {
+        DictionaryClient::rollback_modified_objects(thd);
         return Err(io_error(thd, ER_SCHEMA_DIR_CREATE_FAILED, &db, &e));
     }
     let charset = set_db_default_charset(thd, options);
     let stored = create_schema(thd, &db, charset, encrypt).and_then(|_| commit_dictionary(thd));
     if let Err(reported) = stored {
         DictionaryClient::rollback_modified_objects(thd);
-        rm_dir(thd, path);
+        if !is_logged {
+            rm_dir_w_symlink(Some(thd), path);
+        }
         return Err(reported);
     }
     thd.my_ok(1, 0, b"");
     Ok(())
 }
 
-/// `ha_log_ddl_create_schema`, `ha_log_ddl_drop_schema`: what they refuse, since there is no such log yet.
-pub(crate) fn ha_log_ddl_schema(thd: &mut Thd) -> Result<(), Reported> {
-    if crate::handler::engines().iter().any(|hton| hton.is_dict_readonly()) {
-        return Err(thd.my_error(ER_READ_ONLY_MODE, &[]));
+/// `ha_log_ddl_create_schema`, `ha_log_ddl_drop_schema`: whether an engine sees to the directory
+pub(crate) fn ha_log_ddl_schema(thd: &mut Thd, db: &str, is_drop: bool) -> Result<bool, Reported> {
+    let path = build_table_filename(db, "", "", 0);
+    for hton in crate::handler::engines().iter() {
+        if hton.log_ddl_schema(thd, &path, is_drop)? {
+            return Ok(true);
+        }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The database that a statement names, or the current one.
@@ -239,13 +246,14 @@ pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result
             deleted_tables = tables.len() as u64;
             thd.check_killed()?;
             let dropped = drop_schema_objects(thd, &schema, &tables, has_directory)
-                .and_then(|()| DictionaryClient::commit_modified_objects(thd));
-            if let Err(reported) = dropped {
-                DictionaryClient::rollback_modified_objects(thd);
-                return Err(reported);
-            }
-            if has_directory {
-                rm_dir(thd, &path);
+                .and_then(|is_logged| commit_dictionary(thd).map(|()| is_logged));
+            match dropped {
+                Ok(is_logged) if has_directory && !is_logged => rm_dir_w_symlink(Some(thd), &path),
+                Ok(_) => (),
+                Err(reported) => {
+                    DictionaryClient::rollback_modified_objects(thd);
+                    return Err(reported);
+                }
             }
         }
     }
@@ -258,20 +266,20 @@ pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result
     Ok(())
 }
 
-/// The tables, routines and events of a schema, then the schema itself.
+/// The tables, routines and events of a schema, then the schema itself. Tells whether an engine sees to the directory.
 fn drop_schema_objects(
     thd: &mut Thd,
     schema: &Schema,
     tables: &[TableName],
-    drops_directory: bool,
-) -> Result<(), Reported> {
+    has_directory: bool,
+) -> Result<bool, Reported> {
     let how = DropTables {
         if_exists: true,
         drop_temporary: false,
         drop_database: true,
-        drops_directory,
+        directory_of: has_directory.then_some(&schema.name),
     };
-    mysql_rm_table_no_locks(thd, tables, how)?;
+    let is_logged = mysql_rm_table_no_locks(thd, tables, how)?;
     let engines = crate::handler::engines();
     engines
         .iter()
@@ -284,7 +292,7 @@ fn drop_schema_objects(
     crate::sp::sp_cache_invalidate();
     crate::events::drop_schema_events(&schema.name);
     DictionaryClient::drop(thd, Kind::Schema, schema.id);
-    Ok(())
+    Ok(is_logged)
 }
 
 /// `find_unknown_and_remove_deletable_files`: a file that is no table's keeps the database.
@@ -319,24 +327,6 @@ fn find_db_tables(thd: &mut Thd, schema: &Schema, db: &str) -> Vec<TableName> {
         table_name: if lower { lower_case(&name) } else { name },
     };
     names.into_iter().map(table).collect()
-}
-
-/// `rm_dir_w_symlink` with `Rmdir_error_handler`: a directory that cannot be deleted is a warning, here and in the log.
-fn rm_dir(thd: &mut Thd, path: &str) {
-    let path = path.trim_end_matches('/');
-    let target = fs::read_link(path).ok();
-    if target.is_some() {
-        let _ = fs::remove_file(path);
-    }
-    let dir = target.unwrap_or_else(|| path.into());
-    if let Err(e) = fs::remove_dir(&dir) {
-        let path = format!("{path}/");
-        let why = my_strerror(&e);
-        let args = [(&path).into(), errno(&e).into(), (&why).into()];
-        let text = errors::format(errors::text(ER_DB_DROP_RMDIR), &args);
-        thd.push_warning(Severity::Warning, ER_DB_DROP_RMDIR2, &[(&text).into()]);
-        log_err!(WARNING_LEVEL, ER_DROP_DATABASE_FAILED_RMDIR_MANUALLY, &text);
-    }
 }
 
 /// `mysql_change_db_impl`

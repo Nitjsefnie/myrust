@@ -900,6 +900,11 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     fn ddl_commits(&self, _dd_thd: &mut Thd, _of: u32) -> HaResult<()> {
         Ok(())
     }
+    /// `log_ddl_create_schema`, `log_ddl_drop_schema`: the engine deletes the directory at the end of a statement that fails, or of one that
+    /// succeeds, also after a crash. `false`: it does not.
+    fn log_ddl_schema(&self, _thd: &mut Thd, _path: &str, _is_drop: bool) -> Result<bool, Reported> {
+        Ok(false)
+    }
     /// `handlerton::post_ddl`: the statement has ended, and the dictionary has its changes or has not.
     fn post_ddl(&self, _thd: &mut Thd, _committed: bool) {}
     /// `binlog_group_flush`: the group commit of the binary log asks, and the engine does what its settings say; else all goes to the

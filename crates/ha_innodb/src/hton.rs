@@ -365,7 +365,7 @@ impl InnobaseHton {
                 },
             }
         }
-        innodb::log0ddl::recover()
+        innodb::log0ddl::recover(&mut |path| rm_dir_w_symlink(None, path))
     }
 
     /// `innodb_shutdown`
@@ -1270,9 +1270,20 @@ impl Handlerton for InnobaseHton {
         ddl::write_pending(thd_to_trx(dd_thd), of.into()).map_err(convert_error)
     }
 
+    /// `innobase_write_ddl_create_schema`, `innobase_write_ddl_drop_schema`
+    fn log_ddl_schema(&self, thd: &mut Thd, path: &str, is_drop: bool) -> Result<bool, Reported> {
+        if self.is_dict_readonly() {
+            return Err(thd.my_error(ER_READ_ONLY_MODE, &[]));
+        }
+        ddl::write_delete_schema_directory_log(thd, path, is_drop).map_err(|e| {
+            let e = convert_error(e);
+            thd.my_error(ER_GET_ERRNO, &[e.0.into(), (&e.text()).into()])
+        })
+    }
+
     /// `innobase_post_ddl`
     fn post_ddl(&self, thd: &mut Thd, committed: bool) {
-        if let Err(e) = ddl::post_ddl(thd.shared.thread_id.into(), committed) {
+        if let Err(e) = ddl::post_ddl(thd, committed) {
             log_err!(ERROR_LEVEL, ER_LOG_PRINTF_MSG, &format!("InnoDB: DDL log: {e}"));
         }
     }

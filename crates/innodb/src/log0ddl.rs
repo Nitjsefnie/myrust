@@ -35,6 +35,7 @@ pub const RENAME_SPACE_LOG: u32 = 3;
 pub const DROP_LOG: u32 = 4;
 pub const RENAME_TABLE_LOG: u32 = 5;
 pub const REMOVE_CACHE_LOG: u32 = 6;
+pub const DELETE_SCHEMA_DIRECTORY_LOG: u32 = 9;
 
 /// `DDL_Record`. A renaming has the name that there is now as the old one, and the name to go back to as the new one.
 #[derive(Clone, Debug, Default)]
@@ -58,7 +59,7 @@ pub fn ddl_log_next_id() -> u64 {
 }
 
 /// `None` while the dictionary is being made.
-fn ddl_log_table() -> Option<Arc<dict_table_t>> {
+pub fn ddl_log_table() -> Option<Arc<dict_table_t>> {
     dict_sys().get(DDL_LOG_ID)
 }
 
@@ -133,8 +134,8 @@ fn search_all() -> DbResult<Vec<DDL_Record>> {
     Ok(found)
 }
 
-/// `Log_DDL::replay`
-fn replay(rec: &DDL_Record) -> DbResult<()> {
+/// `Log_DDL::replay`. `rm_dir` deletes the directory of a database.
+fn replay(rec: &DDL_Record, rm_dir: &mut dyn FnMut(&str)) -> DbResult<()> {
     let space = rec.space_id.unwrap_or(SPACE_UNKNOWN);
     match rec.typ {
         FREE_TREE_LOG => {
@@ -166,6 +167,7 @@ fn replay(rec: &DDL_Record) -> DbResult<()> {
             }
             let _ = fil_rename_tablespace(space, &fil_path_to_space_name(to), to);
         }
+        DELETE_SCHEMA_DIRECTORY_LOG => rm_dir(rec.old_file_path.as_deref().unwrap_or_default()),
         DROP_LOG => dict_persist_remove(rec.table_id.unwrap_or(0)),
         // The cache is filled anew from the dictionary.
         RENAME_TABLE_LOG | REMOVE_CACHE_LOG => dict_persist_evict(rec.table_id.unwrap_or(0)),
@@ -174,33 +176,33 @@ fn replay(rec: &DDL_Record) -> DbResult<()> {
     Ok(())
 }
 
-fn replay_all(records: Vec<DDL_Record>) -> DbResult<()> {
+fn replay_all(records: Vec<DDL_Record>, rm_dir: &mut dyn FnMut(&str)) -> DbResult<()> {
     if records.is_empty() {
         return Ok(());
     }
     {
         let _no_purge = dict_sys().operation_lock.write();
-        records.iter().try_for_each(replay)?;
+        records.iter().try_for_each(|r| replay(r, rm_dir))?;
     }
     // `delete_by_ids`
     in_own_trx(|trx| records.iter().try_for_each(|r| ddl_log_delete(r.id, trx)))
 }
 
 /// `Log_DDL::replay_by_thread_id`: the statement of a session has ended.
-pub fn replay_by_thread_id(thread_id: u64) -> DbResult<()> {
+pub fn replay_by_thread_id(thread_id: u64, rm_dir: &mut dyn FnMut(&str)) -> DbResult<()> {
     if srv_read_only_mode() || srv_force_recovery() > 0 {
         return Ok(());
     }
     let all = search_all()?.into_iter().filter(|r| r.thread_id == thread_id);
-    replay_all(all.collect())
+    replay_all(all.collect(), rm_dir)
 }
 
 /// `Log_DDL::recover`: after a crash, once the dictionary is right again
-pub fn recover() -> DbResult<()> {
+pub fn recover(rm_dir: &mut dyn FnMut(&str)) -> DbResult<()> {
     if srv_read_only_mode() || srv_force_recovery() >= SRV_FORCE_NO_TRX_UNDO {
         return Ok(());
     }
     let all = search_all()?;
     NEXT_ID.fetch_max(all.first().map_or(0, |r| r.id) + 1, Relaxed);
-    replay_all(all)
+    replay_all(all, rm_dir)
 }
