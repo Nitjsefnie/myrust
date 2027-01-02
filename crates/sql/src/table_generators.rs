@@ -49,7 +49,7 @@ fn enforced_checks(share: &TableShare) -> impl Iterator<Item = (&str, &[u8])> {
     let enforced = checks
         .iter()
         .filter(|c| c.constraint_state == dd::EnumConstraintState::Enforced);
-    enforced.map(|c| (c.name.as_str(), c.check_clause_utf8.as_bytes()))
+    enforced.map(|c| (c.name.as_str(), &c.check_clause[..]))
 }
 
 /// Whether `verify_data_with_check_constraints` has anything to look at.

@@ -2098,3 +2098,10 @@
 1: INSERT INTO tlu (a) VALUES ('x')	OK 1 1 0 ''
 1: SHOW CREATE TABLE tlu	('tlu','CREATE TEMPORARY TABLE `tlu` (\n  `id` int NOT NULL AUTO_INCREMENT,\n  `a` varchar(20) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
 1: DROP TEMPORARY TABLE tlu	OK 0 0 0 ''
+== a CHECK constraint with a text
+1: DROP TABLE IF EXISTS ckt	OK 0 0 1 ''
+1: CREATE TABLE ckt (v VARCHAR(20), h VARCHAR(20) AS (UPPER(v)), CHECK (v NOT IN ('y','it''s','ü')))	OK 0 0 0 ''
+1: INSERT INTO ckt (v) VALUES ('a')	OK 1 0 0 ''
+1: INSERT INTO ckt (v) VALUES ('it''s')	3819 'Check constraint 'ckt_chk_1' is violated.'
+1: SHOW CREATE TABLE ckt	('ckt','CREATE TABLE `ckt` (\n  `v` varchar(20) DEFAULT NULL,\n  `h` varchar(20) GENERATED ALWAYS AS (upper(`v`)) VIRTUAL,\n  CONSTRAINT `ckt_chk_1` CHECK ((`v` not in (_utf8mb4'y',_utf8mb4'it\\'s',_utf8mb4'ü')))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT * FROM ckt	('a','A')
