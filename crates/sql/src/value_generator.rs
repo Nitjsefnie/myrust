@@ -9,7 +9,8 @@ use errors::*;
 use handler::*;
 use item::item_func_sp::ItemFuncSp;
 use item::{
-    CachedValue, ItemId, ItemKind, Items, OpenTables, QT_FORCE_INTRODUCERS, QT_NO_DB, QT_NO_TABLE, TableId, Walk,
+    CachedValue, Functype, ItemId, ItemKind, Items, OpenTables, QT_FORCE_INTRODUCERS, QT_NO_DB, QT_NO_TABLE, TableId,
+    Walk,
 };
 use parser::{Expr, FuncDecClass, PtExprKind};
 use query::{Lex, ParseContext, Resolver};
@@ -370,6 +371,7 @@ impl StatementItems {
             banned = match &items[id].kind {
                 ItemKind::Func(f) => match f.imp.as_any().downcast_ref::<ItemFuncSp>() {
                     Some(stored) => Some((function, stored.quoted_name())),
+                    None if f.imp.functype() == Functype::Udf => Some((function, f.imp.func_name().to_owned())),
                     None => banned_function(f.imp.func_name(), source).map(|n| {
                         // `Item_var_func`
                         let is_variable = matches!(n, "get_user_var" | "set_user_var" | "get_system_var");

@@ -9,6 +9,8 @@ use crate::rpl_rli::{AssignGtids, PkCheck};
 use perfschema::{Row, StateTable, Value, register, text};
 use session::stages::stage_sql_thd_waiting_until_delay;
 use session::{Reported, Thd, my_micro_time};
+use sql::rpl_async_conn_failover_table_operations as table_operations;
+use sql::rpl_sys_table_access::InfoValue;
 use std::sync::Arc;
 
 /// Once, at the start
@@ -25,6 +27,8 @@ pub fn init() {
         ("replication_applier_status_by_worker", by_worker),
         ("replication_applier_filters", filters),
         ("replication_applier_global_filters", global_filters),
+        ("replication_asynchronous_connection_failover", failover),
+        ("replication_asynchronous_connection_failover_managed", failover_managed),
     ] {
         register(name, StateTable::readonly(rows));
     }
@@ -277,4 +281,30 @@ fn global_filters(_: &mut Thd) -> Result<Vec<Row>, Reported> {
         ]
     };
     Ok(rules(&filter).map(row).collect())
+}
+
+/// The values of a row in a table of `mysql`
+fn stored(row: Vec<InfoValue>) -> Row {
+    let value = |value| match value {
+        InfoValue::Text(text) => Value::Text(text),
+        InfoValue::Number(n) => Value::Uint(n),
+        InfoValue::Null => Value::Null,
+    };
+    row.into_iter().map(value).collect()
+}
+
+fn failover(_: &mut Thd) -> Result<Vec<Row>, Reported> {
+    let row = |row: Vec<InfoValue>| {
+        // That of the channel, not the one in the table, which is reserved
+        let channel = row[0].text().and_then(|name| rpl_msr::get(&name));
+        let network_namespace = channel.map(|channel| channel.mi.lock().network_namespace.clone());
+        let mut row = stored(row);
+        row[3] = text(network_namespace.unwrap_or_default());
+        row
+    };
+    Ok(table_operations::sources()?.into_iter().map(row).collect())
+}
+
+fn failover_managed(_: &mut Thd) -> Result<Vec<Row>, Reported> {
+    Ok(table_operations::managed()?.into_iter().map(stored).collect())
 }

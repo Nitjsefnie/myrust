@@ -1131,6 +1131,7 @@ pub fn init_replica() {
         crate::sql_binlog::check_pseudo_replica_mode,
     );
     crate::performance_schema::init();
+    crate::rpl_async_conn_failover::init();
     let _ = item::item_gtid_func::WAIT_FOR_POS.set(|thd, (log, pos), timeout, name| {
         let name = name.map_or(String::new(), |n| String::from_utf8_lossy(n).into_owned());
         let channel = rpl_msr::get(&name)?;

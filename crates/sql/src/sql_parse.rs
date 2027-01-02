@@ -23,6 +23,7 @@ use errors::{
 };
 use item::UserLocks;
 use item::item_func_var::UserVars;
+use item::item_udf_func::find_udf;
 use parser::EnumSpType;
 use parser::{
     AlterInstance, ExplainFormatType, Explainable, Parsed, ParserOptions, PtExplain, PtShow, Statement, XaCommand,
@@ -580,8 +581,10 @@ pub(crate) fn execute_command(command: Command, statement: Statement, keep_condi
         Statement::GetDiagnostics(get) => sql_get_diagnostics::execute(command, *get),
         Statement::Todo(what) => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()])),
         Statement::Partial(_) => unreachable!("only a part of a stored object is parsed so"),
-        other => precheck::check_unported(command.thd, &other)
-            .and_then(|()| Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()]))),
+        other => precheck::check_unported(command.thd, &other).and_then(|()| match other {
+            Statement::CreateUdf(udf) if find_udf(&udf.name).is_some() => sp::udf_exists(command.thd, &udf),
+            _ => Err(command.thd.my_error(ER_NOT_SUPPORTED_YET, &["this statement".into()])),
+        }),
     };
     let result = result.and_then(|()| statement_log::write(thd, plan));
     let result = transaction::statement_ends(thd, result);

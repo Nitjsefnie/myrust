@@ -19,15 +19,28 @@ pub(crate) fn with_table<T>(
     write: bool,
     work: impl FnOnce(&mut Thd, &mut Table) -> Result<T, Reported>,
 ) -> Result<T, Reported> {
-    let name = TableName {
+    with_tables(thd, [table_name], write, |thd, [table]| work(thd, table))
+}
+
+fn with_tables<T, const N: usize>(
+    thd: &mut Thd,
+    names: [&str; N],
+    write: bool,
+    work: impl FnOnce(&mut Thd, [&mut Table; N]) -> Result<T, Reported>,
+) -> Result<T, Reported> {
+    let names = names.map(|table_name| TableName {
         db: "mysql".into(),
         table_name: table_name.into(),
-    };
+    });
     let ignored = std::mem::replace(&mut thd.ignore_global_read_lock, true);
-    let tables = open_and_lock_tables(thd, &[name], write);
+    let tables = open_and_lock_tables(thd, &names, write);
     thd.ignore_global_read_lock = ignored;
     let mut tables = tables?;
-    let result = work(thd, &mut tables[0]);
+    let mut opened = tables.iter_mut();
+    let result = work(
+        thd,
+        std::array::from_fn(|_| &mut **opened.next().expect("all were opened")),
+    );
     close_locked_tables(thd, tables);
     result
 }
@@ -38,6 +51,15 @@ pub(crate) fn in_own_transaction<T>(
     write: bool,
     work: impl FnOnce(&mut Thd, &mut Table) -> Result<T, Reported>,
 ) -> Result<T, Reported> {
+    in_own_transaction_with([table_name], write, |thd, [table]| work(thd, table))
+}
+
+/// The same with several tables
+pub(crate) fn in_own_transaction_with<T, const N: usize>(
+    names: [&str; N],
+    write: bool,
+    work: impl FnOnce(&mut Thd, [&mut Table; N]) -> Result<T, Reported>,
+) -> Result<T, Reported> {
     let mut thd = Thd::from_shared(Arc::new(ThdShared::new_system(error_log::thread_id())));
     let thd = &mut thd;
     thd.system_thread = ThreadType::Background;
@@ -47,7 +69,7 @@ pub(crate) fn in_own_transaction<T>(
     thd.variables.sql_mode = 0;
     thd.tx_read_only = false;
     thd.set_time();
-    let result = with_table(thd, table_name, write, work);
+    let result = with_tables(thd, names, write, work);
     let result = match result {
         Ok(done) => trans_commit_stmt(thd)
             .and_then(|()| trans_commit_implicit(thd))
@@ -90,7 +112,7 @@ impl InfoValue {
 }
 
 /// `store_info_values`
-fn store(thd: &mut Thd, table: &mut Table, row: &[InfoValue]) {
+pub(crate) fn store(thd: &mut Thd, table: &mut Table, row: &[InfoValue]) {
     for (i, value) in row.iter().enumerate() {
         match value {
             InfoValue::Text(text) => put_field(thd, table, i, text),
@@ -114,7 +136,7 @@ fn load(thd: &mut Thd, table: &Table) -> Result<Vec<InfoValue>, Reported> {
 }
 
 /// `find_info`: the row with the primary key of `row`, in `record[0]`
-fn find(thd: &mut Thd, table: &mut Table, row: &[InfoValue]) -> Result<bool, Reported> {
+pub(crate) fn find(thd: &mut Thd, table: &mut Table, row: &[InfoValue]) -> Result<bool, Reported> {
     table.restore_default_values();
     store(thd, table, row);
     let share = table.share.clone();

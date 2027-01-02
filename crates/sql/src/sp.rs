@@ -28,11 +28,12 @@ use dd::{
 };
 use errors::*;
 use item::item_func_sp::{FunctionDefinition, StoredFunctions};
+use item::item_udf_func::find_udf;
 use item::{EvalContext, ItemId, Items, OpenTables, Printer};
 use mysys::my_checksum;
 use parser::{
-    AlterRoutine, CreateRoutine, EnumSpType, GrammarSelector, LexString, LexUser, LibraryWithAlias, PtExprKind,
-    SpChistics, SpCode, SpDataAccess, SpName, SpType, SpVariableMode, Statement, TriggerEvent,
+    AlterRoutine, CreateRoutine, CreateUdf, EnumSpType, GrammarSelector, LexString, LexUser, LibraryWithAlias,
+    PtExprKind, SpChistics, SpCode, SpDataAccess, SpName, SpType, SpVariableMode, Statement, TriggerEvent,
 };
 use protocol::{Net, Protocol};
 use query::{Lex, ParseContext, Resolver, parse_sql, parser_options};
@@ -482,6 +483,9 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
     let db = database_of(thd, &create.name)?;
     let name = text(&create.name.name);
     check_access(thd, CREATE_PROC_ACL, CheckDb::Name(db.as_bytes()), false)?;
+    if type_ == EnumSpType::Function && find_udf(name.as_bytes()).is_some() {
+        thd.push_warning(Severity::Note, ER_WARN_SF_UDF_NAME_COLLISION, &[(&name).into()]);
+    }
     let definer = definer_of(thd, create.definer.as_deref());
     check_valid_definer(thd, &AuthId::new(definer.0.as_str(), definer.1.as_str()))?;
     let params_text = cpp[create.params_text.range()].to_vec();
@@ -790,9 +794,27 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
     Ok(())
 }
 
+/// `mysql_create_function` of a loadable function that is there
+pub fn udf_exists(thd: &mut Thd, udf: &CreateUdf) -> Result<(), Reported> {
+    let args = [udf.name.as_bytes().into()];
+    if !udf.if_not_exists {
+        return Err(thd.my_error(ER_UDF_EXISTS, &args));
+    }
+    thd.push_warning(Severity::Note, ER_UDF_EXISTS, &args);
+    thd.my_ok(0, 0, b"");
+    Ok(())
+}
+
 /// `SQLCOM_DROP_PROCEDURE`, `sp_drop_routine`
 pub fn drop_routine(thd: &mut Thd, type_: EnumSpType, if_exists: bool, name: &SpName) -> Result<(), Reported> {
     let what = type_name(type_);
+    if type_ == EnumSpType::Function && name.db.is_none() && find_udf(&name.name).is_some() {
+        check_access(thd, DELETE_ACL, CheckDb::Name(b"mysql"), false)?;
+        // `mysql_drop_function`: none of ours comes from a library.
+        thd.my_error(ER_UDF_DROP_DYNAMICALLY_REGISTERED, &[]);
+        let args = ["FUNCTION (UDF)".into(), name.name.as_bytes().into()];
+        return Err(thd.my_error(ER_SP_DROP_FAILED, &args));
+    }
     if type_ == EnumSpType::Function && name.db.is_none() && thd.db().is_none() {
         // Without a database it could only be a loadable function.
         let args = ["FUNCTION (UDF)".into(), name.name.as_bytes().into()];

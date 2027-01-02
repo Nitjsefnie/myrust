@@ -3524,3 +3524,33 @@
 1: SELECT pk, a, b FROM rp FORCE INDEX (ab) WHERE a IN ('a', 'ab') AND b > 'aa' AND pk <> 0 ORDER BY a DESC	('5','a','yy')('2','a','abcd')
 1: SELECT pk, a, b FROM rp FORCE INDEX (ab) WHERE a <> 'ab' AND b < 'zz' ORDER BY a DESC LIMIT 3	('4','b','')('5','a','yy')('0','a','b')
 1: DROP TABLE rp	OK 0 0 0 ''
+== The functions that name the sources a replica may turn to
+1: SELECT asynchronous_connection_failover_reset()	('The UDF asynchronous_connection_failover_reset() executed successfully.')
+1: SELECT asynchronous_connection_failover_add_source('c1', 'h1', 3306), asynchronous_connection_failover_add_source('c1', 'h2', 3306, '', 60)	('The UDF asynchronous_connection_failover_add_source() executed successfully.','The UDF asynchronous_connection_failover_add_source() executed successfully.')
+1: SELECT asynchronous_connection_failover_add_source('c1', 'h1', 3306)	3200 'asynchronous_connection_failover_add_source UDF failed; Error inserting row to the table.'
+1: SELECT asynchronous_connection_failover_add_source('c1', NULL, 1)	1123 'Can't initialize function 'asynchronous_connection_failover_add_source'; Wrong arguments: You need to specify hostname.'
+1: SELECT asynchronous_connection_failover_add_source('c1', 'h', 2, '', 101)	1123 'Can't initialize function 'asynchronous_connection_failover_add_source'; Wrong arguments: The weight argument value should be integer value between 1-100.'
+1: SELECT asynchronous_connection_failover_add_managed('m', 'GroupReplication', '3e11fa47-71ca-11e1-9e33-c80aa9429562', 'h', 3306, '', 80, 60)	('The UDF asynchronous_connection_failover_add_managed() executed successfully.')
+1: SELECT * FROM performance_schema.replication_asynchronous_connection_failover ORDER BY channel_name, host	('c1','h1','3306','','50','')('c1','h2','3306','','60','')('m','h','3306','','60','3e11fa47-71ca-11e1-9e33-c80aa9429562')
+1: SELECT * FROM performance_schema.replication_asynchronous_connection_failover_managed	('m','3e11fa47-71ca-11e1-9e33-c80aa9429562','GroupReplication','{"Primary_weight": 80, "Secondary_weight": 60}')
+1: SELECT * FROM mysql.replication_group_configuration_version	('replication_asynchronous_connection_failover','3')('replication_asynchronous_connection_failover_managed','1')('replication_group_member_actions','1')
+1: SELECT asynchronous_connection_failover_delete_source('c1', 'h1', 3306), asynchronous_connection_failover_delete_managed('m', '3e11fa47-71ca-11e1-9e33-c80aa9429562')	('The UDF asynchronous_connection_failover_delete_source() executed successfully.','The UDF asynchronous_connection_failover_delete_managed() executed successfully.')
+1: SELECT asynchronous_connection_failover_delete_source('c1', 'h1', 3306)	3200 'asynchronous_connection_failover_delete_source UDF failed; Error no matching row was found to be deleted.'
+1: SELECT channel_name, host, weight FROM performance_schema.replication_asynchronous_connection_failover	('c1','h2','60')
+1: PREPARE p FROM 'SELECT asynchronous_connection_failover_add_source(?, ''h3'', ?)'	OK 0 0 0 'Statement prepared'
+1: SET @c = 'c2', @p = 7	OK 0 0 0 ''
+1: EXECUTE p USING @c, @p	('The UDF asynchronous_connection_failover_add_source() executed successfully.')
+1: PREPARE p FROM 'SELECT asynchronous_connection_failover_add_source(''c2'', ?, 7)'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @c	1123 'Can't initialize function 'asynchronous_connection_failover_add_source'; Wrong arguments: You need to specify hostname.'
+1: CREATE TABLE lt (a INT)	OK 0 0 0 ''
+1: LOCK TABLES lt WRITE	OK 0 0 0 ''
+1: SELECT asynchronous_connection_failover_reset()	1123 'Can't initialize function 'asynchronous_connection_failover_reset'; Can't execute the given operation because you have active locked tables.'
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: CREATE TABLE lu (a VARCHAR(200) DEFAULT (asynchronous_connection_failover_reset()))	3770 'Default value expression of column 'a' contains a disallowed function: asynchronous_connection_failover_reset.'
+1: CREATE FUNCTION asynchronous_connection_failover_reset() RETURNS INT RETURN 1	1418 'This function has none of DETERMINISTIC, NO SQL, or READS SQL DATA in its declaration and binary logging is enabled (you *might* want to use the less safe log_bin_trust_function_creators variable)'
+1: SHOW WARNINGS	('Note','4084','This function 'asynchronous_connection_failover_reset' has the same name as a loadable function (UDF). To invoke the stored function, it is necessary to qualify it with the schema name.')('Error','1418','This function has none of DETERMINISTIC, NO SQL, or READS SQL DATA in its declaration and binary logging is enabled (you *might* want to use the less safe log_bin_trust_function_creators variable)')
+1: DROP FUNCTION asynchronous_connection_failover_reset	3623 'DROP FUNCTION can't drop a dynamically registered user defined function'
+1: DROP FUNCTION innodb_s.asynchronous_connection_failover_reset	1305 'FUNCTION innodb_s.asynchronous_connection_failover_reset does not exist'
+1: SELECT asynchronous_connection_failover_reset()	('The UDF asynchronous_connection_failover_reset() executed successfully.')
+1: SELECT * FROM performance_schema.replication_asynchronous_connection_failover	no rows
+1: DROP TABLE lt	OK 0 0 0 ''

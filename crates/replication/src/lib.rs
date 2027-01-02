@@ -10,6 +10,7 @@
 mod log_event_rows;
 mod performance_schema;
 mod rpl_applier;
+mod rpl_async_conn_failover;
 mod rpl_binlog_sender;
 mod rpl_filter;
 mod rpl_mi;

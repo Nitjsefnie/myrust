@@ -95,6 +95,8 @@ pub const PROP_AGGREGATION: u8 = 0x04;
 pub const PROP_WINDOW_FUNCTION: u8 = 0x08;
 pub const PROP_HAS_GROUPING_SET_DEP: u8 = 0x10;
 pub const PROP_GROUPING_FUNC: u8 = 0x20;
+/// Not one of MySQL's, which asks the cost model (`MarkExpensive`): a loadable function.
+pub const PROP_LOADABLE_FUNCTION: u8 = 0x40;
 
 /// `Item_name_string`
 #[derive(Clone, Debug, PartialEq, Eq)]

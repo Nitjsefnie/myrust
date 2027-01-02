@@ -297,6 +297,7 @@ impl Items {
                     Functype::Grouping => PROP_GROUPING_FUNC | PROP_HAS_GROUPING_SET_DEP,
                     Functype::RollupGroupItem => PROP_HAS_GROUPING_SET_DEP,
                     Functype::FuncSp => PROP_STORED_PROGRAM,
+                    Functype::Udf => PROP_LOADABLE_FUNCTION,
                     _ => 0,
                 };
                 used = f

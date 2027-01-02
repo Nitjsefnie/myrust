@@ -18,8 +18,9 @@ use strings::{SqlString, my_charset_utf8mb3_general_ci};
 
 pub fn init() {
     type Rows = fn(&mut Thd) -> Result<Vec<Row>, Reported>;
-    let tables: [(&str, Rows); 11] = [
+    let tables: [(&str, Rows); 12] = [
         ("metadata_locks", |_| Ok(metadata_locks())),
+        ("user_defined_functions", |_| Ok(user_defined_functions())),
         ("USER_PRIVILEGES", |thd| Ok(privileges(thd, "USER_PRIVILEGES"))),
         ("SCHEMA_PRIVILEGES", |thd| Ok(privileges(thd, "SCHEMA_PRIVILEGES"))),
         ("TABLE_PRIVILEGES", |thd| Ok(privileges(thd, "TABLE_PRIVILEGES"))),
@@ -37,6 +38,12 @@ pub fn init() {
     for (name, rows) in tables {
         register(name, StateTable::readonly(rows));
     }
+}
+
+/// `table_user_defined_functions`
+fn user_defined_functions() -> Vec<Row> {
+    let row = |name| vec![text(name), text("char"), text("function"), Value::Null, Value::Int(1)];
+    item::item_udf_func::udf_names().into_iter().map(row).collect()
 }
 
 fn privileges(thd: &Thd, table: &str) -> Vec<Row> {

@@ -31,6 +31,7 @@ pub mod item_strfunc;
 mod item_subselect;
 mod item_sum;
 pub mod item_timefunc;
+pub mod item_udf_func;
 mod item_vectorfunc;
 pub mod item_window;
 mod item_xmlfunc;

@@ -19,6 +19,7 @@ use item::item_regexp_func::*;
 use item::item_rollup::ItemFuncGrouping;
 use item::item_strfunc::*;
 use item::item_timefunc::*;
+use item::item_udf_func::{ItemFuncUdfStr, find_udf};
 use item::*;
 use parser::{
     CastTarget, CompCreator, Expr, FuncClass, FuncDecClass, GrammarSelector, JsonConstructorNullClause, JsonOnResponse,
@@ -722,6 +723,12 @@ impl Resolver<'_> {
             } => {
                 self.sp_check_name(&ident)?;
                 let Some(builder) = find_native_function_builder(&ident) else {
+                    if let Some(udf) = find_udf(&ident) {
+                        let args = self.itemize_all(pc, opt_udf_expr_list)?;
+                        self.lex.binlog_stmt_flags |= BINLOG_STMT_UNSAFE_UDF;
+                        self.lex.safe_to_cache_query = false;
+                        return Ok(self.items.add(Item::func(Box::new(ItemFuncUdfStr(udf)), args)));
+                    }
                     let Some(db) = self.thd.db().cloned() else {
                         return Err(self.thd.my_error(ER_NO_DB_ERROR, &[]));
                     };

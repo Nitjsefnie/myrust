@@ -673,7 +673,7 @@ impl Optimizer<'_, '_> {
 
     /// `cost().IsExpensive()`: a stored function or a subquery is in it.
     pub(crate) fn is_expensive(&self, id: ItemId) -> bool {
-        self.r.items[id].base.has(PROP_STORED_PROGRAM)
+        self.r.items[id].base.has(PROP_STORED_PROGRAM | PROP_LOADABLE_FUNCTION)
     }
 
     /// `remove_eq_conds`: without the parts that are always true or false; `None` when all of it is, as the result says.

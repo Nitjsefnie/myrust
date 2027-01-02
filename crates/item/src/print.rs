@@ -96,6 +96,17 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The part of `print_item_w_name` behind the item
+    pub fn item_name(&mut self, item: ItemId) {
+        let items = self.items;
+        if let Some(name) = &items[item].base.item_name.name
+            && !self.has(QT_NORMALIZED_FORMAT)
+        {
+            self.text(" AS ");
+            self.identifier(name);
+        }
+    }
+
     /// `append_identifier`
     pub fn identifier(&mut self, name: &[u8]) {
         // `require_quotes`

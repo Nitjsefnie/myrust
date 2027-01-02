@@ -422,6 +422,7 @@ dependencies = [
  "json",
  "miniz_oxide",
  "mysys",
+ "parking_lot",
  "parser",
  "protocol",
  "query",

@@ -34,6 +34,7 @@ pub mod sql_cmd_ddl;
 mod sql_cmd_srs;
 pub mod sql_db;
 
+pub mod rpl_async_conn_failover_table_operations;
 mod rpl_gtid_persist;
 pub mod rpl_replica;
 pub mod rpl_source;
@@ -101,4 +102,5 @@ pub fn init() {
 /// The statements of all sessions are answered by it.
 pub struct Sql;
 
+pub use lock_tables::is_under_lock_tables;
 pub use sql_parse::{Command, execute_query, execute_query_bytes};
