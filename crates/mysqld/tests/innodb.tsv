@@ -2856,3 +2856,9 @@
 1: CREATE TABLE tags (id INT, tag BINARY(4) DEFAULT x'DEADBEEF', e VARBINARY(4) DEFAULT _binary x'C3A9', z BINARY(4) DEFAULT 'a')	OK 0 0 0 ''
 1: SHOW CREATE TABLE tags	('tags','CREATE TABLE `tags` (\n  `id` int DEFAULT NULL,\n  `tag` binary(4) DEFAULT 0xDEADBEEF,\n  `e` varbinary(4) DEFAULT 'é',\n  `z` binary(4) DEFAULT 'a\\0\\0\\0'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
 1: DROP TABLE tags	OK 0 0 0 ''
+== BETWEEN with one value in another character set
+1: CREATE TABLE sounds (id INT PRIMARY KEY, name VARCHAR(50), KEY (name)) CHARSET=latin1	OK 0 0 0 ''
+1: INSERT INTO sounds VALUES (1, x'FC626572'), (2, 'uber'), (3, 'zoo'), (4, 'abc'), (5, 'def')	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: SET @u = _utf8mb4 x'C3BC626572'	OK 0 0 0 ''
+1: SELECT id FROM sounds WHERE name BETWEEN @u AND @u ORDER BY id	('1')('2')
+1: DROP TABLE sounds	OK 0 0 0 ''

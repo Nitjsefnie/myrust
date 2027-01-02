@@ -8,7 +8,7 @@
 
 use super::{CondEqual, Optimizer};
 use handler::{FieldType, ItemResult, ZEROFILL_FLAG};
-use item::item_cmpfunc::{ItemFuncComparison, ItemFuncIn, ItemFuncTrigCond, ItemMultiEq, TrigType};
+use item::item_cmpfunc::{ItemFuncBetween, ItemFuncComparison, ItemFuncIn, ItemFuncTrigCond, ItemMultiEq, TrigType};
 use item::*;
 use session::{Reported, STACK_MIN_SIZE};
 
@@ -336,9 +336,13 @@ impl Optimizer<'_, '_> {
     }
 
     pub(crate) fn compare_collation(&self, comparison: ItemId) -> Option<&'static strings::CharsetInfo> {
-        match self.kind(comparison) {
-            ItemKind::Func(f) => f.imp.as_any().downcast_ref::<ItemFuncComparison>()?.compare_collation(),
-            _ => None,
+        let ItemKind::Func(f) = self.kind(comparison) else {
+            return None;
+        };
+        let f = f.imp.as_any();
+        match f.downcast_ref::<ItemFuncBetween>() {
+            Some(between) => between.compare_collation(),
+            None => f.downcast_ref::<ItemFuncComparison>()?.compare_collation(),
         }
     }
 
