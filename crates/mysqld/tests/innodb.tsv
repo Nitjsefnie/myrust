@@ -2896,3 +2896,9 @@
 1: ALTER TABLE priced ALTER CHECK pos NOT ENFORCED, ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
 1: INSERT INTO priced VALUES (2, -1)	OK 1 0 0 ''
 1: DROP TABLE priced	OK 0 0 0 ''
+== several names of a SET in utf16
+1: CREATE TABLE named (s SET('a','b','c') CHARACTER SET utf16)	OK 0 0 0 ''
+1: INSERT INTO named VALUES ('a,b')	OK 1 0 0 ''
+1: INSERT INTO named VALUES ('c,x')	1265 'Data truncated for column 's' at row 1'
+1: SELECT s, s + 0 FROM named	('a,b','3')
+1: DROP TABLE named	OK 0 0 0 ''

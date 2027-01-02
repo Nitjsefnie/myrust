@@ -246,14 +246,25 @@ impl Typelib {
     pub fn find_set(&self, str: &[u8], cs: &CharsetInfo) -> (u64, bool) {
         let str = &str[..cs.lengthsp(str)];
         let (mut found, mut unknown) = (0, false);
-        if !str.is_empty() {
-            // shortcut: with characters of at least two bytes a comma is one too, to be looked for once crate `strings` reads them.
-            for value in str.split(|&c| c == b',') {
-                match self.find_type2(value, cs) {
-                    0 => unknown = true,
-                    n => found |= 1 << (n - 1),
+        let mut add = |value| match self.find_type2(value, cs) {
+            0 => unknown = true,
+            n => found |= 1 << (n - 1),
+        };
+        if str.is_empty() {
+        } else if cs.mbminlen == 1 {
+            str.split(|&c| c == b',').for_each(add);
+        } else {
+            let (mut start, mut at) = (0, 0);
+            while at < str.len() {
+                let (length, character) = cs.mb_wc(&str[at..]);
+                let end = at + length.max(1) as usize;
+                if character == u32::from(b',') {
+                    add(&str[start..at]);
+                    start = end;
                 }
+                at = end;
             }
+            add(&str[start..]);
         }
         (found, unknown)
     }
@@ -394,6 +405,8 @@ pub struct ValueGenerator {
     pub expr: Vec<u8>,
     pub stored: bool,
     pub base_columns: Bitmap,
+    /// Those of them that stand in the expression itself.
+    pub named_columns: Bitmap,
 }
 
 /// `Field`: how one column lies in a record.
@@ -405,8 +418,6 @@ pub struct Field {
     pub kind: FieldKind,
     pub field_name: String,
     pub field_index: u16,
-    /// Those of them that stand in the expression itself.
-    pub named_columns: Bitmap,
     /// Where the value stands in the record.
     pub offset: u32,
     pub null_offset: u32,
