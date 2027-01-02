@@ -31,6 +31,7 @@ PACKAGES = {
     f"mysql-test-{VERSION}-linux-glibc2.28-x86_64-minimal.tar.xz": "ed801cc956ce018df0af0c06059040d8b4512484d3499d2291d9f015ed0ed783",
 }
 IMAGE = "myrust-mtr"
+IN_MEMORY, ON_DISK = "/var/mtr/v", "/home/mysql/v"
 NO_RESULT = "the runner gave no result"
 RESULT = re.compile(
     r"^\[\s*\d+%\]\s+(?P<test>[\w\-/]+\.[\w.\-]+)(?:\s+(?P<combination>'[^']*'))?\s+(?:(?P<worker>w\d+)\s+)?"
@@ -81,9 +82,16 @@ def mtr(base, lists, memory, on_disk, *options):
                # MySQL warns about a container's limits and a refused NUMA policy, and a warning fails a test.
                "--cap-add", "SYS_NICE", "--mount", "type=tmpfs,destination=/sys/fs/cgroup,ro"]
     command += ["-v", f"{lists}:/lists:ro", "-w", "/base/mysql-test", IMAGE, "./mtr",
-                f"--vardir={'/home/mysql/v' if on_disk else '/var/mtr/v'}"]
+                f"--vardir={ON_DISK if on_disk else IN_MEMORY}"]
     return subprocess.Popen([*command, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace")
+
+
+def errors_of_servers(worker, on_disk):
+    """What the servers of a worker told last: a replica that stopped is waited for until the time of the test is over."""
+    logs = f"{ON_DISK if on_disk else IN_MEMORY}/{worker.removeprefix('w') if worker else ''}/log/mysqld.*.err"
+    command = ["docker", "exec", f"myrust-mtr-{os.getpid()}", "sh", "-c", f"grep -h '\\[ERROR\\]' {logs} | sed 's/^[^ ]* [0-9]* //' | tail -n 5"]
+    return subprocess.run(command, capture_output=True, text=True, errors="replace", check=False).stdout
 
 
 def every_test(base):
@@ -200,6 +208,8 @@ def run(base, out, shard, tests, scored, parallel, memory, timeout, minutes):
                             # Servers that wait for room would hold the runner until its time is over.
                             subprocess.run(["docker", "kill", f"myrust-mtr-{os.getpid()}"], stdout=subprocess.DEVNULL, check=False)
                     m = RESULT.match(line)
+                    if m and m["comment"].strip().startswith("timeout after"):
+                        log.write(errors_of_servers(m["worker"], on_disk))
                     if m and m["status"] in STATUS:
                         key = m["test"], (m["combination"] or "").strip("'")
                         # The runner gives no time for a failed test: it is what its worker took since the test before.
