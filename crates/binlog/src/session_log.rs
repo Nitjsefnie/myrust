@@ -558,7 +558,8 @@ impl SessionLog {
             tables.push((table.share.clone(), trx));
         }
         let mut told = !thd.variables.binlog_rows_query_log_events;
-        for (share, trx) in &tables {
+        // A table whose rows are left out is not named either: the replica may not have it.
+        for (share, trx) in tables.iter().filter(|(share, _)| db_ok(Some(share.db.as_bytes()))) {
             self.start_rows(thd, *trx)?;
             if !std::mem::replace(&mut told, true)
                 && let Some(query) = thd.query().cloned()

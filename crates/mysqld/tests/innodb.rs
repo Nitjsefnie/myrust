@@ -447,12 +447,26 @@ fn databases_stay_out_of_the_log() {
     }
     let status = client.run("SHOW BINARY LOG STATUS");
     assert!(status.contains("'','other,a,b'"), "{status}");
-    let logs = client.run("SHOW BINARY LOGS");
-    let last = logs.rsplit("('").next().unwrap().split('\'').next().unwrap();
-    let events = client.run(&format!("SHOW BINLOG EVENTS IN '{last}'"));
+    let last_events = |client: &mut Client| {
+        let logs = client.run("SHOW BINARY LOGS");
+        let last = logs.rsplit("('").next().unwrap().split('\'').next().unwrap();
+        client.run(&format!("SHOW BINLOG EVENTS IN '{last}'"))
+    };
+    let events = last_events(&mut client);
     assert!(!events.contains("other") && !events.contains("a,b"), "{events}");
     assert!(
         events.contains("use `a`; CREATE TABLE t") && events.contains("(a.t)"),
+        "{events}"
+    );
+    // One statement changes tables of both kinds: only what is logged is named.
+    client.run("CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW INSERT INTO other.t VALUES (NEW.i)");
+    client.run("FLUSH BINARY LOGS");
+    assert_eq!(client.run("INSERT INTO t VALUES (2)"), "OK 1 0 0 ''");
+    let update = "UPDATE t JOIN other.t o ON o.i < 2 SET t.i = 7, o.i = 8";
+    assert!(client.run(update).starts_with("OK 3 "));
+    let events = last_events(&mut client);
+    assert!(
+        !events.contains("other") && events.matches("(a.t)").count() == 2,
         "{events}"
     );
 }
