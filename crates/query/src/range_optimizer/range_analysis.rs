@@ -403,6 +403,7 @@ impl Optimizer<'_, '_> {
                     leaf
                 } else {
                     if value.is_some_and(|v| !self.may_compare_in_index(cond, column, op, v)) {
+                        self.warn_range_not_applicable(param, key, column);
                         return Ok(None);
                     }
                     SelRoot::of_type(RootType::MaybeKey, field, part as u16)
@@ -421,19 +422,30 @@ impl Optimizer<'_, '_> {
         let is_text =
             field.result_type() == ItemResult::String && self.r.items[value].result_type() == ItemResult::String;
         let collation = match self.functype(cond) {
-            Some(Functype::Eq | Functype::Lt | Functype::Le | Functype::Gt | Functype::Ge | Functype::Ne) => self
-                .imp::<ItemFuncComparison>(cond)
-                .and_then(ItemFuncComparison::compare_collation),
-            _ => None,
+            Some(Functype::Like) => self.imp(cond).and_then(ItemFuncLike::compare_collation),
+            Some(Functype::Between) => self.imp(cond).and_then(ItemFuncBetween::compare_collation),
+            Some(Functype::In) => self.imp(cond).and_then(ItemFuncIn::compare_collation),
+            _ => self.imp(cond).and_then(ItemFuncComparison::compare_collation),
         };
         let of_field = field.sort_charset();
         if is_text
             && field.match_collation_to_optimize_range()
-            && collation.is_some_and(|c| !std::ptr::eq(c, of_field) && !(op == Functype::Eq && c.is_binsort()))
+            && collation.is_some_and(|c| {
+                !std::ptr::eq(c, of_field) && !(matches!(op, Functype::Eq | Functype::Equal) && c.is_binsort())
+            })
         {
             return false;
         }
         self.comparable_in_index(column, value)
+    }
+
+    /// `warn_index_not_applicable` of the range optimizer
+    fn warn_range_not_applicable(&mut self, param: &RangeOptParam, key: usize, column: ItemId) {
+        // The columns of a partitioned table that stand in for a key are none.
+        if param.tab != usize::MAX {
+            let (table, field) = self.field_pos(column);
+            self.warn_index_not_applicable("range", table, field, 1 << param.keys[key]);
+        }
     }
 
     /// `get_mm_leaf`: the interval of one comparison. `None`: it says nothing.
@@ -475,6 +487,7 @@ impl Optimizer<'_, '_> {
             return root(arg);
         };
         if !self.may_compare_in_index(cond, column, op, value) {
+            self.warn_range_not_applicable(param, key, column);
             return Ok(None);
         }
         let table = &self.r.tables[param.table];

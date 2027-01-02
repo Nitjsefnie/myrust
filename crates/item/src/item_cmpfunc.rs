@@ -789,6 +789,14 @@ impl ItemFuncBetween {
         }
     }
 
+    /// `compare_collation`, if texts are compared
+    pub fn compare_collation(&self) -> Option<&'static CharsetInfo> {
+        match self.how {
+            BetweenHow::String(cs) => Some(cs),
+            _ => None,
+        }
+    }
+
     /// Whether the value lies between the others, from how it compares with each.
     fn result(&self, ge: Option<bool>, le: Option<bool>) -> Option<i64> {
         match (ge, le) {
@@ -1427,6 +1435,8 @@ pub struct ItemFuncIn {
     pred_level: bool,
     /// `left_result_type`: of the left operand when it was resolved. What is put in its place later may have another.
     left_type: ItemResult,
+    /// `cmp_collation`, if texts are compared
+    collation: Option<&'static CharsetInfo>,
     cmp_items: [Option<CmpItem>; 5],
     /// `m_const_array`: the list sorted, when it is constant and of one type. It is filled on the first use if its values are known
     /// only in the execution.
@@ -1442,6 +1452,7 @@ impl Clone for ItemFuncIn {
             negated: self.negated,
             pred_level: self.pred_level,
             left_type: self.left_type,
+            collation: self.collation,
             cmp_items: self.cmp_items.clone(),
             bisect: self.bisect,
             filled: RefCell::new(None),
@@ -1573,11 +1584,16 @@ impl ItemFuncIn {
             negated,
             pred_level: false,
             left_type: ItemResult::String,
+            collation: None,
             cmp_items: Default::default(),
             bisect: None,
             filled: RefCell::new(None),
             dep_subq_in_list: Cell::new(false),
         }
+    }
+
+    pub fn compare_collation(&self) -> Option<&'static CharsetInfo> {
+        self.collation
     }
 
     /// The list has a subquery that depends on the outer row.
@@ -1679,6 +1695,7 @@ impl FuncImpl for ItemFuncIn {
         let mut cs = my_charset_bin;
         if types.contains(&ItemResult::String) {
             cs = cx.agg_for_comparison("in", args)?.collation;
+            self.collation = Some(cs);
         }
         let mut cmp_type = types[0];
         let mut temporal: Option<(FieldType, ItemId)> = None;
@@ -2038,6 +2055,10 @@ impl Default for ItemFuncLike {
 }
 
 impl ItemFuncLike {
+    pub fn compare_collation(&self) -> Option<&'static CharsetInfo> {
+        self.collation
+    }
+
     /// `escape()`, once it is known.
     pub fn escape(&self) -> Option<u32> {
         self.escape.get()

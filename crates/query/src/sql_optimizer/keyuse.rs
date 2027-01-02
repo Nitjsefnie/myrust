@@ -6,10 +6,12 @@
 
 use super::Optimizer;
 use crate::sql_opt_exec_shared::*;
-use handler::{HA_FULLTEXT, HA_NOSAME, HA_NULL_PART_KEY, HA_SPATIAL, ItemResult, PART_KEY_FLAG, Record};
+use errors::ER_WARN_INDEX_NOT_APPLICABLE;
+use handler::{FieldType, HA_FULLTEXT, HA_NOSAME, HA_NULL_PART_KEY, HA_SPATIAL, ItemResult, PART_KEY_FLAG, Record};
 use item::item_cmpfunc::{ItemFuncBetween, ItemFuncTrigCond};
 use item::*;
-use session::Reported;
+use session::query_options::OPTION_SAFE_UPDATES;
+use session::{Reported, Severity};
 
 /// `Key_field`: a condition that gives a column one value.
 #[derive(Clone, Copy, Debug)]
@@ -76,8 +78,26 @@ impl Optimizer<'_, '_> {
         let field = self.r.items.field_of(column).unwrap();
         let v = &self.r.items[value];
         let string = |r| r == ItemResult::String;
+        let is_time = field.field_type() == FieldType::Time && v.base.data_type.is_temporal_with_date();
+        let is_json = v.base.data_type == FieldType::Json && !v.basic_const_item();
         !(field.field_type().is_string() && v.base.data_type.is_temporal())
+            && !is_time
+            && !is_json
             && !(string(field.result_type()) && !string(v.result_type()) && field.cmp_type() != v.result_type())
+    }
+
+    /// `warn_index_not_applicable`: EXPLAIN and `--safe-updates` say that the keys do not help.
+    pub(crate) fn warn_index_not_applicable(&mut self, how: &str, table: TableId, field: u16, keys: u64) {
+        let thd = &mut *self.r.thd;
+        if !self.r.lex.is_explain && thd.variables.option_bits & OPTION_SAFE_UPDATES == 0 {
+            return;
+        }
+        let share = &self.r.tables[table].share;
+        let name = &share.fields[field as usize].field_name;
+        for (_, key) in share.keys.iter().enumerate().filter(|(i, _)| keys >> i & 1 != 0) {
+            let args = [how.into(), (&key.name).into(), name.into()];
+            thd.push_warning(Severity::Warning, ER_WARN_INDEX_NOT_APPLICABLE, &args);
+        }
     }
 
     /// `add_key_field`
@@ -145,13 +165,14 @@ impl Optimizer<'_, '_> {
                         values: values.to_vec(),
                     });
                 }
-                if !eq_func || !self.comparable_in_index(column, values[0]) {
+                if !eq_func {
                     return;
                 }
-                if field.cmp_type() == ItemResult::String
-                    && field.field_type().is_string()
-                    && self.compare_collation(cond).is_some_and(|cs| cs != field.charset)
+                let is_text = field.cmp_type() == ItemResult::String && field.field_type().is_string();
+                if !self.comparable_in_index(column, values[0])
+                    || is_text && self.compare_collation(cond).is_some_and(|cs| cs != field.charset)
                 {
+                    self.warn_index_not_applicable("ref", pos.0, pos.1, possible);
                     return;
                 }
             }

@@ -2119,3 +2119,16 @@
 1: SELECT COUNT(DISTINCT w) FROM hj3	('2')
 1: SET @café = 1	OK 0 0 0 ''
 1: SELECT @CAFE	('1')
+== an index is not read in the order of another collation
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: DROP TABLE IF EXISTS art	OK 0 0 1 ''
+1: CREATE TABLE art (id INT PRIMARY KEY, name VARCHAR(50), KEY (name)) CHARSET=latin1	OK 0 0 0 ''
+1: INSERT INTO art VALUES (1,'café'),(2,'cafes'),(3,'über'),(4,'uber'),(5,'zoo')	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: SET @q = 'café%'	OK 0 0 0 ''
+1: SELECT id FROM art WHERE name LIKE @q ORDER BY id	('1')('2')
+1: SELECT id FROM art WHERE name BETWEEN 'über' COLLATE utf8mb4_general_ci AND 'uberz' ORDER BY id	('3')('4')
+1: SELECT id FROM art WHERE name IN ('über' COLLATE utf8mb4_general_ci, 'q') ORDER BY id	('3')('4')
+1: EXPLAIN SELECT id FROM art WHERE name IN ('u' COLLATE utf8mb4_general_ci, 'q')	('-> Filter: (art.`name` in (<cache>(('u' collate utf8mb4_general_ci)),'q'))  (cost=0.75 rows=2)\n    -> Covering index scan on art using name  (cost=0.75 rows=5)\n')
+1: SHOW WARNINGS	('Warning','1739','Cannot use range access on index 'name' due to type or collation conversion on field 'name'')
+1: EXPLAIN SELECT id FROM art WHERE name = 5	('-> Filter: (art.`name` = 5)  (cost=0.75 rows=1)\n    -> Covering index scan on art using name  (cost=0.75 rows=5)\n')
+1: SHOW WARNINGS	('Warning','1739','Cannot use ref access on index 'name' due to type or collation conversion on field 'name'')('Warning','1739','Cannot use range access on index 'name' due to type or collation conversion on field 'name'')
