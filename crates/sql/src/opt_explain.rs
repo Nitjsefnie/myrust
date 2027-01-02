@@ -33,6 +33,16 @@ pub struct Format {
     pub into: Option<Box<[u8]>>,
 }
 
+impl Format {
+    fn is_iterator_based(&self, thd: &Thd) -> bool {
+        match self.kind {
+            ExplainFormatType::Traditional => false,
+            ExplainFormatType::Tree => true,
+            ExplainFormatType::Json => thd.variables.explain_json_format_version == 2,
+        }
+    }
+}
+
 /// Runs the optimizer for the statement in it, but not the statement.
 pub struct SqlCmdExplain {
     pub cmd: Box<dyn SqlCmdDml>,
@@ -46,6 +56,7 @@ impl SqlCmdDml for SqlCmdExplain {
 
     fn prepare_inner(&mut self, r: &mut Resolver) -> Result<(), Reported> {
         r.lex.is_explain = true;
+        r.lex.explains_iterators = self.format.is_iterator_based(r.thd);
         r.check_secondary_engine()?;
         self.cmd.prepare_inner(r)?;
         match r.lex.only_in_secondary_engine {
@@ -55,12 +66,7 @@ impl SqlCmdDml for SqlCmdExplain {
     }
 
     fn execute_inner(&mut self, r: &mut Resolver, protocol: &mut Protocol) -> Result<(), Reported> {
-        let json_version = r.thd.variables.explain_json_format_version;
-        let iterator_based = match self.format.kind {
-            ExplainFormatType::Traditional => false,
-            ExplainFormatType::Tree => true,
-            ExplainFormatType::Json => json_version == 2,
-        };
+        let iterator_based = self.format.is_iterator_based(r.thd);
         if self.format.is_analyze && !iterator_based {
             return Err(match self.format.kind {
                 ExplainFormatType::Json => r

@@ -756,6 +756,8 @@ pub struct Lex {
     pub derived_tables_processing: bool,
     pub ignore: bool,
     pub is_explain: bool,
+    /// `explain_format->is_iterator_based`
+    pub explains_iterators: bool,
     pub is_explain_analyze: bool,
     /// Of its hint, in milliseconds
     pub max_execution_time: Option<u64>,
@@ -928,7 +930,8 @@ indexed! {
 impl Lex {
     /// The text of the statement is kept or shown.
     pub fn need_correct_ident(&self) -> bool {
-        self.is_view_context_analysis()
+        self.explains_iterators
+            || self.is_view_context_analysis()
             || matches!(
                 self.sql_command,
                 Sqlcom::CreateView | Sqlcom::ShowCreate | Sqlcom::ShowTables

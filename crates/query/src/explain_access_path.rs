@@ -198,9 +198,10 @@ impl<'a> ExplainPaths<'a> {
         if t.is_base_table() && !t.db.is_empty() {
             obj.add(*b"schema_name", string(&text(&t.db)));
         }
-        // The table of a materialized IN has no place in a list of tables.
-        let is_hash_engine = t.internal_tmp_table && t.derived.is_some();
-        if is_hash_engine || open.read_set.is_empty() && open.write_set.is_empty() {
+        // The table of a materialized IN has no place in a list of tables, nor has one that only holds rows between two steps.
+        let is_between_steps = t.table_name.is_empty() && t.set_operation.is_none();
+        let is_unlisted = t.internal_tmp_table && (t.derived.is_some() || is_between_steps);
+        if is_unlisted || open.read_set.is_empty() && open.write_set.is_empty() {
             return;
         }
         let used = |&i: &u16| open.read_set.is_set(i.into()) || open.write_set.is_set(i.into());
