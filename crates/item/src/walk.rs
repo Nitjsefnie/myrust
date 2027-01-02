@@ -150,25 +150,35 @@ impl Items {
 
     /// `Item::eq`: whether they always have the same value, as far as it can be told from their text.
     pub fn eq(&self, a: ItemId, b: ItemId) -> bool {
+        a == b || self.eq_in(a, self, b, None)
+    }
+
+    /// The same for an expression of a generated column, whose items are its table's own; `table` is what that is called here.
+    pub fn eq_in(&self, a: ItemId, other: &Items, b: ItemId, table: Option<TableId>) -> bool {
         use ItemKind::*;
-        if a == b {
+        if table.is_none() && a == b {
             return true;
         }
-        let (x, y) = (&self[a], &self[b]);
+        let (x, y) = (&self[a], &other[b]);
+        let same = |a, b| self.eq_in(a, other, b, table);
         let collation = x.base.collation.collation;
-        let all_equal =
-            |s: &[ItemId], t: &[ItemId]| s.len() == t.len() && s.iter().zip(t).all(|(&a, &b)| self.are_equal(a, b));
+        let all_equal = |s: &[ItemId], t: &[ItemId]| {
+            let equal = |(&a, &b): (&ItemId, &ItemId)| same(self.unwrap_for_eq(a), other.unwrap_for_eq(b));
+            s.len() == t.len() && s.iter().zip(t).all(equal)
+        };
         match (&x.kind, &y.kind) {
             (Ref(r), Ref(s)) if matches!(r.kind, RefKind::View { .. }) => {
-                matches!(s.kind, RefKind::View { .. }) && self.real_item(a) == self.real_item(b)
+                matches!(s.kind, RefKind::View { .. }) && self.real_item(a) == other.real_item(b)
             }
             (Ref(r), _) => {
                 let target = r.target.filter(|_| !matches!(r.kind, RefKind::View { .. }));
-                target.is_some_and(|slot| self.eq(self.slot(slot), self.real_item(b)))
+                target.is_some_and(|slot| same(self.slot(slot), other.real_item(b)))
             }
-            (Field(_), Ref(_)) => self.eq(a, self.real_item(b)),
+            (Field(_), Ref(_)) => same(a, other.real_item(b)),
             (Field(f), Field(g)) if x.base.fixed && y.base.fixed => {
-                f.table == g.table && f.field_index == g.field_index && collation == y.base.collation.collation
+                f.table == table.or(g.table)
+                    && f.field_index == g.field_index
+                    && collation == y.base.collation.collation
             }
             (Field(f), Field(g)) => {
                 let cs = strings::my_charset_utf8mb3_general_ci;
@@ -205,16 +215,16 @@ impl Items {
             (Func(f), Func(g))
                 if (f.imp.functype(), g.imp.functype()) == (Functype::JsonExtract, Functype::JsonExtract) =>
             {
-                let same = |&(&a, &b): &(&ItemId, &ItemId)| match (&self[a].kind, &self[b].kind) {
+                let equal = |(&a, &b): (&ItemId, &ItemId)| match (&self[a].kind, &other[b].kind) {
                     (Literal(s), Literal(t)) => match (&s.value, &t.value) {
                         (CachedValue::String(v), CachedValue::String(w)) => {
                             v.charset().csname == w.charset().csname && strings::stringcmp(v, w).is_eq()
                         }
-                        _ => self.eq(a, b),
+                        _ => same(a, b),
                     },
-                    _ => self.eq(a, b),
+                    _ => same(a, b),
                 };
-                f.args.len() == g.args.len() && f.args.iter().zip(&g.args).all(|pair| same(&pair))
+                f.args.len() == g.args.len() && f.args.iter().zip(&g.args).all(equal)
             }
             (Func(f), Func(g)) => {
                 f.imp.functype() == g.imp.functype()
@@ -231,7 +241,7 @@ impl Items {
                     && all_equal(&s.args, &t.args)
             }
             (Param(_), _) | (Cache(_), _) | (_, Param(_)) | (_, Cache(_)) => false,
-            (DefaultValue(Some(s)), DefaultValue(Some(t))) | (InsertValue(s), InsertValue(t)) => self.eq(*s, *t),
+            (DefaultValue(Some(s)), DefaultValue(Some(t))) | (InsertValue(s), InsertValue(t)) => same(*s, *t),
             (
                 TriggerField { new_row, name, .. },
                 TriggerField {

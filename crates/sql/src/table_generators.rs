@@ -340,6 +340,11 @@ impl ValueGenerators for Expressions {
         })
     }
 
+    fn expression(&self, column: u16) -> Option<(&dyn std::any::Any, u32)> {
+        let item = self.generated.iter().find(|g| g.0 == column)?.1;
+        Some((&self.items, item.0))
+    }
+
     fn store_default(&mut self, thd: &mut Thd, row: &mut Record, column: u16) -> Result<(), Reported> {
         let default = self.defaults.iter().find(|d| d.0 == column);
         let &(column, item) = default.expect("the column has such a default");

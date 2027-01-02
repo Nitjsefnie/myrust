@@ -756,6 +756,7 @@ pub struct Lex {
     pub is_explain_analyze: bool,
     /// Of its hint, in milliseconds
     pub max_execution_time: Option<u64>,
+    pub expressions_of_gc_items: HashMap<ItemId, ItemId>,
     /// What EXPLAIN prints for columns of constant tables.
     pub const_values: HashMap<(TableId, u16), Option<Vec<u8>>>,
     pub safe_to_cache_query: bool,

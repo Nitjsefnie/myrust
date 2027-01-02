@@ -314,6 +314,7 @@ impl Lex {
         for (i, order) in list.iter().enumerate() {
             p.text(if i > 0 { "," } else { "" });
             let item = p.items.slot(order.item);
+            let item = *self.expressions_of_gc_items.get(&item).unwrap_or(&item);
             if p.has(QT_NORMALIZED_FORMAT) {
                 p.text("?");
             } else if let Some(alias) = &order.used_alias {

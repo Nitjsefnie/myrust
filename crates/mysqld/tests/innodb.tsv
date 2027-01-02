@@ -2925,3 +2925,22 @@
 1: DROP TEMPORARY TABLE shadowed	OK 0 0 0 ''
 1: SHOW COLUMNS FROM shadowed	('z','int','YES','',NULL,'')
 1: DROP TABLE shadowed	OK 0 0 0 ''
+== an index on an expression is read where the expression stands
+1: CREATE TABLE by_expr (id INT PRIMARY KEY, email VARCHAR(30), `a b` INT, c INT, doc JSON, typ VARCHAR(9) AS (doc->>'$.type'), KEY low ((LOWER(email))), KEY e ((`a b` + c)), KEY (typ))	OK 0 0 0 ''
+1: INSERT INTO by_expr (id, email, `a b`, c, doc) VALUES (1, 'A@x', 1, 2, '{"type": "u"}'), (2, 'B@x', 3, 4, '{"type": "v"}'), (3, 'C@x', 5, 2, '{"type": "u"}'), (4, NULL, 9, 9, NULL), (5, 'E@x', 0, 1, '{"type": "w"}'), (6, 'f@x', 2, 2, '{}')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE by_expr	('innodb_s.by_expr','analyze','status','OK')
+1: EXPLAIN FORMAT=TREE SELECT id FROM by_expr WHERE LOWER(email) = 'b@x'	('-> Index lookup on by_expr using low (lower(email) = 'b@x')  (cost=0.35 rows=1)\n')
+1: SELECT id FROM by_expr WHERE LOWER(email) = 'b@x'	('2')
+1: EXPLAIN FORMAT=TREE SELECT id FROM by_expr WHERE LOWER(email) = 'b@x' COLLATE utf8mb4_bin	('-> Filter: (lower(email) = <cache>(('b@x' collate utf8mb4_bin)))  (cost=0.71 rows=1)\n    -> Index range scan on by_expr using low over (lower(`email`) = 'b@x')  (cost=0.71 rows=1)\n')
+1: EXPLAIN FORMAT=TREE SELECT id FROM by_expr WHERE `a b` + c IN (7, 18)	('-> Filter: ((`a b` + c) in (7,18))  (cost=1.86 rows=3)\n    -> Index range scan on by_expr using e over ((`a b` + `c`) = 7) OR ((`a b` + `c`) = 18)  (cost=1.86 rows=3)\n')
+1: SELECT id FROM by_expr WHERE `a b` + c IN (7, 18)	('2')('3')('4')
+1: EXPLAIN FORMAT=TREE SELECT id FROM by_expr WHERE doc->>'$.type' = 'u'	('-> Index lookup on by_expr using typ (typ = 'u')  (cost=0.7 rows=2)\n')
+1: SELECT id FROM by_expr WHERE doc->'$.type' = 'u'	('1')('3')
+1: EXPLAIN FORMAT=TREE SELECT id, LOWER(email) FROM by_expr ORDER BY LOWER(email) LIMIT 2	('-> Limit: 2 row(s)  (cost=0.85 rows=2)\n    -> Sort: LOWER(email), limit input to 2 row(s) per chunk  (cost=0.85 rows=6)\n        -> Table scan on by_expr  (cost=0.85 rows=6)\n')
+1: SELECT id, LOWER(email) FROM by_expr ORDER BY LOWER(email) LIMIT 2	('4',NULL)('1','a@x')
+1: SELECT doc->>'$.type' t, COUNT(*), SUM(id) FROM by_expr GROUP BY doc->>'$.type'	(NULL,'2','10')('u','2','4')('v','1','2')('w','1','5')
+1: SELECT `a b` + c x, GROUP_CONCAT(id ORDER BY id) FROM by_expr GROUP BY `a b` + c ORDER BY `a b` + c DESC	('18','4')('7','2,3')('4','6')('3','1')('1','5')
+1: UPDATE by_expr SET email = 'B2@x' WHERE LOWER(email) = 'b@x'	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: DELETE FROM by_expr ORDER BY `a b` + c DESC LIMIT 1	OK 1 0 0 ''
+1: SELECT id, email FROM by_expr ORDER BY `a b` + c	('5','E@x')('1','A@x')('6','f@x')('2','B2@x')('3','C@x')
+1: DROP TABLE by_expr	OK 0 0 0 ''

@@ -77,7 +77,7 @@ impl Optimizer<'_, '_> {
     }
 
     /// Resolves an item again after an argument was replaced: `set_cmp_func`, `update_used_tables`.
-    fn refix(&mut self, id: ItemId) -> Result<(), Reported> {
+    pub(crate) fn refix(&mut self, id: ItemId) -> Result<(), Reported> {
         self.r.items[id].base.fixed = false;
         let mut same = id;
         self.r.fix_fields(&mut same)

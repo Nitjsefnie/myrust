@@ -240,6 +240,9 @@ pub trait ValueGenerators: Send {
         virtual_only: bool,
     ) -> Result<(), Reported>;
 
+    /// `gcol_info->expr_item`: the items (`item::Items`), and the number of the generated column's in them.
+    fn expression(&self, column: u16) -> Option<(&dyn std::any::Any, u32)>;
+
     /// The value of the expression that is the column's default.
     fn store_default(&mut self, thd: &mut Thd, row: &mut Record, column: u16) -> Result<(), Reported>;
 

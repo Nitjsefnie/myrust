@@ -209,6 +209,23 @@ impl<'a> ExplainPaths<'a> {
         obj.add(*b"used_columns", JsonDom::Array(columns));
     }
 
+    /// The column of a lookup; an expression is printed like those of the query.
+    fn lookup_column(&self, table: TableId, part: &KeyPart) -> String {
+        let field = &self.tables[table].share.fields[part.field_index as usize];
+        let hidden = field
+            .gcol_info
+            .as_ref()
+            .filter(|_| field.is_field_for_functional_index());
+        let Some(gcol) = hidden else {
+            return self.column(table, part);
+        };
+        let mut out = Vec::new();
+        let mut p = Printer::new(self.items, self.thd, &mut out, QT_ORDINARY);
+        p.quote_only_if_needed = true;
+        p.generator(&gcol.expr);
+        text(&out)
+    }
+
     /// `RefToString`
     fn lookup_text(&self, table: TableId, lookup: &IndexLookup, or_null: bool) -> String {
         let key = &self.tables[table].share.keys[lookup.key.expect("it looks a key up") as usize];
@@ -221,7 +238,11 @@ impl<'a> ExplainPaths<'a> {
         for (part, &item) in key.key_part.iter().zip(&lookup.items) {
             let is_null = or_null && lookup.null_ref_key == Some(offset);
             let or_null = if is_null { " or NULL" } else { "" };
-            parts.push(format!("{} = {}{or_null}", self.column(table, part), self.item(item)));
+            parts.push(format!(
+                "{} = {}{or_null}",
+                self.lookup_column(table, part),
+                self.item(item)
+            ));
             offset += u32::from(part.store_length);
         }
         parts.join(", ")
@@ -868,7 +889,8 @@ impl<'a> ExplainPaths<'a> {
                         b.olap == OlapType::Rollup && filesort.tables.iter().any(|t| b.leaf_tables.contains(t))
                     });
                 let field = |f: &SortField| {
-                    let item = &self.items[f.item];
+                    let id = *self.lex.expressions_of_gc_items.get(&f.item).unwrap_or(&f.item);
+                    let item = &self.items[id];
                     let mut name = match &item.base.item_name.name {
                         Some(name)
                             if of_rollup
@@ -877,7 +899,7 @@ impl<'a> ExplainPaths<'a> {
                         {
                             text(name)
                         }
-                        _ => self.item(f.item),
+                        _ => self.item(id),
                     };
                     if f.reverse {
                         name += " DESC";

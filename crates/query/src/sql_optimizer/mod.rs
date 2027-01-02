@@ -9,6 +9,7 @@ mod keyuse;
 mod order;
 mod semijoin;
 mod sql_const_folding;
+mod substitute_gc;
 
 pub use conditions::CondResult;
 pub(crate) use join_plan::find_shortest_key;
@@ -477,6 +478,13 @@ impl Optimizer<'_, '_> {
             }
         }
         self.j.sort_by_table = self.get_sort_by_table();
+        if self.substitute_gc(self.j.where_cond)? {
+            // There are more fields now.
+            let fields = self.j.fields.clone();
+            let mut param = std::mem::take(&mut self.j.tmp_table_param);
+            self.count_field_types(&mut param, &fields, false);
+            self.j.tmp_table_param = param;
+        }
         self.make_join_plan()?;
         if let Some(cause) = self.j.zero_result_cause {
             return Ok(self.zero_rows(cause));

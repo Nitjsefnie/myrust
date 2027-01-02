@@ -194,6 +194,7 @@ impl Optimizer<'_, '_> {
         if pruned.is_some_and(|p| p.read_partitions.iter().next().is_none()) {
             return Ok(nothing("No matching rows after partition pruning"));
         }
+        self.substitute_gc(cond)?;
         if is_delete && !using_limit && !self.r.lex[self.block].m_empty_query {
             let holds = match cond {
                 None => true,

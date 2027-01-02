@@ -40,6 +40,26 @@ pub struct Printer<'a> {
     pub services: Option<&'a dyn ExprServices>,
 }
 
+/// What `String::print` has put a backslash before.
+fn unescaped(text: &[u8]) -> Vec<u8> {
+    let mut bytes = text.iter();
+    let mut out = Vec::with_capacity(text.len());
+    while let Some(&c) = bytes.next() {
+        out.push(match c {
+            b'\\' => match bytes.next() {
+                Some(b'0') => 0,
+                Some(b'n') => b'\n',
+                Some(b'r') => b'\r',
+                Some(b'Z') => 0x1a,
+                Some(&other) => other,
+                None => c,
+            },
+            _ => c,
+        });
+    }
+    out
+}
+
 impl<'a> Printer<'a> {
     pub fn new(items: &'a Items, thd: &'a Thd, out: &'a mut Vec<u8>, query_type: u32) -> Printer<'a> {
         let ansi = thd.variables.sql_mode & session::MODE_ANSI_QUOTES != 0;
@@ -101,6 +121,41 @@ impl<'a> Printer<'a> {
         self.out.push(quote);
     }
 
+    /// The expression of a generated column, whose text has all names in backticks.
+    pub fn generator(&mut self, mut text: &[u8]) {
+        while let Some(at) = text.iter().position(|c| matches!(c, b'`' | b'\'')) {
+            let quote = text[at];
+            self.bytes(&text[..at]);
+            text = &text[at + 1..];
+            let (mut inside, mut end) = (Vec::new(), 0);
+            while end < text.len() && (text[end] != quote || text.get(end + 1) == Some(&quote)) {
+                // The second of two stands for both in a name; a literal stays as it is.
+                let escaped = text[end] == quote || quote == b'\'' && text[end] == b'\\';
+                if escaped && quote == b'\'' {
+                    inside.push(text[end]);
+                }
+                end += usize::from(escaped);
+                inside.extend(text.get(end));
+                end += 1;
+            }
+            text = text.get(end + 1..).unwrap_or_default();
+            if quote == b'`' {
+                self.identifier(&inside);
+                continue;
+            }
+            self.out.push(quote);
+            if self.has(QT_TO_SYSTEM_CHARSET) {
+                // As `string` writes a literal with an introducer.
+                let text = session::sql_time::ErrConvString::from_bytes(&unescaped(&inside), my_charset_bin);
+                self.bytes(text.as_bytes());
+            } else {
+                self.bytes(&inside);
+            }
+            self.out.push(quote);
+        }
+        self.bytes(text);
+    }
+
     /// `Item_ident::print`
     fn ident(&mut self, ident: &ItemIdent, item_name: &ItemName) {
         let field = ident.orig_field_name.as_deref().unwrap_or(&ident.field_name);
@@ -133,7 +188,7 @@ impl<'a> Printer<'a> {
             ItemKind::Field(f) => {
                 if let Some(field) = items.field_of(id).filter(|f| f.is_field_for_functional_index()) {
                     let gcol = field.gcol_info.as_ref().expect("such a column is generated");
-                    return self.out.extend_from_slice(&gcol.expr);
+                    return self.generator(&gcol.expr);
                 }
                 let constant = !self.has(QT_NO_DATA_EXPANSION)
                     && self
