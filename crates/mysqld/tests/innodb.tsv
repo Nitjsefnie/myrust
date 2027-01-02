@@ -4402,3 +4402,26 @@
 1: select count(*) from t x straight_join u y where y.a > x.c	('64')
 1: select no_index_used, no_good_index_used, select_scan, select_full_join, select_range_check from performance_schema.events_statements_history where thread_id = ps_current_thread_id() order by event_id desc limit 1	('1','1','1','0','1')
 1: drop table t, u	OK 0 0 0 ''
+== the warning of GROUP_CONCAT names the row by its place in the whole query
+1: drop table if exists t, u	OK 0 0 2 ''
+1: create table t (a int, b varchar(20))	OK 0 0 0 ''
+1: insert into t values (1,'aaaaaaaa'),(1,'bbbbbbb'),(1,'ccc'),(2,'ddd'),(2,'eeeeeeeeeeee'),(3,'f'),(3,'gggggggggggg')	OK 7 0 0 'Records: 7  Duplicates: 0  Warnings: 0'
+1: set group_concat_max_len=10	OK 0 0 0 ''
+1: select a, group_concat(b) from t group by a	('1','aaaaaaaa,b')('2','ddd,eeeeee')('3','f,gggggggg')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')
+1: select a, group_concat(b order by b desc) from t group by a	('1','ccc,bbbbbb')('2','eeeeeeeeee')('3','gggggggggg')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 3 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')
+1: select a, group_concat(distinct b) from t group by a	('1','aaaaaaaa,b')('2','ddd,eeeeee')('3','f,gggggggg')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')
+1: select a, group_concat(b) from t group by a with rollup	('1','aaaaaaaa,b')('2','ddd,eeeeee')('3','f,gggggggg')(NULL,'aaaaaaaa,b')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')
+1: select a, (select group_concat(b) from t x where x.a = t.a) from t	('1','aaaaaaaa,b')('1','aaaaaaaa,b')('1','aaaaaaaa,b')('2','ddd,eeeeee')('2','ddd,eeeeee')('3','f,gggggggg')('3','f,gggggggg')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')('Warning','1260','Row 8 was cut by GROUP_CONCAT()')('Warning','1260','Row 10 was cut by GROUP_CONCAT()')('Warning','1260','Row 12 was cut by GROUP_CONCAT()')('Warning','1260','Row 14 was cut by GROUP_CONCAT()')
+1: select a, group_concat(b), group_concat(b separator '--------') from t group by a	('1','aaaaaaaa,b','aaaaaaaa--')('2','ddd,eeeeee','ddd-------')('3','f,gggggggg','f--------g')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')
+1: prepare p from 'select a, group_concat(b) from t group by a'	OK 0 0 0 'Statement prepared'
+1: execute p	('1','aaaaaaaa,b')('2','ddd,eeeeee')('3','f,gggggggg')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')
+1: execute p	('1','aaaaaaaa,b')('2','ddd,eeeeee')('3','f,gggggggg')
+1: show warnings	('Warning','1260','Row 2 was cut by GROUP_CONCAT()')('Warning','1260','Row 4 was cut by GROUP_CONCAT()')('Warning','1260','Row 6 was cut by GROUP_CONCAT()')
+1: drop table t	OK 0 0 0 ''

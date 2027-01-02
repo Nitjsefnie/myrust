@@ -1119,6 +1119,7 @@ pub struct ItemFuncGroupConcat {
     result: RefCell<Option<SqlString>>,
     seen: RefCell<HashSet<Box<[u8]>>>,
     rows: RefCell<Vec<ConcatRow>>,
+    /// Of all groups of the statement: the warning names a row by it.
     row_count: Cell<u32>,
     /// `warning_for_row`: it has been cut; the rest of the group is left out.
     is_cut: Cell<bool>,
@@ -1279,6 +1280,7 @@ impl SumImpl for ItemFuncGroupConcat {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         me.nullable = true;
+        self.row_count.set(0);
         cx.param_type_is_default(args, FieldType::Varchar)?;
         me.collation = cx.agg_for_string_result("group_concat", &mut args[..self.fields])?;
         let cs = me.collation.collation;
@@ -1319,7 +1321,6 @@ impl SumImpl for ItemFuncGroupConcat {
         self.seen.borrow_mut().clear();
         self.rows.borrow_mut().clear();
         self.is_cut.set(false);
-        self.row_count.set(0);
     }
     fn add(&self, cx: &mut EvalContext, me: &ItemBase, sum: &ItemSum) -> Result<(), Reported> {
         let items = cx.items;
