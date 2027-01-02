@@ -38,7 +38,12 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 }
 
 /// Stores a value of the type of the result, or NULL.
-fn store_value(cx: &mut EvalContext, me: &ItemBase, column: ItemId, value: &CachedValue) -> Result<(), Reported> {
+pub(super) fn store_value(
+    cx: &mut EvalContext,
+    me: &ItemBase,
+    column: ItemId,
+    value: &CachedValue,
+) -> Result<(), Reported> {
     let (field, thd, row) = place(cx, column);
     if matches!(value, CachedValue::Null) {
         field.set_null(thd, row);

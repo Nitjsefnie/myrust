@@ -205,7 +205,7 @@ fn new_sum(class: SumClass, distinct: bool) -> Option<Box<dyn SumImpl>> {
         SumClass::VarianceSamp => Box::new(ItemSumVariance::new(false, true)),
         SumClass::JsonArray(_) => Box::new(ItemSumJson::new(false)),
         SumClass::JsonObject => Box::new(ItemSumJson::new(true)),
-        SumClass::Collect => return None,
+        SumClass::Collect => Box::new(ItemSumCollect::new(distinct)),
     })
 }
 
@@ -778,7 +778,11 @@ impl Resolver<'_> {
                 window,
             } => {
                 // MIN and MAX leave DISTINCT out.
-                let distinct = distinct && matches!(class, SumClass::Count | SumClass::Sum | SumClass::Avg);
+                let keeps = matches!(
+                    class,
+                    SumClass::Count | SumClass::Sum | SumClass::Avg | SumClass::Collect
+                );
+                let distinct = distinct && keeps;
                 if class == SumClass::JsonArray(JsonConstructorNullClause::AbsentOnNull) {
                     return Err(self.not_supported("JSON constructor null clause ABSENT ON NULL in JSON_ARRAYAGG"));
                 }

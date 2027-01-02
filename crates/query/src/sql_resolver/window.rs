@@ -347,7 +347,7 @@ impl Resolver<'_> {
             match own.map(|f| f.kind) {
                 None | Some(FirstLastValue { .. } | NthValue { .. }) => {
                     needs_buffering |= !up_to_current;
-                    if distinct {
+                    if distinct && sum.functype != Sumfunctype::GeometryAggregate {
                         return Err(self.not_supported("<window function>(DISTINCT ..)"));
                     }
                     if own.is_some_and(|f| f.kind == (NthValue { from_last: true })) {

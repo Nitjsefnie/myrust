@@ -29,8 +29,22 @@ fn ring_of(line: Ring, number: usize, from: GeometryType) -> Result<Ring, CastEr
 }
 
 impl Geometry {
+    /// `narrowest_multigeometry`: points, lines or polygons alone are no collection of any geometries.
+    pub fn narrowest(parts: Vec<Geometry>) -> Geometry {
+        let kind = parts.first().map(Geometry::geometry_type);
+        let to = match kind {
+            Some(GeometryType::Point) => GeometryType::Multipoint,
+            Some(GeometryType::Linestring) => GeometryType::Multilinestring,
+            Some(GeometryType::Polygon) => GeometryType::Multipolygon,
+            _ => GeometryType::Geometrycollection,
+        };
+        let all_same = parts.iter().all(|part| Some(part.geometry_type()) == kind);
+        let to = if all_same { to } else { GeometryType::Geometrycollection };
+        Geometry::Collection(parts).cast(to).expect("its parts are of the type")
+    }
+
     /// The parts of a collection of any type; `self` if it is none.
-    fn into_parts(self) -> Vec<Geometry> {
+    pub fn into_parts(self) -> Vec<Geometry> {
         match self {
             Geometry::Multipoint(points) => points.into_iter().map(Geometry::Point).collect(),
             Geometry::Multilinestring(lines) => lines.into_iter().map(Geometry::Linestring).collect(),

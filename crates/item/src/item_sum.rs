@@ -23,7 +23,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use strings::{CharsetInfo, my_charset_bin};
 
+mod collect;
 mod field;
+pub use collect::ItemSumCollect;
 pub use field::{ItemAggrField, SumField};
 
 /// What an aggregate or window function does: `Item_sum_…`. `me` is its base, `sum` the item with its arguments.
