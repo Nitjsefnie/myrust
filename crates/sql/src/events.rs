@@ -13,7 +13,9 @@ use crate::sql_parse::Command;
 use crate::sql_show_program::{ShownColumn, show_row};
 use crate::statement_log;
 use crate::table::check_and_convert_db_name;
+use crate::transaction;
 use auth::{CheckDb, check_access, check_valid_definer};
+use binlog::session_log::{self, DdlEvent};
 use dd::{DictionaryClient, EnumEventStatus, EnumIntervalField, EnumOnCompletion, Event, Kind, Schema};
 use errors::*;
 use item::item_timefunc::{INTERVAL_NAMES, get_interval_value};
@@ -26,7 +28,7 @@ use session::auth_acls::EVENT_ACL;
 use session::charset::CollationId;
 use session::security_ctx::AuthId;
 use session::set_var::{SetVar, VarType};
-use session::{GLOBAL, Reported, SQL_MODE_NAMES, Severity, Sqlcom, Thd};
+use session::{GLOBAL, Reported, SQL_MODE_NAMES, Severity, Sqlcom, Thd, next_query_id};
 use std::sync::Arc;
 use strings::{SqlString, my_charset_utf8mb3_general_ci as system_charset_info};
 
@@ -530,7 +532,7 @@ pub fn drop_event(thd: &mut Thd, if_exists: bool, name: &SpName) -> Result<(), R
 }
 
 /// `Events::drop_event`
-pub fn drop_named_event(thd: &mut Thd, db: &str, name: &str, if_exists: bool) -> Result<(), Reported> {
+fn drop_named_event(thd: &mut Thd, db: &str, name: &str, if_exists: bool) -> Result<(), Reported> {
     lock_event(thd, db, name)?;
     match DictionaryClient::acquire_event(thd, db, name)? {
         Some(event) => {
@@ -545,6 +547,41 @@ pub fn drop_named_event(thd: &mut Thd, db: &str, name: &str, if_exists: bool) ->
     }
     EVENT_QUEUE.drop_event(db, name);
     Ok(())
+}
+
+/// `construct_drop_event_sql`
+fn drop_statement(thd: &Thd, db: &str, name: &str) -> Vec<u8> {
+    let mut out = b"DROP EVENT IF EXISTS".to_vec();
+    let items = Items::default();
+    let mut p = Printer::new(&items, thd, &mut out, 0);
+    p.identifier(db.as_bytes());
+    p.text(".");
+    p.identifier(name.as_bytes());
+    out
+}
+
+/// The event has ended: its drop is a statement and a transaction of its own in the log. `has_xid`: the log tells the dictionary's transaction, which
+/// the scheduler's own thread does not do, since it runs no statement (`is_sql_command_atomic_ddl`).
+pub fn drop_ended_event(thd: &mut Thd, db: &str, name: &str, has_xid: bool) -> Result<(), Reported> {
+    let query = drop_statement(thd, db, name);
+    // An error of the event does not keep it.
+    thd.da().reset_status();
+    transaction::trans_commit_implicit(thd)?;
+    thd.query_id = next_query_id();
+    thd.sql_command = Sqlcom::DropEvent;
+    let read_only = std::mem::take(&mut thd.tx_read_only);
+    let event = DdlEvent {
+        atomic: has_xid,
+        ..DdlEvent::default()
+    };
+    let result = drop_named_event(thd, db, name, false).and_then(|()| {
+        session_log::add_to_accessed_dbs(thd, db.as_bytes());
+        session_log::write_ddl(thd, &query, &event, 0)
+    });
+    let result = transaction::statement_ends(thd, result);
+    let result = transaction::after_statement(thd, true, result);
+    thd.tx_read_only = read_only;
+    result
 }
 
 /// `reconstruct_interval_expression`: the interval as it was given.

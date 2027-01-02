@@ -3,7 +3,7 @@
 
 //! The events that will run, and when each is next.
 
-use crate::events::{drop_named_event, interval_type, lock_event, query_start_in_secs};
+use crate::events::{drop_ended_event, interval_type, lock_event, query_start_in_secs};
 use crate::mdl::MdlContext;
 use dd::{DictionaryClient, EnumEventStatus, EnumOnCompletion, Event};
 use error_log::{INFORMATION_LEVEL, log_err};
@@ -205,7 +205,7 @@ impl EventQueue {
             e.status == EnumEventStatus::Enabled
         });
         for (db, name) in ended {
-            let _ = drop_named_event(thd, &db, &name, true);
+            let _ = drop_ended_event(thd, &db, &name, false);
         }
         MdlContext::release_transactional_locks(thd);
     }

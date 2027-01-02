@@ -5,7 +5,7 @@
 
 use crate::Sql;
 use crate::event_queue::{EVENT_QUEUE, EventQueueElement};
-use crate::events::{drop_named_event, event_program, load_named_event};
+use crate::events::{drop_ended_event, event_program, load_named_event};
 use crate::mdl::MdlContext;
 use crate::sp::protocol_of_nobody;
 use crate::sp_rcontext::SpRcontext;
@@ -146,8 +146,7 @@ fn run_event(thd: &mut Thd, element: &EventQueueElement) {
     let mut done = execute(thd, &event, &definer);
     if element.dropped && !thd.is_fatal_error {
         log_err!(INFORMATION_LEVEL, ER_EVENT_DROPPING, db.as_str(), name.as_str());
-        done = drop_named_event(thd, db, name, true);
-        MdlContext::release_transactional_locks(thd);
+        done = drop_ended_event(thd, db, name, true);
     }
     print_warnings(thd, &format!("Event Scheduler: [{definer}][{db}.{name}] "));
     if done.is_err() {
