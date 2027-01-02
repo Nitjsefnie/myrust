@@ -267,6 +267,10 @@ fn unsafe_by_statement<'a>(
 /// `decide_logging_format`, when the tables are locked
 pub fn decide_logging_format(r: &mut Resolver, prelocked: &mut Prelocked) -> Result<(), Reported> {
     warn_of_non_composable_engines(r);
+    // The statement around a program has decided for the tables of both.
+    if r.thd.in_sub_stmt != 0 {
+        return Ok(());
+    }
     let format = r.thd.variables.binlog_format;
     if !session_log::logs(r.thd) || format == BINLOG_FORMAT_STMT && !db_ok(r.thd.db().map(|db| &db[..])) {
         return Ok(());
