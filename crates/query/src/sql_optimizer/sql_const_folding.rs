@@ -4,6 +4,7 @@
 //! Comparisons of a column with a constant: the constant becomes one of the column's type, and where it lies outside the type's
 //! range the comparison is always true or false.
 
+use super::Conditions;
 use super::{CondResult, Optimizer};
 use handler::{DECIMAL_NOT_SPECIFIED, Field, FieldKind, FieldType, ItemResult};
 use item::item_cmpfunc::{ItemFuncComparison, ItemFuncIf, ItemFuncIsnull, ItemMultiEq};

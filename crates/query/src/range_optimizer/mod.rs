@@ -4,6 +4,7 @@
 
 //! The range optimizer: which rows of a table its keys leave to be read, and what that costs.
 
+mod context;
 mod group_index_skip_scan_plan;
 mod index_merge_plan;
 mod index_skip_scan_plan;
@@ -11,6 +12,7 @@ mod range_analysis;
 mod rowid_ordered_retrieval_plan;
 mod tree;
 
+pub(crate) use context::{RangeContext, RangeOptimizer};
 pub use group_index_skip_scan_plan::GroupIndexSkipScan;
 pub use index_merge_plan::IndexMerge;
 pub use index_skip_scan_plan::IndexSkipScan;
@@ -404,7 +406,7 @@ pub struct RangeRequest {
     pub direction: OrderDirection,
 }
 
-impl Optimizer<'_, '_> {
+impl RangeOptimizer<'_, '_> {
     /// `get_ranges_from_tree`; the ranges go no further than the part before `end_part`.
     fn sequence<'a>(
         &self,
@@ -417,7 +419,7 @@ impl Optimizer<'_, '_> {
         let mut sequence = Sequence {
             share,
             keyno,
-            primary_key_is_clustered: self.r.tables[table].file.primary_key_is_clustered(),
+            primary_key_is_clustered: self.r.tables()[table].file.primary_key_is_clustered(),
             is_ror: true,
             ranges: Vec::new(),
             max_part: 0,
@@ -441,15 +443,17 @@ impl Optimizer<'_, '_> {
             return None;
         }
         let (table, keyno) = (param.table, param.keys[idx]);
-        let share = self.r.tables[table].share.clone();
+        let share = self.r.tables()[table].share.clone();
         let sequence = self.sequence(table, &share, keyno, root, u16::MAX);
-        let limit = self.r.thd.variables.eq_range_index_dive_limit;
-        let sql_mode = self.r.thd.variables.sql_mode;
+        let limit = self.r.thd().variables.eq_range_index_dive_limit;
+        let sql_mode = self.r.thd().variables.sql_mode;
         let skip_records_in_range = self.j.tabs[param.tab].skip_records_in_range;
         let use_statistics = eq_ranges_exceeds_limit(root, &mut 0, limit, sql_mode);
         param.use_index_statistics.set(use_statistics);
-        let hints = self.r.mrr_hints(table, keyno);
-        let open = &mut self.r.tables[table];
+        let hints = self.r.lex().mrr_hints(self.r.thd(), table, keyno);
+        let is_select = self.r.lex().sql_command == Sqlcom::Select;
+        let (thd, tables) = self.r.thd_and_tables();
+        let open = &mut tables[table];
         let mut total = 0u64;
         for range in &sequence.ranges {
             let parts = range.min_keypart_map.count_ones() as usize;
@@ -463,7 +467,7 @@ impl Optimizer<'_, '_> {
             } else if skip_records_in_range {
                 1
             } else {
-                open.records_in_range(self.r.thd, keyno, range.start_key(), range.end_key())
+                open.records_in_range(thd, keyno, range.start_key(), range.end_key())
             };
             if rows == HA_POS_ERROR {
                 return None;
@@ -480,16 +484,15 @@ impl Optimizer<'_, '_> {
         };
         let mut cost = read + row_evaluate_cost(rows) + 0.01;
         let mut mrr_buffer_size = None;
-        if !index_only && direction == OrderDirection::NotRelevant && self.r.lex.sql_command == Sqlcom::Select {
-            let size = self.r.thd.variables.read_rnd_buffer_size as usize;
-            if let Some((of_mrr, size)) = choose_ds_mrr(self.r.thd, hints, open, keyno, total, 0, cost, size) {
+        if !index_only && direction == OrderDirection::NotRelevant && is_select {
+            let size = thd.variables.read_rnd_buffer_size as usize;
+            if let Some((of_mrr, size)) = choose_ds_mrr(thd, hints, open, keyno, total, 0, cost, size) {
                 (cost, mrr_buffer_size) = (of_mrr, Some(size));
             }
         }
         let used_key_parts = u32::from(sequence.max_part) + 1;
         let (is_ror, is_imerge) = sequence.order_of_rows(open.file.index_flags(&share, keyno, 0, true));
-        let t = &mut self.j.tabs[param.tab];
-        let quick = &mut t.quick;
+        let quick = &mut self.quick;
         quick.rows.resize(share.keys.len(), 0);
         quick.key_parts.resize(share.keys.len(), 0);
         quick.n_ranges.resize(share.keys.len(), 0);
@@ -527,7 +530,7 @@ impl Optimizer<'_, '_> {
         } = request;
         let covering = match request.index_read_must_be_used {
             true => u64::MAX,
-            false => self.r.lex[param.table].covering_keys,
+            false => self.r.lex()[param.table].covering_keys,
         };
         let (is_forced, use_cheapest) = self.idx_merge_hint_state(param.table);
         tree.ror_scans = 0;
@@ -538,7 +541,7 @@ impl Optimizer<'_, '_> {
             };
             let keyno = param.keys[idx];
             if root.may_become_smaller() {
-                self.j.tabs[param.tab].needed_reg |= 1 << keyno;
+                self.needed_reg |= 1 << keyno;
             }
             let index_only = covering >> keyno & 1 != 0;
             let Some(scan) = self.check_quick_select(param, idx, root, index_only, update_stats, direction) else {
@@ -547,6 +550,7 @@ impl Optimizer<'_, '_> {
             if request.ror_only && !scan.is_ror
                 || !self
                     .r
+                    .lex()
                     .compound_hint_key_enabled(param.table, keyno, OptHints::IndexMerge)
             {
                 continue;
@@ -561,7 +565,7 @@ impl Optimizer<'_, '_> {
         let (scan, index) = best?;
         let (rows, cost) = (scan.rows as f64, scan.cost);
         let mut path = AccessPath::index_range_scan(IndexRangeScan {
-            mrr_is_on: self.r.mrr_hints(param.table, index).0,
+            mrr_is_on: self.r.lex().mrr_hints(self.r.thd(), param.table, index).0,
             ..scan.into_index_range_scan(param.table, index)
         });
         (path.num_output_rows, path.cost) = (rows, cost);
@@ -571,16 +575,16 @@ impl Optimizer<'_, '_> {
     /// `test_quick_select`
     pub fn test_quick_select(&mut self, request: RangeRequest, cond: Option<ItemId>) -> Result<RangeResult, Reported> {
         let table = self.j.tabs[request.tab].table();
-        self.j.tabs[request.tab].needed_reg = 0;
+        self.needed_reg = 0;
         // A table that is not filled yet cannot tell how many rows a range has.
-        if !self.r.tables[table].created {
+        if !self.r.tables()[table].created {
             return Ok(RangeResult::None);
         }
         let records = self.j.tabs[request.tab].stats_records.max(1);
-        let open = &self.r.tables[table];
+        let open = &self.r.tables()[table];
         let mut scan_time = row_evaluate_cost(records as f64) + 1.0;
         let mut cost_est = open.table_scan_cost() + 1.1 + scan_time;
-        if self.r.lex[table].force_index {
+        if self.r.lex()[table].force_index {
             (scan_time, cost_est) = (f64::MAX, f64::MAX);
         }
         if request.limit < records {
@@ -589,15 +593,15 @@ impl Optimizer<'_, '_> {
         } else if cost_est <= 2.0 && !request.force_quick_range {
             return Ok(RangeResult::None);
         }
-        let keys = request.keys_to_use & self.r.lex[table].keys_in_use_for_query;
-        let Some(mut param) = self.r.range_optimizer_param(table, request.tab, keys) else {
+        let keys = request.keys_to_use & self.r.lex()[table].keys_in_use_for_query;
+        let Some(mut param) = self.range_optimizer_param(table, request.tab, keys) else {
             return Ok(RangeResult::None);
         };
         param.prev_tables = request.prev_tables | item::INNER_TABLE_BIT;
         param.read_tables = request.read_tables | item::INNER_TABLE_BIT;
-        let covering = self.r.lex[table].covering_keys;
+        let covering = self.r.lex()[table].covering_keys;
         if covering != 0 {
-            let open = &self.r.tables[table];
+            let open = &self.r.tables()[table];
             let shortest = crate::sql_optimizer::find_shortest_key(open, covering);
             let of_index = open.index_scan_cost(shortest, records as f64) + row_evaluate_cost(records as f64);
             cost_est = cost_est.min(of_index);
@@ -614,13 +618,13 @@ impl Optimizer<'_, '_> {
         // With or without ranges, a group may be one look into an index.
         let mut best = self.get_best_group_skip_scan(&param, tree.as_ref(), request.direction, cost_est);
         if let Some(path) = &best {
-            self.j.tabs[request.tab].quick.condition_rows = (path.num_output_rows as u64).min(records);
+            self.quick.condition_rows = (path.num_output_rows as u64).min(records);
         }
         best = best.filter(|path| path.cost < cost_est);
         let mut cost_est = best.as_ref().map_or(cost_est, |path| path.cost);
         let mut is_forced = false;
         if let Some(path) = self.get_best_skip_scan(&param, tree.as_ref(), request.direction) {
-            self.j.tabs[request.tab].quick.condition_rows = (path.num_output_rows as u64).min(records);
+            self.quick.condition_rows = (path.num_output_rows as u64).min(records);
             is_forced = path.is_forced_by_hint();
             if path.cost < cost_est || is_forced {
                 cost_est = path.cost;
@@ -653,9 +657,16 @@ impl Optimizer<'_, '_> {
 
     fn set_scan_order(&self, path: &mut AccessPath, direction: OrderDirection) {
         if let crate::AccessPathKind::IndexRangeScan(scan) = &mut path.kind {
-            let is_btree = self.r.tables[scan.table].share.keys[scan.index as usize].algorithm != KeyAlgorithm::Hash;
+            let is_btree = self.r.tables()[scan.table].share.keys[scan.index as usize].algorithm != KeyAlgorithm::Hash;
             scan.sorted = is_btree && direction != OrderDirection::NotRelevant;
         }
+    }
+}
+
+impl Optimizer<'_, '_> {
+    /// `test_quick_select` for a table of the plan that is being made
+    pub fn test_quick_select(&mut self, request: RangeRequest, cond: Option<ItemId>) -> Result<RangeResult, Reported> {
+        self.with_ranges(Some(request.tab), |ranges| ranges.test_quick_select(request, cond))
     }
 
     /// `check_skip_records_in_range_qualification`: where one index is forced on the only table, nobody needs to know how many rows it gives.

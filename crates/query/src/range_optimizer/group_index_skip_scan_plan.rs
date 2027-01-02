@@ -6,12 +6,12 @@
 //! Which queries these are is told at length above `get_best_group_skip_scan` in MySQL; the names of the conditions are from there.
 
 use super::{
-    EQ_RANGE, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, NULL_RANGE, QuickRange, RangeOptParam, RootType, SelArg,
-    SelRoot, SelTree, get_sel_root_for_keypart,
+    EQ_RANGE, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, NULL_RANGE, QuickRange, RangeOptParam, RangeOptimizer,
+    RootType, SelArg, SelRoot, SelTree, get_sel_root_for_keypart,
 };
 use crate::opt_costmodel::{KEY_COMPARE_COST, TableCosts, row_evaluate_cost};
 use crate::optimizer_switch::{OPTIMIZER_SWITCH_USE_INDEX_EXTENSIONS, OptimizerSwitch};
-use crate::sql_optimizer::Optimizer;
+use crate::sql_optimizer::Conditions;
 use crate::{AccessPath, AccessPathKind, OlapType, OrderDirection};
 use handler::{HA_NO_INDEX_ACCESS, HA_NOSAME, HA_PRIMARY_KEY_IN_READ_INDEX, ItemResult, Key, MAX_KEY};
 use handler::{make_keypart_map, make_prev_keypart_map};
@@ -140,11 +140,11 @@ fn check_key_infix(
     Some(infix)
 }
 
-impl Optimizer<'_, '_> {
+impl RangeOptimizer<'_, '_> {
     /// `is_indexed_agg_distinct`: the columns of COUNT, SUM and AVG of DISTINCT values, if all have the same and there is nothing else but MIN
     /// and MAX.
     pub(crate) fn is_indexed_agg_distinct(&self) -> Option<Vec<ItemId>> {
-        let b = &self.r.lex[self.block];
+        let b = &self.r.lex()[self.block];
         if b.original_tables_map > 1 || self.j.select_distinct || b.olap != OlapType::Unspecified {
             return None;
         }
@@ -159,7 +159,7 @@ impl Optimizer<'_, '_> {
                 Sumfunctype::AvgDistinct | Sumfunctype::SumDistinct if s.args.len() == 1 => {}
                 _ => return None,
             }
-            let fields: Vec<_> = s.args.iter().map(|&a| self.r.items.real_item(a)).collect();
+            let fields: Vec<_> = s.args.iter().map(|&a| self.r.items().real_item(a)).collect();
             if !fields.iter().all(|&f| matches!(self.kind(f), ItemKind::Field(_))) {
                 return None;
             }
@@ -176,12 +176,12 @@ impl Optimizer<'_, '_> {
 
     /// The first part of `collect_group_skip_scans`: what does not depend on the index.
     fn wanted_of_groups(&self, param: &RangeOptParam, tree: Option<&SelTree>) -> Option<Wanted> {
-        let b = &self.r.lex[self.block];
-        let is_field = |id: ItemId| matches!(self.kind(self.r.items.real_item(id)), ItemKind::Field(_));
+        let b = &self.r.lex()[self.block];
+        let is_field = |id: ItemId| matches!(self.kind(self.r.items().real_item(id)), ItemKind::Field(_));
         // B0, B3
-        if self.r.tables[param.table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0
+        if self.r.tables()[param.table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0
             || b.original_tables_map != 1
-            || self.r.lex[param.table].map != 1
+            || self.r.lex()[param.table].map != 1
             || b.olap == OlapType::Rollup
         {
             return None;
@@ -215,7 +215,7 @@ impl Optimizer<'_, '_> {
                 }
                 _ => return None,
             }
-            let arg = self.r.items.real_item(s.args[0]);
+            let arg = self.r.items().real_item(s.args[0]);
             if !is_field(arg) {
                 return None;
             }
@@ -241,7 +241,7 @@ impl Optimizer<'_, '_> {
             return None;
         }
         // SA5, GA4
-        let visible = self.r.lex.visible_fields(self.r.items, self.block);
+        let visible = self.r.lex().visible_fields(self.r.items(), self.block);
         if self.j.select_distinct && !visible.into_iter().all(is_field) {
             return None;
         }
@@ -253,7 +253,7 @@ impl Optimizer<'_, '_> {
 
     /// `min_max_inspect_cond_for_fields`
     fn min_max_inspect_cond_for_fields(&self, cond: ItemId, arg: ItemId, has_arg: &mut bool, has_others: &mut bool) {
-        let cond = self.r.items.real_item(cond);
+        let cond = self.r.items().real_item(cond);
         match self.kind(cond) {
             ItemKind::Cond(_) | ItemKind::Func(_) => {
                 for child in self.args(cond) {
@@ -268,7 +268,7 @@ impl Optimizer<'_, '_> {
 
     /// `check_group_min_max_predicates` (SA3): the argument of MIN and MAX is only compared with constants.
     fn check_group_min_max_predicates(&self, cond: ItemId, arg: ItemId) -> bool {
-        let cond = self.r.items.real_item(cond);
+        let cond = self.r.items().real_item(cond);
         match self.kind(cond) {
             ItemKind::Cond(c) => return c.list.iter().all(|&i| self.check_group_min_max_predicates(i, arg)),
             ItemKind::Field(_) => return true,
@@ -280,7 +280,7 @@ impl Optimizer<'_, '_> {
             return true;
         }
         self.args(cond).into_iter().all(|child| {
-            let child = self.r.items.real_item(child);
+            let child = self.r.items().real_item(child);
             match self.kind(child) {
                 ItemKind::Field(_) if self.field_pos(child) == self.field_pos(arg) => {
                     use Functype::*;
@@ -292,7 +292,7 @@ impl Optimizer<'_, '_> {
                 }
                 ItemKind::Field(_) => true,
                 ItemKind::Func(_) => self.check_group_min_max_predicates(child, arg),
-                _ => self.r.items[child].base.const_item(),
+                _ => self.r.items()[child].base.const_item(),
             }
         })
     }
@@ -302,14 +302,14 @@ impl Optimizer<'_, '_> {
         let Some((_, values, _)) = self.is_simple_predicate(cond) else {
             return false;
         };
-        let field = self.r.items.field_of(arg).expect("it is a column");
+        let field = self.r.items().field_of(arg).expect("it is a column");
         let &[value] = &values[..] else {
             return true;
         };
-        if self.r.items[arg].result_type() != ItemResult::String {
+        if self.r.items()[arg].result_type() != ItemResult::String {
             return true;
         }
-        match self.r.items[value].result_type() {
+        match self.r.items()[value].result_type() {
             ItemResult::String => {
                 let collation = self.compare_collation(cond);
                 collation.is_some_and(|c| std::ptr::eq(c, field.charset))
@@ -320,7 +320,7 @@ impl Optimizer<'_, '_> {
 
     /// `actual_key_parts`
     pub(super) fn actual_key_parts(&self, key: &Key) -> usize {
-        match self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_USE_INDEX_EXTENSIONS) {
+        match self.r.thd().optimizer_switch(OPTIMIZER_SWITCH_USE_INDEX_EXTENSIONS) {
             true => key.actual_key_parts(),
             false => key.user_defined_key_parts.into(),
         }
@@ -328,16 +328,16 @@ impl Optimizer<'_, '_> {
 
     /// B1: the index has every column that is read, and has it itself: no lookup can be made by the parts of two indexes.
     fn is_covered_by(&self, table: TableId, index: u32) -> bool {
-        if self.r.lex[table].covering_keys >> index & 1 == 0 {
+        if self.r.lex()[table].covering_keys >> index & 1 == 0 {
             return false;
         }
-        let open = &self.r.tables[table];
+        let open = &self.r.tables()[table];
         let share = &open.share;
         let primary = share.primary_key;
         if primary == MAX_KEY || index == primary || open.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX == 0 {
             return true;
         }
-        let extended = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_USE_INDEX_EXTENSIONS)
+        let extended = self.r.thd().optimizer_switch(OPTIMIZER_SWITCH_USE_INDEX_EXTENSIONS)
             && share.keys[index as usize].flags & HA_NOSAME == 0;
         open.read_set.iter().all(|i| {
             let field = &share.fields[i as usize];
@@ -361,13 +361,13 @@ impl Optimizer<'_, '_> {
         if !self.is_covered_by(table, index) {
             return None;
         }
-        let share = self.r.tables[table].share.clone();
+        let share = self.r.tables()[table].share.clone();
         let key = &share.keys[index as usize];
         let parts = self.actual_key_parts(key);
         let of_index = tree.and_then(|t| t.keys[idx].clone());
         let of_index = of_index.as_deref();
         let place = |o: &Self, id: ItemId| {
-            let (of, field) = o.field_pos(o.r.items.real_item(id));
+            let (of, field) = o.field_pos(o.r.items().real_item(id));
             (of == table)
                 .then(|| key.key_part[..parts].iter().position(|p| p.field_index == field))
                 .flatten()
@@ -393,7 +393,7 @@ impl Optimizer<'_, '_> {
         }
         if self.j.group_list.is_empty() && self.j.select_distinct || wanted.agg_distinct.is_some() {
             // GA2: the columns are the first parts, in whatever order.
-            let visible = self.r.lex.visible_fields(self.r.items, self.block);
+            let visible = self.r.lex().visible_fields(self.r.items(), self.block);
             let count = visible.len();
             let mut used: BTreeSet<usize> = (0..group_parts).collect();
             for &item in wanted.agg_distinct.as_ref().unwrap_or(&visible) {
@@ -416,7 +416,7 @@ impl Optimizer<'_, '_> {
             None => None,
         };
         // SA6
-        let clustered = index == share.primary_key && self.r.tables[table].file.primary_key_is_clustered();
+        let clustered = index == share.primary_key && self.r.tables()[table].file.primary_key_is_clustered();
         if wanted.agg_distinct.is_some() && clustered {
             return None;
         }
@@ -434,7 +434,7 @@ impl Optimizer<'_, '_> {
             let behind = &key.key_part[group_parts..parts];
             let is_behind = self
                 .r
-                .items
+                .items()
                 .walk(cond, Walk::Postfix, &mut |items, id| match &items[id].kind {
                     ItemKind::Field(f) => {
                         f.table == Some(table) && behind.iter().any(|p| p.field_index == f.field_index)
@@ -447,7 +447,7 @@ impl Optimizer<'_, '_> {
         }
         // WA1
         if let Some(first) = first_non_infix {
-            let read = &self.r.tables[table].read_set;
+            let read = &self.r.tables()[table].read_set;
             let behind = first + usize::from(min_max_part.is_some());
             if (key.key_part[..parts].iter().skip(behind)).any(|p| read.is_set(p.field_index.into())) {
                 return None;
@@ -505,7 +505,7 @@ impl Optimizer<'_, '_> {
         infix_factor: u32,
         is_single_group: bool,
     ) -> (f64, u64) {
-        let open = &self.r.tables[scan.table];
+        let open = &self.r.tables()[scan.table];
         let key = &open.share.keys[scan.index as usize];
         let stats = open.file.stats();
         let records = stats.records;
@@ -599,7 +599,7 @@ impl Optimizer<'_, '_> {
             return None;
         }
         let mut scan = candidate.scan;
-        let share = &self.r.tables[param.table].share;
+        let share = &self.r.tables()[param.table].share;
         let key = &share.keys[scan.index as usize];
         let root = tree.and_then(|t| t.keys[candidate.idx].as_deref());
         for part in scan.group_key_parts..scan.real_key_parts {

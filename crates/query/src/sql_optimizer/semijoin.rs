@@ -5,6 +5,7 @@
 
 //! Semijoins in the plan: which tables need none, what it costs to put the inner tables into a table, and where duplicates are removed.
 
+use super::Conditions;
 use super::{Optimizer, Weedout};
 use crate::optimizer_switch::*;
 use crate::sql_lex::*;

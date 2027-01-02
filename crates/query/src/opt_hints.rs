@@ -837,51 +837,6 @@ impl Resolver<'_> {
         true
     }
 
-    /// `hint_table_state`: the hint for the table or its query block, else the switch. One that names an index that is not there is none.
-    pub(crate) fn hint_table_state(&self, table: TableId, hint: OptHints, switch: u64) -> bool {
-        let of_hint = self.lex.qb_hints_of(table).and_then(|qb| {
-            let is_whole = |t: &&TableHints| compound_place(hint).is_none_or(|i| t.compound[i].resolved);
-            let of_table = self.lex.table_hints_of(table).filter(is_whole);
-            let of_table = of_table.and_then(|t| t.map.state(hint));
-            of_table.or_else(|| qb.map.state(hint))
-        });
-        of_hint.unwrap_or_else(|| self.thd.optimizer_switch(switch))
-    }
-
-    /// `compound_hint_key_enabled`: whether the hint, if there is one, lets this index be used so.
-    pub(crate) fn compound_hint_key_enabled(&self, table: TableId, key: u32, hint: OptHints) -> bool {
-        let hints = self.lex.table_hints_of(table).filter(|t| t.is_resolved(hint));
-        hints.is_none_or(|t| match t.compound(hint).key_map {
-            0 => t.map.is_on(hint),
-            map => (map >> key & 1 != 0) == t.map.is_on(hint),
-        })
-    }
-
-    /// Whether the table has such a hint that names no index (`is_key_map_clear_all`).
-    pub(crate) fn has_hint_for_all_keys(&self, table: TableId, hint: OptHints) -> bool {
-        let hints = self.lex.table_hints_of(table);
-        hints.is_some_and(|t| t.compound(hint).key_map == 0)
-    }
-
-    /// `hint_key_state`: the hint for the index or its table, else the switch.
-    pub(crate) fn hint_key_state(&self, table: TableId, key: u32, hint: OptHints, switch: u64) -> bool {
-        let of_hint = self.lex.table_hints_of(table).and_then(|t| {
-            let of_key = t.keyinfo.get(key as usize).copied().flatten();
-            of_key
-                .and_then(|k| t.keys[k].map.state(hint))
-                .or_else(|| t.map.state(hint))
-        });
-        of_hint.unwrap_or_else(|| self.thd.optimizer_switch(switch))
-    }
-
-    /// Whether multi-range reads in the order of the rows are on, and whether a hint asks for them (`choose_mrr_impl`).
-    pub(crate) fn mrr_hints(&self, table: TableId, key: u32) -> (bool, bool) {
-        let is_on = self.hint_key_state(table, key, OptHints::Mrr, OPTIMIZER_SWITCH_MRR);
-        let forced =
-            self.hint_key_state(table, key, OptHints::Mrr, 0) || self.hint_table_state(table, OptHints::Bka, 0);
-        (is_on, forced)
-    }
-
     /// `Query_block::semijoin_enabled`
     pub(crate) fn semijoin_enabled(&self, block: QueryBlockId) -> bool {
         let qb = self.lex[block].opt_hints_qb.map(|id| self.lex.qb_hints(id));
@@ -1058,6 +1013,51 @@ fn with_set_var_handler(thd: &mut Thd, ignore_warn: bool, f: impl FnOnce(&mut Th
 }
 
 impl Lex {
+    /// `hint_table_state`: the hint for the table or its query block, else the switch. One that names an index that is not there is none.
+    pub(crate) fn hint_table_state(&self, thd: &Thd, table: TableId, hint: OptHints, switch: u64) -> bool {
+        let of_hint = self.qb_hints_of(table).and_then(|qb| {
+            let is_whole = |t: &&TableHints| compound_place(hint).is_none_or(|i| t.compound[i].resolved);
+            let of_table = self.table_hints_of(table).filter(is_whole);
+            let of_table = of_table.and_then(|t| t.map.state(hint));
+            of_table.or_else(|| qb.map.state(hint))
+        });
+        of_hint.unwrap_or_else(|| thd.optimizer_switch(switch))
+    }
+
+    /// `compound_hint_key_enabled`: whether the hint, if there is one, lets this index be used so.
+    pub(crate) fn compound_hint_key_enabled(&self, table: TableId, key: u32, hint: OptHints) -> bool {
+        let hints = self.table_hints_of(table).filter(|t| t.is_resolved(hint));
+        hints.is_none_or(|t| match t.compound(hint).key_map {
+            0 => t.map.is_on(hint),
+            map => (map >> key & 1 != 0) == t.map.is_on(hint),
+        })
+    }
+
+    /// Whether the table has such a hint that names no index (`is_key_map_clear_all`).
+    pub(crate) fn has_hint_for_all_keys(&self, table: TableId, hint: OptHints) -> bool {
+        let hints = self.table_hints_of(table);
+        hints.is_some_and(|t| t.compound(hint).key_map == 0)
+    }
+
+    /// `hint_key_state`: the hint for the index or its table, else the switch.
+    pub(crate) fn hint_key_state(&self, thd: &Thd, table: TableId, key: u32, hint: OptHints, switch: u64) -> bool {
+        let of_hint = self.table_hints_of(table).and_then(|t| {
+            let of_key = t.keyinfo.get(key as usize).copied().flatten();
+            of_key
+                .and_then(|k| t.keys[k].map.state(hint))
+                .or_else(|| t.map.state(hint))
+        });
+        of_hint.unwrap_or_else(|| thd.optimizer_switch(switch))
+    }
+
+    /// Whether multi-range reads in the order of the rows are on, and whether a hint asks for them (`choose_mrr_impl`).
+    pub(crate) fn mrr_hints(&self, thd: &Thd, table: TableId, key: u32) -> (bool, bool) {
+        let is_on = self.hint_key_state(thd, table, key, OptHints::Mrr, OPTIMIZER_SWITCH_MRR);
+        let forced = self.hint_key_state(thd, table, key, OptHints::Mrr, 0)
+            || self.hint_table_state(thd, table, OptHints::Bka, 0);
+        (is_on, forced)
+    }
+
     fn qb_hints(&self, (global, qb): QbHintsId) -> &QbHints {
         &self.opt_hints[global as usize].qbs[qb as usize]
     }

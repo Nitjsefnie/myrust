@@ -9,6 +9,7 @@ use crate::opt_explain::{merged_paths, used_index};
 use crate::opt_explain_format::ModType;
 use crate::range_optimizer::{EQ_RANGE, RangeRequest, RangeResult};
 use crate::sql_opt_exec_shared::{JoinType, Position};
+use crate::sql_optimizer::Conditions;
 use crate::sql_optimizer::{CondResult, HA_POS_ERROR, Optimizer, Which};
 use crate::sql_select::SortClause;
 use crate::{AccessPath, AccessPathKind, Join, Order, OrderDirection, Resolver};

@@ -8,6 +8,7 @@
 //! ORDER BY, HAVING and references point, therefore holds other items in each phase: a slice for each (`RefSlices`).
 
 use crate::sql_opt_exec_shared::{JoinTab, JoinType, OpType, PSEUDO_TABLE_BITS};
+use crate::sql_optimizer::Conditions;
 use crate::sql_optimizer::{HA_POS_ERROR, Optimizer, OrderedIndexUsage};
 use crate::sql_tmp_table::{TempTableParam, TmpTableRequest};
 use crate::{AccessPathKind, Filesort, Order, OrderDirection, SortField};
@@ -185,15 +186,6 @@ impl Optimizer<'_, '_> {
             AccessPathKind::IndexSkipScan(scan) => Some(scan.has_aggregate_function),
             _ => None,
         }
-    }
-
-    pub(crate) fn own_sums(&self, fields: &[ItemId]) -> Vec<ItemId> {
-        let is_own = |&id: &ItemId| {
-            matches!(&self.r.items[id].kind,
-                ItemKind::Sum(s) if s.window.is_none() && s.aggr_query_block.is_none_or(|b| b == self.block))
-                && !self.r.items[id].base.const_item()
-        };
-        fields.iter().copied().filter(is_own).collect()
     }
 
     /// `make_group_fields`: from now on groups are told by a change of these.

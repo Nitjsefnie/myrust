@@ -3,11 +3,10 @@
 
 //! Index merge: the sides of a disjunction are each read by a key of their own, and a row that several give is taken once.
 
-use super::{KeyScanRequest, RangeOptParam, RowIdUnion, SelTree};
+use super::{KeyScanRequest, RangeOptParam, RangeOptimizer, RowIdUnion, SelTree};
 use crate::opt_costmodel::{DISK_SEEK_BASE_COST, IO_BLOCK_READ_COST, KEY_COMPARE_COST};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost, sweep_read_cost};
 use crate::optimizer_switch::*;
-use crate::sql_optimizer::Optimizer;
 use crate::{AccessPath, AccessPathKind, OrderDirection};
 use filesort::UniqueCosts;
 use item::TableId;
@@ -31,13 +30,16 @@ struct Allowed {
     intersection: bool,
 }
 
-impl Optimizer<'_, '_> {
+impl RangeOptimizer<'_, '_> {
     /// `idx_merge_hint_state`: whether a hint asks for a merge, and whether it leaves it to the costs which.
     pub(super) fn idx_merge_hint_state(&self, table: TableId) -> (bool, bool) {
-        let forced = self.r.hint_table_state(table, OptHints::IndexMerge, 0);
+        let forced = self
+            .r
+            .lex()
+            .hint_table_state(self.r.thd(), table, OptHints::IndexMerge, 0);
         (
             forced,
-            forced && self.r.has_hint_for_all_keys(table, OptHints::IndexMerge),
+            forced && self.r.lex().has_hint_for_all_keys(table, OptHints::IndexMerge),
         )
     }
 
@@ -49,22 +51,22 @@ impl Optimizer<'_, '_> {
         mut best_cost: f64,
     ) -> Option<AccessPath> {
         let table = param.table;
-        let is_on = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_INDEX_MERGE);
+        let is_on = self.r.thd().optimizer_switch(OPTIMIZER_SWITCH_INDEX_MERGE);
         if !is_on && !self.idx_merge_hint_state(table).0 {
             return None;
         }
-        let switch = |s| is_on && self.r.thd.optimizer_switch(s);
+        let switch = |s| is_on && self.r.thd().optimizer_switch(s);
         let allowed = Allowed {
             union: switch(OPTIMIZER_SWITCH_INDEX_MERGE_UNION),
             sort_union: switch(OPTIMIZER_SWITCH_INDEX_MERGE_SORT_UNION),
             intersection: switch(OPTIMIZER_SWITCH_INDEX_MERGE_INTERSECT),
         };
         let mut best = None;
-        if self.r.lex.sql_command != Sqlcom::Delete {
+        if self.r.lex().sql_command != Sqlcom::Delete {
             best = self.get_best_ror_intersect(param, allowed.intersection, tree, best_cost, true, true);
             best_cost = best.as_ref().map_or(best_cost, |path| path.cost);
         }
-        if self.r.tables[table].file.stats().records == 0 {
+        if self.r.tables()[table].file.stats().records == 0 {
             return best;
         }
         let mut best_merge: Option<AccessPath> = None;
@@ -72,7 +74,7 @@ impl Optimizer<'_, '_> {
             let Some(new) = self.get_best_disjunct_quick(param, allowed, merge, best_cost) else {
                 continue;
             };
-            let quick = &mut self.j.tabs[param.tab].quick;
+            let quick = &mut self.quick;
             quick.condition_rows = quick.condition_rows.min(new.num_output_rows as u64);
             if best_merge.as_ref().is_none_or(|b| new.cost < b.cost) {
                 best_merge = Some(new);
@@ -98,7 +100,7 @@ impl Optimizer<'_, '_> {
             cost_est: read_cost,
             ror_only: false,
         };
-        let open = &self.r.tables[table];
+        let open = &self.r.tables()[table];
         let (clustered, primary_key) = (open.file.primary_key_is_clustered(), open.share.primary_key);
         let (mut cost, mut rows_of_primary, mut other_rows) = (0.0, 0, 0);
         let (mut all_ror, mut all_may_be_ror, mut is_usable) = (true, true, true);
@@ -123,7 +125,7 @@ impl Optimizer<'_, '_> {
             }
             children.push(child);
         }
-        let stats_records = self.r.tables[table].file.stats().records;
+        let stats_records = self.r.tables()[table].file.stats().records;
         let has_all_rows = other_rows + rows_of_primary >= stats_records && read_cost != f64::MAX;
         if !is_usable || (cost > read_cost || has_all_rows) && !is_forced {
             return None;
@@ -134,7 +136,7 @@ impl Optimizer<'_, '_> {
         if children.iter().any(|c| clustered && c.range().index == primary_key) {
             cost += other_rows as f64 * KEY_COMPARE_COST;
         }
-        let open = &self.r.tables[table];
+        let open = &self.r.tables()[table];
         cost += sweep_read_cost(open, other_rows as f64, self.is_interrupted());
         let mut path = None;
         if cost <= read_cost && allowed.sort_union || is_forced {
@@ -143,7 +145,7 @@ impl Optimizer<'_, '_> {
                 io_block_read_cost: IO_BLOCK_READ_COST,
                 disk_seek_base_cost: DISK_SEEK_BASE_COST * IO_BLOCK_READ_COST,
             };
-            let memory = self.r.thd.variables.sort_buffer_size;
+            let memory = self.r.thd().variables.sort_buffer_size;
             cost += costs.get_use_cost(other_rows as u32, open.file.ref_length(), memory);
             if cost < read_cost || is_forced {
                 let merged = IndexMerge {
@@ -156,7 +158,7 @@ impl Optimizer<'_, '_> {
                 (found.cost, read_cost) = (cost, cost);
             }
         }
-        if !all_may_be_ror || self.r.lex.sql_command == Sqlcom::Delete || !allowed.union && !is_forced {
+        if !all_may_be_ror || self.r.lex().sql_command == Sqlcom::Delete || !allowed.union && !is_forced {
             return path;
         }
         (request.cost_est, request.ror_only) = (read_cost, true);
@@ -185,13 +187,13 @@ impl Optimizer<'_, '_> {
     ) -> Option<AccessPath> {
         let table = param.table;
         let (is_forced, _) = self.idx_merge_hint_state(table);
-        let stats_records = self.r.tables[table].file.stats().records as f64;
+        let stats_records = self.r.tables()[table].file.stats().records as f64;
         let (mut index_cost, mut total_records, mut intersect_part) = (0.0, 0u64, 1.0);
         for (child, side) in children.iter_mut().zip(merge) {
             let (scan, rows) = (child.range(), child.num_output_rows);
             let is_ror = scan.can_be_used_for_ror;
             let scan_cost = match is_ror {
-                true => self.r.tables[table].read_cost(scan.index, 1.0, rows) + row_evaluate_cost(rows),
+                true => self.r.tables()[table].read_cost(scan.index, 1.0, rows) + row_evaluate_cost(rows),
                 false => read_cost,
             };
             match self.get_best_ror_intersect(param, allowed.intersection, side, scan_cost, false, false) {
@@ -205,7 +207,7 @@ impl Optimizer<'_, '_> {
         }
         total_records = total_records.wrapping_sub((intersect_part * stats_records) as u64);
         let rows = total_records as f64;
-        let mut cost = sweep_read_cost(&self.r.tables[table], rows, self.is_interrupted()) + index_cost;
+        let mut cost = sweep_read_cost(&self.r.tables()[table], rows, self.is_interrupted()) + index_cost;
         cost += rows * (children.len() as f64).log2() * KEY_COMPARE_COST;
         if cost >= read_cost && !is_forced {
             return None;

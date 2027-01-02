@@ -746,7 +746,11 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         let table = self.o.j.tabs[tab].table();
         let disable_jbuf = disable_jbuf
             || idx == self.o.j.const_tables
-            || !self.o.r.hint_table_state(table, OptHints::Bnl, OPTIMIZER_SWITCH_BNL)
+            || !self
+                .o
+                .r
+                .lex
+                .hint_table_state(self.o.r.thd, table, OptHints::Bnl, OPTIMIZER_SWITCH_BNL)
             || self.o.has_lateral();
         let mut found_condition = false;
         let no_index = self.o.r.tables[table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0;

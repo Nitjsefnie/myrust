@@ -5,6 +5,7 @@
 //! From tables and conditions to an order of tables with an access method and a condition for each.
 //! Not here: the range optimizer (a condition on a key whose value is not one is tested on every row), semijoins, derived tables.
 
+use super::Conditions;
 use super::Optimizer;
 use super::order::Which;
 use crate::AccessPathKind;
@@ -597,7 +598,7 @@ impl Optimizer<'_, '_> {
 
     /// `add_loose_index_scan_and_skip_scan_keys`: keys that have all columns of GROUP BY or DISTINCT might give one row for each group.
     fn add_loose_index_scan_keys(&mut self, tab: usize) {
-        let of_distinct = self.is_indexed_agg_distinct();
+        let of_distinct = self.with_ranges(None, |ranges| ranges.is_indexed_agg_distinct());
         let (table, map) = (self.j.tabs[tab].table(), self.map_of(tab));
         if let Some(cond) = self.j.where_cond
             && self.r.lex[self.block].original_tables_map == 1
@@ -606,8 +607,11 @@ impl Optimizer<'_, '_> {
             && of_distinct.is_none()
             && !self.j.select_distinct
         {
-            let is_wanted = self.r.hint_table_state(table, OptHints::SkipScan, OPTIMIZER_SKIP_SCAN);
-            if is_wanted || !self.r.has_hint_for_all_keys(table, OptHints::SkipScan) {
+            let is_wanted = self
+                .r
+                .lex
+                .hint_table_state(self.r.thd, table, OptHints::SkipScan, OPTIMIZER_SKIP_SCAN);
+            if is_wanted || !self.r.lex.has_hint_for_all_keys(table, OptHints::SkipScan) {
                 self.j.tabs[tab].skip_scan_keys = self.keys_with_columns_of(&[cond], table).unwrap_or(!0);
             }
             return;
@@ -868,7 +872,6 @@ impl Optimizer<'_, '_> {
         if (t.quick.keys | t.needed_reg) & !t.checked_keys != 0 {
             t.keys |= t.quick.keys | t.needed_reg;
             let many = t.range_scan.as_ref().is_some_and(|r| r.num_output_rows >= 100.0);
-            // shortcut: a range that is chosen anew for each row of the tables before is read as a scan, port DynamicRangeIterator.
             if t.needed_reg != 0 && (t.quick.keys == 0 || many) {
                 if t.join_type != JoinType::All {
                     t.pos_mut().filter_effect = COND_FILTER_STALE;
@@ -1301,17 +1304,6 @@ impl Optimizer<'_, '_> {
         Ok(Some(cond))
     }
 
-    /// The outer join a trigger condition belongs to, and what turns it on.
-    pub(crate) fn trigger(&self, cond: ItemId) -> Option<(usize, TrigType)> {
-        match self.kind(cond) {
-            ItemKind::Func(f) => {
-                let trig = f.imp.as_any().downcast_ref::<ItemFuncTrigCond>()?;
-                Some((trig.idx, trig.trig_type))
-            }
-            _ => None,
-        }
-    }
-
     /// `test_if_ref`: every row that is looked up satisfies `field = other`.
     fn test_if_ref(&mut self, field: ItemId, other: ItemId) -> Result<bool, Reported> {
         if matches!(self.kind(field), ItemKind::Field(f) if f.ident.depended_from.is_some()) {
@@ -1417,8 +1409,10 @@ impl Optimizer<'_, '_> {
         let open = &self.r.tables[t.table()];
         // What `multi_range_read_info` is asked: ten keys with twenty rows, and a buffer of 4096 bytes.
         let (size, cost) = (4096, open.read_cost(key, 10.0, 20.0));
-        let hints = self.r.mrr_hints(t.table(), key);
-        self.r.hint_table_state(t.table(), OptHints::Bka, OPTIMIZER_SWITCH_BKA)
+        let hints = self.r.lex.mrr_hints(self.r.thd, t.table(), key);
+        self.r
+            .lex
+            .hint_table_state(self.r.thd, t.table(), OptHints::Bka, OPTIMIZER_SWITCH_BKA)
             && !table.uses_materialization()
             && table.covering_keys >> key & 1 == 0
             && choose_ds_mrr(self.r.thd, hints, open, key, 20, RANGE_INFO_SIZE, cost, size).is_some()
@@ -1446,11 +1440,15 @@ impl Optimizer<'_, '_> {
             _ => JoinCache::None,
         };
         let possible = match cache {
-            JoinCache::Bnl => self.r.hint_table_state(t.table(), OptHints::Bnl, OPTIMIZER_SWITCH_BNL),
+            JoinCache::Bnl => self
+                .r
+                .lex
+                .hint_table_state(self.r.thd, t.table(), OptHints::Bnl, OPTIMIZER_SWITCH_BNL),
             JoinCache::Bka => self.may_use_bka(tab),
             JoinCache::None => false,
         } && !is_lateral_function
             && !t.lookup.has_guarded_conds()
+            && t.use_quick != QuickType::DynamicRange
             && i <= no_jbuf_after
             && !self.is_first_materialized(i)
             && self.firstmatch_allows_buffer(i)
@@ -1578,9 +1576,13 @@ impl Optimizer<'_, '_> {
             || changes_many
             || t.lookup.has_guarded_conds()
             || open.file.index_flags(share, key, 0, true) & HA_DO_INDEX_COND_PUSHDOWN == 0
-            || !self
-                .r
-                .hint_key_state(table, key, OptHints::Icp, OPTIMIZER_SWITCH_INDEX_CONDITION_PUSHDOWN)
+            || !self.r.lex.hint_key_state(
+                self.r.thd,
+                table,
+                key,
+                OptHints::Icp,
+                OPTIMIZER_SWITCH_INDEX_CONDITION_PUSHDOWN,
+            )
         {
             return None;
         }

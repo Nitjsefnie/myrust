@@ -7,8 +7,11 @@
 //! Not here: JSON.
 
 use super::{CondEqual, Optimizer};
+use crate::Order;
 use handler::{FieldType, ItemResult, ZEROFILL_FLAG};
-use item::item_cmpfunc::{ItemFuncBetween, ItemFuncComparison, ItemFuncIn, ItemFuncTrigCond, ItemMultiEq, TrigType};
+use item::item_cmpfunc::{
+    ItemFuncBetween, ItemFuncComparison, ItemFuncIn, ItemFuncLike, ItemFuncTrigCond, ItemMultiEq, TrigType,
+};
 use item::*;
 use session::{Reported, STACK_MIN_SIZE};
 
@@ -25,22 +28,157 @@ pub enum CondResult {
 /// A comparison with a constant whose value replaces the column elsewhere (`COND_CMP`).
 type Propagated = Vec<(ItemId, ItemId)>;
 
-impl Optimizer<'_, '_> {
-    pub(crate) fn kind(&self, id: ItemId) -> &ItemKind {
-        &self.r.items[id].kind
+/// What is asked of the items of a query block, by the optimizer and by the range optimizer.
+pub(crate) trait Conditions {
+    fn items(&self) -> &Items;
+    fn block(&self) -> QueryBlockId;
+
+    fn kind(&self, id: ItemId) -> &ItemKind {
+        &self.items()[id].kind
     }
 
-    pub(crate) fn functype(&self, id: ItemId) -> Option<Functype> {
+    fn functype(&self, id: ItemId) -> Option<Functype> {
         match self.kind(id) {
             ItemKind::Func(f) => Some(f.imp.functype()),
             _ => None,
         }
     }
 
-    pub(crate) fn args(&self, id: ItemId) -> Vec<ItemId> {
-        self.r.items.children(id).into_iter().collect()
+    fn args(&self, id: ItemId) -> Vec<ItemId> {
+        self.items().children(id).into_iter().collect()
     }
 
+    /// The columns and the constant of a multiple equality.
+    fn multi_eq(&self, id: ItemId) -> (&[ItemId], Option<ItemId>) {
+        match self.kind(id) {
+            ItemKind::Func(f) => {
+                let imp = f.imp.as_any().downcast_ref::<ItemMultiEq>();
+                (&f.args, imp.and_then(|m| m.const_arg))
+            }
+            _ => (&[], None),
+        }
+    }
+
+    fn compare_collation(&self, comparison: ItemId) -> Option<&'static strings::CharsetInfo> {
+        let ItemKind::Func(f) = self.kind(comparison) else {
+            return None;
+        };
+        let f = f.imp.as_any();
+        match f.downcast_ref::<ItemFuncBetween>() {
+            Some(between) => between.compare_collation(),
+            None => f.downcast_ref::<ItemFuncComparison>()?.compare_collation(),
+        }
+    }
+
+    /// `cost().IsExpensive()`: a stored function or a subquery is in it.
+    fn is_expensive(&self, id: ItemId) -> bool {
+        self.items()[id].base.has(PROP_STORED_PROGRAM | PROP_LOADABLE_FUNCTION)
+    }
+
+    fn imp<T: 'static>(&self, id: ItemId) -> Option<&T> {
+        match self.kind(id) {
+            ItemKind::Func(f) => f.imp.as_any().downcast_ref(),
+            _ => None,
+        }
+    }
+
+    /// The outer join a trigger condition belongs to, and what turns it on.
+    fn trigger(&self, cond: ItemId) -> Option<(usize, TrigType)> {
+        match self.kind(cond) {
+            ItemKind::Func(f) => {
+                let trig = f.imp.as_any().downcast_ref::<ItemFuncTrigCond>()?;
+                Some((trig.idx, trig.trig_type))
+            }
+            _ => None,
+        }
+    }
+
+    fn field_pos(&self, id: ItemId) -> (TableId, u16) {
+        match self.kind(id) {
+            ItemKind::Field(f) => (f.table.expect("it is resolved"), f.field_index),
+            _ => unreachable!("the caller has a column"),
+        }
+    }
+
+    /// `comparable_in_index`
+    fn comparable_in_index(&self, column: ItemId, value: ItemId) -> bool {
+        let field = self.items().field_of(column).unwrap();
+        let v = &self.items()[value];
+        let string = |r| r == ItemResult::String;
+        let is_time = field.field_type() == FieldType::Time && v.base.data_type.is_temporal_with_date();
+        let is_json = v.base.data_type == FieldType::Json && !v.basic_const_item();
+        !(field.field_type().is_string() && v.base.data_type.is_temporal())
+            && !is_time
+            && !is_json
+            && !(string(field.result_type()) && !string(v.result_type()) && field.cmp_type() != v.result_type())
+    }
+
+    /// `comparable_in_index` of the range optimizer: the collation of the comparison has to be that of the key, too.
+    fn may_compare_in_index(&self, cond: ItemId, column: ItemId, op: Functype, value: ItemId) -> bool {
+        let field = self.items().field_of(column).expect("it is a column");
+        let is_text =
+            field.result_type() == ItemResult::String && self.items()[value].result_type() == ItemResult::String;
+        let collation = match self.functype(cond) {
+            Some(Functype::Like) => self.imp(cond).and_then(ItemFuncLike::compare_collation),
+            Some(Functype::In) => self.imp(cond).and_then(ItemFuncIn::compare_collation),
+            _ => self.compare_collation(cond),
+        };
+        let of_field = field.sort_charset();
+        if is_text
+            && field.match_collation_to_optimize_range()
+            && collation.is_some_and(|c| {
+                !std::ptr::eq(c, of_field) && !(matches!(op, Functype::Eq | Functype::Equal) && c.is_binsort())
+            })
+        {
+            return false;
+        }
+        self.comparable_in_index(column, value)
+    }
+
+    /// `is_simple_predicate`: the column, the constants that it is compared with, and whether the constant comes first
+    fn is_simple_predicate(&self, cond: ItemId) -> Option<(ItemId, Vec<ItemId>, bool)> {
+        let is_field = |id: ItemId| matches!(self.kind(id), ItemKind::Field(_));
+        let is_const = |id: ItemId| self.items()[id].base.const_for_execution();
+        if self.functype(cond) == Some(Functype::MultiEq) {
+            let (fields, constant) = self.multi_eq(cond);
+            return match (fields, constant) {
+                (&[field], Some(value)) => Some((field, vec![value], false)),
+                _ => None,
+            };
+        }
+        match self.args(cond)[..] {
+            [field, ref values @ ..] if is_field(field) && values.iter().all(|&v| is_const(v)) => {
+                Some((field, values.to_vec(), false))
+            }
+            [value, field] if is_const(value) && is_field(field) => Some((field, vec![value], true)),
+            _ => None,
+        }
+    }
+
+    fn own_sums(&self, fields: &[ItemId]) -> Vec<ItemId> {
+        let is_own = |&id: &ItemId| {
+            matches!(&self.items()[id].kind,
+                ItemKind::Sum(s) if s.window.is_none() && s.aggr_query_block.is_none_or(|b| b == self.block()))
+                && !self.items()[id].base.const_item()
+        };
+        fields.iter().copied().filter(is_own).collect()
+    }
+
+    fn order_item(&self, order: &Order) -> ItemId {
+        self.items().slot(order.item)
+    }
+}
+
+impl Conditions for Optimizer<'_, '_> {
+    fn items(&self) -> &Items {
+        self.r.items
+    }
+    fn block(&self) -> QueryBlockId {
+        self.block
+    }
+}
+
+impl Optimizer<'_, '_> {
     /// The operands of an AND (`Some(true)`) or OR.
     fn cond_list(&self, id: ItemId) -> Option<(bool, Vec<ItemId>)> {
         match self.kind(id) {
@@ -81,17 +219,6 @@ impl Optimizer<'_, '_> {
         self.r.items[id].base.fixed = false;
         let mut same = id;
         self.r.fix_fields(&mut same)
-    }
-
-    /// The columns and the constant of a multiple equality.
-    pub(crate) fn multi_eq(&self, id: ItemId) -> (&[ItemId], Option<ItemId>) {
-        match self.kind(id) {
-            ItemKind::Func(f) => {
-                let imp = f.imp.as_any().downcast_ref::<ItemMultiEq>();
-                (&f.args, imp.and_then(|m| m.const_arg))
-            }
-            _ => (&[], None),
-        }
     }
 
     fn new_multi_eq(&mut self, fields: Vec<ItemId>, constant: Option<ItemId>, always_false: bool) -> ItemId {
@@ -333,17 +460,6 @@ impl Optimizer<'_, '_> {
             }
         }
         Ok(true)
-    }
-
-    pub(crate) fn compare_collation(&self, comparison: ItemId) -> Option<&'static strings::CharsetInfo> {
-        let ItemKind::Func(f) = self.kind(comparison) else {
-            return None;
-        };
-        let f = f.imp.as_any();
-        match f.downcast_ref::<ItemFuncBetween>() {
-            Some(between) => between.compare_collation(),
-            None => f.downcast_ref::<ItemFuncComparison>()?.compare_collation(),
-        }
     }
 
     /// `check_equality`: whether a condition went into the multiple equalities of `level`.
@@ -669,11 +785,6 @@ impl Optimizer<'_, '_> {
     fn can_evaluate_condition(&self, id: ItemId) -> bool {
         let base = &self.r.items[id].base;
         base.const_for_execution() && !self.is_expensive(id) && self.evaluate_during_optimization(id)
-    }
-
-    /// `cost().IsExpensive()`: a stored function or a subquery is in it.
-    pub(crate) fn is_expensive(&self, id: ItemId) -> bool {
-        self.r.items[id].base.has(PROP_STORED_PROGRAM | PROP_LOADABLE_FUNCTION)
     }
 
     /// `remove_eq_conds`: without the parts that are always true or false; `None` when all of it is, as the result says.

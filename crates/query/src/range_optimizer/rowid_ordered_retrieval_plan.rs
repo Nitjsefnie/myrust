@@ -4,9 +4,8 @@
 //! Scans of several indexes that each give their rows in the order of their positions: the rows that all of them have are found by going
 //! through them side by side.
 
-use super::{IndexRangeScan, KeyScan, RangeOptParam, SelRoot, SelTree};
+use super::{IndexRangeScan, KeyScan, RangeOptParam, RangeOptimizer, SelRoot, SelTree};
 use crate::opt_costmodel::{KEY_COMPARE_COST, TableCosts, sweep_read_cost};
-use crate::sql_optimizer::Optimizer;
 use crate::{AccessPath, AccessPathKind};
 use handler::{Bitmap, KeyRange, RkeyFunction, make_prev_keypart_map};
 use item::TableId;
@@ -78,10 +77,10 @@ fn find_intersect_order(scans: &mut [RorScan], mut needed_fields: Bitmap) {
     }
 }
 
-impl Optimizer<'_, '_> {
+impl RangeOptimizer<'_, '_> {
     /// `get_needed_fields`: the clustered primary key is in every index.
     fn needed_fields(&self, table: TableId) -> Bitmap {
-        let open = &self.r.tables[table];
+        let open = &self.r.tables()[table];
         let mut fields = open.read_set.clone();
         fields.union(&open.write_set);
         if open.share.has_primary_key() && open.file.primary_key_is_clustered() {
@@ -93,14 +92,14 @@ impl Optimizer<'_, '_> {
 
     /// `make_ror_scan`
     fn make_ror_scan(&self, param: &RangeOptParam, idx: usize, root: &Rc<SelRoot>, needed_fields: &Bitmap) -> RorScan {
-        let (index, open) = (param.keys[idx], &self.r.tables[param.table]);
+        let (index, open) = (param.keys[idx], &self.r.tables()[param.table]);
         let mut covered_fields = Bitmap::new(needed_fields.len());
         for part in open.share.keys[index as usize].user_parts() {
             if needed_fields.is_set(part.field_index.into()) {
                 covered_fields.set(part.field_index.into());
             }
         }
-        let records = self.j.tabs[param.tab].quick.rows[index as usize];
+        let records = self.quick.rows[index as usize];
         let index_read_cost = open.index_scan_cost(index, records as f64);
         RorScan {
             index,
@@ -118,7 +117,7 @@ impl Optimizer<'_, '_> {
 
     /// `get_scan_selectivity`: the share of the rows so far that the scan leaves, as far as the columns of the others do not say it already.
     fn scan_selectivity(&mut self, param: &RangeOptParam, plan: &RorIntersectPlan, scan: &RorScan) -> f64 {
-        let share = self.r.tables[param.table].share.clone();
+        let share = self.r.tables()[param.table].share.clone();
         let key = &share.keys[scan.index as usize];
         let is_covered = |part: u16| {
             let field = key.key_part[part as usize].field_index;
@@ -126,7 +125,7 @@ impl Optimizer<'_, '_> {
         };
         let mut selectivity = 1.0;
         let mut prev_covered = is_covered(0);
-        let mut prev_records = self.r.tables[param.table].file.stats().records as f64;
+        let mut prev_records = self.r.tables()[param.table].file.stats().records as f64;
         let (mut value, mut parts, mut is_null) = (Vec::new(), 0, false);
         let mut before = None;
         let mut next = Some(&scan.root);
@@ -135,7 +134,8 @@ impl Optimizer<'_, '_> {
             let covered = is_covered(root.part);
             if covered != prev_covered {
                 // The rows that have the values of the parts before this one.
-                let open = &mut self.r.tables[param.table];
+                let (thd, tables) = self.r.thd_and_tables();
+                let open = &mut tables[param.table];
                 let last = before.unwrap_or(0);
                 let records =
                     if param.use_index_statistics.get() && !is_null && open.has_records_per_key(scan.index, last) {
@@ -147,7 +147,7 @@ impl Optimizer<'_, '_> {
                             flag,
                         };
                         let (min, max) = (side(RkeyFunction::ReadKeyExact), side(RkeyFunction::ReadAfterKey));
-                        open.records_in_range(self.r.thd, scan.index, Some(min), Some(max))
+                        open.records_in_range(thd, scan.index, Some(min), Some(max))
                     };
                 if covered {
                     selectivity *= records as f64 / prev_records;
@@ -195,7 +195,7 @@ impl Optimizer<'_, '_> {
         plan.total_cost = plan.index_read_cost;
         if !plan.is_covering {
             plan.total_cost += sweep_read_cost(
-                &self.r.tables[param.table],
+                &self.r.tables()[param.table],
                 plan.out_rows.trunc(),
                 self.is_interrupted(),
             );
@@ -232,12 +232,12 @@ impl Optimizer<'_, '_> {
     ) -> Option<AccessPath> {
         let table = param.table;
         let (forced, use_cheapest) = self.idx_merge_hint_state(table);
-        let stats_records = self.r.tables[table].file.stats().records;
+        let stats_records = self.r.tables()[table].file.stats().records;
         if tree.ror_scans.count_ones() < 2 || (stats_records == 0 || !allowed) && !forced {
             return None;
         }
-        let share = self.r.tables[table].share.clone();
-        let cpk_no = (self.r.tables[table].file.primary_key_is_clustered()).then_some(share.primary_key);
+        let share = self.r.tables()[table].share.clone();
+        let cpk_no = (self.r.tables()[table].file.primary_key_is_clustered()).then_some(share.primary_key);
         let needed_fields = self.needed_fields(table);
         let (mut cpk_scan, mut scans) = (None, Vec::new());
         for (idx, root) in tree
@@ -269,6 +269,7 @@ impl Optimizer<'_, '_> {
             }
             if !self
                 .r
+                .lex()
                 .compound_hint_key_enabled(table, scan.index, OptHints::IndexMerge)
                 || !self.add_to_intersection(
                     param,
@@ -295,6 +296,7 @@ impl Optimizer<'_, '_> {
             && !best_plan.is_covering
             && self
                 .r
+                .lex()
                 .compound_hint_key_enabled(table, cpk_scan.index, OptHints::IndexMerge)
         {
             plan = best_plan.clone();
@@ -319,7 +321,7 @@ impl Optimizer<'_, '_> {
         let cpk_child = cpk_scan.filter(|_| cpk_scan_used);
         let cpk_child = cpk_child.map(|scan| Self::rowid_ordered_scan(table, scan, false));
         let rows = best_plan.out_rows.max(1.0);
-        let quick = &mut self.j.tabs[param.tab].quick;
+        let quick = &mut self.quick;
         quick.condition_rows = quick.condition_rows.min(rows as u64);
         let mut path = AccessPath::new(
             AccessPathKind::RowIdIntersection(Box::new(RowIdIntersection {

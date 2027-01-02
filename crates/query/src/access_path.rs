@@ -54,6 +54,12 @@ pub enum AccessPathKind {
     IndexSkipScan(Box<IndexSkipScan>),
     GroupIndexSkipScan(Box<GroupIndexSkipScan>),
     IndexMerge(Box<IndexMerge>),
+    /// The best range for each row of the tables before, which `tab` of the plan of `block` tells.
+    DynamicIndexRangeScan {
+        table: TableId,
+        block: QueryBlockId,
+        tab: usize,
+    },
     RowIdIntersection(Box<RowIdIntersection>),
     RowIdUnion(Box<RowIdUnion>),
     /// The rows of `VALUES`, of this block.
@@ -615,6 +621,9 @@ impl AccessPath {
                 }
                 Box::new(IndexMergeIterator::new(merge.table, children, primary))
             }
+            AccessPathKind::DynamicIndexRangeScan { table, block, tab } => {
+                Box::new(DynamicRangeIterator::new(*table, *block, *tab))
+            }
             AccessPathKind::RowIdIntersection(merge) => Box::new(RowIdIntersectionIterator::new(
                 merge.table,
                 merge.children.iter().map(make).collect(),
@@ -898,6 +907,7 @@ impl AccessPath {
             | AccessPathKind::IndexLookup { table, .. }
             | AccessPathKind::Mrr { table, .. }
             | AccessPathKind::UnqualifiedCount { table }
+            | AccessPathKind::DynamicIndexRangeScan { table, .. }
             | AccessPathKind::ConstTable { table } => out.push(*table),
             AccessPathKind::RemoveDuplicatesOnIndex { child, inner, .. } => {
                 child.used_tables(out);

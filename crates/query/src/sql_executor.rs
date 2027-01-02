@@ -10,6 +10,7 @@ use crate::cost_model::CostModel;
 use crate::iterators::{Filesort, Generation, HashJoinCondition, JoinKind, RANGE_INFO_SIZE};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
 use crate::sql_opt_exec_shared::*;
+use crate::sql_optimizer::Conditions;
 use crate::sql_optimizer::HA_POS_ERROR;
 use crate::sql_optimizer::{Optimizer, Weedout};
 use crate::table_function::TableFunctionJson;
@@ -214,9 +215,11 @@ impl Optimizer<'_, '_> {
             }
             JoinType::Const | JoinType::System => AccessPath::const_table(table),
             JoinType::IndexScan => AccessPath::index_scan(table, t.index, use_order, t.reversed_access),
-            _ if t.range_scan.is_some() && t.use_quick != QuickType::DynamicRange => {
-                *t.range_scan.clone().expect("just asked")
+            _ if t.use_quick == QuickType::DynamicRange => {
+                let block = self.block;
+                AccessPath::new(AccessPathKind::DynamicIndexRangeScan { table, block, tab }, -1.0)
             }
+            _ if t.range_scan.is_some() => *t.range_scan.clone().expect("just asked"),
             _ => match &self.r.lex[table] {
                 r if r.is_recursive_reference => {
                     let block = r.query_block.expect("it stands in a query");
@@ -811,7 +814,11 @@ impl Optimizer<'_, '_> {
             let is_bka = self.uses_bka(i);
             if is_bka {
                 let (table, lookup) = (self.j.tabs[tab].table(), self.j.tabs[tab].lookup.clone());
-                let is_on = self.r.mrr_hints(table, lookup.key.expect("it is read by an index")).0;
+                let is_on = self
+                    .r
+                    .lex
+                    .mrr_hints(self.r.thd, table, lookup.key.expect("it is read by an index"))
+                    .0;
                 table_path = AccessPath::mrr(table, lookup, is_on);
                 self.set_table_cost(tab, false, &mut table_path);
             }

@@ -8,6 +8,7 @@
 use crate::optimizer_switch::*;
 use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::*;
+use crate::sql_optimizer::Conditions;
 use crate::sql_optimizer::{HA_POS_ERROR, Optimizer};
 use crate::sql_planner::TableOrder;
 use crate::sql_tmp_table::{TempTableParam, TmpTableRequest};

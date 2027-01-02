@@ -1,9 +1,10 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item.h, sql/table.h.
 
-use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, TableMap};
+use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryBlockId, QueryExpressionId, TableId, TableMap};
 use handler::{Record, Table};
 use session::{Reported, SecurityContext, Thd};
+use std::any::Any;
 use std::sync::Arc;
 
 /// The tables of a statement, by `TableId`.
@@ -50,6 +51,10 @@ pub trait ExprServices {
     fn insert_values<'a>(&'a self, tables: &'a OpenTables, table: TableId) -> &'a Record {
         let row = tables[table].insert_values.as_deref();
         row.expect("VALUES() is only read in ON DUPLICATE KEY UPDATE")
+    }
+    /// `test_quick_select` for the rows that the tables before now have: a `RangeOfRow` of the crate `query`
+    fn range_of_row(&self, _: &mut EvalContext, _: QueryBlockId, _tab: usize) -> Result<Box<dyn Any>, Reported> {
+        unreachable!("only a plan that runs looks for ranges")
     }
     /// Writes the value of a column of a constant table instead of its name.
     fn print_const_field(&self, _p: &mut Printer, _field: &ItemField) -> bool {

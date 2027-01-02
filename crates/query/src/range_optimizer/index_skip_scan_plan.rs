@@ -6,13 +6,13 @@
 
 use super::group_index_skip_scan_plan::is_one_value;
 use super::{
-    EQ_RANGE, NO_MAX_RANGE, NO_MIN_RANGE, NULL_RANGE, QuickRange, RangeOptParam, RootType, SelRoot, SelTree, get_ends,
-    get_sel_root_for_keypart,
+    EQ_RANGE, NO_MAX_RANGE, NO_MIN_RANGE, NULL_RANGE, QuickRange, RangeOptParam, RangeOptimizer, RootType, SelRoot,
+    SelTree, get_ends, get_sel_root_for_keypart,
 };
 use crate::filtering_effect::Filtering;
 use crate::opt_costmodel::{KEY_COMPARE_COST, TableCosts, row_evaluate_cost};
 use crate::optimizer_switch::{OPTIMIZER_SKIP_SCAN, OptimizerSwitch};
-use crate::sql_optimizer::Optimizer;
+use crate::sql_optimizer::Conditions;
 use crate::{AccessPath, AccessPathKind, OrderDirection};
 use item::{ItemKind, Sumfunctype, TableId};
 use parser::OptHints;
@@ -86,7 +86,7 @@ fn prefixes_and_range(
     range.map(|(part, root)| (prefixes, part, root))
 }
 
-impl Optimizer<'_, '_> {
+impl RangeOptimizer<'_, '_> {
     /// `get_best_skip_scan`, `find_skip_scans`
     pub(super) fn get_best_skip_scan(
         &mut self,
@@ -94,12 +94,15 @@ impl Optimizer<'_, '_> {
         tree: Option<&SelTree>,
         direction: OrderDirection,
     ) -> Option<AccessPath> {
-        let forced_by_hint = self.r.hint_table_state(param.table, OptHints::SkipScan, 0);
-        if !forced_by_hint && !self.r.thd.optimizer_switch(OPTIMIZER_SKIP_SCAN) {
+        let forced_by_hint = self
+            .r
+            .lex()
+            .hint_table_state(self.r.thd(), param.table, OptHints::SkipScan, 0);
+        if !forced_by_hint && !self.r.thd().optimizer_switch(OPTIMIZER_SKIP_SCAN) {
             return None;
         }
         let tree = tree?;
-        if self.r.lex[self.block].leaf_tables.len() != 1
+        if self.r.lex()[self.block].leaf_tables.len() != 1
             || direction == OrderDirection::Desc
             || !self.j.group_list.is_empty()
             || self.j.select_distinct
@@ -119,12 +122,15 @@ impl Optimizer<'_, '_> {
         }
         let mut best: Option<AccessPath> = None;
         for (idx, &index) in param.keys.iter().enumerate() {
-            if !self.r.compound_hint_key_enabled(param.table, index, OptHints::SkipScan)
-                || self.r.lex[param.table].covering_keys >> index & 1 == 0
+            if !self
+                .r
+                .lex()
+                .compound_hint_key_enabled(param.table, index, OptHints::SkipScan)
+                || self.r.lex()[param.table].covering_keys >> index & 1 == 0
             {
                 continue;
             }
-            let share = self.r.tables[param.table].share.clone();
+            let share = self.r.tables()[param.table].share.clone();
             let key = &share.keys[index as usize];
             let Some(root) = tree.keys[idx].as_deref() else {
                 continue;
@@ -133,7 +139,7 @@ impl Optimizer<'_, '_> {
             let Some((prefixes, part, range)) = prefixes_and_range(root, parts, param.memory.sql_mode) else {
                 continue;
             };
-            let quick = &mut self.j.tabs[param.tab].quick;
+            let quick = &mut self.quick;
             quick.possible_keys |= 1 << index;
             let prefix_records = self
                 .check_quick_select(param, idx, root, true, false, OrderDirection::Asc)
@@ -163,7 +169,7 @@ impl Optimizer<'_, '_> {
 
     /// `IndexSkipScanCost`
     fn cost_skip_scan(&self, table: TableId, index: u32, distinct_parts: usize, prefix: Option<u64>) -> (f64, u64) {
-        let open = &self.r.tables[table];
+        let open = &self.r.tables()[table];
         let share = &open.share;
         let table_records = open.file.stats().records;
         let read = prefix.unwrap_or(table_records);
@@ -173,9 +179,9 @@ impl Optimizer<'_, '_> {
         ignored.clear(share.keys[index as usize].key_part[distinct_parts].field_index.into());
         let keys_per_range = open.records_per_key(index, distinct_parts) as u32;
         let filtering = Filtering {
-            items: self.r.items,
-            tables: self.r.tables,
-            filter_for_table: self.r.lex[table].map,
+            items: self.r.items(),
+            tables: self.r.tables(),
+            filter_for_table: self.r.lex()[table].map,
             read_tables: 0,
             fields_to_ignore: &ignored,
             rows_in_table: f64::from(keys_per_group as u32 / keys_per_range.max(1)).max(1.0),

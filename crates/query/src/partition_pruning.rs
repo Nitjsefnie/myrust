@@ -314,7 +314,7 @@ impl Optimizer<'_, '_> {
             use_index_statistics: Default::default(),
             memory: RangeMemory::new(self.r.thd),
         };
-        let tree = self.range_tree(&param, cond)?;
+        let tree = self.with_ranges(None, |ranges| ranges.range_tree(&param, cond))?;
         let Some(tree) = tree.filter(|tree| tree.kind != TreeType::Always) else {
             return Ok(());
         };

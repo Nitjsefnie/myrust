@@ -2,13 +2,14 @@
 // Ported from MySQL 9.7.4, sql/iterators/ref_row_iterators.h, sql/iterators/ref_row_iterators.cc, sql/sql_executor.cc (construct_lookup).
 
 //! Rows that are looked up in an index by values of the tables read before.
-//! Not here: full text, pushed joins, dynamic ranges.
+//! Not here: full text, pushed joins.
 
 use super::basic_row_iterators::{check, handle_error, table_row_iterator};
 use super::{PushedCondition, RowIterator};
 use crate::sql_opt_exec_shared::IndexLookup;
+use crate::sql_union::RangeOfRow;
 use handler::{IndexRead, Inited, RkeyFunction, make_prev_keypart_map};
-use item::{EvalContext, ItemId, ItemKind, OpenTables, Place, TableId};
+use item::{EvalContext, ItemId, ItemKind, OpenTables, Place, QueryBlockId, TableId};
 use session::Reported;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -292,6 +293,44 @@ impl RowIterator for AlternativeIterator {
     fn unlock_row(&mut self, cx: &mut EvalContext) {
         self.current().unlock_row(cx);
     }
+}
+
+/// `DynamicRangeIterator`: for each row of the tables before the best range is looked for anew.
+pub struct DynamicRangeIterator {
+    table: TableId,
+    block: QueryBlockId,
+    tab: usize,
+    rows: RangeOfRow,
+}
+
+impl DynamicRangeIterator {
+    pub fn new(table: TableId, block: QueryBlockId, tab: usize) -> DynamicRangeIterator {
+        DynamicRangeIterator {
+            table,
+            block,
+            tab,
+            rows: None,
+        }
+    }
+}
+
+impl RowIterator for DynamicRangeIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.rows = None;
+        let table = &mut cx.tables[self.table];
+        let _ = table.ha_index_or_rnd_end();
+        table.set_keyread(false);
+        table.close_clones(cx.thd);
+        let services = cx.services;
+        let found = services.range_of_row(cx, self.block, self.tab)?;
+        self.rows = *found.downcast::<RangeOfRow>().expect("the executor puts rows into it");
+        self.rows.as_mut().map_or(Ok(()), |rows| rows.init(cx))
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        self.rows.as_mut().map_or(Ok(false), |rows| rows.read(cx))
+    }
+    table_row_iterator!();
 }
 
 /// `ConstIterator`: the row was read when the plan was made.

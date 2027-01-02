@@ -8,6 +8,7 @@ use crate::opt_costmodel::TableCosts;
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::optimizer_switch::*;
 use crate::sql_opt_exec_shared::*;
+use crate::sql_optimizer::Conditions;
 use handler::HA_PART_KEY_SEG;
 use item::{ItemId, ItemKind, TableId, TableMap};
 

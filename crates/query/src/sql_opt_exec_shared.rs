@@ -338,7 +338,6 @@ pub struct JoinTab {
     pub const_key_parts: Vec<u64>,
     /// `TABLE::cond_set`: the columns that WHERE names.
     pub cond_set: handler::Bitmap,
-    pub using_dynamic_range: bool,
     pub tmp_table_param: Option<Box<crate::TempTableParam>>,
     pub needs_duplicate_removal: bool,
     /// The outer tables, a new row of which makes a lateral derived table out of date.

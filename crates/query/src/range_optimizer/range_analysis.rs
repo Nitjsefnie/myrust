@@ -4,9 +4,9 @@
 //! From a condition to the intervals of keys that it allows.
 //! Not here: members of JSON arrays.
 
+use super::RangeOptimizer;
 use super::tree::*;
-use crate::Resolver;
-use crate::sql_optimizer::Optimizer;
+use crate::sql_optimizer::Conditions;
 use errors::{ER_CAPACITY_EXCEEDED, ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER};
 use gis::rtree_support::{MBR_LEN, get_mbr_from_store, write_mbr};
 use handler::{
@@ -91,14 +91,14 @@ impl RangeOptParam {
     }
 }
 
-impl Optimizer<'_, '_> {
+impl RangeOptimizer<'_, '_> {
     /// `get_mm_tree` of a whole condition. With more intervals than the memory takes the condition says nothing, and a warning tells it.
     pub fn range_tree(&mut self, param: &RangeOptParam, cond: ItemId) -> Result<Tree, Reported> {
         let tree = self.get_mm_tree(param, cond)?;
         if !param.memory.is_exceeded() {
             return Ok(tree);
         }
-        let thd = &mut *self.r.thd;
+        let (thd, _) = self.r.thd_and_tables();
         let most = thd.variables.range_optimizer_max_mem_size;
         let what = errors::text_in(ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER, thd.message_language).to_owned();
         let args = [most.into(), "range_optimizer_max_mem_size".into(), (&what).into()];
@@ -116,10 +116,10 @@ impl Optimizer<'_, '_> {
 
     /// A column that is no reference to a query further out.
     fn own_field(&self, id: ItemId) -> Option<ItemId> {
-        if self.r.items[id].base.used_tables & OUTER_REF_TABLE_BIT != 0 {
+        if self.r.items()[id].base.used_tables & OUTER_REF_TABLE_BIT != 0 {
             return None;
         }
-        let real = self.r.items.real_item(id);
+        let real = self.r.items().real_item(id);
         matches!(self.kind(real), ItemKind::Field(_)).then_some(real)
     }
 
@@ -155,7 +155,7 @@ impl Optimizer<'_, '_> {
             }
             return Ok(tree);
         }
-        if self.r.items[cond].base.const_item() && !self.is_expensive(cond) {
+        if self.r.items()[cond].base.const_item() && !self.is_expensive(cond) {
             let holds = self.r.eval_item(cond, |cx| cx.val_int(cond))??.unwrap_or(0) != 0;
             let kind = if holds { TreeType::Always } else { TreeType::Impossible };
             return Ok(Some(SelTree::of_type(kind, param.keys.len())));
@@ -170,7 +170,7 @@ impl Optimizer<'_, '_> {
                 self.between_tree(param, cond, &args, negated)
             }
             Functype::In => {
-                let real = self.r.items.real_item(args[0]);
+                let real = self.r.items().real_item(args[0]);
                 let negated = self.imp::<ItemFuncIn>(cond).is_some_and(|i| i.negated);
                 match self.kind(real) {
                     ItemKind::Field(_) if self.own_field(args[0]).is_some() => {
@@ -193,9 +193,9 @@ impl Optimizer<'_, '_> {
                 };
                 let mut tree = None;
                 for field in fields {
-                    let of_field = self.r.items[field].base.used_tables;
+                    let of_field = self.r.items()[field].base.used_tables;
                     let known = param.prev_tables | param.read_tables | param.current_table;
-                    if (self.r.items[value].base.used_tables | of_field) & !known == 0 {
+                    if (self.r.items()[value].base.used_tables | of_field) & !known == 0 {
                         let new = self.get_mm_parts(param, cond, field, Functype::Eq, Some(value))?;
                         tree = self.and_trees(param, tree, new);
                     }
@@ -233,13 +233,6 @@ impl Optimizer<'_, '_> {
         }
     }
 
-    pub(crate) fn imp<T: 'static>(&self, id: ItemId) -> Option<&T> {
-        match self.kind(id) {
-            ItemKind::Func(f) => f.imp.as_any().downcast_ref(),
-            _ => None,
-        }
-    }
-
     /// `get_full_func_mm_tree`: for the column and all it is equal to.
     fn for_equal_fields(
         &mut self,
@@ -250,11 +243,11 @@ impl Optimizer<'_, '_> {
         make: &mut dyn FnMut(&mut Self, ItemId) -> Result<Tree, Reported>,
     ) -> Result<Tree, Reported> {
         let known = param.prev_tables | param.read_tables | param.current_table;
-        let used = others.iter().fold(0, |all, &v| match self.r.items.real_item(v) {
+        let used = others.iter().fold(0, |all, &v| match self.r.items().real_item(v) {
             real if real == field => all,
-            real => all | self.r.items[real].base.used_tables,
+            real => all | self.r.items()[real].base.used_tables,
         });
-        let fits = |o: &Self, f: ItemId| (used | o.r.items[f].base.used_tables) & !known == 0;
+        let fits = |o: &Self, f: ItemId| (used | o.r.items()[f].base.used_tables) & !known == 0;
         let mut tree = None;
         if fits(self, field) {
             tree = make(self, field)?;
@@ -296,7 +289,7 @@ impl Optimizer<'_, '_> {
             })?;
         }
         // `is_between_bound_evaluable_now`: after the tables are locked a value of this execution is known, too.
-        let evaluable = |&a: &ItemId| self.r.items[a].base.const_for_execution();
+        let evaluable = |&a: &ItemId| self.r.items()[a].base.const_for_execution();
         let all_evaluable = args[1..].iter().all(evaluable);
         let mut bound_tree = None;
         for (i, &arg) in args.iter().enumerate().skip(1) {
@@ -425,7 +418,7 @@ impl Optimizer<'_, '_> {
         if table != param.table {
             return Ok(None);
         }
-        let used = value.map_or(0, |v| self.r.items[v].base.used_tables);
+        let used = value.map_or(0, |v| self.r.items()[v].base.used_tables);
         if used & !(param.prev_tables | param.read_tables) != 0 {
             return Ok(None);
         }
@@ -463,34 +456,12 @@ impl Optimizer<'_, '_> {
         Ok(tree.filter(SelTree::has_keys))
     }
 
-    /// `comparable_in_index` of the range optimizer: the collation of the comparison has to be that of the key, too.
-    pub(crate) fn may_compare_in_index(&self, cond: ItemId, column: ItemId, op: Functype, value: ItemId) -> bool {
-        let field = self.r.items.field_of(column).expect("it is a column");
-        let is_text =
-            field.result_type() == ItemResult::String && self.r.items[value].result_type() == ItemResult::String;
-        let collation = match self.functype(cond) {
-            Some(Functype::Like) => self.imp(cond).and_then(ItemFuncLike::compare_collation),
-            Some(Functype::In) => self.imp(cond).and_then(ItemFuncIn::compare_collation),
-            _ => self.compare_collation(cond),
-        };
-        let of_field = field.sort_charset();
-        if is_text
-            && field.match_collation_to_optimize_range()
-            && collation.is_some_and(|c| {
-                !std::ptr::eq(c, of_field) && !(matches!(op, Functype::Eq | Functype::Equal) && c.is_binsort())
-            })
-        {
-            return false;
-        }
-        self.comparable_in_index(column, value)
-    }
-
     /// `warn_index_not_applicable` of the range optimizer
     fn warn_range_not_applicable(&mut self, param: &RangeOptParam, key: usize, column: ItemId) {
         // The columns of a partitioned table that stand in for a key are none.
         if param.tab != usize::MAX {
-            let (table, field) = self.field_pos(column);
-            self.warn_index_not_applicable("range", table, field, 1 << param.keys[key]);
+            self.r
+                .warn_index_not_applicable(self.field_pos(column), 1 << param.keys[key]);
         }
     }
 
@@ -520,7 +491,7 @@ impl Optimizer<'_, '_> {
             value
         };
         let Some(value) = value else {
-            if self.r.lex.is_inner_table_of_outer_join(param.table) {
+            if self.r.lex()[param.table].outer_join {
                 return Ok(None);
             }
             if !field.is_nullable() {
@@ -541,7 +512,7 @@ impl Optimizer<'_, '_> {
         if spatial && rkey_func_flag.is_none() {
             return Ok(None);
         }
-        let table = &self.r.tables[param.table];
+        let table = &self.r.tables()[param.table];
         let ranges = field.optimize_range(&*table.file, &table.share, param.keys[key], part as u32);
         if op == Functype::Like {
             if !ranges || field.cmp_type() != ItemResult::String {
@@ -592,7 +563,7 @@ impl Optimizer<'_, '_> {
             return Ok(None);
         }
         // `save_value_and_handle_conversion`
-        if !self.r.items[value].base.const_for_execution() || !self.r.evaluate_during_optimization(value, self.block) {
+        if !self.r.may_evaluate(value, self.block) {
             return Ok(None);
         }
         // `ST_Contains(<polygon column>, <point>)`: the value may be of another type than the column.
@@ -611,14 +582,15 @@ impl Optimizer<'_, '_> {
             }
             _ => field,
         };
-        let mut row = self.r.tables[param.table].share.new_record();
-        let saved = self.r.thd.variables.sql_mode;
-        self.r.thd.variables.sql_mode |= session::MODE_INVALID_DATES;
+        let mut row = self.r.tables()[param.table].share.new_record();
+        let saved = self.r.thd().variables.sql_mode;
+        self.r.thd_and_tables().0.variables.sql_mode |= session::MODE_INVALID_DATES;
         let status = self.r.eval_item(value, |cx| {
             cx.save_in_field_no_warnings(value, field, Place::Row(&mut row), true)
         })?;
-        self.r.thd.variables.sql_mode = saved;
-        self.r.thd.check_error()?;
+        let (thd, _) = self.r.thd_and_tables();
+        thd.variables.sql_mode = saved;
+        thd.check_error()?;
         let is_eq = matches!(op, Functype::Eq | Functype::Equal);
         let (is_less, is_greater) = (
             matches!(op, Functype::Lt | Functype::Le),
@@ -638,7 +610,7 @@ impl Optimizer<'_, '_> {
                         ItemResult::Real | ItemResult::Int | ItemResult::Decimal
                     );
                 if is_number {
-                    let stored = field.val_int(self.r.thd, &row)?;
+                    let stored = field.val_int(self.r.thd_and_tables().0, &row)?;
                     let too_large = stored > 0 || field.is_unsigned() && stored < 0;
                     if too_large && is_greater || !too_large && is_less {
                         return impossible();
@@ -676,7 +648,7 @@ impl Optimizer<'_, '_> {
             arg.set_gis_index_read_function(f);
             return root(arg);
         }
-        let v = &self.r.items[value];
+        let v = &self.r.items()[value];
         let signed_value = !v.base.unsigned_flag && v.result_type() == ItemResult::Int;
         let unsigned_field = field.field_type() == FieldType::Bit || field.is_unsigned();
         if field.result_type() == ItemResult::Int
@@ -717,16 +689,16 @@ impl Optimizer<'_, '_> {
         }
         root(arg)
     }
-}
-
-impl Resolver<'_> {
     /// `setup_range_optimizer_param`: `None` if no key can be used.
-    pub fn range_optimizer_param(&self, table: TableId, tab: usize, keys_to_use: u64) -> Option<RangeOptParam> {
-        let share = &self.tables[table].share;
+    pub(super) fn range_optimizer_param(&self, table: TableId, tab: usize, keys_to_use: u64) -> Option<RangeOptParam> {
+        let share = &self.r.tables()[table].share;
         let usable = |i: &u32| {
             let key = &share.keys[*i as usize];
             keys_to_use >> i & 1 != 0
-                && !self.hint_key_state(table, *i, OptHints::NoRange, 0)
+                && !self
+                    .r
+                    .lex()
+                    .hint_key_state(self.r.thd(), table, *i, OptHints::NoRange, 0)
                 && key.flags & handler::HA_FULLTEXT == 0
         };
         let keys: Vec<u32> = (0..share.keys.len() as u32).filter(usable).collect();
@@ -744,10 +716,10 @@ impl Resolver<'_> {
             fields: share.fields.iter().cloned().map(Rc::new).collect(),
             prev_tables: 0,
             read_tables: 0,
-            current_table: self.lex[table].map,
+            current_table: self.r.lex()[table].map,
             remove_jump_scans: true,
             use_index_statistics: Cell::new(false),
-            memory: RangeMemory::new(self.thd),
+            memory: RangeMemory::new(self.r.thd()),
         })
     }
 }

@@ -5,15 +5,19 @@
 
 use crate::item_buff::{CachedItem, update_item_cache_if_changed};
 use crate::iterators::RowIterator;
-use crate::{Lex, QueryResult, SubqueryEngine, UNCACHEABLE_DEPENDENT};
+use crate::range_optimizer::{RangeContext, RangeOptimizer, RangeRequest, RangeResult};
+use crate::{
+    AccessPath, HA_POS_ERROR, Lex, OrderDirection, QueryResult, QuickStats, SubqueryEngine, UNCACHEABLE_DEPENDENT,
+};
 use errors::{ER_SUBQUERY_NO_1_ROW, HaError};
 use handler::{HA_STATS_RECORDS_IS_EXACT, HA_STATUS_VARIABLE, Inited, RkeyFunction};
 use item::{
-    CachedValue, EvalContext, ExprServices, ItemId, ItemKind, ItemSubselect, Items, MaxMin, OpenTables,
+    CachedValue, EvalContext, ExprServices, ItemId, ItemKind, ItemSubselect, Items, MaxMin, OpenTables, QueryBlockId,
     QueryExpressionId, SubselectKind, TableId, Val,
 };
 use protocol::{SEND_EOF, SEND_NUM_ROWS};
 use session::{Reported, Thd};
+use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -334,7 +338,39 @@ impl Executor<'_> {
     }
 }
 
+/// What reads a range: `None` if no row is in it.
+pub(crate) type RangeOfRow = Option<Box<dyn RowIterator>>;
+
 impl ExprServices for Executor<'_> {
+    fn range_of_row(&self, cx: &mut EvalContext, block: QueryBlockId, tab: usize) -> Result<Box<dyn Any>, Reported> {
+        let lex = self.lex;
+        let j = lex[block].join.as_ref().expect("it was optimized");
+        let t = &j.tabs[tab];
+        let request = RangeRequest {
+            tab,
+            keys_to_use: t.keys,
+            prev_tables: j.found_const_table_map,
+            read_tables: t.prefix_tables & !t.added_tables,
+            limit: HA_POS_ERROR,
+            force_quick_range: false,
+            direction: OrderDirection::NotRelevant,
+        };
+        let mut ranges = RangeOptimizer {
+            r: RangeContext::Running { cx, lex },
+            j,
+            block,
+            quick: QuickStats::default(),
+            needed_reg: 0,
+        };
+        let path = match ranges.test_quick_select(request, t.condition)? {
+            RangeResult::Impossible => return Ok(Box::new(RangeOfRow::None)),
+            RangeResult::None => AccessPath::table_scan(t.table()),
+            RangeResult::Path(path) => *path,
+        };
+        cx.thd.check_error()?;
+        let rows: RangeOfRow = Some(path.create_iterator(lex, cx.tables, block));
+        Ok(Box::new(rows))
+    }
     fn pfs_thread_id(&self, processlist_id: i64) -> Option<i64> {
         psi::find_session(processlist_id as u64).map(|thread| thread.thread_internal_id as i64)
     }

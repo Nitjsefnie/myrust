@@ -4,14 +4,15 @@
 //! Which keys the conditions give values for.
 //! Not here: full text, keys on arrays.
 
-use super::Optimizer;
+use super::{Conditions, Optimizer};
+use crate::Lex;
 use crate::sql_opt_exec_shared::*;
 use errors::ER_WARN_INDEX_NOT_APPLICABLE;
-use handler::{FieldType, HA_FULLTEXT, HA_NOSAME, HA_NULL_PART_KEY, HA_SPATIAL, ItemResult, PART_KEY_FLAG, Record};
+use handler::{HA_FULLTEXT, HA_NOSAME, HA_NULL_PART_KEY, HA_SPATIAL, ItemResult, PART_KEY_FLAG, Record};
 use item::item_cmpfunc::{ItemFuncBetween, ItemFuncTrigCond};
 use item::*;
 use session::query_options::OPTION_SAFE_UPDATES;
-use session::{Reported, Severity};
+use session::{Reported, Severity, Thd};
 
 /// `Key_field`: a condition that gives a column one value.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +41,27 @@ struct KeyFields {
     sargables: Vec<Sargable>,
     /// `derived_key_list`: columns of derived tables that are compared, each with the table it is compared with.
     derived: Vec<(TableId, TableMap, u16)>,
+}
+
+impl Lex {
+    /// `warn_index_not_applicable`: EXPLAIN and `--safe-updates` say that the keys do not help.
+    pub(crate) fn warn_index_not_applicable(
+        &self,
+        (thd, tables): (&mut Thd, &OpenTables),
+        how: &str,
+        (table, field): (TableId, u16),
+        keys: u64,
+    ) {
+        if !self.is_explain && thd.variables.option_bits & OPTION_SAFE_UPDATES == 0 {
+            return;
+        }
+        let share = &tables[table].share;
+        let name = &share.fields[field as usize].field_name;
+        for (_, key) in share.keys.iter().enumerate().filter(|(i, _)| keys >> i & 1 != 0) {
+            let args = [how.into(), (&key.name).into(), name.into()];
+            thd.push_warning(Severity::Warning, ER_WARN_INDEX_NOT_APPLICABLE, &args);
+        }
+    }
 }
 
 impl Optimizer<'_, '_> {
@@ -72,43 +94,9 @@ impl Optimizer<'_, '_> {
         (matches!(self.kind(real), ItemKind::Field(_)) && !outer(id) && !outer(real)).then_some(real)
     }
 
-    pub(crate) fn field_pos(&self, id: ItemId) -> (TableId, u16) {
-        match self.kind(id) {
-            ItemKind::Field(f) => (f.table.expect("it is resolved"), f.field_index),
-            _ => unreachable!("the caller has a column"),
-        }
-    }
-
     /// `reginfo.join_tab`: the number of the table in the plan.
     pub(crate) fn tab_of(&self, table: TableId) -> Option<usize> {
         self.j.tabs.iter().position(|t| t.table == Some(table))
-    }
-
-    /// `comparable_in_index`
-    pub(crate) fn comparable_in_index(&self, column: ItemId, value: ItemId) -> bool {
-        let field = self.r.items.field_of(column).unwrap();
-        let v = &self.r.items[value];
-        let string = |r| r == ItemResult::String;
-        let is_time = field.field_type() == FieldType::Time && v.base.data_type.is_temporal_with_date();
-        let is_json = v.base.data_type == FieldType::Json && !v.basic_const_item();
-        !(field.field_type().is_string() && v.base.data_type.is_temporal())
-            && !is_time
-            && !is_json
-            && !(string(field.result_type()) && !string(v.result_type()) && field.cmp_type() != v.result_type())
-    }
-
-    /// `warn_index_not_applicable`: EXPLAIN and `--safe-updates` say that the keys do not help.
-    pub(crate) fn warn_index_not_applicable(&mut self, how: &str, table: TableId, field: u16, keys: u64) {
-        let thd = &mut *self.r.thd;
-        if !self.r.lex.is_explain && thd.variables.option_bits & OPTION_SAFE_UPDATES == 0 {
-            return;
-        }
-        let share = &self.r.tables[table].share;
-        let name = &share.fields[field as usize].field_name;
-        for (_, key) in share.keys.iter().enumerate().filter(|(i, _)| keys >> i & 1 != 0) {
-            let args = [how.into(), (&key.name).into(), name.into()];
-            thd.push_warning(Severity::Warning, ER_WARN_INDEX_NOT_APPLICABLE, &args);
-        }
     }
 
     /// `add_key_field`
@@ -183,7 +171,7 @@ impl Optimizer<'_, '_> {
                 if !self.comparable_in_index(column, values[0])
                     || is_text && self.compare_collation(cond).is_some_and(|cs| cs != field.charset)
                 {
-                    self.warn_index_not_applicable("ref", pos.0, pos.1, possible);
+                    (self.r.lex).warn_index_not_applicable((self.r.thd, self.r.tables), "ref", pos, possible);
                     return;
                 }
             }

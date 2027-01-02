@@ -12,6 +12,7 @@ mod sql_const_folding;
 mod substitute_gc;
 
 pub use conditions::CondResult;
+pub(crate) use conditions::Conditions;
 pub(crate) use join_plan::find_shortest_key;
 pub(crate) use order::Which;
 

@@ -4,6 +4,7 @@
 
 //! GROUP BY, ORDER BY and DISTINCT: what of them is not needed, and whether an index gives the order.
 
+use super::Conditions;
 use super::{Optimizer, OrderedIndexUsage};
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
 use crate::opt_costmodel::TableCosts;
@@ -40,10 +41,6 @@ struct Cheaper {
 }
 
 impl Optimizer<'_, '_> {
-    pub(crate) fn order_item(&self, order: &Order) -> ItemId {
-        self.r.items.slot(order.item)
-    }
-
     fn list(&self, which: Which) -> &Vec<Order> {
         match which {
             Which::Order => &self.j.order,

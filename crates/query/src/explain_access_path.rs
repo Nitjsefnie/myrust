@@ -741,6 +741,13 @@ impl<'a> ExplainPaths<'a> {
                 children.extend(merge.children.iter().map(Child::new));
                 "Deduplicate rows sorted by row ID".to_owned()
             }
+            AccessPathKind::DynamicIndexRangeScan { table, .. } => {
+                self.add_table_info(obj, *table);
+                access(obj, "index");
+                obj.add(*b"index_access_type", string("dynamic_index_range_scan"));
+                let name = self.alias(*table);
+                format!("Index range scan on {name} (re-planned for each iteration)")
+            }
             AccessPathKind::TableScan { table } => {
                 self.add_table_info(obj, *table);
                 access(obj, "table");

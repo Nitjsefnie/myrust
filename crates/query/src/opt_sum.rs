@@ -5,6 +5,7 @@
 //! or at those of the range that the condition leaves. Not here: COUNT(*) of an engine that has to count, which is read as others are.
 
 use crate::range_optimizer::{NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE};
+use crate::sql_optimizer::Conditions;
 use crate::sql_optimizer::Optimizer;
 use errors::HaError;
 use handler::*;
@@ -186,26 +187,6 @@ impl Optimizer<'_, '_> {
     /// `cond->val_int() == 0`
     fn is_not_true(&mut self, cond: ItemId) -> Result<bool, Reported> {
         Ok(self.r.eval_item(cond, |cx| cx.val_int(cond))??.unwrap_or(0) == 0)
-    }
-
-    /// `is_simple_predicate`: the column, the constants that it is compared with, and whether the constant comes first
-    pub(crate) fn is_simple_predicate(&self, cond: ItemId) -> Option<(ItemId, Vec<ItemId>, bool)> {
-        let is_field = |id: ItemId| matches!(self.kind(id), ItemKind::Field(_));
-        let is_const = |id: ItemId| self.r.items[id].base.const_for_execution();
-        if self.functype(cond) == Some(Functype::MultiEq) {
-            let (fields, constant) = self.multi_eq(cond);
-            return match (fields, constant) {
-                (&[field], Some(value)) => Some((field, vec![value], false)),
-                _ => None,
-            };
-        }
-        match self.args(cond)[..] {
-            [field, ref values @ ..] if is_field(field) && values.iter().all(|&v| is_const(v)) => {
-                Some((field, values.to_vec(), false))
-            }
-            [value, field] if is_const(value) && is_field(field) => Some((field, vec![value], true)),
-            _ => None,
-        }
     }
 
     /// `move_endpoint`: whether the end that stands in the column is outside of this comparison, too.

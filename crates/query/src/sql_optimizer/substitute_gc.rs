@@ -5,6 +5,7 @@
 //! An expression in WHERE, GROUP BY or ORDER BY that a generated column is computed with gives way to the column, so that an index on it is found.
 //! Not here: MEMBER OF, JSON_CONTAINS and JSON_OVERLAPS, which want an index on a JSON array.
 
+use super::Conditions;
 use super::Optimizer;
 use handler::{Field, ItemResult};
 use item::{Functype, INNER_TABLE_BIT, ItemId, ItemKind, Items, OUTER_REF_TABLE_BIT, TableId};
