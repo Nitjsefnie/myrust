@@ -880,7 +880,7 @@ impl Handler for HaInnopart {
 
     fn rnd_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
         while let Some(part) = self.rnd_part {
-            let read = self.parts[part as usize].rnd_next(&mut inner(cx), buf);
+            let read = self.parts[part as usize].rnd_next_in_part(&mut inner(cx), buf);
             if read != Err(HaError::END_OF_FILE) {
                 self.last_part = part;
                 return read;
@@ -988,11 +988,10 @@ impl Handler for HaInnopart {
         let parts = used(cx);
         let mut rows = 0;
         for &part in &parts {
-            let h = &mut self.parts[part as usize];
-            let n = h.records_in_range(&mut inner(cx), idx, min.as_ref().map(again), max.as_ref().map(again));
-            if n == HA_POS_ERROR {
-                return n;
-            }
+            let h = &self.parts[part as usize];
+            let Some(n) = h.estimate_n_rows(idx, min.as_ref().map(again), max.as_ref().map(again)) else {
+                return HA_POS_ERROR;
+            };
             rows += n;
         }
         if parts.is_empty() { 0 } else { rows.max(1) }

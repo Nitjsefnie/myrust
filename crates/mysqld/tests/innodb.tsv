@@ -3776,3 +3776,16 @@
 1: ROLLBACK	OK 0 0 0 ''
 1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) ORDER BY id	('1')
 1: DROP TABLE rt	OK 0 0 0 ''
+== Partitions without a matching row are not in the estimate of an index
+1: CREATE TABLE mrr_log (id INT, day DATE, kind INT, KEY (kind)) PARTITION BY RANGE COLUMNS (day) (PARTITION p0 VALUES LESS THAN ('2020-02-01'), PARTITION p1 VALUES LESS THAN ('2020-03-01'), PARTITION p2 VALUES LESS THAN (MAXVALUE))	OK 0 0 0 ''
+1: INSERT INTO mrr_log WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n<300) SELECT n, DATE_ADD('2020-01-01', INTERVAL n%90 DAY), n%20 FROM s	OK 300 0 0 'Records: 300  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE mrr_log	('innodb_s.mrr_log','analyze','status','OK')
+1: EXPLAIN SELECT * FROM mrr_log WHERE kind = 99	('-> Index lookup on mrr_log using kind (kind = 99)  (cost=0.35 rows=1)\n')
+1: EXPLAIN SELECT * FROM mrr_log WHERE kind IN (98, 99)	('-> Index range scan on mrr_log using kind over (kind = 98) OR (kind = 99), with index condition: (mrr_log.kind in (98,99))  (cost=1.41 rows=2)\n')
+1: EXPLAIN SELECT * FROM mrr_log WHERE kind IN (3, 99)	('-> Index range scan on mrr_log using kind over (kind = 3) OR (kind = 99), with index condition: (mrr_log.kind in (3,99))  (cost=7.71 rows=16)\n')
+1: EXPLAIN SELECT * FROM mrr_log WHERE kind > 99	('-> Index range scan on mrr_log using kind over (99 < kind), with index condition: (mrr_log.kind > 99)  (cost=0.71 rows=1)\n')
+1: EXPLAIN SELECT * FROM mrr_log WHERE kind IS NULL	('-> Index lookup on mrr_log using kind (kind = NULL), with index condition: (mrr_log.kind is null)  (cost=0.35 rows=1)\n')
+1: EXPLAIN SELECT * FROM mrr_log PARTITION (p1) WHERE kind = 99	('-> Index lookup on mrr_log using kind (kind = 99)  (cost=0.35 rows=1)\n')
+1: EXPLAIN SELECT * FROM mrr_log WHERE kind = 3 AND day < '2020-02-10'	('-> Filter: (mrr_log.`day` < DATE'2020-02-10')  (cost=1.83 rows=3.33)\n    -> Index lookup on mrr_log using kind (kind = 3)  (cost=1.83 rows=10)\n')
+1: SELECT /*+ MRR(mrr_log) */ COUNT(*), SUM(id) FROM mrr_log WHERE kind IN (3, 7, 99)	('30','4350')
+1: DROP TABLE mrr_log	OK 0 0 0 ''

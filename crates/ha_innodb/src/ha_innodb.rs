@@ -579,6 +579,35 @@ impl HaInnobase {
             .map_err(|e| self.read_error(cx, e, HaError::END_OF_FILE))
     }
 
+    /// The first row of a partition is no `Handler_read_rnd_next`, that of a table is.
+    pub(crate) fn rnd_next_in_part(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
+        if std::mem::take(&mut self.start_of_scan) {
+            return self.index_first(cx, buf);
+        }
+        cx.status().ha_read_rnd_next_count.add(1);
+        self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY)
+    }
+
+    /// What `records_in_range` finds in one table or partition; `None`: it cannot be told.
+    pub(crate) fn estimate_n_rows(&self, idx: u32, min: Option<KeyRange>, max: Option<KeyRange>) -> Option<u64> {
+        let table = self.table.as_ref()?;
+        let index = table.indexes.get(*self.key_map.get(idx as usize)?)?;
+        let side = |k: Option<KeyRange>, default| {
+            let mut t = dtuple_t::default();
+            let Some(k) = k else { return (t, default) };
+            convert_key(&mut t, index, k.key);
+            (t, convert_search_mode(k.flag).unwrap_or(default))
+        };
+        let (min, max) = (side(min, PAGE_CUR_G), side(max, PAGE_CUR_G));
+        if index.is_spatial() {
+            return rtr_estimate_n_rows_in_range(index, &min.0, min.1, table.state.n_rows())
+                .ok()
+                .flatten();
+        }
+        // The end of a range is given as the first key behind it.
+        btr_estimate_n_rows_in_range(index, (&min.0, min.1), (&max.0, max.1), table.state.n_rows()).ok()
+    }
+
     /// Where the scan that begins now leaves the rows behind it alone
     fn set_stop_tuple(&mut self, cx: &HaContext, index: &dict_index_t) {
         let p = &mut self.prebuilt;
@@ -1047,11 +1076,10 @@ impl Handler for HaInnobase {
     }
 
     fn rnd_next(&mut self, cx: &mut HaContext, buf: &mut Record) -> HaResult<()> {
-        cx.status().ha_read_rnd_next_count.add(1);
-        if std::mem::take(&mut self.start_of_scan) {
-            return self.index_first(cx, buf);
+        if self.start_of_scan {
+            cx.status().ha_read_rnd_next_count.add(1);
         }
-        self.general_fetch(cx, buf, ROW_SEL_NEXT, ROW_SEL_ANY)
+        self.rnd_next_in_part(cx, buf)
     }
 
     fn rnd_pos(&mut self, cx: &mut HaContext, buf: &mut Record, pos: &[u8]) -> HaResult<()> {
@@ -1181,27 +1209,8 @@ impl Handler for HaInnobase {
     }
 
     fn records_in_range(&mut self, _cx: &mut HaContext, idx: u32, min: Option<KeyRange>, max: Option<KeyRange>) -> u64 {
-        let (Some(table), Some(&i)) = (&self.table, self.key_map.get(idx as usize)) else {
-            return HA_POS_ERROR;
-        };
-        let Some(index) = table.indexes.get(i) else {
-            return HA_POS_ERROR;
-        };
-        let side = |k: Option<KeyRange>, default| {
-            let mut t = dtuple_t::default();
-            let Some(k) = k else { return (t, default) };
-            convert_key(&mut t, index, k.key);
-            (t, convert_search_mode(k.flag).unwrap_or(default))
-        };
-        let (min, max) = (side(min, PAGE_CUR_G), side(max, PAGE_CUR_G));
-        if index.is_spatial() {
-            let n = rtr_estimate_n_rows_in_range(index, &min.0, min.1, table.state.n_rows());
-            return n.ok().flatten().map_or(HA_POS_ERROR, |n| n.max(1));
-        }
-        // The end of a range is given as the first key behind it.
-        let n = btr_estimate_n_rows_in_range(index, (&min.0, min.1), (&max.0, max.1), table.state.n_rows());
         // An estimate of no rows would be taken for the truth.
-        n.map_or(HA_POS_ERROR, |n| n.max(1))
+        self.estimate_n_rows(idx, min, max).map_or(HA_POS_ERROR, |n| n.max(1))
     }
 
     fn write_row(&mut self, cx: &mut HaContext, row: &mut Record) -> HaResult<()> {
