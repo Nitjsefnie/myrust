@@ -27,7 +27,7 @@ pub struct SortField {
     pub reverse: bool,
 }
 
-struct Tables<'a>(&'a mut OpenTables, &'a [TableId]);
+pub(super) struct Tables<'a>(pub &'a mut OpenTables, pub &'a [TableId]);
 
 impl SortTables for Tables<'_> {
     fn table_count(&self) -> usize {

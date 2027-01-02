@@ -361,6 +361,8 @@ pub struct HaInnopart {
     /// `m_ordered_rec_buffer`: the next row of each partition.
     rows: Vec<Option<Record>>,
     queue: PriorityQueue<u32>,
+    /// `key_and_rowid_cmp`: of a table without a primary key, the rows of an equal key are wanted in the order of their row ids.
+    by_rowid: bool,
     /// `m_key_not_found_partitions`: these had no row with the key, but have others.
     key_not_found: Vec<u32>,
     /// What is behind the numbers that the statement has reserved.
@@ -405,7 +407,12 @@ impl HaInnopart {
         }
         let row = |part: u32| self.rows[part as usize].as_ref().expect("it is in the queue");
         let all = Bitmap::full(share.fields.len() as u32);
-        key_rec_cmp(cx.thd.variables.sql_mode, &share.fields, &all, &keys, row(a), row(b))
+        let order = key_rec_cmp(cx.thd.variables.sql_mode, &share.fields, &all, &keys, row(a), row(b));
+        let row_id = |part: u32| &self.parts[part as usize].row_id;
+        match self.by_rowid {
+            true => order.then_with(|| row_id(a).cmp(row_id(b))),
+            false => order,
+        }
     }
 
     fn with_queue(&mut self, cx: &HaContext, f: impl FnOnce(&mut PriorityQueue<u32>, &dyn Fn(&u32, &u32) -> bool)) {
@@ -924,9 +931,19 @@ impl Handler for HaInnopart {
         order.then(part(a).cmp(&part(b)))
     }
 
+    fn ref_order(&self) -> RefOrder {
+        let of_part = self.parts[0].ref_order();
+        Box::new(move |a, b| {
+            let n = PARTITION_BYTES_IN_POS;
+            let part = |pos: &[u8]| u16::from_le_bytes([pos[0], pos[1]]);
+            of_part(&a[n..], &b[n..]).then(part(a).cmp(&part(b)))
+        })
+    }
+
     fn index_init(&mut self, _: &mut HaContext, idx: u32, sorted: bool) -> HaResult<()> {
         self.index = idx;
         self.ordered = sorted;
+        self.by_rowid = false;
         self.ordered_scan_ongoing = false;
         self.part_spec = 0..0;
         Ok(())
@@ -1232,6 +1249,10 @@ impl Handler for HaInnopart {
     }
 
     fn extra(&mut self, operation: HaExtra) -> HaResult<()> {
+        if operation == HaExtra::SecondarySortRowid {
+            self.by_rowid = self.parts[0].clust_index_was_generated;
+            return Ok(());
+        }
         self.parts.iter_mut().try_for_each(|h| h.extra(operation))
     }
 

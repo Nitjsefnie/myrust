@@ -491,7 +491,8 @@ impl Optimizer<'_, '_> {
                 ref_key = self.j.tabs[tab].lookup.key;
                 ref_key_parts = self.j.tabs[tab].lookup.key_parts;
             }
-            JoinType::Range if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
+            JoinType::Range | JoinType::IndexMerge if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
+                // Rows from several indexes are in the order of none.
                 let range = self.j.tabs[tab].range_scan.as_ref().map(|r| &r.kind);
                 let Some((key, range)) = range.and_then(|r| Some((used_index(r)?, r))) else {
                     return Ok((false, None));

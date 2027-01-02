@@ -84,11 +84,20 @@ pub fn with_clone<R>(cx: &mut EvalContext, table: TableId, clone: usize, run: im
     let place = |tables: &mut OpenTables, with: Option<Box<Table>>| {
         std::mem::replace(&mut tables.tables[table.0 as usize], with)
     };
+    // The expression that tells the partition of a row is there once.
+    let lend_function = |from: &mut Table, to: &mut Table| {
+        if let (Some(from), Some(to)) = (&mut from.part_info, &mut to.part_info) {
+            std::mem::swap(&mut from.function, &mut to.function);
+        }
+    };
     let mut real = place(cx.tables, None).expect("the table is open");
-    let clone_ = real.clones[clone].take();
-    place(cx.tables, clone_);
+    let mut other = real.clones[clone].take().expect("nobody uses it");
+    lend_function(&mut real, &mut other);
+    place(cx.tables, Some(other));
     let result = run(cx);
-    real.clones[clone] = place(cx.tables, None);
+    let mut other = place(cx.tables, None).expect("it was put there");
+    lend_function(&mut other, &mut real);
+    real.clones[clone] = Some(other);
     place(cx.tables, Some(real));
     result
 }

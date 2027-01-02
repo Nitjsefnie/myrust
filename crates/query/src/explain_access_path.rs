@@ -706,6 +706,15 @@ impl<'a> ExplainPaths<'a> {
         }
     }
 
+    /// A range of an index merge.
+    fn merged_child<'p>(&self, table: TableId, child: &'p AccessPath) -> Child<'p> {
+        let table = &self.tables[table];
+        match table.file.primary_key_is_clustered() && child.range().index == table.share.primary_key {
+            true => Child::described(child, "Clustered primary key (scanned separately)"),
+            false => Child::new(child),
+        }
+    }
+
     /// `SetObjectMembers`: gives the path that reads the table, where this one only fills it.
     fn members(
         &mut self,
@@ -717,6 +726,21 @@ impl<'a> ExplainPaths<'a> {
         let mut table_path = None;
         let access = |obj: &mut JsonObject, name: &str| obj.add(*b"access_type", string(name));
         let description = match &path.kind {
+            AccessPathKind::IndexMerge(merge) => {
+                access(obj, "index_merge");
+                children.extend(merge.children.iter().map(|child| self.merged_child(merge.table, child)));
+                "Sort-deduplicate by row ID".to_owned()
+            }
+            AccessPathKind::RowIdIntersection(merge) => {
+                access(obj, "rowid_intersection");
+                children.extend(merge.children.iter().chain(&merge.cpk_child).map(Child::new));
+                "Intersect rows sorted by row ID".to_owned()
+            }
+            AccessPathKind::RowIdUnion(merge) => {
+                access(obj, "rowid_union");
+                children.extend(merge.children.iter().map(Child::new));
+                "Deduplicate rows sorted by row ID".to_owned()
+            }
             AccessPathKind::TableScan { table } => {
                 self.add_table_info(obj, *table);
                 access(obj, "table");

@@ -11,7 +11,10 @@ use crate::opt_explain_json::ExplainFormatJson;
 use crate::range_optimizer::QuickRange;
 use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::{JoinCache, JoinTab, JoinType, QuickType, SemijoinMatExec};
-use crate::{AccessPathKind, Join, ModificationPlan, Resolver, SortClause, SortProperty, UNCACHEABLE_DEPENDENT};
+use crate::{
+    AccessPath, AccessPathKind, Join, ModificationPlan, Resolver, SortClause, SortProperty, UNCACHEABLE_DEPENDENT,
+};
+use handler::{Bitmap, Table};
 use item::{
     ItemId, ItemKind, Printer, QT_NO_DB, QT_NO_TABLE, QT_SHOW_SELECT_NUMBER, QueryBlockId, QueryExpressionId, TableId,
     Walk,
@@ -783,7 +786,7 @@ impl Explain<'_, '_> {
             self.fmt.entry().key_parts = names;
         }
         let (mut keys, mut lengths) = (Vec::new(), Vec::new());
-        add_keys_and_lengths(range, &mut |key, length| {
+        add_keys_and_lengths(range, &self.r.tables[table], &mut |key, length| {
             keys.push(share.keys[key as usize].name.to_string());
             lengths.push(length.to_string());
         });
@@ -809,6 +812,16 @@ impl Explain<'_, '_> {
                 false => String::new(),
             };
             self.push_extra_with(ExtraTag::UsingIndexCondition, text);
+        }
+        if let Some(
+            AccessPathKind::IndexMerge(_) | AccessPathKind::RowIdIntersection(_) | AccessPathKind::RowIdUnion(_),
+        ) = t.range
+        {
+            let text = info_string(t.range.expect("just asked"), &self.r.tables[t.table]);
+            match hierarchical {
+                true => self.fmt.entry().key = Some(text),
+                false => self.push_extra_with(ExtraTag::Using, text),
+            }
         }
         if self.lex()[t.table].table_function.is_some() {
             self.push_extra_with(ExtraTag::TableFunction, "json_table".into());
@@ -884,6 +897,9 @@ impl Explain<'_, '_> {
                     }
                     Some(AccessPathKind::IndexSkipScan(_)) if covering => {
                         self.push_extra(ExtraTag::UsingIndexForSkipScan)
+                    }
+                    Some(AccessPathKind::RowIdIntersection(scan)) if !scan.retrieve_full_rows => {
+                        self.push_extra(ExtraTag::UsingIndex);
                     }
                     _ if covering => self.push_extra(ExtraTag::UsingIndex),
                     _ => {}
@@ -1070,7 +1086,7 @@ pub(crate) fn used_key_parts(range: &AccessPathKind) -> u32 {
 }
 
 /// `add_keys_and_lengths`
-fn add_keys_and_lengths(range: &AccessPathKind, add: &mut dyn FnMut(u32, u32)) {
+fn add_keys_and_lengths(range: &AccessPathKind, table: &Table, add: &mut dyn FnMut(u32, u32)) {
     match range {
         AccessPathKind::IndexRangeScan(scan) => {
             let length = |r: &QuickRange| r.min_key.len().max(r.max_key.len()) as u32;
@@ -1078,6 +1094,52 @@ fn add_keys_and_lengths(range: &AccessPathKind, add: &mut dyn FnMut(u32, u32)) {
         }
         AccessPathKind::IndexSkipScan(scan) => add(scan.index, scan.max_used_key_length),
         AccessPathKind::GroupIndexSkipScan(scan) => add(scan.index, scan.max_used_key_length),
-        _ => {}
+        _ => merged_paths(range, table)
+            .iter()
+            .for_each(|child| add_keys_and_lengths(&child.kind, table, add)),
+    }
+}
+
+/// The paths of which one that merges indexes consists, as EXPLAIN shows them: the clustered primary key last.
+pub(crate) fn merged_paths<'a>(range: &'a AccessPathKind, table: &Table) -> Vec<&'a AccessPath> {
+    match range {
+        AccessPathKind::IndexMerge(merge) => {
+            let is_primary = |path: &&AccessPath| {
+                table.file.primary_key_is_clustered() && used_index(&path.kind) == Some(table.share.primary_key)
+            };
+            let (primary, mut others): (Vec<_>, Vec<_>) = merge.children.iter().partition(is_primary);
+            others.extend(primary);
+            others
+        }
+        AccessPathKind::RowIdIntersection(merge) => merge.children.iter().chain(&merge.cpk_child).collect(),
+        AccessPathKind::RowIdUnion(merge) => merge.children.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `add_info_string`
+fn info_string(range: &AccessPathKind, table: &Table) -> String {
+    let what = match range {
+        AccessPathKind::IndexMerge(_) => "sort_union",
+        AccessPathKind::RowIdIntersection(_) => "intersect",
+        AccessPathKind::RowIdUnion(_) => "union",
+        _ => {
+            let key = used_index(range).expect("it reads one index");
+            return table.share.keys[key as usize].name.clone();
+        }
+    };
+    let paths = merged_paths(range, table);
+    let names: Vec<_> = paths.iter().map(|path| info_string(&path.kind, table)).collect();
+    format!("{what}({})", names.join(","))
+}
+
+/// `get_fields_used`
+pub(crate) fn get_fields_used(path: &AccessPath, table: &Table, used: &mut Bitmap) {
+    if let Some(key) = used_index(&path.kind) {
+        let parts = &table.share.keys[key as usize].key_part[..used_key_parts(&path.kind) as usize];
+        parts.iter().for_each(|p| used.set(p.field_index.into()));
+    }
+    for path in merged_paths(&path.kind, table) {
+        get_fields_used(path, table, used);
     }
 }

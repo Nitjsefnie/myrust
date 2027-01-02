@@ -8,9 +8,10 @@ mod semijoin;
 
 pub(crate) use semijoin::tmptable_costs;
 
+use crate::AccessPathKind;
 use crate::filtering_effect::{COND_FILTER_ALLPASS, Filtering};
 use crate::opt_costmodel::{TableCosts, row_evaluate_cost};
-use crate::opt_explain::used_key_parts;
+use crate::opt_explain::get_fields_used;
 use crate::optimizer_switch::*;
 use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::Optimizer;
@@ -782,7 +783,11 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             };
             range.index == u.key && used >= t.quick.key_parts[u.key as usize]
         });
-        let on_index = scan_on_index && covering && best.is_some() && t.range_scan.is_none();
+        let is_dearer_or_none = match &t.range_scan {
+            Some(range) => matches!(range.kind, AccessPathKind::RowIdIntersection(_)) && read_cost < range.cost,
+            None => true,
+        };
+        let on_index = scan_on_index && covering && best.is_some() && is_dearer_or_none;
         let forced = self.o.r.lex[table].force_index && best.is_some() && t.range_scan.is_none();
         let ref_is_better = rows_fetched < found as f64 && read_cost <= scan_time || same_key || on_index || forced;
         if !ref_is_better {
@@ -899,10 +904,8 @@ impl Optimizer<'_, '_> {
                 let part = &share.keys[key as usize].key_part[u.keypart as usize];
                 known.set(part.field_index.into());
             }
-        } else if let Some((key, range)) = t.range_key().zip(t.range_scan.as_ref()) {
-            // `get_fields_used`
-            let parts = &share.keys[key as usize].key_part[..used_key_parts(&range.kind) as usize];
-            parts.iter().for_each(|p| known.set(p.field_index.into()));
+        } else if let Some(range) = &t.range_scan {
+            get_fields_used(range, &self.r.tables[table], &mut known);
         }
         if t.cond_set.is_subset(&known) {
             return COND_FILTER_ALLPASS;

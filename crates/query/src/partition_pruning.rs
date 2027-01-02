@@ -311,6 +311,7 @@ impl Optimizer<'_, '_> {
             read_tables: INNER_TABLE_BIT,
             current_table: self.r.lex[table].map,
             remove_jump_scans: false,
+            use_index_statistics: Default::default(),
             memory: RangeMemory::new(self.r.thd),
         };
         let tree = self.range_tree(&param, cond)?;

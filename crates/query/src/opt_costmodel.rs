@@ -40,15 +40,21 @@ pub(crate) fn temp_table_scan_cost(rows: f64) -> f64 {
 }
 
 /// `DISK_SEEK_BASE_COST`, `DISK_SEEK_PROP_COST`, `BLOCKS_IN_AV_SEEK`
-const DISK_SEEK_BASE_COST: f64 = 0.9;
+pub(crate) const DISK_SEEK_BASE_COST: f64 = 0.9;
 const DISK_SEEK_PROP_COST: f64 = 0.1 / 128.0;
 /// `IO_SIZE`
 const IO_SIZE: f64 = 4096.0;
 
-/// `get_sweep_read_cost`: reading so many rows of a table in the order in which it has them.
-fn sweep_read_cost(table: &Table, rows: f64) -> f64 {
+/// `get_sweep_read_cost`: reading so many rows of a table in the order in which it has them; `interrupted`: with other reads between.
+pub(crate) fn sweep_read_cost(table: &Table, rows: f64, interrupted: bool) -> f64 {
+    if rows <= 0.0 {
+        return 0.0;
+    }
     let blocks = (table.file.stats().data_file_length as f64 / IO_SIZE).ceil().max(1.0);
     let busy = (blocks * (1.0 - (1.0 - 1.0 / blocks).powf(rows))).max(1.0);
+    if interrupted {
+        return table.page_read_cost(busy);
+    }
     let busy_mem = busy * table.table_in_memory_estimate();
     let busy_disk = busy - busy_mem;
     let distance = if busy_disk > 1.0 { blocks / busy_disk } else { blocks };
@@ -63,7 +69,7 @@ fn sort_and_sweep_cost(table: &Table, rows: u64) -> f64 {
         return 0.0;
     }
     let rows = rows as f64;
-    sweep_read_cost(table, rows) + rows * rows.log2() * (KEY_COMPARE_COST / 10.0)
+    sweep_read_cost(table, rows, false) + rows * rows.log2() * (KEY_COMPARE_COST / 10.0)
 }
 
 /// `DsMrr_impl::choose_mrr_impl` with what `Lex::mrr_hints` says, where the caller needs neither the order of the index nor its columns alone: what reading `rows` rows of a

@@ -6,7 +6,9 @@
 use crate::Lex;
 use crate::iterators::*;
 use crate::pack_rows::TableCollection;
-use crate::range_optimizer::{GroupIndexSkipScan, IndexRangeScan, IndexSkipScan};
+use crate::range_optimizer::{
+    GroupIndexSkipScan, IndexMerge, IndexRangeScan, IndexSkipScan, RowIdIntersection, RowIdUnion,
+};
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_tmp_table::TempTableParam;
 use crate::table_function::{TableFunctionIterator, TableFunctionJson};
@@ -51,6 +53,9 @@ pub enum AccessPathKind {
     IndexRangeScan(Box<IndexRangeScan>),
     IndexSkipScan(Box<IndexSkipScan>),
     GroupIndexSkipScan(Box<GroupIndexSkipScan>),
+    IndexMerge(Box<IndexMerge>),
+    RowIdIntersection(Box<RowIdIntersection>),
+    RowIdUnion(Box<RowIdUnion>),
     /// The rows of `VALUES`, of this block.
     TableValueConstructor {
         block: QueryBlockId,
@@ -365,9 +370,23 @@ impl AccessPath {
         AccessPath::new(AccessPathKind::IndexRangeScan(Box::new(scan)), -1.0)
     }
 
+    /// What a path that merges indexes consists of.
+    pub(crate) fn range(&self) -> &IndexRangeScan {
+        match &self.kind {
+            AccessPathKind::IndexRangeScan(scan) => scan,
+            _ => unreachable!("indexes are merged by their ranges"),
+        }
+    }
+
     /// `get_forced_by_hint`
     pub fn is_forced_by_hint(&self) -> bool {
-        matches!(&self.kind, AccessPathKind::IndexSkipScan(scan) if scan.forced_by_hint)
+        match &self.kind {
+            AccessPathKind::IndexSkipScan(scan) => scan.forced_by_hint,
+            AccessPathKind::IndexMerge(scan) => scan.forced_by_hint,
+            AccessPathKind::RowIdIntersection(scan) => scan.forced_by_hint,
+            AccessPathKind::RowIdUnion(scan) => scan.forced_by_hint,
+            _ => false,
+        }
     }
 
     /// `NewRefAccessPath`, `NewRefOrNullAccessPath`, `NewEQRefAccessPath`
@@ -573,12 +592,39 @@ impl AccessPath {
                 is_covering: lex[*table].covering_keys >> idx & 1 != 0,
                 first: true,
             }),
+            AccessPathKind::IndexRangeScan(scan) if scan.need_rows_in_rowid_order => {
+                Box::new(RowIdScanIterator::new((**scan).clone()))
+            }
             AccessPathKind::IndexRangeScan(scan) => {
                 let is_covering = lex[scan.table].covering_keys >> scan.index & 1 != 0;
                 Box::new(IndexRangeScanIterator::new((**scan).clone(), is_covering))
             }
             AccessPathKind::IndexSkipScan(scan) => Box::new(IndexSkipScanIterator::new((**scan).clone())),
             AccessPathKind::GroupIndexSkipScan(scan) => Box::new(GroupIndexSkipScanIterator::new((**scan).clone())),
+            AccessPathKind::IndexMerge(merge) => {
+                let open = &tables[merge.table];
+                let is_clustered = open.file.primary_key_is_clustered();
+                let primary_key = is_clustered.then_some(open.share.primary_key);
+                let (mut children, mut primary) = (Vec::new(), None);
+                for child in &merge.children {
+                    let scan = child.range();
+                    match Some(scan.index) == primary_key {
+                        true => primary = Some((make(child), scan.clone())),
+                        false => children.push(make(child)),
+                    }
+                }
+                Box::new(IndexMergeIterator::new(merge.table, children, primary))
+            }
+            AccessPathKind::RowIdIntersection(merge) => Box::new(RowIdIntersectionIterator::new(
+                merge.table,
+                merge.children.iter().map(make).collect(),
+                merge.cpk_child.as_ref().map(|child| child.range().clone()),
+                merge.retrieve_full_rows,
+            )),
+            AccessPathKind::RowIdUnion(merge) => {
+                let children = merge.children.iter().map(make).collect();
+                Box::new(RowIdUnionIterator::new(merge.table, children))
+            }
             AccessPathKind::TableValueConstructor { block } => Box::new(TableValueConstructorIterator {
                 rows: lex[*block].row_value_list.clone().unwrap_or_default(),
                 slots: lex[*block].values_slots.clone(),
@@ -868,6 +914,9 @@ impl AccessPath {
             AccessPathKind::IndexRangeScan(scan) => out.push(scan.table),
             AccessPathKind::IndexSkipScan(scan) => out.push(scan.table),
             AccessPathKind::GroupIndexSkipScan(scan) => out.push(scan.table),
+            AccessPathKind::IndexMerge(merge) => out.push(merge.table),
+            AccessPathKind::RowIdIntersection(merge) => out.push(merge.table),
+            AccessPathKind::RowIdUnion(merge) => out.push(merge.table),
             AccessPathKind::ZeroRows { pruned_tables, .. } => out.extend(pruned_tables),
             AccessPathKind::FakeSingleRow
             | AccessPathKind::TableValueConstructor { .. }

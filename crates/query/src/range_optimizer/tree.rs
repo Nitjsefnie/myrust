@@ -503,6 +503,8 @@ pub struct SelTree {
     pub keys: Vec<Key>,
     /// `merges`: disjunctions of which each side can use a key of its own (`SEL_IMERGE`).
     pub merges: Vec<Vec<SelTree>>,
+    /// `ror_scans_map`: the keys whose ranges give the rows in the order of their positions.
+    pub ror_scans: u64,
     /// The intervals have rows for which the condition does not hold.
     pub inexact: bool,
 }
@@ -570,10 +572,15 @@ fn remove_nonrange_trees(tree: &mut SelTree) -> bool {
 }
 
 /// `SEL_IMERGE::or_sel_tree_with_checks`: adds a side to a disjunction, or widens one that has the same key. `None`: all rows.
-fn or_to_merge(mut merge: Vec<SelTree>, tree: &SelTree, memory: &RangeMemory) -> Option<Vec<SelTree>> {
+fn or_to_merge(
+    remove_jump_scans: bool,
+    mut merge: Vec<SelTree>,
+    tree: &SelTree,
+    memory: &RangeMemory,
+) -> Option<Vec<SelTree>> {
     for side in &mut merge {
         if sel_trees_can_be_ored(side, tree) {
-            let wider = tree_or(true, Some(side.clone()), Some(tree.clone()), memory);
+            let wider = tree_or(remove_jump_scans, Some(side.clone()), Some(tree.clone()), memory);
             *side = wider.filter(|t| t.kind != TreeType::Always)?;
             return Some(merge);
         }
@@ -598,11 +605,16 @@ pub fn tree_or(
     }
     let count = tree1.keys.len();
     let inexact = tree1.inexact | tree2.inexact;
+    for tree in [&mut tree1, &mut tree2] {
+        let mut keys = tree.keys.iter().flatten();
+        if keys.any(|k| k.kind == RootType::KeyRange) {
+            tree.merges.clear();
+        }
+    }
     if sel_trees_can_be_ored(&tree1, &tree2) {
         for (key1, key2) in tree1.keys.iter_mut().zip(tree2.keys) {
             *key1 = key_or(key1.take(), key2, memory);
         }
-        tree1.merges.clear();
         tree1.inexact = inexact;
         return tree1.has_keys().then_some(tree1);
     }
@@ -625,7 +637,7 @@ pub fn tree_or(
             // `imerge_list_or_list`: only the first of each.
             let mut merge = tree1.merges.swap_remove(0);
             for side in &tree2.merges[0] {
-                merge = or_to_merge(merge, side, memory)?;
+                merge = or_to_merge(remove_jump_scans, merge, side, memory)?;
             }
             all(vec![merge])
         }
@@ -638,7 +650,9 @@ pub fn tree_or(
             }
             // `imerge_list_or_tree`
             let merges = tree1.merges.into_iter();
-            all(merges.filter_map(|m| or_to_merge(m, &tree2, memory)).collect())
+            all(merges
+                .filter_map(|m| or_to_merge(remove_jump_scans, m, &tree2, memory))
+                .collect())
         }
     }
 }

@@ -12,7 +12,7 @@ use crate::OrderDirection;
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
 use crate::iterators::RANGE_INFO_SIZE;
 use crate::opt_costmodel::{TableCosts, choose_ds_mrr};
-use crate::opt_explain::used_key_parts;
+use crate::opt_explain::{calc_join_type, used_key_parts};
 use crate::optimizer_switch::*;
 use crate::range_optimizer::{IndexRangeScan, RangeRequest, RangeResult};
 use crate::sql_derived::PLACEHOLDER_TABLE_ROW_ESTIMATE;
@@ -690,8 +690,8 @@ impl Optimizer<'_, '_> {
                     JoinType::All
                 } else if position.key.is_some() {
                     JoinType::Ref
-                } else if t.range_scan.is_some() {
-                    JoinType::Range
+                } else if let Some(range) = &t.range_scan {
+                    calc_join_type(&range.kind)
                 } else {
                     JoinType::All
                 };
@@ -806,7 +806,10 @@ impl Optimizer<'_, '_> {
         if t.needed_reg != 0 || t.join_type == JoinType::Const {
             t.range_scan = None;
         }
-        let is_scan = matches!(t.join_type, JoinType::All | JoinType::Range | JoinType::IndexScan);
+        let is_scan = matches!(
+            t.join_type,
+            JoinType::All | JoinType::Range | JoinType::IndexMerge | JoinType::IndexScan
+        );
         if !is_scan || t.use_quick == QuickType::Range {
             return Ok(true);
         }
@@ -852,8 +855,8 @@ impl Optimizer<'_, '_> {
                 RangeResult::Path(path) => Some(path),
             };
             let t = &mut self.j.tabs[tab];
-            if t.range_scan.is_some() {
-                t.join_type = JoinType::Range;
+            if let Some(range) = &t.range_scan {
+                t.join_type = calc_join_type(&range.kind);
             } else if had_range {
                 t.join_type = JoinType::All;
             }
@@ -1514,7 +1517,9 @@ impl Optimizer<'_, '_> {
                 JoinType::All | JoinType::IndexScan if self.j.tabs[tab].sj_mat_exec.is_none() => {
                     Some(self.stats_records(tab) as f64)
                 }
-                JoinType::Range => self.j.tabs[tab].range_scan.as_ref().map(|r| r.num_output_rows),
+                JoinType::Range | JoinType::IndexMerge => {
+                    self.j.tabs[tab].range_scan.as_ref().map(|r| r.num_output_rows)
+                }
                 _ => None,
             };
             match records {

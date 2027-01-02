@@ -5,7 +5,7 @@
 //! How UPDATE and DELETE of one table find their rows: not by `JOIN`, but by a range, an index that has the order, or a scan.
 
 use crate::opt_costmodel::TableCosts;
-use crate::opt_explain::used_index;
+use crate::opt_explain::{merged_paths, used_index};
 use crate::opt_explain_format::ModType;
 use crate::range_optimizer::{EQ_RANGE, RangeRequest, RangeResult};
 use crate::sql_opt_exec_shared::{JoinType, Position};
@@ -101,7 +101,12 @@ pub fn may_meet_moved_rows(table: &Table) -> bool {
 
 /// `uses_index_on_fields`
 pub fn range_uses_columns(table: &Table, range: &AccessPath, columns: &Bitmap) -> bool {
-    used_index(&range.kind).is_some_and(|key| is_key_used(table, key, columns))
+    match used_index(&range.kind) {
+        Some(key) => is_key_used(table, key, columns),
+        None => merged_paths(&range.kind, table)
+            .iter()
+            .any(|path| range_uses_columns(table, path, columns)),
+    }
 }
 
 /// `key_used_on_scan`: the key whose order a scan of the table follows.
@@ -271,8 +276,7 @@ impl Optimizer<'_, '_> {
             used_key_is_modified = match (key, &range) {
                 (Some(key), _) => is_key_used(open, key, &open.write_set),
                 (None, Some(range)) => {
-                    let own = used_index(&range.kind);
-                    !unique_key_range(open, &range.kind) && own.is_some_and(|k| is_key_used(open, k, &open.write_set))
+                    !unique_key_range(open, &range.kind) && range_uses_columns(open, range, &open.write_set)
                 }
                 _ => false,
             } || may_meet_moved_rows(open);

@@ -315,6 +315,9 @@ impl Handler for HaHeap {
     fn cmp_ref(&self, a: &[u8], b: &[u8]) -> std::cmp::Ordering {
         a[..8].cmp(&b[..8])
     }
+    fn ref_order(&self) -> RefOrder {
+        Box::new(|a, b| a[..8].cmp(&b[..8]))
+    }
 
     fn index_read(&mut self, cx: &mut HaContext, buf: &mut Record, key: KeyRange) -> HaResult<()> {
         self.index_read_idx(cx, buf, cx.state.active_index, key)

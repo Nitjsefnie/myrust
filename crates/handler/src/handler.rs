@@ -202,6 +202,9 @@ pub enum IcpResult {
     OutOfRange,
 }
 
+/// How an engine orders positions, without the table.
+pub type RefOrder = Box<dyn Fn(&[u8], &[u8]) -> Ordering>;
+
 /// A pushed index condition: asked with the index columns of the row in place.
 pub type IndexCondition<'a> = dyn FnMut(&mut Thd, &Record) -> Result<IcpResult, Reported> + 'a;
 
@@ -379,6 +382,10 @@ pub trait Handler: Send {
     fn position(&mut self, share: &TableShare, record: &Record, pos: &mut Vec<u8>);
     fn cmp_ref(&self, a: &[u8], b: &[u8]) -> Ordering {
         a.cmp(b)
+    }
+    /// `cmp_ref` as a function that does not hold the table.
+    fn ref_order(&self) -> RefOrder {
+        Box::new(|a, b| a.cmp(b))
     }
 
     /// The reads that follow use index `cx.state.active_index`, which is `idx`.

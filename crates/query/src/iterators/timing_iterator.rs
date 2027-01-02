@@ -76,4 +76,7 @@ impl RowIterator for TimingIterator {
     fn skipped_rows(&self) -> u64 {
         self.iterator.skipped_rows()
     }
+    fn last_rowid(&self) -> &[u8] {
+        self.iterator.last_rowid()
+    }
 }

@@ -3,23 +3,30 @@
 // (multi_range_read_info_const), sql/sql_optimizer.cc (get_quick_record_count).
 
 //! The range optimizer: which rows of a table its keys leave to be read, and what that costs.
-//! Not here: index merge.
 
 mod group_index_skip_scan_plan;
+mod index_merge_plan;
 mod index_skip_scan_plan;
 mod range_analysis;
+mod rowid_ordered_retrieval_plan;
 mod tree;
 
 pub use group_index_skip_scan_plan::GroupIndexSkipScan;
+pub use index_merge_plan::IndexMerge;
 pub use index_skip_scan_plan::IndexSkipScan;
 pub use range_analysis::RangeOptParam;
+pub use rowid_ordered_retrieval_plan::{RowIdIntersection, RowIdUnion};
 pub use tree::*;
 
 use crate::opt_costmodel::{TableCosts, choose_ds_mrr, row_evaluate_cost};
 use crate::sql_optimizer::Optimizer;
 use crate::{AccessPath, OrderDirection};
-use handler::{HA_KEYREAD_ONLY, HA_NOSAME, HA_POS_ERROR, KeyAlgorithm, KeyPartMap, KeyRange, RkeyFunction};
+use handler::{
+    HA_KEY_SCAN_NOT_ROR, HA_KEYREAD_ONLY, HA_NOSAME, HA_POS_ERROR, KeyAlgorithm, KeyPart, KeyPartMap, KeyRange,
+    RkeyFunction, TableShare,
+};
 use item::{ItemId, TableId, TableMap};
+use parser::OptHints;
 use session::{Reported, Sqlcom};
 
 /// `QUICK_RANGE`: one range of a key.
@@ -87,6 +94,12 @@ pub struct IndexRangeScan {
     pub mrr_buffer_size: usize,
     /// The MRR switch or hint, which `dsmrr_init` asks again: a BKA hint alone changes the plan only.
     pub mrr_is_on: bool,
+    /// The rows can come in the order of their positions; they can be told apart by them, in whatever order.
+    pub can_be_used_for_ror: bool,
+    pub can_be_used_for_imerge: bool,
+    /// The scan is a part of a union or an intersection, and if it is the first of one, the table itself may read it.
+    pub need_rows_in_rowid_order: bool,
+    pub reuse_handler: bool,
 }
 
 impl IndexRangeScan {
@@ -147,7 +160,12 @@ impl Partial {
 }
 
 struct Sequence<'a> {
-    key: &'a handler::Key,
+    share: &'a TableShare,
+    /// The number of the key.
+    keyno: u32,
+    primary_key_is_clustered: bool,
+    /// `is_ror_scan`: one range, whose rows are in the order of their positions.
+    is_ror: bool,
     ranges: Vec<QuickRange>,
     max_part: u16,
     /// The ranges go no further than the part before this one.
@@ -155,10 +173,47 @@ struct Sequence<'a> {
 }
 
 impl Sequence<'_> {
+    fn key(&self) -> &handler::Key {
+        &self.share.keys[self.keyno as usize]
+    }
+
+    /// `is_key_scan_ror`: whether rows with the same first `parts` of the key are in the order of their positions.
+    fn is_key_scan_ror(&self, parts: u16) -> bool {
+        let key = self.key();
+        let (first, rest) = key.user_parts().split_at(parts.min(key.user_defined_key_parts).into());
+        let is_whole = |p: &KeyPart| self.share.fields[p.field_index as usize].key_length() == p.length.into();
+        if !first.iter().all(is_whole) {
+            return false;
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        if !self.primary_key_is_clustered || !self.share.has_primary_key() {
+            return false;
+        }
+        let of_primary = self.share.keys[self.share.primary_key as usize].user_parts();
+        let is_same = |(a, b): (&KeyPart, &KeyPart)| a.field_index == b.field_index && a.length == b.length;
+        rest.len() <= of_primary.len() && rest.iter().zip(of_primary).all(is_same)
+    }
+
+    /// What `check_quick_select` looks at once the ranges are there: whether they give the rows by their positions, and whether they can be merged.
+    fn order_of_rows(&self, flags: u32) -> (bool, bool) {
+        let key = self.key();
+        let is_imerge = !key.user_parts().iter().any(KeyPart::is_reverse);
+        let is_virtual = |p: &KeyPart| self.share.fields[p.field_index as usize].is_virtual_gcol();
+        let is_ordered = matches!(key.algorithm, KeyAlgorithm::Btree | KeyAlgorithm::SeSpecific)
+            && flags & HA_KEY_SCAN_NOT_ROR == 0
+            && !key.user_parts().iter().any(is_virtual);
+        let is_clustered = self.primary_key_is_clustered && self.keyno == self.share.primary_key;
+        (is_ordered && (self.is_ror && is_imerge || is_clustered), is_imerge)
+    }
+
     /// `sel_arg_range_seq_next`, for all intervals of a part.
     fn walk(&mut self, root: &SelRoot, before: &Partial) {
+        self.is_ror &= root.args.len() == 1;
         for arg in root.in_key_order() {
             if let Some(rkey_func_flag) = arg.rkey_func_flag {
+                self.is_ror = false;
                 self.ranges.push(QuickRange {
                     min_key: arg.min_value.to_vec(),
                     max_key: Vec::new(),
@@ -185,6 +240,7 @@ impl Sequence<'_> {
                     self.walk(next, &range);
                     continue;
                 }
+                self.is_ror = false;
                 // `store_next_min_max_keys`: what the later parts say about the two ends.
                 let (mut root, mut at) = (next, part);
                 while range.min_flag & (NO_MIN_RANGE | NEAR_MIN) == 0 {
@@ -219,12 +275,17 @@ impl Sequence<'_> {
         let open = NO_MIN_RANGE | NO_MAX_RANGE | NEAR_MIN | NEAR_MAX;
         if flag & open == 0 && range.min_key == range.max_key {
             flag = EQ_RANGE;
-            if self.key.flags & HA_NOSAME != 0 && part + 1 == self.key.user_defined_key_parts {
+            let key = self.key();
+            if key.flags & HA_NOSAME != 0 && part + 1 == key.user_defined_key_parts {
                 flag |= UNIQUE_RANGE;
                 if range.is_null {
                     flag |= NULL_RANGE;
                 }
             }
+        }
+        if self.is_ror {
+            let is_equality = flag & EQ_RANGE != 0;
+            self.is_ror = (is_equality || part >= self.key().user_defined_key_parts) && self.is_key_scan_ror(part + 1);
         }
         // An end that the first parts have is an end, however open the last part is.
         for (key, no_end) in [(&range.min_key, NO_MIN_RANGE), (&range.max_key, NO_MAX_RANGE)] {
@@ -264,6 +325,7 @@ fn eq_ranges_exceeds_limit(root: &SelRoot, count: &mut u32, limit: u32, sql_mode
 }
 
 /// What `check_quick_select` finds out about one key.
+#[derive(Debug)]
 struct KeyScan {
     rows: u64,
     cost: f64,
@@ -271,6 +333,54 @@ struct KeyScan {
     used_key_parts: u32,
     /// `None`: the default implementation of multi-range reads.
     mrr_buffer_size: Option<usize>,
+    is_ror: bool,
+    is_imerge: bool,
+}
+
+impl KeyScan {
+    /// The ranges alone.
+    fn of(sequence: Sequence) -> KeyScan {
+        KeyScan {
+            rows: 0,
+            cost: 0.0,
+            used_key_parts: u32::from(sequence.max_part) + 1,
+            ranges: sequence.ranges,
+            mrr_buffer_size: None,
+            is_ror: true,
+            is_imerge: false,
+        }
+    }
+
+    fn into_index_range_scan(self, table: TableId, index: u32) -> IndexRangeScan {
+        IndexRangeScan {
+            table,
+            index,
+            ranges: self.ranges,
+            num_used_key_parts: self.used_key_parts,
+            reverse: false,
+            using_extended_key_parts: false,
+            sorted: false,
+            index_condition: None,
+            uses_mrr: self.mrr_buffer_size.is_some(),
+            mrr_buffer_size: self.mrr_buffer_size.unwrap_or(0),
+            mrr_is_on: false,
+            can_be_used_for_ror: self.is_ror,
+            can_be_used_for_imerge: self.is_imerge,
+            need_rows_in_rowid_order: false,
+            reuse_handler: false,
+        }
+    }
+}
+
+/// What `get_key_scans_params` looks for.
+#[derive(Clone, Copy)]
+struct KeyScanRequest {
+    index_read_must_be_used: bool,
+    update_stats: bool,
+    direction: OrderDirection,
+    cost_est: f64,
+    /// Only what gives the rows in the order of their positions.
+    ror_only: bool,
 }
 
 /// `test_quick_select`
@@ -295,6 +405,28 @@ pub struct RangeRequest {
 }
 
 impl Optimizer<'_, '_> {
+    /// `get_ranges_from_tree`; the ranges go no further than the part before `end_part`.
+    fn sequence<'a>(
+        &self,
+        table: TableId,
+        share: &'a TableShare,
+        keyno: u32,
+        root: &SelRoot,
+        end_part: u16,
+    ) -> Sequence<'a> {
+        let mut sequence = Sequence {
+            share,
+            keyno,
+            primary_key_is_clustered: self.r.tables[table].file.primary_key_is_clustered(),
+            is_ror: true,
+            ranges: Vec::new(),
+            max_part: 0,
+            end_part,
+        };
+        sequence.walk(root, &Partial::default());
+        sequence
+    }
+
     /// `check_quick_select`, `multi_range_read_info_const`: the ranges of a key, how many rows they have and what reading them costs.
     fn check_quick_select(
         &mut self,
@@ -310,18 +442,12 @@ impl Optimizer<'_, '_> {
         }
         let (table, keyno) = (param.table, param.keys[idx]);
         let share = self.r.tables[table].share.clone();
-        let key = &share.keys[keyno as usize];
-        let mut sequence = Sequence {
-            key,
-            ranges: Vec::new(),
-            max_part: 0,
-            end_part: u16::MAX,
-        };
-        sequence.walk(root, &Partial::default());
+        let sequence = self.sequence(table, &share, keyno, root, u16::MAX);
         let limit = self.r.thd.variables.eq_range_index_dive_limit;
         let sql_mode = self.r.thd.variables.sql_mode;
         let skip_records_in_range = self.j.tabs[param.tab].skip_records_in_range;
         let use_statistics = eq_ranges_exceeds_limit(root, &mut 0, limit, sql_mode);
+        param.use_index_statistics.set(use_statistics);
         let hints = self.r.mrr_hints(table, keyno);
         let open = &mut self.r.tables[table];
         let mut total = 0u64;
@@ -361,6 +487,7 @@ impl Optimizer<'_, '_> {
             }
         }
         let used_key_parts = u32::from(sequence.max_part) + 1;
+        let (is_ror, is_imerge) = sequence.order_of_rows(open.file.index_flags(&share, keyno, 0, true));
         let t = &mut self.j.tabs[param.tab];
         let quick = &mut t.quick;
         quick.rows.resize(share.keys.len(), 0);
@@ -380,6 +507,8 @@ impl Optimizer<'_, '_> {
             mrr_buffer_size,
             ranges: sequence.ranges,
             used_key_parts,
+            is_ror,
+            is_imerge,
         })
     }
 
@@ -387,12 +516,21 @@ impl Optimizer<'_, '_> {
     fn get_key_scans_params(
         &mut self,
         param: &RangeOptParam,
-        tree: &SelTree,
-        update_stats: bool,
-        cost_est: f64,
-        direction: OrderDirection,
+        tree: &mut SelTree,
+        request: KeyScanRequest,
     ) -> Option<AccessPath> {
-        let covering = self.r.lex[param.table].covering_keys;
+        let KeyScanRequest {
+            update_stats,
+            direction,
+            cost_est,
+            ..
+        } = request;
+        let covering = match request.index_read_must_be_used {
+            true => u64::MAX,
+            false => self.r.lex[param.table].covering_keys,
+        };
+        let (is_forced, use_cheapest) = self.idx_merge_hint_state(param.table);
+        tree.ror_scans = 0;
         let mut best: Option<(KeyScan, u32)> = None;
         for (idx, root) in tree.keys.iter().enumerate() {
             let Some(root) = root else {
@@ -406,25 +544,27 @@ impl Optimizer<'_, '_> {
             let Some(scan) = self.check_quick_select(param, idx, root, index_only, update_stats, direction) else {
                 continue;
             };
-            if best.as_ref().map_or(cost_est, |(b, _)| b.cost) > scan.cost {
+            if request.ror_only && !scan.is_ror
+                || !self
+                    .r
+                    .compound_hint_key_enabled(param.table, keyno, OptHints::IndexMerge)
+            {
+                continue;
+            }
+            tree.ror_scans |= u64::from(scan.is_ror) << idx;
+            if best.as_ref().map_or(cost_est, |(b, _)| b.cost) > scan.cost
+                || is_forced && (!use_cheapest || best.is_none())
+            {
                 best = Some((scan, keyno));
             }
         }
         let (scan, index) = best?;
+        let (rows, cost) = (scan.rows as f64, scan.cost);
         let mut path = AccessPath::index_range_scan(IndexRangeScan {
-            table: param.table,
-            index,
-            ranges: scan.ranges,
-            num_used_key_parts: scan.used_key_parts,
-            reverse: false,
-            using_extended_key_parts: false,
-            sorted: false,
-            index_condition: None,
-            uses_mrr: scan.mrr_buffer_size.is_some(),
-            mrr_buffer_size: scan.mrr_buffer_size.unwrap_or(0),
             mrr_is_on: self.r.mrr_hints(param.table, index).0,
+            ..scan.into_index_range_scan(param.table, index)
         });
-        (path.num_output_rows, path.cost, path.init_cost) = (scan.rows as f64, scan.cost, 0.0);
+        (path.num_output_rows, path.cost) = (rows, cost);
         Some(path)
     }
 
@@ -487,12 +627,22 @@ impl Optimizer<'_, '_> {
                 best = Some(path);
             }
         }
-        if let Some(tree) = tree.filter(|_| !is_forced) {
-            best = self
-                .get_key_scans_params(&param, &tree, true, cost_est, request.direction)
-                .or(best);
+        if let Some(mut tree) = tree.filter(|_| !is_forced) {
+            let wanted = KeyScanRequest {
+                index_read_must_be_used: false,
+                update_stats: true,
+                direction: request.direction,
+                cost_est,
+                ror_only: false,
+            };
+            best = self.get_key_scans_params(&param, &mut tree, wanted).or(best);
+            if request.direction != OrderDirection::Desc {
+                cost_est = best.as_ref().map_or(cost_est, |path| path.cost);
+                best = self.get_best_index_merge(&param, &mut tree, cost_est).or(best);
+            }
         }
         Ok(match best {
+            Some(path) if (path.num_output_rows as u64) == 0 => RangeResult::Impossible,
             Some(mut path) => {
                 self.set_scan_order(&mut path, request.direction);
                 RangeResult::Path(Box::new(path))

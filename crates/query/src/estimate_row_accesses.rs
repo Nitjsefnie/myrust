@@ -33,6 +33,11 @@ impl Resolver<'_> {
             K::IndexRangeScan(scan) => self.rows_of_table(scan.table, path.num_output_rows, num_evaluations, limit),
             K::IndexSkipScan(scan) => self.rows_of_table(scan.table, path.num_output_rows, num_evaluations, limit),
             K::GroupIndexSkipScan(scan) => self.rows_of_table(scan.table, path.num_output_rows, num_evaluations, limit),
+            K::IndexMerge(merge) => self.rows_of_table(merge.table, path.num_output_rows, num_evaluations, limit),
+            K::RowIdIntersection(merge) => {
+                self.rows_of_table(merge.table, path.num_output_rows, num_evaluations, limit)
+            }
+            K::RowIdUnion(merge) => self.rows_of_table(merge.table, path.num_output_rows, num_evaluations, limit),
             // `test_if_skip_sort_order` has given it the limit of the query for its number of rows.
             K::IndexScan { table, .. } => {
                 let rows = self.tables[*table].file.stats().records as f64;

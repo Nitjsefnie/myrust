@@ -6,8 +6,8 @@
 //! Which queries these are is told at length above `get_best_group_skip_scan` in MySQL; the names of the conditions are from there.
 
 use super::{
-    EQ_RANGE, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, NULL_RANGE, Partial, QuickRange, RangeOptParam, RootType,
-    SelArg, SelRoot, SelTree, Sequence, get_sel_root_for_keypart,
+    EQ_RANGE, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, NULL_RANGE, QuickRange, RangeOptParam, RootType, SelArg,
+    SelRoot, SelTree, get_sel_root_for_keypart,
 };
 use crate::opt_costmodel::{KEY_COMPARE_COST, TableCosts, row_evaluate_cost};
 use crate::optimizer_switch::{OPTIMIZER_SWITCH_USE_INDEX_EXTENSIONS, OptimizerSwitch};
@@ -630,14 +630,8 @@ impl Optimizer<'_, '_> {
             }
         }
         if let Some(root) = root.filter(|_| candidate.quick_prefix_records.is_some()) {
-            let mut sequence = Sequence {
-                key,
-                ranges: Vec::new(),
-                max_part: 0,
-                end_part: scan.group_key_parts as u16,
-            };
-            sequence.walk(root, &Partial::default());
-            scan.prefix_ranges = sequence.ranges;
+            let end_part = scan.group_key_parts as u16;
+            scan.prefix_ranges = self.sequence(param.table, share, scan.index, root, end_part).ranges;
             let longest = scan
                 .prefix_ranges
                 .iter()

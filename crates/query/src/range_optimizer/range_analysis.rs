@@ -17,6 +17,7 @@ use item::item_cmpfunc::{ItemFuncBetween, ItemFuncIn, ItemFuncLike, TrigType};
 use item::*;
 use parser::OptHints;
 use session::{Reported, Severity};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// `RANGE_OPT_PARAM`: the keys that are looked at, each with its parts.
@@ -33,6 +34,8 @@ pub struct RangeOptParam {
     pub read_tables: TableMap,
     pub current_table: TableMap,
     pub remove_jump_scans: bool,
+    /// Of the key that was looked at last: statistics say how many rows a value has.
+    pub use_index_statistics: Cell<bool>,
     pub memory: RangeMemory,
 }
 
@@ -743,6 +746,7 @@ impl Resolver<'_> {
             read_tables: 0,
             current_table: self.lex[table].map,
             remove_jump_scans: true,
+            use_index_statistics: Cell::new(false),
             memory: RangeMemory::new(self.thd),
         })
     }

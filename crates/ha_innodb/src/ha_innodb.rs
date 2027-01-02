@@ -83,14 +83,14 @@ pub struct HaInnobase {
     /// Whether `template` is right for the index and the column sets of the statement
     built: bool,
     /// The clustered index is `GEN_CLUST_INDEX`: rows are found by `DB_ROW_ID`.
-    clust_index_was_generated: bool,
+    pub(crate) clust_index_was_generated: bool,
     /// The index of InnoDB for each key of the server
     key_map: Vec<usize>,
     prebuilt: row_prebuilt_t,
     ins: ins_node_t,
     upd: upd_node_t,
     old_row: dtuple_t,
-    row_id: [u8; DATA_ROW_ID_LEN],
+    pub(crate) row_id: [u8; DATA_ROW_ID_LEN],
     trx: Option<Arc<trx_shared_t>>,
     /// `trx_t::allow_semi_consistent`
     allow_semi_consistent: bool,
@@ -1144,6 +1144,16 @@ impl Handler for HaInnobase {
             }
             _ => a.cmp(b),
         }
+    }
+
+    fn ref_order(&self) -> RefOrder {
+        let Some(share) = self.share.clone().filter(|_| !self.clust_index_was_generated) else {
+            return Box::new(|a, b| a.cmp(b));
+        };
+        Box::new(move |a, b| {
+            let key = &share.keys[share.primary_key as usize];
+            key_cmp2(Default::default(), &share.fields, key.user_parts(), a, b)
+        })
     }
 
     fn index_init(&mut self, cx: &mut HaContext, idx: u32, _sorted: bool) -> HaResult<()> {

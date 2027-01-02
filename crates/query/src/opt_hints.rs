@@ -2,7 +2,6 @@
 // Ported from MySQL 9.7.4, sql/opt_hints.h, sql/opt_hints.cc, sql/parse_tree_hints.cc (the `do_contextualize` and `append_args` of each hint).
 
 //! The optimizer hints of a statement, `/*+ ... */`: what each of them names, whether that is there, and what the optimizer asks.
-//! Not here: what INDEX_MERGE switches on, for the optimizer has no such access method yet.
 
 use crate::optimizer_switch::{OPTIMIZER_SWITCH_MRR, OPTIMIZER_SWITCH_SEMIJOIN, OptimizerSwitch};
 use crate::sql_optimizer::Optimizer;
@@ -838,10 +837,12 @@ impl Resolver<'_> {
         true
     }
 
-    /// `hint_table_state`: the hint for the table or its query block, else the switch.
+    /// `hint_table_state`: the hint for the table or its query block, else the switch. One that names an index that is not there is none.
     pub(crate) fn hint_table_state(&self, table: TableId, hint: OptHints, switch: u64) -> bool {
         let of_hint = self.lex.qb_hints_of(table).and_then(|qb| {
-            let of_table = self.lex.table_hints_of(table).and_then(|t| t.map.state(hint));
+            let is_whole = |t: &&TableHints| compound_place(hint).is_none_or(|i| t.compound[i].resolved);
+            let of_table = self.lex.table_hints_of(table).filter(is_whole);
+            let of_table = of_table.and_then(|t| t.map.state(hint));
             of_table.or_else(|| qb.map.state(hint))
         });
         of_hint.unwrap_or_else(|| self.thd.optimizer_switch(switch))
