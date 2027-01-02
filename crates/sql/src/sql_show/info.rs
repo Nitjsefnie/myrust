@@ -18,6 +18,7 @@ use parser::{
 };
 use session::auth_acls::SELECT_ACL;
 use session::{GLOBAL, MODE_NO_BACKSLASH_ESCAPES, Reported, Sqlcom, Thd};
+use strings::{SqlString, my_charset_utf8mb4_bin};
 
 /// A SHOW statement as a query.
 struct ShowQuery<'a> {
@@ -44,6 +45,23 @@ fn literal(thd: &Thd, text: &[u8]) -> String {
         0 => format!("_utf8mb4'{}'", text.replace('\\', "\\\\")),
         _ => format!("_utf8mb4'{text}'"),
     }
+}
+
+/// `PTI_text_literal_text_string`: takes the pattern as text of the client, though the parser has converted it already, and converts it into the
+/// character set of the connection; here it is UTF-8 in the end.
+fn pattern(thd: &Thd, wild: &[u8]) -> Vec<u8> {
+    let client = thd.variables.character_set_client.get();
+    let connection = thd.variables.collation_connection.get();
+    let (Some(client), Some(connection)) = (client, connection) else {
+        return wild.to_vec();
+    };
+    let mut text = SqlString::from_bytes(wild, client);
+    for to in [connection, my_charset_utf8mb4_bin] {
+        let mut converted = SqlString::default();
+        converted.copy_converted(text.as_bytes(), text.charset(), to);
+        text = SqlString::from_vec(converted.into_vec(), to);
+    }
+    text.into_vec()
 }
 
 /// `convert_table_name_case`
@@ -112,9 +130,13 @@ impl ShowQuery<'_> {
             only_prepare,
             ..
         } = command;
-        let like = filter
-            .wild
-            .map(|wild| format!(" WHERE {} LIKE {}", identifier(like), literal(thd, &wild)));
+        let like = filter.wild.map(|wild| {
+            format!(
+                " WHERE {} LIKE {}",
+                identifier(like),
+                literal(thd, &pattern(thd, &wild))
+            )
+        });
         let text = self.text(&like.unwrap_or_default()).into_bytes();
         let options = ParserOptions {
             charset: &Utf8mb4,

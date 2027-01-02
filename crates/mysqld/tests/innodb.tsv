@@ -2387,3 +2387,44 @@
 1: SELECT id, n, t, at FROM gd ORDER BY at	('3',NULL,NULL,'15')('2','2','short2','121')
 1: SELECT * FROM gk ORDER BY n, k	('1','one')('2','u')('2','u')('7','x')
 1: DROP TABLE gd, gk	OK 0 0 0 ''
+== patterns of SHOW in the character set of the client
+1: SET NAMES latin1	OK 0 0 0 ''
+1: CREATE TABLE `über` (`größe` INT, `b'x` INT, KEY `größe` (`größe`))	OK 0 0 0 ''
+1: SHOW TABLES LIKE 'über'	('über')
+1: SHOW TABLES LIKE 'üb%'	('über')
+1: SHOW TABLES LIKE _latin1'über'	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '_latin1'über'' at line 1'
+1: SHOW FULL TABLES WHERE Tables_in_innodb_s LIKE 'über'	('über','BASE TABLE')
+1: SHOW COLUMNS FROM `über` LIKE 'grö%'	('größe','int','YES','MUL',NULL,'')
+1: SHOW FIELDS FROM `über` WHERE Field = 'größe'	('größe','int','YES','MUL',NULL,'')
+1: DESC `über` 'größe'	('größe','int','YES','MUL',NULL,'')
+1: DESC `über` `größe`	no rows
+1: DESC `über` `größe`	no rows
+1: DESC `über` 'gr%'	('größe','int','YES','MUL',NULL,'')
+1: SHOW COLUMNS FROM `über` LIKE 'b''x'	('b'x','int','YES','',NULL,'')
+1: SHOW COLUMNS FROM `über` LIKE 'b\'x'	('b'x','int','YES','',NULL,'')
+1: CREATE DATABASE `größ`	OK 1 0 0 ''
+1: SHOW DATABASES LIKE 'größ'	('größ')
+1: SHOW DATABASES LIKE 'GRÖß'	no rows
+1: SHOW TABLES FROM `größ` LIKE 'ü%'	no rows
+1: SHOW OPEN TABLES LIKE 'über'	no rows
+1: SHOW VARIABLES LIKE 'ü%'	no rows
+1: SHOW VARIABLES LIKE 'autocommi_'	('autocommit','ON')
+1: SHOW CHARACTER SET LIKE 'latin1'	('latin1','cp1252 West European','latin1_swedish_ci','1')
+1: SHOW COLLATION LIKE 'ü'	no rows
+1: SET NAMES sjis	OK 0 0 0 ''
+1: SHOW COLUMNS FROM `über` LIKE 'grö%'	1146 'Table 'innodb_s.über' doesn't exist'
+1: SET NAMES latin1	OK 0 0 0 ''
+1: SET collation_connection = utf8mb4_general_ci	OK 0 0 0 ''
+1: SHOW TABLES LIKE 'über'	no rows
+1: DESC `über` 'größe'	no rows
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: SHOW TABLES LIKE '%ber'	('Ã¼ber')
+1: SET collation_connection = latin1_swedish_ci	OK 0 0 0 ''
+1: SHOW TABLES LIKE '%ber'	('Ã¼ber')
+1: SHOW TABLES LIKE 'Ã¼ber'	no rows
+1: SHOW TABLES LIKE '日%'	no rows
+1: DESC `Ã¼ber` 'grÃ¶Ã%'	no rows
+1: DESC `Ã¼ber` `grÃ¶Ã%`	('grÃ¶ÃŸe','int','YES','MUL',NULL,'')
+1: SET NAMES latin1	OK 0 0 0 ''
+1: DROP DATABASE `größ`	OK 0 0 0 ''
+1: DROP TABLE `über`	OK 0 0 0 ''
