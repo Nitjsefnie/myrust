@@ -485,6 +485,9 @@ impl Items {
         if self.is_bool_func(id) {
             return id;
         }
+        if self.is_function_of_type(id, Functype::Ft) {
+            return self.add(Item::func(Box::new(ItemFuncMatchPredicate), [id]));
+        }
         let zero = self.add(Item::int(0, false, 1));
         let mut ne = ItemFuncComparison::new(Functype::Ne);
         ne.implicit_ne_zero = true;

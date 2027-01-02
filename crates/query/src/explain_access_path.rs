@@ -899,6 +899,19 @@ impl<'a> ExplainPaths<'a> {
                 children.extend([Child::described(&b.outer, "Batch input rows"), Child::new(&b.inner)]);
                 format!("Batched key access {kind_text}")
             }
+            AccessPathKind::FullTextSearch { table, lookup, .. } => self.index_info(
+                obj,
+                (
+                    *table,
+                    lookup.key.expect("it has an index"),
+                    lookup.key_parts as usize,
+                    None,
+                ),
+                ("full_text_search", "Full-text", "search"),
+                Some((lookup, false)),
+                None,
+                false,
+            ),
             AccessPathKind::Alternative {
                 child,
                 table_scan,
@@ -922,7 +935,7 @@ impl<'a> ExplainPaths<'a> {
                 children.push(Child::new(table_scan));
                 format!("Alternative plans for IN subquery: Index lookup unless {names} IS NULL")
             }
-            AccessPathKind::ConstTable { table } => {
+            AccessPathKind::ConstTable { table, .. } => {
                 access(obj, "constant_row");
                 self.add_table_info(obj, *table);
                 format!("Constant row from {}", self.alias(*table))

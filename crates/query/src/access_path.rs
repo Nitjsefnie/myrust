@@ -138,8 +138,17 @@ pub enum AccessPathKind {
         use_order: bool,
         reverse: bool,
     },
+    /// `FULL_TEXT_SEARCH`: the rows that `ft_func` finds in its index
+    FullTextSearch {
+        table: TableId,
+        lookup: Box<IndexLookup>,
+        ft_func: ItemId,
+        use_order: bool,
+    },
     ConstTable {
         table: TableId,
+        /// The row has not been read while the plan was made.
+        lookup: Option<Box<IndexLookup>>,
     },
     /// COUNT(*) of the whole table, by an engine that has to count.
     UnqualifiedCount {
@@ -413,9 +422,21 @@ impl AccessPath {
         AccessPath::new(kind, -1.0)
     }
 
+    /// `NewFullTextSearchAccessPath`
+    pub fn full_text_search(table: TableId, lookup: IndexLookup, ft_func: ItemId, use_order: bool) -> AccessPath {
+        let kind = AccessPathKind::FullTextSearch {
+            table,
+            lookup: Box::new(lookup),
+            ft_func,
+            use_order,
+        };
+        AccessPath::new(kind, -1.0)
+    }
+
     /// `NewConstTableAccessPath`
-    pub fn const_table(table: TableId) -> AccessPath {
-        AccessPath::without_cost(AccessPathKind::ConstTable { table }, 1.0)
+    pub fn const_table(table: TableId, lookup: Option<IndexLookup>) -> AccessPath {
+        let lookup = lookup.map(Box::new);
+        AccessPath::without_cost(AccessPathKind::ConstTable { table, lookup }, 1.0)
     }
 
     /// `CreateNestedLoopAccessPath`
@@ -456,6 +477,24 @@ impl AccessPath {
     pub fn stream(path: StreamPath) -> AccessPath {
         let properties = path.child.properties();
         AccessPath::with_properties_of(AccessPathKind::Stream(Box::new(path)), properties)
+    }
+
+    /// `child_mut` to look at
+    pub fn child(&self) -> Option<&AccessPath> {
+        match &self.kind {
+            AccessPathKind::Filter { child, .. }
+            | AccessPathKind::LimitOffset { child, .. }
+            | AccessPathKind::Alternative { child, .. }
+            | AccessPathKind::CacheInvalidator { child, .. }
+            | AccessPathKind::Weedout { child, .. }
+            | AccessPathKind::Sort { child, .. } => Some(child),
+            AccessPathKind::Aggregate(a) => Some(&a.child),
+            AccessPathKind::TemptableAggregate(a) => Some(&a.child),
+            AccessPathKind::Stream(s) => Some(&s.child),
+            AccessPathKind::Window(w) => Some(&w.child),
+            AccessPathKind::Materialize(m) => m.operands.first().map(|o| &o.path),
+            _ => None,
+        }
     }
 
     /// The path that gives the rows of this one, if there is just one and it is not a table filled before.
@@ -708,7 +747,23 @@ impl AccessPath {
                 last: vec![0; *key_length as usize],
                 has_last: false,
             }),
-            AccessPathKind::ConstTable { table } => Box::new(ConstIterator {
+            AccessPathKind::FullTextSearch {
+                table,
+                lookup,
+                ft_func,
+                use_order,
+            } => Box::new(FullTextSearchIterator {
+                table: *table,
+                key: lookup.key.expect("it has an index"),
+                ft_func: *ft_func,
+                use_order: *use_order,
+            }),
+            AccessPathKind::ConstTable {
+                table,
+                lookup: Some(lookup),
+            } => AccessPath::index_lookup(*table, (**lookup).clone(), JoinType::EqRef, false, false)
+                .create_iterator(lex, tables, block),
+            AccessPathKind::ConstTable { table, .. } => Box::new(ConstIterator {
                 table: *table,
                 first: true,
             }),
@@ -906,9 +961,10 @@ impl AccessPath {
             | AccessPathKind::IndexScan { table, .. }
             | AccessPathKind::IndexLookup { table, .. }
             | AccessPathKind::Mrr { table, .. }
+            | AccessPathKind::FullTextSearch { table, .. }
             | AccessPathKind::UnqualifiedCount { table }
             | AccessPathKind::DynamicIndexRangeScan { table, .. }
-            | AccessPathKind::ConstTable { table } => out.push(*table),
+            | AccessPathKind::ConstTable { table, .. } => out.push(*table),
             AccessPathKind::RemoveDuplicatesOnIndex { child, inner, .. } => {
                 child.used_tables(out);
                 inner.iter().for_each(|i| i.used_tables(out));

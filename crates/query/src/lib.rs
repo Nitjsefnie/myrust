@@ -51,6 +51,7 @@ mod view;
 
 pub use access_path::*;
 pub use explain_access_path::{ExplainPaths, RowsChange, raw_bytes};
+pub use item::MarkColumns;
 pub use item_subselect::SubqueryEngine;
 pub use iterators::{Filesort, SortField};
 pub use opt_explain::*;
@@ -59,7 +60,7 @@ pub use parse_sql::*;
 pub use parse_tree_nodes::*;
 pub use query_result::*;
 pub use query_term::send_row;
-pub use sql_base::{ColumnPos, MarkColumns, field_for_view_update, is_infoschema_db, same_name, same_table_name};
+pub use sql_base::{ColumnPos, field_for_view_update, is_infoschema_db, same_name, same_table_name};
 pub use sql_lex::*;
 pub use sql_modify::{ModificationPlan, is_key_used, may_meet_moved_rows, range_uses_columns};
 pub use sql_opt_exec_shared::*;

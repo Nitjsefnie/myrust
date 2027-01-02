@@ -20,16 +20,6 @@ pub const REPORT_BAD_FIELD: u8 = 2;
 pub const REPORT_UNKNOWN_TABLE: u8 = 4;
 pub const REPORT_ALL_ERRORS: u8 = 7;
 
-/// `enum_mark_columns`
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MarkColumns {
-    #[default]
-    None,
-    Read,
-    Write,
-    Temp,
-}
-
 /// `Find_field_result`, with what was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {

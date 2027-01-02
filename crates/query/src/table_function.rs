@@ -9,11 +9,12 @@ use crate::create_field::field_of_type;
 use crate::iterators::{RowIterator, check, move_to_disk};
 use crate::parse_tree_nodes::{NewTable, ParseContext};
 use crate::sql_lex::ViewAlgorithm;
-use crate::{MarkColumns, Resolver, same_name};
+use crate::{Resolver, same_name};
 use errors::*;
 use handler::{
     CreateField, Field, FieldPlace, FieldType, ThrLockType, UNSIGNED_FLAG, create_tmp_table_from_fields, json_error,
 };
+use item::MarkColumns;
 use item::{EvalContext, ItemId, Printer, TableId};
 use json::{JsonDom, JsonPath, JsonRef, JsonType, JsonWrapper};
 use parser::{JsonOnResponse, JsonTableColumnKind, PtJsonTableColumn, PtTableFactorFunction};

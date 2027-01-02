@@ -853,6 +853,17 @@ impl Resolver<'_> {
                     window,
                 )
             }
+            PtExprKind::FuncMatch { a, against, flags } => {
+                let mut args = self.itemize_args(pc, a, "match")?;
+                args.push(self.itemize(pc, against)?);
+                self.lex.using_match = true;
+                let block = &mut self.lex[pc.select];
+                let in_where_only = matches!(block.parsing_place, Where | On);
+                let imp = ItemFuncMatch::new(flags.into(), in_where_only);
+                let item = self.items.add(Item::func(Box::new(imp), args));
+                block.ftfunc_list.push(item);
+                return Ok(item);
+            }
             // Each needs a class that `item` does not have yet.
             other => {
                 let text = format!("{other:?}");

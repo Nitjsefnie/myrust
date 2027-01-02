@@ -31,6 +31,9 @@ impl Optimizer<'_, '_> {
         let mut by_key = uses.chunk_by(|&a, &b| self.j.keyuses[a].key == self.j.keyuses[b].key);
         by_key.any(|uses| {
             let key = &share.keys[self.j.keyuses[uses[0]].key as usize];
+            if key.flags & HA_NOSAME == 0 {
+                return false;
+            }
             let mut bound = 0u64;
             for u in uses.iter().map(|&i| &self.j.keyuses[i]) {
                 let part = &key.key_part[u.keypart as usize];
@@ -39,7 +42,7 @@ impl Optimizer<'_, '_> {
                     bound |= 1 << u.keypart;
                 }
             }
-            key.flags & HA_NOSAME != 0 && bound == handler::make_prev_keypart_map(key.user_defined_key_parts.into())
+            bound == handler::make_prev_keypart_map(key.user_defined_key_parts.into())
         })
     }
 

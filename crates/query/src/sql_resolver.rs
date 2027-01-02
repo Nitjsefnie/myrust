@@ -4,9 +4,12 @@
 
 //! Resolving a query: each clause in MySQL's order, since the order decides which error comes first.
 
+mod fulltext;
 mod rollup;
 mod semijoin;
 mod window;
+
+pub(crate) use fulltext::non_aggregated_matches;
 
 use crate::Resolver;
 use crate::optimizer_switch::{OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER, OptimizerSwitch};
@@ -194,6 +197,9 @@ impl Resolver<'_> {
             self.setup_order(block)?;
         }
         self.lex[block].hidden_order_field_count = self.lex[block].fields.len() - all_fields_count;
+        if rollup && self.fulltext_uses_rollup_column(block) {
+            return Err(self.thd.my_error(ER_FULLTEXT_WITH_ROLLUP, &[]));
+        }
         self.resolve_limits(block)?;
         self.lex.allow_sum_func = saved_allow_sum_func;
 
@@ -236,6 +242,10 @@ impl Resolver<'_> {
         }
         if rollup {
             self.resolve_rollup_sums(block)?;
+        }
+        if !self.lex[block].ftfunc_list.is_empty() {
+            self.lift_fulltext_from_having_to_select_list(block)?;
+            self.setup_ftfuncs(block)?;
         }
         self.lex[block].sj_candidates = None;
         self.flatten_subqueries(block)?;

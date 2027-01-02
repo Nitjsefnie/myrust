@@ -104,6 +104,28 @@ impl NameResolver for Lex {
             if f.table.is_some_and(|t| self.is_inner_table_of_outer_join(t)))
     }
 
+    fn mark_used_columns(&mut self, mark: MarkColumns) -> MarkColumns {
+        std::mem::replace(&mut self.mark_used_columns, mark)
+    }
+
+    fn fulltext_searched(&mut self, tables: &mut OpenTables, table: TableId, columns: &[u16]) {
+        let open = &mut tables[table];
+        let doc_id = open.fts_doc_id_field();
+        let read = doc_id.as_ref().map_or(columns, std::slice::from_ref);
+        for &field_index in read {
+            // `update_table_read_set`
+            if !open.read_set.is_set(field_index.into()) {
+                open.read_set.set(field_index.into());
+                self[table].covering_keys &= open.share.fields[field_index as usize].part_of_key;
+            }
+        }
+        let table = &mut self[table];
+        table.fulltext_searched = true;
+        if doc_id.is_none() {
+            table.covering_keys = 0;
+        }
+    }
+
     fn assigns_variable(&self, name: &[u8]) -> bool {
         self.set_var_list.iter().any(|set| is_same_variable(set, name))
     }

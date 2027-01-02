@@ -8,6 +8,7 @@ use crate::explain_access_path::text;
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::opt_explain_format::*;
 use crate::opt_explain_json::ExplainFormatJson;
+use crate::opt_trace::format_g;
 use crate::range_optimizer::QuickRange;
 use crate::sql_lex::*;
 use crate::sql_opt_exec_shared::{JoinCache, JoinTab, JoinType, QuickType, SemijoinMatExec};
@@ -75,6 +76,25 @@ struct TableUse<'t> {
     reversed_access: bool,
     pushed_condition: Option<ItemId>,
     not_exists: bool,
+}
+
+/// What the engine is told about a full-text search, for `Ft_hints:`.
+fn ft_hints(hints: &handler::FtHints) -> String {
+    let rank = format_g(hints.op_value, 1);
+    let told = [
+        match hints.flags {
+            flags if flags & handler::FT_SORTED != 0 => Some("sorted".into()),
+            flags if flags & handler::FT_NO_RANKING != 0 => Some("no_ranking".into()),
+            _ => None,
+        },
+        match hints.op_type {
+            handler::FtOperation::Gt => Some(format!("rank > {rank}")),
+            handler::FtOperation::Ge => Some(format!("rank >= {rank}")),
+            _ => None,
+        },
+        (hints.limit != handler::HA_POS_ERROR).then(|| format!("limit = {}", hints.limit)),
+    ];
+    told.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 impl Resolver<'_> {
@@ -879,6 +899,15 @@ impl Explain<'_, '_> {
                     pushed_condition: pushed,
                     not_exists: join.not_exists_optimize.contains(&table) && tab.first_inner.is_some(),
                 });
+                if tab.join_type == JoinType::Ft
+                    && self.r.tables[table].state.cached_table_flags & handler::HA_CAN_FULLTEXT_HINTS != 0
+                {
+                    let func = tab.ft_func.and_then(|f| self.r.items.as_match(f));
+                    let hints = ft_hints(&func.expect("the plan has chosen it").hints.get());
+                    if !hints.is_empty() {
+                        self.push_extra_with(ExtraTag::FtHints, hints);
+                    }
+                }
                 let t = &self.lex()[table];
                 let covering = match key {
                     Some(k) if t.uses_materialization() && tab.sj_mat_exec.is_none() => {

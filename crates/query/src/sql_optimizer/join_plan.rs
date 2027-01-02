@@ -48,7 +48,7 @@ impl Optimizer<'_, '_> {
         }
         let mut sargables = Vec::new();
         if self.j.where_cond.is_some() || outer_join != 0 {
-            sargables = self.update_ref_and_keys(self.j.where_cond, !outer_join);
+            sargables = self.update_ref_and_keys(self.j.where_cond, !outer_join)?;
         }
         let has_semijoins = !self.r.lex[self.block].sj_nests.is_empty();
         if has_semijoins {
@@ -273,7 +273,10 @@ impl Optimizer<'_, '_> {
             // `all_partitions_pruned_away`: it is as good as empty.
             let is_pruned_away =
                 (self.r.tables[table].part_info.as_ref()).is_some_and(|p| p.read_partitions.iter().next().is_none());
-            if !(self.records_are_exact(tab) || is_pruned_away) || !self.embeddings(table).is_empty() {
+            if !(self.records_are_exact(tab) || is_pruned_away)
+                || self.r.lex[table].fulltext_searched
+                || !self.embeddings(table).is_empty()
+            {
                 continue;
             }
             let records = if is_pruned_away { 0 } else { self.stats_records(tab) };
@@ -375,7 +378,8 @@ impl Optimizer<'_, '_> {
                     let all_parts = make_prev_keypart_map(info.user_defined_key_parts.into());
                     let blocked = self.r.tables[table].state.cached_table_flags & HA_BLOCK_CONST_TABLE != 0;
                     let runs_program = self.r.lex.is_explain && self.is_expensive(self.j.keyuses[uses[0]].val);
-                    if eq_part & all_parts != all_parts || nested || blocked || runs_program {
+                    let searched = self.r.lex[table].fulltext_searched;
+                    if eq_part & all_parts != all_parts || searched || nested || blocked || runs_program {
                         continue;
                     }
                     if info.flags & HA_NOSAME == 0 {
@@ -521,8 +525,8 @@ impl Optimizer<'_, '_> {
                     let share = self.r.tables[table].share.clone();
                     for i in self.uses_of(first) {
                         let (key, part) = (self.j.keyuses[i].key, self.j.keyuses[i].keypart);
-                        let of_key = &share.keys[key as usize].key_part[part as usize];
-                        if possible >> key & 1 != 0 && of_key.field_index == index {
+                        let of_key = share.keys[key as usize].key_part.get(part as usize);
+                        if possible >> key & 1 != 0 && of_key.is_some_and(|p| p.field_index == index) {
                             self.j.tabs[tab].set_const_key_part(key, part);
                         }
                     }
@@ -1238,7 +1242,10 @@ impl Optimizer<'_, '_> {
             let cache = self.r.items.new_cache(id);
             return Ok(cache);
         }
-        if matches!(item.kind, ItemKind::Subselect(_) | ItemKind::Ref(_) | ItemKind::Sum(_)) {
+        // What a MATCH searches for is evaluated once anyway.
+        if matches!(item.kind, ItemKind::Subselect(_) | ItemKind::Ref(_) | ItemKind::Sum(_))
+            || self.functype(id) == Some(Functype::Ft)
+        {
             return Ok(id);
         }
         for (i, child) in self.args(id).into_iter().enumerate() {
@@ -1497,6 +1504,10 @@ impl Optimizer<'_, '_> {
                         self.j.tabs[tab].lookup.index_condition = Some(pushed);
                         self.j.tabs[tab].lookup.disable_cache = true;
                     }
+                }
+                JoinType::Ft if self.fts_index_access(tab) => {
+                    self.r.tables[table].set_keyread(true);
+                    self.r.lex[table].covering_keys |= 1 << self.j.tabs[tab].lookup.key.expect("it has an index");
                 }
                 JoinType::Range if self.j.tabs[tab].use_quick != QuickType::DynamicRange => {
                     let key = self.j.tabs[tab].index_range().map(|r| r.index);

@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/sql_optimizer.cc (update_ref_and_keys and what it calls), sql/sql_select.cc (create_ref_for_key).
 
 //! Which keys the conditions give values for.
-//! Not here: full text, keys on arrays.
+//! Not here: keys on arrays.
 
 use super::{Conditions, Optimizer};
 use crate::Lex;
@@ -446,7 +446,11 @@ impl Optimizer<'_, '_> {
     }
 
     /// `update_ref_and_keys`: fills `keyuses`, sorted by table, key and part, and gives the conditions that may become constant.
-    pub(crate) fn update_ref_and_keys(&mut self, cond: Option<ItemId>, normal_tables: TableMap) -> Vec<Sargable> {
+    pub(crate) fn update_ref_and_keys(
+        &mut self,
+        cond: Option<ItemId>,
+        normal_tables: TableMap,
+    ) -> Result<Vec<Sargable>, Reported> {
         let mut fields = KeyFields::default();
         if let Some(cond) = cond {
             self.add_key_fields(&mut fields, cond, normal_tables);
@@ -482,6 +486,9 @@ impl Optimizer<'_, '_> {
         for field in &fields.list {
             self.add_key_part(&mut uses, field);
         }
+        if let Some(cond) = cond.filter(|_| !self.r.lex[self.block].ftfunc_list.is_empty()) {
+            self.add_ft_keys(&mut uses, cond, normal_tables, true)?;
+        }
         let tableno = |u: &KeyUse| self.r.lex[u.table_ref].tableno;
         uses.sort_by_key(|u: &KeyUse| {
             let depends = u.used_tables & !OUTER_REF_TABLE_BIT != 0;
@@ -502,6 +509,7 @@ impl Optimizer<'_, '_> {
                 self.j.tabs[tab].set_const_key_part(u.key, u.keypart);
             }
             match kept.last() {
+                _ if u.keypart == FT_KEYPART => {}
                 Some(p) if p.key == u.key && p.table_ref == u.table_ref => {
                     if p.keypart + 1 < u.keypart || p.keypart == u.keypart && found_eq_constant {
                         continue;
@@ -517,7 +525,7 @@ impl Optimizer<'_, '_> {
             kept.push(u);
         }
         self.j.keyuses = kept;
-        fields.sargables
+        Ok(fields.sargables)
     }
 
     /// `finalize_derived_keys`: the keys of derived tables that the plan does not use are dropped, and the others numbered anew.
@@ -666,6 +674,10 @@ impl Optimizer<'_, '_> {
         used_tables: TableMap,
     ) -> Result<(), Reported> {
         let key = self.j.keyuses[first].key;
+        if self.j.keyuses[first].keypart == FT_KEYPART {
+            self.create_ft_ref(tab, first);
+            return Ok(());
+        }
         let chosen = self.choose_keyuses(first, used_tables);
         let table = self.j.tabs[tab].table();
         let share = self.r.tables[table].share.clone();

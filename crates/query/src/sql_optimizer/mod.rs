@@ -4,6 +4,7 @@
 //! From a resolved query to its plan.
 
 mod conditions;
+mod fulltext;
 mod join_plan;
 mod keyuse;
 mod order;
@@ -527,11 +528,15 @@ impl Optimizer<'_, '_> {
         let keeps_order = first.is_some_and(|t| {
             t.force_index_order && !self.j.order.is_empty() || t.force_index_group && !self.j.group_list.is_empty()
         });
-        let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 || keeps_order {
+        let searches_text = !self.r.lex[self.block].ftfunc_list.is_empty();
+        let no_jbuf_after = if options & SELECT_NO_JOIN_CACHE != 0 || searches_text || keeps_order {
             0
         } else {
             usize::MAX
         };
+        if searches_text {
+            self.optimize_fts_query()?;
+        }
         if let Some(having) = self.j.having_cond
             && self.j.const_tables > 0
             && !self.r.items[having].base.has(item::PROP_AGGREGATION)
@@ -574,6 +579,7 @@ impl Optimizer<'_, '_> {
         let has_windows = !self.r.lex[self.block].windows.is_empty();
         self.j.need_tmp_before_win =
             self.j.rollup && (self.j.select_distinct || has_windows || !self.j.order.is_empty());
+        self.j.need_tmp_before_win |= self.j.implicit_grouping && !self.fulltext_tables().is_empty();
         if !self.j.plan_is_const() {
             let (group, order) = (!self.j.group_list.is_empty(), !self.j.order.is_empty());
             self.j.need_tmp_before_win |= group && !self.j.simple_group
@@ -598,6 +604,9 @@ impl Optimizer<'_, '_> {
         }
         let path = self.create_root_access_path()?;
         self.r.thd.check_error()?;
+        if self.j.rollup {
+            self.check_access_path_with_fts(&path)?;
+        }
         Ok(path)
     }
 

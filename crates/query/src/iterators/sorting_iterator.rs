@@ -18,6 +18,10 @@ pub struct Filesort {
     /// Of rows with the same key only the first stays.
     pub remove_duplicates: bool,
     pub force_sort_rowids: bool,
+    /// `is_fulltext_searched` of a table: MATCH asks the engine for the row it has read last, so that each row has to be read again.
+    pub fulltext_searched: bool,
+    /// The MATCHes of the query block.
+    pub ft_funcs: Vec<ItemId>,
 }
 
 /// `st_sort_field`
@@ -79,7 +83,7 @@ impl Filesort {
     /// `using_addon_fields`: whole rows are sorted, so that they need not be read again.
     pub fn using_addon_fields(&self, items: &Items, tables: &mut OpenTables) -> bool {
         self.make(items)
-            .using_addon_fields(&Tables(tables, &self.tables), false)
+            .using_addon_fields(&Tables(tables, &self.tables), self.fulltext_searched)
     }
 }
 
@@ -185,7 +189,10 @@ impl RowIterator for SortingIterator {
     fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
         self.rows.end(&mut Tables(cx.tables, &self.filesort.tables));
         let sort = self.sort.get_or_insert_with(|| self.filesort.make(cx.items));
-        let with_columns = sort.using_addon_fields(&Tables(cx.tables, &self.filesort.tables), false);
+        let with_columns = sort.using_addon_fields(
+            &Tables(cx.tables, &self.filesort.tables),
+            self.filesort.fulltext_searched,
+        );
         if !with_columns {
             for &t in &self.filesort.tables {
                 cx.tables[t].prepare_for_position();
@@ -205,6 +212,13 @@ impl RowIterator for SortingIterator {
         };
         let (result, _) = sort.sort(&mut source, estimate)?;
         self.rows = SortedRows::new(result);
+        // `EndFullTextIndexScan`: from now on the rows come in another order.
+        for &id in &self.filesort.ft_funcs {
+            let func = cx.items.as_match(id).expect("the list has nothing else");
+            if func.table_ref.get().is_some_and(|t| self.filesort.tables.contains(&t)) {
+                func.score_from_index_scan.set(false);
+            }
+        }
         self.rows
             .init(cx.thd, &mut Tables(cx.tables, &self.filesort.tables), Some(sort))
     }

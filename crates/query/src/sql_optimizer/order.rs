@@ -468,6 +468,9 @@ impl Optimizer<'_, '_> {
             return Ok((true, None));
         }
         let table = self.j.tabs[tab].table();
+        if let Some(how) = self.skip_sort_by_ft_index(tab, select_limit) {
+            return Ok(how);
+        }
         let list = self.list(which).clone();
         let mut usable = keys;
         for order in &list {
@@ -836,7 +839,7 @@ impl Optimizer<'_, '_> {
         let table = self.j.tabs[tab].table();
         if !self.j.group_list.is_empty() {
             let has_big_result = self.r.lex[self.block].active_options & SELECT_BIG_RESULT != 0;
-            if has_big_result && self.j.tabs[tab].group_scan().is_none() {
+            if has_big_result && self.j.tabs[tab].group_scan().is_none() && self.fulltext_tables().is_empty() {
                 return Ok(());
             }
             if self.j.simple_group && !self.j.select_distinct {

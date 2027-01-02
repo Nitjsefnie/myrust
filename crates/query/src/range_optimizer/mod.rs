@@ -675,7 +675,7 @@ impl Optimizer<'_, '_> {
         let t = &self.r.lex[table];
         let is_simple = self.r.lex.query_blocks.len() == 1 && self.r.lex.sroutines.is_empty();
         let has_one = t.force_index && t.keys_in_use_for_query.count_ones() == 1 && block.table_nest.len() == 1;
-        if !is_simple || !has_one || block.is_grouped() || block.is_distinct() {
+        if !is_simple || !has_one || !block.ftfunc_list.is_empty() || block.is_grouped() || block.is_distinct() {
             return false;
         }
         let key = t.keys_in_use_for_query.trailing_zeros();

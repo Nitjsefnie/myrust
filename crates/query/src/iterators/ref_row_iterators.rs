@@ -2,7 +2,7 @@
 // Ported from MySQL 9.7.4, sql/iterators/ref_row_iterators.h, sql/iterators/ref_row_iterators.cc, sql/sql_executor.cc (construct_lookup).
 
 //! Rows that are looked up in an index by values of the tables read before.
-//! Not here: full text, pushed joins.
+//! Not here: pushed joins.
 
 use super::basic_row_iterators::{check, handle_error, table_row_iterator};
 use super::{PushedCondition, RowIterator};
@@ -329,6 +329,39 @@ impl RowIterator for DynamicRangeIterator {
 
     fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
         self.rows.as_mut().map_or(Ok(false), |rows| rows.read(cx))
+    }
+    table_row_iterator!();
+}
+
+/// `FullTextSearchIterator`: the rows that a MATCH finds, the best first if `use_order`.
+pub struct FullTextSearchIterator {
+    pub table: TableId,
+    pub key: u32,
+    /// A master.
+    pub ft_func: ItemId,
+    pub use_order: bool,
+}
+
+impl RowIterator for FullTextSearchIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        let table = &mut cx.tables[self.table];
+        if table.state.inited == Inited::None {
+            let result = table.ha_index_init(cx.thd, self.key, self.use_order);
+            check(cx, self.table, result)?;
+        }
+        let func = cx.items.as_match(self.ft_func).expect("the path names one");
+        func.score_from_index_scan.set(true);
+        let result = cx.tables[self.table].ft_init(cx.thd);
+        check(cx, self.table, result)
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        let func = cx.items.as_match(self.ft_func).expect("the path names one");
+        let read = match &mut *func.ft_handler.borrow_mut() {
+            Some(ft) => cx.tables[self.table].ha_ft_read(cx.thd, &mut **ft),
+            None => Err(errors::HaError::WRONG_COMMAND),
+        };
+        handle_error(cx, self.table, read)
     }
     table_row_iterator!();
 }

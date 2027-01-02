@@ -45,6 +45,9 @@ pub enum OpType {
 pub const KEY_OPTIMIZE_EXISTS: u8 = 1;
 pub const KEY_OPTIMIZE_REF_OR_NULL: u8 = 2;
 
+/// `FT_KEYPART`: the part of a FULLTEXT index that a MATCH has a value for, which are all
+pub const FT_KEYPART: u32 = 26;
+
 /// `Key_use`: a part of a key that a condition gives a value.
 #[derive(Clone, Debug)]
 pub struct KeyUse {
@@ -64,6 +67,17 @@ pub struct KeyUse {
     pub bound_keyparts: KeyPartMap,
     pub fanout: f64,
     pub read_cost: f64,
+}
+
+impl KeyUse {
+    /// `keypart_map`
+    pub fn keypart_map(&self) -> KeyPartMap {
+        if self.keypart == FT_KEYPART {
+            0
+        } else {
+            1 << self.keypart
+        }
+    }
 }
 
 /// `POSITION`: a table's place in a plan, with what reading it there costs.
@@ -294,6 +308,8 @@ pub struct JoinTab {
     pub lookup: IndexLookup,
     pub index: u32,
     pub join_type: JoinType,
+    /// The MATCH whose index is read, for `JoinType::Ft`.
+    pub ft_func: Option<ItemId>,
     pub condition: Option<ItemId>,
     pub condition_is_pushed_to_sort: bool,
     pub keys: u64,
@@ -364,6 +380,9 @@ impl JoinTab {
         self.first_inner.is_some()
     }
     pub fn set_const_key_part(&mut self, key: u32, part: u32) {
+        if part == FT_KEYPART {
+            return;
+        }
         let key = key as usize;
         if self.const_key_parts.len() <= key {
             self.const_key_parts.resize(key + 1, 0);

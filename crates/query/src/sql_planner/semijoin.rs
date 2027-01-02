@@ -303,7 +303,8 @@ impl TableOrder<'_, '_, '_> {
             let (key, info) = (start.key, &open.share.keys[start.key as usize]);
             let (mut handled, mut handled_parts, mut max_part) = (0u64, 0u64, 0);
             for u in uses.iter().map(|&i| &self.o.j.keyuses[i]) {
-                let is_prefix = info.key_part[u.keypart as usize].key_part_flag & HA_PART_KEY_SEG != 0;
+                let part = info.key_part.get(u.keypart as usize);
+                let is_prefix = part.is_none_or(|p| p.key_part_flag & HA_PART_KEY_SEG != 0);
                 if let Some(no) = u.sj_pred_no
                     && self.excluded_tables & u.used_tables == 0
                     && remaining & u.used_tables != 0

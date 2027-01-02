@@ -120,6 +120,16 @@ impl ResolveContext<'_> {
     }
 }
 
+/// `enum_mark_columns`
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkColumns {
+    #[default]
+    None,
+    Read,
+    Write,
+    Temp,
+}
+
 /// `Name_resolution_context` and `Item_field::fix_fields`' search.
 pub trait NameResolver {
     /// Finds what the column reference `item` means and resolves it (`Items::set_field`), or puts another item in its place, such as a
@@ -185,6 +195,12 @@ pub trait NameResolver {
         _pattern: Option<(usize, bool)>,
     ) {
     }
+    /// Sets `THD::mark_used_columns` and returns the old one.
+    fn mark_used_columns(&mut self, _mark: MarkColumns) -> MarkColumns {
+        MarkColumns::None
+    }
+    /// `set_fulltext_searched`: MATCH searches these columns.
+    fn fulltext_searched(&mut self, _tables: &mut OpenTables, _table: TableId, _columns: &[u16]) {}
     /// `LEX::locate_var_assignment`: the statement has an `@name := x`, too.
     fn assigns_variable(&self, _name: &[u8]) -> bool {
         false

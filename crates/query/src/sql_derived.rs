@@ -6,10 +6,10 @@
 //! around it (`merge_derived`); the rows of any other fill a table before they are read.
 
 use crate::optimizer_switch::*;
-use crate::sql_base::MarkColumns;
 use crate::sql_lex::*;
 use crate::{Order, Resolver};
 use errors::*;
+use item::MarkColumns;
 use item::*;
 use parser::{OptHints, ViewCheck};
 use session::query_options::*;
@@ -1010,6 +1010,10 @@ impl Resolver<'_> {
         };
         let children = self.items.children(item);
         let new = self.items.add(Item { base, kind });
+        if self.items.as_match(new).is_some() {
+            // No list has the copy, so it takes its result from what it is copied from.
+            self.items.set_match_master(new, item);
+        }
         for (i, child) in children.into_iter().enumerate() {
             let copy = self.clone_item(child);
             self.items.set_child(new, i, copy);

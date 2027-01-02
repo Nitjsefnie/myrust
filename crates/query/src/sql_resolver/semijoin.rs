@@ -309,6 +309,8 @@ impl Resolver<'_> {
         to.partitioned_table_count += from[3];
         to.cond_count += from[4];
         to.between_count += from[5];
+        let fulltext = std::mem::take(&mut self.lex[inner].ftfunc_list);
+        self.lex[block].ftfunc_list.extend(fulltext);
         if outer_join {
             self.propagate_nullability(&tables, true);
         }

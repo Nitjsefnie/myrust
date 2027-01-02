@@ -58,12 +58,24 @@ impl Filtering<'_> {
 
     /// `contributes_to_filter`: the column of the table that a function compares with something that is known.
     fn contributes(&self, id: ItemId, f: &ItemFunc) -> Option<(TableId, u16)> {
+        self.contributes_of(id, &f.args)
+    }
+
+    /// The MATCH that a comparison compares with a constant.
+    fn compares_match(&self, f: &ItemFunc) -> Option<ItemId> {
+        let [a, b] = f.args[..] else { return None };
+        let (items, is_const) = (self.items, |id: ItemId| self.items[id].base.const_item());
+        let of = |x: ItemId, y| (items.is_function_of_type(x, Functype::Ft) && is_const(y)).then_some(x);
+        of(a, b).or_else(|| of(b, a))
+    }
+
+    fn contributes_of(&self, id: ItemId, args: &[ItemId]) -> Option<(TableId, u16)> {
         if self.items[id].base.used_tables & !self.read_tables != self.filter_for_table {
             return None;
         }
         let mut usable = None;
-        let mut comparable = f.args.len() == 1;
-        for &arg in &f.args {
+        let mut comparable = args.len() == 1;
+        for &arg in args {
             let base = &self.items[arg].base;
             if matches!(self.items[self.items.real_item(arg)].kind, ItemKind::Subselect(_)) {
                 if !base.const_for_execution() {
@@ -136,6 +148,15 @@ impl Filtering<'_> {
                 Some(c) if !self.nullable(c) => 0.0,
                 Some(c) => self.default_probability(c, COND_FILTER_EQUALITY),
             },
+            Functype::Match => self.of(f.args[0]),
+            // What it searches for is no operand of its own.
+            Functype::Ft => match self.contributes_of(id, &f.args[..f.args.len() - 1]) {
+                Some(c) => self.default_probability(c, COND_FILTER_BETWEEN),
+                None => COND_FILTER_ALLPASS,
+            },
+            Functype::Lt | Functype::Le | Functype::Gt | Functype::Ge if self.compares_match(f).is_some() => {
+                self.of(self.compares_match(f).expect("just asked"))
+            }
             Functype::Eq | Functype::Equal | Functype::Isnull => default(f, COND_FILTER_EQUALITY),
             Functype::Ne | Functype::Isnotnull => inverse(default(f, COND_FILTER_EQUALITY)),
             Functype::Lt | Functype::Le | Functype::Gt | Functype::Ge => default(f, COND_FILTER_INEQUALITY),

@@ -407,6 +407,9 @@ impl ResolveContext<'_> {
         self.thd.check_stack_overrun(2 * STACK_MIN_SIZE)?;
         let me_id = *id;
         let replacement = self.with_func(*id, |cx, me, func| {
+            if func.imp.functype() == Functype::Ft {
+                return cx.fix_match(me, func).map(|()| None);
+            }
             for i in func.imp.condition_args() {
                 cx.items.apply_is_true(func.args[i]);
             }
@@ -991,7 +994,7 @@ impl Items {
 }
 
 /// What `fix_func_arg` and `update_used_tables` take over from an argument.
-fn add_argument(me: &mut ItemBase, arg: &ItemBase, null_on_null: bool) {
+pub(crate) fn add_argument(me: &mut ItemBase, arg: &ItemBase, null_on_null: bool) {
     me.nullable |= arg.nullable;
     me.used_tables |= arg.used_tables;
     if null_on_null {

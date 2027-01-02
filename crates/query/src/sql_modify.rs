@@ -256,6 +256,9 @@ impl Optimizer<'_, '_> {
                 return Err(self.r.without_key_in_safe_mode());
             }
         }
+        if !is_delete {
+            self.r.init_ftfuncs(self.block)?;
+        }
         if let Some(c) = cond {
             self.update_const_key_parts(table, c);
             // `simple_remove_const`

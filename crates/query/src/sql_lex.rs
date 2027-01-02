@@ -7,10 +7,10 @@
 
 use crate::iterators::Generation;
 use crate::opt_hints::{GlobalHints, QbHintsId};
-use crate::sql_base::MarkColumns;
 use crate::table_function::TableFunctionJson;
 use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, SubqueryEngine, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
+use item::MarkColumns;
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
 use parser::{IndexHint, PtIntoDestination, PtSubquery, SpNames};
 use session::Sqlcom;
@@ -283,6 +283,7 @@ pub struct TableRef {
     pub internal_tmp_table: bool,
     /// It holds the rows of this set operation.
     pub set_operation: Option<QueryTermId>,
+    pub fulltext_searched: bool,
     pub optimized_away: bool,
     pub was_scalar_subquery: bool,
     /// `m_lock_descriptor`, `mdl_request.type`
@@ -755,6 +756,7 @@ pub struct Lex {
     /// For the table that INSERT and its like write
     pub insert_privilege: u64,
     pub is_local_load: bool,
+    pub using_match: bool,
     /// `THD::mark_used_columns`
     pub mark_used_columns: MarkColumns,
     /// `context_analysis_only`: a view, stored program or derived table is only looked at.

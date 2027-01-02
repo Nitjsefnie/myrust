@@ -97,7 +97,7 @@ impl Optimizer<'_, '_> {
 
     /// `new Item_field`, which the query reads.
     fn gc_item(&mut self, (table, column): IndexedGc) -> ItemId {
-        self.r.mark_column_used(table, column, crate::MarkColumns::Read);
+        self.r.mark_column_used(table, column, item::MarkColumns::Read);
         let context = self.r.lex[self.block].context.expect("every block has one");
         self.r.new_field_item(context, table, column)
     }

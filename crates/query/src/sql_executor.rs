@@ -209,11 +209,15 @@ impl Optimizer<'_, '_> {
                 use_order || t.reversed_access,
                 t.reversed_access,
             ),
-            // One row by a constant key, but not read while the plan was made: the inner table of an outer join.
-            JoinType::Const if t.idx >= self.j.const_tables && t.lookup.key_parts > 0 => {
-                AccessPath::index_lookup(table, t.lookup.clone(), JoinType::EqRef, use_order, false)
+            JoinType::Ft => {
+                let ft_func = t.ft_func.expect("the plan has chosen it");
+                AccessPath::full_text_search(table, t.lookup.clone(), ft_func, use_order)
             }
-            JoinType::Const | JoinType::System => AccessPath::const_table(table),
+            // That of the inner table of an outer join is not read while the plan is made.
+            JoinType::Const | JoinType::System => {
+                let not_read = t.idx >= self.j.const_tables && t.lookup.key_parts > 0;
+                AccessPath::const_table(table, not_read.then(|| t.lookup.clone()))
+            }
             JoinType::IndexScan => AccessPath::index_scan(table, t.index, use_order, t.reversed_access),
             _ if t.use_quick == QuickType::DynamicRange => {
                 let block = self.block;

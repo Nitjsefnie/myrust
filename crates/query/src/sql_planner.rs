@@ -2,7 +2,6 @@
 // Ported from MySQL 9.7.4, sql/sql_planner.cc.
 
 //! The order in which the tables of a join are read, and by which key each of them: the cheapest that a search with pruning finds.
-//! Not here: full text.
 
 mod semijoin;
 
@@ -44,6 +43,7 @@ enum IdxType {
     ClusteredPk,
     Unique,
     NotUnique,
+    Fulltext,
 }
 
 fn almost_equal(left: f64, right: f64) -> bool {
@@ -494,7 +494,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                     if (self.excluded_tables | remaining) & u.used_tables != 0 || ref_or_null_part != 0 && or_null {
                         continue;
                     }
-                    let bit = 1 << u.keypart;
+                    let bit = u.keypart_map();
                     let item = &self.o.r.items[u.val];
                     if u.used_tables & !self.o.j.const_table_map == 0
                         && !u.null_rejecting
@@ -507,9 +507,11 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                         const_part |= bit;
                     }
                     found_part |= bit;
-                    let column = &share.fields[info.key_part[u.keypart as usize].field_index as usize];
-                    if u.null_rejecting || !item.base.nullable || !(column.is_nullable() || open.nullable) {
-                        null_rejecting_part |= bit;
+                    if let Some(part) = info.key_part.get(u.keypart as usize) {
+                        let column = &share.fields[part.field_index as usize];
+                        if u.null_rejecting || !item.base.nullable || !(column.is_nullable() || open.nullable) {
+                            null_rejecting_part |= bit;
+                        }
                     }
                     let distinct = self.prev_record_reads(idx, table_deps | u.used_tables);
                     if distinct < best_prefix {
@@ -535,7 +537,12 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             let all_not_null = ref_or_null_part == 0 && null_rejecting_part == all_parts;
             let unique = info.flags & HA_NOSAME != 0;
             let never_null = info.flags & HA_NULL_PART_KEY == 0 || all_not_null;
-            let mut idx_type = IdxType::NotUnique;
+            let is_fulltext = self.o.j.keyuses[start].keypart == FT_KEYPART;
+            let mut idx_type = if is_fulltext {
+                IdxType::Fulltext
+            } else {
+                IdxType::NotUnique
+            };
             if all_covered && unique {
                 if key == share.primary_key && open.file.primary_key_is_clustered() {
                     idx_type = IdxType::ClusteredPk;
@@ -543,11 +550,18 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                     idx_type = IdxType::Unique;
                 }
             }
-            if idx_type > best_type && !self.test_all_ref_keys {
+            let is_worse = match is_fulltext {
+                true => best_type < IdxType::NotUnique,
+                false => idx_type > best_type && !self.test_all_ref_keys,
+            };
+            if is_worse {
                 continue;
             }
             let (fanout, cost): (f64, f64);
-            if all_covered && ref_or_null_part == 0 {
+            if is_fulltext {
+                cost = self.prev_record_reads(idx, table_deps) * open.page_read_cost(1.0);
+                fanout = 1.0;
+            } else if all_covered && ref_or_null_part == 0 {
                 if unique && never_null {
                     cost = self.prev_record_reads(idx, table_deps) * open.page_read_cost(1.0);
                     fanout = 1.0;
@@ -637,7 +651,8 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
             let u = &mut self.o.j.keyuses[start];
             (u.bound_keyparts, u.fanout, u.read_cost) = (found_part, fanout, cost);
             let ref_cost = cost + prefix_rowcount * row_evaluate_cost(fanout);
-            let is_new = if best_type == idx_type {
+            let both_many = best_type >= IdxType::NotUnique && idx_type >= IdxType::NotUnique;
+            let is_new = if both_many || best_type == idx_type {
                 ref_cost < best_cost
             } else {
                 best_type > idx_type
@@ -900,9 +915,14 @@ impl Optimizer<'_, '_> {
         let mut known = Bitmap::new(share.fields.len() as u32);
         if let Some(first) = keyuse {
             let (key, bound) = (self.j.keyuses[first].key, self.j.keyuses[first].bound_keyparts);
+            if self.j.keyuses[first].keypart == FT_KEYPART {
+                // All of its columns are searched.
+                let parts = &share.keys[key as usize].key_part;
+                parts.iter().for_each(|p| known.set(p.field_index.into()));
+            }
             for i in self.uses_of(first) {
                 let u = &self.j.keyuses[i];
-                if u.key != key || bound >> u.keypart & 1 == 0 {
+                if u.keypart == FT_KEYPART || u.key != key || bound >> u.keypart & 1 == 0 {
                     break;
                 }
                 let part = &share.keys[key as usize].key_part[u.keypart as usize];

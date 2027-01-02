@@ -92,7 +92,17 @@ impl Optimizer<'_, '_> {
             };
             let value = match functype {
                 Sumfunctype::Count => {
-                    if conds.is_some() || self.r.items[arg].base.nullable || inner_tables != 0 || !tables_filled {
+                    let nullable = self.r.items[arg].base.nullable;
+                    if let Some(count) = conds
+                        .filter(|_| !nullable)
+                        .map(|c| self.count_of_match(c))
+                        .transpose()?
+                        .flatten()
+                    {
+                        constants.push((id, CachedValue::Int(count as i64)));
+                        continue;
+                    }
+                    if conds.is_some() || nullable || inner_tables != 0 || !tables_filled {
                         impossible = true;
                         continue;
                     }
@@ -162,6 +172,24 @@ impl Optimizer<'_, '_> {
         } else {
             AggregateEvaluated::Complete
         })
+    }
+
+    /// The number of rows that the only condition, a MATCH, finds in the only table: its engine knows it once it has searched.
+    fn count_of_match(&mut self, cond: ItemId) -> Result<Option<u64>, Reported> {
+        let func = match self.functype(cond) {
+            Some(Functype::Ft) => cond,
+            Some(Functype::Match) => self.args(cond)[0],
+            _ => return Ok(None),
+        };
+        let &[table] = &self.r.lex[self.block].leaf_tables[..] else {
+            return Ok(None);
+        };
+        if self.r.tables[table].state.cached_table_flags & HA_CAN_FULLTEXT_EXT == 0 {
+            return Ok(None);
+        }
+        self.r.items.match_master(func).1.set_hint_flag(FT_NO_RANKING);
+        self.r.eval_item(func, |cx| cx.init_search(func))??;
+        Ok(Some(self.r.items.match_master(func).1.get_count()))
     }
 
     /// Whether an expression of the select list stands on aggregates only that are known by now.

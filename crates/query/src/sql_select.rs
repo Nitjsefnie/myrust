@@ -597,6 +597,14 @@ impl Optimizer<'_, '_> {
             tables: vec![table],
             remove_duplicates,
             force_sort_rowids,
+            // A temporary table has no MATCH but those whose ranks it holds.
+            fulltext_searched: self
+                .r
+                .lex
+                .table_refs
+                .get(table.0 as usize)
+                .is_some_and(|t| t.fulltext_searched),
+            ft_funcs: self.r.lex[self.block].ftfunc_list.clone(),
         };
         self.set_ref_item_slice(current);
         filesort
