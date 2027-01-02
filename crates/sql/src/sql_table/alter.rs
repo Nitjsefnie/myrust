@@ -1205,6 +1205,7 @@ fn alter_open_table(
     let old_fks = alter.foreign_keys(thd, table, &target)?;
     let old_checks = alter.checks(thd)?;
     alter.check_all_dropped(thd)?;
+    check_altered_geometry_columns(thd, &alter.alter_info.create_list, &share)?;
     // The numbers of the names that the server makes up go on from the highest there is.
     let highest = |names: &mut dyn Iterator<Item = &String>, middle: &str| {
         let prefix = format!("{}{middle}", table.table_name);
@@ -1937,6 +1938,25 @@ fn copy_data_between_tables(
     }
     (thd.variables.sql_mode, thd.check_for_truncated_fields) = (mode, check);
     done.map(|()| copied)
+}
+
+/// `is_alter_geometry_column_valid`: the geometries in a spatial index are all of one reference system.
+fn check_altered_geometry_columns(thd: &mut Thd, columns: &[CreateField], share: &TableShare) -> Result<(), Reported> {
+    for column in columns
+        .iter()
+        .filter(|c| c.change.is_some() && c.sql_type == FieldType::Geometry)
+    {
+        let Some(field) = column.field.map(|i| &share.fields[usize::from(i)]) else {
+            continue;
+        };
+        let begins = |k: &Key| k.flags & HA_SPATIAL != 0 && k.key_part[0].field_index == field.field_index;
+        if matches!(field.kind, FieldKind::Geometry { srid, .. } if srid != column.srid)
+            && share.keys.iter().any(begins)
+        {
+            return Err(thd.my_error(ER_CANNOT_ALTER_SRID_DUE_TO_INDEX, &[(&field.field_name).into()]));
+        }
+    }
+    Ok(())
 }
 
 /// Every geometry of the column has to be looked at.

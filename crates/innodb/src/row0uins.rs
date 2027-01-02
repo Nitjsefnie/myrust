@@ -49,7 +49,13 @@ fn remove_clust_rec(node: &mut undo_node_t, index: &dict_index_t, tree: bool) ->
 fn remove_sec(node: &undo_node_t, index: &dict_index_t, entry: &dtuple_t, tree: bool) -> DbResult<()> {
     let mut mtr = mtr_t::start_for(index.table.is_temporary());
     let mut pcur = btr_pcur_t::default();
-    if !row_search_index_entry(&mut mtr, &mut pcur, delete_mode(tree), index, entry)? {
+    if !row_search_index_entry(
+        &mut mtr,
+        &mut pcur,
+        delete_mode(tree) | BTR_RTREE_DELETE_MARK,
+        index,
+        entry,
+    )? {
         return Ok(());
     }
     if !rec_get_deleted_flag(mtr.page(pcur.block()), pcur.rec(), index.table.is_comp()) {
@@ -63,7 +69,7 @@ pub(crate) fn row_undo_ins(node: &mut undo_node_t, table: &dict_table_t) -> DbRe
     let mut entry = dtuple_t::default();
     for index in &table.indexes[1..] {
         // A crash may have come before the external values were written, and so before this entry.
-        if row_build_index_entry(&mut entry, &node.row, Some(&node.ext), index) {
+        if row_build_index_entry(&mut entry, &node.row, Some(&node.ext), index)? {
             leaf_then_tree(&mut |tree| remove_sec(node, index, &entry, tree))?;
         }
     }

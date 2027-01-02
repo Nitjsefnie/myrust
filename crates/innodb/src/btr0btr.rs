@@ -15,8 +15,11 @@ use crate::fil0types::*;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
 use crate::fut0lst::*;
+use crate::gis0rtree::*;
+use crate::gis0sea::*;
 use crate::ibuf0ibuf::*;
 use crate::lock0lock::*;
+use crate::lock0prdt::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0mtr::*;
@@ -112,11 +115,11 @@ pub fn btr_page_set_index_id(page: &mut [u8], id: index_id_t, log: &mut mlog_t) 
     mlog_write_ull(page, PAGE_HEADER + PAGE_INDEX_ID, id, log);
 }
 
-fn btr_page_set_next(mtr: &mut mtr_t, b: block_t, next: page_no_t) {
+pub(crate) fn btr_page_set_next(mtr: &mut mtr_t, b: block_t, next: page_no_t) {
     mtr.write_4(ptr_t::new(b, FIL_PAGE_NEXT), next);
 }
 
-fn btr_page_set_prev(mtr: &mut mtr_t, b: block_t, prev: page_no_t) {
+pub(crate) fn btr_page_set_prev(mtr: &mut mtr_t, b: block_t, prev: page_no_t) {
     mtr.write_4(ptr_t::new(b, FIL_PAGE_PREV), prev);
 }
 
@@ -125,6 +128,9 @@ pub fn btr_page_create(mtr: &mut mtr_t, b: block_t, index: &dict_index_t, level:
     btr_page_empty(mtr, b, index, level);
     let (page, log) = mtr.page_mut(b);
     btr_page_set_index_id(page, index.id, log);
+    if index.is_spatial() {
+        page_set_ssn_id(mtr, b, 0);
+    }
 }
 
 /// `btr_page_empty`
@@ -208,7 +214,12 @@ pub fn btr_node_ptr_get_child_page_no(p: &[u8], rec: usize, offsets: &Offsets) -
     mach_read_from_4(p, rec + o)
 }
 
-fn btr_node_ptr_set_child_page_no(mtr: &mut mtr_t, index: &dict_index_t, cursor: &btr_cur_t, page_no: page_no_t) {
+pub(crate) fn btr_node_ptr_set_child_page_no(
+    mtr: &mut mtr_t,
+    index: &dict_index_t,
+    cursor: &btr_cur_t,
+    page_no: page_no_t,
+) {
     let mut offsets = Offsets::new();
     cursor.get_offsets(mtr, index, &mut offsets);
     let (o, _) = offsets.nth_low(offsets.n_fields() - 1);
@@ -217,6 +228,9 @@ fn btr_node_ptr_set_child_page_no(mtr: &mut mtr_t, index: &dict_index_t, cursor:
 
 /// `btr_page_get_father`: the pointer to page `b`. The pages above have to be latched already where they will change.
 fn btr_page_get_father(mtr: &mut mtr_t, index: &dict_index_t, b: block_t) -> DbResult<btr_cur_t> {
+    if index.is_spatial() {
+        return rtr_page_get_father_block(mtr, index, b);
+    }
     let page = mtr.page(b);
     let rec = page_rec_get_next(page, page_get_infimum_offset(page));
     btr_page_get_father_node_ptr(mtr, index, b, rec, BTR_CONT_MODIFY_TREE)
@@ -380,9 +394,18 @@ pub fn btr_root_raise_and_insert(
     if !index.table.is_intrinsic() {
         lock_update_root_raise(mtr, new, root);
     }
+    if index.is_spatial() {
+        lock_prdt_rec_move(mtr.id(new), mtr.id(root));
+    }
     let page = mtr.page(new);
     let rec = page_rec_get_next(page, page_get_infimum_offset(page));
-    let mut node_ptr = dict_index_build_node_ptr(index, page, rec, mtr.id(new).page_no, level);
+    let new_no = mtr.id(new).page_no;
+    let mut node_ptr = if index.is_spatial() {
+        let info_bits = rec_get_info_bits(page, rec, page_is_comp(page));
+        rtr_index_build_node_ptr(index, &rtr_page_cal_mbr(page, index), info_bits, new_no)
+    } else {
+        dict_index_build_node_ptr(index, page, rec, new_no, level)
+    };
     // The first pointer of a level is smaller than every key.
     node_ptr.info_bits |= REC_INFO_MIN_REC_FLAG;
     btr_page_empty(mtr, root, index, level + 1);
@@ -646,6 +669,9 @@ pub fn btr_page_split_and_insert(
     offsets: &mut Offsets,
     tuple: &dtuple_t,
 ) -> DbResult<usize> {
+    if index.is_spatial() {
+        return rtr_page_split_and_insert(mtr, index, cursor, offsets, tuple);
+    }
     let sec = !index.is_clustered() && !index.table.is_temporary();
     let locks = !index.table.is_intrinsic();
     let mut n_iterations = 0;
@@ -764,7 +790,7 @@ pub fn btr_page_split_and_insert(
     }
 }
 
-fn btr_level_list_remove(mtr: &mut mtr_t, index: &dict_index_t, b: block_t) -> DbResult<()> {
+pub(crate) fn btr_level_list_remove(mtr: &mut mtr_t, index: &dict_index_t, b: block_t) -> DbResult<()> {
     let page = mtr.page(b);
     let (prev, next) = (btr_page_get_prev(page), btr_page_get_next(page));
     if prev != FIL_NULL {
@@ -828,6 +854,10 @@ fn btr_lift_page_up(mtr: &mut mtr_t, index: &dict_index_t, orig: block_t) -> DbR
     if !index.table.is_intrinsic() {
         lock_update_copy_and_discard(mtr, father, b);
     }
+    if index.is_spatial() {
+        lock_prdt_rec_move(mtr.id(father), mtr.id(b));
+        rtr_check_discard_page(index, mtr.id(b));
+    }
     for (i, &up) in blocks[lift_father_up as usize..].iter().enumerate() {
         let (page, log) = mtr.page_mut(up);
         btr_page_set_level(page, page_level + 1 + i, log);
@@ -840,7 +870,7 @@ fn btr_lift_page_up(mtr: &mut mtr_t, index: &dict_index_t, orig: block_t) -> DbR
 }
 
 /// `btr_can_merge_with_page`: the neighbour, if it has room for all records of `b`
-fn btr_can_merge_with_page(
+pub(crate) fn btr_can_merge_with_page(
     mtr: &mut mtr_t,
     index: &dict_index_t,
     b: block_t,
@@ -879,9 +909,19 @@ pub fn btr_compress(mtr: &mut mtr_t, index: &dict_index_t, cursor: &mut btr_cur_
     };
     let father = btr_page_get_father(mtr, index, b)?;
     let merge = if left_no == FIL_NULL && right_no == FIL_NULL {
+        let up = mtr.id(father.block).page_no;
+        if index.is_spatial() && up != index.page && rtr_page_is_wanted(index, up) {
+            return Ok(false);
+        }
         btr_lift_page_up(mtr, index, b)?
     } else {
-        let merge = if let Some(m) = btr_can_merge_with_page(mtr, index, b, left_no)? {
+        let merge = if index.is_spatial() {
+            debug_assert!(!adjust, "no value of an R-tree is stored externally");
+            match rtr_compress(mtr, index, b, &father)? {
+                Some(m) => m,
+                None => return Ok(false),
+            }
+        } else if let Some(m) = btr_can_merge_with_page(mtr, index, b, left_no)? {
             let supremum = page_get_supremum_offset(mtr.page(b));
             let orig_pred = btr_copy_rec_list_start(mtr, m, b, supremum, index);
             btr_level_list_remove(mtr, index, b)?;
@@ -935,6 +975,9 @@ fn btr_discard_only_page_on_level(mtr: &mut mtr_t, index: &dict_index_t, mut b: 
         if !index.table.is_intrinsic() {
             lock_update_discard(mtr, father, PAGE_HEAP_NO_SUPREMUM, b);
         }
+        if index.is_spatial() {
+            rtr_check_discard_page(index, mtr.id(b));
+        }
         btr_page_free(mtr, index, b)?;
         b = father;
     }
@@ -972,6 +1015,9 @@ pub fn btr_discard_page(mtr: &mut mtr_t, index: &dict_index_t, b: block_t) -> Db
         };
         lock_update_discard(mtr, merge, heap_no, b);
     }
+    if index.is_spatial() {
+        rtr_check_discard_page(index, mtr.id(b));
+    }
     btr_page_free(mtr, index, b)
 }
 
@@ -980,6 +1026,9 @@ pub fn btr_validate_index(index: &dict_index_t) -> Result<(), String> {
     let err = |e: dberr_t| format!("index {}: {e}", index.name);
     let mut mtr = mtr_t::start_for(true);
     mtr.x_lock_index(index);
+    if index.is_spatial() {
+        return rtr_validate_index(&mut mtr, index);
+    }
     let root = btr_root_block_get(&mut mtr, index, RW_S_LATCH).map_err(err)?;
     let height = page_get_level(mtr.page(root));
     let mut first = index.page;

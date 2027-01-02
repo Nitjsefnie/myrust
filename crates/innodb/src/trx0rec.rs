@@ -3,6 +3,9 @@
 // storage/innobase/include/trx0rec.ic.
 //! Undo records.
 
+use gis::Mbr;
+use gis::rtree_support::*;
+
 use crate::buf0buf::*;
 use crate::data0data::*;
 use crate::data0type::*;
@@ -53,7 +56,10 @@ const TRX_UNDO_MODIFY_BLOB: u8 = 64;
 const TRX_UNDO_UPD_EXTERN: u8 = 128;
 const SPATIAL_STATUS_SHIFT: u32 = 12;
 const SPATIAL_STATUS_MASK: u32 = 3 << SPATIAL_STATUS_SHIFT;
+/// `spatial_status_t`: whether a column is in no spatial index, in one and with a prefix in another, or in a spatial one only
 const SPATIAL_NONE: u32 = 1 << SPATIAL_STATUS_SHIFT;
+const SPATIAL_MIXED: u32 = 2 << SPATIAL_STATUS_SHIFT;
+const SPATIAL_ONLY: u32 = 3 << SPATIAL_STATUS_SHIFT;
 
 fn push_field(b: &mut Vec<u8>, v: Option<&[u8]>) {
     match v {
@@ -219,7 +225,26 @@ fn trx_undo_report_modify(
             let v = field(pos);
             if offsets.nth_extern(index, pos) {
                 let v = v.expect("an external value");
-                push_ext_field(b, v, prefix(pos, v.len()), SPATIAL_NONE)?;
+                // `get_spatial_status`
+                let status = match &table.cols[col_no] {
+                    c if !DATA_GEOMETRY_MTYPE(c.typ.mtype) => SPATIAL_NONE,
+                    c if c.max_prefix == 0 => SPATIAL_ONLY,
+                    _ => SPATIAL_MIXED,
+                };
+                let mbr = match status {
+                    SPATIAL_NONE => None,
+                    _ if ignore_prefix => Some(Mbr::default()),
+                    _ => Some(rtr_mbr_of_value(index, v, true)?.1),
+                };
+                let spatial = status + mbr.map_or(0, |_| DATA_MBR_LEN as u32);
+                if status == SPATIAL_ONLY {
+                    mach_write_compressed(b, UNIV_EXTERN_STORAGE_FIELD + spatial);
+                } else {
+                    push_ext_field(b, v, prefix(pos, v.len()), spatial)?;
+                }
+                if let Some(m) = mbr {
+                    b.extend_from_slice(&write_mbr(&m));
+                }
             } else {
                 push_field(b, v);
             }
@@ -398,6 +423,8 @@ struct UndoVal<'a> {
     data: Option<&'a [u8]>,
     ext: bool,
     orig_len: u32,
+    /// The rectangle around an external geometry
+    mbr: Option<&'a [u8; MBR_LEN]>,
 }
 
 /// `trx_undo_rec_get_col_val`
@@ -407,6 +434,7 @@ fn get_col_val<'a>(r: &mut Reader<'a>) -> Option<UndoVal<'a>> {
         data: None,
         ext: false,
         orig_len: 0,
+        mbr: None,
     };
     if len == UNIV_SQL_NULL {
         return Some(v);
@@ -414,14 +442,23 @@ fn get_col_val<'a>(r: &mut Reader<'a>) -> Option<UndoVal<'a>> {
     let n = if len == UNIV_EXTERN_STORAGE_FIELD {
         v.ext = true;
         v.orig_len = r.compressed()?;
-        r.compressed()? & !SPATIAL_STATUS_MASK
+        r.compressed()?
     } else if len > UNIV_EXTERN_STORAGE_FIELD {
         v.ext = true;
-        (len - UNIV_EXTERN_STORAGE_FIELD) & !SPATIAL_STATUS_MASK
+        len - UNIV_EXTERN_STORAGE_FIELD
     } else {
         len
     };
-    v.data = Some(r.bytes(n as usize)?);
+    let status = if v.ext { n & SPATIAL_STATUS_MASK } else { 0 };
+    let mut data = r.bytes((n - status) as usize)?;
+    if matches!(status, SPATIAL_MIXED | SPATIAL_ONLY) {
+        let (value, mbr) = data.split_last_chunk()?;
+        v.mbr = Some(mbr);
+        if status == SPATIAL_MIXED {
+            data = value;
+        }
+    }
+    v.data = Some(data);
     Some(v)
 }
 
@@ -540,21 +577,29 @@ pub fn trx_undo_rec_get_update(rec: &[u8], pars: &undo_pars_t, index: &dict_inde
 
 /// `trx_undo_rec_get_partial_row`: the columns that indexes have, each at its number in the table; the others have the
 /// type `DATA_MISSING`.
-pub fn trx_undo_rec_get_partial_row(rec: &[u8], pos: usize, index: &dict_index_t) -> DbResult<dtuple_t> {
+pub fn trx_undo_rec_get_partial_row(rec: &[u8], pos: usize, index: &dict_index_t) -> DbResult<(dtuple_t, row_ext_t)> {
     let table = &index.table;
     let mut row = dtuple_t::new(table.n_cols);
     row.fields.iter_mut().for_each(|f| f.typ.mtype = DATA_MISSING);
     row.init_v(table.v_cols.len());
-    read_ord_cols(rec, pos, index, &mut row, false)?;
-    Ok(row)
+    let mut ext = row_ext_t::default();
+    read_ord_cols(rec, pos, index, &mut row, Some(ext.mbrs.insert(Vec::new())))?;
+    Ok((row, ext))
 }
 
 /// `trx_undo_read_v_cols`: of the columns of indexes only the virtual ones
 pub fn trx_undo_read_v_cols(rec: &[u8], pos: usize, index: &dict_index_t, row: &mut dtuple_t) -> DbResult<()> {
-    read_ord_cols(rec, pos, index, row, true)
+    read_ord_cols(rec, pos, index, row, None)
 }
 
-fn read_ord_cols(rec: &[u8], pos: usize, index: &dict_index_t, row: &mut dtuple_t, only_v: bool) -> DbResult<()> {
+/// `mbrs`: gets the rectangles of external geometries; without it only virtual columns are read.
+fn read_ord_cols(
+    rec: &[u8],
+    pos: usize,
+    index: &dict_index_t,
+    row: &mut dtuple_t,
+    mut mbrs: Option<&mut Vec<(usize, [u8; MBR_LEN])>>,
+) -> DbResult<()> {
     let table = &index.table;
     let mut r = Reader::at(rec, pos);
     let len = r.u16().ok_or(BAD)?;
@@ -571,9 +616,7 @@ fn read_ord_cols(rec: &[u8], pos: usize, index: &dict_index_t, row: &mut dtuple_
             continue;
         }
         let v = get_col_val(&mut r).ok_or(BAD)?;
-        if only_v {
-            continue;
-        }
+        let Some(mbrs) = mbrs.as_deref_mut() else { continue };
         let col = index.fields.get(index.get_logical_pos(stored)).ok_or(BAD)?;
         if col.col.is_instant_dropped() {
             continue;
@@ -581,6 +624,7 @@ fn read_ord_cols(rec: &[u8], pos: usize, index: &dict_index_t, row: &mut dtuple_
         let n = col.col.ind as usize;
         row.fields[n].typ = table.cols[n].typ;
         set_val(row, n, &v);
+        mbrs.extend(v.mbr.map(|m| (n, *m)));
     }
     Ok(())
 }

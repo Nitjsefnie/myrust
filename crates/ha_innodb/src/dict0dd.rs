@@ -277,15 +277,35 @@ pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     if specs.iter().flat_map(|s| &s.key).any(|k| k.1) {
         def.vc_templ = VcTempl(Some(Arc::new(t.clone())));
     }
-    let table = dict_table_build(def, &specs);
+    let mut table = dict_table_build(def, &specs);
     for ix in &t.indexes {
         let p = &ix.se_private_data;
         let id = p.get::<index_id_t>("id");
+        if let Some(srs) = rtr_srs(t, ix)
+            && let Some(i) = table.indexes.iter_mut().find(|i| Some(i.id) == id)
+        {
+            Arc::get_mut(i).expect("nobody else has it yet").rtr_srs = Some(srs);
+        }
         if let (Some(trx_id), Some(i)) = (p.get("trx_id"), table.indexes.iter().find(|i| Some(i.id) == id)) {
             i.state.trx_id.store(trx_id, Relaxed);
         }
     }
     Ok(table)
+}
+
+/// The reference system of a spatial index. Of a column without one, or that has number 0, there is none.
+pub(crate) fn rtr_srs(t: &Table, ix: &dd::Index) -> Option<Arc<gis::SpatialReferenceSystem>> {
+    if ix.type_ != EnumIndexType::Spatial {
+        return None;
+    }
+    let srid = t.columns.get(ix.elements.first()?.column_opx as usize)?.srs_id.0?;
+    if srid == 0 {
+        return None;
+    }
+    let definition = dd::SpatialReferenceSystem::find(srid)?.definition;
+    gis::SpatialReferenceSystem::parse(srid, definition.as_bytes())
+        .ok()
+        .map(Arc::new)
 }
 
 fn hidden_column(t: &mut Table, name: &str, len: u32, typ: T) -> u32 {

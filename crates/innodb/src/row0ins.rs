@@ -14,6 +14,8 @@ use crate::db0err::*;
 use crate::dict0boot::*;
 use crate::dict0mem::*;
 use crate::dict0persist::*;
+use crate::gis0rtree::*;
+use crate::gis0sea::*;
 use crate::lob0impl::*;
 use crate::lock0lock::*;
 use crate::log0log::*;
@@ -265,7 +267,12 @@ fn sec_index_entry_low(index: &dict_index_t, entry: &mut dtuple_t, trx: &mut trx
     let temporary = index.table.is_temporary();
     let mut mtr = mtr_t::start_for(temporary);
     let mut pcur = btr_pcur_t::default();
-    pcur.open(&mut mtr, index, entry, PAGE_CUR_LE, mode_of(tree))?;
+    let mut grows = false;
+    if index.is_spatial() {
+        grows = rtr_cur_search_insert(&mut mtr, index, entry, tree, &mut pcur.btr_cur)?;
+    } else {
+        pcur.open(&mut mtr, index, entry, PAGE_CUR_LE, mode_of(tree))?;
+    }
     let c = &pcur.btr_cur;
     if index.is_unique() && (c.low_match >= index.n_uniq || c.up_match >= index.n_uniq) {
         mtr.commit();
@@ -303,7 +310,7 @@ fn sec_index_entry_low(index: &dict_index_t, entry: &mut dtuple_t, trx: &mut trx
             trx_id,
             undo_no,
         )?;
-        return Ok(());
+        return enlarge(&mut mtr, index, &pcur.btr_cur, entry, grows);
     }
     let c = &mut pcur.btr_cur;
     let r = btr_cur_optimistic_insert(&mut mtr, flags, index, c, &mut offsets, entry, Some(trx));
@@ -312,14 +319,25 @@ fn sec_index_entry_low(index: &dict_index_t, entry: &mut dtuple_t, trx: &mut trx
     } else {
         r?;
     }
+    enlarge(&mut mtr, index, &pcur.btr_cur, entry, grows)
+}
+
+/// What an insert into an R-tree leaves to be done if the rectangles above the leaf do not cover the new one
+pub(crate) fn enlarge(
+    mtr: &mut mtr_t,
+    index: &dict_index_t,
+    c: &btr_cur_t,
+    entry: &dtuple_t,
+    grows: bool,
+) -> DbResult<()> {
+    if grows {
+        rtr_ins_enlarge_mbr(mtr, index, c.block, &rtr_get_mbr_from_tuple(entry))?;
+    }
     Ok(())
 }
 
 /// `row_ins_sec_index_entry`
 pub fn row_ins_sec_index_entry(index: &dict_index_t, entry: &mut dtuple_t, trx: &mut trx_t) -> DbResult<()> {
-    if index.is_spatial() {
-        return Err(dberr_t::DB_UNSUPPORTED);
-    }
     log_sys().free_check();
     let r = sec_index_entry_low(index, entry, trx, false);
     if r != Err(dberr_t::DB_FAIL) {
@@ -329,9 +347,9 @@ pub fn row_ins_sec_index_entry(index: &dict_index_t, entry: &mut dtuple_t, trx: 
     sec_index_entry_low(index, entry, trx, true)
 }
 
-/// Whether the trees of the table can be changed: `DB_UNSUPPORTED` where an index needs what is not ported.
+/// Whether the trees of the table can be changed: `DB_UNSUPPORTED` where an index needs what is not ported, as rectangles on a globe.
 pub fn check_trees_writable(table: &dict_table_t) -> DbResult<()> {
-    let bad = |i: &std::sync::Arc<dict_index_t>| i.is_spatial() || i.typ & DICT_MULTI_VALUE != 0;
+    let bad = |i: &std::sync::Arc<dict_index_t>| i.typ & DICT_MULTI_VALUE != 0 || i.is_geographic();
     match table.indexes.iter().any(bad) {
         true => Err(dberr_t::DB_UNSUPPORTED),
         false => Ok(()),
@@ -373,12 +391,12 @@ impl ins_node_t {
         let unique = others.iter().filter(|i| i.is_unique());
         let not_unique = others.iter().filter(|i| !i.is_unique());
         for index in unique.chain(not_unique) {
-            if !row_build_index_entry(&mut self.entry, &self.row, None, index) {
+            if !row_build_index_entry(&mut self.entry, &self.row, None, index)? {
                 return Err(dberr_t::DB_CORRUPTION);
             }
             row_ins_sec_index_entry(index, &mut self.entry, trx)?;
         }
-        row_build_index_entry(&mut self.entry, &self.row, None, clust);
+        row_build_index_entry(&mut self.entry, &self.row, None, clust)?;
         row_ins_clust_index_entry(clust, &mut self.entry, trx)
     }
 
@@ -392,7 +410,7 @@ impl ins_node_t {
                 .set_field(table.sys_col_no(DATA_ROLL_PTR), Some(&[0; DATA_ROLL_PTR_LEN]));
         }
         while let Some(index) = table.indexes.get(self.index) {
-            if !row_build_index_entry(&mut self.entry, &self.row, None, index) {
+            if !row_build_index_entry(&mut self.entry, &self.row, None, index)? {
                 return Err(dberr_t::DB_CORRUPTION);
             }
             if index.is_clustered() {

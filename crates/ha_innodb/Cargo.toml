@@ -12,6 +12,7 @@ auth.workspace = true
 dd.workspace = true
 error_log.workspace = true
 errors.workspace = true
+gis.workspace = true
 handler.workspace = true
 innodb.workspace = true
 mysys.workspace = true

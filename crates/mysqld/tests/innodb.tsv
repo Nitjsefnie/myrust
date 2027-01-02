@@ -3636,3 +3636,143 @@
 1: SELECT a FROM t1 WHERE a IN (SELECT a FROM t2) AND c IN (SELECT c FROM t2 WHERE a = 1) ORDER BY a	('1')('2')('3')
 1: DROP TABLE t0, t1, t2	OK 0 0 0 ''
 1: SET optimizer_switch = DEFAULT	OK 0 0 0 ''
+== SPATIAL index: sessions
+1: CREATE TABLE rt (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0, v INT, SPATIAL KEY (g))	OK 0 0 0 ''
+1: INSERT INTO rt VALUES (1,POINT(1,1),0),(2,POINT(2,2),0),(3,POINT(9,9),0),(4,ST_GeomFromText('LINESTRING(0 0,10 10)'),0)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: INSERT INTO rt SELECT id+10, POINT(id*20,id*30), 0 FROM rt	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: INSERT INTO rt SELECT id+100, POINT(id*7,id*11), 0 FROM rt	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE rt	('innodb_s.rt','analyze','status','OK')
+1: EXPLAIN SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('-> Filter: mbrcontains(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g)  (cost=1.85 rows=15)\n    -> Table scan on rt  (cost=1.85 rows=16)\n')
+2: SET TRANSACTION ISOLATION LEVEL REPEATABLE READ	OK 0 0 0 ''
+2: BEGIN	OK 0 0 0 ''
+2: SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) ORDER BY id	('1')('2')
+1: UPDATE rt SET g = POINT(3,3) WHERE id = 3	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: DELETE FROM rt WHERE id = 1	OK 1 0 0 ''
+1: INSERT INTO rt VALUES (5, POINT(0,1), 0)	OK 1 0 0 ''
+1: SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) ORDER BY id	('2')
+2: SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) ORDER BY id	('1')('2')
+2: SELECT id FROM rt WHERE MBREquals(g, POINT(9,9))	('3')
+2: SELECT id FROM rt WHERE MBREquals(g, POINT(3,3))	no rows
+2: COMMIT	OK 0 0 0 ''
+2: SELECT id FROM rt WHERE MBREquals(g, POINT(3,3))	('3')
+== SPATIAL index: a search that locks keeps others out of its rectangle
+1: DROP TABLE rt	OK 0 0 0 ''
+1: CREATE TABLE rt (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0, v INT, SPATIAL KEY (g))	OK 0 0 0 ''
+1: INSERT INTO rt VALUES (1,POINT(8,1),0),(2,POINT(2,2),0),(3,POINT(9,9),0),(111,POINT(20,20),0),(4,ST_GeomFromText('LINESTRING(0 0,10 10)'),0)	OK 5 0 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id FOR UPDATE	('2')
+2: SET innodb_lock_wait_timeout = 1	OK 0 0 0 ''
+2: INSERT INTO rt VALUES (6, POINT(50,50), 0)	OK 1 0 0 ''
+2: INSERT INTO rt VALUES (9, POINT(500,500), 0)	OK 1 0 0 ''
+2: INSERT INTO rt VALUES (7, POINT(1,2), 0)	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: UPDATE rt SET v = 1 WHERE id = 2	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: UPDATE rt SET v = 1 WHERE id = 111	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+2: SET innodb_lock_wait_timeout = 50	OK 0 0 0 ''
+2> INSERT INTO rt VALUES (7, POINT(1,2), 0)	waits
+1: COMMIT	OK 0 0 0 ''
+2<	OK 1 0 0 ''
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id	('2')('7')
+== SPATIAL index: READ COMMITTED locks no rectangle
+1: SET TRANSACTION ISOLATION LEVEL READ COMMITTED	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id FOR UPDATE	('2')('7')
+2: INSERT INTO rt VALUES (8, POINT(2,1), 0)	OK 1 0 0 ''
+2: SET innodb_lock_wait_timeout = 1	OK 0 0 0 ''
+2: DELETE FROM rt WHERE id = 7	1205 'Lock wait timeout exceeded; try restarting transaction'
+2: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id FOR UPDATE SKIP LOCKED	('8')
+2: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id FOR UPDATE NOWAIT	3572 'Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'
+1: ROLLBACK	OK 0 0 0 ''
+== SPATIAL index: rollback, to a savepoint and whole
+1: BEGIN	OK 0 0 0 ''
+1: DELETE FROM rt WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	OK 3 0 0 ''
+1: SAVEPOINT s	OK 0 0 0 ''
+1: INSERT INTO rt VALUES (2, POINT(2,2), 7), (20, POINT(1,1), 7)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: UPDATE rt SET g = POINT(2,3) WHERE id = 20	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT id, ST_AsText(g) FROM rt WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id	('2','POINT(2 2)')
+1: ROLLBACK TO s	OK 0 0 0 ''
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id	no rows
+2: SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED	OK 0 0 0 ''
+2: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id	no rows
+2: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id	('2')('7')('8')
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))')) ORDER BY id	('2')('7')('8')
+1: CHECK TABLE rt	('innodb_s.rt','check','status','OK')
+1: DROP TABLE rt	OK 0 0 0 ''
+== SPATIAL index: what each relation does with it
+1: CREATE TABLE rn (n INT PRIMARY KEY)	OK 0 0 0 ''
+1: INSERT INTO rn WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n+1 FROM r WHERE n < 900) SELECT n FROM r	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE rt (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0)	OK 0 0 0 ''
+1: INSERT INTO rt SELECT n, ST_GeomFromText(CONCAT('LINESTRING(',n%37,' ',n%41,',',n%37+n%5,' ',n%41+n%7,')')) FROM rn	OK 900 0 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: CREATE SPATIAL INDEX g ON rt (g) COMMENT 'made of rows'	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE rt	('rt','CREATE TABLE `rt` (\n  `id` int NOT NULL,\n  `g` geometry NOT NULL /*!80003 SRID 0 */,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `g` (`g`) COMMENT 'made of rows'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: ANALYZE TABLE rt	('innodb_s.rt','analyze','status','OK')
+1: EXPLAIN SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('-> Filter: mbrcontains(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g)  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('2','372')
+1: EXPLAIN SELECT id FROM rt WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbrwithin(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRWithin(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('2','372')
+1: EXPLAIN SELECT id FROM rt WHERE MBRIntersects(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbrintersects(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRIntersects(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('11','4569')
+1: EXPLAIN SELECT id FROM rt WHERE MBRDisjoint(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbrdisjoint(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=91.5 rows=896)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRDisjoint(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('889','400881')
+1: EXPLAIN SELECT id FROM rt WHERE MBREquals(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbrequals(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBREquals(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('0',NULL)
+1: EXPLAIN SELECT id FROM rt WHERE MBRCovers(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('-> Filter: mbrcovers(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g)  (cost=91.5 rows=900)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRCovers(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('2','372')
+1: EXPLAIN SELECT id FROM rt WHERE MBRCoveredBy(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbrcoveredby(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=91.5 rows=900)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRCoveredBy(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('2','372')
+1: EXPLAIN SELECT id FROM rt WHERE MBROverlaps(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbroverlaps(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBROverlaps(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('2','781')
+1: EXPLAIN SELECT id FROM rt WHERE MBRTouches(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: mbrtouches(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRTouches(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('7','3416')
+1: EXPLAIN SELECT id FROM rt WHERE ST_Contains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('-> Filter: st_contains(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g)  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE ST_Contains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('2','372')
+1: EXPLAIN SELECT id FROM rt WHERE ST_Within(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: st_within(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE ST_Within(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('2','372')
+1: EXPLAIN SELECT id FROM rt WHERE ST_Intersects(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: st_intersects(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE ST_Intersects(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('11','4569')
+1: EXPLAIN SELECT id FROM rt WHERE ST_Crosses(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: st_crosses(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=1.61 rows=3)\n    -> Index range scan on rt using g over (g unprintable_geometry_value)  (cost=1.61 rows=3)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE ST_Crosses(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('2','781')
+1: EXPLAIN SELECT id FROM rt WHERE ST_Disjoint(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('-> Filter: st_disjoint(rt.g,<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')))  (cost=91.5 rows=896)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE ST_Disjoint(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('889','400881')
+1: EXPLAIN SELECT id FROM rt WHERE g = POINT(2,2)	('-> Filter: (rt.g = <cache>(point(2,2)))  (cost=91.5 rows=1)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: EXPLAIN SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) AND id < 3	('-> Filter: (mbrcontains(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g) and (rt.id < 3))  (cost=0.91 rows=0.05)\n    -> Index range scan on rt using PRIMARY over (id < 3)  (cost=0.91 rows=2)\n')
+1: EXPLAIN SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) OR MBREquals(g, POINT(2,2))	('-> Filter: (mbrcontains(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g) or mbrequals(rt.g,<cache>(point(2,2))))  (cost=91.5 rows=900)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: EXPLAIN SELECT id FROM rt IGNORE INDEX (g) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('-> Filter: mbrcontains(<cache>(st_geomfromtext('POLYGON((0 0,3 0,3 3,0 3,0 0))')),rt.g)  (cost=91.5 rows=900)\n    -> Table scan on rt  (cost=91.5 rows=900)\n')
+1: EXPLAIN UPDATE rt SET g = POINT(7,7) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('-> <not executable by iterator executor>\n')
+1: UPDATE rt SET g = POINT(70,70) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	OK 2 0 0 'Rows matched: 2  Changed: 2  Warnings: 0'
+1: EXPLAIN DELETE FROM rt WHERE MBREquals(g, POINT(70,70))	('-> <not executable by iterator executor>\n')
+1: DELETE FROM rt WHERE MBREquals(g, POINT(70,70))	OK 2 0 0 ''
+1: SELECT COUNT(*), SUM(id) FROM rt WHERE MBRDisjoint(g, ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'))	('889','400881')
+1: CHECK TABLE rt	('innodb_s.rt','check','status','OK')
+== SPATIAL index: DDL
+1: ALTER TABLE rt ADD SPATIAL INDEX h (g), ALGORITHM=INPLACE, LOCK=NONE	1846 'LOCK=NONE is not supported. Reason: Do not support online operation on table with GIS index. Try LOCK=SHARED.'
+1: ALTER TABLE rt ADD SPATIAL INDEX h (g), ALGORITHM=INSTANT	1846 'ALGORITHM=INSTANT is not supported. Reason: Do not support online operation on table with GIS index. Try ALGORITHM=COPY/INPLACE.'
+1: ALTER TABLE rt ADD SPATIAL INDEX h (g), ALGORITHM=INPLACE, LOCK=SHARED	OK 0 0 1 'Records: 0  Duplicates: 0  Warnings: 1'
+1: ALTER TABLE rt DROP INDEX h, ALGORITHM=INPLACE, LOCK=NONE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE rt ADD COLUMN x INT, ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE rt ADD SPATIAL INDEX h (g), ALGORITHM=COPY	OK 898 0 1 'Records: 898  Duplicates: 0  Warnings: 1'
+1: ALTER TABLE rt MODIFY g GEOMETRY NOT NULL SRID 3857	3644 'The SRID specification on the column 'g' cannot be changed because there is a spatial index on the column. Please remove the spatial index before altering the SRID specification.'
+1: ALTER TABLE rt MODIFY g GEOMETRY NOT NULL	3644 'The SRID specification on the column 'g' cannot be changed because there is a spatial index on the column. Please remove the spatial index before altering the SRID specification.'
+1: ALTER TABLE rt MODIFY g GEOMETRY	3644 'The SRID specification on the column 'g' cannot be changed because there is a spatial index on the column. Please remove the spatial index before altering the SRID specification.'
+1: SHOW CREATE TABLE rt	('rt','CREATE TABLE `rt` (\n  `id` int NOT NULL,\n  `g` geometry NOT NULL /*!80003 SRID 0 */,\n  `x` int DEFAULT NULL,\n  PRIMARY KEY (`id`),\n  SPATIAL KEY `g` (`g`) COMMENT 'made of rows',\n  SPATIAL KEY `h` (`g`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: SELECT index_name, collation, sub_part, nullable, index_type FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'rt' AND index_type = 'SPATIAL'	('g','A','32','','SPATIAL')('h','A','32','','SPATIAL')
+1: SELECT COUNT(*) FROM rt FORCE INDEX (h) WHERE MBRIntersects(g, ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'))	('78')
+1: TRUNCATE TABLE rt	OK 0 0 0 ''
+1: INSERT INTO rt (id, g) VALUES (1, POINT(1,1))	OK 1 0 0 ''
+1: SELECT id FROM rt WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('1')
+1: CREATE TABLE re (g GEOMETRY, SPATIAL KEY (g))	1252 'All parts of a SPATIAL index must be NOT NULL'
+1: CREATE TABLE re (g GEOMETRY NOT NULL SRID 0, a INT, SPATIAL KEY (g, a))	1070 'Too many key parts specified; max 1 parts allowed'
+1: CREATE TABLE re (g GEOMETRY NOT NULL SRID 0, UNIQUE KEY (g))	3728 'Spatial indexes can't be primary or unique indexes.'
+1: INSERT INTO rt (id, g) VALUES (2, NULL)	3673 'Column 'g' cannot be null'
+1: INSERT INTO rt (id, g) VALUES (2, 'abc')	1416 'Cannot get geometry object from data you send to the GEOMETRY field'
+1: DROP TABLE rt, rn	OK 0 0 0 ''
+== SPATIAL index: temporary table
+1: CREATE TEMPORARY TABLE rt (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0, SPATIAL KEY (g))	OK 0 0 0 ''
+1: INSERT INTO rt VALUES (1, POINT(1,1)), (2, POINT(5,5))	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g)	('1')
+1: BEGIN	OK 0 0 0 ''
+1: UPDATE rt SET g = POINT(2,1) WHERE id = 2	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) ORDER BY id	('1')('2')
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT id FROM rt FORCE INDEX (g) WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,3 0,3 3,0 3,0 0))'), g) ORDER BY id	('1')
+1: DROP TABLE rt	OK 0 0 0 ''

@@ -19,10 +19,13 @@ use crate::dict0mem::*;
 use crate::fil0fil::*;
 use crate::fil0types::*;
 use crate::fsp0fsp::*;
+use crate::gis0rtree::*;
+use crate::gis0sea::*;
 use crate::ibuf0ibuf::*;
 use crate::lob0impl::*;
 use crate::lob0purge::*;
 use crate::lock0lock::*;
+use crate::lock0prdt::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0mtr::*;
@@ -167,6 +170,8 @@ pub const BTR_LATCH_FOR_INSERT: u32 = 32768;
 pub const BTR_LATCH_FOR_DELETE: u32 = 65536;
 /// With `BTR_MODIFY_LEAF`: pages of LOBs will be allocated or freed.
 pub const BTR_MODIFY_EXTERNAL: u32 = 262144;
+/// The entry of an R-tree that is not marked deleted: `row_search_index_entry`
+pub const BTR_RTREE_DELETE_MARK: u32 = 524288;
 const BTR_MODE_MASK: u32 = 255;
 
 pub fn BTR_LATCH_MODE_WITHOUT_FLAGS(mode: u32) -> u32 {
@@ -775,7 +780,11 @@ fn btr_cur_ins_lock_and_undo(
     let mut inherit = false;
     if flags & BTR_NO_LOCKING_FLAG == 0 && !index.table.is_intrinsic() {
         let trx = trx.as_deref_mut().expect("a transaction to lock for");
-        inherit = lock_rec_insert_check_and_lock(mtr, cursor.block, cursor.rec, index, trx)?;
+        if index.is_spatial() {
+            lock_prdt_insert_check_and_lock(mtr, cursor.block, &rtr_get_mbr_from_tuple(entry), trx)?;
+        } else {
+            inherit = lock_rec_insert_check_and_lock(mtr, cursor.block, cursor.rec, index, trx)?;
+        }
     }
     if !index.is_clustered() || index.is_ibuf() {
         return Ok(inherit);
@@ -1335,6 +1344,10 @@ pub fn btr_cur_compress_if_useful(
     if index.table.is_intrinsic() || !btr_cur_compress_recommendation(mtr.page(cursor.block), index) {
         return Ok(false);
     }
+    // Who reads the tree by rectangles must still find all entries of the page there.
+    if index.is_spatial() && rtr_page_is_wanted(index, mtr.id(cursor.block).page_no) {
+        return Ok(false);
+    }
     btr_compress(mtr, index, cursor, adjust)
 }
 
@@ -1412,6 +1425,11 @@ fn btr_cur_pessimistic_delete_low(
                 // The first pointer of a level stands for everything smaller.
                 let (page, log) = mtr.page_mut(b);
                 btr_set_min_rec_mark(page, next, log);
+            } else if index.is_spatial() {
+                let info_bits = rec_get_info_bits(page, next, page_is_comp(page));
+                let mut father = rtr_page_get_father_block(mtr, index, b)?;
+                let mbr = rtr_get_mbr_from_rec(mtr.page(father.block), father.rec, index);
+                rtr_update_mbr_field(mtr, index, &mut father, None, &mbr, info_bits)?;
             } else {
                 // The pointer to this page has to be the key of its new first record.
                 let node_ptr = dict_index_build_node_ptr(index, page, next, page_get_page_no(page), level);

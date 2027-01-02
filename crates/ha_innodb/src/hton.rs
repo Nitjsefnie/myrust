@@ -18,7 +18,8 @@ use dd::{
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, log_err, log_message};
 use errors::{
     ER_IB_MSG_INNODB_FLUSH_METHOD, ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE,
-    ER_LOG_PRINTF_MSG, ER_TABLESPACE_MISSING, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError,
+    ER_LOG_PRINTF_MSG, ER_NOT_SUPPORTED_YET, ER_TABLESPACE_MISSING, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME,
+    HaError,
 };
 use handler::*;
 use innodb::db0err::*;
@@ -255,6 +256,16 @@ impl std::fmt::Debug for InnobaseHton {
     }
 }
 
+/// An R-tree on a globe is not ported.
+pub(crate) fn refuse_geographic_rtrees(thd: &mut Thd, t: &DdTable) -> HaResult<()> {
+    if t.indexes.iter().any(|i| rtr_srs(t, i).is_some_and(|s| s.is_geographic)) {
+        let what = "SPATIAL indexes of geographic spatial reference systems";
+        let _ = thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]);
+        return Err(HaError::GENERIC);
+    }
+    Ok(())
+}
+
 /// A key part of an index on the members of a JSON array
 pub(crate) fn is_array(t: &DdTable, e: &dd::IndexElement) -> bool {
     t.columns[e.column_opx as usize].options.get_bool("is_array") == Some(true)
@@ -340,13 +351,12 @@ impl InnobaseHton {
         info: &HaCreateInfo,
         t: &mut DdTable,
     ) -> HaResult<()> {
-        let unsupported = !t.partitions.is_empty()
-            || t.indexes
-                .iter()
-                .any(|i| i.type_ == EnumIndexType::Spatial || i.elements.iter().any(|e| is_array(t, e)));
+        let unsupported =
+            !t.partitions.is_empty() || t.indexes.iter().any(|i| i.elements.iter().any(|e| is_array(t, e)));
         if unsupported {
             return Err(HaError::UNSUPPORTED);
         }
+        refuse_geographic_rtrees(thd, t).map_err(|_| HaError(-1))?;
         if is_aux_table_name(name) {
             let name = name.trim_start_matches("./");
             let text = format!("Invalid table name. `{name}` has the form of an FTS auxiliary table name").into_bytes();
@@ -516,7 +526,11 @@ impl InnobaseHton {
         };
         for (n, ix) in t.indexes.iter_mut().enumerate() {
             let id = dict_hdr_get_new_index_id()?;
-            let typ = if n == 0 { DICT_CLUSTERED | DICT_UNIQUE } else { 0 };
+            let typ = match ix.type_ {
+                _ if n == 0 => DICT_CLUSTERED | DICT_UNIQUE,
+                EnumIndexType::Spatial => DICT_SPATIAL,
+                _ => 0,
+            };
             let root = dict_create_index_tree(space, typ, id, comp)?;
             let p = &mut ix.se_private_data;
             p.set("id", id);

@@ -4,13 +4,14 @@
 //! Tables, columns and indexes in memory. What a table is made of never changes once it is built, so any thread reads
 //! it without a lock; a DDL statement builds a new [`dict_table_t`]. Fields of an index hold copies of their columns.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock, Weak};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 use crate::data0type::*;
 use crate::fsp0fsp::fseg_header_t;
+use crate::gis0sea::rtr_node_path_t;
 use crate::sync0rw::*;
 use crate::sync0sync::*;
 use crate::sync0types::*;
@@ -361,6 +362,12 @@ pub struct dict_index_state {
     pub segs: OnceLock<[fseg_header_t; 2]>,
     /// The transaction that made the index, or the last one that changed the columns at once: older views cannot use it.
     pub trx_id: AtomicU64,
+    /// `rtr_ssn`: how often pages of an R-tree were split; 0: not read from the root yet
+    pub rtr_ssn: AtomicU32,
+    /// Of an R-tree: the pages, by level, through which the last search for a change came. It belongs to who has X on the tree.
+    pub rtr_path: Mutex<Vec<page_no_t>>,
+    /// `rtr_track`: the searches that go on
+    pub rtr_active: Mutex<Vec<Weak<rtr_node_path_t>>>,
 }
 
 impl Default for dict_index_state {
@@ -369,6 +376,9 @@ impl Default for dict_index_state {
             lock: rw_lock_t::new(SYNC_INDEX_TREE),
             segs: OnceLock::new(),
             trx_id: AtomicU64::new(0),
+            rtr_ssn: AtomicU32::new(0),
+            rtr_path: Mutex::default(),
+            rtr_active: Mutex::default(),
         }
     }
 }
@@ -413,6 +423,8 @@ pub struct dict_index_t {
     pub nullables: Vec<u16>,
     /// Of the clustered index: `dict_col_get_clust_pos`, the position of every column, `u16::MAX` for none
     pub clust_pos: Vec<u16>,
+    /// The reference system of an R-tree; `None`: the plane without a unit
+    pub rtr_srs: Option<Arc<gis::SpatialReferenceSystem>>,
 }
 
 impl dict_index_t {
@@ -438,6 +450,11 @@ impl dict_index_t {
 
     pub fn is_spatial(&self) -> bool {
         self.typ & DICT_SPATIAL != 0
+    }
+
+    /// An R-tree of a geographic reference system
+    pub fn is_geographic(&self) -> bool {
+        self.rtr_srs.as_ref().is_some_and(|s| !s.is_cartesian())
     }
 
     /// `dict_index_has_virtual`

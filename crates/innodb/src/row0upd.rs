@@ -3,6 +3,8 @@
 // storage/innobase/include/row0upd.ic.
 //! Changes of a row: the fields of an index record that get new values.
 
+use gis::rtree_support::*;
+
 use crate::btr0cur::*;
 use crate::btr0pcur::*;
 use crate::data0data::*;
@@ -267,15 +269,15 @@ pub fn row_upd_changes_ord_field_binary(
     index: &dict_index_t,
     update: &upd_t,
     row: Option<(&dtuple_t, Option<&row_ext_t>)>,
-) -> bool {
+) -> DbResult<bool> {
     let clust = index.clust_index();
-    for f in &index.fields[..index.n_uniq] {
+    for (i, f) in index.fields[..index.n_uniq].iter().enumerate() {
         let col = f.col.ind as usize;
         if f.col.is_virtual() {
             let Some(i) = update.find_v(col) else { continue };
-            let Some((row, _)) = row else { return true };
+            let Some((row, _)) = row else { return Ok(true) };
             if !datas_are_equal(row.v_field(col), update.v_change(i).1, f.prefix_len as usize) {
-                return true;
+                return Ok(true);
             }
             continue;
         }
@@ -283,12 +285,24 @@ pub fn row_upd_changes_ord_field_binary(
         let Some(u) = pos.and_then(|p| update.find(p)) else {
             continue;
         };
-        let Some((row, ext)) = row else { return true };
+        let Some((row, ext)) = row else { return Ok(true) };
         let old = &row.fields[col];
         let mut v = row.value(old);
+        if index.is_spatial()
+            && i == 0
+            && let Some((v, new)) = v.zip(update.vals.field(u))
+        {
+            // Another geometry in the same rectangle leaves the index alone.
+            let (srid, mbr) = rtr_mbr_of_value(index, v, old.ext)?;
+            let (new_srid, new_mbr) = rtr_mbr_of_value(index, new, update.vals.fields[u].ext)?;
+            if srid != new_srid || !mbr_equal_physically(&mbr, &new_mbr) {
+                return Ok(true);
+            }
+            continue;
+        }
         if f.prefix_len != 0 && !old.is_null() {
             match ext.and_then(|e| e.lookup(col)) {
-                Some([]) => return true,
+                Some([]) => return Ok(true),
                 Some(start) => v = Some(start),
                 None if old.ext && ext.is_none() => {
                     v = v.map(|v| &v[..v.len() - BTR_EXTERN_FIELD_REF_SIZE]);
@@ -297,10 +311,10 @@ pub fn row_upd_changes_ord_field_binary(
             }
         }
         if !datas_are_equal(v, update.vals.field(u), f.prefix_len as usize) {
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 /// `row_upd_changes_some_index_ord_field_binary`
@@ -466,7 +480,7 @@ impl upd_node_t {
             return Ok(());
         }
         let row = Some((&self.row, Some(&self.ext)));
-        if self.cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0 && row_upd_changes_ord_field_binary(index, &self.update, row) {
+        if self.cmpl_info & UPD_NODE_NO_ORD_CHANGE == 0 && row_upd_changes_ord_field_binary(index, &self.update, row)? {
             // `row_upd_clust_rec_by_insert`: another key is another record.
             if !rec_get_deleted_flag(mtr.page(b), rec, offsets.comp()) {
                 btr_cur_del_mark_set_clust_rec(&mut mtr, flags, index, b, rec, &offsets, Some(&self.row), trx)?;
@@ -487,7 +501,7 @@ impl upd_node_t {
 
     fn insert_clustered(&mut self, index: &dict_index_t, trx: &mut trx_t) -> DbResult<()> {
         let mut entry = dtuple_t::default();
-        if !row_build_index_entry(&mut entry, &self.upd_row, Some(&self.upd_ext), index) {
+        if !row_build_index_entry(&mut entry, &self.upd_row, Some(&self.upd_ext), index)? {
             return Err(dberr_t::DB_CORRUPTION);
         }
         // `row_upd_clust_rec_by_insert_inherit`: external values that stay belong to the new record.
@@ -537,14 +551,19 @@ impl upd_node_t {
     /// `row_upd_sec_index_entry`: the old entry is marked deleted, the new one goes in.
     fn sec_index_entry(&mut self, index: &dict_index_t, trx: &mut trx_t) -> DbResult<()> {
         let mut entry = dtuple_t::default();
-        if !row_build_index_entry(&mut entry, &self.row, Some(&self.ext), index) {
+        if !row_build_index_entry(&mut entry, &self.row, Some(&self.ext), index)? {
             return Err(dberr_t::DB_CORRUPTION);
         }
         log_sys().free_check();
         let mut mtr = mtr_t::start_for(index.table.is_temporary());
         let mut pcur = btr_pcur_t::default();
-        if row_search_index_entry(&mut mtr, &mut pcur, BTR_MODIFY_LEAF, index, &entry)?
-            && !rec_get_deleted_flag(mtr.page(pcur.block()), pcur.rec(), index.table.is_comp())
+        if row_search_index_entry(
+            &mut mtr,
+            &mut pcur,
+            BTR_MODIFY_LEAF | BTR_RTREE_DELETE_MARK,
+            index,
+            &entry,
+        )? && !rec_get_deleted_flag(mtr.page(pcur.block()), pcur.rec(), index.table.is_comp())
         {
             let flags = dml_flags(&index.table);
             btr_cur_del_mark_set_sec_rec(&mut mtr, flags, index, &pcur.btr_cur, true, Some(trx))?;
@@ -553,7 +572,7 @@ impl upd_node_t {
         if self.is_delete {
             return Ok(());
         }
-        if !row_build_index_entry(&mut entry, &self.upd_row, Some(&self.upd_ext), index) {
+        if !row_build_index_entry(&mut entry, &self.upd_row, Some(&self.upd_ext), index)? {
             return Err(dberr_t::DB_CORRUPTION);
         }
         row_ins_sec_index_entry(index, &mut entry, trx)
@@ -576,7 +595,7 @@ impl upd_node_t {
         while let Some(index) = table.indexes.get(self.index) {
             // `row_upd_sec_step`
             let row = Some((&self.row, Some(&self.ext)));
-            if self.state == UPD_NODE_UPDATE_ALL_SEC || row_upd_changes_ord_field_binary(index, &self.update, row) {
+            if self.state == UPD_NODE_UPDATE_ALL_SEC || row_upd_changes_ord_field_binary(index, &self.update, row)? {
                 self.sec_index_entry(index, trx)?;
             }
             self.index += 1;

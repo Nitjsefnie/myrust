@@ -24,6 +24,13 @@ pub enum page_cur_mode_t {
     PAGE_CUR_GE,
     PAGE_CUR_L,
     PAGE_CUR_LE,
+    /// Of an R-tree: records that lie in the key
+    PAGE_CUR_CONTAIN = 7,
+    PAGE_CUR_INTERSECT,
+    /// Records that the key lies in
+    PAGE_CUR_WITHIN,
+    PAGE_CUR_DISJOINT,
+    PAGE_CUR_MBR_EQUAL,
 }
 pub use page_cur_mode_t::*;
 

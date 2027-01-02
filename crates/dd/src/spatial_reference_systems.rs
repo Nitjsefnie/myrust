@@ -66,6 +66,12 @@ impl SpatialReferenceSystem {
         Ok(found.and_then(|mut found| found.pop()))
     }
 
+    /// The same for a thread that serves no client. `None` also if the table cannot be read.
+    pub fn find(id: u32) -> Option<SpatialReferenceSystem> {
+        let read = |o: &mut OpenTables| o.read(TABLE, "id", id.into(), exchange);
+        dictionary().tables()?.with_tables(ExternalLock::Read, read).ok()?.pop()
+    }
+
     /// `store`, or `update` of the one with this number. It is committed at once.
     pub fn store(mut self, thd: &mut Thd) -> Result<(), Reported> {
         let stored = with_tables(thd, ExternalLock::Write, |o| {

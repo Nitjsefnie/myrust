@@ -1,5 +1,5 @@
 // Copyright (c) 2020, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, storage/innobase/ddl/ddl0ddl.cc, ddl0builder.cc, ddl0loader.cc.
+// Ported from MySQL 9.7.4, storage/innobase/ddl/ddl0ddl.cc, ddl0builder.cc, ddl0loader.cc, ddl0rtree.cc.
 //! A new secondary index of a table that has rows: reads the clustered index, sorts the entries and puts them into the tree.
 //!
 //! shortcut: the entries are sorted in batches of memory and go into the tree one by one, where C++ sorts them with files and builds
@@ -12,12 +12,14 @@ use crate::btr0pcur::*;
 use crate::data0data::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
+use crate::gis0sea::*;
 use crate::log0log::log_sys;
 use crate::mtr0mtr::*;
 use crate::page0cur::*;
 use crate::page0page::*;
 use crate::rem0cmp::*;
 use crate::rem0rec::*;
+use crate::row0ins::*;
 use crate::row0row::*;
 use crate::univ::*;
 
@@ -48,23 +50,38 @@ fn insert(index: &dict_index_t, entry: &mut dtuple_t, trx_id: trx_id_t) -> DbRes
     let mut mtr = mtr_t::start_for(index.table.is_temporary());
     let mut offsets = Offsets::new();
     for mode in [BTR_MODIFY_LEAF, BTR_MODIFY_TREE] {
-        let mut cursor = btr_cur_t::default();
-        btr_cur_search_to_nth_level(&mut mtr, index, 0, entry, PAGE_CUR_LE, mode, &mut cursor)?;
+        let (mut cursor, leaf) = (btr_cur_t::default(), mode == BTR_MODIFY_LEAF);
+        let mut grows = false;
+        if index.is_spatial() {
+            match rtr_cur_search_insert(&mut mtr, index, entry, !leaf, &mut cursor) {
+                Err(dberr_t::DB_FAIL) if leaf => {
+                    mtr.restart();
+                    continue;
+                }
+                r => grows = r?,
+            }
+        } else {
+            btr_cur_search_to_nth_level(&mut mtr, index, 0, entry, PAGE_CUR_LE, mode, &mut cursor)?;
+        }
         if index.is_unique() && !entry.contains_null(index.n_uniq) {
             let on_rec = page_rec_is_user_rec(cursor.rec);
             if on_rec && cursor.low_match >= index.n_uniq || cursor.up_match >= index.n_uniq {
                 return Err(dberr_t::DB_DUPLICATE_KEY);
             }
         }
-        let done = if mode == BTR_MODIFY_LEAF {
-            btr_cur_optimistic_insert(&mut mtr, flags, index, &mut cursor, &mut offsets, entry, None)
-        } else {
-            btr_cur_pessimistic_insert(&mut mtr, flags, index, &mut cursor, &mut offsets, entry, None)
-        };
+        // A leaf of an R-tree may have room, and only the rectangles above it have to grow.
+        let mut done = Err(dberr_t::DB_FAIL);
+        if leaf || index.is_spatial() {
+            done = btr_cur_optimistic_insert(&mut mtr, flags, index, &mut cursor, &mut offsets, entry, None);
+        }
+        if !leaf && matches!(done, Err(dberr_t::DB_FAIL)) {
+            done = btr_cur_pessimistic_insert(&mut mtr, flags, index, &mut cursor, &mut offsets, entry, None);
+        }
         match done {
-            Err(dberr_t::DB_FAIL) if mode == BTR_MODIFY_LEAF => mtr.restart(),
+            Err(dberr_t::DB_FAIL) if leaf => mtr.restart(),
             done => {
                 done?;
+                enlarge(&mut mtr, index, &cursor, entry, grows)?;
                 let (page, log) = mtr.page_mut(cursor.block);
                 page_update_max_trx_id(page, trx_id, log);
                 return Ok(());
@@ -103,7 +120,7 @@ pub fn ddl_build_index(
                     row_compute_v_cols(&mut row, &clust.table).map_err(failed)?;
                 }
                 let mut entry = dtuple_t::default();
-                row_build_index_entry(&mut entry, &row, Some(&ext), index);
+                row_build_index_entry(&mut entry, &row, Some(&ext), index).map_err(failed)?;
                 batch.push(entry);
             }
         }
@@ -114,7 +131,10 @@ pub fn ddl_build_index(
             pcur.store_position(&mtr, clust);
         }
         pcur.commit(&mut mtr);
-        batch.sort_by(|a, b| cmp_entries(index, a, b));
+        // `RTree_inserter` takes the rows as they come.
+        if !index.is_spatial() {
+            batch.sort_by(|a, b| cmp_entries(index, a, b));
+        }
         for mut entry in batch.drain(..) {
             if is_interrupted() {
                 return Err(failed(dberr_t::DB_INTERRUPTED));

@@ -332,6 +332,7 @@ dependencies = [
  "dd",
  "error_log",
  "errors",
+ "gis",
  "handler",
  "innodb",
  "mysys",
@@ -394,6 +395,7 @@ version = "0.0.0"
 dependencies = [
  "error_log",
  "errors",
+ "gis",
  "libc",
  "miniz_oxide",
  "parking_lot",

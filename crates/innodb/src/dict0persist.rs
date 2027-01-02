@@ -115,7 +115,7 @@ fn replace(table: &dict_table_t, id: table_id_t, new: Option<(u64, &[u8])>) -> D
         row.set_field(2, Some(data));
     }
     let mut entry = dtuple_t::default();
-    row_build_index_entry(&mut entry, &row, None, index);
+    row_build_index_entry(&mut entry, &row, None, index)?;
     let mut mtr = mtr_t::start();
     let mut cursor = btr_cur_t::default();
     btr_cur_search_to_nth_level(&mut mtr, index, 0, &entry, PAGE_CUR_LE, BTR_MODIFY_TREE, &mut cursor)?;

@@ -85,6 +85,7 @@ fn dict_mem_index_create(table: &Arc<dict_table_def>, spec: &IndexSpec) -> dict_
         fields_array: Vec::new(),
         nullables: Vec::new(),
         clust_pos: Vec::new(),
+        rtr_srs: None,
     }
 }
 
@@ -236,7 +237,12 @@ pub fn dict_table_build(mut def: dict_table_def, specs: &[IndexSpec]) -> dict_ta
         };
         for k in spec.key.iter().chain(add) {
             let col = if k.1 { &mut def.v_cols[k.0] } else { &mut def.cols[k.0] };
-            if !col.ord_part {
+            if DATA_GEOMETRY_MTYPE(col.typ.mtype) {
+                // Other indexes than spatial ones have a prefix. MySQL takes it only if the spatial one comes later, and else logs for the undo no
+                // more than the rectangle of a long value, so that purge cannot find the entry in the other index.
+                col.max_prefix = col.max_prefix.max(k.2);
+                col.ord_part = true;
+            } else if !col.ord_part {
                 col.max_prefix = k.2;
                 col.ord_part = true;
             } else if k.2 == 0 {

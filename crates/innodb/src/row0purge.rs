@@ -172,11 +172,11 @@ pub fn row_purge(rec: &purge_rec_t) -> DbResult<()> {
     };
     let del_mark = pars.typ == TRX_UNDO_DEL_MARK_REC;
     if (del_mark || pars.typ == TRX_UNDO_UPD_EXIST_REC) && !no_order_change {
-        let row = trx_undo_rec_get_partial_row(&rec.undo_rec, old.pos, clust)?;
+        let (row, ext) = trx_undo_rec_get_partial_row(&rec.undo_rec, old.pos, clust)?;
         let mut entry = dtuple_t::default();
         for index in &table.indexes[1..] {
-            if (del_mark || row_upd_changes_ord_field_binary(index, &old.update, None))
-                && row_build_index_entry(&mut entry, &row, None, index)
+            if (del_mark || row_upd_changes_ord_field_binary(index, &old.update, None)?)
+                && row_build_index_entry(&mut entry, &row, Some(&ext), index)?
             {
                 leaf_then_tree(&mut |tree| node.remove_sec(index, &entry, tree))?;
             }

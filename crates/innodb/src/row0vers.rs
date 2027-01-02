@@ -47,7 +47,7 @@ fn entry_of_version(
             row.copy_v_fields(v);
         }
     }
-    Ok(row_build_index_entry(&mut entry, &row, Some(&ext), sec).then_some(entry))
+    Ok(row_build_index_entry(&mut entry, &row, Some(&ext), sec)?.then_some(entry))
 }
 
 /// `row_vers_impl_x_locked`: whether an active transaction has made this record of a secondary index, or marked it

@@ -4,6 +4,10 @@
 
 use std::sync::OnceLock;
 
+use gis::rtree_support::*;
+use gis::{Mbr, Srid};
+
+use crate::btr0cur::*;
 use crate::btr0pcur::*;
 use crate::buf0buf::*;
 use crate::data0data::*;
@@ -11,6 +15,7 @@ use crate::data0type::*;
 use crate::db0err::*;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
+use crate::gis0sea::*;
 use crate::lob0lob::*;
 use crate::mach0data::*;
 use crate::mtr0mtr::*;
@@ -38,6 +43,34 @@ pub fn row_rec_to_index_entry(tuple: &mut dtuple_t, p: &[u8], rec: usize, index:
 pub struct row_ext_t {
     /// Column number and the start of its value: empty if the value has not been written yet or is gone
     cols: Vec<(usize, Vec<u8>)>,
+    /// Of a row from an undo record, with which the values themselves may be gone: column number and the rectangle that the record has
+    pub mbrs: Option<Vec<(usize, [u8; MBR_LEN])>>,
+}
+
+/// `SRID_SIZE` and `WKB_HEADER_SIZE`
+const GEO_DATA_HEADER_SIZE: usize = 9;
+
+/// The rectangle around a value of a column with a spatial index, and its reference system. A value without geometry, as `INSERT IGNORE`
+/// makes of NULL, has the rectangle of nothing.
+pub(crate) fn rtr_mbr_of_value(index: &dict_index_t, value: &[u8], ext: bool) -> DbResult<(Srid, Mbr)> {
+    let mut whole = Vec::new();
+    let value = if ext {
+        // `ROW_BUILD_FOR_UNDO`: a longer start of the value comes from an undo record than the row has; the LOB pages have all of it.
+        let local = if index.table.has_atomic_blobs() {
+            value.len() - BTR_EXTERN_FIELD_REF_SIZE
+        } else {
+            0
+        };
+        btr_copy_externally_stored_field(&buf_pool(), &value[local..], &mut whole)?;
+        &whole
+    } else {
+        value
+    };
+    if value.len() <= GEO_DATA_HEADER_SIZE {
+        let srid = value.first_chunk().map_or(0, |&b| Srid::from_le_bytes(b));
+        return Ok((srid, Mbr::default()));
+    }
+    get_mbr_from_store(index.rtr_srs.as_deref(), value).ok_or(dberr_t::DB_CORRUPTION)
 }
 
 impl row_ext_t {
@@ -120,7 +153,7 @@ pub fn row_build_index_entry(
     row: &dtuple_t,
     ext: Option<&row_ext_t>,
     index: &dict_index_t,
-) -> bool {
+) -> DbResult<bool> {
     entry.reset(index.n_fields);
     entry.n_fields_cmp = index.n_unique_in_tree();
     if index.is_clustered() && index.table.has_indexed_v_cols() {
@@ -131,10 +164,28 @@ pub fn row_build_index_entry(
         let from = if f.col.is_virtual() { &row.v_fields } else { &row.fields };
         let v = &from[f.col.ind as usize];
         if v.typ.mtype == DATA_MISSING {
-            return false;
+            return Ok(false);
         }
         let mut data = row.value(v);
         entry.fields[i].typ = v.typ;
+        if index.is_spatial() && i == 0 {
+            entry.fields[i].typ.prtype |= DATA_GIS_MBR;
+            let Some(value) = data else { continue };
+            let logged = ext.and_then(|e| e.mbrs.as_ref()).filter(|_| v.ext);
+            let mbr = if let Some(logged) = logged {
+                // `SPATIAL_NONE`: the index is newer than the undo record.
+                let Some(m) = logged.iter().find(|m| m.0 == f.col.ind as usize) else {
+                    return Ok(false);
+                };
+                m.1
+            } else if v.ext && ref_t::parse(value).is_null_relaxed() {
+                return Ok(false);
+            } else {
+                write_mbr(&rtr_mbr_of_value(index, value, v.ext)?.1)
+            };
+            entry.set_field(i, Some(&mbr));
+            continue;
+        }
         if !index.is_clustered() {
             entry.fields[i].typ.prtype &= !DATA_VIRTUAL;
         }
@@ -149,7 +200,7 @@ pub fn row_build_index_entry(
             && let Some(start) = e.lookup(f.col.ind as usize)
         {
             if start.is_empty() {
-                return false;
+                return Ok(false);
             }
             data = Some(start);
             found = true;
@@ -163,7 +214,7 @@ pub fn row_build_index_entry(
         }
         entry.set_field(i, data);
     }
-    true
+    Ok(true)
 }
 
 /// `row_build_row_ref`: the key of the row in the clustered index, from a record of a secondary one
@@ -203,7 +254,7 @@ pub fn row_search_on_row_ref(
     Ok(pcur.is_on_user_rec() && pcur.btr_cur.low_match == r.n_fields())
 }
 
-/// `row_search_index_entry`: whether an index has the entry
+/// `row_search_index_entry`: whether an index has the entry. `BTR_RTREE_DELETE_MARK`: in a spatial one only without the mark of deletion
 pub fn row_search_index_entry(
     mtr: &mut mtr_t,
     pcur: &mut btr_pcur_t,
@@ -211,7 +262,19 @@ pub fn row_search_index_entry(
     index: &dict_index_t,
     entry: &dtuple_t,
 ) -> DbResult<bool> {
-    pcur.open(mtr, index, entry, PAGE_CUR_LE, latch_mode)?;
+    if index.is_spatial() {
+        let skip_deleted = latch_mode & BTR_RTREE_DELETE_MARK != 0;
+        let found = rtr_cur_locate(
+            mtr,
+            index,
+            entry,
+            latch_mode & BTR_MODIFY_TREE != 0,
+            skip_deleted,
+            &mut pcur.btr_cur,
+        )?;
+        return Ok(found == RTR_FOUND);
+    }
+    pcur.open(mtr, index, entry, PAGE_CUR_LE, latch_mode & !BTR_RTREE_DELETE_MARK)?;
     Ok(pcur.is_on_user_rec() && pcur.btr_cur.low_match == entry.n_fields_cmp)
 }
 

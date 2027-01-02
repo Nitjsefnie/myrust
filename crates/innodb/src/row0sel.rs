@@ -6,6 +6,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use gis::rtree_support::*;
+
 use crate::btr0btr::*;
 use crate::btr0cur::*;
 use crate::btr0pcur::*;
@@ -16,6 +18,8 @@ use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::fil0fil::PageSource;
 use crate::fil0types::*;
+use crate::gis0rtree::*;
+use crate::gis0sea::*;
 use crate::lob0lob::*;
 use crate::lock0lock::*;
 use crate::mach0data::*;
@@ -227,6 +231,8 @@ pub struct row_prebuilt_t {
     fetch_end: Option<dberr_t>,
     offsets: Offsets,
     clust_offsets: Offsets,
+    /// The search of a spatial index
+    rtr_info: Option<rtr_info_t>,
 }
 
 /// What becomes of the record the cursor is on
@@ -247,6 +253,8 @@ impl row_prebuilt_t {
         self.n_rows_fetched = 0;
         self.new_rec_lock = [false; 2];
         self.m_stop_tuple_found = false;
+        // Pages that a search has still to read stay in the tree for it.
+        self.rtr_info = None;
         if self.row_read_type == ROW_READ_DID_SEMI_CONSISTENT {
             self.row_read_type = ROW_READ_TRY_SEMI_CONSISTENT;
         }
@@ -290,6 +298,9 @@ impl row_prebuilt_t {
             }
         }
         self.new_rec_lock = [false; 2];
+        if index.is_spatial() && !(PAGE_CUR_CONTAIN..=PAGE_CUR_MBR_EQUAL).contains(&self.mode) {
+            return Err(dberr_t::DB_END_OF_INDEX);
+        }
         let unique_search = match_mode == ROW_SEL_EXACT
             && index.is_unique()
             && self.search_tuple.n_fields() == index.n_uniq
@@ -334,7 +345,73 @@ impl row_prebuilt_t {
             },
             gap_locks: trx.isolation_level > READ_COMMITTED && self.select_lock_type != LOCK_NONE,
         };
-        self.scan(&scan, trx, sink)
+        if index.is_spatial() {
+            self.rtr_scan(&scan, trx, sink)
+        } else {
+            self.scan(&scan, trx, sink)
+        }
+    }
+
+    /// What `row_search_mvcc` does for a spatial index, whose records have no order
+    fn rtr_scan(&mut self, s: &Scan<'_>, trx: &mut trx_t, sink: &mut dyn RowSink) -> DbResult<()> {
+        let index = s.index;
+        let key = rtr_get_mbr_from_tuple(&self.search_tuple);
+        let locks = rtr_locks_t {
+            lock_type: self.select_lock_type,
+            mode: self.select_mode,
+            need_prdt: s.gap_locks,
+        };
+        if s.direction == ROW_SEL_FIRST {
+            self.rtr_info.insert(rtr_info_t::default()).restart(index);
+        }
+        loop {
+            if trx.is_interrupted() {
+                return self.end(dberr_t::DB_INTERRUPTED, sink, index);
+            }
+            self.new_rec_lock = [false; 2];
+            let info = self.rtr_info.as_mut().ok_or(dberr_t::DB_ERROR)?;
+            let (v, rec, max_trx_id) = match info.move_to_next(index, &key, self.mode, &locks, trx) {
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    let e = if s.match_mode == ROW_SEL_ANY {
+                        dberr_t::DB_END_OF_INDEX
+                    } else {
+                        dberr_t::DB_RECORD_NOT_FOUND
+                    };
+                    return self.end(e, sink, index);
+                }
+                Err(dberr_t::DB_LOCK_WAIT) => {
+                    lock_wait_suspend_thread(trx, trx.lock_wait_timeout)?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            rec_get_offsets(&v, rec, index, &mut self.offsets, ULINT_UNDEFINED);
+            let by_version = self.select_lock_type == LOCK_NONE
+                && trx.isolation_level != READ_UNCOMMITTED
+                && !index.table.is_temporary()
+                && trx.read_view.as_ref().is_some_and(|view| !view.sees(max_trx_id));
+            if !by_version && rec_get_deleted_flag(&v, rec, self.offsets.comp()) {
+                continue;
+            }
+            match self.via_clust(None, (&v, rec), index, trx, sink)? {
+                Step::Row if self.fetch_cache.is_empty() => {
+                    self.n_rows_fetched += 1;
+                    return Ok(());
+                }
+                Step::Row if self.fetch_cache.len() >= MYSQL_FETCH_CACHE_SIZE => {
+                    return self.first_of_cache(sink, index);
+                }
+                Step::Row | Step::Next => (),
+                Step::End(e) => return self.end(e, sink, index),
+                Step::Wait(dberr_t::DB_LOCK_WAIT) => {
+                    self.rtr_info.as_mut().expect("the search goes on").push_back(v, rec);
+                    self.new_rec_lock = [false; 2];
+                    lock_wait_suspend_thread(trx, trx.lock_wait_timeout)?;
+                }
+                Step::Wait(e) => return Err(e),
+            }
+        }
     }
 
     fn scan(&mut self, s: &Scan<'_>, trx: &mut trx_t, sink: &mut dyn RowSink) -> DbResult<()> {
@@ -661,7 +738,7 @@ impl row_prebuilt_t {
             rec = version.as_ref().map_or(rec, |v| v.1);
             if rec_get_deleted_flag(page, rec, self.offsets.comp()) {
                 if !*did_semi {
-                    self.unlock_latched(mtr, index, &trx.shared);
+                    self.unlock_latched(Some(mtr), index, &trx.shared);
                 }
                 if index.is_clustered() && s.unique_search && !self.used_in_HANDLER {
                     return Ok(Step::End(dberr_t::DB_RECORD_NOT_FOUND));
@@ -671,7 +748,7 @@ impl row_prebuilt_t {
             match self.check_cond(sink, index, page, rec)? {
                 ICP_NO_MATCH => {
                     if !*did_semi {
-                        self.unlock_latched(mtr, index, &trx.shared);
+                        self.unlock_latched(Some(mtr), index, &trx.shared);
                     }
                     return Ok(Step::Next);
                 }
@@ -683,7 +760,8 @@ impl row_prebuilt_t {
             }
         }
         if via_clust {
-            return self.via_clust(mtr, index, trx, sink);
+            let page = mtr.page(b);
+            return self.via_clust(Some(mtr), (page, rec), index, trx, sink);
         }
         let page = version.as_ref().map_or(mtr.page(b), |v| &v.0);
         self.give(page, rec, index, false, sink)?;
@@ -719,16 +797,17 @@ impl row_prebuilt_t {
         sink.store(index, p, rec, offsets)
     }
 
-    /// `row_sel_get_clust_rec_for_mysql`: the row in the clustered index for the record of another
+    /// `row_sel_get_clust_rec_for_mysql`: the row in the clustered index for the record of another, which lies in a page that `mtr` holds or is
+    /// a copy
     fn via_clust(
         &mut self,
-        mtr: &mtr_t,
+        mtr: Option<&mtr_t>,
+        (page, rec): (&[u8], usize),
         index: &dict_index_t,
         trx: &mut trx_t,
         sink: &mut dyn RowSink,
     ) -> DbResult<Step> {
         let clust = index.clust_index();
-        let (page, rec) = (mtr.page(self.pcur.block()), self.pcur.rec());
         let mut r = dtuple_t::default();
         row_build_row_ref(&mut r, page, rec, index, &self.offsets);
         let mut clust_mtr = mtr_t::start();
@@ -741,7 +820,8 @@ impl row_prebuilt_t {
         rec_get_offsets(cpage, crec, clust, &mut self.clust_offsets, ULINT_UNDEFINED);
         let mut version = None;
         let sec_deleted = rec_get_deleted_flag(page, rec, self.offsets.comp());
-        let mut check = sec_deleted || trx.isolation_level == READ_UNCOMMITTED;
+        // A record of an R-tree is a copy: its page may have changed.
+        let mut check = sec_deleted || index.is_spatial() || trx.isolation_level == READ_UNCOMMITTED;
         if self.select_lock_type != LOCK_NONE {
             if !index.table.is_temporary() {
                 let (sel, lock) = (self.select_mode, self.select_lock_type);
@@ -792,8 +872,10 @@ impl row_prebuilt_t {
     }
 
     /// `try_unlock`, `row_unlock_for_mysql` while the record of the index is latched
-    fn unlock_latched(&mut self, mtr: &mtr_t, index: &dict_index_t, trx: &Arc<trx_shared_t>) {
-        if std::mem::take(&mut self.new_rec_lock[0]) {
+    fn unlock_latched(&mut self, mtr: Option<&mtr_t>, index: &dict_index_t, trx: &Arc<trx_shared_t>) {
+        if std::mem::take(&mut self.new_rec_lock[0])
+            && let Some(mtr) = mtr
+        {
             let (b, rec) = (self.pcur.block(), self.pcur.rec());
             let heap_no = page_rec_get_heap_no(mtr.page(b), rec);
             lock_rec_unlock(mtr.id(b), heap_no, self.select_lock_type, trx);
@@ -819,8 +901,9 @@ impl row_prebuilt_t {
             return Ok(());
         };
         let mut mtr = mtr_t::start();
-        if self.pcur.restore_position(&mut mtr, index, BTR_SEARCH_LEAF)? {
-            self.unlock_latched(&mtr, index, trx);
+        // Of a spatial index only the lock on the row goes.
+        if index.is_spatial() || self.pcur.restore_position(&mut mtr, index, BTR_SEARCH_LEAF)? {
+            self.unlock_latched(Some(&mtr), index, trx);
         }
         self.new_rec_lock = [false; 2];
         Ok(())
@@ -887,6 +970,13 @@ fn sec_rec_is_for_clust_rec(
                 part = &prefix[..dtype_get_at_most_n_mbchars(typ, n, &prefix)];
             }
             v = Some(part);
+        }
+        if let (true, Some(v), Some(sv)) = (index.is_spatial() && i == 0, v, sv) {
+            let (_, mbr) = rtr_mbr_of_value(index, v, c.2.nth_extern(clust, pos))?;
+            if !mbr_equal_physically(&mbr, &read_mbr(sv)) {
+                return Ok(false);
+            }
+            continue;
         }
         if cmp_data(f.col.typ.mtype, f.col.typ.prtype, true, v, sv).is_ne() {
             return Ok(false);

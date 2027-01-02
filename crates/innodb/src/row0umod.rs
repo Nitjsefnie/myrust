@@ -7,6 +7,8 @@ use crate::btr0pcur::*;
 use crate::data0data::*;
 use crate::db0err::*;
 use crate::dict0mem::*;
+use crate::gis0rtree::*;
+use crate::gis0sea::*;
 use crate::lob0impl::*;
 use crate::lob0purge::*;
 use crate::mtr0mtr::*;
@@ -105,7 +107,13 @@ fn remove_clust_low(node: &mut undo_node_t, index: &dict_index_t, tree: bool) ->
 fn del_mark_or_remove_sec(node: &mut undo_node_t, index: &dict_index_t, entry: &dtuple_t, tree: bool) -> DbResult<()> {
     let mut mtr = mtr_t::start_for(index.table.is_temporary());
     let mut pcur = btr_pcur_t::default();
-    if !row_search_index_entry(&mut mtr, &mut pcur, delete_mode(tree), index, entry)? {
+    if !row_search_index_entry(
+        &mut mtr,
+        &mut pcur,
+        delete_mode(tree) | BTR_RTREE_DELETE_MARK,
+        index,
+        entry,
+    )? {
         // It was not made before a crash.
         return Ok(());
     }
@@ -137,8 +145,12 @@ fn del_unmark_sec(node: &undo_node_t, index: &dict_index_t, entry: &mut dtuple_t
     let mut pcur = btr_pcur_t::default();
     let mut offsets = Offsets::new();
     let mode = if tree { BTR_MODIFY_TREE } else { BTR_MODIFY_LEAF };
-    if !row_search_index_entry(&mut mtr, &mut pcur, mode, index, entry)? {
+    // Of an R-tree the entry with the mark is taken only if there is none without: it may belong to another version of the row.
+    if !row_search_index_entry(&mut mtr, &mut pcur, mode | BTR_RTREE_DELETE_MARK, index, entry)?
+        && (!index.is_spatial() || !row_search_index_entry(&mut mtr, &mut pcur, mode, index, entry)?)
+    {
         let c = &mut pcur.btr_cur;
+        let grows = index.is_spatial() && rtr_cur_search_insert(&mut mtr, index, entry, tree, c)?;
         if (c.up_match >= index.n_uniq || c.low_match >= index.n_uniq) && !entry.contains_null(index.n_uniq) {
             return Err(dberr_t::DB_DUPLICATE_KEY);
         }
@@ -150,6 +162,9 @@ fn del_unmark_sec(node: &undo_node_t, index: &dict_index_t, entry: &mut dtuple_t
         }
         let (page, log) = mtr.page_mut(c.block);
         page_update_max_trx_id(page, node.trx_id, log);
+        if grows {
+            rtr_ins_enlarge_mbr(&mut mtr, index, c.block, &rtr_get_mbr_from_tuple(entry))?;
+        }
         return Ok(());
     }
     btr_cur_del_mark_set_sec_rec(&mut mtr, BTR_NO_LOCKING_FLAG, index, &pcur.btr_cur, false, None)?;
@@ -191,11 +206,11 @@ pub(crate) fn row_undo_mod(node: &mut undo_node_t, table: &dict_table_t) -> DbRe
     for index in table.indexes[1..].iter().filter(|_| undo_sec) {
         if node.rec_type != TRX_UNDO_DEL_MARK_REC {
             let row = Some((&node.row, Some(&node.ext)));
-            if node.rec_type == TRX_UNDO_UPD_EXIST_REC && !row_upd_changes_ord_field_binary(index, &node.update, row) {
+            if node.rec_type == TRX_UNDO_UPD_EXIST_REC && !row_upd_changes_ord_field_binary(index, &node.update, row)? {
                 continue;
             }
             // After a crash the external values may never have been written.
-            if row_build_index_entry(&mut entry, &node.row, Some(&node.ext), index) {
+            if row_build_index_entry(&mut entry, &node.row, Some(&node.ext), index)? {
                 leaf_then_tree(&mut |tree| del_mark_or_remove_sec(node, index, &entry, tree))?;
             }
         }
@@ -205,7 +220,7 @@ pub(crate) fn row_undo_mod(node: &mut undo_node_t, table: &dict_table_t) -> DbRe
             } else {
                 (&node.undo_row, &node.undo_ext)
             };
-            if !row_build_index_entry(&mut entry, row, Some(ext), index) {
+            if !row_build_index_entry(&mut entry, row, Some(ext), index)? {
                 return Err(dberr_t::DB_CORRUPTION);
             }
             leaf_then_tree(&mut |tree| del_unmark_sec(node, index, &mut entry, tree))?;

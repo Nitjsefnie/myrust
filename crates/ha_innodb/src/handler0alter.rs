@@ -121,7 +121,7 @@ fn innobase_support_instant(info: &AlterInplaceInfo, table: &dict_table_t) -> In
     let adds = flags & ADD_STORED_BASE_COLUMN != 0 && flags & DROP_VIRTUAL_COLUMN == 0;
     let drops = flags & DROP_STORED_COLUMN != 0 && check_v_col_in_order(info);
     // `support_instant_add_drop`
-    let may = !table.is_temporary() && table.space != DICT_SPACE_ID && !table.indexes.iter().any(|i| i.is_spatial());
+    let may = !table.is_temporary() && table.space != DICT_SPACE_ID;
     if (adds || drops) && may {
         return InstantType::AddDropColumn;
     }
@@ -305,6 +305,11 @@ pub fn check_if_supported_inplace_alter(
         }
     }
     info.rebuilds = innobase_need_rebuild(info);
+    let keeps_spatial = || new.indexes.iter().any(|i| i.type_ == EnumIndexType::Spatial);
+    if flags & ADD_SPATIAL_INDEX != 0 || online && (flags & ADD_PK_INDEX != 0 || info.rebuilds) && keeps_spatial() {
+        info.unsupported_reason = Some(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_GIS);
+        online = false;
+    }
     if flags & ADD_FOREIGN_KEY != 0 && check_parent_keys(thd, old, new).is_err() {
         return Error;
     }
@@ -527,7 +532,11 @@ fn add_indexes(
     let trx_id = ddl::new_trx_id().map_err(failed)?;
     for &i in &added {
         let id = dict_hdr_get_new_index_id().map_err(failed)?;
-        let root = dict_create_index_tree(table.space, 0, id, table.is_comp()).map_err(failed)?;
+        let typ = match new.indexes[i].type_ {
+            EnumIndexType::Spatial => DICT_SPATIAL,
+            _ => 0,
+        };
+        let root = dict_create_index_tree(table.space, typ, id, table.is_comp()).map_err(failed)?;
         ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
         let p = &mut new.indexes[i].se_private_data;
         p.set("id", id);
@@ -566,6 +575,7 @@ fn report_duplicate(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable, entry
 
 /// The part of `prepare_inplace_alter_table_impl` about the options
 pub fn prepare_inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, new: &DdTable) -> HaResult<()> {
+    refuse_geographic_rtrees(thd, new)?;
     let flags = info.handler_flags & !INNOBASE_INPLACE_IGNORE;
     let instant = ADD_VIRTUAL_COLUMN | DROP_VIRTUAL_COLUMN | ALTER_COLUMN_NAME;
     let adds_column = flags & (ADD_STORED_BASE_COLUMN | DROP_STORED_COLUMN) != 0;

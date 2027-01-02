@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::db0err::*;
 use crate::dict0mem::*;
+use crate::lock0prdt::*;
 use crate::mtr0mtr::*;
 use crate::page0page::*;
 use crate::rem0rec::*;
@@ -77,7 +78,7 @@ pub enum select_mode {
 }
 pub use select_mode::*;
 
-struct lock_t {
+pub(crate) struct lock_t {
     trx: Arc<trx_shared_t>,
     type_mode: u32,
     bits: Vec<u64>,
@@ -111,17 +112,19 @@ impl lock_t {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Waiting {
+pub(crate) enum Waiting {
     Rec(page_id_t, usize),
     Table(table_id_t),
+    Prdt(page_id_t),
 }
 
 /// The locks of one transaction, to be found at its end
 #[derive(Default)]
-struct trx_locks_t {
+pub(crate) struct trx_locks_t {
     pages: HashSet<page_id_t>,
     tables: HashSet<table_id_t>,
-    waiting: Option<Waiting>,
+    pub prdt_pages: HashSet<page_id_t>,
+    pub waiting: Option<Waiting>,
     /// `blocking_trx`: who is in the way; one of several
     blocking: Option<Arc<trx_shared_t>>,
     /// The order in which waits began
@@ -130,15 +133,17 @@ struct trx_locks_t {
 }
 
 #[derive(Default)]
-struct Locks {
+pub(crate) struct Locks {
     /// Of each page: granted locks, the newest first, then the waiting ones as they came
     rec: HashMap<page_id_t, Vec<lock_t>>,
     tables: HashMap<table_id_t, Vec<lock_t>>,
+    /// `prdt_hash`
+    pub prdt: HashMap<page_id_t, Vec<prdt_lock_t>>,
     trx: HashMap<usize, trx_locks_t>,
     n_reservations: u64,
 }
 
-static LOCKS: std::sync::LazyLock<ib_mutex_t<Locks>> =
+pub(crate) static LOCKS: std::sync::LazyLock<ib_mutex_t<Locks>> =
     std::sync::LazyLock::new(|| ib_mutex_t::new(SYNC_LOCK_SYS_GLOBAL, Locks::default()));
 
 fn key(trx: &Arc<trx_shared_t>) -> usize {
@@ -158,7 +163,7 @@ enum Conflict {
 use Conflict::*;
 
 impl Locks {
-    fn of(&mut self, trx: &Arc<trx_shared_t>) -> &mut trx_locks_t {
+    pub(crate) fn of(&mut self, trx: &Arc<trx_shared_t>) -> &mut trx_locks_t {
         self.trx.entry(key(trx)).or_default()
     }
 
@@ -271,6 +276,7 @@ impl Locks {
                     .find(|l| !l.is(trx) && !lock_mode_compatible(me.type_mode, l.type_mode))
                     .map(|l| l.trx.clone())
             }
+            Waiting::Prdt(id) => self.prdt_blocker(id, trx),
         }
     }
 
@@ -285,14 +291,15 @@ impl Locks {
         };
         let of = |v: Option<&Vec<lock_t>>| v.into_iter().flatten().filter(|l| l.is(trx)).count();
         let n = mine.pages.iter().map(|p| of(self.rec.get(p))).sum::<usize>()
-            + mine.tables.iter().map(|t| of(self.tables.get(t))).sum::<usize>();
+            + mine.tables.iter().map(|t| of(self.tables.get(t))).sum::<usize>()
+            + self.prdt_number_of(trx, &mine.prdt_pages);
         (n, mine.waiting.is_some())
     }
 
     /// `lock_create_wait_for_edge`, `lock_update_wait_for_edge`: `trx` waits for `blocking`. If that closes a circle, one of
     /// it is given up: the one that has changed and locked least, of equals the one that came last
     /// (`lock_wait_choose_victim`). True if it is `trx`.
-    fn wait_for(&mut self, trx: &Arc<trx_shared_t>, blocking: Arc<trx_shared_t>) -> bool {
+    pub(crate) fn wait_for(&mut self, trx: &Arc<trx_shared_t>, blocking: Arc<trx_shared_t>) -> bool {
         self.of(trx).blocking = Some(blocking);
         if !innobase_deadlock_detect.load(Relaxed) {
             return false;
@@ -341,6 +348,7 @@ impl Locks {
                 self.tables.entry(id).or_default().retain(|l| !mine(l));
                 self.grant_table(id, trx);
             }
+            Waiting::Prdt(id) => self.prdt_cancel_wait(id, trx),
         }
         trx.wait_cond.notify_all();
     }
@@ -352,7 +360,7 @@ impl Locks {
     }
 
     /// `lock_grant`
-    fn granted(&mut self, trx: &Arc<trx_shared_t>) {
+    pub(crate) fn granted(&mut self, trx: &Arc<trx_shared_t>) {
         let t = self.of(trx);
         (t.waiting, t.blocking) = (None, None);
         trx.wait_cond.notify_all();
@@ -417,7 +425,7 @@ impl Locks {
     }
 
     /// `add` puts the request into the queue.
-    fn wait_or(
+    pub(crate) fn wait_or(
         &mut self,
         trx: &Arc<trx_shared_t>,
         sel: select_mode,
@@ -568,6 +576,22 @@ pub fn lock_move_rec_list_start(mtr: &mtr_t, new: block_t, b: block_t, rec: usiz
             l.move_rec(mtr.id(new), n, mtr.id(b), o);
         }
     });
+}
+
+/// Records of an R-tree went from `b` to `new`: where each was and where it is
+pub fn lock_rtr_move_rec_list(mtr: &mtr_t, new: block_t, b: block_t, moved: &[(usize, usize)]) {
+    with_locks(mtr, &[b], |l| {
+        let (page, new_page) = (mtr.page(b), mtr.page(new));
+        for &(from, to) in moved {
+            let (from, to) = (page_rec_get_heap_no(page, from), page_rec_get_heap_no(new_page, to));
+            l.move_rec(mtr.id(new), to, mtr.id(b), from);
+        }
+    });
+}
+
+/// `lock_rec_free_all_from_discard_page`: who waits for a lock on the page looks for the record again.
+pub fn lock_rec_free_all_from_discard_page(id: page_id_t) {
+    LOCKS.enter().discard(id);
 }
 
 pub fn lock_update_split_right(mtr: &mtr_t, right: block_t, left: block_t) {
@@ -996,6 +1020,9 @@ pub fn lock_trx_release_locks(trx: &Arc<trx_shared_t>) {
             l.grant_table(id, trx);
         }
     }
+    for id in mine.prdt_pages {
+        l.prdt_release(id, trx);
+    }
 }
 
 /// What the monitor and `INNODB_TRX` show of the locks of a transaction
@@ -1051,9 +1078,12 @@ pub fn lock_trx_info(trx: &Arc<trx_shared_t>) -> trx_lock_info {
             }
         }
     }
+    let n = l.prdt_number_of(trx, &mine.prdt_pages) as u64;
+    (out.n_structs, out.n_rows) = (out.n_structs + n, out.n_rows + n);
     out.lock_id = match mine.waiting {
         Some(Waiting::Rec(id, heap_no)) => Some(format!("{}:{}:{heap_no}", id.space, id.page_no)),
         Some(Waiting::Table(id)) => Some(id.to_string()),
+        Some(Waiting::Prdt(id)) => Some(format!("{}:{}:{PAGE_HEAP_NO_INFIMUM}", id.space, id.page_no)),
         None => None,
     };
     out.memory = out.n_structs * size_of::<lock_t>() as u64;

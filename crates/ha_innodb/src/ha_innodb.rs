@@ -9,6 +9,8 @@ use crate::intrinsic;
 use dd::Table as DdTable;
 use error_log::{ERROR_LEVEL, log_err};
 use errors::{ER_CANT_GET_STAT, ER_LOG_PRINTF_MSG, ER_NOT_KEYFILE, HaError};
+use gis::Mbr;
+use gis::rtree_support::write_mbr;
 use handler::*;
 use innodb::btr0btr::btr_validate_index;
 use innodb::btr0cur::btr_estimate_n_rows_in_range;
@@ -20,6 +22,7 @@ use innodb::dict0persist::dict_table_autoinc_loaded;
 use innodb::dict0stats::*;
 use innodb::fil0fil::fil_space_acquire;
 use innodb::fsp0fsp::fsp_get_available_space_in_free_extents;
+use innodb::gis0rtree::rtr_estimate_n_rows_in_range;
 use innodb::lob0lob::btr_copy_externally_stored_field;
 use innodb::lock0lock::*;
 use innodb::page0cur::*;
@@ -326,7 +329,12 @@ fn convert_search_mode(flag: RkeyFunction) -> Option<page_cur_mode_t> {
         ReadKeyOrPrev | ReadPrefixLast | ReadPrefixLastOrPrev => Some(PAGE_CUR_LE),
         ReadAfterKey => Some(PAGE_CUR_G),
         ReadBeforeKey => Some(PAGE_CUR_L),
-        _ => None,
+        MbrContain => Some(PAGE_CUR_CONTAIN),
+        MbrIntersect => Some(PAGE_CUR_INTERSECT),
+        MbrWithin => Some(PAGE_CUR_WITHIN),
+        MbrDisjoint => Some(PAGE_CUR_DISJOINT),
+        MbrEqual => Some(PAGE_CUR_MBR_EQUAL),
+        NearestNeighbor => None,
     }
 }
 
@@ -334,6 +342,13 @@ fn convert_search_mode(flag: RkeyFunction) -> Option<page_cur_mode_t> {
 fn convert_key(tuple: &mut dtuple_t, index: &dict_index_t, mut key: &[u8]) {
     let comp = index.table.is_comp();
     tuple.reset(0);
+    if index.is_spatial() {
+        // The key is the rectangle alone.
+        if !key.is_empty() {
+            tuple.push(index.get_col(0).typ, Some(key));
+        }
+        return;
+    }
     let mut i = 0;
     while !key.is_empty() && i < index.n_fields {
         let (f, typ) = (index.get_field(i), index.get_col(i).typ);
@@ -463,7 +478,7 @@ impl HaInnobase {
         let whole_row = self.prebuilt.select_lock_type == LOCK_X;
         let in_key = |c: usize| index.fields[..index.n_uniq].iter().any(|f| f.col.ind as usize == c);
         self.template.clear();
-        self.prebuilt.need_to_access_clustered = index.is_clustered() || whole_row;
+        self.prebuilt.need_to_access_clustered = index.is_clustered() || index.is_spatial() || whole_row;
         for c in &self.columns {
             let wanted = cx.read_set.is_set(c.field as u32) || cx.write_set.is_set(c.field as u32);
             let index_pos = index.get_col_pos(c.col, false, false);
@@ -791,6 +806,7 @@ const TABLE_FLAGS: TableFlags = HA_NULL_IN_KEY
     | HA_CAN_GEOMETRY
     | HA_CAN_INDEX_BLOBS
     | HA_CAN_SQL_HANDLER
+    | HA_CAN_RTREEKEYS
     | HA_PRIMARY_KEY_REQUIRED_FOR_POSITION
     | HA_PRIMARY_KEY_IN_READ_INDEX
     | HA_PARTIAL_COLUMN_READ
@@ -823,6 +839,9 @@ impl Handler for HaInnobase {
         let key = share.keys.get(idx as usize);
         if key.is_some_and(|k| k.algorithm == KeyAlgorithm::Fulltext) {
             return 0;
+        }
+        if key.is_some_and(|k| k.flags & HA_SPATIAL != 0) {
+            return HA_READ_NEXT | HA_READ_ORDER | HA_READ_RANGE | HA_KEYREAD_ONLY | HA_KEY_SCAN_NOT_ROR;
         }
         let icp = if idx == share.primary_key {
             0
@@ -1175,6 +1194,10 @@ impl Handler for HaInnobase {
             (t, convert_search_mode(k.flag).unwrap_or(default))
         };
         let (min, max) = (side(min, PAGE_CUR_G), side(max, PAGE_CUR_G));
+        if index.is_spatial() {
+            let n = rtr_estimate_n_rows_in_range(index, &min.0, min.1, table.state.n_rows());
+            return n.ok().flatten().map_or(HA_POS_ERROR, |n| n.max(1));
+        }
         // The end of a range is given as the first key behind it.
         let n = btr_estimate_n_rows_in_range(index, (&min.0, min.1), (&max.0, max.1), table.state.n_rows());
         // An estimate of no rows would be taken for the truth.
@@ -1353,6 +1376,9 @@ impl Handler for HaInnobase {
             st.mean_rec_length = st.data_file_length.checked_div(st.records).unwrap_or(0) as u32;
             let rows = table.state.n_rows() as f64;
             let per_key = |(key, &i): (&Key, &usize)| {
+                if key.flags & HA_SPATIAL != 0 {
+                    return vec![1.0; key.key_part.len()];
+                }
                 let n_diff = s.indexes.get(i).map(|i| &i.n_diff[..]).unwrap_or_default();
                 // `innodb_rec_per_key`
                 (0..key.key_part.len())
@@ -1408,7 +1434,7 @@ impl Handler for HaInnobase {
             };
             let corrupted = format!("The B-tree of index {} is corrupted.", index.name);
             if flags & T_QUICK == 0
-                && !index.is_spatial()
+                && !index.is_geographic()
                 && let Err(why) = btr_validate_index(index)
             {
                 log_err!(
@@ -1422,11 +1448,22 @@ impl Handler for HaInnobase {
             }
             let key = self.key_map.iter().position(|k| *k == i);
             // No statement reads an index that only the engine knows, and the others have no entry for each row.
-            if i > 0 && (key.is_none() || index.is_spatial() || index.typ & DICT_MULTI_VALUE != 0) {
+            if i > 0 && (key.is_none() || index.is_geographic() || index.typ & DICT_MULTI_VALUE != 0) {
                 continue;
             }
             self.change_active_index(i);
-            let (mut n_rows, mut read) = (0u64, self.index_first(cx, &mut row));
+            let first = if index.is_spatial() {
+                // `row_count_rtree_recs`: every entry is around nothing.
+                let all = KeyRange {
+                    key: &write_mbr(&Mbr::default()),
+                    keypart_map: 1,
+                    flag: RkeyFunction::MbrWithin,
+                };
+                self.index_read(cx, &mut row, all)
+            } else {
+                self.index_first(cx, &mut row)
+            };
+            let (mut n_rows, mut read) = (0u64, first);
             while read.is_ok() && cx.thd.shared.killed() == KilledState::NotKilled {
                 n_rows += 1;
                 read = self.general_fetch(cx, &mut row, ROW_SEL_NEXT, ROW_SEL_ANY);
@@ -1435,8 +1472,10 @@ impl Handler for HaInnobase {
                 // KILL
                 Ok(()) => break,
                 Err(HaError::END_OF_FILE) if i == 0 => n_rows_in_table = n_rows,
-                Err(HaError::END_OF_FILE) if n_rows == n_rows_in_table => {}
-                Err(HaError::END_OF_FILE) => {
+                Err(HaError::END_OF_FILE | HaError::KEY_NOT_FOUND) if n_rows == n_rows_in_table => {}
+                // An entry that is marked deleted and its twin give the same row.
+                Err(HaError::END_OF_FILE) if index.is_spatial() && n_rows > n_rows_in_table => {}
+                Err(HaError::END_OF_FILE | HaError::KEY_NOT_FOUND) => {
                     let text = format!(
                         "Index '{}' contains {n_rows} entries, should be {n_rows_in_table}.",
                         index.name
