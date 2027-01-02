@@ -30,7 +30,8 @@
         0.35
       ],
       "crates/filesort/Cargo.toml": [
-        3.16
+        3.16,
+        2.15
       ],
       "crates/ha_innodb/Cargo.toml": [
         0.83
@@ -57,7 +58,6 @@
         61.31
       ],
       "crates/item/Cargo.toml": [
-        2.44,
         2.28,
         4.31,
         5.64,
@@ -66,7 +66,8 @@
         5.61,
         5.6,
         5.72,
-        3.63
+        3.63,
+        3.54
       ],
       "crates/json/Cargo.toml": [
         0.45
@@ -96,7 +97,8 @@
         5.24,
         5.29,
         3.41,
-        5.37
+        5.37,
+        3.34
       ],
       "crates/perfschema/Cargo.toml": [
         0.06
