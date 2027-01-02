@@ -491,7 +491,6 @@ impl Alter<'_> {
         let table = self.share.table_name.clone();
         let mut given = std::mem::take(&mut self.alter_info.create_list);
         let (mut columns, mut functional): (Vec<CreateField>, Vec<CreateField>) = Default::default();
-        let mut moved = Vec::new();
         let mut renames = std::mem::take(&mut self.alter_info.alter_rename_column_list);
         for (i, field) in self.share.fields.iter().enumerate() {
             let name = field.field_name.as_str();
@@ -503,7 +502,7 @@ impl Alter<'_> {
                 .iter()
                 .position(|g| g.change.as_deref().is_some_and(|c| same_ident(c, name)));
             if let Some(place) = changed {
-                let mut def = given.remove(place);
+                let def = &mut given[place];
                 def.field = Some(i as u16);
                 def.old_char_length = field.char_length() / field.charset.mbmaxlen;
                 if !same_ident(&def.field_name, name) {
@@ -519,11 +518,9 @@ impl Alter<'_> {
                     // `prepare_create_field` takes the character set of a column that is there for one that is asked for.
                     def.charset = self.default_charset;
                 }
-                if def.after.is_some() {
-                    moved.push(def);
-                } else {
-                    columns.push(def);
-                }
+                // One that is moved stands where it was until its turn comes.
+                let is_moved = def.after.is_some();
+                columns.push(if is_moved { def.clone() } else { given.remove(place) });
                 continue;
             }
             let mut def = CreateField::from_field(thd, field, Some((field, &self.share.default_values)))?;
@@ -545,13 +542,13 @@ impl Alter<'_> {
         }
         let bad_field =
             |thd: &mut Thd, name: &str| Err(thd.my_error(ER_BAD_FIELD_ERROR, &[name.into(), (&table).into()]));
-        if let Some(def) = given.iter().find(|g| g.change.is_some()) {
-            return bad_field(thd, def.change.as_deref().unwrap_or(""));
-        }
-        if let Some((name, _)) = renames.first() {
-            return bad_field(thd, name);
-        }
-        for def in moved.into_iter().chain(given) {
+        for def in given {
+            if let Some(change) = def.change.as_deref() {
+                if def.field.is_none() {
+                    return bad_field(thd, change);
+                }
+                columns.retain(|c| c.field != def.field);
+            }
             let place = match def.after.as_deref() {
                 None => columns.len(),
                 Some("") => 0,
@@ -561,6 +558,9 @@ impl Alter<'_> {
                 },
             };
             columns.insert(place, def);
+        }
+        if let Some((name, _)) = renames.first() {
+            return bad_field(thd, name);
         }
         if let Some((name, _)) = self.alter_info.alter_list.first() {
             return bad_field(thd, name);
