@@ -16,6 +16,7 @@ use crate::sql_data_change::update_generated_write_fields;
 use crate::sql_parse::Command;
 use crate::statement_log;
 use crate::table::{TableName, check_and_convert_db_name, table_name};
+use crate::transaction::commit_dictionary;
 use ::handler::{Table, TableShare};
 use auth::{check_table_access, check_valid_definer, may_access_table};
 use dd::{DictionaryClient, EnumActionTiming, EnumEventType, Trigger};
@@ -387,7 +388,7 @@ fn create(
         create.ordering.as_ref().map(|(f, n)| (*f, &n[..])),
     )?;
     DictionaryClient::update(thd, Arc::new(new));
-    DictionaryClient::commit_modified_objects(thd)?;
+    commit_dictionary(thd)?;
     thd.my_ok(0, 0, b"");
     Ok(())
 }
@@ -502,7 +503,7 @@ fn drop(thd: &mut Thd, if_exists: bool, name: &SpName, closed: &mut Vec<TableLoc
     new.triggers.retain(|t| !same_name(&t.name, name.as_bytes()));
     number_triggers(&mut new.triggers);
     DictionaryClient::update(thd, Arc::new(new));
-    DictionaryClient::commit_modified_objects(thd)?;
+    commit_dictionary(thd)?;
     thd.my_ok(0, 0, b"");
     Ok(())
 }

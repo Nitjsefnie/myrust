@@ -10,7 +10,7 @@ use crate::lock::{lock_fk_tables, lock_table_names};
 use crate::sql_base::{LogTable, TemporaryTable, TemporaryTables, find_temporary_table, log_table};
 use crate::statement_log::{DropQuery, logs_temporary, write_drop, write_drop_at_end};
 use crate::table::{TableName, same_name, table_name};
-use crate::transaction::{commit_log, trans_commit_implicit, trans_commit_stmt};
+use crate::transaction::{commit_dictionary, commit_log, trans_commit_implicit, trans_commit_stmt};
 use binlog::rpl_gtid_state;
 use binlog_event::gtid::GtidSpecification;
 use dd::{AbstractTable, DictionaryClient, Kind, Table, TableHidden};
@@ -68,7 +68,7 @@ pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> 
     thd.push_internal_handler(Box::new(DropTableErrorHandler));
     let dropped = mysql_rm_table_no_locks(thd, &names, how);
     thd.pop_internal_handler();
-    match dropped.and_then(|()| DictionaryClient::commit_modified_objects(thd)) {
+    match dropped.and_then(|()| commit_dictionary(thd)) {
         Ok(()) => thd.my_ok(0, 0, b""),
         Err(reported) => {
             DictionaryClient::rollback_modified_objects(thd);

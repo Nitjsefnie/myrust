@@ -132,11 +132,18 @@ fn ha_commit_trans(thd: &mut Thd, all: bool) -> Result<(), Reported> {
     let result = result.and_then(|()| match logs {
         true => {
             // The log and an engine: the number tells after a crash whether the transaction is in the log.
-            let xid = (is_real_trans && thd.slot::<TransactionCtx>().rw_ha_count(all) > 1).then_some(thd.query_id);
+            let in_engines = thd.slot::<TransactionCtx>().rw_ha_count(all) > 1 || DictionaryClient::is_prepared(thd);
+            let xid = (is_real_trans && in_engines).then_some(thd.query_id);
             if xid.is_some() {
                 ha_prepare_low(thd, all)?;
             }
-            session_log::commit(thd, all, xid, |thd| ha_commit_low(thd, all))
+            session_log::commit(thd, all, xid, |thd| {
+                ha_commit_low(thd, all)?;
+                if is_real_trans {
+                    DictionaryClient::end_prepared(thd, true)?;
+                }
+                Ok(())
+            })
         }
         false => ha_commit_low(thd, all),
     });
@@ -243,6 +250,22 @@ pub fn trans_begin(thd: &mut Thd, flags: u32) -> Result<(), Reported> {
     Ok(())
 }
 
+/// The last change of the dictionary in a statement. What the log gets and what the dictionary has are one after a crash, too.
+pub(crate) fn commit_dictionary(thd: &mut Thd) -> Result<(), Reported> {
+    match session_log::logs(thd) && thd.in_sub_stmt == 0 {
+        true => DictionaryClient::prepare_modified_objects(thd),
+        false => DictionaryClient::commit_modified_objects(thd),
+    }
+}
+
+/// The transaction stays, with what CREATE TABLE ... START TRANSACTION has left in the dictionary.
+fn commit_all(thd: &mut Thd) -> Result<(), Reported> {
+    if DictionaryClient::has_modified_objects(thd) {
+        commit_dictionary(thd)?;
+    }
+    ha_commit_trans(thd, true)
+}
+
 /// The dictionary's changes share the fate of the transaction.
 fn end_modified_objects(thd: &mut Thd, result: Result<(), Reported>) -> Result<(), Reported> {
     if result.is_err() {
@@ -257,7 +280,7 @@ pub fn trans_commit(thd: &mut Thd) -> Result<(), Reported> {
     trans_check_state(thd)?;
     *thd.slot() = TransactionalDdl(None);
     thd.server_status &= !(SERVER_STATUS_IN_TRANS | SERVER_STATUS_IN_TRANS_READONLY);
-    let result = ha_commit_trans(thd, true);
+    let result = commit_all(thd);
     thd.server_status &= !SERVER_STATUS_IN_TRANS;
     leave_transaction(thd);
     end_modified_objects(thd, result)
@@ -269,7 +292,7 @@ pub fn trans_commit_implicit(thd: &mut Thd) -> Result<(), Reported> {
     if thd.in_multi_stmt_transaction_mode() || thd.variables.option_bits & OPTION_TABLE_LOCK != 0 {
         thd.variables.option_bits &= !OPTION_TABLE_LOCK;
         thd.server_status &= !(SERVER_STATUS_IN_TRANS | SERVER_STATUS_IN_TRANS_READONLY);
-        result = ha_commit_trans(thd, true);
+        result = commit_all(thd);
     } else {
         // What a statement without a transaction has written to, when nothing was logged.
         *thd.slot() = KnownEngine::default();

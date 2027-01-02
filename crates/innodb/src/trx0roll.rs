@@ -195,16 +195,25 @@ pub struct stuck_trx_t {
 }
 
 /// Rolls back what a crash interrupted in the dictionary's own tables and in the documents beside the tables: before anybody reads the
-/// dictionary to write it again. The others stay in `found`, since their tables are known only then.
-pub fn trx_rollback_dictionary(found: &mut Vec<trx_t>) -> DbResult<()> {
+/// dictionary to write it again. The others stay in `found`, since their tables are known only then. `is_logged` tells of a prepared one whether the
+/// binary log has it, and nothing of one that a coordinator decides about. Without `rolls_back` only prepared ones end.
+pub fn trx_rollback_dictionary(
+    found: &mut Vec<trx_t>,
+    is_logged: &dyn Fn(&Xid) -> Option<bool>,
+    rolls_back: bool,
+) -> DbResult<()> {
     let mut i = 0;
     while i < found.len() {
         let table = found[i].top_table_id()?;
         let is_dictionary = table.is_some_and(|id| id >= DICT_SDI_TABLE_ID_BASE || dict_sys().get(id).is_some());
-        if is_dictionary && found[i].state() != TRX_STATE_PREPARED {
-            found.remove(i).rollback()?;
-        } else {
-            i += 1;
+        let commits = match found[i].state() == TRX_STATE_PREPARED {
+            true => found[i].xid().and_then(is_logged),
+            false => rolls_back.then_some(false),
+        };
+        match commits.filter(|_| is_dictionary) {
+            Some(true) => found.remove(i).commit()?,
+            Some(false) => found.remove(i).rollback()?,
+            None => i += 1,
         }
     }
     Ok(())

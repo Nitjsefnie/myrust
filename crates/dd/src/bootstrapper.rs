@@ -129,7 +129,7 @@ fn init_dictionary(
     if initialize {
         // `flush_meta_data`
         let changes: Vec<Change> = core.into_iter().map(Change::Store).collect();
-        storage.commit(&changes, 0).map_err(storage_failed)?;
+        storage.commit(&changes, 0, None).map_err(storage_failed)?;
         let mut properties = version_properties();
         properties.set("SYSTEM_TABLES", system_tables(&changes).raw_string());
         dictionary().reload().map_err(storage_failed)?;

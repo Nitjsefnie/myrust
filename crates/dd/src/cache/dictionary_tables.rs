@@ -431,8 +431,19 @@ impl DictionaryTables {
         lock: ExternalLock,
         f: impl FnOnce(&mut OpenTables) -> Result<T, Reported>,
     ) -> Result<T, StorageError> {
+        self.in_transaction(lock, None, f).map(|(value, _)| value)
+    }
+
+    /// With `xid` the transaction is prepared under this number, and not at its end.
+    fn in_transaction<T>(
+        &self,
+        lock: ExternalLock,
+        xid: Option<u64>,
+        f: impl FnOnce(&mut OpenTables) -> Result<T, Reported>,
+    ) -> Result<(T, Option<Prepared>), StorageError> {
         let thread_id = error_log::thread_id();
-        let mut thd = Thd::from_shared(Arc::new(ThdShared::new_system(thread_id)));
+        let mut thd = Box::new(Thd::from_shared(Arc::new(ThdShared::new_system(thread_id))));
+        thd.query_id = xid.unwrap_or(thd.query_id);
         thd.system_thread = ThreadType::Background;
         thd.variables.option_bits |= OPTION_NOT_AUTOCOMMIT;
         thd.variables.sql_mode = 0;
@@ -448,9 +459,16 @@ impl DictionaryTables {
             open: &open,
         };
         let result = f(&mut tables);
-        let result = tables.end(result).map_err(|_| ());
-        ha_close_connection(&mut thd);
-        result.map_err(|()| StorageError::Tables(thd.raised()))
+        match tables.end(result, xid.is_some()) {
+            Ok(value) if xid.is_some() => Ok((value, Some(Prepared(thd)))),
+            result => {
+                let result = result.map_err(|_| ());
+                ha_close_connection(&mut thd);
+                result
+                    .map(|value| (value, None))
+                    .map_err(|()| StorageError::Tables(thd.raised()))
+            }
+        }
     }
 
     /// `DD_properties`: the one row, which every version can read
@@ -655,7 +673,7 @@ impl StorageAdapter for Arc<DictionaryTables> {
         })
     }
 
-    fn commit(&self, changes: &[Change], of: u32) -> Result<(), StorageError> {
+    fn commit(&self, changes: &[Change], of: u32, xid: Option<u64>) -> Result<Option<Prepared>, StorageError> {
         if let Some(core) = &mut *self.core.lock() {
             for change in changes {
                 let target = change.target();
@@ -668,12 +686,12 @@ impl StorageAdapter for Arc<DictionaryTables> {
                 }
                 self.note(change);
             }
-            return Ok(());
+            return Ok(None);
         }
         // The text of a table names its tablespace, which may come with it.
         let is_space = |c: &&Change| matches!(c, Change::Store(Object::Tablespace(_)));
         changes.iter().filter(is_space).for_each(|c| self.note(c));
-        self.with_tables(ExternalLock::Write, |o| {
+        let ((), prepared) = self.in_transaction(ExternalLock::Write, xid, |o| {
             for change in changes {
                 let (kind, id) = change.target();
                 // `update` changes the rows, here they go and come: only an object that is dropped is asked for as such.
@@ -706,6 +724,10 @@ impl StorageAdapter for Arc<DictionaryTables> {
             engine.map_err(|e| o.thd.my_error(errors::ER_GET_ERRNO, &[e.0.into(), (&e.text()).into()]))
         })?;
         changes.iter().for_each(|c| self.note(c));
-        Ok(())
+        Ok(prepared)
+    }
+
+    fn forget(&self, kind: Kind, id: ObjectId) {
+        self.note(&Change::Drop(kind, id));
     }
 }

@@ -446,7 +446,7 @@ pub fn create_or_alter_event(
     };
     data.set_attributes(thd, &mut event, false);
     DictionaryClient::store(thd, Arc::new(event.clone()))?;
-    DictionaryClient::commit_modified_objects(thd)?;
+    transaction::commit_dictionary(thd)?;
     if GLOBAL.event_scheduler.get() != EVENTS_DISABLED {
         EVENT_QUEUE.create_event(thd, EventQueueElement::new(&event));
     }
@@ -514,7 +514,7 @@ fn alter_event(
     }
     data.set_attributes(thd, &mut event, true);
     DictionaryClient::update(thd, Arc::new(event.clone()));
-    DictionaryClient::commit_modified_objects(thd)?;
+    transaction::commit_dictionary(thd)?;
     if GLOBAL.event_scheduler.get() != EVENTS_DISABLED {
         EVENT_QUEUE.update_event(thd, db, name, EventQueueElement::new(&event));
     }
@@ -537,7 +537,7 @@ fn drop_named_event(thd: &mut Thd, db: &str, name: &str, if_exists: bool) -> Res
     match DictionaryClient::acquire_event(thd, db, name)? {
         Some(event) => {
             DictionaryClient::drop(thd, Kind::Event, event.id);
-            DictionaryClient::commit_modified_objects(thd)?;
+            transaction::commit_dictionary(thd)?;
         }
         None if if_exists => {
             thd.push_warning(Severity::Note, ER_SP_DOES_NOT_EXIST, &["Event".into(), name.into()]);
@@ -576,7 +576,7 @@ pub fn drop_ended_event(thd: &mut Thd, db: &str, name: &str, has_xid: bool) -> R
     };
     let result = drop_named_event(thd, db, name, false).and_then(|()| {
         session_log::add_to_accessed_dbs(thd, db.as_bytes());
-        session_log::write_ddl(thd, &query, &event, 0)
+        statement_log::write_event(thd, &query, &event, 0)
     });
     let result = transaction::statement_ends(thd, result);
     let result = transaction::after_statement(thd, true, result);

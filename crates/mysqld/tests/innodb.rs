@@ -485,12 +485,25 @@ fn rows_and_log_agree_after_a_kill() {
     let socket = server.base.join("s");
     let create = "CREATE TABLE mysql.t (id INT AUTO_INCREMENT PRIMARY KEY, a INT)";
     assert!(Client::connect(&socket, "root").run(create).starts_with("OK"));
-    for _ in 0..2 {
+    for round in 0..3 {
         let inserts = |_| {
             let mut client = Client::connect(&socket, "root");
             std::thread::spawn(move || while client.run("INSERT INTO mysql.t (a) VALUES (1), (2)").starts_with("OK") {})
         };
-        let sessions: Vec<_> = (0..3).map(inserts).collect();
+        let mut sessions: Vec<_> = (0..3).map(inserts).collect();
+        // Each of these changes the dictionary.
+        let mut client = Client::connect(&socket, "root");
+        sessions.push(std::thread::spawn(move || {
+            let all_done = |i| {
+                let statements = [
+                    format!("CREATE TABLE mysql.d{round}_{i} (a INT)"),
+                    format!("CREATE PROCEDURE mysql.p{round}_{i}() SELECT 1"),
+                    format!("DROP PROCEDURE mysql.p{round}_{i}"),
+                ];
+                statements.iter().all(|sql| client.run(sql).starts_with("OK"))
+            };
+            (0..).all(all_done);
+        }));
         let mut own = Client::connect(&socket, "root");
         for _ in 0..6 {
             std::thread::sleep(Duration::from_millis(100));
@@ -508,16 +521,19 @@ fn rows_and_log_agree_after_a_kill() {
         server.child = Some(server.command().spawn().unwrap());
         let mut client = Client::connect(&socket, "root");
         let logs = client.run("SHOW BINARY LOGS");
-        let logged: usize = logs
-            .split("('")
-            .skip(1)
-            .map(|log| {
-                let events = client.run(&format!("SHOW BINLOG EVENTS IN '{}'", log.split('\'').next().unwrap()));
-                2 * events.matches("'Write_rows'").count()
-            })
-            .sum();
+        let events: String = (logs.split("('").skip(1))
+            .map(|log| client.run(&format!("SHOW BINLOG EVENTS IN '{}'", log.split('\'').next().unwrap())))
+            .collect();
+        let logged = 2 * events.matches("'Write_rows'").count();
         assert!(logged > 0);
         assert_eq!(client.run("SELECT COUNT(*) FROM mysql.t"), format!("('{logged}')"));
+        let count = |text: &str| events.matches(text).count();
+        let made = count("CREATE TABLE mysql.d");
+        let tables = "SELECT COUNT(*) FROM information_schema.tables WHERE table_name LIKE 'd_\\_%'";
+        assert_eq!(client.run(tables), format!("('{made}')"));
+        let kept = count(" PROCEDURE `mysql`.`p") - count("DROP PROCEDURE mysql.p");
+        let routines = "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = 'mysql'";
+        assert_eq!(client.run(routines), format!("('{kept}')"));
         let executed = client.run("SELECT @@GLOBAL.gtid_executed");
         assert!(
             executed.contains(":1-") && executed.matches(':').count() == 1,

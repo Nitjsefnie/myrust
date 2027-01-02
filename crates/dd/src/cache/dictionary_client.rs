@@ -20,6 +20,15 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct DictionaryClient {
     uncommitted: Vec<Change>,
+    prepared: Option<PreparedChanges>,
+}
+
+/// What `prepare_modified_objects` has left to be committed
+struct PreparedChanges {
+    transaction: Prepared,
+    objects: Vec<(Kind, ObjectId)>,
+    /// None of them was there before.
+    all_new: bool,
 }
 
 impl Slot for DictionaryClient {}
@@ -219,17 +228,60 @@ impl DictionaryClient {
     /// `commit_modified_objects`, and in MySQL's place of it the commit of the dictionary's tables: from now on all
     /// sessions see the changes, and they outlast a crash.
     pub fn commit_modified_objects(thd: &mut Thd) -> Result<(), Reported> {
-        let changes = std::mem::take(&mut thd.slot::<DictionaryClient>().uncommitted);
-        if !changes.is_empty() {
-            let of = thd.shared.thread_id;
-            dictionary().commit(changes, of).map_err(|e| report(thd, e))?;
-        }
+        Self::end_prepared(thd, true)?;
+        Self::store_modified_objects(thd, None)?;
         ha_post_ddl(thd, true);
         Ok(())
     }
 
+    /// As `commit_modified_objects`, for a statement that the binary log gets with its `query_id` as xid: after a crash the changes are there if the
+    /// log has it. The commit is that of the log, `end_prepared`, or the end of the statement.
+    pub fn prepare_modified_objects(thd: &mut Thd) -> Result<(), Reported> {
+        Self::end_prepared(thd, true)?;
+        let xid = thd.query_id;
+        Self::store_modified_objects(thd, Some(xid))?;
+        if !Self::is_prepared(thd) {
+            ha_post_ddl(thd, true);
+        }
+        Ok(())
+    }
+
+    fn store_modified_objects(thd: &mut Thd, xid: Option<u64>) -> Result<(), Reported> {
+        let changes = std::mem::take(&mut thd.slot::<DictionaryClient>().uncommitted);
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let of = thd.shared.thread_id;
+        let objects = changes.iter().map(Change::target).collect();
+        let all_new = changes.iter().all(|c| dictionary().is_new(c));
+        let prepared = dictionary().commit(changes, of, xid).map_err(|e| report(thd, e))?;
+        thd.slot::<DictionaryClient>().prepared = prepared.map(|transaction| PreparedChanges {
+            transaction,
+            objects,
+            all_new,
+        });
+        Ok(())
+    }
+
+    pub fn is_prepared(thd: &mut Thd) -> bool {
+        thd.slot::<DictionaryClient>().prepared.is_some()
+    }
+
+    /// The end of what `prepare_modified_objects` has begun, if there is something
+    pub fn end_prepared(thd: &mut Thd, commits: bool) -> Result<(), Reported> {
+        let Some(prepared) = thd.slot::<DictionaryClient>().prepared.take() else {
+            return Ok(());
+        };
+        let commits = commits || !prepared.all_new;
+        let ended = prepared.transaction.end(commits);
+        dictionary().end_prepared(&prepared.objects, commits);
+        ha_post_ddl(thd, commits);
+        ended.map_err(|e| report(thd, e))
+    }
+
     /// `rollback_modified_objects`
     pub fn rollback_modified_objects(thd: &mut Thd) {
+        let _ = Self::end_prepared(thd, false);
         thd.slot::<DictionaryClient>().uncommitted.clear();
         ha_post_ddl(thd, false);
     }

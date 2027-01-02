@@ -13,6 +13,7 @@ use crate::sql_show::store_create_info;
 use crate::table::TableName;
 use crate::transaction::commit_log;
 use binlog::session_log::{self, DdlEvent};
+use dd::DictionaryClient;
 use errors::ER_TEMP_TABLE_PREVENTS_SWITCH_SESSION_BINLOG_FORMAT;
 use handler::{HTON_SUPPORTS_ATOMIC_DDL, MdlType, Table};
 use item::{Items, Printer};
@@ -129,7 +130,7 @@ pub fn write_drop(thd: &mut Thd, how: DropQuery, tables: &[&TableName]) -> Resul
         suppress_use: how.no_db,
         ..event
     };
-    session_log::write_ddl(thd, &query, &event, 0)
+    write_event(thd, &query, &event, 0)
 }
 
 /// `close_temporary_tables`: the session ends, and a replica has to drop what it made.
@@ -144,7 +145,7 @@ pub fn write_drop_at_end(thd: &mut Thd, db: &str, tables: &[String]) {
         thread_specific: true,
         ..DdlEvent::default()
     };
-    if session_log::write_ddl(thd, &query, &event, 0).is_err() || commit_log(thd).is_err() {
+    if write_event(thd, &query, &event, 0).is_err() || commit_log(thd).is_err() {
         error_log::log_err!(
             error_log::ERROR_LEVEL,
             errors::ER_BINLOG_FAILED_TO_WRITE_DROP_FOR_TEMP_TABLES
@@ -191,7 +192,7 @@ pub fn write_create_select(thd: &mut Thd, table: &mut Table, create_info: &Creat
         require_primary_key: true,
         ..DdlEvent::default()
     };
-    session_log::write_ddl(thd, &text, &event, 0)
+    write_event(thd, &text, &event, 0)
 }
 
 /// The new table is told as it has become, with what the client has not named.
@@ -403,7 +404,16 @@ pub fn write(thd: &mut Thd, plan: Option<Plan>) -> Result<(), Reported> {
             ..event
         };
     }
-    session_log::write_ddl(thd, &query, &plan.event, 0)
+    write_event(thd, &query, &plan.event, 0)
+}
+
+/// An event without an xid tells no recovery what to do with the dictionary, whose change is then committed first, as MySQL does for an engine without
+/// atomic DDL.
+pub fn write_event(thd: &mut Thd, query: &[u8], event: &DdlEvent, error_code: u16) -> Result<(), Reported> {
+    if !event.atomic {
+        DictionaryClient::end_prepared(thd, true)?;
+    }
+    session_log::write_ddl(thd, query, event, error_code)
 }
 
 /// SET PASSWORD has done its work.
@@ -419,7 +429,7 @@ pub fn write_set_password(thd: &mut Thd, id: &AuthId, retain: bool) -> Result<()
         atomic: true,
         ..DdlEvent::default()
     };
-    text.map_or(Ok(()), |text| session_log::write_ddl(thd, &text, &event, 0))
+    text.map_or(Ok(()), |text| write_event(thd, &text, &event, 0))
 }
 
 /// The warnings that come with the text of a statement, before the line that counts them is made

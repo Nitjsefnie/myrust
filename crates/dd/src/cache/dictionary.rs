@@ -35,6 +35,8 @@ pub struct Dictionary {
     /// Counts the uses, so that the object not used for the longest time goes first.
     clock: AtomicU64,
     next_id: [AtomicU64; Kind::ALL.len()],
+    /// What transactions that are not yet committed have stored
+    prepared: Mutex<Vec<Object>>,
 }
 
 static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
@@ -105,6 +107,7 @@ impl Dictionary {
             cached: Kind::ALL.map(cached),
             clock: AtomicU64::new(0),
             next_id: Kind::ALL.map(|_| AtomicU64::new(1)),
+            prepared: Mutex::default(),
         };
         for (kind, entry) in entries {
             dictionary.next_id(kind).fetch_max(entry.id + 1, Relaxed);
@@ -153,7 +156,13 @@ impl Dictionary {
             *used = now;
             return Ok(Some(object.clone()));
         }
-        let object = self.storage.read(kind, id)?;
+        let prepared = self.prepared.lock();
+        let found = prepared.iter().find(|o| (o.kind(), o.id()) == (kind, id)).cloned();
+        drop(prepared);
+        let object = match found {
+            Some(object) => object,
+            None => self.storage.read(kind, id)?,
+        };
         self.keep(&object);
         Ok(Some(object))
     }
@@ -193,9 +202,15 @@ impl Dictionary {
         self.storage.is_user_definer(&format!("{user}@{host}"))
     }
 
-    /// Stores the changes of a session, then shows them to all.
-    pub(crate) fn commit(&self, changes: Vec<Change>, of: u32) -> Result<(), StorageError> {
-        self.storage.commit(&changes, of)?;
+    /// Stores the changes of a session, then shows them to all. What is only prepared then is hidden by the locks on the names, and its reader
+    /// must not ask the tables.
+    pub(crate) fn commit(
+        &self,
+        changes: Vec<Change>,
+        of: u32,
+        xid: Option<u64>,
+    ) -> Result<Option<Prepared>, StorageError> {
+        let prepared = self.storage.commit(&changes, of, xid)?;
         let mut names = self.names.write();
         VERSION.fetch_add(1, Relaxed);
         for change in changes {
@@ -211,9 +226,31 @@ impl Dictionary {
                 }
                 names.insert(kind, Entry::of(&object));
                 self.keep(&object);
+                if prepared.is_some() {
+                    self.prepared.lock().push(object);
+                }
             }
         }
-        Ok(())
+        Ok(prepared)
+    }
+
+    /// The transaction that these objects were prepared in has ended.
+    pub(crate) fn end_prepared(&self, objects: &[(Kind, ObjectId)], committed: bool) {
+        if !committed {
+            let mut names = self.names.write();
+            VERSION.fetch_add(1, Relaxed);
+            for &(kind, id) in objects {
+                names.remove(kind, id);
+                self.cached[Self::place(kind)].lock().objects.remove(&id);
+                self.storage.forget(kind, id);
+            }
+        }
+        self.prepared.lock().retain(|o| !objects.contains(&(o.kind(), o.id())));
+    }
+
+    /// `false`: a change of an object that was there before, which cannot be taken back here.
+    pub(crate) fn is_new(&self, change: &Change) -> bool {
+        matches!(change, Change::Store(_)) && !self.names.read().entries.contains_key(&change.target())
     }
 
     /// `Shared_dictionary_cache::reset`: forgets what can be read again.

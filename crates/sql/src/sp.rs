@@ -15,6 +15,7 @@ use crate::sql_table::prepare_sp_create_field;
 use crate::statement_log;
 use crate::table::{TableName, check_and_convert_db_name};
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
+use crate::transaction::commit_dictionary;
 use ::handler::{CreateField, Field, Record, TransactionCtx, leave_savepoint_level};
 use auth::{
     CheckDb, RoutineType, acl_read, can_operate_with, check_access, check_routine_access, check_valid_definer,
@@ -664,10 +665,7 @@ pub(crate) fn store_routine(
     let name = routine.name.clone();
     routine.external_language.make_ascii_uppercase();
     let stored = DictionaryClient::store(thd, Arc::new(routine));
-    if stored
-        .and_then(|_| DictionaryClient::commit_modified_objects(thd))
-        .is_err()
-    {
+    if stored.and_then(|_| commit_dictionary(thd)).is_err() {
         return Err(thd.my_error(ER_SP_STORE_FAILED, &[type_name(type_).into(), (&name).into()]));
     }
     sp_cache_invalidate();
@@ -793,7 +791,7 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
             .set("libraries", imported_libraries_to_json(thd, imports)?),
     }
     DictionaryClient::update(thd, Arc::new(routine));
-    if DictionaryClient::commit_modified_objects(thd).is_err() {
+    if commit_dictionary(thd).is_err() {
         return Err(thd.my_error(ER_SP_CANT_ALTER, &[what.into(), (&qname).into()]));
     }
     sp_cache_invalidate();
@@ -850,7 +848,7 @@ pub fn drop_routine(thd: &mut Thd, type_: EnumSpType, if_exists: bool, name: &Sp
     check_operates_with(thd, &routine.definer_user, &routine.definer_host)?;
     DictionaryClient::drop(thd, Kind::Routine, routine.id);
     let revokes = GLOBAL.automatic_sp_privileges.get() && !thd.security_ctx.skip_grants;
-    if let Err(reported) = DictionaryClient::commit_modified_objects(thd) {
+    if let Err(reported) = commit_dictionary(thd) {
         // The REVOKE of the statement sees its error, and fails.
         if revokes {
             thd.push_warning(Severity::Warning, ER_PROC_AUTO_REVOKE_FAIL, &[]);

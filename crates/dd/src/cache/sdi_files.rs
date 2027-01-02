@@ -249,7 +249,7 @@ impl StorageAdapter for SdiFiles {
         self.read_file(&self.path(name, id), name, id)
     }
 
-    fn commit(&self, changes: &[Change], _of: u32) -> Result<(), StorageError> {
+    fn commit(&self, changes: &[Change], _of: u32, _xid: Option<u64>) -> Result<Option<Prepared>, StorageError> {
         for change in changes {
             match change {
                 Change::Store(Object::Tablespace(t)) => {
@@ -287,6 +287,6 @@ impl StorageAdapter for SdiFiles {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 }

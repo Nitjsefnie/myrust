@@ -1258,9 +1258,11 @@ impl Handlerton for InnobaseHton {
     }
 
     fn recover_dictionary(&self) -> HaResult<()> {
+        let is_logged =
+            |xid: &Xid| server_xid_number(xid).map(|n| COMMITTED_XIDS.get().is_some_and(|all| all.contains(&n)));
         let mut srv = self.srv.lock();
         srv.as_mut()
-            .map_or(Ok(()), srv_t::rollback_dictionary)
+            .map_or(Ok(()), |srv| srv.rollback_dictionary(&is_logged))
             .map_err(convert_error)
     }
 

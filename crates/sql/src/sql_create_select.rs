@@ -19,6 +19,7 @@ use crate::sql_table::{self, DropTables, mysql_create_table};
 use crate::statement_log;
 use crate::table::TableName;
 use crate::thread_tables::{close_thread_tables, lock_tables, open_tables};
+use crate::transaction::commit_dictionary;
 use crate::value_generator::StatementItems;
 use dd::DictionaryClient;
 use errors::*;
@@ -162,7 +163,12 @@ impl CreateSelect<'_> {
             true => crate::lock::upgrade_fk_parents(thd, &sql_table::new_parents(self.alter_info)),
             false => Ok(()),
         });
-        let done = done.and_then(|()| DictionaryClient::commit_modified_objects(thd));
+        // The log has the statement already: with an xid only for an engine that can take the table back.
+        let is_atomic = self.create_info.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL != 0;
+        let done = done.and_then(|()| match is_atomic {
+            true => commit_dictionary(thd),
+            false => DictionaryClient::commit_modified_objects(thd),
+        });
         if done.is_err() && created {
             self.drop_table(thd);
         }

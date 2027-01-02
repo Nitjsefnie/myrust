@@ -35,6 +35,7 @@ use crate::trx0roll::*;
 use crate::trx0rseg::*;
 use crate::trx0sys::*;
 use crate::trx0trx::*;
+use crate::trx0undo::Xid;
 use crate::undo::*;
 use crate::univ::*;
 use crate::ut0mem::*;
@@ -340,11 +341,12 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
 
 impl srv_t {
     /// What a crash interrupted in the dictionary, once `dict_sys` has its tables
-    pub fn rollback_dictionary(&mut self) -> DbResult<()> {
-        if srv_read_only_mode() || srv_force_recovery() >= SRV_FORCE_NO_TRX_UNDO {
+    pub fn rollback_dictionary(&mut self, is_logged: &dyn Fn(&Xid) -> Option<bool>) -> DbResult<()> {
+        if srv_read_only_mode() {
             return Ok(());
         }
-        trx_rollback_dictionary(&mut self.recovered)
+        let rolls_back = srv_force_recovery() < SRV_FORCE_NO_TRX_UNDO;
+        trx_rollback_dictionary(&mut self.recovered, is_logged, rolls_back)
     }
 
     /// Rolls back what a crash interrupted, and begins to purge. Before it `dict_sys` has to be able to find tables. Returns

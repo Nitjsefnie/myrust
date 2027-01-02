@@ -470,10 +470,13 @@ impl OpenTables<'_> {
         result
     }
 
-    /// Commits or, after an error, rolls back, and closes the tables.
-    pub fn end<T>(mut self, result: Result<T, Reported>) -> Result<T, Reported> {
+    /// Commits or, after an error, rolls back, and closes the tables. With `prepares` the transaction is to be committed later.
+    pub fn end<T>(mut self, result: Result<T, Reported>, prepares: bool) -> Result<T, Reported> {
         let ended = match &result {
-            Ok(_) => ha_commit_low(self.thd, false).and_then(|()| ha_commit_low(self.thd, true)),
+            Ok(_) => ha_commit_low(self.thd, false).and_then(|()| match prepares {
+                true => ha_prepare_low(self.thd, true),
+                false => ha_commit_low(self.thd, true),
+            }),
             Err(_) => ha_rollback_low(self.thd, false).and_then(|()| ha_rollback_low(self.thd, true)),
         };
         for table in self.tables.iter_mut().flatten() {

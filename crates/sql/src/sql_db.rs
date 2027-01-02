@@ -8,6 +8,7 @@ use crate::mdl::MdlDuration;
 use crate::sql_table::{DropTables, build_table_filename, mysql_rm_table_no_locks};
 use crate::statement_log;
 use crate::table::{TableName, check_and_convert_db_name, lower_case, same_name};
+use crate::transaction::commit_dictionary;
 use ::auth::CheckDb;
 use auth::{acl_read, check_grant_db};
 use dd::bootstrapper::{INFORMATION_SCHEMA_NAME, is_dd_schema_name};
@@ -127,7 +128,7 @@ pub fn create_database(
         return Err(io_error(thd, ER_SCHEMA_DIR_CREATE_FAILED, &db, &e));
     }
     let charset = set_db_default_charset(thd, options);
-    let stored = create_schema(thd, &db, charset, encrypt).and_then(|_| DictionaryClient::commit_modified_objects(thd));
+    let stored = create_schema(thd, &db, charset, encrypt).and_then(|_| commit_dictionary(thd));
     if let Err(reported) = stored {
         DictionaryClient::rollback_modified_objects(thd);
         rm_dir(thd, path);
@@ -192,7 +193,7 @@ pub fn alter_database(thd: &mut Thd, name: Option<&LexString>, options: &Databas
         schema.set_read_only(read_only);
     }
     DictionaryClient::update(thd, Arc::new(schema));
-    DictionaryClient::commit_modified_objects(thd)?;
+    commit_dictionary(thd)?;
     let is_current = thd
         .db()
         .is_some_and(|current| same_name(&String::from_utf8_lossy(current), &db));

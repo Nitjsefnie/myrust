@@ -210,7 +210,7 @@ pub(crate) fn definition_of(
 
 /// What ends every statement of DDL: the commit and the answer, or the way back.
 pub(crate) fn end_statement(thd: &mut Thd, done: Result<(), Reported>) -> Result<(), Reported> {
-    match done.and_then(|()| DictionaryClient::commit_modified_objects(thd)) {
+    match done.and_then(|()| transaction::commit_dictionary(thd)) {
         Ok(()) => {
             thd.my_ok(0, 0, b"");
             Ok(())
