@@ -21,7 +21,7 @@ use crate::log0log::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
-use crate::page0zip::zip_ref;
+use crate::page0zip::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
 use crate::univ::*;
@@ -442,12 +442,28 @@ impl mtr_t {
         }
     }
 
+    #[cfg(debug_assertions)]
+    fn validate_zip(&self) {
+        let pages = self.memo.iter().filter(|s| is_modified(s));
+        for s in pages.filter(|_| !std::thread::panicking()) {
+            if let Page { guard, .. } = s
+                && let Some(zip) = guard.zip()
+                && fil_page_index_page_check(guard.data())
+                && let Err(what) = page_zip_validate(&zip.lock(), guard.data())
+            {
+                panic!("the compressed form of {}: {what}", guard.id());
+            }
+        }
+    }
+
     /// `mtr_t::commit`
     pub fn commit(&mut self) {
         if !self.active {
             return;
         }
         self.active = false;
+        #[cfg(debug_assertions)]
+        self.validate_zip();
         self.log.zip = None;
         if self.log.is_empty() {
             debug_assert!(

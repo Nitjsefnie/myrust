@@ -72,6 +72,10 @@ pub fn create_space(id: space_id_t, path: &str) -> Arc<fil_space_t> {
         false,
         false,
     );
+    create_space_of(id, path, flags)
+}
+
+pub fn create_space_of(id: space_id_t, path: &str, flags: u32) -> Arc<fil_space_t> {
     let name = fil_path_to_space_name(path);
     let typ = FIL_TYPE_TABLESPACE;
     let space = fil_create_tablespace(id, &name, path, flags, FIL_IBD_FILE_INITIAL_SIZE, typ).unwrap();

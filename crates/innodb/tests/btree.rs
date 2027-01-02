@@ -6,10 +6,12 @@ mod common;
 use std::sync::Arc;
 
 use common::engine::*;
+use common::rows::DYNAMIC;
 use common::tree::*;
 use innodb::btr0btr::*;
 use innodb::btr0cur::*;
 use innodb::btr0pcur::*;
+use innodb::dict0crea::dict_tf_to_fsp_flags;
 use innodb::dict0mem::*;
 use innodb::fil0fil::*;
 use innodb::fsp0fsp::*;
@@ -79,22 +81,35 @@ fn walk_backwards(index: &Arc<dict_index_t>, n: usize) {
 
 #[test]
 fn trees() {
+    // REDUNDANT, COMPACT, DYNAMIC
+    rounds("btree", &[0, DICT_TF_COMPACT, DYNAMIC]);
+}
+
+/// Pages of each size that a compressed table can have
+#[test]
+fn compressed_trees() {
+    let formats: Vec<u32> = (1..=5).map(|ssize| DYNAMIC | ssize << DICT_TF_POS_ZIP_SSIZE).collect();
+    rounds("btree_zip", &formats);
+}
+
+fn rounds(name: &str, formats: &[u32]) {
     let dir = TestDir::new(
-        "btree",
+        name,
         std::env::var("INNODB_TEST_PAGE_SIZE").map_or(4096, |v| v.parse().unwrap()),
     );
     let seed = std::env::var("INNODB_TEST_SEED").map_or(0, |v| v.parse().unwrap());
-    // REDUNDANT, COMPACT, DYNAMIC
-    for (round, flags) in [0, DICT_TF_COMPACT, DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS]
-        .into_iter()
-        .enumerate()
-    {
+    let fits = |flags: &u32| 512 << (flags >> DICT_TF_POS_ZIP_SSIZE & 15) <= srv_page_size();
+    for (round, flags) in formats.iter().copied().filter(fits).enumerate() {
         let srv = dir.start();
-        create_space(SPACE, "./t/btree.ibd");
+        create_space_of(SPACE, "./t/btree.ibd", dict_tf_to_fsp_flags(flags));
         let mut mtr = mtr_t::start();
         let comp = flags & DICT_TF_COMPACT != 0;
-        let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, comp, None).unwrap();
-        let sec = btr_create(&mut mtr, 0, SPACE, 12, comp, None).unwrap();
+        let def = table(flags, FIL_NULL, FIL_NULL);
+        let mut root = |typ, n: usize| {
+            let index = &def.indexes[n];
+            btr_create(&mut mtr, typ, SPACE, index.id, comp, Some(index)).unwrap()
+        };
+        let (root, sec) = (root(DICT_CLUSTERED | DICT_UNIQUE, 0), root(0, 1));
         drop(mtr);
         let t = table(flags, root, sec);
         let mut models: Vec<Model> = vec![Model::new(); 4];

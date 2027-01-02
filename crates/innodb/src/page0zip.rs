@@ -238,8 +238,9 @@ fn push_number(buf: &mut Vec<u8>, val: usize) {
 }
 
 /// `page_zip_fields_encode`: what finding the fields of a record needs of the index. Fields of fixed length without NULL that
-/// stand together are one. `trx_id_pos`: of a clustered leaf
-fn page_zip_fields_encode(n: usize, index: &dict_index_t, trx_id_pos: Option<usize>) -> Vec<u8> {
+/// stand together are one. `trx_id_pos`: of a clustered leaf. At the end stands its number, 0 for another leaf, and for other pages how
+/// many fields can be NULL.
+fn page_zip_fields_encode(n: usize, index: &dict_index_t, is_leaf: bool, trx_id_pos: Option<usize>) -> Vec<u8> {
     let mut buf = Vec::with_capacity(2 * (n + 1));
     let (mut col, mut trx_id_col, mut fixed_sum) = (0, 0, 0);
     for i in 0..n {
@@ -278,11 +279,7 @@ fn page_zip_fields_encode(n: usize, index: &dict_index_t, trx_id_pos: Option<usi
     if fixed_sum != 0 {
         push_number(&mut buf, fixed_sum << 1 | 1);
     }
-    let last = if trx_id_pos.is_some() {
-        trx_id_col
-    } else {
-        index.n_nullable
-    };
+    let last = if is_leaf { trx_id_col } else { index.n_nullable };
     if last >= 128 {
         buf.push((0x80 | last >> 8) as u8);
     }
@@ -443,7 +440,7 @@ fn page_zip_compress_low(zip: &mut page_zip_des_t, page: &[u8], index: &dict_ind
         }
     }
     input.extend_from_slice(&page[at..heap_top]);
-    let fields = page_zip_fields_encode(n_fields, index, trx_id_col);
+    let fields = page_zip_fields_encode(n_fields, index, is_leaf, trx_id_col);
     let room = externs - n_blobs * EXTERN - PAGE_DATA - 1;
     let Some(stream) = deflate(&fields, &input, level, room) else {
         return false;
@@ -878,6 +875,54 @@ fn page_zip_decompress_low(zip: &mut page_zip_des_t, page: &mut [u8], all: bool)
     }
     let is_first = !is_leaf && mach_read_from_4(page, FIL_PAGE_PREV) == FIL_NULL;
     page_zip_set_extra_bytes(zip, page, n_dense, if is_first { REC_INFO_MIN_REC_FLAG } else { 0 })
+}
+
+/// `page_zip_validate`: whether the compressed page says what the page does; what does not fit if not. For debug builds.
+pub fn page_zip_validate(zip: &page_zip_des_t, page: &[u8]) -> Result<(), String> {
+    let same = |of: std::ops::Range<usize>| zip.data[of.clone()] == page[of];
+    if !(same(FIL_PAGE_PREV..FIL_PAGE_LSN) && same(FIL_PAGE_TYPE..FIL_PAGE_TYPE + 2) && same(FIL_PAGE_DATA..PAGE_DATA))
+    {
+        return Err("the header differs".into());
+    }
+    let (mut temp_zip, mut temp) = (zip.clone(), vec![0; page.len()]);
+    if page_zip_decompress_low(&mut temp_zip, &mut temp, true).is_none() {
+        return Err("it cannot be decompressed".into());
+    }
+    let state = |zip: &page_zip_des_t| (zip.m_end, zip.n_blobs, zip.m_nonempty);
+    if state(zip) != state(&temp_zip) {
+        return Err(format!("it ends with {:?}, not {:?}", state(zip), state(&temp_zip)));
+    }
+    if page[PAGE_HEADER..page.len() - FIL_PAGE_DATA_END] == temp[PAGE_HEADER..page.len() - FIL_PAGE_DATA_END] {
+        return Ok(());
+    }
+    let mut out = Vec::new();
+    let fields = inflate(&zip.data[PAGE_DATA..zip.size() - 1], &mut out);
+    let is_spatial = fil_page_get_type(page) == FIL_PAGE_RTREE;
+    let index = fields.and_then(|(n, _)| page_zip_fields_decode(&out[..n], page_is_leaf(page), is_spatial));
+    let (index, _) = index.ok_or("its fields cannot be read")?;
+    let next = |p: &[u8], rec: usize| Some(rec_get_next_offs(p, rec, true)).filter(|n| *n != 0);
+    let free = |p: &[u8]| Some(page_header_get_field(p, PAGE_FREE)).filter(|n| *n != 0);
+    let list = |p: &[u8], first: Option<usize>| std::iter::successors(first, |r| next(p, *r)).collect::<Vec<_>>();
+    if list(page, free(page)) != list(&temp, free(&temp)) {
+        return Err("the free list differs".into());
+    }
+    let recs = list(page, Some(PAGE_NEW_INFIMUM));
+    if recs != list(&temp, Some(PAGE_NEW_INFIMUM)) {
+        return Err("the list of records differs".into());
+    }
+    let mut offsets = Offsets::new();
+    for (n, rec) in recs.into_iter().enumerate().filter(|(_, r)| *r > PAGE_NEW_SUPREMUM) {
+        rec_get_offsets(page, rec, &index, &mut offsets, ULINT_UNDEFINED);
+        let all = rec - offsets.extra_size()..rec + offsets.data_size();
+        // `REC_INFO_MIN_REC_FLAG` of the first record is made up, which an R-tree does not have.
+        if n == 1 && is_spatial {
+            temp[rec - REC_N_NEW_EXTRA_BYTES] = page[rec - REC_N_NEW_EXTRA_BYTES];
+        }
+        if page[all.clone()] != temp[all] {
+            return Err(format!("record {rec} differs"));
+        }
+    }
+    Ok(())
 }
 
 /// `page_zip_get_n_prev_extern`: external values of the records that stand before this one in the heap

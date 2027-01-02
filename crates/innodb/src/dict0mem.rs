@@ -633,9 +633,10 @@ impl dict_index_t {
         self.get_col_pos(self.table.sys_col_no(typ), false, false)
     }
 
-    /// Place of `DB_TRX_ID`, and behind it `DB_ROLL_PTR`, in a clustered index
+    /// Place of `DB_TRX_ID`, and behind it `DB_ROLL_PTR`, in a clustered index. The index of a redo record has no system columns to
+    /// find, but they stand behind the key there too.
     pub fn trx_id_pos(&self) -> usize {
-        self.get_sys_col_pos(DATA_TRX_ID).expect("a clustered index has it")
+        self.get_sys_col_pos(DATA_TRX_ID).unwrap_or(self.n_uniq)
     }
 }
 

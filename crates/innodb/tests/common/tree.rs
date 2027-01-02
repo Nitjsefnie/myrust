@@ -165,7 +165,7 @@ pub fn update(index: &dict_index_t, k: &[u8], a: u32, len: usize) {
         if !tree {
             return match btr_cur_optimistic_update(mtr, FLAGS, index, c, &mut offsets, &mut u, 0, None, 9) {
                 Ok(()) => Ok(Some(())),
-                Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW) => Ok(None),
+                Err(dberr_t::DB_OVERFLOW | dberr_t::DB_UNDERFLOW | dberr_t::DB_ZIP_OVERFLOW) => Ok(None),
                 Err(e) => Err(e),
             };
         }

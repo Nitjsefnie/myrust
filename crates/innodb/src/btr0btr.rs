@@ -1245,7 +1245,12 @@ pub fn btr_validate_index(index: &dict_index_t) -> Result<(), String> {
                 let (copy, origin) = (rec_copy(page, rec, &offsets), offsets.extra_size());
                 let is_min = rec_get_info_bits(page, rec, comp) & REC_INFO_MIN_REC_FLAG != 0;
                 if is_min != (level > 0 && last_rec.is_none()) {
-                    return bad("minimum record mark");
+                    return bad(&format!(
+                        "minimum record mark {is_min} level {level} first {} prev {} rec {rec}, zip {:?}",
+                        last_rec.is_none(),
+                        btr_page_get_prev(page),
+                        mtr.zip(b).map(|z| page_zip_validate(&z.lock(), page))
+                    ));
                 }
                 if let Some((l, lo)) = &last_rec {
                     let mut o2 = Offsets::new();
