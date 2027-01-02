@@ -2492,3 +2492,14 @@
 1: SHOW CREATE TABLE actors	('actors','CREATE TEMPORARY TABLE `actors` (\n  `HOST` char(255) CHARACTER SET ascii COLLATE ascii_general_ci NOT NULL DEFAULT '%',\n  `USER` char(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '%',\n  `ROLE` char(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '%',\n  `ENABLED` enum('YES','NO') NOT NULL DEFAULT 'YES',\n  `HISTORY` enum('YES','NO') NOT NULL DEFAULT 'YES',\n  PRIMARY KEY (`HOST`,`USER`,`ROLE`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
 1: INSERT INTO actors SELECT * FROM performance_schema.setup_actors	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
 1: DROP TEMPORARY TABLE actors	OK 0 0 0 ''
+== a table of MyISAM and one of InnoDB in statements of their own
+1: SET sql_log_bin = 0	OK 0 0 0 ''
+1: CREATE TABLE own_my (a INT) ENGINE=MyISAM	OK 0 0 0 ''
+1: INSERT INTO own_my VALUES (1)	OK 1 0 0 ''
+1: CREATE TABLE own_inno (a INT)	OK 0 0 0 ''
+1: INSERT INTO own_inno VALUES (1)	OK 1 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO own_my VALUES (2)	OK 1 0 0 ''
+1: INSERT INTO own_inno VALUES (2)	OK 1 0 1 ''
+1: COMMIT	OK 0 0 0 ''
+1: DROP TABLE own_my, own_inno	OK 0 0 0 ''

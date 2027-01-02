@@ -233,6 +233,9 @@ pub fn trans_commit_implicit(thd: &mut Thd) -> Result<(), Reported> {
         thd.variables.option_bits &= !OPTION_TABLE_LOCK;
         thd.server_status &= !(SERVER_STATUS_IN_TRANS | SERVER_STATUS_IN_TRANS_READONLY);
         result = ha_commit_trans(thd, true);
+    } else {
+        // What a statement without a transaction has written to, when nothing was logged.
+        *thd.slot() = KnownEngine::default();
     }
     leave_transaction(thd);
     thd.trans_reset_one_shot_chistics();
