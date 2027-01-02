@@ -342,11 +342,13 @@ impl trx_t {
         let mut mtr = mtr_t::start();
         let mut temp_mtr = mtr_t::start_for(true);
         let mut no = None;
-        for (p, mtr) in [(redo, &mut mtr), (noredo, &mut temp_mtr)] {
-            let (true, Some(rseg)) = (p.is_updated(), &p.rseg) else {
-                continue;
-            };
-            let mut inner = rseg.inner.enter();
+        // Both segments are latched before a page of either.
+        let rsegs = [&*redo, &*noredo].map(|p| p.rseg.clone().filter(|_| p.is_updated()));
+        let inners = rsegs
+            .each_ref()
+            .map(|rseg| Some((rseg.as_ref()?, rseg.as_ref()?.inner.enter())));
+        for ((p, mtr), latched) in [(redo, &mut mtr), (noredo, &mut temp_mtr)].into_iter().zip(inners) {
+            let Some((rseg, mut inner)) = latched else { continue };
             if let Some(u) = &mut p.insert_undo {
                 trx_undo_set_state_at_finish(mtr, u)?;
             }
