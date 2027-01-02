@@ -423,7 +423,6 @@ impl Optimizer<'_, '_> {
             Some(TreeType::Always) => tree = None,
             _ => {}
         }
-        self.j.tabs[request.tab].quick.condition_rows = records;
         // With or without ranges, a group may be one look into an index.
         let mut best = self.get_best_group_skip_scan(&param, tree.as_ref(), request.direction, cost_est);
         if let Some(path) = &best {

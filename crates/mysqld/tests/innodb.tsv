@@ -3338,3 +3338,31 @@
 1: UPDATE skip_t SET a = 9 WHERE b = (SELECT * FROM (SELECT MIN(b) FROM skip_t WHERE a = 1 GROUP BY a) x)	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
 1: SELECT a, MIN(b) FROM skip_t GROUP BY a	('0','5')('1','6')('2','2')('3','3')('4','4')('9','1')
 1: DROP TABLE skip_t, skip_u	OK 0 0 0 ''
+== A small LIMIT: the range is looked for again only for an index that gives the order
+1: CREATE TABLE lim_p (id INT PRIMARY KEY, cid INT, qty INT, note VARCHAR(20), KEY (cid), KEY (qty), KEY cq (cid, qty))	OK 0 0 0 ''
+1: INSERT INTO lim_p WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n<1000) SELECT n, n%100+1, n%50, CONCAT('x',n) FROM s	OK 1000 0 0 'Records: 1000  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE lim_d (a INT, KEY (a))	OK 0 0 0 ''
+1: INSERT INTO lim_d WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i+1 FROM n WHERE i<204) SELECT IF(i<103,1,2) FROM n	OK 204 0 0 'Records: 204  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE lim_p, lim_d	('innodb_s.lim_p','analyze','status','OK')('innodb_s.lim_d','analyze','status','OK')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 ORDER BY note LIMIT 2	('-> Limit: 2 row(s)  (cost=101 rows=2)\n    -> Sort: lim_p.note, limit input to 2 row(s) per chunk  (cost=101 rows=1000)\n        -> Filter: (lim_p.qty > 5)  (cost=101 rows=1000)\n            -> Table scan on lim_p  (cost=101 rows=1000)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 ORDER BY qty LIMIT 2	('-> Limit: 2 row(s)  (cost=101 rows=2)\n    -> Index range scan on lim_p using qty over (5 < qty), with index condition: (lim_p.qty > 5)  (cost=101 rows=880)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 ORDER BY qty DESC LIMIT 2	('-> Limit: 2 row(s)  (cost=101 rows=2)\n    -> Index range scan on lim_p using qty over (5 < qty) (reverse), with index condition: (lim_p.qty > 5)  (cost=101 rows=880)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 45 ORDER BY qty DESC LIMIT 2	('-> Limit: 2 row(s)  (cost=36.3 rows=2)\n    -> Index range scan on lim_p using qty over (45 < qty) (reverse), with index condition: (lim_p.qty > 45)  (cost=36.3 rows=80)\n')
+1: SELECT note FROM lim_p WHERE qty > 45 ORDER BY qty DESC, id LIMIT 2	('x49')('x99')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 AND cid < 60 ORDER BY cid DESC LIMIT 3	('-> Limit: 3 row(s)  (cost=101 rows=3)\n    -> Filter: (lim_p.qty > 5)  (cost=101 rows=519)\n        -> Index range scan on lim_p using cid over (NULL < cid < 60) (reverse), with index condition: (lim_p.cid < 60)  (cost=101 rows=590)\n')
+1: SELECT cid, qty FROM lim_p WHERE qty > 5 AND cid < 60 ORDER BY cid DESC, qty DESC LIMIT 3	('59','8')('59','8')('59','8')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE cid BETWEEN 5 AND 9 ORDER BY cid DESC, qty DESC LIMIT 3	('-> Limit: 3 row(s)  (cost=22.8 rows=3)\n    -> Index range scan on lim_p using cq over (5 <= cid <= 9) (reverse), with index condition: (lim_p.cid between 5 and 9)  (cost=22.8 rows=50)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty < 40 ORDER BY cid LIMIT 3	('-> Limit: 3 row(s)  (cost=0.0637 rows=2.4)\n    -> Filter: (lim_p.qty < 40)  (cost=0.0637 rows=2.4)\n        -> Index scan on lim_p using cid  (cost=0.0637 rows=3)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 LIMIT 2	('-> Limit: 2 row(s)  (cost=396 rows=2)\n    -> Index range scan on lim_p using qty over (5 < qty), with index condition: (lim_p.qty > 5)  (cost=396 rows=880)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty < 2 ORDER BY id LIMIT 2	('-> Limit: 2 row(s)  (cost=0.723 rows=2)\n    -> Filter: (lim_p.qty < 2)  (cost=0.723 rows=2)\n        -> Index scan on lim_p using PRIMARY  (cost=0.723 rows=50)\n')
+1: EXPLAIN FORMAT=TREE SELECT SQL_CALC_FOUND_ROWS note FROM lim_p WHERE qty > 5 ORDER BY qty LIMIT 2	('-> Limit: 2 row(s) (no early end due to SQL_CALC_FOUND_ROWS)  (cost=101 rows=2)\n    -> Sort: lim_p.qty  (cost=101 rows=1000)\n        -> Filter: (lim_p.qty > 5)  (cost=101 rows=1000)\n            -> Table scan on lim_p  (cost=101 rows=1000)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p FORCE INDEX FOR ORDER BY (cid) WHERE qty > 5 ORDER BY cid LIMIT 2	('-> Limit: 2 row(s)  (cost=0.617 rows=1.76)\n    -> Filter: (lim_p.qty > 5)  (cost=0.617 rows=1.76)\n        -> Index scan on lim_p using cid  (cost=0.617 rows=2)\n')
+1: EXPLAIN FORMAT=TREE SELECT DISTINCT a FROM lim_d ORDER BY a DESC LIMIT 2	('-> Limit: 2 row(s)  (cost=1482 rows=2)\n    -> Group (no aggregates)  (cost=1482 rows=2)\n        -> Covering index scan on lim_d using a (reverse)  (cost=1435 rows=204)\n')
+1: SELECT DISTINCT a FROM lim_d ORDER BY a DESC LIMIT 2	('2')('1')
+1: EXPLAIN FORMAT=TREE SELECT a FROM lim_d GROUP BY a ORDER BY a DESC LIMIT 1	('-> Limit: 1 row(s)  (cost=1482 rows=1)\n    -> Group (no aggregates)  (cost=1482 rows=2)\n        -> Covering index scan on lim_d using a (reverse)  (cost=1435 rows=204)\n')
+1: SET optimizer_switch = 'prefer_ordering_index=off'	OK 0 0 0 ''
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 ORDER BY note LIMIT 2	('-> Limit: 2 row(s)  (cost=101 rows=2)\n    -> Sort: lim_p.note, limit input to 2 row(s) per chunk  (cost=101 rows=1000)\n        -> Filter: (lim_p.qty > 5)  (cost=101 rows=1000)\n            -> Table scan on lim_p  (cost=101 rows=1000)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 45 ORDER BY cid LIMIT 2	('-> Limit: 2 row(s)  (cost=36.3 rows=2)\n    -> Sort: lim_p.cid, limit input to 2 row(s) per chunk  (cost=36.3 rows=80)\n        -> Index range scan on lim_p using qty over (45 < qty), with index condition: (lim_p.qty > 45)  (cost=36.3 rows=80)\n')
+1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 ORDER BY qty DESC LIMIT 2	('-> Limit: 2 row(s)  (cost=101 rows=2)\n    -> Index range scan on lim_p using qty over (5 < qty) (reverse), with index condition: (lim_p.qty > 5)  (cost=101 rows=880)\n')
+1: SET optimizer_switch = 'default'	OK 0 0 0 ''
+1: DROP TABLE lim_p, lim_d	OK 0 0 0 ''

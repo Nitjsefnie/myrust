@@ -644,7 +644,11 @@ impl Optimizer<'_, '_> {
                 break;
             }
         }
-        let mut refkey_rows = rows;
+        // UPDATE and DELETE without a condition have not asked the range optimizer.
+        let mut refkey_rows = match t.quick.condition_rows {
+            0 => rows,
+            known => known as f64,
+        };
         if let Some(key) = ref_key.filter(|_| t.join_type == JoinType::Ref) {
             let part = t.lookup.key_parts as usize - 1;
             refkey_rows = 1.0;

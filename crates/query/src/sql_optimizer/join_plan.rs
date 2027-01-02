@@ -6,6 +6,7 @@
 //! Not here: the range optimizer (a condition on a key whose value is not one is tested on every row), semijoins, derived tables.
 
 use super::Optimizer;
+use super::order::Which;
 use crate::AccessPathKind;
 use crate::OrderDirection;
 use crate::filtering_effect::{COND_FILTER_STALE, COND_FILTER_STALE_NO_CONST};
@@ -791,7 +792,7 @@ impl Optimizer<'_, '_> {
 
     /// `make_join_query_block`: a table that is scanned may have a key that is of use once the tables before it are read, or for a small LIMIT;
     /// `false`: no row fulfils the condition.
-    fn recheck_range(&mut self, i: usize, cond: ItemId, used_tables: TableMap) -> Result<bool, Reported> {
+    fn recheck_range(&mut self, i: usize, cond: Option<ItemId>, used_tables: TableMap) -> Result<bool, Reported> {
         let tab = self.j.best_ref[i];
         let t = &self.j.tabs[tab];
         let is_scan = matches!(t.join_type, JoinType::All | JoinType::Range | JoinType::IndexScan);
@@ -799,24 +800,33 @@ impl Optimizer<'_, '_> {
             return Ok(true);
         }
         let is_subquery = self.r.lex[self.expression].item.is_some();
-        let depends = self.r.items[cond].base.used_tables & OUTER_REF_TABLE_BIT != 0;
-        let not_first = t.keys != t.const_keys && (i > 0 || is_subquery && depends);
+        let depends = cond.is_some_and(|c| self.r.items[c].base.used_tables & OUTER_REF_TABLE_BIT != 0);
+        let not_first = cond.is_some() && t.keys != t.const_keys && (i > 0 || is_subquery && depends);
         let limit = self.r.lex[self.expression].select_limit_cnt;
         let wanted = t.pos().rows_fetched * f64::from(t.pos().filter_effect);
         let low_limit =
             t.const_keys != 0 && i == self.j.const_tables && (limit as f64) < wanted && !self.j.calc_found_rows;
-        if not_first || low_limit {
+        let (mut keys_to_use, mut direction) = (t.keys | t.const_keys, OrderDirection::NotRelevant);
+        let mut recheck = not_first || low_limit;
+        if low_limit && !not_first {
+            match self.keys_for_low_limit(tab, keys_to_use, limit) {
+                Some(found) => (keys_to_use, direction) = found,
+                None => recheck = false,
+            }
+        }
+        if recheck {
+            let t = &self.j.tabs[tab];
             let request = RangeRequest {
                 tab,
-                keys_to_use: t.keys | t.const_keys,
+                keys_to_use,
                 prev_tables: used_tables & !self.map_of(tab),
                 read_tables: 0,
                 limit: if self.j.calc_found_rows { u64::MAX } else { limit },
                 force_quick_range: false,
-                direction: OrderDirection::NotRelevant,
+                direction,
             };
             let had_range = t.range_scan.is_some();
-            match self.test_quick_select(request, Some(cond))? {
+            match self.test_quick_select(request, cond)? {
                 RangeResult::Impossible => {
                     return Ok(self.r.lex.is_inner_table_of_outer_join(self.j.tabs[tab].table()));
                 }
@@ -848,6 +858,41 @@ impl Optimizer<'_, '_> {
             }
         }
         Ok(true)
+    }
+
+    /// The part of `make_join_query_block` for a small LIMIT: the keys that a range is looked for again, and the order that it has to have.
+    /// `None`: the access method stays.
+    fn keys_for_low_limit(&mut self, tab: usize, usable: u64, limit: u64) -> Option<(u64, OrderDirection)> {
+        let (list, table) = (self.j.order.clone(), self.j.tabs[tab].table());
+        if let Some(key) = self.j.tabs[tab].range_key() {
+            let order = self.test_if_order_by_key(&list, tab, key);
+            let own = self.r.tables[table].share.keys[key as usize].user_defined_key_parts;
+            if !order.skip_quick && order.direction == 1 {
+                return None;
+            }
+            if !order.skip_quick
+                && order.direction == -1
+                && let Some(path) = &mut self.j.tabs[tab].range_scan
+                && let AccessPathKind::IndexRangeScan(scan) = &mut path.kind
+            {
+                scan.reverse = true;
+                scan.using_extended_key_parts = order.used_key_parts.max(scan.num_used_key_parts) > own.into();
+                return None;
+            }
+        }
+        let t = &self.r.lex[table];
+        let (forced, of_order) = (t.force_index_order, t.keys_in_use_for_order_by);
+        let prefers = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_PREFER_ORDERING_INDEX);
+        if !prefers && !forced && self.j.tabs[tab].join_type != JoinType::All {
+            return Some((usable, OrderDirection::NotRelevant));
+        }
+        let usable = if forced { usable & of_order } else { usable };
+        let (key, direction) = self.cheaper_ordering(tab, Which::Order, &list, usable, limit)?;
+        let direction = match direction {
+            -1 => OrderDirection::Desc,
+            _ => OrderDirection::Asc,
+        };
+        Some((1 << key, direction))
     }
 
     /// `make_outerjoin_info`: which tables of the plan are the first and the last of the inner side of each outer join.
@@ -1024,9 +1069,10 @@ impl Optimizer<'_, '_> {
                 tmp = Some(self.add_found_match_trig_cond(first_inner, c, None));
             }
             self.j.tabs[tab].condition = tmp.filter(|_| cond.is_some());
-            if let Some(cond) = self.j.tabs[tab].condition
+            let own = self.j.tabs[tab].condition;
+            if (own.is_some() || cond.is_none())
                 && self.j.tabs[tab].position.is_some()
-                && !self.recheck_range(i, cond, prefix)?
+                && !self.recheck_range(i, own, prefix)?
             {
                 return Ok(false);
             }
