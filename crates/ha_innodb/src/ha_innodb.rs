@@ -995,7 +995,11 @@ impl Handler for HaInnobase {
     fn open(&mut self, cx: &mut HaContext, _name: &str, _flags: u32) -> HaResult<()> {
         let dd = cx.share.dd_table.as_ref().and_then(|d| d.downcast_ref::<DdTable>());
         let table = match dd {
-            Some(dd) => open_dict_table(dd).map_err(convert_error)?,
+            Some(dd) => {
+                let table = open_dict_table(dd).map_err(convert_error)?;
+                dict_set_compression(&table, dd);
+                table
+            }
             None => intrinsic::find(cx.thd, &cx.share.normalized_path).ok_or(HaError::NO_SUCH_TABLE)?,
         };
         if table.is_intrinsic() {

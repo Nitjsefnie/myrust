@@ -810,6 +810,7 @@ impl Handler for HaInnopart {
         let mut parts = Vec::new();
         for leaf in leaf_partitions(dd) {
             let table = open_leaf(dd, leaf).map_err(convert_error)?;
+            dict_set_compression(&table, dd);
             let mut part = HaInnobase::default();
             part.open_dict(&mut inner(cx), table)?;
             parts.push(part);

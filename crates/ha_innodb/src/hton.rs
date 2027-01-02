@@ -35,6 +35,7 @@ use innodb::fsp0fsp::*;
 use innodb::fsp0types::*;
 use innodb::lock0lock::*;
 use innodb::os0file::{ib_log, os_is_o_direct_supported, srv_unix_file_flush_method_set, srv_unix_flush_t};
+use innodb::page0zip::*;
 use innodb::row0mysql::{MODIFICATIONS_NOT_ALLOWED_MSG_FORCE_RECOVERY, row_rollback_on_timeout};
 use innodb::srv0srv::*;
 use innodb::srv0start::*;
@@ -92,6 +93,7 @@ pub fn innodb_init_params() -> srv_config_t {
     cfg.rollback_segments = GLOBAL.innodb_rollback_segments.get() as usize;
     crate::tablespace::init_undo_variables();
     sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
+    init_compression_variables();
     register_update("innodb_autoextend_increment", |_, _, _| {
         sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
         Ok(())
@@ -110,6 +112,36 @@ pub fn innodb_init_params() -> srv_config_t {
         &[name.into()],
     );
     cfg
+}
+
+/// `innodb_compression_level` and what else says how pages are compressed. `innodb_log_compressed_pages` is taken as ON: without the
+/// pages in the log, MySQL's recovery would have to compress them as well as they were here.
+fn init_compression_variables() {
+    fn read() {
+        page_zip_level.store(GLOBAL.innodb_compression_level.get(), Relaxed);
+        zip_failure_threshold_pct.store(GLOBAL.innodb_compression_failure_threshold_pct.get(), Relaxed);
+        zip_pad_max.store(GLOBAL.innodb_compression_pad_pct_max.get(), Relaxed);
+    }
+    read();
+    for name in [
+        "innodb_compression_level",
+        "innodb_compression_failure_threshold_pct",
+        "innodb_compression_pad_pct_max",
+    ] {
+        register_update(name, |_, _, _| {
+            read();
+            Ok(())
+        });
+    }
+    srv_cmp_per_index_enabled.store(GLOBAL.innodb_cmp_per_index_enabled.get(), Relaxed);
+    register_update("innodb_cmp_per_index_update", |_, _, _| {
+        let on = GLOBAL.innodb_cmp_per_index_enabled.get();
+        if on && !srv_cmp_per_index_enabled.swap(on, Relaxed) {
+            page_zip_stat_per_index.lock().clear();
+        }
+        srv_cmp_per_index_enabled.store(on, Relaxed);
+        Ok(())
+    });
 }
 
 /// What a session has in InnoDB: `innodb_session_t`
@@ -214,6 +246,23 @@ pub(crate) fn open_tablespace(id: space_id_t, path: &str, space: Option<&Tablesp
     Ok(opened)
 }
 
+/// `ER_INNODB_COMPRESSION_FAILURE`, where the file system cannot make a hole in a file, or none as small as needed
+fn compression_failure(thd: &mut Thd) -> HaError {
+    let why = "Punch hole not supported by the filesystem or the tablespace page size is not large enough.";
+    let _ = thd.my_error(ER_INNODB_COMPRESSION_FAILURE, &[why.into()]);
+    HaError(-1)
+}
+
+/// `dict_set_compression`, as opening the table does it: what the file system cannot do is no error.
+pub(crate) fn dict_set_compression(table: &dict_table_t, t: &DdTable) {
+    if table.is_file_per_table() && !table.is_temporary() && table.zip_ssize() == 0 {
+        let _ = fil_set_compression(
+            table.space,
+            t.options.get_str("compress").unwrap_or_default().as_bytes(),
+        );
+    }
+}
+
 /// `dd_open_table`: the table as InnoDB works with it, and its file
 pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
     if let Some(d) = dict_sys().get(t.se_private_id) {
@@ -233,6 +282,7 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
             None => format!("./{}.ibd", d.name),
         };
         open_tablespace(d.space, &path, space)?;
+        dict_set_compression(&d, t);
     }
     dict_sys().add(d);
     dict_sys().get(t.se_private_id).ok_or(dberr_t::DB_TABLE_NOT_FOUND)
@@ -404,7 +454,7 @@ impl InnobaseHton {
         }
         check_index_names(thd, t)?;
         let of_dictionary = is_dd_table(thd, info);
-        let mut flags = None;
+        let mut made_row_format = None;
         if !of_dictionary {
             let mut options = create_table_info_t::new(thd, info, false);
             let made = if info.options_checked {
@@ -412,15 +462,15 @@ impl InnobaseHton {
             } else {
                 options.prepare_create_table(name, t, share)?
             };
-            if made.page_compression || t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) {
+            if t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) {
                 return Err(HaError::UNSUPPORTED);
             }
-            flags = Some(made.row_format);
+            made_row_format = Some(made);
         }
         if has_fk_on_s_base_col(t, share) {
             return Err(convert_error(dberr_t::DB_NO_FK_ON_S_BASE_COL));
         }
-        let Some(row_format) = flags else {
+        let Some(row_format) = made_row_format else {
             return Self::create_dd_table(thd, t).map_err(convert_error);
         };
         get_extra_columns_and_keys(t);
@@ -448,6 +498,10 @@ impl InnobaseHton {
             ddl::write_delete_space_log(thd, space, &path).map_err(convert_error)?;
             let flags = dict_tf_to_fsp_flags(table_flags);
             dict_build_tablespace(space, &space_name, &path, flags, info.autoextend_size).map_err(convert_error)?;
+            // `row_create_table_for_mysql`; that it cannot have both the handler has said.
+            if fil_set_compression(space, &info.compress) == Err(dberr_t::DB_IO_NO_PUNCH_HOLE_FS) {
+                return Err(compression_failure(thd));
+            }
         }
         Self::create_trees(t, table_id, space, comp).map_err(convert_error)?;
         if shared.is_some() {
@@ -485,6 +539,8 @@ impl InnobaseHton {
             if row_format != EnumRowFormat::Compressed {
                 t.options.set("key_block_size", 0);
                 t.indexes.iter_mut().for_each(|i| i.options.remove("block_size"));
+            } else if t.options.get("key_block_size") != Some(0u32) {
+                t.options.set("key_block_size", 512 << table.zip_ssize() >> 10);
             }
             if t.options.exists("row_type") {
                 t.options.set("row_type", row_format as u32);

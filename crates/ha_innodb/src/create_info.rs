@@ -1,6 +1,6 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, storage/innobase/handler/ha_innodb.cc (create_table_info_t), storage/innobase/os/file.cc
-// (Compression::check), storage/innobase/os/os0enc.cc (Encryption::validate), storage/innobase/include/dict0dd.ic.
+// Ported from MySQL 9.7.4, storage/innobase/handler/ha_innodb.cc (create_table_info_t),
+// storage/innobase/os/os0enc.cc (Encryption::validate), storage/innobase/include/dict0dd.ic.
 
 //! Whether InnoDB can make a table with the options that the statement gives it, and what it makes of them.
 
@@ -12,6 +12,7 @@ use errors::*;
 use handler::*;
 use innodb::dict0mem::{FTS_DOC_ID, FTS_DOC_ID_INDEX};
 use innodb::fsp0types::*;
+use innodb::os_file::Compression;
 use innodb::srv0start::DICT_SPACE_NAME;
 use innodb::univ::*;
 use session::{GLOBAL, Reported, Severity, Str, Thd};
@@ -32,25 +33,9 @@ pub(crate) struct create_table_info_t<'a> {
     use_file_per_table: bool,
 }
 
-/// What `innobase_table_flags` decides
-pub(crate) struct TableFlags {
-    pub row_format: EnumRowFormat,
-    /// Its pages are compressed by COMPRESSION.
-    pub page_compression: bool,
-}
-
 /// `is_shared_tablespace`
 pub(crate) fn is_shared_tablespace(name: Option<&str>) -> bool {
     name.is_some_and(|n| !n.is_empty() && n != FILE_PER_TABLE)
-}
-
-/// `Compression::check`: whether pages are to be compressed, or no answer for an algorithm that there is not.
-fn compression_check(algorithm: &[u8]) -> Option<bool> {
-    match &algorithm.to_ascii_lowercase()[..] {
-        b"" | b"none" => Some(false),
-        b"zlib" | b"lz4" => Some(true),
-        _ => None,
-    }
 }
 
 fn is_encrypted(option: &[u8]) -> bool {
@@ -317,15 +302,15 @@ impl<'a> create_table_info_t<'a> {
 
     fn create_option_compression_is_valid(&mut self) -> bool {
         let info = self.info;
-        match compression_check(&info.compress) {
+        match Compression::check(&info.compress) {
             None => {
                 let name = String::from_utf8_lossy(&info.compress);
                 let text = format!("InnoDB: Unsupported compression algorithm '{name}'");
                 warn(self.thd, ER_UNSUPPORTED_EXTENSION, text);
                 return false;
             }
-            Some(false) => return true,
-            Some(true) => {}
+            Some(Compression::NONE) => return true,
+            Some(_) => {}
         }
         let unsupported = HaError::UNSUPPORTED.0 as u32;
         let name = info.tablespace.as_deref();
@@ -466,10 +451,10 @@ impl<'a> create_table_info_t<'a> {
     }
 
     /// What the table gets, with a warning for each option that is ignored. An error is told already.
-    pub fn innobase_table_flags(&mut self, t: &DdTable, share: &TableShare) -> Result<TableFlags, Reported> {
+    pub fn innobase_table_flags(&mut self, t: &DdTable, share: &TableShare) -> Result<EnumRowFormat, Reported> {
         let info = self.info;
         let is_temp = info.is_temporary();
-        let may_compress = self.create_option_compression_is_valid();
+        self.create_option_compression_is_valid();
         self.encryption_is_valid()?;
         self.check_fulltext(t, is_temp)?;
         let kbs = info.key_block_size;
@@ -524,7 +509,7 @@ impl<'a> create_table_info_t<'a> {
                 self.warn(assumed.into());
                 EnumRowFormat::Dynamic
             }
-            RowType::Default => self.row_format_of(share).row_format,
+            RowType::Default => self.row_format_of(share),
         };
         if zip_allowed && zip && srv_page_size() > UNIV_PAGE_SIZE_ORIG {
             self.warn(
@@ -533,23 +518,16 @@ impl<'a> create_table_info_t<'a> {
             );
             row_format = EnumRowFormat::Dynamic;
         }
-        Ok(TableFlags {
-            row_format,
-            page_compression: may_compress && compression_check(&info.compress) == Some(true),
-        })
+        Ok(row_format)
     }
 
     /// What a table gets whose options were looked at before
-    pub fn row_format_of(&self, share: &TableShare) -> TableFlags {
-        let row_format = match share.real_row_type {
+    pub fn row_format_of(&self, share: &TableShare) -> EnumRowFormat {
+        match share.real_row_type {
             RowType::Redundant => EnumRowFormat::Redundant,
             RowType::Compact => EnumRowFormat::Compact,
             RowType::Compressed => EnumRowFormat::Compressed,
             _ => EnumRowFormat::Dynamic,
-        };
-        TableFlags {
-            row_format,
-            page_compression: false,
         }
     }
 
@@ -577,12 +555,12 @@ impl<'a> create_table_info_t<'a> {
     }
 
     /// `prepare_create_table`, and what `create_table_def` refuses; `table` is the normalized name.
-    pub fn prepare_create_table(&mut self, table: &str, t: &DdTable, share: &TableShare) -> HaResult<TableFlags> {
+    pub fn prepare_create_table(&mut self, table: &str, t: &DdTable, share: &TableShare) -> HaResult<EnumRowFormat> {
         if self.create_options_are_invalid(Some(table)).is_some() {
             return Err(HaError::WRONG_CREATE_OPTION);
         }
-        let flags = self.innobase_table_flags(t, share);
-        let flags = flags.map_err(|_| HaError::WRONG_CREATE_OPTION)?;
+        let row_format = self.innobase_table_flags(t, share);
+        let row_format = row_format.map_err(|_| HaError::WRONG_CREATE_OPTION)?;
         let info = self.info;
         // parse_table_name
         let dir = info.data_file_name.as_deref().filter(|d| !d.is_empty());
@@ -606,10 +584,10 @@ impl<'a> create_table_info_t<'a> {
                 let _ = self.thd.my_error(ER_TABLESPACE_CANNOT_ENCRYPT, &[]);
                 return Err(unsupported);
             }
-            () if !self.use_file_per_table && !matches!(&info.compress.to_ascii_lowercase()[..], b"" | b"none") => {
+            () if !self.use_file_per_table && Compression::check(&info.compress) != Some(Compression::NONE) => {
                 "shared tablespaces"
             }
-            () => return Ok(flags),
+            () => return Ok(row_format),
         };
         let text = format!("InnoDB: Compression not supported for {what}");
         warn(self.thd, unsupported.0 as u32, text);
@@ -618,7 +596,7 @@ impl<'a> create_table_info_t<'a> {
 
     /// `format_validate`: what is wrong with the options that the table has already, when it is made again
     pub fn warn_of_wrong_compression(&mut self) {
-        if compression_check(&self.info.compress).is_none() {
+        if Compression::check(&self.info.compress).is_none() {
             let args = ["COMPRESSION".into(), (&self.info.compress).into()];
             self.thd.push_warning(Severity::Warning, ER_WRONG_VALUE, &args);
         }

@@ -8,11 +8,13 @@ use crate::hton::*;
 use auth::check_global_access;
 use dd::cache::Object;
 use dd::{DictionaryClient, Kind, Table as DdTable};
+use innodb::buf0buf::buf_pool;
 use innodb::db0err::DbResult;
 use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::*;
 use innodb::dict0stats::dict_stats_update_if_needed;
 use innodb::fsp0types::*;
+use innodb::page0zip::*;
 use innodb::univ::*;
 use perfschema::{Row, StateTable, Value, register, text};
 use session::auth_acls::PROCESS_ACL;
@@ -22,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 pub fn init() {
-    let tables: [(&str, fn(&mut Thd) -> Result<Vec<Row>, Reported>); 14] = [
+    let tables: [(&str, fn(&mut Thd) -> Result<Vec<Row>, Reported>); 16] = [
         ("INNODB_TRX", |thd| {
             allowed(thd).map(|()| crate::srv0srv::innodb_trx_rows())
         }),
@@ -38,9 +40,19 @@ pub fn init() {
         }),
         ("INNODB_TEMP_TABLE_INFO", innodb_temp_table_info),
         ("INNODB_CMP", innodb_cmp),
-        ("INNODB_CMP_RESET", innodb_cmp),
+        ("INNODB_CMP_RESET", |thd| {
+            let rows = innodb_cmp(thd)?;
+            *page_zip_stat.lock() = Default::default();
+            Ok(rows)
+        }),
         ("INNODB_CMPMEM", innodb_cmpmem),
         ("INNODB_CMPMEM_RESET", innodb_cmpmem),
+        ("INNODB_CMP_PER_INDEX", innodb_cmp_per_index),
+        ("INNODB_CMP_PER_INDEX_RESET", |thd| {
+            let rows = innodb_cmp_per_index(thd)?;
+            page_zip_stat_per_index.lock().clear();
+            Ok(rows)
+        }),
         ("INNODB_FT_DEFAULT_STOPWORD", innodb_ft_default_stopword),
     ];
     for (name, rows) in tables {
@@ -344,15 +356,59 @@ fn innodb_temp_table_info(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     Ok(dict_sys().temporary_tables().into_iter().map(row).collect())
 }
 
-/// Of each size of a compressed page. Nothing is compressed yet.
+/// `i_s_cmp_fill_low`: of each size of a compressed page
 fn innodb_cmp(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
     allowed(thd)?;
-    let sizes = (0..5).map(|i| 1024u32 << i);
-    Ok(sizes.map(|size| [vec![n(size)], vec![n(0u32); 5]].concat()).collect())
+    let stats = *page_zip_stat.lock();
+    let sizes = (0..PAGE_ZIP_SSIZE_MAX).map(|i| n((UNIV_ZIP_SIZE_MIN << i) as u64));
+    Ok(sizes
+        .zip(&stats)
+        .map(|(size, s)| [vec![size], cmp_columns(s)].concat())
+        .collect())
 }
 
+fn cmp_columns(s: &page_zip_stat_t) -> Vec<Value> {
+    const MICROSECONDS: u64 = 1_000_000;
+    vec![
+        n(s.compressed),
+        n(s.compressed_ok),
+        n(s.compress_time / MICROSECONDS),
+        n(s.decompressed),
+        n(s.decompress_time / MICROSECONDS),
+    ]
+}
+
+/// `i_s_cmpmem_fill_low`. Compressed pages are allocated one by one here: no free ones are kept, and none is moved.
 fn innodb_cmpmem(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
-    innodb_cmp(thd)
+    allowed(thd)?;
+    let used = buf_pool().zip_pages();
+    let row = |(i, used)| {
+        let size = n((UNIV_ZIP_SIZE_MIN << i) as u64);
+        vec![size, n(0u32), n(used), n(0u32), n(0u32), n(0u32)]
+    };
+    Ok(used.into_iter().enumerate().map(row).collect())
+}
+
+/// `i_s_cmp_per_index_fill_low`
+fn innodb_cmp_per_index(thd: &mut Thd) -> Result<Vec<Row>, Reported> {
+    allowed(thd)?;
+    let stats = page_zip_stat_per_index.lock().clone();
+    if stats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = Vec::new();
+    for Shown { def, table, name } in all_tables(thd, usize::MAX)? {
+        let partition = name.find('#').map_or("", |at| &name[at..]);
+        for i in &table.indexes {
+            if let Some(s) = stats.get(&(i.space, i.id)) {
+                let of = [&def.schema_ref, &(def.name.clone() + partition), &i.name];
+                let row = [of.map(|t| text(t)).to_vec(), cmp_columns(s)].concat();
+                rows.push(((i.space, i.id), row));
+            }
+        }
+    }
+    rows.sort_by_key(|(id, _)| *id);
+    Ok(rows.into_iter().map(|(_, row)| row).collect())
 }
 
 fn innodb_ft_default_stopword(_: &mut Thd) -> Result<Vec<Row>, Reported> {

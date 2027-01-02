@@ -608,10 +608,7 @@ pub fn prepare_inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, new: 
             return Err(HaError::GENERIC);
         }
         let made = options.innobase_table_flags(new, &info.new_share);
-        let made = made.map_err(|_| HaError::GENERIC)?;
-        if info.rebuilds && made.page_compression {
-            return Err(HaError::UNSUPPORTED);
-        }
+        made.map_err(|_| HaError::GENERIC)?;
     }
     if adds_column {
         check_column_names(thd, &info.new_share)?;
