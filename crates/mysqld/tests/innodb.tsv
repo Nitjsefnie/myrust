@@ -4232,3 +4232,25 @@
 1: SELECT count(*), sum(pk), sum(a), sum(b) FROM ok_t	('392','78784','10925','9840')
 1: SELECT * FROM ok_u	no rows
 1: DROP TABLE ok_t, ok_u	OK 0 0 0 ''
+== A temporary table goes also where the server is read only, whatever has its name
+1: CREATE TABLE ro_t (a INT)	OK 0 0 0 ''
+1: CREATE TABLE ro_u (a INT)	OK 0 0 0 ''
+1: CREATE USER ro_user	OK 0 0 0 ''
+1: GRANT ALL ON innodb_s.* TO ro_user	OK 0 0 0 ''
+1: SET GLOBAL read_only = 1	OK 0 0 0 ''
+2@ro_user	connected
+2: USE innodb_s	OK 0 0 0 ''
+2: CREATE TEMPORARY TABLE ro_t (a INT)	OK 0 0 0 ''
+2: CREATE TEMPORARY TABLE ro_v (a INT)	OK 0 0 0 ''
+2: INSERT INTO ro_t VALUES (1)	OK 1 0 0 ''
+2: DROP TABLE ro_t, ro_u	1290 'The MySQL server is running with the --read-only option so it cannot execute this statement'
+2: SELECT * FROM ro_t	('1')
+2: DROP TABLE ro_t, ro_v	OK 0 0 0 ''
+2: SELECT * FROM ro_t	no rows
+2: DROP TABLE ro_t	1290 'The MySQL server is running with the --read-only option so it cannot execute this statement'
+2: DROP TABLE IF EXISTS ro_none	1290 'The MySQL server is running with the --read-only option so it cannot execute this statement'
+2: DROP TABLE ro_none	1290 'The MySQL server is running with the --read-only option so it cannot execute this statement'
+2: DROP TEMPORARY TABLE ro_t	1051 'Unknown table 'innodb_s.ro_t''
+1: SET GLOBAL read_only = 0	OK 0 0 0 ''
+1: DROP USER ro_user	OK 0 0 0 ''
+1: DROP TABLE ro_t, ro_u	OK 0 0 0 ''

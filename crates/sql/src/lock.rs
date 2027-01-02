@@ -105,6 +105,10 @@ pub fn lock_table_names(
     may_be_read_only: bool,
 ) -> Result<(), Reported> {
     mysql_ha_rm_tables(thd, tables);
+    // A statement that turns out to be about temporary tables only
+    if tables.is_empty() {
+        return Ok(());
+    }
     let mut requests = global_locks(thd)?;
     let (ix, transaction) = (MdlType::IntentionExclusive, MdlDuration::Transaction);
     for table in tables {
