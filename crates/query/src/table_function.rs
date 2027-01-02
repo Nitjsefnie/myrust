@@ -9,9 +9,11 @@ use crate::create_field::field_of_type;
 use crate::iterators::{RowIterator, check, move_to_disk};
 use crate::parse_tree_nodes::{NewTable, ParseContext};
 use crate::sql_lex::ViewAlgorithm;
-use crate::{Resolver, same_name};
+use crate::{MarkColumns, Resolver, same_name};
 use errors::*;
-use handler::{CreateField, Field, FieldPlace, FieldType, ThrLockType, create_tmp_table_from_fields, json_error};
+use handler::{
+    CreateField, Field, FieldPlace, FieldType, ThrLockType, UNSIGNED_FLAG, create_tmp_table_from_fields, json_error,
+};
 use item::{EvalContext, ItemId, Printer, TableId};
 use json::{JsonDom, JsonPath, JsonRef, JsonType, JsonWrapper};
 use parser::{JsonOnResponse, JsonTableColumnKind, PtJsonTableColumn, PtTableFactorFunction};
@@ -201,6 +203,9 @@ impl Resolver<'_> {
         if matches!(field.sql_type, FieldType::Enum | FieldType::Set) {
             field.create_typelib();
         }
+        if field.sql_type.is_numeric() && field.sql_type != FieldType::Bit {
+            field.is_unsigned = field.flags & UNSIGNED_FLAG != 0;
+        }
         Ok(field)
     }
 
@@ -254,8 +259,11 @@ impl Resolver<'_> {
         let block = self.lex[table].query_block.expect("it stands in a query");
         self.lex[block].end_lateral_table = Some(table);
         let saved_where = std::mem::replace(&mut self.lex.where_, "a table function argument");
+        // Nobody outside names these columns.
+        let saved_mark = std::mem::replace(&mut self.lex.mark_used_columns, MarkColumns::Read);
         let mut source = function.source;
         let fixed = self.fix_fields(&mut source);
+        self.lex.mark_used_columns = saved_mark;
         self.lex.where_ = saved_where;
         self.lex[block].end_lateral_table = None;
         fixed?;
