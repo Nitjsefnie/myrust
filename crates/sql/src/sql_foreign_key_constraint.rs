@@ -288,7 +288,7 @@ fn get_foreign_key_table(
     table.lock_type = lock_type;
     table.file.store_lock(thd, lock_type);
     if let Err(error) = table.ha_external_lock(thd, how) {
-        let reported = table.print_error(thd, error);
+        let reported = table.print_lock_error(thd, error);
         close_table(thd, table);
         return Err(reported);
     }

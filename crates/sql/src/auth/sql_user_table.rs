@@ -10,7 +10,7 @@ use super::user_attributes::UserAttributes;
 use crate::locked_tables::{LockedTables, close_locked_tables, open_and_lock_tables};
 use crate::table::TableName;
 use auth::*;
-use error_log::{WARNING_LEVEL, log_err, my_strerror};
+use error_log::{WARNING_LEVEL, log_err};
 use errors::*;
 use handler::*;
 use session::auth_acls::*;
@@ -69,8 +69,7 @@ pub enum RowChange {
 
 /// `acl_print_ha_error`
 fn acl_print_ha_error(thd: &mut Thd, error: HaError) -> Reported {
-    let text = my_strerror(&std::io::Error::from_raw_os_error(error.0));
-    thd.my_error(ER_ACL_OPERATION_FAILED, &[error.0.into(), (&text).into()])
+    thd.my_error(ER_ACL_OPERATION_FAILED, &[error.0.into(), (&error.text()).into()])
 }
 
 /// The text in a column of the row that was read; NULL is empty.

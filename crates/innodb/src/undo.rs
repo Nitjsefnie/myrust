@@ -22,6 +22,7 @@ use crate::log0log::*;
 use crate::mach0data::*;
 use crate::mtr0mtr::*;
 use crate::os0file::*;
+use crate::srv0srv::*;
 use crate::trx0purge::*;
 use crate::trx0rseg::*;
 use crate::trx0sys::*;
@@ -281,7 +282,7 @@ impl Tablespaces {
             return;
         }
         log_sys().write_up_to(log_sys().get_lsn(), true);
-        if let Ok(file) = os_file_create(&path, false, OS_LOG_FILE, false) {
+        if let Ok(file) = os_file_create(&path, false, OS_LOG_FILE, srv_read_only_mode()) {
             let mut page = aligned_buf_t::new(srv_page_size());
             mach_write_to_4(&mut page, 0, MAGIC);
             if os_file_write(&file, &page, 0).is_ok() {
@@ -296,7 +297,9 @@ impl Tablespaces {
         let path = self.log_file_name(num);
         let Ok(page) = std::fs::read(&path) else { return false };
         if page.len() < srv_page_size() || mach_read_from_4(&page, 0) == MAGIC {
-            let _ = delete_if_exists(&path);
+            if !srv_read_only_mode() {
+                let _ = delete_if_exists(&path);
+            }
             return false;
         }
         true
@@ -445,6 +448,10 @@ impl Tablespaces {
     pub fn adjust_rollback_segments(&self, target: usize) -> DbResult<()> {
         let _ddl = self.ddl_mutex.lock();
         add_rollback_segments(SRV_TMP_SPACE_ID, target, &mut trx_sys().tmp_rsegs.write())?;
+        if srv_read_only_mode() || srv_force_recovery() > 0 {
+            self.use_existing_rollback_segments(target);
+            return Ok(());
+        }
         for num in 1..=FSP_MAX_UNDO_TABLESPACES as u8 {
             // Who waits for a page may need the lock on the list.
             let found = Self::find(&mut self.spaces.write(), num).map(|space| (space.id, space.rsegs.clone()));
@@ -457,6 +464,28 @@ impl Tablespaces {
         }
         srv_rollback_segments.store(target, Relaxed);
         Ok(())
+    }
+
+    /// The same where no rollback segment may be made: the least that an undo tablespace has is the limit.
+    fn use_existing_rollback_segments(&self, target: usize) {
+        let mut least = target;
+        let spaces = self.spaces.read();
+        let may_be_read = srv_force_recovery() < SRV_FORCE_NO_UNDO_LOG_SCAN;
+        for space in spaces.iter().filter(|space| may_be_read && space.rsegs.len() < target) {
+            let n = space.rsegs.len();
+            least = least.min(n);
+            let why = match (srv_read_only_mode(), srv_force_recovery() > 0) {
+                (true, true) => " read-only mode is set and innodb_force_recovery is set",
+                (true, false) => " read-only mode is set",
+                _ => " innodb_force_recovery is set",
+            };
+            let text = format!(
+                "Could not create all {target} rollback segments in undo tablespace number {} because {why}. Only {n} are active.",
+                space.num()
+            );
+            ib_log(INFORMATION_LEVEL, ER_IB_MSG_1191, &text);
+        }
+        srv_rollback_segments.store(least, Relaxed);
     }
 
     /// `trx_purge_mark_undo_for_truncate`, `trx_purge_check_if_marked_undo_is_empty`: the name of the undo tablespace that can be made
@@ -639,6 +668,10 @@ impl Tablespaces {
     /// `srv_undo_tablespace_fixup_num`: of a file that was not finished nothing is used.
     fn fixup_num(&self, num: u8, ids: &[space_id_t]) -> DbResult<()> {
         say(INFORMATION_LEVEL, ER_IB_MSG_1077, &[u32::from(num).into()]);
+        if srv_read_only_mode() {
+            say(ERROR_LEVEL, ER_IB_MSG_1078, &[]);
+            return Err(dberr_t::DB_READ_ONLY);
+        }
         for &id in ids.iter().filter(|&&id| undo_id2num(id) == num) {
             match (fil_space_get(id), fil_system().get_scanned_filename_by_space_id(id)) {
                 (Some(_), _) => fil_delete_tablespace(id)?,
@@ -660,6 +693,7 @@ impl Tablespaces {
         ids.retain(|&id| id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id));
         ids.sort_unstable();
         ids.dedup();
+        let may_create = !srv_read_only_mode() && srv_force_recovery() == 0;
         for num in 1..=FSP_MAX_UNDO_TABLESPACES as u8 {
             if self.is_active_truncate_log_present(num) {
                 self.fixup_num(num, &ids)?;
@@ -669,12 +703,26 @@ impl Tablespaces {
             let found = found.and_then(|&id| Some((id, fil_system().get_scanned_filename_by_space_id(id)?)));
             if let Some((id, path)) = found {
                 self.open_by_num(id, &path)?;
-            } else if num as usize <= FSP_IMPLICIT_UNDO_TABLESPACES {
+            } else if num as usize <= FSP_IMPLICIT_UNDO_TABLESPACES && may_create {
                 let id = self.use_next_space_id(num);
                 let file_name = self.make_file_name(num);
                 let space = self.create_low(id, &format!("innodb_undo_{num:03}"), &file_name)?;
                 self.spaces.write().push(Tablespace { state: ACTIVE, ..space });
             }
+        }
+        let n_implicit = self.spaces.read().iter().filter(|space| space.is_implicit()).count();
+        if may_create || n_implicit == FSP_IMPLICIT_UNDO_TABLESPACES {
+            return Ok(());
+        }
+        let mode = if srv_read_only_mode() {
+            "read_only"
+        } else {
+            "force_recovery"
+        };
+        say(WARNING_LEVEL, ER_IB_MSG_1086, &[mode.into(), n_implicit.into()]);
+        if n_implicit == 0 {
+            say(ERROR_LEVEL, ER_IB_MSG_1087, &[mode.into()]);
+            return Err(dberr_t::DB_ERROR);
         }
         Ok(())
     }
@@ -698,6 +746,9 @@ impl Tablespaces {
         let num = undo_id2num(id);
         let file_name = self.file_name(file);
         if self.is_active_truncate_log_present(num) {
+            if srv_read_only_mode() {
+                return Err(dberr_t::DB_READ_ONLY);
+            }
             say(INFORMATION_LEVEL, ER_IB_MSG_1079, &[u32::from(num).into()]);
             delete_if_exists(&fil_system().path(&file_name))?;
             let mut made = Ok(());

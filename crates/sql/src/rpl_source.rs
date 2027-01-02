@@ -109,13 +109,12 @@ fn log_names() -> Names {
 /// `reset_binary_logs_and_gtids`
 pub fn reset_binary_logs_and_gtids(thd: &mut Thd, number: Option<u64>) -> Result<(), Reported> {
     if !is_open() {
-        clear();
-        return Ok(());
+        return clear().map_err(|raised| thd.raise_all(raised));
     }
     let mut notes = Vec::new();
     let done = reset_logs(number, &mut notes);
     tell_notes(thd, notes);
-    done.map_err(|(code, text)| thd.my_message(code, text))
+    done.map_err(|raised| thd.raise_all(raised))
 }
 
 fn tell_notes(thd: &mut Thd, notes: Vec<PurgeNote>) {

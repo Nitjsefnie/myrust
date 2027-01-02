@@ -13,7 +13,7 @@ use crate::object_id::{INVALID_OBJECT_ID, ObjectId};
 use crate::types::*;
 use errors::*;
 use handler::ha_post_ddl;
-use session::{Reported, Slot, Thd};
+use session::{Reported, Severity, Slot, Thd};
 use std::sync::Arc;
 
 /// The changes of a session that are not committed (`m_registry_uncommitted`, `m_registry_dropped`), one for each object.
@@ -33,7 +33,7 @@ pub(crate) fn report(thd: &mut Thd, error: StorageError) -> Reported {
             let text = format!("{}: {reason:?}", path.display());
             return thd.my_error(ER_INVALID_JSON_DATA, &["deserialize()".into(), (&text).into()]);
         }
-        StorageError::Tables(code, text) => return thd.my_message(code, text),
+        StorageError::Tables(raised) => return thd.raise_all(raised),
     };
     let path = path.display().to_string();
     let errno = e.raw_os_error().unwrap_or(0);
@@ -179,10 +179,22 @@ impl DictionaryClient {
             let args = [(&name).into(), "name".into()];
             return Err(thd.my_error(ER_DUP_ENTRY, &args));
         }
+        Self::check_can_store(thd)?;
         let id = dictionary().new_id(object.kind());
         object.set_id(id);
         thd.slot::<DictionaryClient>().uncommitted.push(Change::Store(object));
         Ok(id)
+    }
+
+    /// The error that storing an object would give where the engine changes nothing. The rows are written at the commit, which is too late
+    /// for what an engine would have to undo.
+    pub fn check_can_store(thd: &mut Thd) -> Result<(), Reported> {
+        if dictionary().tables().is_some_and(|t| !t.can_be_changed()) {
+            let text = "InnoDB: Running in read-only mode";
+            thd.push_warning_text(Severity::Warning, ER_READ_ONLY_MODE, text.into());
+            return Err(thd.my_error(ER_READ_ONLY_MODE, &[]));
+        }
+        Ok(())
     }
 
     /// `update`: the object takes the place of the one with its number; the name may be another.

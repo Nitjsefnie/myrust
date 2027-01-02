@@ -8,8 +8,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
-use error_log::{ERROR_LEVEL, log_message};
-use errors::{ER_IB_MSG_354, ER_IB_MSG_1139};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, WARNING_LEVEL, log_message};
+use errors::*;
 
 use crate::btr0btr::*;
 use crate::btr0cur::*;
@@ -32,6 +32,7 @@ use crate::mtr0types::*;
 use crate::os0file::*;
 use crate::page0cur::*;
 use crate::page0page::*;
+use crate::srv0srv::*;
 use crate::sync0rw::*;
 use crate::trx0rec::*;
 use crate::trx0undo::*;
@@ -437,7 +438,7 @@ impl recv_sys_t {
             .iter()
             .filter(|&&id| !fsp_is_undo_tablespace(id))
             .peekable();
-        if missing.peek().is_none() {
+        if missing.peek().is_none() || srv_force_recovery() > 0 {
             return Ok(());
         }
         for id in missing {
@@ -610,11 +611,56 @@ fn recv_state_of_log(dir: &Path, files: &[log_file_t], lsn: lsn_t) -> DbResult<(
     Ok((flushed, has_more))
 }
 
+/// `recv_recovery_from_checkpoint_start` in read-only mode: what the log has after the checkpoint cannot be applied.
+fn recv_check_log_is_clean(dir: &Path, capacity: u64) -> DbResult<recv_result_t> {
+    let (files, _) = log_files_find(dir)?;
+    let Some(lsn) = recv_find_max_checkpoint(dir, &files)? else {
+        if files.is_empty() {
+            log_message(
+                ERROR_LEVEL,
+                ER_IB_MSG_LOG_FILES_CREATE_AND_READ_ONLY_MODE,
+                "InnoDB",
+                &[],
+            );
+        } else {
+            log_message(ERROR_LEVEL, ER_IB_MSG_RECOVERY_CHECKPOINT_NOT_FOUND, "InnoDB", &[]);
+        }
+        return Err(dberr_t::DB_ERROR);
+    };
+    let (flushed, has_more) = recv_state_of_log(dir, &files, lsn)?;
+    if flushed != lsn {
+        let args = [flushed.into(), lsn.into()];
+        log_message(INFORMATION_LEVEL, ER_IB_MSG_RECOVERY_IS_NEEDED, "InnoDB", &args);
+    } else if has_more {
+        let code = ER_IB_MSG_RECOVERY_SKIPPED_IN_READ_ONLY_MODE;
+        log_message(WARNING_LEVEL, code, "InnoDB", &[]);
+    }
+    if flushed != lsn || has_more {
+        log_message(ERROR_LEVEL, ER_IB_MSG_RECOVERY_IN_READ_ONLY, "InnoDB", &[]);
+        return Err(dberr_t::DB_ERROR);
+    }
+    log_start_read_only(lsn, capacity);
+    Ok(recv_result_t {
+        checkpoint_lsn: lsn,
+        recovered_lsn: lsn,
+        scanned_lsn: lsn,
+        ..Default::default()
+    })
+}
+
 /// `recv_recovery_from_checkpoint_start`: brings the pages to the end of the log and opens the log to go on there. The
 /// system tablespace is open and the others have been looked for (`fil_system_t::scan`). `copies` is what the
 /// doublewrite files have. After a clean end they are not looked at: a page that was damaged since would silently get older rows.
 pub fn recv_recovery_from_checkpoint_start(root: &Path, copies: &Pages, capacity: u64) -> DbResult<recv_result_t> {
     let dir = root.join(LOG_DIRECTORY_NAME);
+    if srv_force_recovery() >= SRV_FORCE_NO_LOG_REDO {
+        log_message(INFORMATION_LEVEL, ER_IB_MSG_728, "InnoDB", &[]);
+        log_start_read_only(0, capacity);
+        return Ok(recv_result_t::default());
+    }
+    if srv_read_only_mode() {
+        return recv_check_log_is_clean(&dir, capacity);
+    }
     let (files, _) = log_files_find(&dir)?;
     let Some(checkpoint_lsn) = recv_find_max_checkpoint(&dir, &files)? else {
         return Err(dberr_t::DB_ERROR);

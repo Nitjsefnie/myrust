@@ -321,7 +321,7 @@ impl OpenTables<'_> {
             };
             table.file.store_lock(self.thd, lock_type);
             if let Err(e) = table.ha_external_lock(self.thd, self.lock) {
-                return Err(table.print_error(self.thd, e));
+                return Err(table.print_lock_error(self.thd, e));
             }
             self.tables[n] = Some(table);
         }

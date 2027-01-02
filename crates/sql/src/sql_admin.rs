@@ -27,7 +27,7 @@ use parser::{
 };
 use protocol::{Net, Protocol, SEND_EOF, SEND_NUM_ROWS, SendField};
 use session::auth_acls::{INDEX_ACL, INSERT_ACL, SELECT_ACL};
-use session::{Reported, Severity, Sqlcom, Thd};
+use session::{GLOBAL, Reported, Severity, Sqlcom, Thd};
 use std::sync::Arc;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
@@ -439,6 +439,12 @@ impl Admin<'_> {
         let (file, mut cx, _) = table.parts(self.thd);
         let result = self.operation.run(&mut *file, &mut cx, how);
         self.messages = std::mem::take(&mut table.state.admin_messages);
+        // `update_table_stats` stores what `information_schema` shows of the table; here the engine is asked each time instead.
+        if self.operation == Analyze && !GLOBAL.read_only.get() && DictionaryClient::check_can_store(self.thd).is_err()
+        {
+            let _ = self.thd.my_error(ER_UNABLE_TO_STORE_STATISTICS, &["table".into()]);
+            return HaAdmin::StatsUpdErr;
+        }
         result
     }
 

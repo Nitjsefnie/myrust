@@ -711,6 +711,19 @@ impl Table {
         )
     }
 
+    /// `print_lock_error`: what `external_lock` has refused.
+    pub fn print_lock_error(&mut self, thd: &mut Thd, error: HaError) -> Reported {
+        use errors::*;
+        let code = match error {
+            HaError::LOCK_WAIT_TIMEOUT => ER_LOCK_WAIT_TIMEOUT,
+            HaError::READ_ONLY_TRANSACTION => ER_READ_ONLY_TRANSACTION,
+            HaError::LOCK_DEADLOCK => ER_LOCK_DEADLOCK,
+            HaError::WRONG_COMMAND => return thd.my_error(ER_ILLEGAL_HA, &[self.file.table_type().into()]),
+            _ => return thd.my_error(ER_CANT_LOCK, &[error.0.into(), (&error.text()).into()]),
+        };
+        thd.my_error(code, &[])
+    }
+
     /// `handler::print_error`: reports an error of the engine.
     pub fn print_error(&mut self, thd: &mut Thd, error: HaError) -> Reported {
         use errors::*;

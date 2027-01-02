@@ -28,6 +28,8 @@ pub struct DropTables {
     /// DROP TEMPORARY TABLE
     pub drop_temporary: bool,
     pub drop_database: bool,
+    /// The engines are asked whether the directory of the database may go.
+    pub drops_directory: bool,
 }
 
 /// `Drop_table_error_handler`: what is wrong with a table that goes away does not matter.
@@ -223,6 +225,9 @@ fn drop_base_table(thd: &mut Thd, table: &TableName, def: &Table, how: DropTable
 /// statement in the log of its own; the caller commits the others.
 pub fn mysql_rm_table_no_locks(thd: &mut Thd, tables: &[TableName], how: DropTables) -> Result<(), Reported> {
     let ctx = rm_table_sort_into_groups(thd, tables, how)?;
+    if how.drops_directory && ctx.base_non_atomic.is_empty() {
+        crate::sql_db::ha_log_ddl_schema(thd)?;
+    }
     if !how.if_exists && !ctx.nonexistent.is_empty() {
         let names: Vec<String> = ctx.nonexistent.iter().map(TableName::text).collect();
         return Err(thd.my_error(ER_BAD_TABLE_ERROR, &[(&names.join(",")).into()]));

@@ -11,7 +11,7 @@ use binlog_event::gtid::{Gtid, GtidSet, GtidSetText, GtidSpecification, Interval
 use error_log::{WARNING_LEVEL, log_err};
 use errors::*;
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use session::{Reported, Thd, ThreadType, stages};
+use session::{Reported, SqlCondition, Thd, ThreadType, stages};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -22,13 +22,14 @@ const GNO_WARNING_THRESHOLD: i64 = i64::MAX / 100 * 99;
 /// `Gtid_table_persistor`: the table `mysql.gtid_executed`, which a higher crate can open.
 pub trait GtidTablePersistor: Sync {
     /// Adds the set, in a transaction of its own.
-    fn save(&self, gtid_set: &GtidSet) -> Result<(), Reported>;
+    fn save(&self, gtid_set: &GtidSet) -> Result<(), Vec<SqlCondition>>;
     /// Adds the GTID in the transaction of the session, which commits it.
     fn save_owned(&self, thd: &mut Thd, gtid: &Gtid) -> Result<(), Reported>;
     /// Empties the table, in a transaction of its own.
-    fn reset(&self) -> Result<(), Reported>;
+    fn reset(&self) -> Result<(), Vec<SqlCondition>>;
     fn fetch_gtids(&self) -> Result<GtidSet, Reported>;
-    fn compress(&self) -> Result<(), Reported>;
+    /// What goes wrong is in the error log.
+    fn compress(&self);
 }
 
 /// `gtid_table_persistor`
@@ -251,10 +252,10 @@ impl GtidState {
     }
 }
 
-/// `clear`: RESET BINARY LOGS AND GTIDS. What the table has against it is no error of the statement.
-pub fn clear() {
+/// `clear`: RESET BINARY LOGS AND GTIDS
+pub fn clear() -> Result<(), Vec<SqlCondition>> {
     gtid_state().forget();
-    let _ = persistor().reset();
+    persistor().reset()
 }
 
 /// `add_lost_gtids`
@@ -272,13 +273,13 @@ pub fn add_lost_gtids(thd: &mut Thd, text: GtidSetText) -> Result<(), Reported> 
     state.executed_gtids.add_gtid_set(&set);
     drop(state);
     COND.notify_all();
-    // MySQL has a thread for it. What goes wrong is no error of the statement.
-    let _ = persistor().compress();
+    // MySQL has a thread for it.
+    persistor().compress();
     Ok(())
 }
 
 /// `save_gtids_of_last_binlog_into_table`: the log is full, or the server stops.
-pub fn save_gtids_of_last_binlog_into_table() -> Result<(), Reported> {
+pub fn save_gtids_of_last_binlog_into_table() -> Result<(), Vec<SqlCondition>> {
     let mut state = gtid_state();
     let mut logged = state.executed_gtids.clone();
     logged.remove_gtid_set(&state.previous_gtids_logged);
@@ -289,7 +290,8 @@ pub fn save_gtids_of_last_binlog_into_table() -> Result<(), Reported> {
     state.previous_gtids_logged.add_gtid_set(&logged);
     drop(state);
     persistor().save(&logged)?;
-    persistor().compress()
+    persistor().compress();
+    Ok(())
 }
 
 /// `update_on_commit`, `update_on_rollback`

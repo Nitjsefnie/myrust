@@ -278,6 +278,7 @@ impl CreateSelect<'_> {
             if_exists: true,
             drop_temporary: self.create_info.is_temporary(),
             drop_database: false,
+            drops_directory: false,
         };
         let is_atomic = self.create_info.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL != 0;
         if !self.create_info.is_temporary() {

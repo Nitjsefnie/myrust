@@ -882,6 +882,14 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     fn alter_autoextend_size(&self, _thd: &mut Thd, _table: &dyn std::any::Any, _size: u64) -> HaResult<()> {
         Ok(())
     }
+    /// Whether the dictionary's tables cannot be changed
+    fn is_dict_readonly(&self) -> bool {
+        false
+    }
+    /// Whether a statement that would change one of them is refused: `high_level_read_only`
+    fn is_high_level_read_only(&self) -> bool {
+        false
+    }
     /// `dict_recover`, the first part: the tables of the dictionary are known to the engine, and nobody has read them yet. What a crash
     /// interrupted there is undone.
     fn recover_dictionary(&self) -> HaResult<()> {

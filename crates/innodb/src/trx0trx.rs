@@ -18,6 +18,7 @@ use crate::lock0lock::*;
 use crate::log0log::*;
 use crate::mtr0mtr::*;
 use crate::read0read::*;
+use crate::srv0srv::*;
 use crate::sync0sync::*;
 use crate::trx0purge::*;
 use crate::trx0rseg::*;
@@ -206,9 +207,12 @@ impl trx_t {
                 .store(self.isolation_level <= READ_COMMITTED, Relaxed);
             self.shared.state.store(TRX_STATE_ACTIVE, Release);
         }
-        if read_write && self.id == 0 {
+        if read_write && self.id == 0 && !srv_read_only_mode() {
             // `trx_set_rw_mode`
-            self.rsegs[M_REDO].rseg = Some(undo_spaces().get_next_redo_rseg()?);
+            // No rollback segment was read, and nothing is written that would need one.
+            if srv_force_recovery() < SRV_FORCE_NO_UNDO_LOG_SCAN {
+                self.rsegs[M_REDO].rseg = Some(undo_spaces().get_next_redo_rseg()?);
+            }
             self.id = trx_sys().register(&self.shared);
         }
         Ok(())
@@ -447,12 +451,17 @@ pub fn trx_sys_init_at_db_start(temp_rsegs: &[page_no_t]) -> DbResult<Vec<trx_t>
     let mut all = Vec::new();
     let mut read = |space: space_id_t| -> DbResult<Vec<Arc<trx_rseg_t>>> {
         let mut of_space = Vec::new();
+        if srv_force_recovery() >= SRV_FORCE_NO_UNDO_LOG_SCAN {
+            return Ok(of_space);
+        }
         for page in trx_rsegs_of(space)? {
             let (rseg, active) = trx_rseg_mem_create(page)?;
             for undo in active {
                 if undo.state == TRX_UNDO_TO_FREE {
                     // The transaction had committed.
-                    trx_undo_free_at_startup(&rseg, &undo)?;
+                    if !srv_read_only_mode() {
+                        trx_undo_free_at_startup(&rseg, &undo)?;
+                    }
                     continue;
                 }
                 max_id = max_id.max(undo.trx_id);

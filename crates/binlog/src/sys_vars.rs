@@ -31,7 +31,7 @@ pub fn init() {
     // `Sys_var_enum_binlog_checksum::global_update`: another checksum begins with another file.
     register_update("binlog_checksum_update", |thd, _, _| {
         let rotated = crate::binlog::rotate_and_purge(true);
-        rotated.map_err(|(code, text)| thd.my_message(code, text))
+        rotated.map_err(|raised| thd.raise_all(raised))
     });
     register_pre_update("gtid_purged", |thd, set| {
         let parsed = GtidSet::parse(set.save.as_bytes().unwrap_or_default());

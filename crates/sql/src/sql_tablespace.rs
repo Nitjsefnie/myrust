@@ -204,6 +204,20 @@ fn alter_tablespace(
     })
 }
 
+/// The dictionary has the new tablespace before the engine makes it, and then what the engine says of it.
+fn store_and_create(
+    thd: &mut Thd,
+    hton: &Hton,
+    statement: &str,
+    info: &StAlterTablespace,
+    mut space: Tablespace,
+) -> Result<(), Reported> {
+    space.id = DictionaryClient::store(thd, Arc::new(space.clone()))?;
+    alter_tablespace(thd, hton, statement, info, None, Some(&mut space))?;
+    DictionaryClient::update(thd, Arc::new(space));
+    Ok(())
+}
+
 fn acquire(thd: &mut Thd, name: &str) -> Result<Arc<Tablespace>, Reported> {
     match DictionaryClient::acquire_tablespace(thd, name)? {
         Some(space) => Ok(space),
@@ -292,8 +306,7 @@ fn create(thd: &mut Thd, name: &str, datafile: Option<String>, mut options: Opti
     check_file_is_new(thd, name, &space.files[0])?;
     let mut info = options.info(name, CreateTablespace, TsAlterTablespaceType::NotDefined);
     info.data_file_name = Some(datafile);
-    alter_tablespace(thd, &hton, statement, &info, None, Some(&mut space))?;
-    DictionaryClient::store(thd, Arc::new(space)).map(|_| ())
+    store_and_create(thd, &hton, statement, &info, space)
 }
 
 /// `Sql_cmd_drop_tablespace::execute`
@@ -458,8 +471,7 @@ fn create_undo(thd: &mut Thd, name: &str, datafile: String, options: Options) ->
     let mut info = options.info(name, CreateUndoTablespace, TsAlterTablespaceType::NotDefined);
     info.data_file_name = Some(datafile);
     let statement = "CREATE UNDO TABLEPSPACE";
-    alter_tablespace(thd, &hton, statement, &info, None, Some(&mut space))?;
-    DictionaryClient::store(thd, Arc::new(space)).map(|_| ())
+    store_and_create(thd, &hton, statement, &info, space)
 }
 
 /// `Sql_cmd_alter_undo_tablespace::execute`

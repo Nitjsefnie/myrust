@@ -45,7 +45,10 @@ fn storage_failed(error: StorageError) -> Logged {
     failed(&match error {
         StorageError::Read(path, e) | StorageError::Write(path, e) => format!("{}: {e}", path.display()),
         StorageError::Invalid(path, reason) => format!("{}: {reason:?}", path.display()),
-        StorageError::Tables(_, text) => String::from_utf8_lossy(&text).into_owned(),
+        StorageError::Tables(raised) => {
+            let error = raised.last().expect("the error is the last");
+            String::from_utf8_lossy(&error.message_text).into_owned()
+        }
     })
 }
 
@@ -146,6 +149,17 @@ fn init_dictionary(
         return Err(Logged);
     }
     log_err!(INFORMATION_LEVEL, ER_DD_VERSION_FOUND, DD_VERSION);
+    if ddse.engine.is_dict_readonly() {
+        // What MySQL writes again at each start is never written here: character sets, the texts of `information_schema`, resource groups.
+        log_err!(WARNING_LEVEL, ER_DD_NO_WRITES_NO_REPOPULATION, "InnoDB", " ");
+        log_err!(
+            WARNING_LEVEL,
+            ER_SKIP_UPDATING_METADATA_IN_SE_RO_MODE,
+            "information_schema"
+        );
+        log_err!(WARNING_LEVEL, ER_RESOURCE_GROUP_METADATA_UPDATE_SKIPPED);
+        log_err!(WARNING_LEVEL, ER_RESOURCE_GROUP_METADATA_UPDATE_SKIPPED);
+    }
     Ok(())
 }
 

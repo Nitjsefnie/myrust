@@ -17,6 +17,7 @@ use innodb::db0err::*;
 use innodb::dict0crea::dict_build_tablespace;
 use innodb::fil0fil::*;
 use innodb::fsp0types::*;
+use innodb::srv0srv::*;
 use innodb::srv0start::DICT_SPACE_NAME;
 use innodb::trx0purge::srv_purge_rseg_truncate_frequency;
 use innodb::trx0sys::undo_id2num;
@@ -369,6 +370,13 @@ pub(crate) fn boot_undo_tablespaces() -> DbResult<()> {
     Ok(())
 }
 
+/// `innodb_rollback_segments` shows what is in use, where no more could be made.
+pub(crate) fn show_rollback_segments() {
+    GLOBAL
+        .innodb_rollback_segments
+        .set(srv_rollback_segments.load(Relaxed) as u64);
+}
+
 /// The variables and the status variables about undo tablespaces
 pub(crate) fn init_undo_variables() {
     fn read() {
@@ -390,12 +398,29 @@ pub(crate) fn init_undo_variables() {
     }
     register_update("innodb_rollback_segments_update", |_, _, _| {
         let target = GLOBAL.innodb_rollback_segments.get();
+        if target as usize == srv_rollback_segments.load(Relaxed) {
+            return Ok(());
+        }
+        if srv_read_only_mode() || srv_force_recovery() > 0 {
+            let (code, why) = match srv_read_only_mode() {
+                true => (ER_IB_MSG_578, "in read-only mode"),
+                false => (ER_IB_MSG_579, "in innodb_force_recovery > 0"),
+            };
+            let text = format!("Cannot set innodb_rollback_segments to {target} when {why}");
+            log_message(WARNING_LEVEL, code, "InnoDB", &[(&text).into()]);
+            show_rollback_segments();
+            return Ok(());
+        }
         if undo_spaces().adjust_rollback_segments(target as usize).is_err() {
             let text = format!("Failed to set innodb_rollback_segments to {target}");
             log_message(WARNING_LEVEL, ER_IB_MSG_580, "InnoDB", &[(&text).into()]);
+            show_rollback_segments();
         }
         Ok(())
     });
+    register_status("Innodb_redo_log_read_only", |_| on_off(srv_read_only_mode()));
+    // ALTER INSTANCE DISABLE INNODB REDO_LOG is not there.
+    register_status("Innodb_redo_log_enabled", |_| on_off(true));
     register_status("Innodb_undo_tablespaces_implicit", |_| {
         Value::Uint(FSP_IMPLICIT_UNDO_TABLESPACES as u64)
     });
@@ -411,6 +436,12 @@ pub(crate) fn init_undo_variables() {
     });
 }
 
+/// A `SHOW_BOOL`
+fn on_off(on: bool) -> Value {
+    let text: &[u8] = if on { b"ON" } else { b"OFF" };
+    Value::Str(text.into())
+}
+
 /// `innobase_alter_tablespace`
 pub(crate) fn alter_tablespace(
     thd: &mut Thd,
@@ -420,6 +451,16 @@ pub(crate) fn alter_tablespace(
 ) -> HaResult<()> {
     use TsCommandType::*;
     let done = match (info.ts_cmd_type, old, new) {
+        _ if srv_read_only_mode() || srv_force_recovery() > 0 => {
+            let mode = if srv_read_only_mode() {
+                "read_only"
+            } else {
+                "force_recovery"
+            };
+            let text = format!("Changes to undo tablespaces are not allowed in {mode} mode");
+            say(thd, ER_INNODB_READ_ONLY, &text);
+            Err(HaError::INNODB_READ_ONLY)
+        }
         (CreateTablespace, _, Some(new)) => create(thd, info, new),
         (AlterTablespace, Some(old), Some(new)) => alter(thd, info, old, new),
         (DropTablespace, Some(old), _) => drop(thd, info, old),

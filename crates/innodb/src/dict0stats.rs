@@ -25,6 +25,7 @@ use crate::page0page::*;
 use crate::rem0cmp::*;
 use crate::rem0rec::*;
 use crate::row0sys::*;
+use crate::srv0srv::*;
 use crate::trx0trx::*;
 use crate::univ::*;
 
@@ -262,6 +263,11 @@ fn is_auto_recalc(table: &dict_table_t) -> bool {
 
 /// `dict_stats_update_persistent`, `dict_stats_update_transient`
 fn recalc(table: &dict_table_t) -> DbResult<()> {
+    if srv_force_recovery() >= SRV_FORCE_NO_IBUF_MERGE {
+        // A damaged index could end the server.
+        set_empty_stats(table);
+        return Ok(());
+    }
     let n_sample_pages = match table.stats_sample_pages {
         0 if is_persistent(table) => srv_stats_persistent_sample_pages.load(Relaxed),
         0 => srv_stats_transient_sample_pages.load(Relaxed),
@@ -270,8 +276,11 @@ fn recalc(table: &dict_table_t) -> DbResult<()> {
     let n_modified = table.state.n_modified.load(Relaxed);
     let mut indexes = Vec::new();
     for i in &table.indexes {
+        let level = srv_force_recovery();
         indexes.push(if i.is_spatial() {
             dict_index_stats_t::default()
+        } else if level >= SRV_FORCE_NO_TRX_UNDO && !i.is_clustered() {
+            empty_index_stats(i)
         } else {
             analyze_index(i, n_sample_pages)?
         });
@@ -291,6 +300,20 @@ fn set_stats(table: &dict_table_t, rows: u64, indexes: Vec<dict_index_stats_t>) 
     };
 }
 
+/// `dict_stats_empty_index`
+fn empty_index_stats(i: &dict_index_t) -> dict_index_stats_t {
+    dict_index_stats_t {
+        index_size: 1,
+        n_leaf_pages: 1,
+        n_diff: vec![0; i.n_uniq],
+        n_sample_sizes: vec![1; i.n_uniq],
+    }
+}
+
+fn set_empty_stats(table: &dict_table_t) {
+    set_stats(table, 0, table.indexes.iter().map(|i| empty_index_stats(i)).collect());
+}
+
 /// `dict_stats_update(DICT_STATS_RECALC_PERSISTENT)`, for ANALYZE TABLE
 pub fn dict_stats_update(table: &Arc<dict_table_t>) -> DbResult<()> {
     recalc(table)?;
@@ -303,13 +326,7 @@ pub fn dict_stats_update(table: &Arc<dict_table_t>) -> DbResult<()> {
 
 /// `dict_stats_update(DICT_STATS_EMPTY_TABLE)`: of a table that was made just now
 pub fn dict_stats_empty_table(table: &dict_table_t) -> DbResult<()> {
-    let empty = |i: &Arc<dict_index_t>| dict_index_stats_t {
-        index_size: 1,
-        n_leaf_pages: 1,
-        n_diff: vec![0; i.n_uniq],
-        n_sample_sizes: vec![1; i.n_uniq],
-    };
-    set_stats(table, 0, table.indexes.iter().map(empty).collect());
+    set_empty_stats(table);
     if is_persistent(table) {
         dict_stats_save(table)
     } else {
@@ -353,6 +370,9 @@ fn in_own_trx(f: impl FnOnce(&mut trx_t) -> DbResult<()>) -> DbResult<()> {
 
 /// `dict_stats_save`
 fn dict_stats_save(table: &dict_table_t) -> DbResult<()> {
+    if high_level_read_only() {
+        return Ok(());
+    }
     let (Some(tables), Some(indexes)) = (dict_sys().get(TABLE_STATS_ID), dict_sys().get(INDEX_STATS_ID)) else {
         return Ok(());
     };

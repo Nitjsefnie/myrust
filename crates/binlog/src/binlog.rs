@@ -18,7 +18,7 @@ use binlog_event::*;
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, WARNING_LEVEL, log_err};
 use errors::*;
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use session::{GLOBAL, KilledState, Reported, Thd, my_micro_time};
+use session::{GLOBAL, KilledState, Reported, Severity, SqlCondition, Thd, my_micro_time};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Write};
@@ -270,6 +270,10 @@ impl LogFile {
 /// What is wrong with the log, as the client hears it: the number and the text
 pub type Fault = (u32, Vec<u8>);
 
+fn condition((code, text): Fault) -> SqlCondition {
+    SqlCondition::new(code, Severity::Error, text)
+}
+
 static ABORTING: AtomicBool = AtomicBool::new(false);
 
 /// The log cannot go on, and the server ends as soon as the client has its answer.
@@ -325,7 +329,9 @@ fn flush_or_sync_failed(log: &mut Option<LogFile>, stage: &str, message: Option<
 
 /// Why the log could not go on in a new file
 struct NotRotated {
-    fault: Fault,
+    raised: Vec<SqlCondition>,
+    /// The log stays in use.
+    goes_on: bool,
     /// As the error log has it
     why: String,
     name: String,
@@ -337,7 +343,8 @@ impl NotRotated {
         let message = format(text_in(ER_NO_UNIQUE_LOGFILE, "eng"), &[base.into()]);
         NotRotated {
             why: String::from_utf8_lossy(&message).trim_end().to_owned(),
-            fault: (ER_NO_UNIQUE_LOGFILE, message),
+            raised: vec![condition((ER_NO_UNIQUE_LOGFILE, message))],
+            goes_on: false,
             name: base.to_owned(),
             errno: 0,
         }
@@ -349,7 +356,8 @@ impl NotRotated {
         let message = format(text_in(code, "eng"), &[name.into(), errno.into(), (&text).into()]);
         NotRotated {
             why: String::from_utf8_lossy(&message).into_owned(),
-            fault: (code, message),
+            raised: vec![condition((code, message))],
+            goes_on: false,
             name: name.to_owned(),
             errno,
         }
@@ -544,7 +552,27 @@ fn new_file(log: &mut Option<LogFile>) -> Result<(), NotRotated> {
     TURN_COND.wait_while(&mut turns, |t| t.prepared > 0);
     drop(turns);
     flush_engines(false);
-    let _ = save_gtids_of_last_binlog_into_table();
+    if let Err(raised) = save_gtids_of_last_binlog_into_table() {
+        let goes_on = old.pos < GLOBAL.max_binlog_size.get();
+        let (level, text) = match goes_on {
+            true => (
+                ERROR_LEVEL,
+                "Current binlog file was flushed to disk and will be kept in use.",
+            ),
+            false => (WARNING_LEVEL, "Binary logging going to be disabled."),
+        };
+        if goes_on || !aborts_server() {
+            log_err!(level, ER_BINLOG_UNABLE_TO_ROTATE_GTID_TABLE_READONLY, text);
+        }
+        *log = Some(old);
+        return Err(NotRotated {
+            raised,
+            goes_on,
+            why: "Gtid table is not ready to be used. Table 'mysql.gtid_executed' cannot be opened.".into(),
+            name: "new file".into(),
+            errno: 0,
+        });
+    }
     let base = &names().base;
     let name = next_name(base, None).map_err(|_| NotRotated::no_name(base))?;
     let ident = name.rsplit('/').next().unwrap_or(&name).as_bytes().to_vec();
@@ -584,20 +612,23 @@ fn new_file(log: &mut Option<LogFile>) -> Result<(), NotRotated> {
 }
 
 /// `rotate_and_purge`: FLUSH BINARY LOGS, or a log that has become too long
-pub fn rotate_and_purge(force_rotate: bool) -> Result<(), Fault> {
+pub fn rotate_and_purge(force_rotate: bool) -> Result<(), Vec<SqlCondition>> {
     let mut log = LOCK_LOG.lock();
     let large = log.as_ref().is_some_and(|l| l.pos >= GLOBAL.max_binlog_size.get());
     if !force_rotate && !large {
         return Ok(());
     }
     if let Err(e) = new_file(&mut log) {
+        if e.goes_on {
+            return Err(e.raised);
+        }
         if aborts_server() {
             let text = format!("{}, while rotating the binlog. Aborting the server", e.why);
-            return Err(exec_binlog_error_action_abort(&text));
+            return Err(vec![condition(exec_binlog_error_action_abort(&text))]);
         }
         log_err!(ERROR_LEVEL, ER_BINLOG_CANT_OPEN_FOR_LOGGING, &e.name, e.errno);
         turn_off(&mut log);
-        return Err(e.fault);
+        return Err(e.raised);
     }
     drop(log);
     auto_purge();
@@ -769,12 +800,10 @@ pub fn log_name_of(ident: &str) -> String {
 }
 
 /// `reset_logs`: all logs and the history of GTIDs go; the next log has that number.
-pub fn reset_logs(number: Option<u64>, notes: &mut Vec<PurgeNote>) -> Result<(), Fault> {
+pub fn reset_logs(number: Option<u64>, notes: &mut Vec<PurgeNote>) -> Result<(), Vec<SqlCondition>> {
     let fatal = || {
-        (
-            ER_BINLOG_PURGE_FATAL_ERR,
-            text_in(ER_BINLOG_PURGE_FATAL_ERR, "eng").into(),
-        )
+        let text = text_in(ER_BINLOG_PURGE_FATAL_ERR, "eng");
+        vec![condition((ER_BINLOG_PURGE_FATAL_ERR, text.into()))]
     };
     let mut log = LOCK_LOG.lock();
     let mut turns = TURNS.lock();
@@ -798,7 +827,8 @@ pub fn reset_logs(number: Option<u64>, notes: &mut Vec<PurgeNote>) -> Result<(),
         turn_off(&mut log);
         return Err(fatal());
     }
-    crate::rpl_gtid_state::clear();
+    // The log begins anew all the same.
+    let cleared = crate::rpl_gtid_state::clear();
     let opened = BinlogIndex::open(&names().index).and_then(|new| {
         *index = new;
         let name = next_name(&names().base, Some(number.unwrap_or(1)))?;
@@ -810,7 +840,7 @@ pub fn reset_logs(number: Option<u64>, notes: &mut Vec<PurgeNote>) -> Result<(),
         Ok(new) => {
             END_POS.update(&new.name, new.pos);
             *log = Some(new);
-            Ok(())
+            cleared
         }
         Err(e) => {
             log_err!(

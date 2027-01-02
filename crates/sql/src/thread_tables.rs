@@ -384,7 +384,7 @@ fn lock_one(thd: &mut Thd, table: &mut Table, lock_type: ThrLockType) -> Result<
     table.file.store_lock(thd, lock_type);
     table
         .ha_external_lock(thd, how)
-        .map_err(|error| table.print_error(thd, error))
+        .map_err(|error| table.print_lock_error(thd, error))
 }
 
 /// `lock_tables`, `mysql_lock_tables`

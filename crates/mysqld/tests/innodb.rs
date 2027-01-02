@@ -760,6 +760,91 @@ fn a_replica_has_what_its_source_has() {
     }
 }
 
+/// The files of a directory tree with what they hold, without those that a server writes in read-only mode too
+fn files(dir: &Path, all: &mut Vec<(PathBuf, Vec<u8>)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.is_dir() {
+            if name != "#innodb_temp" {
+                files(&path, all);
+            }
+        } else if name.ends_with(".ibd")
+            || name.starts_with("ibdata")
+            || name.starts_with("undo_")
+            || name.starts_with("#ib_")
+        {
+            all.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    all.sort();
+}
+
+/// Read-only mode changes no file of InnoDB. After a clean end a damaged page is reported, not replaced by an older copy of it, and
+/// with innodb_force_recovery the other rows are there.
+#[test]
+fn files_stay_as_they_are_read_only_or_damaged() {
+    let mut server = Server::start("modes");
+    let socket = server.base.join("s");
+    let restart = |server: &mut Server, option: &str| {
+        assert!(server.stop());
+        let _ = std::fs::remove_file(&socket);
+        server.options = vec![option.into()];
+        server.child = Some(server.command().spawn().unwrap());
+        Client::connect(&socket, "root")
+    };
+    let mut client = Client::connect(&socket, "root");
+    for sql in [
+        "CREATE TABLE mysql.t (i INT PRIMARY KEY, c CHAR(200))",
+        "CREATE TABLE mysql.u LIKE mysql.t",
+        "INSERT INTO mysql.t WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i + 1 FROM n WHERE i < 200) SELECT i, 'a' FROM n",
+        "INSERT INTO mysql.u VALUES (1, 'a'), (2, 'b')",
+        "UPDATE mysql.t SET c = 'c'",
+    ] {
+        assert!(client.run(sql).starts_with("OK"), "{sql}");
+    }
+    drop(client);
+    let mut client = restart(&mut server, "--innodb-read-only");
+    let data = server.base.join("data");
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    files(&data, &mut before);
+    assert_eq!(client.run("SELECT c, COUNT(*) FROM mysql.t GROUP BY c"), "('c','200')");
+    for sql in ["INSERT INTO mysql.t VALUES (3, 'd')", "DELETE FROM mysql.t"] {
+        let refused = "1015 'Can't lock file (errno: 165 - Table is read only)'";
+        assert_eq!(client.run(sql), refused);
+    }
+    for sql in ["CREATE TABLE mysql.v (i INT)", "ALTER TABLE mysql.t ADD d INT"] {
+        assert_eq!(client.run(sql), "1836 'Running in read-only mode'", "{sql}");
+    }
+    assert!(client.run("DROP TABLE mysql.t").starts_with("3604 "));
+    drop(client);
+    let client = restart(&mut server, "--innodb-read-only");
+    files(&data, &mut after);
+    assert!(!before.is_empty() && before == after);
+    drop(client);
+
+    // Row 10 leads out of the records of its page.
+    assert!(server.stop());
+    let path = data.join("mysql/t.ibd");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let key = 10 | 1u32 << 31;
+    let row = bytes.windows(4).position(|w| w == key.to_be_bytes()).unwrap();
+    let beyond = (16384 - row % 16384 + 5) as u16;
+    bytes[row - 2..row].copy_from_slice(&beyond.to_be_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    let mut client = restart(&mut server, "--innodb-fast-shutdown=1");
+    let damaged = "1034 'Incorrect key file for table 't'; try to repair it'";
+    assert_eq!(client.run("SELECT COUNT(c) FROM mysql.t"), damaged);
+    assert_eq!(client.run("SELECT i FROM mysql.u"), "('1')('2')");
+    drop(client);
+    let mut client = restart(&mut server, "--innodb-force-recovery=1");
+    // The rest of that page is left out.
+    let left = "SELECT MIN(i), MAX(i), COUNT(c), SUM(i BETWEEN 9 AND 11) FROM mysql.t";
+    assert_eq!(client.run(left), "('1','200','176','1')");
+    assert_eq!(client.run("SELECT i FROM mysql.u"), "('1')('2')");
+    assert_eq!(client.run("DROP TABLE mysql.t"), "OK 0 0 0 ''");
+}
+
 /// The old table keeps its name and its rows if the new one of an ALTER by copy does not get its own.
 #[test]
 fn a_copy_without_its_name_leaves_the_table() {

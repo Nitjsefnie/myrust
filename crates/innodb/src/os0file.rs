@@ -86,7 +86,7 @@ pub fn os_file_error(e: &io::Error) -> dberr_t {
     }
 }
 
-pub(crate) fn ib_log(level: LogLevel, code: u32, text: &str) {
+pub fn ib_log(level: LogLevel, code: u32, text: &str) {
     log_message(level, code, "InnoDB", &[text.into()]);
 }
 
@@ -134,8 +134,11 @@ fn os_file_lock(f: &File, path: &Path) -> io::Result<()> {
 }
 
 /// `os_file_create` with `OS_FILE_OPEN_RETRY`: waits 100 seconds for a server that is still ending.
-pub fn os_file_open_retry(path: &Path, typ: os_file_type) -> io::Result<File> {
-    let f = os_file_open(path, false, typ, false)?;
+pub fn os_file_open_retry(path: &Path, typ: os_file_type, read_only: bool) -> io::Result<File> {
+    let f = os_file_open(path, false, typ, read_only)?;
+    if read_only {
+        return Ok(f);
+    }
     let Err(mut e) = os_file_lock(&f, path) else {
         return Ok(f);
     };

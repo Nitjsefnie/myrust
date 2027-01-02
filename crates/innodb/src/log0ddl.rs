@@ -20,6 +20,7 @@ use crate::fsp0types::fsp_is_undo_tablespace;
 use crate::log0log::log_sys;
 use crate::mach0data::*;
 use crate::row0sys::*;
+use crate::srv0srv::*;
 use crate::trx0trx::*;
 use crate::undo::*;
 use crate::univ::*;
@@ -187,12 +188,18 @@ fn replay_all(records: Vec<DDL_Record>) -> DbResult<()> {
 
 /// `Log_DDL::replay_by_thread_id`: the statement of a session has ended.
 pub fn replay_by_thread_id(thread_id: u64) -> DbResult<()> {
+    if srv_read_only_mode() || srv_force_recovery() > 0 {
+        return Ok(());
+    }
     let all = search_all()?.into_iter().filter(|r| r.thread_id == thread_id);
     replay_all(all.collect())
 }
 
 /// `Log_DDL::recover`: after a crash, once the dictionary is right again
 pub fn recover() -> DbResult<()> {
+    if srv_read_only_mode() || srv_force_recovery() >= SRV_FORCE_NO_TRX_UNDO {
+        return Ok(());
+    }
     let all = search_all()?;
     NEXT_ID.fetch_max(all.first().map_or(0, |r| r.id) + 1, Relaxed);
     replay_all(all)

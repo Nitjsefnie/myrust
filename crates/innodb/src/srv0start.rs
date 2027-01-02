@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 
-use error_log::{ERROR_LEVEL, log_message};
-use errors::{ER_IB_MSG_390, ER_IB_MSG_1105, ER_IB_MSG_1134};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, log_message};
+use errors::*;
 
 use crate::btr0btr::*;
 use crate::buf0buf::*;
@@ -28,6 +28,7 @@ use crate::log0log::*;
 use crate::log0recv::*;
 use crate::mtr0mtr::*;
 use crate::os0file::*;
+use crate::srv0srv::*;
 use crate::sync0rw::RW_X_LATCH;
 use crate::trx0purge::*;
 use crate::trx0roll::*;
@@ -233,7 +234,18 @@ fn open_tmp_tablespace(cfg: &srv_config_t) -> DbResult<Vec<page_no_t>> {
 
 /// `srv_start` on a data directory. An empty one gets the files first. The page size has been set.
 pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
-    let create = !cfg.datadir.join(&cfg.data_files[0]).exists();
+    let read_only = srv_read_only_mode();
+    if srv_force_recovery() > 0 {
+        let text = format!("!!! innodb_force_recovery is set to {} !!!", srv_force_recovery());
+        ib_log(INFORMATION_LEVEL, ER_IB_MSG_1121, &text);
+    }
+    let first = cfg.datadir.join(&cfg.data_files[0]);
+    let create = !first.exists();
+    if create && read_only {
+        let text = format!("Can't create file '{}' when --innodb-read-only is set", first.display());
+        ib_log(ERROR_LEVEL, ER_IB_MSG_448, &text);
+        return Err(dberr_t::DB_ERROR);
+    }
     if create {
         srv_create_files(cfg)?;
     }
@@ -243,11 +255,18 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     for name in &cfg.data_files {
         let path = cfg.datadir.join(name);
         let (s, file) = match &space {
-            Some(s) => (s, os_file_create(&path, false, OS_DATA_FILE, false).map_err(io)?),
+            Some(s) => (s, os_file_create(&path, false, OS_DATA_FILE, read_only).map_err(io)?),
             None => {
                 // Nothing of the directory is read before this lock is there, and the file stays open: to close it would
                 // give the lock back.
-                let file = os_file_open_retry(&path, OS_DATA_FILE).map_err(|e| {
+                let file = os_file_open_retry(&path, OS_DATA_FILE, read_only).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        let p = if read_only { "readable" } else { "writable" };
+                        let text = format!("The innodb_system data file '{name}' must be {p}");
+                        ib_log(ERROR_LEVEL, ER_IB_MSG_446, &text);
+                        ib_log(ERROR_LEVEL, ER_IB_MSG_453, &text);
+                        return dberr_t::DB_ERROR;
+                    }
                     os_file_log_error(&e);
                     let text = format!("Cannot open datafile '{}'", path.display());
                     ib_log(ERROR_LEVEL, ER_IB_MSG_390, &text);
@@ -289,7 +308,10 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
     let recovery = recv_recovery_from_checkpoint_start(&cfg.datadir, &copies, cfg.redo_log_capacity)?;
     let mut srv = srv_t {
         cleaner: Some(buf_flush_page_cleaner::start(pool).map_err(io)?),
-        checkpointer: Some(log_checkpointer::start().map_err(io)?),
+        checkpointer: match read_only {
+            true => None,
+            false => Some(log_checkpointer::start().map_err(io)?),
+        },
         purge: None,
         stats: None,
         recovery,
@@ -303,8 +325,11 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
         // `dd_open_hardcoded`
         fil_ibd_open(DICT_SPACE_ID, DICT_SPACE_NAME, &path)?;
     }
-    if !create {
-        undo_spaces().init()?;
+    if !create
+        && let Err(e) = undo_spaces().init()
+        && srv_force_recovery() < SRV_FORCE_NO_UNDO_LOG_SCAN
+    {
+        return Err(e);
     }
     let temp_rsegs = open_tmp_tablespace(cfg)?;
     srv.recovered = trx_sys_init_at_db_start(&temp_rsegs)?;
@@ -316,16 +341,30 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
 impl srv_t {
     /// What a crash interrupted in the dictionary, once `dict_sys` has its tables
     pub fn rollback_dictionary(&mut self) -> DbResult<()> {
+        if srv_read_only_mode() || srv_force_recovery() >= SRV_FORCE_NO_TRX_UNDO {
+            return Ok(());
+        }
         trx_rollback_dictionary(&mut self.recovered)
     }
 
     /// Rolls back what a crash interrupted, and begins to purge. Before it `dict_sys` has to be able to find tables. Returns
     /// the transactions that were prepared, whose fate is the binary log's or a coordinator's, and those that cannot be rolled back.
     pub fn rollback_recovered(&mut self, cfg: &srv_config_t) -> DbResult<(Vec<trx_t>, Vec<stuck_trx_t>)> {
-        let found = trx_rollback_or_clean_recovered(std::mem::take(&mut self.recovered))?;
-        if cfg.purge {
+        if srv_read_only_mode() {
+            return Ok(Default::default());
+        }
+        let mut found = std::mem::take(&mut self.recovered);
+        if srv_force_recovery() >= SRV_FORCE_NO_TRX_UNDO {
+            let is_prepared = |trx: &mut trx_t| trx.state() == TRX_STATE_PREPARED;
+            let prepared = found.extract_if(.., is_prepared).collect();
+            self.recovered = std::mem::replace(&mut found, prepared);
+        }
+        let found = trx_rollback_or_clean_recovered(found)?;
+        if cfg.purge && srv_force_recovery() < SRV_FORCE_NO_BACKGROUND {
             let thread = srv_purge_thread::start().map_err(|e| os_file_error(&e))?;
             self.purge = Some(thread);
+        }
+        if cfg.purge {
             self.stats = Some(dict_stats_thread::start().map_err(|e| os_file_error(&e))?);
         }
         Ok(found)
@@ -362,10 +401,12 @@ impl srv_t {
         // The temporary tablespace is thrown away.
         fil_delete_tablespace(SRV_TMP_SPACE_ID)?;
         self.stop_threads();
-        log_sys().make_checkpoint_at_latest();
-        let lsn = log_sys().get_lsn();
-        assert_eq!(lsn, log_sys().last_checkpoint_lsn());
-        fil_write_flushed_lsn(lsn)?;
+        if !srv_read_only_mode() {
+            log_sys().make_checkpoint_at_latest();
+            let lsn = log_sys().get_lsn();
+            assert_eq!(lsn, log_sys().last_checkpoint_lsn());
+            fil_write_flushed_lsn(lsn)?;
+        }
         buf_pool_free();
         log_sys_close();
         fil_close_all_files();

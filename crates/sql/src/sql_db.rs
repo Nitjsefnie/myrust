@@ -122,6 +122,7 @@ pub fn create_database(
         }
         Err(_) => {}
     }
+    ha_log_ddl_schema(thd)?;
     if let Err(e) = fs::create_dir(path) {
         return Err(io_error(thd, ER_SCHEMA_DIR_CREATE_FAILED, &db, &e));
     }
@@ -133,6 +134,14 @@ pub fn create_database(
         return Err(reported);
     }
     thd.my_ok(1, 0, b"");
+    Ok(())
+}
+
+/// `ha_log_ddl_create_schema`, `ha_log_ddl_drop_schema`: what they refuse, since there is no such log yet.
+pub(crate) fn ha_log_ddl_schema(thd: &mut Thd) -> Result<(), Reported> {
+    if crate::handler::engines().iter().any(|hton| hton.is_dict_readonly()) {
+        return Err(thd.my_error(ER_READ_ONLY_MODE, &[]));
+    }
     Ok(())
 }
 
@@ -228,7 +237,7 @@ pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result
             crate::sp::lock_schema_programs(thd, schema.id, &db)?;
             deleted_tables = tables.len() as u64;
             thd.check_killed()?;
-            let dropped = drop_schema_objects(thd, &schema, &tables)
+            let dropped = drop_schema_objects(thd, &schema, &tables, has_directory)
                 .and_then(|()| DictionaryClient::commit_modified_objects(thd));
             if let Err(reported) = dropped {
                 DictionaryClient::rollback_modified_objects(thd);
@@ -249,11 +258,17 @@ pub fn drop_database(thd: &mut Thd, if_exists: bool, name: &LexString) -> Result
 }
 
 /// The tables, routines and events of a schema, then the schema itself.
-fn drop_schema_objects(thd: &mut Thd, schema: &Schema, tables: &[TableName]) -> Result<(), Reported> {
+fn drop_schema_objects(
+    thd: &mut Thd,
+    schema: &Schema,
+    tables: &[TableName],
+    drops_directory: bool,
+) -> Result<(), Reported> {
     let how = DropTables {
         if_exists: true,
         drop_temporary: false,
         drop_database: true,
+        drops_directory,
     };
     mysql_rm_table_no_locks(thd, tables, how)?;
     let engines = crate::handler::engines();

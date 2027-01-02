@@ -18,6 +18,11 @@ use crate::univ::*;
 /// `dict0dd.h`: numbers of tables up to here are for those of the dictionary.
 pub const DICT_MAX_DD_TABLES: table_id_t = 1024;
 
+/// `dict_sys_t::is_dd_table_id`
+pub fn is_dd_table_id(id: table_id_t) -> bool {
+    id <= DICT_MAX_DD_TABLES
+}
+
 /// Numbers of the change buffer's tree: this and the tablespace
 pub const DICT_IBUF_ID_MIN: index_id_t = 0xFFFF_FFFF_0000_0000;
 

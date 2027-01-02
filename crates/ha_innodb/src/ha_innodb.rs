@@ -8,7 +8,10 @@ use crate::hton::*;
 use crate::intrinsic;
 use dd::Table as DdTable;
 use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_CANT_GET_STAT, ER_LOG_PRINTF_MSG, ER_NOT_KEYFILE, HaError};
+use errors::{
+    ER_CANT_GET_STAT, ER_IB_MSG_978, ER_IB_MSG_985, ER_INNODB_READ_ONLY, ER_LOG_PRINTF_MSG, ER_NOT_KEYFILE,
+    ER_READ_ONLY_MODE, HaError,
+};
 use gis::Mbr;
 use gis::rtree_support::write_mbr;
 use handler::*;
@@ -34,6 +37,7 @@ use innodb::row0mysql::*;
 use innodb::row0row::{row_compute_v_cols, row_init};
 use innodb::row0sel::*;
 use innodb::row0upd::*;
+use innodb::srv0srv::*;
 use innodb::trx0trx::*;
 use session::{GLOBAL, KilledState, Severity, Sqlcom, Thd};
 use std::cmp::Ordering;
@@ -160,6 +164,7 @@ pub(crate) fn convert_error(e: dberr_t) -> HaError {
         DB_FOREIGN_EXCEED_MAX_CASCADE => HaError::FK_DEPTH_EXCEEDED,
         DB_CANT_CREATE_GEOMETRY_OBJECT => HaError::NULL_IN_SPATIAL,
         DB_DUPLICATE_KEY => HaError::FOUND_DUPP_KEY,
+        DB_READ_ONLY if srv_force_recovery() > 0 => HaError::INNODB_FORCED_RECOVERY,
         DB_READ_ONLY => HaError::TABLE_READONLY,
         DB_FOREIGN_DUPLICATE_KEY => HaError::FOREIGN_DUPLICATE_KEY,
         DB_MISSING_HISTORY => HaError::TABLE_DEF_CHANGED,
@@ -320,6 +325,40 @@ impl RowSink for ToRecord<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// `ib_senderrf` of a statement that the server cannot do in read-only mode
+pub(crate) fn warn_read_only_mode(thd: &mut Thd) {
+    thd.push_warning_text(
+        Severity::Warning,
+        ER_READ_ONLY_MODE,
+        "InnoDB: Running in read-only mode".into(),
+    );
+}
+
+/// What `store_lock` and `external_lock` warn of; `locks_writing` tells them apart where a CREATE TABLE only reads.
+pub(crate) fn changes_in_read_only_mode(thd: &Thd, locks_writing: bool) -> bool {
+    use Sqlcom::*;
+    srv_read_only_mode()
+        && match thd.sql_command {
+            Update | Insert | Replace | DropTable | AlterTable | Optimize | CreateIndex | DropIndex | Delete => true,
+            CreateTable => locks_writing,
+            _ => false,
+        }
+}
+
+/// The check of `external_lock`
+pub(crate) fn refuse_in_read_only_mode(thd: &mut Thd, lock: ExternalLock) -> HaResult<()> {
+    if !changes_in_read_only_mode(thd, lock == ExternalLock::Write) {
+        return Ok(());
+    }
+    if thd.sql_command != Sqlcom::CreateTable {
+        warn_read_only_mode(thd);
+        return Err(HaError::TABLE_READONLY);
+    }
+    let text = "InnoDB: InnoDB is in read only mode.";
+    thd.push_warning_text(Severity::Warning, ER_INNODB_READ_ONLY, text.into());
+    Err(HaError::INNODB_READ_ONLY)
 }
 
 /// `convert_search_mode_to_innobase`
@@ -512,6 +551,15 @@ impl HaInnobase {
             }
         }
         self.built = true;
+        Ok(())
+    }
+
+    /// What `write_row`, `update_row` and `delete_row` check first
+    fn check_writable(&self, cx: &mut HaContext) -> HaResult<()> {
+        if high_level_read_only() && !self.table()?.is_intrinsic() {
+            warn_read_only_mode(cx.thd);
+            return Err(HaError::TABLE_READONLY);
+        }
         Ok(())
     }
 
@@ -778,7 +826,7 @@ impl HaInnobase {
         };
         let table = self.table()?.clone();
         let mut autoinc = table.state.autoinc.enter();
-        if *autoinc != 0 {
+        if *autoinc != 0 || srv_force_recovery() >= SRV_FORCE_NO_IBUF_MERGE {
             return Ok(());
         }
         let col = self
@@ -968,6 +1016,7 @@ impl Handler for HaInnobase {
         if lock == ExternalLock::Unlock {
             return statement_unlocks(cx.thd).map_err(convert_error);
         }
+        refuse_in_read_only_mode(cx.thd, lock)?;
         let multi = cx.thd.in_multi_stmt_transaction_mode();
         cx.thd.slot::<innodb_session_t>().n_mysql_tables_in_use += 1;
         let trx = thd_to_trx(cx.thd);
@@ -1010,6 +1059,14 @@ impl Handler for HaInnobase {
     fn store_lock(&mut self, thd: &mut Thd, lock_type: ThrLockType) -> Option<&mut ThrLockData> {
         if lock_type == ThrLockType::Ignore {
             return None;
+        }
+        let writes = (ThrLockType::WriteConcurrentInsert..=ThrLockType::Write).contains(&lock_type);
+        let is_intrinsic = self.table().is_ok_and(|table| table.is_intrinsic());
+        // `row_quiesce_set_state`
+        let quiesces =
+            srv_read_only_mode() && thd.sql_command == Sqlcom::Flush && lock_type == ThrLockType::ReadNoInsert;
+        if !is_intrinsic && changes_in_read_only_mode(thd, writes) || quiesces {
+            warn_read_only_mode(thd);
         }
         let (level, command) = (tx_isolation(thd), thd.sql_command);
         if thd.slot::<innodb_session_t>().n_mysql_tables_in_use == 0 {
@@ -1243,6 +1300,7 @@ impl Handler for HaInnobase {
     }
 
     fn write_row(&mut self, cx: &mut HaContext, row: &mut Record) -> HaResult<()> {
+        self.check_writable(cx)?;
         cx.status().ha_write_count.add(1);
         let auto = cx.next_number_field;
         if auto.is_some() {
@@ -1253,6 +1311,7 @@ impl Handler for HaInnobase {
             h.ins.reset(table);
             Self::row_to_tuple(&h.columns, comp, row, &mut h.ins.row);
             Self::v_to_tuple(&h.v_columns, table, row, &mut h.ins.row, false);
+            check_force_recovery(table, ER_IB_MSG_978)?;
             row_insert_for_mysql(table, &mut h.prebuilt, &mut h.ins, trx)
         });
         if let (Some(n), true) = (
@@ -1270,6 +1329,7 @@ impl Handler for HaInnobase {
     }
 
     fn update_row(&mut self, cx: &mut HaContext, old: &Record, new: &mut Record) -> HaResult<()> {
+        self.check_writable(cx)?;
         cx.status().ha_update_count.add(1);
         let table = self.table()?.clone();
         let comp = table.is_comp();
@@ -1306,6 +1366,7 @@ impl Handler for HaInnobase {
             return Err(HaError::RECORD_IS_THE_SAME);
         }
         self.change(cx, |h, table, trx| {
+            check_force_recovery(table, ER_IB_MSG_985)?;
             row_update_for_mysql(table, &mut h.prebuilt, &mut h.upd, trx)
         })?;
         // `row_upd_check_autoinc_counter`: a greater value moves the counter.
@@ -1321,6 +1382,7 @@ impl Handler for HaInnobase {
     }
 
     fn delete_row(&mut self, cx: &mut HaContext, row: &Record) -> HaResult<()> {
+        self.check_writable(cx)?;
         cx.status().ha_delete_count.add(1);
         self.upd.reset();
         if !self.v_columns.is_empty() {
@@ -1329,6 +1391,7 @@ impl Handler for HaInnobase {
         }
         self.upd.is_delete = true;
         self.change(cx, |h, table, trx| {
+            check_force_recovery(table, ER_IB_MSG_985)?;
             row_update_for_mysql(table, &mut h.prebuilt, &mut h.upd, trx)
         })
     }
@@ -1432,7 +1495,10 @@ impl Handler for HaInnobase {
             self.stats.update_time = Some(table.state.update_time.load(Relaxed));
         }
         if flag & HA_STATUS_VARIABLE != 0 && flag & HA_STATUS_VARIABLE_EXTRA != 0 && flag & HA_STATUS_NO_LOCK == 0 {
-            self.stats.delete_length = calculate_delete_length_stat(&table, cx.thd);
+            self.stats.delete_length = match srv_force_recovery() >= SRV_FORCE_NO_IBUF_MERGE {
+                true => 0,
+                false => calculate_delete_length_stat(&table, cx.thd),
+            };
         }
         if flag & HA_STATUS_AUTO != 0 && cx.share.found_next_number_field.is_some() {
             self.stats.auto_increment_value = *table.state.autoinc.enter();

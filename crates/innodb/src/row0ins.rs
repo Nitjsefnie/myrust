@@ -374,7 +374,16 @@ impl ins_node_t {
     /// `row_ins_alloc_row_id_step`
     fn alloc_row_id(&mut self, table: &dict_table_t) -> DbResult<()> {
         if !table.first_index().is_unique() {
-            let id = dict_sys_get_new_row_id()?;
+            let id = match table.is_intrinsic() {
+                true => {
+                    table
+                        .state
+                        .sess_row_id
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        + 1
+                }
+                false => dict_sys_get_new_row_id()?,
+            };
             let n = table.sys_col_no(DATA_ROW_ID);
             self.row.set_field(n, Some(&id.to_be_bytes()[2..]));
         }

@@ -24,6 +24,7 @@ use crate::rem0rec::*;
 use crate::row0row::*;
 use crate::row0sel::*;
 use crate::row0upd::upd_t;
+use crate::srv0srv::*;
 use crate::univ::*;
 
 /// The number of `mysql.innodb_dynamic_metadata`: it is the second table of the dictionary.
@@ -140,6 +141,9 @@ fn replace(table: &dict_table_t, id: table_id_t, new: Option<(u64, &[u8])>) -> D
 
 /// `dict_persist_to_dd_table_buffer`. No record of the log before the result is needed for a counter any more.
 pub(crate) fn dict_persist_to_dd_table_buffer() -> lsn_t {
+    if srv_read_only_mode() {
+        return log_sys().get_lsn();
+    }
     static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _one = ONE.lock();
     let mut p = PERSIST.lock();

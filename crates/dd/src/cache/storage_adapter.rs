@@ -7,6 +7,7 @@
 use crate::object_id::ObjectId;
 use crate::sdi::SdiError;
 use crate::types::*;
+use session::{Severity, SqlCondition};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -191,8 +192,15 @@ pub enum StorageError {
     Write(PathBuf, std::io::Error),
     /// It is not one of ours, or is damaged.
     Invalid(PathBuf, SdiError),
-    /// The error of the tables, and its text.
-    Tables(u32, Vec<u8>),
+    /// What the tables have raised, the error last.
+    Tables(Vec<SqlCondition>),
+}
+
+impl StorageError {
+    /// An error of the tables that they have not raised themselves
+    pub(crate) fn of_tables(code: u32, text: Vec<u8>) -> StorageError {
+        StorageError::Tables(vec![SqlCondition::new(code, Severity::Error, text)])
+    }
 }
 
 /// `Storage_adapter`

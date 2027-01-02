@@ -22,6 +22,7 @@ use crate::dict0persist::dict_persist_to_dd_table_buffer;
 use crate::fil0fil::*;
 use crate::log0files_io::*;
 use crate::os0file::*;
+use crate::srv0srv::*;
 use crate::sync0debug::*;
 use crate::sync0sync::*;
 use crate::sync0types::*;
@@ -131,7 +132,7 @@ pub(crate) struct log_files_t {
 }
 
 fn open_log_file(path: &Path) -> DbResult<File> {
-    os_file_create(path, false, OS_LOG_FILE, false).map_err(|e| os_file_error(&e))
+    os_file_create(path, false, OS_LOG_FILE, srv_read_only_mode()).map_err(|e| os_file_error(&e))
 }
 
 /// `log_files_find_and_analyze`: the log files in `dir`, which must follow each other. Unused ones come beside them.
@@ -317,7 +318,8 @@ pub struct log_t {
     buf: ib_mutex_t<log_buffer_t>,
     /// Held from the end of the append to the entry of the pages in the flush list
     flush_order: ib_mutex_t<()>,
-    files: ib_mutex_t<log_files_t>,
+    /// `None`: nothing is written, since `srv_read_only_mode`
+    files: ib_mutex_t<Option<log_files_t>>,
     lsn: AtomicU64,
     write_lsn: AtomicU64,
     flushed_to_disk_lsn: AtomicU64,
@@ -364,6 +366,37 @@ pub fn log_files_create(root: &Path, start_lsn: lsn_t, capacity: u64, uuid: u32)
     Ok(())
 }
 
+fn log_sys_create(
+    buf: log_buffer_t,
+    files: Option<log_files_t>,
+    checkpoint_lsn: lsn_t,
+    lsn: lsn_t,
+    capacity: u64,
+) -> &'static log_t {
+    log_sys_global.set(log_t {
+        buf: ib_mutex_t::new(SYNC_LOG_SN, buf),
+        flush_order: ib_mutex_t::new(SYNC_LOG_CLOSER, ()),
+        files: ib_mutex_t::new(SYNC_LOG_GOVERNOR_MUTEX, files),
+        lsn: AtomicU64::new(lsn),
+        write_lsn: AtomicU64::new(lsn),
+        flushed_to_disk_lsn: AtomicU64::new(lsn),
+        last_checkpoint_lsn: AtomicU64::new(checkpoint_lsn),
+        capacity: capacity.clamp(LOG_CAPACITY_MIN, LOG_CAPACITY_MAX),
+        checkpoint_event: os_event_t::new(),
+    })
+}
+
+/// `log_start` in read-only mode: the log stays where it is.
+pub(crate) fn log_start_read_only(lsn: lsn_t, capacity: u64) {
+    let buf = log_buffer_t {
+        data: Vec::new(),
+        start: lsn,
+        lsn,
+        spare: Vec::new(),
+    };
+    log_sys_create(buf, None, lsn, lsn, capacity);
+}
+
 /// `log_start`: opens the log to be continued at `lsn`, up to which its records were applied. `scanned_lsn` is how far
 /// blocks go that could be taken for a continuation.
 pub fn log_start(
@@ -406,36 +439,21 @@ pub fn log_start(
         old += BLOCK;
     }
     os_file_flush(&current);
-    let log = log_sys_global.set(log_t {
-        buf: ib_mutex_t::new(
-            SYNC_LOG_SN,
-            log_buffer_t {
-                data: block[..part].to_vec(),
-                start,
-                lsn,
-                spare: Vec::new(),
-            },
-        ),
-        flush_order: ib_mutex_t::new(SYNC_LOG_CLOSER, ()),
-        files: ib_mutex_t::new(
-            SYNC_LOG_GOVERNOR_MUTEX,
-            log_files_t {
-                dir,
-                files: files.into(),
-                current,
-                unused,
-                next_file_size: log_file_size(capacity),
-                next_checkpoint_first: false,
-            },
-        ),
-        lsn: AtomicU64::new(lsn),
-        write_lsn: AtomicU64::new(lsn),
-        flushed_to_disk_lsn: AtomicU64::new(lsn),
-        last_checkpoint_lsn: AtomicU64::new(checkpoint_lsn),
-        capacity: capacity.clamp(LOG_CAPACITY_MIN, LOG_CAPACITY_MAX),
-        checkpoint_event: os_event_t::new(),
-    });
-    Ok(log)
+    let buf = log_buffer_t {
+        data: block[..part].to_vec(),
+        start,
+        lsn,
+        spare: Vec::new(),
+    };
+    let files = log_files_t {
+        dir,
+        files: files.into(),
+        current,
+        unused,
+        next_file_size: log_file_size(capacity),
+        next_checkpoint_first: false,
+    };
+    Ok(log_sys_create(buf, Some(files), checkpoint_lsn, lsn, capacity))
 }
 
 /// `log_sys_close`. Everything has been written.
@@ -467,6 +485,7 @@ impl log_t {
 
     /// `log_buffer_reserve`, `log_buffer_write`
     pub(crate) fn append(&'static self, records: &[u8]) -> log_written_t {
+        assert!(!srv_read_only_mode(), "redo in read-only mode");
         let mut b = self.buf.enter();
         while b.data.len() > LOG_BUFFER_LIMIT {
             let lsn = b.lsn;
@@ -505,6 +524,7 @@ impl log_t {
         if done() {
             return;
         }
+        let Some(files) = &mut *files else { return };
         let mut upto = self.write_lsn.load(Acquire);
         if upto < lsn {
             let mut b = self.buf.enter();
@@ -542,6 +562,9 @@ impl log_t {
     /// `log_checkpoint`: everything before the first change that is not yet in the files is done with. True if the
     /// checkpoint moved.
     pub fn checkpoint(&self) -> bool {
+        if srv_read_only_mode() {
+            return false;
+        }
         let limit = dict_persist_to_dd_table_buffer();
         let b = self.buf.enter();
         let lsn = b.lsn.min(limit);
@@ -559,6 +582,7 @@ impl log_t {
         if lsn <= self.last_checkpoint_lsn() {
             return false;
         }
+        let Some(files) = &mut *files else { return false };
         // A position at the very end of a file has no block yet.
         while files.files.back().unwrap().end_lsn() <= lsn {
             if let Err(e) = files.create_next() {
@@ -624,7 +648,9 @@ impl log_checkpointer {
                 ib_thread(|| {
                     psi::run_thread("thread/innodb/log_checkpointer_thread", || {
                         while !s.load(Acquire) {
-                            log.files.enter().create_unused();
+                            if let Some(files) = &mut *log.files.enter() {
+                                files.create_unused();
+                            }
                             log.checkpoint_event.wait_for(Duration::from_secs(1));
                             log.flush_to_disk();
                             // The oldest pages go first, so that the log does not fill up.

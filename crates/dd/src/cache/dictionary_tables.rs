@@ -17,9 +17,25 @@ use crate::types::*;
 use handler::{ExternalLock, Handlerton, Table as OpenTable, TableShare, ha_close_connection};
 use parking_lot::{Mutex, RwLock};
 use session::query_options::OPTION_NOT_AUTOCOMMIT;
-use session::{Reported, Thd, ThdShared, ThreadType};
+use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Thd, ThdShared, ThreadType};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// `Open_dictionary_tables_error_handler`: what cannot be stored is not the fault of one of the dictionary's tables.
+struct OpenDictionaryTablesErrorHandler;
+
+impl InternalErrorHandler for OpenDictionaryTablesErrorHandler {
+    fn handle_condition(&mut self, condition: &mut SqlCondition) -> bool {
+        if condition.mysql_errno == errors::ER_OPEN_AS_READONLY {
+            let text = session::message(errors::ER_READ_ONLY_MODE, "eng", &[]);
+            *condition = SqlCondition::new(errors::ER_READ_ONLY_MODE, Severity::Error, text);
+        }
+        false
+    }
+    fn as_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+}
 
 pub struct DictionaryTables {
     /// The objects of the dictionary's own tables while these are made or not yet read: `Object_registry` of the storage
@@ -238,6 +254,8 @@ fn delete(o: &mut OpenTables, kind: Kind, id: ObjectId) -> Result<(), Reported> 
             o.delete("routines", "id", id)
         }
         Kind::AbstractTable => {
+            o.delete("view_routine_usage", "view_id", id)?;
+            o.delete("view_table_usage", "view_id", id)?;
             o.delete("check_constraints", "table_id", id)?;
             o.delete("triggers", "table_id", id)?;
             for p in o.read("table_partitions", "table_id", id, rows::table_partitions)? {
@@ -259,8 +277,6 @@ fn delete(o: &mut OpenTables, kind: Kind, id: ObjectId) -> Result<(), Reported> 
                 }
             }
             o.delete("columns", "table_id", id)?;
-            o.delete("view_table_usage", "view_id", id)?;
-            o.delete("view_routine_usage", "view_id", id)?;
             o.delete("tables", "id", id)
         }
     }
@@ -404,6 +420,11 @@ impl DictionaryTables {
         self.core.lock().take().unwrap_or_default()
     }
 
+    /// Whether the engine takes changes; before the tables are there nobody asks it.
+    pub(super) fn can_be_changed(&self) -> bool {
+        self.core.lock().is_some() || !self.engine.is_high_level_read_only()
+    }
+
     /// Runs `f` in a transaction of its own. An error of it is told as the storage's.
     pub fn with_tables<T>(
         &self,
@@ -429,12 +450,7 @@ impl DictionaryTables {
         let result = f(&mut tables);
         let result = tables.end(result).map_err(|_| ());
         ha_close_connection(&mut thd);
-        result.map_err(|()| {
-            let error = thd.da().error();
-            let error = error.map(|e| (e.mysql_errno, e.message_text.clone()));
-            let (code, text) = error.unwrap_or((errors::ER_UNKNOWN_ERROR, b"Unknown error".to_vec()));
-            StorageError::Tables(code, text)
-        })
+        result.map_err(|()| StorageError::Tables(thd.raised()))
     }
 
     /// `DD_properties`: the one row, which every version can read
@@ -635,7 +651,7 @@ impl StorageAdapter for Arc<DictionaryTables> {
         })?;
         found.ok_or_else(|| {
             let text = format!("The dictionary has no {kind:?} with the number {id}.");
-            StorageError::Tables(errors::ER_UNKNOWN_ERROR, text.into_bytes())
+            StorageError::of_tables(errors::ER_UNKNOWN_ERROR, text.into_bytes())
         })
     }
 
@@ -660,18 +676,28 @@ impl StorageAdapter for Arc<DictionaryTables> {
         self.with_tables(ExternalLock::Write, |o| {
             for change in changes {
                 let (kind, id) = change.target();
+                // `update` changes the rows, here they go and come: only an object that is dropped is asked for as such.
+                let stores = matches!(change, Change::Store(_));
+                if stores {
+                    o.thd.push_internal_handler(Box::new(OpenDictionaryTablesErrorHandler));
+                }
                 // A view lies in no tablespace.
                 if kind == Kind::AbstractTable && !self.views.read().contains(&id) {
                     self.drop_sdi(o, id, changes)?;
                 }
                 delete(o, kind, id)?;
+                if stores {
+                    o.thd.pop_internal_handler();
+                }
             }
             // Only now: a name may go from one object to another.
+            o.thd.push_internal_handler(Box::new(OpenDictionaryTablesErrorHandler));
             for change in changes {
                 if let Change::Store(object) = change {
                     insert(o, object)?;
                 }
             }
+            o.thd.pop_internal_handler();
             changes.iter().try_for_each(|change| match change {
                 Change::Store(object) => self.store_sdi(o, object),
                 Change::Drop(..) => Ok(()),

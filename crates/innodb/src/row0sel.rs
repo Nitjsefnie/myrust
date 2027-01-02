@@ -6,6 +6,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL};
+use errors::{ER_IB_MSG_1033, ER_IB_MSG_1034, ER_IB_MSG_1035};
 use gis::rtree_support::*;
 
 use crate::btr0btr::*;
@@ -24,6 +26,7 @@ use crate::lob0lob::*;
 use crate::lock0lock::*;
 use crate::mach0data::*;
 use crate::mtr0mtr::*;
+use crate::os0file::*;
 use crate::page0cur::*;
 use crate::page0page::*;
 use crate::rem0cmp::*;
@@ -31,6 +34,7 @@ use crate::rem0rec::*;
 use crate::row0mysql::*;
 use crate::row0row::*;
 use crate::row0vers::*;
+use crate::srv0srv::*;
 use crate::trx0trx::*;
 use crate::univ::*;
 
@@ -233,6 +237,36 @@ pub struct row_prebuilt_t {
     clust_offsets: Offsets,
     /// The search of a spatial index
     rtr_info: Option<rtr_info_t>,
+}
+
+fn index_corruption(rec: usize, next: usize, page_no: page_no_t, index: &dict_index_t, then: &str) -> String {
+    let (name, table) = (&index.name, index.table.name.replace('/', "`.`"));
+    format!(
+        "Index corruption: rec offs {rec} next offs {next}, page no {page_no}, index {name} of table `{table}`. {then}"
+    )
+}
+
+/// `btr_index_rec_validate`: whether each value has a length that its column allows
+fn btr_index_rec_validate(index: &dict_index_t, offsets: &Offsets) -> bool {
+    (0..index.fields.len().min(offsets.n_fields())).all(|i| {
+        let field = index.get_physical_field(i);
+        let fixed = match field.col.typ.mtype {
+            DATA_POINT if index.is_spatial() => field.fixed_len as usize,
+            _ => field.col.typ.get_fixed_size(offsets.comp()),
+        };
+        let (_, len) = offsets.nth_low(index.get_field_off_pos(i));
+        match field.prefix_len as usize {
+            _ if matches!(
+                len,
+                UNIV_SQL_NULL | UNIV_SQL_ADD_COL_DEFAULT | UNIV_SQL_INSTANT_DROP_COL
+            ) =>
+            {
+                true
+            }
+            0 => fixed == 0 || len as usize == fixed,
+            prefix => len as usize <= prefix,
+        }
+    })
 }
 
 /// What becomes of the record the cursor is on
@@ -622,6 +656,21 @@ impl row_prebuilt_t {
         }
     }
 
+    /// A record leads to no other one. Whoever dumps a damaged table with `innodb_force_recovery` gets what the other pages have.
+    #[cold]
+    fn skip_damage(&mut self, page_no: page_no_t, supremum: usize, next_offs: usize, s: &Scan<'_>) -> DbResult<Step> {
+        let text = |then| index_corruption(self.pcur.rec(), next_offs, page_no, s.index, then);
+        if srv_force_recovery() == 0 || !s.moves_up {
+            let then = "Run CHECK TABLE. You may need to restore from a backup, or dump + drop + reimport the table.";
+            ib_log(ERROR_LEVEL, ER_IB_MSG_1033, &text(then));
+            return Err(dberr_t::DB_CORRUPTION);
+        }
+        let text = text("We try to skip the rest of the page.");
+        ib_log(INFORMATION_LEVEL, ER_IB_MSG_1034, &text);
+        self.pcur.btr_cur.rec = supremum;
+        Ok(Step::Next)
+    }
+
     /// What `rec_loop` does with one record
     fn process(
         &mut self,
@@ -657,8 +706,21 @@ impl row_prebuilt_t {
             }
             return Ok(Step::Next);
         }
+        let next_offs = rec_get_next_offs(mtr.page(b), rec, page_is_comp(mtr.page(b)));
+        let page = mtr.page(b);
+        if next_offs < page_get_supremum_offset(page) || next_offs >= page.len() - PAGE_DIR {
+            return self.skip_damage(mtr.id(b).page_no, page_get_supremum_offset(page), next_offs, s);
+        }
+        rec_get_offsets(page, rec, index, &mut self.offsets, ULINT_UNDEFINED);
+        if srv_force_recovery() > 0
+            && !(rec_validate(rec, &self.offsets, page.len()) && btr_index_rec_validate(index, &self.offsets))
+        {
+            let text = index_corruption(rec, next_offs, mtr.id(b).page_no, index, "We try to skip the record.");
+            ib_log(INFORMATION_LEVEL, ER_IB_MSG_1035, &text);
+            *prev_rec = false;
+            return Ok(Step::Next);
+        }
         *prev_rec = true;
-        rec_get_offsets(mtr.page(b), rec, index, &mut self.offsets, ULINT_UNDEFINED);
         let same = match s.match_mode {
             ROW_SEL_ANY => true,
             ROW_SEL_EXACT => cmp_dtuple_rec(&self.search_tuple, mtr.page(b), rec, index, &self.offsets).is_eq(),
@@ -716,7 +778,7 @@ impl row_prebuilt_t {
             let page = mtr.page(b);
             if index.is_clustered() {
                 let id = row_get_rec_trx_id(page, rec, index, &self.offsets);
-                if !trx.sees(&view, id) {
+                if !trx.sees(&view, id) && srv_force_recovery() < SRV_FORCE_NO_UNDO_LOG_SCAN {
                     let sees = |id| trx.sees(&view, id);
                     let v = row_vers_build_for_consistent_read(page, rec, index, &mut self.offsets, sees)?;
                     let Some(v) = v else { return Ok(Step::Next) };

@@ -4,16 +4,19 @@
 //! Tables with partitions. InnoDB has a table of its own for each of them (`t#p#p0.ibd`), and `HaInnopart` a `HaInnobase` for each of these.
 
 use crate::create_info::is_shared_tablespace;
-use crate::ha_innodb::{HaInnobase, autoinc_max, convert_error};
+use crate::ha_innodb::{
+    HaInnobase, autoinc_max, changes_in_read_only_mode, convert_error, refuse_in_read_only_mode, warn_read_only_mode,
+};
 use crate::hton::{InnobaseHton, dd_set_autoinc, open_dict_table};
 use dd::{Partition, PartitionIndex, Table as DdTable};
-use errors::{ER_ILLEGAL_HA_CREATE_OPTION, HaError};
+use errors::{ER_ILLEGAL_HA_CREATE_OPTION, ER_READ_ONLY_MODE, HaError};
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::dict_table_t;
 use innodb::dict0persist::dict_persist_evict;
 use innodb::fil0fil::fil_path_to_space_name;
+use innodb::srv0srv::high_level_read_only;
 use innodb::univ::{TRX_SYS_SPACE, table_id_t};
 use parking_lot::Mutex;
 use session::Thd;
@@ -230,6 +233,9 @@ impl InnobaseHton {
         drop: &[u32],
         create: &[u32],
     ) -> HaResult<()> {
+        if high_level_read_only() {
+            return Err(HaError::TABLE_READONLY);
+        }
         // The numbers of AUTO_INCREMENT go on behind the greatest of all partitions.
         let mut autoinc = 0;
         let mut counters = Vec::new();
@@ -282,6 +288,10 @@ impl InnobaseHton {
         part: &mut DdTable,
         swap: &mut DdTable,
     ) -> HaResult<()> {
+        if high_level_read_only() {
+            let _ = thd.my_error(ER_READ_ONLY_MODE, &[]);
+            return Err(HaError::TABLE_READONLY);
+        }
         let leaf = leaf_partitions(part)[part_id as usize];
         let path = name.to_owned() + &partition_suffix(leaf);
         let temporary = format!("{path}#tmp");
@@ -822,6 +832,7 @@ impl Handler for HaInnopart {
             let mut cx = inner(cx);
             return self.each(&locked, |h| h.external_lock(&mut cx, lock));
         }
+        refuse_in_read_only_mode(cx.thd, lock)?;
         let wanted: Vec<u32> = partitions(cx).0.lock_partitions.iter().collect();
         let mut cx = inner(cx);
         for part in wanted {
@@ -847,6 +858,11 @@ impl Handler for HaInnopart {
     fn store_lock(&mut self, thd: &mut Thd, lock_type: ThrLockType) -> Option<&mut ThrLockData> {
         if lock_type != ThrLockType::Ignore {
             self.lock_type = Some(lock_type);
+            let writes = (ThrLockType::WriteConcurrentInsert..=ThrLockType::Write).contains(&lock_type);
+            if changes_in_read_only_mode(thd, writes) {
+                warn_read_only_mode(thd);
+                return None;
+            }
             for &part in &self.locked {
                 self.parts[part as usize].store_lock(thd, lock_type);
             }

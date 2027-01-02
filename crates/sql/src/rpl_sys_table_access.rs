@@ -10,7 +10,7 @@ use crate::table::TableName;
 use crate::transaction::{trans_commit_implicit, trans_commit_stmt, trans_rollback_implicit, trans_rollback_stmt};
 use errors::HaError;
 use handler::{KeyRange, RkeyFunction, Table, ha_close_connection, key_copy};
-use session::{Reported, Thd, ThdShared, ThreadType};
+use session::{Reported, SqlCondition, Thd, ThdShared, ThreadType};
 use std::sync::Arc;
 
 pub(crate) fn with_table<T>(
@@ -54,14 +54,28 @@ pub(crate) fn in_own_transaction<T>(
     in_own_transaction_with([table_name], write, |thd, [table]| work(thd, table))
 }
 
+/// The same, and what it has raised, for somebody who waits for it
+pub(crate) fn in_own_transaction_telling<T>(
+    table_name: &str,
+    write: bool,
+    work: impl FnOnce(&mut Thd, &mut Table) -> Result<T, Reported>,
+) -> Result<T, Vec<SqlCondition>> {
+    let mut thd = own_session();
+    let done = run_in_own_transaction(&mut thd, [table_name], write, |thd, [table]| work(thd, table));
+    done.map_err(|_| thd.raised())
+}
+
 /// The same with several tables
 pub(crate) fn in_own_transaction_with<T, const N: usize>(
     names: [&str; N],
     write: bool,
     work: impl FnOnce(&mut Thd, [&mut Table; N]) -> Result<T, Reported>,
 ) -> Result<T, Reported> {
+    run_in_own_transaction(&mut own_session(), names, write, work)
+}
+
+fn own_session() -> Thd {
     let mut thd = Thd::from_shared(Arc::new(ThdShared::new_system(error_log::thread_id())));
-    let thd = &mut thd;
     thd.system_thread = ThreadType::Background;
     thd.skip_readonly_check = true;
     thd.ignore_global_read_lock = true;
@@ -69,6 +83,15 @@ pub(crate) fn in_own_transaction_with<T, const N: usize>(
     thd.variables.sql_mode = 0;
     thd.tx_read_only = false;
     thd.set_time();
+    thd
+}
+
+fn run_in_own_transaction<T, const N: usize>(
+    thd: &mut Thd,
+    names: [&str; N],
+    write: bool,
+    work: impl FnOnce(&mut Thd, [&mut Table; N]) -> Result<T, Reported>,
+) -> Result<T, Reported> {
     let result = with_tables(thd, names, write, work);
     let result = match result {
         Ok(done) => trans_commit_stmt(thd)

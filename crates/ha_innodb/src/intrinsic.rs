@@ -12,13 +12,13 @@ use dd::{Column, EnumColumnTypes};
 use handler::{Field, FieldKind, HA_NOSAME, HA_NULL_ARE_EQUAL, HA_REVERSE_SORT, TableShare};
 use innodb::data0type::*;
 use innodb::db0err::*;
-use innodb::dict0boot::dict_hdr_get_new_index_id;
 use innodb::dict0crea::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
 use innodb::fsp0types::SRV_TMP_SPACE_ID;
 use session::Thd;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 fn field_type(f: &Field) -> DbResult<dtype_t> {
     let type_ = match &f.kind {
@@ -51,6 +51,8 @@ fn field_type(f: &Field) -> DbResult<dtype_t> {
 }
 
 /// Makes the trees of a table and lets the session find it. Its rows are in `GEN_CLUST_INDEX`, as the table has no primary key.
+static NEXT_INDEX_ID: AtomicU64 = AtomicU64::new(1 << 48);
+
 pub(crate) fn create(thd: &mut Thd, name: &str, share: &TableShare) -> DbResult<Arc<dict_table_t>> {
     let mut def = dict_table_def {
         name: name.into(),
@@ -67,7 +69,8 @@ pub(crate) fn create(thd: &mut Thd, name: &str, share: &TableShare) -> DbResult<
     dict_table_add_system_columns(&mut def);
     def.n_instant_cols = def.n_cols;
     let spec = |name: &str, typ, key| -> DbResult<IndexSpec> {
-        let id = dict_hdr_get_new_index_id()?;
+        // The dictionary never hears of the tree, so its header does not count it.
+        let id = NEXT_INDEX_ID.fetch_add(1, Relaxed);
         Ok(IndexSpec {
             id,
             name: name.into(),

@@ -647,6 +647,22 @@ impl Thd {
         Reported(())
     }
 
+    /// What a session of the server's own has raised for this one, its error last.
+    pub fn raise_all(&mut self, mut raised: Vec<SqlCondition>) -> Reported {
+        let error = raised.pop().expect("the error is the last");
+        raised.into_iter().for_each(|warning| self.raise(warning));
+        self.my_message(error.mysql_errno, error.message_text)
+    }
+
+    /// What this session has raised, for [`Self::raise_all`] of another
+    pub fn raised(&mut self) -> Vec<SqlCondition> {
+        let da = self.da();
+        let error = da.error().cloned();
+        let unknown = || SqlCondition::new(errors::ER_UNKNOWN_ERROR, Severity::Error, b"Unknown error".to_vec());
+        let warnings = da.conditions.iter().filter(|c| c.severity != Severity::Error);
+        warnings.cloned().chain([error.unwrap_or_else(unknown)]).collect()
+    }
+
     /// `push_warning_printf` with the message of the error itself.
     pub fn push_warning(&mut self, severity: Severity, code: u32, args: &[Arg]) {
         let text = message(code, self.message_language, args);

@@ -82,6 +82,7 @@ pub mod row0umod;
 pub mod row0undo;
 pub mod row0upd;
 pub mod row0vers;
+pub mod srv0srv;
 pub mod srv0start;
 pub mod sync0debug;
 pub mod sync0rw;

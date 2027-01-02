@@ -261,7 +261,7 @@ fn flush(thd: &mut Thd, type_: u32, tables: &[TableIdent], number: Option<u64>) 
     }
     if type_ & (REFRESH_LOG | REFRESH_BINARY_LOG) != 0 && binlog::binlog::is_open() {
         let rotated = binlog::binlog::rotate_and_purge(true);
-        rotated.map_err(|(code, text)| thd.my_message(code, text))?;
+        rotated.map_err(|raised| thd.raise_all(raised))?;
     }
     if type_ & REFRESH_SOURCE != 0 {
         rpl_source::reset_binary_logs_and_gtids(thd, number)?;

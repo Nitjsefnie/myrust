@@ -1721,7 +1721,9 @@ fn lock_for_copy(thd: &mut Thd, table: &mut handler::Table, lock: ExternalLock) 
         // The lock on the name keeps everybody else off: this one is not taken.
         data.lock_type = ThrLockType::Unlock;
     }
-    table.ha_external_lock(thd, lock).map_err(|e| table.print_error(thd, e))
+    table
+        .ha_external_lock(thd, lock)
+        .map_err(|e| table.print_lock_error(thd, e))
 }
 
 /// The rows of the table in the order of ALTER TABLE ... ORDER BY, which names columns only: their positions.

@@ -70,6 +70,7 @@ fn execute_command(thd: &mut Thd, text: &[u8], statement: Statement, params: Par
                 if_exists: drop_if_exists,
                 drop_temporary,
                 drop_database: false,
+                drops_directory: false,
             };
             sql_table::mysql_rm_table(thd, &tables, how)
         }

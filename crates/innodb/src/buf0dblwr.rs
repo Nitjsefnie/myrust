@@ -85,7 +85,7 @@ impl dblwr_t {
         let open = |id: usize| -> DbResult<File> {
             let path = dir.join(file_name(page_size, id));
             let f = match path.exists() {
-                true => os_file_open_retry(&path, OS_DBLWR_FILE),
+                true => os_file_open_retry(&path, OS_DBLWR_FILE, false),
                 false => os_file_create(&path, true, OS_DBLWR_FILE, false),
             };
             let f = f.map_err(|e| os_file_error(&e))?;

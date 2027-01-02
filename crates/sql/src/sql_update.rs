@@ -618,6 +618,7 @@ impl SqlCmdUpdate {
         if let Some(update) = rows.immediate {
             note_modified(cx.thd, &cx.tables[update.table], rows.counts.updated);
         }
+        let failed_before = done.is_err();
         if done.is_ok() || cx.thd.cannot_safely_rollback_stmt && rows.counts.updated > 0 {
             // `DoDelayedUpdates`
             for delayed in &rows.delayed {
@@ -628,6 +629,10 @@ impl SqlCmdUpdate {
                 }
             }
             end_scans(cx.tables);
+            if done.is_err() && !failed_before {
+                let text = b"An error occurred in multi-table update";
+                return Err(cx.thd.my_message(ER_UNKNOWN_ERROR, text.to_vec()));
+            }
         }
         done
     }

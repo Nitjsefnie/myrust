@@ -574,9 +574,10 @@ fn for_each_row(
     table.use_all_columns();
     table.file.store_lock(thd, ThrLockType::Read);
     let locked = table.ha_external_lock(thd, ExternalLock::Read);
-    let mut result = locked
-        .and_then(|()| table.ha_rnd_init(thd, true))
-        .map_err(|e| table.print_error(thd, e));
+    let mut result = locked.map_err(|e| table.print_lock_error(thd, e)).and_then(|()| {
+        let begun = table.ha_rnd_init(thd, true);
+        begun.map_err(|e| table.print_error(thd, e))
+    });
     while result.is_ok() {
         match table.ha_rnd_next(thd) {
             Ok(()) => result = check(thd, &mut table.record[0]),

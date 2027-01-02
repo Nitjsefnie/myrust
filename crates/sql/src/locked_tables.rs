@@ -83,7 +83,7 @@ fn lock_all(thd: &mut Thd, tables: &mut [Box<Table>], lock: ThrLockType, how: Ex
         // An engine that locks rows hears what is wanted before the statement begins (`get_lock_data`).
         table.file.store_lock(thd, lock);
         if let Err(error) = table.ha_external_lock(thd, how) {
-            return Err(table.print_error(thd, error));
+            return Err(table.print_lock_error(thd, error));
         }
         table.use_all_columns();
     }

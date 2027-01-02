@@ -182,6 +182,8 @@ pub struct dict_table_state {
     pub stats_unsaved: AtomicBool,
     /// When a transaction that changed rows last committed, in seconds; 0: not since the start.
     pub update_time: AtomicI64,
+    /// `sess_row_id`: the last row number of an intrinsic table
+    pub sess_row_id: AtomicU64,
 }
 
 impl Default for dict_table_state {
@@ -194,6 +196,7 @@ impl Default for dict_table_state {
             n_modified: AtomicU64::new(0),
             stats_unsaved: AtomicBool::new(false),
             update_time: AtomicI64::new(0),
+            sess_row_id: AtomicU64::new(0),
         }
     }
 }

@@ -25,6 +25,7 @@ use innodb::dict0persist::dict_persist_evict;
 use innodb::dict0stats::{dict_stats_update, dict_stats_update_before_ddl};
 use innodb::fsp0types::DICT_SPACE_ID;
 use innodb::row0row::row_init;
+use innodb::srv0srv::*;
 use innodb::univ::*;
 use session::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES, Reported, Thd};
 use std::sync::Arc;
@@ -229,6 +230,14 @@ pub fn check_if_supported_inplace_alter(
     new: &DdTable,
 ) -> AlterInplaceResult {
     use AlterInplaceResult::*;
+    if high_level_read_only() || srv_force_recovery() > 0 {
+        let code = match srv_force_recovery() {
+            0 => ER_READ_ONLY_MODE,
+            _ => ER_INNODB_FORCED_RECOVERY,
+        };
+        let _ = thd.my_error(code, &[]);
+        return Error;
+    }
     let Ok(table) = open_dict_table(old) else {
         return NotSupported;
     };

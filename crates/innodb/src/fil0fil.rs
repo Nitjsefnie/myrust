@@ -27,6 +27,7 @@ use crate::mtr0log::*;
 use crate::mtr0mtr::*;
 use crate::mtr0types::*;
 use crate::os0file::*;
+use crate::srv0srv::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
 use crate::univ::*;
@@ -141,6 +142,7 @@ pub struct fil_node_t {
     /// `space_belongs_in_LRU`: may be closed when too many files are open. The lock of the data directory is that of the
     /// system tablespace.
     belongs_in_lru: bool,
+    is_temporary: bool,
     /// Writes to the file, and how many of them the last fsync covered
     modification_counter: AtomicU64,
     flush_counter: Mutex<u64>,
@@ -284,7 +286,8 @@ impl fil_system_t {
             return Ok(f.clone());
         }
         let path = self.path(&node.name.lock());
-        let f = Arc::new(os_file_create(&path, false, OS_DATA_FILE, false).map_err(|e| os_file_error(&e))?);
+        let read_only = srv_read_only_mode() && !node.is_temporary;
+        let f = Arc::new(os_file_create(&path, false, OS_DATA_FILE, read_only).map_err(|e| os_file_error(&e))?);
         *h = Some(f.clone());
         drop(h);
         if !node.belongs_in_lru {
@@ -437,6 +440,7 @@ pub(crate) fn fil_node_create_open(
         init_size,
         handle: Mutex::new(file.map(Arc::new)),
         belongs_in_lru: !fsp_is_undo_tablespace(space.id),
+        is_temporary: space.is_temporary(),
         modification_counter: AtomicU64::new(0),
         flush_counter: Mutex::new(0),
         is_being_extended: Mutex::new(()),

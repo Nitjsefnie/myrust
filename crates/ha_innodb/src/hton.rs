@@ -20,11 +20,7 @@ use dd::{
     TablespaceFile,
 };
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, log_err, log_message};
-use errors::{
-    ER_IB_MSG_INNODB_FLUSH_METHOD, ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE,
-    ER_LOG_PRINTF_MSG, ER_NOT_SUPPORTED_YET, ER_TABLESPACE_MISSING, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME,
-    HaError,
-};
+use errors::*;
 use handler::*;
 use innodb::db0err::*;
 use innodb::dict0boot::*;
@@ -38,8 +34,9 @@ use innodb::fil0fil::*;
 use innodb::fsp0fsp::*;
 use innodb::fsp0types::*;
 use innodb::lock0lock::*;
-use innodb::os0file::{os_is_o_direct_supported, srv_unix_file_flush_method_set, srv_unix_flush_t};
-use innodb::row0mysql::row_rollback_on_timeout;
+use innodb::os0file::{ib_log, os_is_o_direct_supported, srv_unix_file_flush_method_set, srv_unix_flush_t};
+use innodb::row0mysql::{MODIFICATIONS_NOT_ALLOWED_MSG_FORCE_RECOVERY, row_rollback_on_timeout};
+use innodb::srv0srv::*;
 use innodb::srv0start::*;
 use innodb::trx0purge::purge_sys;
 use innodb::trx0trx::*;
@@ -48,7 +45,7 @@ use innodb::univ::*;
 use parking_lot::Mutex;
 use session::sql_command::Sqlcom;
 use session::sys_var_names::INNODB_FLUSH_METHOD_NAMES;
-use session::sys_vars_hooks::register_update;
+use session::sys_vars_hooks::{register_pre_update, register_update};
 use session::system_variables::{VariableSource, find_definition};
 use session::{GLOBAL, KilledState, Reported, Severity, Slot, Thd, ThdShared, ThreadType};
 use std::any::Any;
@@ -69,6 +66,23 @@ pub fn innodb_init_params() -> srv_config_t {
     cfg.redo_log_capacity = GLOBAL.innodb_redo_log_capacity.get();
     // OFF and `DETECT_ONLY` write no copies.
     cfg.doublewrite = matches!(GLOBAL.innodb_doublewrite.get(), 1 | 3 | 5);
+    srv_set_modes(GLOBAL.innodb_read_only.get(), GLOBAL.innodb_force_recovery.get() as u32);
+    if srv_read_only_mode() {
+        GLOBAL.innodb_read_only.set(true);
+        let text = "Started in read only mode";
+        log_message(INFORMATION_LEVEL, ER_IB_MSG_540, "InnoDB", &[text.into()]);
+        // There is no write except to intrinsic tables.
+        cfg.doublewrite = false;
+    }
+    register_pre_update("innodb_redo_log_capacity", |thd, _| {
+        if srv_read_only_mode() {
+            return Err(thd.my_error(
+                ER_CANT_CHANGE_SYS_VAR_IN_READ_ONLY_MODE,
+                &["innodb-redo-log-capacity".into()],
+            ));
+        }
+        Ok(())
+    });
     row_rollback_on_timeout.store(GLOBAL.innodb_rollback_on_timeout.get(), Relaxed);
     innobase_deadlock_detect.store(GLOBAL.innodb_deadlock_detect.get(), Relaxed);
     register_update("innobase_deadlock_detect_update", |_, _, _| {
@@ -294,6 +308,9 @@ impl InnobaseHton {
     /// `innobase_init`, `innobase_ddse_dict_init`: opens the files, or makes them, and applies the redo log.
     pub fn start(cfg: &srv_config_t) -> DbResult<Arc<InnobaseHton>> {
         let srv = srv_start(cfg)?;
+        if srv_read_only_mode() || srv_force_recovery() > 0 {
+            crate::tablespace::show_rollback_segments();
+        }
         Ok(Arc::new(InnobaseHton {
             srv: Mutex::new(Some(srv)),
             prepared: Mutex::default(),
@@ -358,7 +375,8 @@ impl InnobaseHton {
         let Some(srv) = self.srv.lock().take() else {
             return Ok(());
         };
-        if GLOBAL.innodb_fast_shutdown.get() == 0 {
+        let purges = !srv_read_only_mode() && srv_force_recovery() < SRV_FORCE_NO_BACKGROUND;
+        if GLOBAL.innodb_fast_shutdown.get() == 0 && purges {
             purge_sys().in_shutdown.store(true, Relaxed);
             purge_sys().purge_all()?;
         }
@@ -857,7 +875,7 @@ fn dd_table_mut(t: &mut dyn Any) -> HaResult<&mut DdTable> {
 impl Handlerton for InnobaseHton {
     /// `innobase_show_status`
     fn show_status(&self, thd: &mut Thd, stat: HaStatType) -> Vec<(String, String)> {
-        if stat != HaStatType::EngineStatus || self.srv.lock().is_none() {
+        if stat != HaStatType::EngineStatus || srv_read_only_mode() || self.srv.lock().is_none() {
             return Vec::new();
         }
         let now = thd
@@ -973,6 +991,12 @@ impl Handlerton for InnobaseHton {
         if dd_table.is::<()>() {
             return intrinsic::create(thd, name, share).map(|_| ()).map_err(convert_error);
         }
+        if high_level_read_only() && !is_dd_table(thd, info) {
+            return Err(match thd.sql_command {
+                Sqlcom::Truncate => HaError::TABLE_READONLY,
+                _ => HaError::INNODB_READ_ONLY,
+            });
+        }
         let t = dd_table_mut(dd_table)?;
         if !t.partitions.is_empty() {
             return Self::create_partitioned(thd, name, share, info, t);
@@ -983,6 +1007,9 @@ impl Handlerton for InnobaseHton {
     fn delete_table(&self, thd: &mut Thd, name: &str, dd_table: &dyn Any) -> HaResult<()> {
         if dd_table.is::<()>() {
             return intrinsic::drop_table(thd, name).map_err(convert_error);
+        }
+        if srv_read_only_mode() || srv_force_recovery() >= SRV_FORCE_NO_UNDO_LOG_SCAN {
+            return Err(HaError::TABLE_READONLY);
         }
         let t = dd_table.downcast_ref::<DdTable>().ok_or(HaError::INTERNAL_ERROR)?;
         if !t.partitions.is_empty() {
@@ -1016,6 +1043,10 @@ impl Handlerton for InnobaseHton {
         dd_from: &dyn Any,
         dd_to: &mut dyn Any,
     ) -> HaResult<()> {
+        if high_level_read_only() {
+            warn_read_only_mode(thd);
+            return Err(HaError::TABLE_READONLY);
+        }
         let t = dd_from.downcast_ref::<DdTable>().ok_or(HaError::INTERNAL_ERROR)?;
         if !t.partitions.is_empty() {
             return Self::for_each_partition(t, |suffix, t| {
@@ -1027,6 +1058,14 @@ impl Handlerton for InnobaseHton {
                     &mut *dd_to,
                 )
             });
+        }
+        if srv_force_recovery() > 0 {
+            ib_log(
+                INFORMATION_LEVEL,
+                ER_IB_MSG_995,
+                MODIFICATIONS_NOT_ALLOWED_MSG_FORCE_RECOVERY,
+            );
+            return Err(convert_error(dberr_t::DB_READ_ONLY));
         }
         let table = open_dict_table(t).map_err(convert_error)?;
         let path = format!("{to}.ibd");
@@ -1208,6 +1247,14 @@ impl Handlerton for InnobaseHton {
     fn alter_autoextend_size(&self, thd: &mut Thd, table: &dyn Any, size: u64) -> HaResult<()> {
         let table = table.downcast_ref().ok_or(HaError::INTERNAL_ERROR)?;
         alter_autoextend_size(thd, table, size).map_err(|_| HaError::GENERIC)
+    }
+
+    fn is_dict_readonly(&self) -> bool {
+        srv_read_only_mode() || srv_force_recovery() > 0
+    }
+
+    fn is_high_level_read_only(&self) -> bool {
+        innodb::srv0srv::high_level_read_only()
     }
 
     fn recover_dictionary(&self) -> HaResult<()> {

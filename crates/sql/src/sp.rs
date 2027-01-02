@@ -663,8 +663,13 @@ pub(crate) fn store_routine(
 ) -> Result<(), Reported> {
     let name = routine.name.clone();
     routine.external_language.make_ascii_uppercase();
-    DictionaryClient::store(thd, Arc::new(routine))?;
-    DictionaryClient::commit_modified_objects(thd)?;
+    let stored = DictionaryClient::store(thd, Arc::new(routine));
+    if stored
+        .and_then(|_| DictionaryClient::commit_modified_objects(thd))
+        .is_err()
+    {
+        return Err(thd.my_error(ER_SP_STORE_FAILED, &[type_name(type_).into(), (&name).into()]));
+    }
     sp_cache_invalidate();
     let kind = acl_type(type_);
     let id = TableName { db, table_name: name };
@@ -788,7 +793,9 @@ pub fn alter_routine(thd: &mut Thd, alter: &AlterRoutine) -> Result<(), Reported
             .set("libraries", imported_libraries_to_json(thd, imports)?),
     }
     DictionaryClient::update(thd, Arc::new(routine));
-    DictionaryClient::commit_modified_objects(thd)?;
+    if DictionaryClient::commit_modified_objects(thd).is_err() {
+        return Err(thd.my_error(ER_SP_CANT_ALTER, &[what.into(), (&qname).into()]));
+    }
     sp_cache_invalidate();
     thd.my_ok(0, 0, b"");
     Ok(())
@@ -842,13 +849,19 @@ pub fn drop_routine(thd: &mut Thd, type_: EnumSpType, if_exists: bool, name: &Sp
     };
     check_operates_with(thd, &routine.definer_user, &routine.definer_host)?;
     DictionaryClient::drop(thd, Kind::Routine, routine.id);
-    DictionaryClient::commit_modified_objects(thd)?;
+    let revokes = GLOBAL.automatic_sp_privileges.get() && !thd.security_ctx.skip_grants;
+    if let Err(reported) = DictionaryClient::commit_modified_objects(thd) {
+        // The REVOKE of the statement sees its error, and fails.
+        if revokes {
+            thd.push_warning(Severity::Warning, ER_PROC_AUTO_REVOKE_FAIL, &[]);
+            return Err(reported);
+        }
+        let qname = format!("{db}.{name}");
+        return Err(thd.my_error(ER_SP_DROP_FAILED, &[what.into(), (&qname).into()]));
+    }
     sp_cache_invalidate();
     let id = TableName { db, table_name: name };
-    if GLOBAL.automatic_sp_privileges.get()
-        && !thd.security_ctx.skip_grants
-        && crate::auth::sp_revoke_privileges(thd, &id, acl_type(type_)).is_err()
-    {
+    if revokes && crate::auth::sp_revoke_privileges(thd, &id, acl_type(type_)).is_err() {
         thd.push_warning(Severity::Warning, ER_PROC_AUTO_REVOKE_FAIL, &[]);
         thd.da().reset_status();
     }

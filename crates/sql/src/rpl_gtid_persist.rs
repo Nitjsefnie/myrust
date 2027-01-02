@@ -10,11 +10,14 @@ use crate::auth::{get_field, put_field, put_number};
 use crate::rpl_sys_table_access::{self, with_table};
 use binlog::rpl_gtid_state::GtidTablePersistor;
 use binlog_event::gtid::{Gtid, GtidSet, Interval, Tsid, Uuid};
-use error_log::{WARNING_LEVEL, log_err};
-use errors::{ER_GTID_ALREADY_ADDED_BY_USER, HaError};
+use error_log::{ERROR_LEVEL, WARNING_LEVEL, log_err};
+use errors::{
+    ER_FAILED_TO_COMPRESS_GTID_EXECUTED_TABLE, ER_FAILED_TO_DELETE_FROM_GTID_EXECUTED_TABLE,
+    ER_GTID_ALREADY_ADDED_BY_USER, HaError,
+};
 use handler::{KeyRange, RkeyFunction, Table, ha_commit_low, key_copy};
 use parking_lot::Mutex;
-use session::{Reported, Thd};
+use session::{Reported, SqlCondition, Thd};
 
 pub struct Persistor;
 
@@ -62,12 +65,12 @@ const GTID_EXECUTED: &str = "gtid_executed";
 fn in_own_transaction<T>(
     write: bool,
     work: impl FnOnce(&mut Thd, &mut Table) -> Result<T, Reported>,
-) -> Result<T, Reported> {
-    rpl_sys_table_access::in_own_transaction(GTID_EXECUTED, write, work)
+) -> Result<T, Vec<SqlCondition>> {
+    rpl_sys_table_access::in_own_transaction_telling(GTID_EXECUTED, write, work)
 }
 
 impl GtidTablePersistor for Persistor {
-    fn save(&self, gtid_set: &GtidSet) -> Result<(), Reported> {
+    fn save(&self, gtid_set: &GtidSet) -> Result<(), Vec<SqlCondition>> {
         if gtid_set.is_empty() {
             return Ok(());
         }
@@ -98,14 +101,23 @@ impl GtidTablePersistor for Persistor {
         result
     }
 
-    fn reset(&self) -> Result<(), Reported> {
+    fn reset(&self) -> Result<(), Vec<SqlCondition>> {
         let _one = LOCK_RESET_GTID_TABLE.lock();
         in_own_transaction(true, |thd, table| {
             let run = |thd: &mut Thd, table: &mut Table| {
                 table.ha_rnd_init(thd, true)?;
                 loop {
                     match table.ha_rnd_next(thd) {
-                        Ok(()) => table.ha_delete_row(thd, 0)?,
+                        Ok(()) => {
+                            if let Err(e) = table.ha_delete_row(thd, 0) {
+                                if let Ok((tsid, iv)) = get_gtid_interval(thd, table) {
+                                    // `encode_gtid_text`
+                                    let text = format!("{tsid}:{}-{}", iv.start, iv.end - 1);
+                                    log_err!(ERROR_LEVEL, ER_FAILED_TO_DELETE_FROM_GTID_EXECUTED_TABLE, &text);
+                                }
+                                return Err(e);
+                            }
+                        }
                         Err(HaError::END_OF_FILE) => return Ok(()),
                         Err(HaError::RECORD_DELETED) => {}
                         Err(e) => return Err(e),
@@ -119,7 +131,7 @@ impl GtidTablePersistor for Persistor {
     }
 
     fn fetch_gtids(&self) -> Result<GtidSet, Reported> {
-        in_own_transaction(false, |thd, table| {
+        rpl_sys_table_access::in_own_transaction(GTID_EXECUTED, false, |thd, table| {
             let mut set = GtidSet::default();
             let mut read = table.ha_rnd_init(thd, true).and_then(|()| table.ha_rnd_next(thd));
             loop {
@@ -143,11 +155,13 @@ impl GtidTablePersistor for Persistor {
     }
 
     /// `compress`: intervals that follow each other become one, each run of them in a transaction of its own.
-    fn compress(&self) -> Result<(), Reported> {
+    fn compress(&self) {
         loop {
             let _one = LOCK_RESET_GTID_TABLE.lock();
-            if in_own_transaction(true, compress_first_consecutive_range)? {
-                return Ok(());
+            match in_own_transaction(true, compress_first_consecutive_range) {
+                Ok(false) => {}
+                Ok(true) => return,
+                Err(_) => return log_err!(WARNING_LEVEL, ER_FAILED_TO_COMPRESS_GTID_EXECUTED_TABLE),
             }
         }
     }

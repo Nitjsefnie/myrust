@@ -26,6 +26,7 @@ use crate::db0err::*;
 use crate::fil0fil::*;
 use crate::fil0types::*;
 use crate::mach0data::*;
+use crate::srv0srv::*;
 use crate::sync0debug::*;
 use crate::sync0rw::*;
 use crate::sync0sync::*;
@@ -533,6 +534,9 @@ fn buf_page_check(page: &[u8], id: page_id_t) -> DbResult<()> {
         FIL_PAGE_COMPRESSED | FIL_PAGE_ENCRYPTED | FIL_PAGE_COMPRESSED_AND_ENCRYPTED | FIL_PAGE_ENCRYPTED_RTREE
     ) {
         return Err(dberr_t::DB_UNSUPPORTED);
+    }
+    if srv_force_recovery() >= SRV_FORCE_IGNORE_CORRUPT {
+        return Ok(());
     }
     if buf_page_is_corrupted(page, srv_checksum_algorithm_t::CRC32) {
         return Err(dberr_t::DB_CORRUPTION);

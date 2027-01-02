@@ -4,14 +4,19 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use error_log::ERROR_LEVEL;
+
 use crate::data0data::*;
 use crate::data0type::*;
 use crate::db0err::*;
+use crate::dict0boot::is_dd_table_id;
 use crate::dict0mem::*;
 use crate::lock0lock::*;
+use crate::os0file::ib_log;
 use crate::row0ins::*;
 use crate::row0sel::*;
 use crate::row0upd::*;
+use crate::srv0srv::*;
 use crate::trx0trx::*;
 use crate::univ::*;
 
@@ -127,6 +132,20 @@ pub fn row_mysql_handle_errors(e: dberr_t, trx: &mut trx_t, savept: Option<undo_
         }
     }
     Err(e)
+}
+
+pub const MODIFICATIONS_NOT_ALLOWED_MSG_FORCE_RECOVERY: &str = "innodb_force_recovery is on. We do not allow database modifications by the user. Shut down mysqld and edit my.cnf to set \
+     innodb_force_recovery=0";
+
+/// What `row_insert_for_mysql` and `row_update_for_mysql` ask first: with `innodb_force_recovery` only the dictionary changes, so that tables can
+/// be dropped. What the engine writes itself (serialized dictionary information, statistics) is not asked.
+pub fn check_force_recovery(table: &dict_table_t, code: u32) -> DbResult<()> {
+    let level = srv_force_recovery();
+    if level == 0 || table.is_intrinsic() || level < SRV_FORCE_NO_UNDO_LOG_SCAN && is_dd_table_id(table.id) {
+        return Ok(());
+    }
+    ib_log(ERROR_LEVEL, code, MODIFICATIONS_NOT_ALLOWED_MSG_FORCE_RECOVERY);
+    Err(dberr_t::DB_READ_ONLY)
 }
 
 fn lock_for_change(table: &dict_table_t, prebuilt: &mut row_prebuilt_t, trx: &mut trx_t) -> DbResult<()> {
