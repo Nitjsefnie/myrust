@@ -116,6 +116,8 @@ pub struct ItemField {
     pub item_equal: Option<ItemId>,
     pub no_constant_propagation: bool,
     pub any_privileges: bool,
+    /// It is the left side of LIKE, for which an index on the beginning of the column may be enough.
+    pub can_use_prefix_key: bool,
 }
 
 #[derive(Clone, Debug)]

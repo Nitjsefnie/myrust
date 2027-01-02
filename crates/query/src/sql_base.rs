@@ -136,8 +136,7 @@ impl Resolver<'_> {
                 t.read_set.set(field_index as u32);
                 t.read_set_internal.set(field_index as u32);
                 let r = &mut self.lex[table];
-                // shortcut: a key with a part of the column never covers it; MySQL lets it for `LIKE 'abc%'` (`check_covering_prefix_keys`).
-                r.covering_keys &= field.part_of_key;
+                r.covering_keys &= field.part_of_key | field.part_of_prefixkey;
                 r.merge_keys |= field.part_of_key;
             }
             MarkColumns::Write => t.write_set.set(field_index as u32),
@@ -314,6 +313,12 @@ impl Resolver<'_> {
         let map = self.lex[table].map;
         let nullable = self.lex[table].nullable;
         self.items.set_field(item, table, &self.tables[table], field_index);
+        if let ItemKind::Field(f) = &self.items[item].kind
+            && !f.can_use_prefix_key
+        {
+            let field = &self.tables[table].share.fields[field_index as usize];
+            self.lex[table].covering_keys &= !field.part_of_prefixkey;
+        }
         let t = &self.lex[table];
         if let ItemKind::Field(f) = &mut self.items[item].kind {
             let field = &self.tables[table].share.fields[field_index as usize];

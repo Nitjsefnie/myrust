@@ -770,18 +770,18 @@ pub fn my_charset_repertoire(cs: &CharsetInfo) -> u32 {
     }
 }
 
-/// Whether `LIKE` with this pattern can be answered from an index on a prefix: '%' stands only at the end. Returns the number of
-/// characters before it too.
-pub fn my_is_prefixidx_cand(cs: &CharsetInfo, wildstr: &[u8], escape: i32, w_many: i32) -> (bool, usize) {
+/// Whether `LIKE` with this pattern can be answered from an index on a prefix: '%' stands only at the end, or nowhere. Gives the
+/// number of characters before it too, and whether it is there.
+pub fn my_is_prefixidx_cand(cs: &CharsetInfo, wildstr: &[u8], escape: i32, w_many: i32) -> (bool, usize, bool) {
     let (mut pos, mut prefix_len) = (0, 0);
     let mut many = false;
     while pos < wildstr.len() {
         let (res, mut wc) = cs.mb_wc(&wildstr[pos..]);
         if res <= 0 {
-            return (res != MY_CS_ILSEQ, prefix_len);
+            return (res != MY_CS_ILSEQ, prefix_len, many);
         }
         if many && wc != w_many as u32 {
-            return (false, prefix_len);
+            return (false, prefix_len, many);
         }
         pos += res as usize;
         if many || wc == w_many as u32 {
@@ -793,16 +793,16 @@ pub fn my_is_prefixidx_cand(cs: &CharsetInfo, wildstr: &[u8], escape: i32, w_man
             (res, wc) = cs.mb_wc(&wildstr[pos..]);
             let _ = wc;
             if res == MY_CS_ILSEQ {
-                return (false, prefix_len);
+                return (false, prefix_len, false);
             }
             prefix_len += 1;
             if res < 0 {
-                return (true, prefix_len);
+                return (true, prefix_len, false);
             }
             pos += res as usize;
             continue;
         }
         prefix_len += 1;
     }
-    (true, prefix_len)
+    (true, prefix_len, many)
 }

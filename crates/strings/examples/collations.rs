@@ -247,7 +247,7 @@ fn main() {
             let mut converted = vec![0; a.len() * to.mbmaxlen as usize];
             let (n, errors) = my_convert(&mut converted, to, &a, cs);
             write!(out, " {}{errors}", hex(&converted[..n])).unwrap();
-            let (candidate, characters) = my_is_prefixidx_cand(cs, &pattern, b'\\' as i32, b'%' as i32);
+            let (candidate, characters, _) = my_is_prefixidx_cand(cs, &pattern, b'\\' as i32, b'%' as i32);
             write!(out, " {}:{characters}", candidate as u32).unwrap();
             let (x, y) = (cs.strntol(&num, base), cs.strntoul(&num, base));
             write!(

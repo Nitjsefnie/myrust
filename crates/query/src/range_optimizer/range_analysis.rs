@@ -498,8 +498,11 @@ impl Optimizer<'_, '_> {
             }
             let escape = self.imp::<ItemFuncLike>(cond).and_then(ItemFuncLike::escape);
             let mut text = SqlString::default();
-            if self.r.eval_item(value, |cx| cx.val_str(value, &mut text))??.is_none() {
-                return impossible();
+            // `Item_func_like::select_optimize`
+            if self.r.eval_item(value, |cx| cx.val_str(value, &mut text))??.is_none()
+                || matches!(text.as_bytes().first(), Some(b'%' | b'_'))
+            {
+                return Ok(None);
             }
             let Some(escape) = escape else {
                 return Ok(None);

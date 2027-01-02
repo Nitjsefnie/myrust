@@ -9,11 +9,46 @@ use crate::Resolver;
 use crate::sql_base::*;
 use crate::sql_lex::*;
 use errors::*;
+use handler::{HA_PART_KEY_SEG, HA_PRIMARY_KEY_IN_READ_INDEX, KeyPart};
 use item::*;
 use session::{Reported, SecurityContext, Severity, Thd};
 use std::sync::Arc;
 
 impl NameResolver for Lex {
+    fn check_covering_prefix_keys(
+        &mut self,
+        items: &Items,
+        tables: &OpenTables,
+        field: ItemId,
+        pattern: Option<(usize, bool)>,
+    ) {
+        let ItemKind::Field(ItemField {
+            table: Some(id),
+            field_index,
+            ..
+        }) = items[field].kind
+        else {
+            return;
+        };
+        let table = &tables[id];
+        let field = &table.share.fields[field_index as usize];
+        // InnoDB reads the whole column nevertheless (`build_template`). Another engine has only its beginning, which MySQL takes
+        // for the whole text.
+        let reads_whole = table.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX != 0;
+        // shortcut: nobody computes a virtual column while only the index is read, so its beginning covers nothing here; MySQL's plan
+        // differs for `LIKE 'abc%'` on such a column.
+        let pattern = pattern.filter(|_| !field.is_virtual_gcol());
+        let wanted = pattern.map(|(length, open_ended)| length + usize::from(!open_ended && !reads_whole));
+        let is_short = |part: &KeyPart| {
+            part.key_part_flag & HA_PART_KEY_SEG != 0
+                && part.field_index == field_index
+                && wanted.is_none_or(|n| usize::from(part.length) / (field.charset.mbmaxlen as usize) < n)
+        };
+        let keys = table.share.keys.iter().enumerate();
+        let short = keys.filter(|(i, key)| field.part_of_prefixkey >> i & 1 != 0 && key.key_part.iter().any(is_short));
+        let short = short.fold(0, |all, (i, _)| all | 1 << i);
+        self[id].covering_keys &= !short;
+    }
     fn security_ctx(&self, context: u32) -> Option<Arc<SecurityContext>> {
         self[ContextId(context)].security_ctx.clone()
     }

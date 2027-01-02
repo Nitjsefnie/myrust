@@ -287,7 +287,8 @@ impl<'a> ExplainPaths<'a> {
     /// `print_key_value`
     fn key_value(&mut self, table: TableId, part: &KeyPart, mut key: &[u8], out: &mut Vec<u8>) {
         let share = self.tables[table].share.clone();
-        let field = &share.fields[part.field_index as usize];
+        let whole = &share.fields[part.field_index as usize];
+        let field = part.prefix_field.as_deref().unwrap_or(whole);
         if field.flags & BLOB_FLAG != 0 {
             let is_null = field.is_nullable() && key[0] != 0;
             out.extend_from_slice(match field.kind {

@@ -2782,3 +2782,32 @@
 1: EXPLAIN FORMAT=TREE SELECT c FROM ends FORCE INDEX (a) WHERE b = 1	('-> Filter: (`ends`.b = 1)  (cost=2.7 rows=1)\n    -> Table scan on ends  (cost=2.7 rows=7)\n')
 1: SELECT id, c FROM ends FORCE INDEX (a) WHERE a > 0 ORDER BY a DESC, b DESC LIMIT 3	('7','f')('5','e')('4','d')
 1: DROP TABLE ends	OK 0 0 0 ''
+== LIKE over an index on the beginning of a column
+1: CREATE TABLE begins (id INT PRIMARY KEY, name VARCHAR(50), b INT, KEY name (name(4)))	OK 0 0 0 ''
+1: INSERT INTO begins SELECT n, CONCAT(ELT(1 + n % 5, 'ab', 'ac', 'bd', 'ce', 'df'), n), n FROM (WITH RECURSIVE q AS (SELECT 1 n UNION ALL SELECT n + 1 FROM q WHERE n < 300) SELECT n FROM q) q	OK 300 0 0 'Records: 300  Duplicates: 0  Warnings: 0'
+1: INSERT INTO begins VALUES (1001, 'abcd', 1), (1002, 'abcdef', 1), (1003, 'abc', 1), (1004, NULL, 1)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE 'abcd%'	('-> Aggregate: count(0)  (cost=1.12 rows=1)\n    -> Filter: (begins.`name` like 'abcd%')  (cost=0.661 rows=2)\n        -> Covering index range scan on begins using name over (name = 'abcd')  (cost=0.661 rows=2)\n')
+1: SELECT COUNT(*) FROM begins WHERE name LIKE 'abcd%'	('2')
+1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE 'abcd'	('-> Aggregate: count(0)  (cost=1.12 rows=1)\n    -> Filter: (begins.`name` like 'abcd')  (cost=0.661 rows=2)\n        -> Covering index range scan on begins using name over (name = 'abcd')  (cost=0.661 rows=2)\n')
+1: SELECT COUNT(*) FROM begins WHERE name LIKE 'abcd'	('1')
+1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE 'abcde%'	('-> Aggregate: count(0)  (cost=1.62 rows=1)\n    -> Filter: (begins.`name` like 'abcde%')  (cost=1.16 rows=2)\n        -> Index range scan on begins using name over (name = 'abcd')  (cost=1.16 rows=2)\n')
+1: EXPLAIN FORMAT=TREE SELECT id FROM begins WHERE name LIKE 'abcd%' AND name LIKE 'abc%d'	('-> Filter: ((begins.`name` like 'abcd%') and (begins.`name` like 'abc%d'))  (cost=1.16 rows=2)\n    -> Index range scan on begins using name over (name = 'abcd')  (cost=1.16 rows=2)\n')
+1: EXPLAIN FORMAT=TREE SELECT name FROM begins WHERE name LIKE 'abcd%'	('-> Filter: (begins.`name` like 'abcd%')  (cost=1.16 rows=2)\n    -> Index range scan on begins using name over (name = 'abcd')  (cost=1.16 rows=2)\n')
+1: EXPLAIN FORMAT=TREE SELECT b FROM begins WHERE name LIKE 'abcd%'	('-> Filter: (begins.`name` like 'abcd%')  (cost=1.16 rows=2)\n    -> Index range scan on begins using name over (name = 'abcd')  (cost=1.16 rows=2)\n')
+1: SELECT id FROM begins WHERE name LIKE 'abcd%' ORDER BY id	('1001')('1002')
+1: DROP TABLE begins	OK 0 0 0 ''
+1: CREATE TABLE begins (id INT, name VARCHAR(20), KEY (name(3))) ENGINE=MyISAM	OK 0 0 0 ''
+1: INSERT INTO begins VALUES (1, 'abc'), (2, 'abcd'), (3, 'abcde'), (4, 'b'), (5, 'c'), (6, 'd'), (7, 'e'), (8, 'f')	OK 8 0 0 'Records: 8  Duplicates: 0  Warnings: 0'
+1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE 'abc%'	('-> Aggregate: count(0)  (cost=1.57 rows=1)\n    -> Filter: (begins.`name` like 'abc%')  (cost=0.88 rows=3)\n        -> Covering index range scan on begins using name over (name = 'abc')  (cost=0.88 rows=3)\n')
+1: SELECT COUNT(*) FROM begins WHERE name LIKE 'abc%'	('3')
+1: DROP TABLE begins	OK 0 0 0 ''
+1: CREATE TABLE begins (id INT PRIMARY KEY, j VARCHAR(20), v VARCHAR(20) AS (CONCAT(j, 'z')) VIRTUAL, KEY (v(3)))	OK 0 0 0 ''
+1: INSERT INTO begins (id, j) VALUES (1, 'abc'), (2, 'abcd'), (3, 'ab'), (4, 'b'), (5, 'c'), (6, 'd'), (7, 'e')	OK 7 0 0 'Records: 7  Duplicates: 0  Warnings: 0'
+1: SELECT COUNT(*) FROM begins WHERE v LIKE 'abc%'	('2')
+1: SELECT COUNT(*) FROM begins FORCE INDEX (v) WHERE v LIKE 'abz%'	('1')
+1: DROP TABLE begins	OK 0 0 0 ''
+1: CREATE TABLE begins (id INT PRIMARY KEY, name VARCHAR(20), KEY (name))	OK 0 0 0 ''
+1: INSERT INTO begins VALUES (1, 'abc'), (2, 'abcd'), (3, 'ab'), (4, 'b')	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE '%b'	('-> Aggregate: count(0)  (cost=0.88 rows=1)\n    -> Filter: (begins.`name` like '%b')  (cost=0.65 rows=1)\n        -> Covering index scan on begins using name  (cost=0.65 rows=4)\n')
+1: EXPLAIN FORMAT=TREE SELECT COUNT(*) FROM begins WHERE name LIKE NULL	('-> Aggregate: count(0)  (cost=0.88 rows=1)\n    -> Filter: (begins.`name` like NULL)  (cost=0.65 rows=1)\n        -> Covering index scan on begins using name  (cost=0.65 rows=4)\n')
+1: DROP TABLE begins	OK 0 0 0 ''

@@ -384,6 +384,11 @@ impl ResolveContext<'_> {
             me.not_null_tables = 0;
             let mut cols = func.imp.allowed_arg_cols();
             let in_ands = std::mem::replace(&mut cx.in_ands, false);
+            if func.imp.functype() == Functype::Like
+                && let ItemKind::Field(f) = &mut cx.items[func.args[0]].kind
+            {
+                f.can_use_prefix_key = true;
+            }
             for arg in &mut func.args {
                 cx.fix_fields(arg)?;
                 if cols == 0 {

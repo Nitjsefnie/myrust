@@ -14,7 +14,7 @@ use mysys::my_decimal::{my_decimal_cmp, my_decimal2double};
 use session::Reported;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use strings::CharsetInfo;
+use strings::{CharsetInfo, my_is_prefixidx_cand};
 
 macro_rules! bool_func {
     ($name:literal, $functype:ident) => {
@@ -2128,6 +2128,22 @@ impl FuncImpl for ItemFuncLike {
         if self.escape_is_const && !cx.view_context_analysis {
             let escape = self.eval_escape_clause(&mut cx.eval(), args)?;
             self.escape.set(Some(escape));
+        }
+        let field = cx.items.real_item(args[0]);
+        if matches!(&cx.items[field].kind, ItemKind::Field(f) if f.can_use_prefix_key) {
+            let mut pattern = None;
+            if let Some(escape) = self.escape.get()
+                && cx.may_evaluate_const(args[1])
+            {
+                let mut text = SqlString::default();
+                if cx.eval().val_str(args[1], &mut text)?.is_none() {
+                    return Ok(());
+                }
+                let (candidate, length, open_ended) =
+                    my_is_prefixidx_cand(text.charset(), text.as_bytes(), escape as i32, b'%'.into());
+                pattern = candidate.then_some((length, open_ended));
+            }
+            cx.names.check_covering_prefix_keys(cx.items, cx.tables, field, pattern);
         }
         Ok(())
     }

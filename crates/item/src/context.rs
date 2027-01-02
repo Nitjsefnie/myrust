@@ -144,6 +144,15 @@ pub trait NameResolver {
     fn is_outer_field(&self, _items: &Items, _field: ItemId) -> bool {
         false
     }
+    /// How many characters LIKE compares, and whether '%' follows.
+    fn check_covering_prefix_keys(
+        &mut self,
+        _items: &Items,
+        _tables: &OpenTables,
+        _field: ItemId,
+        _pattern: Option<(usize, bool)>,
+    ) {
+    }
     /// `LEX::locate_var_assignment`: the statement has an `@name := x`, too.
     fn assigns_variable(&self, _items: &Items, _name: &[u8]) -> bool {
         false

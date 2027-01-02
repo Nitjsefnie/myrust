@@ -446,7 +446,8 @@ impl HaInnobase {
             let wanted = cx.read_set.is_set(c.field as u32) || cx.write_set.is_set(c.field as u32);
             let index_pos = index.get_col_pos(c.col, false, false);
             // `build_template_needs_field`: what only a virtual column is computed from is not wanted when the index has that.
-            if cx.key_read && !whole_row && index_pos.is_none() {
+            // A column of which the index has the beginning is read from the row.
+            if cx.key_read && !whole_row && index_pos.is_none() && index.get_col_pos(c.col, true, false).is_none() {
                 continue;
             }
             // The columns of the index are wanted for its condition and for the end of the range.
