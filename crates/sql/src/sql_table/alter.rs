@@ -1074,6 +1074,17 @@ fn alter_open_table(
         }
         None => return Err(thd.my_error(ER_NO_SUCH_TABLE, &db_and_name)),
     };
+    // As in C++, where a table that only gets a new name is opened, too.
+    let old_hton = table_storage_engine(thd, &old)?;
+    let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
+    let share = match &temporary {
+        Some(own) => own.share.clone(),
+        None => {
+            let how = open_as(&table.db, &table.table_name, &old_path);
+            let share = open_table_def(thd, &old, &how, old_hton.clone())?;
+            Arc::new(set_base_columns(thd, share)?)
+        }
+    };
     if is_renamed && super::create::table_exists(thd, &target, is_temporary)? {
         return Err(thd.my_error(ER_TABLE_EXISTS_ERROR, &[(&target.table_name).into()]));
     }
@@ -1085,7 +1096,6 @@ fn alter_open_table(
     let Some(schema) = DictionaryClient::acquire_schema(thd, &target.db)? else {
         return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&target.db).into()]));
     };
-    let old_hton = table_storage_engine(thd, &old)?;
     let partition_change = create_info.partition_change.take();
     // ADD, DROP and the like answer as what an engine does in place.
     let of_partitions = partition_change
@@ -1124,15 +1134,6 @@ fn alter_open_table(
     }
     choose_engine_for_alter(thd, &mut create_info, &old_hton)?;
     let hton = create_info.hton().clone();
-    let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
-    let share = match &temporary {
-        Some(own) => own.share.clone(),
-        None => {
-            let how = open_as(&table.db, &table.table_name, &old_path);
-            let share = open_table_def(thd, &old, &how, old_hton.clone())?;
-            Arc::new(set_base_columns(thd, share)?)
-        }
-    };
     let old = {
         let mut resolved = Table::clone(&old);
         print_resolved(thd, &share, &mut resolved)?;
@@ -1256,7 +1257,7 @@ fn alter_open_table(
         &*file,
         old_checks,
     )?;
-    (new.id, new.created) = (old.id, old.created);
+    new.id = old.id;
     new.triggers.clone_from(&old.triggers);
     let altered = AlteredColumns {
         share: &share,
