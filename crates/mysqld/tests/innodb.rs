@@ -250,6 +250,7 @@ impl Server {
         command.arg(format!("--datadir={}/data", self.base.display()));
         command.arg(format!("--socket={}/s", self.base.display()));
         command.arg(format!("--log-error={}/log", self.base.display()));
+        command.arg(format!("--secure-file-priv={}", self.base.display()));
         command.args(self.options);
         command
     }

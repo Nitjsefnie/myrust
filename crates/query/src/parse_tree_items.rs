@@ -349,9 +349,7 @@ impl Resolver<'_> {
             | PtExprKind::LiteralUnderscoreCharsetBinNum { charset, literal } => {
                 let mut value = SqlString::default();
                 value.copy_aligned(&literal, charset);
-                self.items_context()
-                    .eval()
-                    .check_well_formed_result(&mut value, true, true)?;
+                self.check_literal(&mut value, true)?;
                 let mut item = Item::string(value.into_vec(), charset, Derivation::Coercible);
                 item.base.item_name = ItemName::default();
                 set_cs_specified(&mut item);
@@ -366,7 +364,7 @@ impl Resolver<'_> {
                 };
                 Item { base, kind }.negated_literal()
             }
-            PtExprKind::TextLiteral(literal) => self.text_literal(*literal),
+            PtExprKind::TextLiteral(literal) => self.text_literal(*literal)?,
             PtExprKind::String { str } => {
                 Item::string(str.to_vec(), self.collation_connection(), Derivation::Coercible)
             }
@@ -1093,8 +1091,17 @@ impl Resolver<'_> {
         Err(self.thd.my_error(error, &[name.as_bytes().into()]))
     }
 
+    /// Bytes that are no text of their character set; said once, when the statement is prepared.
+    fn check_literal(&mut self, value: &mut SqlString, is_error: bool) -> Result<(), Reported> {
+        if !self.thd.is_resolved_again {
+            let cx = &mut self.items_context();
+            cx.eval().check_well_formed_result(value, is_error, false)?;
+        }
+        Ok(())
+    }
+
     /// `PTI_text_literal_text_string` and the other string literals.
-    fn text_literal(&mut self, node: PtiTextLiteral) -> Item {
+    fn text_literal(&mut self, node: PtiTextLiteral) -> Result<Item, Reported> {
         let connection = self.collation_connection();
         let (value, charset, is_ascii) = match node.class {
             TextLiteralClass::TextString => {
@@ -1104,7 +1111,10 @@ impl Resolver<'_> {
                     node.literal.to_vec()
                 } else {
                     let mut value = SqlString::default();
-                    value.copy_converted(&node.literal, client, connection);
+                    let lost = value.copy_converted(&node.literal, client, connection);
+                    if lost != 0 && !self.thd.is_resolved_again {
+                        item::warn_conversion(self.thd, &node.literal, client, connection);
+                    }
                     value.into_vec()
                 };
                 (value, connection, is_ascii)
@@ -1112,6 +1122,9 @@ impl Resolver<'_> {
             TextLiteralClass::NcharString => (node.literal.to_vec(), system_charset_info, node.is_7bit),
             TextLiteralClass::UnderscoreCharset(cs) => (node.literal.to_vec(), cs, node.is_7bit),
         };
+        if !(node.is_7bit && charset.is_ascii_based()) {
+            self.check_literal(&mut SqlString::from_bytes(&value, charset), false)?;
+        }
         // The name is that of the first of several strings.
         let name = (!node.tail.is_empty()).then(|| {
             Item::string(value.clone(), charset, Derivation::Coercible)
@@ -1138,7 +1151,7 @@ impl Resolver<'_> {
         if matches!(node.class, TextLiteralClass::UnderscoreCharset(_)) {
             set_cs_specified(&mut item);
         }
-        item
+        Ok(item)
     }
 
     /// `PTI_odbc_date`: `{d '2000-01-01'}`. What is no such text stays what it is.

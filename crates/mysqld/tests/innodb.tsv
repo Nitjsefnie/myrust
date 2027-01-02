@@ -2448,3 +2448,42 @@
 1: INSERT INTO wide VALUES ('a', 'b')	OK 1 0 0 ''
 1: SELECT HEX(MAKE_SET(7, v, NULL, v)), HEX(MAKE_SET(3, x, x)), MAKE_SET(3, v, v) FROM wide	('0061002C0061','000000620000002C00000062','a,a')
 1: DROP TABLE wide	OK 0 0 0 ''
+== bytes that a character set of one byte does not use
+1: CREATE TABLE unused (v VARCHAR(10) CHARACTER SET cp1251, b VARBINARY(10))	OK 0 0 0 ''
+1: INSERT INTO unused VALUES ('a', x'98')	OK 1 0 0 ''
+1: SELECT HEX(LPAD(v, 5, b)) FROM unused	3854 'Cannot convert string '\\x98' from binary to cp1251'
+1: SELECT v = b FROM unused	('0')
+1: SELECT HEX(_cp1251 x'98')	('98')
+1: SHOW WARNINGS	('Warning','1300','Invalid cp1251 character string: '98'')
+1: SELECT HEX(_greek x'61A4')	('61A4')
+1: SHOW WARNINGS	('Warning','1300','Invalid greek character string: 'A4'')
+1: SELECT HEX(CHAR(233 USING ascii))	('E9')
+1: SHOW WARNINGS	('Warning','1300','Invalid ascii character string: 'E9'')
+1: SELECT HEX(CHAR(97, 233, 97 USING utf8mb4))	(NULL)
+1: SHOW WARNINGS	('Warning','1300','Invalid utf8mb4 character string: 'E961'')
+1: SELECT HEX(CHAR(233 USING eucjpms))	('E9')
+1: SHOW WARNINGS	no rows
+1: DROP TABLE unused	OK 0 0 0 ''
+== a text that the character set of the connection cannot hold
+1: SET NAMES utf8mb4, character_set_connection = latin1	OK 0 0 0 ''
+1: SELECT 'Łódź', 'a'	('?ód?','a')
+1: SHOW WARNINGS	('Warning','1300','Cannot convert string '\\xC5\\x81\\xC3\\xB3d\\xC5...' from utf8mb4 to latin1')
+1: SELECT 'Łó' 'dź'	('?ód?')
+1: SHOW WARNINGS	('Warning','1300','Cannot convert string 'd\\xC5\\xBA' from utf8mb4 to latin1')('Warning','1300','Cannot convert string '\\xC5\\x81\\xC3\\xB3' from utf8mb4 to latin1')
+== SELECT ... INTO OUTFILE with characters that the file's character set does not have
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: CREATE TABLE lossy (n VARCHAR(20) CHARACTER SET utf8mb4, b VARBINARY(10))	OK 0 0 0 ''
+1: INSERT INTO lossy VALUES ('Łódź', 'x'), ('a', x'61FF62'), ('ok Ł', NULL)	OK 3 0 0 'Records: 3  Duplicates: 0  Warnings: 0'
+1: SET @file = CONCAT(@@secure_file_priv, '/', UUID())	OK 0 0 0 ''
+1: SET @sql = CONCAT('SELECT n AS `the name`, b FROM lossy INTO OUTFILE ', QUOTE(@file), ' CHARACTER SET latin1')	OK 0 0 0 ''
+1: PREPARE p FROM @sql	OK 0 0 0 'Statement prepared'
+1: EXECUTE p	OK 3 0 2 ''
+1: SHOW WARNINGS	('Warning','1366','Incorrect string value: '\\xC5\\x81\\xC3\\xB3d\\xC5...' for column 'the name' at row 1')('Warning','1366','Incorrect string value: '\\xC5\\x81' for column 'the name' at row 3')
+1: SELECT HEX(LOAD_FILE(@file))	('3FF3643F09780A610961FF620A6F6B203F095C4E0A')
+1: SET @file = CONCAT(@@secure_file_priv, '/', UUID())	OK 0 0 0 ''
+1: SET @sql = CONCAT('SELECT n, b FROM lossy INTO OUTFILE ', QUOTE(@file), ' CHARACTER SET utf8mb4')	OK 0 0 0 ''
+1: PREPARE p FROM @sql	OK 0 0 0 'Statement prepared'
+1: EXECUTE p	OK 3 0 1 ''
+1: SHOW WARNINGS	('Warning','1366','Incorrect string value: '\\xFFb' for column 'b' at row 2')
+1: SELECT HEX(LOAD_FILE(@file))	('C581C3B364C5BA09780A6109610A6F6B20C581095C4E0A')
+1: DROP TABLE lossy	OK 0 0 0 ''

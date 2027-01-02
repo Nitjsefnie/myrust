@@ -7,16 +7,11 @@ use crate::sql_parse::Params;
 use crate::{sp, sql_db, sql_table, sql_view};
 use auth::{CheckDb, check_access};
 use dd::{DictionaryClient, EnumRoutineType, EnumSecurityType, EnumSqlDataAccess, Routine};
-use errors::{
-    ER_BAD_DB_ERROR, ER_CANNOT_CONVERT_STRING, ER_INVALID_CHARACTER_STRING, ER_LANGUAGE_COMPONENT_NOT_AVAILABLE,
-};
+use errors::{ER_BAD_DB_ERROR, ER_LANGUAGE_COMPONENT_NOT_AVAILABLE};
 use parser::{AlterRoutine, CreateLibrary, EnumSpType, LexString, SpChistics, Statement};
 use session::auth_acls::CREATE_PROC_ACL;
 use session::{Reported, Severity, Sqlcom, Thd};
-use strings::{
-    convert_to_printable, copy_and_convert, my_charset_bin, my_charset_utf8mb3_general_ci,
-    my_charset_utf8mb4_0900_ai_ci,
-};
+use strings::{copy_and_convert, my_charset_bin, my_charset_utf8mb3_general_ci, my_charset_utf8mb4_0900_ai_ci};
 
 /// `lex->sql_command` of a statement that [`execute`] runs; `None` for all others.
 pub fn sql_command(statement: &Statement) -> Option<Sqlcom> {
@@ -126,10 +121,7 @@ fn create_library(thd: &mut Thd, library: CreateLibrary) -> Result<(), Reported>
             collation,
         ) > 0
         {
-            let shown = convert_to_printable(32, &definition, collation, 6);
-            let args = [(&shown).into(), collation.csname.into(), "utf8mb3".into()];
-            let text = session::message(ER_CANNOT_CONVERT_STRING, thd.message_language, &args);
-            thd.push_warning_text(Severity::Warning, ER_INVALID_CHARACTER_STRING, text);
+            item::warn_conversion(thd, &definition, collation, my_charset_utf8mb3_general_ci);
         }
     }
     if sp::is_there_already(thd, type_, &db, &name, library.if_not_exists)? {

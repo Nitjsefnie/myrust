@@ -180,6 +180,17 @@ impl CharsetInfo {
         }
     }
 
+    /// `validate_string`: `None` for a text of this character set, else the length of its valid start and whether the wrong
+    /// character has no length. In a set of one byte each has one.
+    pub fn validate_string(&self, s: &[u8]) -> Option<(usize, bool)> {
+        if self.mbmaxlen > 1 {
+            let (valid, wrong) = self.well_formed_len(s, s.len());
+            return wrong.then_some((valid, true));
+        }
+        let valid = (0..s.len()).find(|&i| self.mb_wc(&s[i..]).0 <= 0)?;
+        Some((valid, false))
+    }
+
     /// Reads the character at the start of `s`: its number of bytes, and its number in Unicode. Without one the first is
     /// `MY_CS_ILSEQ`, `MY_CS_TOOSMALL` or less if bytes are missing, or -n for a character of n bytes that Unicode does not have.
     #[inline(always)]

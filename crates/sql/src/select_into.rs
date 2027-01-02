@@ -310,7 +310,18 @@ impl QueryResult for QueryResultExport {
                 let mut converted = SqlString::default();
                 let mut bytes = text.as_bytes();
                 if self.write_cs != my_charset_bin && !strings::my_charset_same(self.write_cs, cs) {
-                    converted.copy_converted(bytes, cs, self.write_cs);
+                    let room = (bytes.len() / cs.mbminlen as usize + 1) * self.write_cs.mbmaxlen as usize + 1;
+                    converted.copy_from(&vec![0; room], self.write_cs);
+                    let done =
+                        handler::well_formed_copy_nchars(self.write_cs, converted.as_mut_vec(), cs, bytes, usize::MAX);
+                    if let Some(at) = done.well_formed_error.or(done.cannot_convert_error) {
+                        let shown = strings::convert_to_printable(32, &bytes[at..], cs, 6);
+                        let name = cx.items[field].base.item_name.as_bytes().to_vec();
+                        let args = ["string".into(), (&shown).into(), (&name).into(), self.row_count.into()];
+                        cx.thd
+                            .push_warning(Severity::Warning, ER_TRUNCATED_WRONG_VALUE_FOR_FIELD, &args);
+                    }
+                    converted.truncate(done.length);
                     (bytes, cs) = (converted.as_bytes(), self.write_cs);
                 }
                 if self.fixed_row_size {

@@ -246,7 +246,7 @@ impl ResolveContext<'_> {
 
 /// `String::is_valid_string`, in this character set.
 fn is_valid_string(s: &SqlString, cs: &CharsetInfo) -> bool {
-    cs.well_formed_len(s.as_bytes(), usize::MAX).0 == s.len()
+    cs.validate_string(s.as_bytes()).is_none()
 }
 
 impl EvalContext<'_> {
@@ -281,20 +281,19 @@ impl EvalContext<'_> {
     /// `check_well_formed_result`: a string that is not one in its character set raises a warning; cut there when `truncate`, or NULL in strict mode.
     pub fn check_well_formed_result(&mut self, s: &mut SqlString, send_error: bool, truncate: bool) -> Val<()> {
         let cs = s.charset();
-        let (valid, malformed) = cs.well_formed_len(s.as_bytes(), usize::MAX);
-        if valid == s.len() {
+        let Some((valid, length_error)) = cs.validate_string(s.as_bytes()) else {
             return Ok(Some(()));
-        }
+        };
         let rest = &s.as_bytes()[valid..];
         let hex: String = rest.iter().take(3).map(|b| format!("{b:02X}")).collect();
         let args = [cs.csname.into(), hex.as_str().into()];
-        if send_error && malformed {
+        if send_error && length_error {
             return Err(self.thd.my_error(errors::ER_INVALID_CHARACTER_STRING, &args));
         }
         self.thd
             .push_warning(Severity::Warning, errors::ER_INVALID_CHARACTER_STRING, &args);
         self.thd.check_error()?;
-        if truncate && malformed {
+        if truncate && length_error {
             if self.is_strict_mode() {
                 return Ok(None);
             }
@@ -302,6 +301,14 @@ impl EvalContext<'_> {
         }
         Ok(Some(()))
     }
+}
+
+/// What `THD::convert_string` warns of: characters that became `?`.
+pub fn warn_conversion(thd: &mut session::Thd, value: &[u8], from: &CharsetInfo, to: &CharsetInfo) {
+    let shown = strings::convert_to_printable(32, value, from, 6);
+    let args = [(&shown).into(), from.csname.into(), to.csname.into()];
+    let text = session::message(errors::ER_CANNOT_CONVERT_STRING, thd.message_language, &args);
+    thd.push_warning_text(Severity::Warning, errors::ER_INVALID_CHARACTER_STRING, text);
 }
 
 /// `report_conversion_error`

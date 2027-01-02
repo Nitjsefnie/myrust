@@ -859,7 +859,7 @@ fn check_and_convert_ull_name(thd: &mut Thd, name: Option<&SqlString>) -> Result
     let mut converted = SqlString::default();
     let lost = converted.copy_converted(name.as_bytes(), name.charset(), cs);
     let shown = session::sql_time::ErrConvString::from_bytes(name.as_bytes(), name.charset());
-    if lost != 0 || cs.well_formed_len(converted.as_bytes(), usize::MAX).0 != converted.len() {
+    if lost != 0 || cs.validate_string(converted.as_bytes()).is_some() {
         return Err(thd.my_error(errors::ER_USER_LOCK_WRONG_NAME, &[shown.as_bytes().into()]));
     }
     if converted.numchars() > NAME_CHAR_LEN {
