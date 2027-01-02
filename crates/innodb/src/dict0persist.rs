@@ -34,8 +34,8 @@ const PM_TABLE_AUTO_INC: u8 = 2;
 struct Persist {
     /// Version and counter of tables whose rows of the table are older
     dirty: HashMap<table_id_t, (u64, u64)>,
-    /// What the table and the log had at the start, for tables that nobody has opened yet
-    loaded: HashMap<table_id_t, u64>,
+    /// The same that the table and the log had at the start, or a table that left the cache, for who opens it next
+    loaded: HashMap<table_id_t, (u64, u64)>,
 }
 
 static PERSIST: std::sync::LazyLock<parking_lot::Mutex<Persist>> = std::sync::LazyLock::new(Default::default);
@@ -80,7 +80,7 @@ pub(crate) fn dict_table_autoinc_log(mtr: &mut mtr_t, table: &dict_table_def, va
     }
     let mut p = PERSIST.lock();
     let known = p.dirty.entry(table.id).or_default();
-    *known = (table.version, value.max(known.1));
+    *known = (*known).max((table.version, value));
     drop(p);
     let mut b = Vec::new();
     mach_u64_write_much_compressed(&mut b, table.id);
@@ -211,16 +211,30 @@ pub fn dict_persist_load(recovered: &BTreeMap<table_id_t, PersistentTableMetadat
             p.dirty.insert(id, *known);
         }
     }
-    p.loaded = found.into_iter().map(|(id, (_, autoinc))| (id, autoinc)).collect();
+    p.loaded = found;
     Ok(())
 }
 
-/// The greatest AUTO_INCREMENT that the table is known to have had: `said` in the dictionary, or later
+/// The greatest AUTO_INCREMENT that the table is known to have had: `said` in the dictionary, or later. What an older version of the table
+/// had does not count: the statement that changed it has said where to go on.
 pub fn dict_table_autoinc_loaded(table: &dict_table_t, said: u64) -> u64 {
-    let loaded = PERSIST.lock().loaded.remove(&table.id).unwrap_or(0);
-    let value = loaded.max(said);
+    let loaded = PERSIST.lock().loaded.remove(&table.id);
+    let value = loaded.filter(|l| l.0 >= table.version).map_or(said, |l| l.1.max(said));
     table.state.autoinc_persisted.fetch_max(value, Relaxed);
     value
+}
+
+/// Removes a table from the cache that the dictionary may still have as it is: its counter is kept.
+pub fn dict_persist_evict(id: table_id_t) {
+    if let Some(table) = dict_sys().get(id) {
+        let next = *table.state.autoinc.enter();
+        if next > 0 {
+            let mut p = PERSIST.lock();
+            let known = p.loaded.entry(id).or_default();
+            *known = (*known).max((table.version, next - 1));
+        }
+    }
+    dict_sys().remove(id);
 }
 
 pub(crate) fn dict_persist_close() {

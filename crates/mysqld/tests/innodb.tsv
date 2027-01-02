@@ -2182,3 +2182,20 @@
 1: ROLLBACK	OK 0 0 0 ''
 1: DELETE FROM todo WHERE id NOT IN (SELECT job FROM finished) ORDER BY id DESC	OK 3 0 0 ''
 1: SELECT * FROM todo	('2','3')
+== AUTO_INCREMENT goes on after ALTER TABLE in place
+1: CREATE TABLE counted (id INT PRIMARY KEY AUTO_INCREMENT, a INT)	OK 0 0 0 ''
+1: INSERT INTO counted (a) VALUES (1),(1),(3),(4),(5)	OK 5 1 0 'Records: 5  Duplicates: 0  Warnings: 0'
+1: DELETE FROM counted WHERE id > 2	OK 3 0 0 ''
+1: CREATE INDEX i ON counted (a)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO counted (a) VALUES (9)	OK 1 6 0 ''
+1: DELETE FROM counted WHERE id > 2	OK 1 0 0 ''
+1: ALTER TABLE counted ADD x INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO counted (a) VALUES (9)	OK 1 7 0 ''
+1: DELETE FROM counted WHERE id > 2	OK 1 0 0 ''
+1: CREATE UNIQUE INDEX u ON counted (a)	1062 'Duplicate entry '1' for key 'counted.u''
+1: INSERT INTO counted (a) VALUES (9)	OK 1 8 0 ''
+1: SELECT id FROM counted ORDER BY id	('1')('2')('8')
+1: DELETE FROM counted WHERE id > 2	OK 1 0 0 ''
+1: ALTER TABLE counted AUTO_INCREMENT = 5	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO counted (a) VALUES (9)	OK 1 5 0 ''
+1: SELECT id FROM counted ORDER BY id	('1')('2')('5')

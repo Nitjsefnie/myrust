@@ -19,8 +19,8 @@ use innodb::db0err::*;
 use innodb::ddl0ddl::ddl_build_index;
 use innodb::dict0boot::*;
 use innodb::dict0crea::*;
-use innodb::dict0dict::*;
 use innodb::dict0mem::*;
+use innodb::dict0persist::dict_persist_evict;
 use innodb::dict0stats::{dict_stats_update, dict_stats_update_before_ddl};
 use innodb::fsp0types::DICT_SPACE_ID;
 use innodb::row0row::row_init;
@@ -574,9 +574,8 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     let kind = instant_type(thd, info, &table).map_err(|_| HaError::GENERIC)?;
     copy_private(old, new, info);
     // `commit_get_autoinc`: a number that the table has is passed over when it is opened again.
-    if let Some(next) = info.auto_increment_value
-        && info.new_share.found_next_number_field.is_some()
-    {
+    let next = (info.auto_increment_value).unwrap_or_else(|| *table.state.autoinc.enter());
+    if next > 0 && info.new_share.found_next_number_field.is_some() {
         dd_set_autoinc(&mut new.se_private_data, next);
     }
     let flags = table.flags;
@@ -604,7 +603,7 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
             ddl::drop_tree_log(thd, table.space, root, id);
         }
     }
-    dict_sys().remove(table.id);
+    dict_persist_evict(table.id);
     ddl::write_remove_cache_log(thd, table.id);
     Ok(())
 }

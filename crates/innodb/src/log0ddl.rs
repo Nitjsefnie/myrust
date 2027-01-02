@@ -13,7 +13,7 @@ use crate::btr0btr::btr_free_if_exists;
 use crate::db0err::*;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
-use crate::dict0persist::dict_persist_remove;
+use crate::dict0persist::{dict_persist_evict, dict_persist_remove};
 use crate::dict0sdi::DICT_SDI_TABLE_ID_BASE;
 use crate::fil0fil::*;
 use crate::log0log::log_sys;
@@ -160,7 +160,7 @@ fn replay(rec: &DDL_Record) -> DbResult<()> {
         }
         DROP_LOG => dict_persist_remove(rec.table_id.unwrap_or(0)),
         // The cache is filled anew from the dictionary.
-        RENAME_TABLE_LOG | REMOVE_CACHE_LOG => dict_sys().remove(rec.table_id.unwrap_or(0)),
+        RENAME_TABLE_LOG | REMOVE_CACHE_LOG => dict_persist_evict(rec.table_id.unwrap_or(0)),
         _ => (),
     }
     Ok(())
