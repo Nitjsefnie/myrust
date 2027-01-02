@@ -118,6 +118,8 @@ pub struct SecurityContext {
     pub skip_grants: bool,
 }
 
+pub(crate) const SKIP_GRANTS_HOST: &[u8] = b"skip-grants host";
+
 /// The server's own threads may do everything.
 impl Default for SecurityContext {
     fn default() -> Self {
@@ -149,6 +151,14 @@ impl SecurityContext {
             skip_grants: false,
             ..SecurityContext::default()
         }
+    }
+
+    /// `skip_grants`: without accounts (`--skip-grant-tables`) everybody may do everything.
+    pub fn skip_grants(&mut self) {
+        self.skip_grants = true;
+        self.master_access = crate::auth_acls::ALL_ACCESS;
+        self.priv_user = b"skip-grants user".to_vec();
+        self.priv_host = SKIP_GRANTS_HOST.to_vec();
     }
 
     /// `check_access`: every bit of `want` is granted globally.
@@ -190,8 +200,11 @@ impl SecurityContext {
         })
     }
 
-    /// `host_or_ip`: the name of the client's machine, or its address where the name is not known.
+    /// `host_or_ip`: the name of the client's machine, or its address where the name is not known. Empty after `skip_grants`.
     pub fn host_or_ip(&self) -> &[u8] {
+        if self.priv_host == SKIP_GRANTS_HOST {
+            return b"";
+        }
         if self.host.is_empty() { &self.ip } else { &self.host }
     }
 

@@ -434,3 +434,21 @@ p: SELECT us_i()	1370 'execute command denied to user 'us_poor'@'%' for routine 
 3@program	connected
 3: SELECT COUNT(DISTINCT USER) FROM information_schema.PROCESSLIST	('1')
 1: DROP USER watcher, program	OK 0 0 0 ''
+== a role that SET ROLE gives counts for KILL
+1: CREATE USER killer	OK 0 0 0 ''
+1: CREATE ROLE power	OK 0 0 0 ''
+1: GRANT CONNECTION_ADMIN ON *.* TO killer	OK 0 0 0 ''
+1: GRANT SYSTEM_USER ON *.* TO power	OK 0 0 0 ''
+1: GRANT power TO killer	OK 0 0 0 ''
+3@killer	connected
+3: SET ROLE power	OK 0 0 0 ''
+3: KILL QUERY $2	OK 0 0 0 ''
+3: DO 1	OK 0 0 0 ''
+2: SELECT 1	('1')
+1: DROP USER killer	OK 0 0 0 ''
+1: DROP ROLE power	OK 0 0 0 ''
+== the language of messages ends with the session's variables
+1: SET lc_messages = 'de_DE'	OK 0 0 0 ''
+1: SELECT nowhere	1054 'Unbekanntes Tabellenfeld 'nowhere' in field list'
+1=root innodb_s	OK 0 0 0 ''
+1: SELECT nowhere	1054 'Unknown column 'nowhere' in 'field list''

@@ -105,7 +105,7 @@ fn threads(_: &mut Thd) -> Rows {
                         _ => "TCP/IP",
                     });
                 }
-                row.extend([or_null(&data.user), or_null(&data.host)]);
+                row.extend([or_null(&data.user), or_null(data.host_or_ip())]);
                 row.push(data.db.as_ref().map_or(Value::Null, text));
                 row.extend([text(t.command().name(false)), seconds(t.start_time())]);
                 row.push(t.stage().name().map_or(Value::Null, text));
@@ -149,8 +149,10 @@ fn processlist(thd: &mut Thd) -> Rows {
             continue;
         }
         let host = match data.peer_port {
-            0 => data.host.to_vec(),
-            port => [&data.host[..], format!(":{port}").as_bytes()].concat(),
+            port if port != 0 && !data.host_or_ip().is_empty() => {
+                [data.host_or_ip(), format!(":{port}").as_bytes()].concat()
+            }
+            _ => data.host_or_ip().to_vec(),
         };
         rows.push(vec![
             Value::Uint(t.thread_id.into()),

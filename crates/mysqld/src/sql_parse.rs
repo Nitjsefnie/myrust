@@ -14,7 +14,7 @@ use session::status_vars::{GLOBAL_STATUS, com_index};
 use session::thd_manager::THD_MANAGER;
 use session::{
     EnumServerCommand as Com, GLOBAL, KilledState, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CLEAR_SET, SecurityContext,
-    Severity, SystemVariables, Thd, my_micro_time, next_query_id,
+    Severity, Thd, my_micro_time, next_query_id,
 };
 use sql::query_logger::{general_log_print, general_log_write, log_slow_statement};
 use std::sync::LazyLock;
@@ -279,7 +279,7 @@ fn cleanup_connection(thd: &mut Thd, protocol: &Protocol, server: &Server) {
     THD_MANAGER.add_to_finished(&thd.shared.status);
     server.dispatcher.cleanup(thd);
     thd.shared.set_killed(KilledState::NotKilled);
-    thd.variables = SystemVariables::default();
+    thd.init_variables();
     thd.variables.pseudo_thread_id = thd.shared.thread_id;
     thd.user_time = 0;
     thd.first_successful_insert_id_in_prev_stmt = 0;

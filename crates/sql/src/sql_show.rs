@@ -246,7 +246,7 @@ pub fn execute(command: Command, show: PtShow) -> Result<(), Reported> {
 fn show_processlist(command: Command, verbose: bool) -> Result<(), Reported> {
     let Command { thd, protocol, .. } = command;
     crate::system_tables::state::warn_processlist(thd);
-    let rows = crate::system_tables::state::processlist(thd, verbose);
+    let rows = crate::system_tables::state::processlist(thd, verbose, true);
     let number = |name| {
         let (field, cs) = empty_string(name, 0);
         let number = SendField {

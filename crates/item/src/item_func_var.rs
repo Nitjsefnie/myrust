@@ -970,7 +970,7 @@ impl FuncImpl for ItemFuncUserLock {
         let name = check_and_convert_ull_name(cx.thd, some.then_some(&*name))?;
         let owner = |name: &[u8]| user_lock_owner(name).map(i64::from);
         Ok(match self.0 {
-            "get_lock" => return get_user_lock(cx.thd, name, timeout.min(i32::MAX as u64) as u32),
+            "get_lock" => Some(get_user_lock(cx.thd, name, timeout.min(i32::MAX as u64) as u32)?),
             "release_lock" => release_user_lock(cx.thd, &name),
             "is_free_lock" => Some(owner(&name).is_none() as i64),
             _ => owner(&name),

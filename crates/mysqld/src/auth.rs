@@ -198,11 +198,9 @@ fn set_thread_account(thd: &Thd) {
 }
 
 /// The second half of `acl_authenticate`: the session gets the privileges and roles of the account, unless something is against it.
-/// Without accounts (`--skip-grant-tables`) everybody may do everything.
 fn enter_account(thd: &mut Thd, protocol: &Protocol, account: Option<&AclUser>) -> Result<(), Reported> {
     let (Some(user), Some(acl)) = (account, acl_read()) else {
-        thd.security_ctx.skip_grants = true;
-        thd.security_ctx.master_access = session::auth_acls::ALL_ACCESS;
+        thd.security_ctx.skip_grants();
         thd.publish_security_ctx();
         set_thread_account(thd);
         return Ok(());

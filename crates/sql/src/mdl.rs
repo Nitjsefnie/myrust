@@ -513,8 +513,15 @@ impl MdlContext {
         if status == WaitStatus::Victim {
             return Ok(false);
         }
-        thd.check_killed()?;
-        Err(thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]))
+        Err(Self::not_granted(thd))
+    }
+
+    /// Nobody gave the lock: `MDL_wait::KILLED` or `TIMEOUT`.
+    fn not_granted(thd: &mut Thd) -> Reported {
+        match thd.shared.killed() {
+            KilledState::NotKilled => thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]),
+            _ => thd.lock_wait_killed(),
+        }
     }
 
     /// `TABLE_SHARE::wait_for_old_version`: until nobody has the table open. `false`: it is the victim of a deadlock. `key`: of its name.
@@ -547,7 +554,7 @@ impl MdlContext {
             WaitStatus::Victim => Ok(false),
             WaitStatus::Empty => {
                 thd.check_killed()?;
-                Err(thd.my_error(ER_LOCK_WAIT_TIMEOUT, &[]))
+                Err(Self::not_granted(thd))
             }
         }
     }

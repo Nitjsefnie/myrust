@@ -3,7 +3,7 @@
 
 use crate::command::EnumServerCommand;
 use crate::query_options::{OPTION_BEGIN, OPTION_NOT_AUTOCOMMIT, OPTION_SQL_NOTES};
-use crate::security_ctx::SecurityContext;
+use crate::security_ctx::{SKIP_GRANTS_HOST, SecurityContext};
 use crate::sql_command::Sqlcom;
 use crate::sql_error::*;
 use crate::sql_mode::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES};
@@ -101,6 +101,16 @@ pub struct ThdData {
     pub ssl: Option<SslInfo>,
     /// `kill_immunizer`: while it is `Some`, a kill is remembered here and does nothing yet.
     pub kill_immunizer: Option<Option<KilledState>>,
+}
+
+impl ThdData {
+    /// `host_or_ip` of its account, as far as it is known by name
+    pub fn host_or_ip(&self) -> &[u8] {
+        match self.priv_host == SKIP_GRANTS_HOST {
+            true => b"",
+            false => &self.host,
+        }
+    }
 }
 
 /// What other threads see of a session.
@@ -486,7 +496,18 @@ pub fn my_micro_time() -> u64 {
         .map_or(0, |d| d.as_micros() as u64)
 }
 
+fn message_language(variables: &SystemVariables) -> &'static str {
+    let locale = crate::sql_locale::my_locale_by_number(variables.lc_messages);
+    locale.map_or("eng", |l| l.language())
+}
+
 impl Thd {
+    /// `THD::init`, the variables of the session: those of the server as they are now.
+    pub fn init_variables(&mut self) {
+        self.variables = SystemVariables::default();
+        self.message_language = message_language(&self.variables);
+    }
+
     pub fn new(thread_id: u32) -> Thd {
         Thd::from_shared(Arc::new(ThdShared::new(thread_id)))
     }
@@ -495,9 +516,8 @@ impl Thd {
     pub fn from_shared(shared: Arc<ThdShared>) -> Thd {
         error_log::set_thread_id(shared.thread_id);
         let variables = SystemVariables::default();
-        let locale = crate::sql_locale::my_locale_by_number(variables.lc_messages);
         Thd {
-            message_language: locale.map_or("eng", |l| l.language()),
+            message_language: message_language(&variables),
             shared,
             da: vec![DiagnosticsArea::default()],
             handlers: Vec::new(),
@@ -956,8 +976,17 @@ impl Thd {
         data.priv_user.clone_from(&ctx.priv_user);
         data.priv_host.clone_from(&ctx.priv_host);
         data.master_access = ctx.master_access;
+        drop(data);
+        self.set_admin_flags();
+    }
+
+    /// `set_system_user_flag`, `set_connection_admin_flag`
+    pub fn set_admin_flags(&mut self) {
+        let ctx = &self.security_ctx;
+        let mut data = self.shared.data();
         data.system_user = ctx.has_global_grant("SYSTEM_USER");
-        data.connection_admin = ctx.has_global_grant("CONNECTION_ADMIN");
+        data.connection_admin =
+            ctx.has_global_grant("CONNECTION_ADMIN") || ctx.check_access(crate::auth_acls::SUPER_ACL);
     }
 
     /// `Err` once the session or its statement is killed: asked for in every loop that can be long.
@@ -972,6 +1001,15 @@ impl Thd {
             KilledState::KillQuery => Err(self.my_error(errors::ER_QUERY_INTERRUPTED, &[])),
             KilledState::KillTimeout => Err(self.my_error(errors::ER_QUERY_TIMEOUT, &[])),
         }
+    }
+
+    /// The error of a lock wait that was killed (`MDL_wait::KILLED`), in a server that stops as well.
+    pub fn lock_wait_killed(&mut self) -> Reported {
+        let code = match self.shared.killed() {
+            KilledState::KillTimeout => errors::ER_QUERY_TIMEOUT,
+            _ => errors::ER_QUERY_INTERRUPTED,
+        };
+        self.my_error(code, &[])
     }
 
     /// A higher crate's part of the session, made on first use.

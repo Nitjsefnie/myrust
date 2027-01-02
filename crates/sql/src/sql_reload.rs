@@ -169,7 +169,7 @@ fn kill(command: Command, only_kill_query: bool, value: Expr) -> Result<(), Repo
         data.priv_user == ctx.priv_user && data.priv_host == ctx.priv_host
     };
     let may_kill = ctx.check_access(SUPER_ACL) || ctx.has_global_grant("CONNECTION_ADMIN");
-    // `THD::is_system_user`: as it was at the login, whatever was granted since.
+    // `THD::is_system_user`: as it was at the login or the last SET ROLE, whatever was granted since.
     let is_system_user = thread.data().system_user && !thd.shared.data().system_user;
     if !is_own && (!may_kill || is_system_user) {
         return Err(thd.my_error(ER_KILL_DENIED_ERROR, &[id.into()]));

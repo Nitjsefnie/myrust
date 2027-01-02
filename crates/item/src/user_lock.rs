@@ -66,11 +66,11 @@ pub fn user_lock_owner(name: &[u8]) -> Option<u32> {
     lock().owners.get(name).copied()
 }
 
-/// `GET_LOCK`: 1, or 0 when it took longer than `timeout` seconds; `None`: the wait was ended.
-pub fn get_user_lock(thd: &mut Thd, name: Vec<u8>, timeout: u32) -> Result<Option<i64>, Reported> {
+/// `GET_LOCK`: 1, or 0 when it took longer than `timeout` seconds.
+pub fn get_user_lock(thd: &mut Thd, name: Vec<u8>, timeout: u32) -> Result<i64, Reported> {
     if let Some(refs) = thd.slot::<UserLocks>().0.get_mut(&name) {
         *refs += 1;
-        return Ok(Some(1));
+        return Ok(1);
     }
     let me = thd.shared.thread_id;
     let mut table = lock();
@@ -118,15 +118,17 @@ pub fn get_user_lock(thd: &mut Thd, name: Vec<u8>, timeout: u32) -> Result<Optio
         drop(table);
         session.exit_cond();
         thd.enter_stage(before);
-        if result != Some(1) {
-            return Ok(result);
+        match result {
+            None => return Err(thd.lock_wait_killed()),
+            Some(0) => return Ok(0),
+            Some(_) => {}
         }
     } else {
         table.owners.insert(name.clone(), me);
         drop(table);
     }
     thd.slot::<UserLocks>().0.insert(name, 1);
-    Ok(Some(1))
+    Ok(1)
 }
 
 /// `RELEASE_LOCK`: 1; 0 when another session has it; `None` when nobody has.

@@ -9,7 +9,6 @@ use crate::wild::{wild_case_compare, wild_compare};
 use mysys::my_temporal::DatetimeVal;
 use parking_lot::{RecursiveRwLock, RecursiveRwLockReadGuard, RecursiveRwLockWriteGuard, RwLock};
 use session::GLOBAL;
-use session::auth_acls::*;
 use session::security_ctx::{AclMap, AuthId, Restrictions, SecurityContext};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -655,9 +654,7 @@ pub fn acl_getroot(user: &[u8], host: &[u8], db: Option<&[u8]>) -> Option<Securi
         ..SecurityContext::nobody()
     };
     if !is_initialized() {
-        ctx.skip_grants = true;
-        ctx.master_access = ALL_ACCESS;
-        (ctx.priv_user, ctx.priv_host) = (user.to_vec(), host.to_vec());
+        ctx.skip_grants();
         return Some(ctx);
     }
     let acl = acl_read()?;

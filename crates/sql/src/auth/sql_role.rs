@@ -275,6 +275,9 @@ pub fn set_role(thd: &mut Thd, role_type: RoleEnum, roles: &[LexUser]) -> Result
     };
     drop(acl);
     activate_roles(thd, chosen)?;
+    if std::ptr::eq(thd.main_security_ctx(), &thd.security_ctx) {
+        thd.set_admin_flags();
+    }
     thd.my_ok(0, 0, b"");
     Ok(())
 }

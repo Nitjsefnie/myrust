@@ -13,7 +13,7 @@ use perfschema::{Row, StateTable, Value, register, text};
 use session::auth_acls::COL_ACLS;
 use session::sql_plugin::LoadOption;
 use session::thd_manager::THD_MANAGER;
-use session::{EnumServerCommand, Reported, Severity, Thd};
+use session::{EnumServerCommand, KilledState, Reported, Severity, Thd};
 use strings::{SqlString, my_charset_utf8mb3_general_ci};
 
 pub fn init() {
@@ -28,7 +28,7 @@ pub fn init() {
         ("ENGINES", |thd| Ok(engines(thd))),
         ("PROCESSLIST", |thd| {
             warn_processlist(thd);
-            Ok(processlist(thd, false))
+            Ok(processlist(thd, false, false))
         }),
         ("PLUGINS", |_| Ok(plugins())),
         ("OPEN_TABLES", |thd| Ok(open_tables(thd))),
@@ -304,8 +304,8 @@ pub fn warn_processlist(thd: &mut Thd) {
     thd.push_warning(Severity::Warning, errors::ER_WARN_DEPRECATED_SYNTAX, &args);
 }
 
-/// `fill_schema_processlist`. `Info` of all of a statement, or of its first 100 characters.
-pub fn processlist(thd: &Thd, full: bool) -> Vec<Row> {
+/// `fill_schema_processlist`, and `mysqld_list_processes` with `is_show`. `Info` of all of a statement, or of its first 100 characters.
+pub fn processlist(thd: &Thd, full: bool, is_show: bool) -> Vec<Row> {
     let now = session::my_micro_time() / 1_000_000;
     let ctx = &thd.security_ctx;
     let sees_all = ctx.check_access(session::auth_acls::PROCESS_ACL);
@@ -320,8 +320,11 @@ pub fn processlist(thd: &Thd, full: bool) -> Vec<Row> {
         }
         let command = thread.command();
         let host = match data.peer_port {
-            0 => data.host.clone(),
-            port => [&data.host[..], format!(":{port}").as_bytes()].concat(),
+            port if port != 0 && !data.host_or_ip().is_empty() => {
+                [data.host_or_ip(), format!(":{port}").as_bytes()].concat()
+            }
+            _ if is_show => data.host.clone(),
+            _ => data.host_or_ip().to_vec(),
         };
         let start = thread.start_time() / 1_000_000;
         let info = data.query.as_ref().map(|query| match full {
@@ -334,7 +337,10 @@ pub fn processlist(thd: &Thd, full: bool) -> Vec<Row> {
             text(&data.user),
             text(host),
             data.db.as_ref().map_or(Value::Null, text),
-            text(command.name(false)),
+            text(match thread.killed() {
+                KilledState::KillConnection => "Killed",
+                _ => command.name(false),
+            }),
             if start == 0 {
                 Value::Null
             } else {

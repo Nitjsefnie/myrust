@@ -84,8 +84,8 @@ fn status_by(with_user: bool, with_host: bool) -> Vec<Row> {
     let mut all: BTreeMap<(Vec<u8>, Vec<u8>), Vec<Arc<ThdShared>>> = BTreeMap::new();
     for (_, t) in sessions() {
         let data = t.data();
-        let key = |with: bool, name: &Vec<u8>| if with { name.clone() } else { Vec::new() };
-        let key = (key(with_user, &data.user), key(with_host, &data.host));
+        let key = |with: bool, name: &[u8]| if with { name.to_vec() } else { Vec::new() };
+        let key = (key(with_user, &data.user), key(with_host, data.host_or_ip()));
         drop(data);
         all.entry(key).or_default().push(t);
     }
