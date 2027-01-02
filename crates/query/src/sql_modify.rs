@@ -93,6 +93,17 @@ pub fn is_key_used(table: &Table, key: u32, columns: &Bitmap) -> bool {
     has(key) || primary && has(share.primary_key)
 }
 
+/// `partition_key_modified` with more than one partition to read: a row can move to one that is read later.
+pub fn may_meet_moved_rows(table: &Table) -> bool {
+    let info = table.part_info.as_ref();
+    info.is_some_and(|p| p.read_partitions.count() > 1 && p.info.full_part_field_set.overlaps(&table.write_set))
+}
+
+/// `uses_index_on_fields`
+pub fn range_uses_columns(table: &Table, range: &AccessPath, columns: &Bitmap) -> bool {
+    used_index(&range.kind).is_some_and(|key| is_key_used(table, key, columns))
+}
+
 /// `key_used_on_scan`: the key whose order a scan of the table follows.
 fn key_used_on_scan(table: &Table) -> Option<u32> {
     let primary = table.share.primary_key;
@@ -264,7 +275,7 @@ impl Optimizer<'_, '_> {
                     !unique_key_range(open, &range.kind) && own.is_some_and(|k| is_key_used(open, k, &open.write_set))
                 }
                 _ => false,
-            };
+            } || may_meet_moved_rows(open);
         }
         let examined_rows = match &range {
             Some(range) => range.num_output_rows as u64,

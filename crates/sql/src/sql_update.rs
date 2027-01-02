@@ -26,7 +26,8 @@ use protocol::Protocol;
 use protocol::mysql_com::CLIENT_FOUND_ROWS;
 use query::{
     BINLOG_STMT_UNSAFE_LIMIT, DataChange, Executor, JoinTab, JoinType, MarkColumns, ModType, ModificationPlan,
-    ParseContext, ParsingContext, QueryResult, Resolver, field_for_view_update, is_key_used,
+    ParseContext, ParsingContext, QueryResult, Resolver, field_for_view_update, is_key_used, may_meet_moved_rows,
+    range_uses_columns,
 };
 use session::query_options::{OPTION_BUFFER_RESULT, SELECT_NO_JOIN_CACHE, SELECT_NO_UNLOCK};
 use session::{CheckFields, Reported, Severity, Sqlcom, Thd};
@@ -521,6 +522,9 @@ impl SqlCmdUpdate {
             return None;
         }
         let table = &r.tables[id];
+        if may_meet_moved_rows(table) {
+            return None;
+        }
         // `CollectColumnsReferencedInJoinConditions`
         let mut columns = Bitmap::new(table.share.fields.len() as u32);
         for tab in &tabs[1..] {
@@ -538,6 +542,11 @@ impl SqlCmdUpdate {
                 !is_key_used(table, first.lookup.key.expect("it has a key"), &table.write_set)
             }
             JoinType::IndexScan => false,
+            _ if (first.range_scan.as_ref())
+                .is_some_and(|range| range_uses_columns(table, range, &table.write_set)) =>
+            {
+                false
+            }
             _ => {
                 let clustered = table.state.cached_table_flags & HA_PRIMARY_KEY_IN_READ_INDEX != 0;
                 !(clustered && table.share.has_primary_key())

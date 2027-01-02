@@ -60,7 +60,7 @@ pub use query_result::*;
 pub use query_term::send_row;
 pub use sql_base::{ColumnPos, MarkColumns, field_for_view_update, is_infoschema_db, same_name, same_table_name};
 pub use sql_lex::*;
-pub use sql_modify::{ModificationPlan, is_key_used};
+pub use sql_modify::{ModificationPlan, is_key_used, may_meet_moved_rows, range_uses_columns};
 pub use sql_opt_exec_shared::*;
 pub use sql_optimizer::*;
 pub use sql_select::{RefSlices, SortClause, SortProperty};
