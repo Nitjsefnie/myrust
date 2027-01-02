@@ -3130,3 +3130,20 @@
 1: SELECT FILE_NAME, FILE_TYPE, TABLESPACE_NAME, EXTENT_SIZE, MAXIMUM_SIZE, AUTOEXTEND_SIZE, STATUS FROM information_schema.FILES WHERE TABLESPACE_NAME IN ('mysql', 'innodb_system', 'innodb_temporary', 'innodb_undo_001') ORDER BY 1	('./ibdata1','TABLESPACE','innodb_system','1048576',NULL,'67108864','NORMAL')('./ibtmp1','TEMPORARY','innodb_temporary','1048576',NULL,'67108864','NORMAL')('./mysql.ibd','TABLESPACE','mysql','1048576',NULL,'1048576','NORMAL')('./undo_001','UNDO LOG','innodb_undo_001','1048576',NULL,'16777216','NORMAL')
 1: SELECT @@innodb_flush_method	('O_DIRECT')
 1: DROP TABLE upd_g, upd_p	OK 0 0 0 ''
+== LooseScan: an index read in order, one row for each value
+1: CREATE TABLE loo_u (x INT NOT NULL, y INT NOT NULL, KEY xy (x, y))	OK 0 0 0 ''
+1: INSERT INTO loo_u WITH RECURSIVE r (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 399) SELECT i % 5, i % 80 FROM r	OK 400 0 0 'Records: 400  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE loo_w (id INT PRIMARY KEY, q INT)	OK 0 0 0 ''
+1: INSERT INTO loo_w VALUES (1, 1), (2, 2), (3, 9), (4, 4), (5, NULL), (6, 1)	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: CREATE TABLE loo_t (b INT, KEY (b))	OK 0 0 0 ''
+1: INSERT INTO loo_t VALUES (1), (1), (2), (7), (9), (NULL)	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: ANALYZE TABLE loo_u, loo_w, loo_t	('innodb_s.loo_u','analyze','status','OK')('innodb_s.loo_w','analyze','status','OK')('innodb_s.loo_t','analyze','status','OK')
+1: SET optimizer_switch = 'firstmatch=off,materialization=off,duplicateweedout=off'	OK 0 0 0 ''
+1: EXPLAIN FORMAT=TREE SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u)	('-> Inner hash join (LooseScan) (loo_w.q = loo_u.x)  (cost=241 rows=400)\n    -> Table scan on loo_w  (cost=0.35 rows=6)\n    -> Hash\n        -> Remove duplicates from input sorted on xy  (cost=0.92 rows=400)\n            -> Covering index scan on loo_u using xy  (cost=0.92 rows=400)\n')
+1: SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u) ORDER BY id	('1','1')('2','2')('4','4')('6','1')
+1: EXPLAIN FORMAT=TREE SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u, loo_t WHERE loo_u.y = loo_t.b)	('-> Inner hash join (loo_w.q = loo_u.x)  (cost=437 rows=480)\n    -> Table scan on loo_w  (cost=0.35 rows=6)\n    -> Hash\n        -> Nested loop semijoin (FirstMatch) with duplicate removal (LooseScan) on xy  (cost=149 rows=480)\n            -> Covering index scan on loo_u using xy  (cost=0.92 rows=400)\n            -> Covering index lookup on loo_t using b (b = loo_u.y)  (cost=0.25 rows=1.2)\n')
+1: SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u, loo_t WHERE loo_u.y = loo_t.b) ORDER BY id	('1','1')('2','2')('4','4')('6','1')
+1: EXPLAIN FORMAT=TREE SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u WHERE y > 77)	('-> Inner hash join (LooseScan) (loo_w.q = loo_u.x)  (cost=1.84 rows=1.67)\n    -> Table scan on loo_w  (cost=0.35 rows=6)\n    -> Hash\n        -> Remove duplicates from input sorted on xy  (cost=0.587 rows=1.67)\n            -> Filter: (loo_u.y > 77)  (cost=0.587 rows=1.67)\n                -> Covering index scan on loo_u using xy  (cost=0.587 rows=400)\n')
+1: SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u WHERE y > 77) ORDER BY id	('4','4')
+1: EXPLAIN SELECT * FROM loo_w WHERE q IN (SELECT x FROM loo_u)	('-> Inner hash join (LooseScan) (loo_w.q = loo_u.x)  (cost=241 rows=400)\n    -> Table scan on loo_w  (cost=0.35 rows=6)\n    -> Hash\n        -> Remove duplicates from input sorted on xy  (cost=0.92 rows=400)\n            -> Covering index scan on loo_u using xy  (cost=0.92 rows=400)\n')
+1: DROP TABLE loo_u, loo_w, loo_t	OK 0 0 0 ''

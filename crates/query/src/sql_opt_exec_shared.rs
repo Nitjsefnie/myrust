@@ -56,6 +56,8 @@ pub struct KeyUse {
     pub null_rejecting: bool,
     /// `cond_guard`: the column of a left operand of IN that the condition does not count without.
     pub cond_guard: Option<(ItemId, usize)>,
+    /// `sj_pred_no`: which of the columns of a semijoin it is about.
+    pub sj_pred_no: Option<u32>,
     /// What `find_best_ref` notes in the first of its key.
     pub bound_keyparts: KeyPartMap,
     pub fanout: f64,
@@ -84,6 +86,11 @@ pub struct Position {
     pub first_firstmatch_table: Option<usize>,
     pub first_firstmatch_rtbl: TableMap,
     pub firstmatch_need_tables: TableMap,
+    pub first_loosescan_table: Option<usize>,
+    pub loosescan_need_tables: TableMap,
+    /// The index whose order tells duplicates, and how many of its parts do.
+    pub loosescan_key: Option<u32>,
+    pub loosescan_parts: u32,
     pub first_dupsweedout_table: usize,
     pub dupsweedout_tables: TableMap,
     pub sjm_scan_need_tables: TableMap,
@@ -98,6 +105,7 @@ pub enum SjStrategy {
     None,
     DupsWeedout,
     FirstMatch,
+    LooseScan,
     MaterializeLookup,
     MaterializeScan,
 }
@@ -339,6 +347,8 @@ pub struct JoinTab {
     pub materialized_in: Option<TableId>,
     /// `firstmatch_return`: with the first match here the table of this number is read on; `Some(None)`: there is none before.
     pub firstmatch_return: Option<Option<usize>>,
+    /// `match_tab`, `loosescan_key_len`: the last table of the LooseScan that begins here, and the bytes of the key that tell duplicates.
+    pub loose_scan: Option<(usize, u32)>,
     /// `flush_weedout_table`, `check_weed_out_table`: a weedout begins or ends here.
     pub flush_weedout: Option<Weedout>,
     pub check_weedout: Option<Weedout>,

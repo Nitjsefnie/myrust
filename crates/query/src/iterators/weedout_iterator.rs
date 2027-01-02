@@ -6,7 +6,67 @@
 use super::RowIterator;
 use item::{EvalContext, TableId};
 use session::Reported;
+use std::cmp::Ordering;
 use std::collections::HashSet;
+
+/// `RemoveDuplicatesOnIndexIterator`, `NestedLoopSemiJoinWithDuplicateRemovalIterator`
+pub struct RemoveDuplicatesOnIndexIterator {
+    pub source: Box<dyn RowIterator>,
+    pub inner: Option<Box<dyn RowIterator>>,
+    pub table: TableId,
+    pub key: u32,
+    /// The key of the row that was given last.
+    pub last: Vec<u8>,
+    pub has_last: bool,
+}
+
+impl RowIterator for RemoveDuplicatesOnIndexIterator {
+    fn init(&mut self, cx: &mut EvalContext) -> Result<(), Reported> {
+        self.has_last = false;
+        self.source.init(cx)
+    }
+
+    fn read(&mut self, cx: &mut EvalContext) -> Result<bool, Reported> {
+        if let Some(inner) = &mut self.inner {
+            inner.set_null_row_flag(cx, false);
+        }
+        while self.source.read(cx)? {
+            cx.thd.check_killed()?;
+            let table = &cx.tables[self.table];
+            let (fields, key) = (&table.share.fields, &table.share.keys[self.key as usize]);
+            let row = &table.record[0];
+            let sql_mode = cx.thd.variables.sql_mode;
+            let order = handler::key_cmp(sql_mode, row, fields, &key.key_part, &self.last, false);
+            if self.has_last && order == Ordering::Equal {
+                continue;
+            }
+            if let Some(inner) = &mut self.inner {
+                inner.init(cx)?;
+                if !inner.read(cx)? {
+                    self.has_last = false;
+                    continue;
+                }
+            }
+            let table = &cx.tables[self.table];
+            let key = &table.share.keys[self.key as usize];
+            let length = self.last.len() as u32;
+            handler::key_copy(&mut self.last, &table.record[0], &table.share.fields, key, length);
+            self.has_last = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn set_null_row_flag(&mut self, cx: &mut EvalContext, null_row: bool) {
+        self.source.set_null_row_flag(cx, null_row);
+        if let Some(inner) = &mut self.inner {
+            inner.set_null_row_flag(cx, null_row);
+        }
+    }
+    fn unlock_row(&mut self, cx: &mut EvalContext) {
+        self.source.unlock_row(cx);
+    }
+}
 
 /// shortcut: positions stay in memory, port the temporary table for large ones.
 pub struct WeedoutIterator {

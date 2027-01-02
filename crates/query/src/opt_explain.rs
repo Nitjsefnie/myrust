@@ -889,6 +889,9 @@ impl Explain<'_, '_> {
                 if tab.not_used_in_distinct && self.flags_of(block, join, SortClause::Distinct).exists {
                     self.push_extra(ExtraTag::Distinct);
                 }
+                if tab.loose_scan.is_some() {
+                    self.push_extra(ExtraTag::LooseScan);
+                }
                 if tab.flush_weedout.is_some() && !hierarchical {
                     self.push_extra(ExtraTag::StartTemporary);
                 }

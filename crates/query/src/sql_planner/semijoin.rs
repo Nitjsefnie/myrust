@@ -2,13 +2,14 @@
 // Ported from MySQL 9.7.4, sql/sql_planner.cc (advance_sj_state, fix_semijoin_strategies and what they call).
 
 //! How the plan keeps the rows of a semijoin's inner tables from giving duplicates, and what each way costs.
-//! Not here: LooseScan.
 
 use super::TableOrder;
+use crate::opt_costmodel::TableCosts;
 use crate::opt_costmodel::row_evaluate_cost;
 use crate::optimizer_switch::*;
 use crate::sql_opt_exec_shared::*;
-use item::{TableId, TableMap};
+use handler::HA_PART_KEY_SEG;
+use item::{ItemId, ItemKind, TableId, TableMap};
 
 /// `tmptable_create_cost`, `tmptable_readwrite_cost`: of a table for so many bytes, in memory or not.
 pub(crate) fn tmptable_costs(bytes: f64, max_heap_table_size: u64) -> (f64, f64) {
@@ -67,13 +68,18 @@ impl TableOrder<'_, '_, '_> {
                 pos.dupsweedout_tables,
                 pos.sjm_scan_need_tables,
             ) = (0, 0, 0);
-            pos.first_firstmatch_table = None;
+            (pos.first_firstmatch_table, pos.first_loosescan_table) = (None, None);
         } else {
             let before = &self.o.j.positions[idx - 1];
             pos.dups_producing_tables = before.dups_producing_tables;
             pos.first_firstmatch_table = before.first_firstmatch_table;
             pos.first_firstmatch_rtbl = before.first_firstmatch_rtbl;
             pos.firstmatch_need_tables = before.firstmatch_need_tables;
+            pos.first_loosescan_table = match before.sj_strategy {
+                SjStrategy::LooseScan => None,
+                _ => before.first_loosescan_table,
+            };
+            pos.loosescan_need_tables = before.loosescan_need_tables;
             pos.sjm_scan_need_tables = match before.sj_strategy {
                 SjStrategy::MaterializeScan => 0,
                 _ => before.sjm_scan_need_tables,
@@ -106,11 +112,26 @@ impl TableOrder<'_, '_, '_> {
                         pos.first_firstmatch_table = None;
                     } else {
                         self.o.j.positions[idx] = pos.clone();
-                        (best_cost, best_rowcount) = self.firstmatch_access_paths(start, idx, remaining, false);
+                        (best_cost, best_rowcount) = self
+                            .firstmatch_access_paths(start, idx, remaining, false, false)
+                            .expect("each table can be read");
                         strategy = SjStrategy::FirstMatch;
                         handled = pos.firstmatch_need_tables;
                     }
                 }
+            }
+        }
+        self.advance_loose_scan(remaining_incl, tab, idx, &mut pos);
+        if let Some(start) = pos
+            .first_loosescan_table
+            .filter(|_| remaining & pos.loosescan_need_tables == 0)
+        {
+            self.o.j.positions[idx] = pos.clone();
+            if let Some(costs) = self.firstmatch_access_paths(start, idx, remaining, true, false) {
+                (best_cost, best_rowcount) = costs;
+                strategy = SjStrategy::LooseScan;
+                let nest = nest_at(self, start).expect("it begins with an inner table");
+                handled = self.nest_maps(nest).0;
             }
         }
         if let Some((inner, ..)) = maps {
@@ -180,6 +201,179 @@ impl TableOrder<'_, '_, '_> {
         self.o.j.positions[idx] = pos;
     }
 
+    /// The part of `advance_sj_state` about LooseScan: the inner tables one after the other, and then those outside that they depend on.
+    fn advance_loose_scan(&self, remaining_incl: TableMap, tab: usize, idx: usize, pos: &mut Position) {
+        let lex = &self.o.r.lex;
+        let t = &self.o.j.tabs[tab];
+        // `outer_join_nest`
+        let outer_join_nest = |tab: usize| {
+            let nest = lex[self.o.j.tabs[tab].table()].embedding?;
+            if lex[nest].is_sj_nest() {
+                lex[nest].embedding
+            } else {
+                Some(nest)
+            }
+        };
+        if let Some(start) = pos.first_loosescan_table {
+            let first = self.o.j.positions[start].tab;
+            let own = self.o.j.tabs[first].emb_sj_nest.expect("it begins with an inner table");
+            let goes_on = match self.nest_maps(own).0 & remaining_incl != 0 {
+                true => {
+                    let is_apart = outer_join_nest(tab) != outer_join_nest(first) || lex[t.table()].outer_join;
+                    t.emb_sj_nest == Some(own) && !(idx == start + 1 && is_apart)
+                }
+                false => t.emb_sj_nest.is_none(),
+            };
+            if !goes_on {
+                pos.first_loosescan_table = None;
+            }
+        }
+        let Some(nest) = t.emb_sj_nest else {
+            return;
+        };
+        let (inner, depends_on, strategies) = self.nest_maps(nest);
+        let join = lex[nest].nested_join.as_ref().expect("it is a nest");
+        if strategies & OPTIMIZER_SWITCH_LOOSE_SCAN != 0
+            && join.sj_inner_exprs.len() <= 64
+            && remaining_incl & inner == inner
+            && pos.dups_producing_tables == 0
+            && remaining_incl & join.sj_corr_tables == 0
+            && remaining_incl & depends_on != 0
+            && t.keyuse.is_some()
+            && !lex[t.table()].uses_materialization()
+        {
+            pos.first_loosescan_table = Some(idx);
+            pos.loosescan_need_tables = inner | depends_on;
+        }
+    }
+
+    /// `get_bound_sj_equalities`: those of the semijoin's equalities whose outer side is known, itself or by a column that is equal.
+    fn bound_sj_equalities(&self, nest: TableId, not_available: TableMap) -> u64 {
+        let items = &self.o.r.items;
+        let join = self.o.r.lex[nest].nested_join.as_ref().expect("it is a nest");
+        let mut bound = 0;
+        for (i, (&outer, &inner)) in join.sj_outer_exprs.iter().zip(&join.sj_inner_exprs).enumerate() {
+            let is_bound = items[outer].base.used_tables & not_available == 0 || {
+                let is_field = |i: &ItemId| matches!(items[*i].kind, ItemKind::Field(_));
+                [outer, inner].into_iter().find(is_field).is_some_and(|field| {
+                    let own = match &items[field].kind {
+                        ItemKind::Field(f) => (f.item_equal, f.table),
+                        _ => (None, None),
+                    };
+                    let upper = own.1.and_then(|t| self.o.r.lex[t].embedding);
+                    let upper = upper.and_then(|n| match self.o.r.lex[n].is_sj_nest() {
+                        true => self.o.r.lex[n].embedding,
+                        false => Some(n),
+                    });
+                    let level = match upper {
+                        Some(nest) => self.o.j.table_cond_equal.get(&nest).copied(),
+                        None => self.o.j.cond_equal,
+                    };
+                    let found = own.0.or_else(|| self.o.find_item_equal(level, field).map(|f| f.0));
+                    found.is_some_and(|multi_eq| {
+                        let (fields, constant) = self.o.multi_eq(multi_eq);
+                        let known = |&f: &ItemId| items[f].base.used_tables & !not_available != 0;
+                        constant.is_some() || fields.iter().any(known)
+                    })
+                })
+            };
+            bound |= u64::from(is_bound) << i;
+        }
+        bound
+    }
+
+    /// `semijoin_loosescan_fill_driving_table_position`: an index of the first inner table whose order brings equal values together.
+    fn loosescan_position(&self, tab: usize, remaining: TableMap, idx: usize) -> Option<Position> {
+        let t = &self.o.j.tabs[tab];
+        let (table, nest) = (t.table(), t.emb_sj_nest?);
+        let not_available = self.excluded_tables | remaining;
+        let bound = self.bound_sj_equalities(nest, not_available);
+        let count = (self.o.r.lex[nest].nested_join.as_ref())
+            .expect("it is a nest")
+            .sj_inner_exprs
+            .len();
+        let all = if count == 64 { !0 } else { (1u64 << count) - 1 };
+        let open = &self.o.r.tables[table];
+        let mut best: Option<Position> = None;
+        let mut of_range = None;
+        let uses: Vec<usize> = self.o.uses_of(t.keyuse?).collect();
+        for uses in uses.chunk_by(|&a, &b| self.o.j.keyuses[a].key == self.o.j.keyuses[b].key) {
+            let start = &self.o.j.keyuses[uses[0]];
+            let (key, info) = (start.key, &open.share.keys[start.key as usize]);
+            let (mut handled, mut handled_parts, mut max_part) = (0u64, 0u64, 0);
+            for u in uses.iter().map(|&i| &self.o.j.keyuses[i]) {
+                let is_prefix = info.key_part[u.keypart as usize].key_part_flag & HA_PART_KEY_SEG != 0;
+                if let Some(no) = u.sj_pred_no
+                    && self.excluded_tables & u.used_tables == 0
+                    && remaining & u.used_tables != 0
+                    && !is_prefix
+                {
+                    handled |= 1 << no;
+                    handled_parts |= 1 << u.keypart;
+                    max_part = u.keypart;
+                }
+            }
+            let bound_parts = start.bound_keyparts;
+            if handled | bound != all
+                || handled_parts == 0
+                || ((1u64 << (max_part + 1)) - 1) & !(bound_parts | handled_parts) != 0
+            {
+                continue;
+            }
+            if t.index_range().is_some_and(|r| r.index == key) {
+                of_range = Some(max_part);
+            }
+            let cost = best.as_ref().map_or(f64::MAX, |b| b.read_cost);
+            let found = Position {
+                tab,
+                loosescan_key: Some(key),
+                loosescan_parts: max_part + 1,
+                ..Default::default()
+            };
+            if bound_parts & 1 != 0 {
+                if start.read_cost < cost {
+                    best = Some(Position {
+                        read_cost: start.read_cost,
+                        rows_fetched: start.fanout,
+                        key: Some(uses[0]),
+                        ..found
+                    });
+                }
+            } else if self.o.r.lex[table].covering_keys >> key & 1 != 0 {
+                let rows = open.file.stats().records as f64;
+                let scan = open.index_scan_cost(key, rows);
+                if scan < cost {
+                    let per_key = match open.has_records_per_key(key, max_part as usize) {
+                        true => open.records_per_key(key, max_part as usize),
+                        false => 1.0,
+                    };
+                    best = Some(Position {
+                        read_cost: scan,
+                        rows_fetched: rows / per_key,
+                        ..found
+                    });
+                }
+            }
+        }
+        if let Some((max_part, range)) = of_range
+            .zip(t.range_scan.as_ref())
+            .filter(|_| idx == self.o.j.const_tables)
+            && best.as_ref().is_none_or(|b| range.cost < b.read_cost)
+        {
+            best = Some(Position {
+                tab,
+                loosescan_key: t.index_range().map(|r| r.index),
+                loosescan_parts: max_part + 1,
+                read_cost: range.cost,
+                rows_fetched: range.num_output_rows,
+                ..Default::default()
+            });
+        }
+        let mut pos = best?;
+        pos.filter_effect = (self.o).calculate_condition_filter(tab, pos.key, !not_available, pos.rows_fetched, false);
+        Some(pos)
+    }
+
     fn sjm(&self, nest: TableId) -> &SemijoinMatOptimize {
         &self.o.r.lex[nest].nested_join.as_ref().expect("it is a nest").sjm
     }
@@ -202,14 +396,15 @@ impl TableOrder<'_, '_, '_> {
         }
     }
 
-    /// `semijoin_firstmatch_loosescan_access_paths` for FirstMatch. `is_final`: the places are changed, too.
+    /// `semijoin_firstmatch_loosescan_access_paths`. `is_final`: the places are changed, too. `None`: no index suits LooseScan.
     fn firstmatch_access_paths(
         &mut self,
         first: usize,
         last: usize,
         mut remaining: TableMap,
+        loosescan: bool,
         is_final: bool,
-    ) -> (f64, f64) {
+    ) -> Option<(f64, f64)> {
         let (mut cost, rowcount) = self.prefix(first);
         let (mut outer_fanout, mut inner_fanout) = (1.0, 1.0);
         let mut inner_count = 0;
@@ -218,11 +413,30 @@ impl TableOrder<'_, '_, '_> {
             inner_count += usize::from(self.nest_of(i).is_some());
         }
         // With one inner table a join buffer may stay.
-        let no_jbuf_before = if inner_count > 1 { last + 1 } else { first };
+        let no_jbuf_before = match loosescan {
+            true => 1 + (first..=last).rfind(|&i| self.nest_of(i).is_some()).unwrap_or(first),
+            false if inner_count > 1 => last + 1,
+            false => first,
+        };
         for i in first..=last {
             let mut pos = self.o.j.positions[i].clone();
             let (tab, is_inner) = (pos.tab, self.nest_of(i).is_some());
-            if pos.use_join_buffer {
+            if loosescan && i == first {
+                self.test_all_ref_keys = true;
+                self.access_path_at(tab, remaining, i, rowcount, i < no_jbuf_before);
+                self.test_all_ref_keys = false;
+                let old = pos;
+                pos = Position {
+                    first_loosescan_table: old.first_loosescan_table,
+                    ..self.loosescan_position(tab, remaining, i)?
+                };
+                let rows = rowcount * pos.rows_fetched;
+                pos.prefix_cost = cost + pos.read_cost + row_evaluate_cost(rows);
+                pos.prefix_rowcount = rows * f64::from(pos.filter_effect);
+                if is_final {
+                    self.o.j.positions[i] = pos.clone();
+                }
+            } else if pos.use_join_buffer {
                 let prefix = rowcount * inner_fanout * outer_fanout;
                 pos = Position {
                     sj_strategy: pos.sj_strategy,
@@ -245,7 +459,7 @@ impl TableOrder<'_, '_, '_> {
                 false => outer_fanout *= fanout,
             }
         }
-        (cost, rowcount * outer_fanout)
+        Some((cost, rowcount * outer_fanout))
     }
 
     /// `semijoin_mat_scan_access_paths`
@@ -355,7 +569,13 @@ impl TableOrder<'_, '_, '_> {
                 }
                 SjStrategy::FirstMatch => {
                     first = pos.first_firstmatch_table.expect("it is the strategy");
-                    self.firstmatch_access_paths(first, at, remaining, true);
+                    self.firstmatch_access_paths(first, at, remaining, false, true);
+                }
+                SjStrategy::LooseScan => {
+                    first = pos.first_loosescan_table.expect("it is the strategy");
+                    self.firstmatch_access_paths(first, at, remaining, true, true);
+                    let nest = self.nest_of(first).expect("it is an inner table");
+                    covered = first + self.nest_maps(nest).0.count_ones() as usize - 1;
                 }
                 _ => first = pos.first_dupsweedout_table,
             }

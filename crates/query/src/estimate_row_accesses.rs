@@ -67,6 +67,16 @@ impl Resolver<'_> {
                 let times = num_evaluations * limit.min(outer.num_output_rows);
                 on(outer, limit) + self.estimate_row_accesses(inner, times, NO_LIMIT)
             }
+            K::RemoveDuplicatesOnIndex { child, inner: None, .. } => on(child, limit),
+            K::RemoveDuplicatesOnIndex {
+                child,
+                inner: Some(inner),
+                ..
+            } => {
+                let limit = rows_needed_from_outer(path, child, limit);
+                let times = num_evaluations * limit.min(child.num_output_rows);
+                on(child, limit) + self.estimate_row_accesses(inner, times, NO_LIMIT)
+            }
             K::HashJoin {
                 outer,
                 inner,
