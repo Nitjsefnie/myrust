@@ -2105,3 +2105,17 @@
 1: INSERT INTO ckt (v) VALUES ('it''s')	3819 'Check constraint 'ckt_chk_1' is violated.'
 1: SHOW CREATE TABLE ckt	('ckt','CREATE TABLE `ckt` (\n  `v` varchar(20) DEFAULT NULL,\n  `h` varchar(20) GENERATED ALWAYS AS (upper(`v`)) VIRTUAL,\n  CONSTRAINT `ckt_chk_1` CHECK ((`v` not in (_utf8mb4'y',_utf8mb4'it\\'s',_utf8mb4'ü')))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
 1: SELECT * FROM ckt	('a','A')
+== keys of a hash join and DISTINCT are the same for equal texts
+1: SET NAMES utf8mb4	OK 0 0 0 ''
+1: DROP TABLE IF EXISTS hj1, hj2, hj3	OK 0 0 3 ''
+1: CREATE TABLE hj1 (id INT, name VARCHAR(50)) CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci	OK 0 0 0 ''
+1: CREATE TABLE hj2 LIKE hj1	OK 0 0 0 ''
+1: INSERT INTO hj1 VALUES (1,'café'),(2,'Müller'),(3,'abc'),(4,'ß')	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: INSERT INTO hj2 VALUES (1,'Cafe'),(2,'Muller'),(3,'ABC '),(4,'SS')	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: SELECT hj1.id, hj2.id FROM hj1 JOIN hj2 USING (name) ORDER BY 1, 2	('1','1')('2','2')('3','3')('4','4')
+1: SELECT COUNT(DISTINCT name) FROM (SELECT name FROM hj1 UNION ALL SELECT name FROM hj2) x	('4')
+1: CREATE TABLE hj3 (w VARCHAR(10)) CHARSET=big5	OK 0 0 0 ''
+1: INSERT INTO hj3 VALUES ('中'),('文')	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: SELECT COUNT(DISTINCT w) FROM hj3	('2')
+1: SET @café = 1	OK 0 0 0 ''
+1: SELECT @CAFE	('1')

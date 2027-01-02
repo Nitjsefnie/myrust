@@ -127,3 +127,40 @@ fn conversion() {
     my_charset_utf8mb4_0900_ai_ci.caseup(&mut name);
     assert_eq!(name, "\u{2C7E}".as_bytes());
 }
+
+/// A hash join and DISTINCT find out by the key what is equal: it has to agree with the comparison in every collation.
+#[test]
+fn keys_are_the_same_for_equal_texts() {
+    let parts = [
+        "a", "A", "á", "s", "ß", "ss", "ch", "c", "h", "é", "中", "文", " ", "\t", "\u{a0}", "\0", "Š", "ﷺ", "😀",
+        "ae", "ä",
+    ];
+    for cs in all_charsets() {
+        let texts: Vec<Vec<u8>> = parts
+            .iter()
+            .flat_map(|x| ["", "a", "é", " ", "s"].map(|y| format!("{x}{y}")))
+            // The weights of Thai text end at a zero byte, as MySQL's do; its comparison goes on.
+            .filter(|text| cs.m_coll_name != "tis620_thai_ci" || !text.contains('\0'))
+            .filter_map(|text| {
+                let chars = text.chars().map(|c| {
+                    let mut to = [0; 8];
+                    let n = cs.wc_mb(c as u32, &mut to);
+                    (n > 0).then(|| to[..n as usize].to_vec())
+                });
+                chars.collect::<Option<Vec<_>>>().map(|c| c.concat())
+            })
+            .collect();
+        let key = |text: &Vec<u8>| {
+            let mut key = Vec::new();
+            cs.append_distinct_key(text, &mut key);
+            key
+        };
+        let keys: Vec<_> = texts.iter().map(key).collect();
+        for (a, x) in texts.iter().zip(&keys) {
+            for (b, y) in texts.iter().zip(&keys) {
+                let is_equal = cs.strnncollsp(a, b) == 0;
+                assert_eq!(x == y, is_equal, "{}: {a:x?} {b:x?}", cs.m_coll_name);
+            }
+        }
+    }
+}

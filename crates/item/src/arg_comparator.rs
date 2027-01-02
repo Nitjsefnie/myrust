@@ -125,15 +125,11 @@ impl ArgComparator {
                 if cx.eval_string_arg(cs, item, &mut text)?.is_none() {
                     return Ok(None);
                 }
-                let mut bytes = text.as_bytes();
-                if cs.pad_attribute == strings::Pad::PadSpace {
-                    bytes = &bytes[..cs.lengthsp(bytes)];
-                }
                 let start = out.len() + 4;
-                out.resize(start + cs.strnxfrmlen(bytes.len().max(1) * cs.mbmaxlen as usize), 0);
-                let length = cs.strnxfrm(&mut out[start..], bytes.len() as u32, bytes, 0);
-                out.truncate(start + length);
-                out[start - 4..start].copy_from_slice(&(length as u32).to_le_bytes());
+                out.extend([0; 4]);
+                cs.append_weights(text.as_bytes(), out);
+                let length = (out.len() - start) as u32;
+                out[start - 4..start].copy_from_slice(&length.to_le_bytes());
                 return Ok(Some(()));
             }
             Compare::Int => cx.val_int(item)?,

@@ -34,11 +34,8 @@ impl Slot for UserVars {}
 
 impl UserVars {
     fn key(name: &[u8]) -> Box<[u8]> {
-        let cs = system_charset_info;
-        let name = &name[..cs.lengthsp(name)];
-        let mut weights = vec![0; cs.strnxfrmlen(name.len().max(1) * cs.mbmaxlen as usize)];
-        let length = cs.strnxfrm(&mut weights, name.len() as u32, name, 0);
-        weights.truncate(length);
+        let mut weights = Vec::new();
+        system_charset_info.append_weights(name, &mut weights);
         weights.into()
     }
 

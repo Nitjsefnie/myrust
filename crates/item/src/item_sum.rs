@@ -326,15 +326,11 @@ fn distinct_key(cx: &mut EvalContext, me: &ItemBase, value: &CachedValue, key: &
             );
         }
         CachedValue::String(s) => {
-            let cs = me.collation.collation;
-            let mut text = s.as_bytes();
-            if cs.pad_attribute == strings::Pad::PadSpace {
-                text = &text[..cs.lengthsp(text)];
-            }
-            let mut weights = vec![0; cs.strnxfrmlen(text.len().max(1) * cs.mbmaxlen as usize)];
-            let length = cs.strnxfrm(&mut weights, text.len() as u32, text, 0);
-            key.extend((length as u32).to_le_bytes());
-            key.extend(&weights[..length]);
+            let start = key.len() + 4;
+            key.extend([0; 4]);
+            me.collation.collation.append_distinct_key(s.as_bytes(), key);
+            let length = (key.len() - start) as u32;
+            key[start - 4..start].copy_from_slice(&length.to_le_bytes());
         }
         CachedValue::Json(v) => {
             json::JsonRef::Dom(v).append_distinct_key(key);

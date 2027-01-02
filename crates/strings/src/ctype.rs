@@ -471,6 +471,43 @@ impl CharsetInfo {
         }
     }
 
+    /// Appends the same bytes to `out` for strings that the collation takes for equal, however many characters they have: their
+    /// weights without the spaces at the end. In `big5_chinese_ci` others have the same weights, too.
+    pub fn append_weights(&self, src: &[u8], out: &mut Vec<u8>) {
+        let pads = self.pad_attribute == Pad::PadSpace;
+        let src = if pads { &src[..self.lengthsp(src)] } else { src };
+        let start = out.len();
+        out.resize(start + self.strnxfrmlen(src.len().max(1) * self.mbmaxlen as usize), 0);
+        // One character can have two weights here.
+        let nweights = match self.coll {
+            CollationHandler::German2Ci => 2 * src.len(),
+            _ => self.numchars(src),
+        };
+        let length = self.strnxfrm(&mut out[start..], nweights as u32, src, 0);
+        out.truncate(start + length);
+        if pads && !matches!(self.coll, CollationHandler::Latin2CzechCi | CollationHandler::CzechCi) {
+            // Characters can weigh as much as a space, or nothing.
+            let mut space = [0; 8];
+            let length = self.strnxfrm(&mut space, 1, &[], 0);
+            while length > 0 && out[start..].ends_with(&space[..length]) {
+                out.truncate(out.len() - length);
+            }
+        }
+    }
+
+    /// The same, with other bytes for strings that are not equal.
+    pub fn append_distinct_key(&self, src: &[u8], out: &mut Vec<u8>) {
+        self.append_weights(src, out);
+        if self.coll == CollationHandler::Big5ChineseCi {
+            let mut rest = src;
+            while !rest.is_empty() {
+                let len = self.ismbchar(rest);
+                out.extend(&rest[..len]);
+                rest = &rest[len.max(1)..];
+            }
+        }
+    }
+
     /// The most bytes that `strnxfrm` can write for a string of `len` bytes, `len` being a whole number of times `mbmaxlen`.
     pub fn strnxfrmlen(&self, len: usize) -> usize {
         use CollationHandler as C;
