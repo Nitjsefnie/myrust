@@ -127,7 +127,7 @@ pub fn create_tmp_field_from_field(org_field: &Field, name: &str, is_nullable: b
     if let FieldKind::Double { not_fixed } = &mut field.kind {
         *not_fixed = true;
     }
-    (field.gcol_info, field.default_val_expr) = (None, None);
+    field.gcol_info = None;
     if field.hidden == HiddenType::HiddenUser {
         field.hidden = HiddenType::Visible;
     }

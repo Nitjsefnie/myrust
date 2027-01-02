@@ -475,7 +475,6 @@ fn from_field(thd: &mut Thd, field: &Field, name: &str, nullable: bool) -> Resul
     column.flags &= KEPT;
     column.auto_flags = 0;
     column.gcol_info = None;
-    column.default_val_expr = None;
     column.field = None;
     if column.hidden == HiddenType::HiddenUser {
         column.hidden = HiddenType::Visible;
@@ -549,6 +548,7 @@ fn generate_create_field(r: &mut Resolver, item: ItemId) -> Result<CreateField, 
     } else {
         no_default = false;
     }
+    let default_val_expr = column.default_val_expr.take();
     let place = FieldPlace::default();
     let Some(mut field) = column.make_field(place) else {
         return Err(r.not_supported("a column of this type"));
@@ -568,6 +568,10 @@ fn generate_create_field(r: &mut Resolver, item: ItemId) -> Result<CreateField, 
     let mut new = CreateField::from_field(r.thd, &field, origin)?;
     new.field = None;
     new.has_charset = true;
+    if default_val_expr.is_some() {
+        new.auto_flags |= GENERATED_FROM_EXPRESSION;
+        (new.constant_default, new.default_val_expr) = (None, default_val_expr);
+    }
     if let Some((share, i)) = &of_column {
         new.is_explicit_collation = is_explicit_collation(r.thd, share, &share.fields[*i as usize])?;
     }

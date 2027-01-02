@@ -2878,3 +2878,10 @@
 1: EXECUTE c USING @v	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
 1: SELECT v FROM filled	('abc')
 1: DROP TEMPORARY TABLE filled	OK 0 0 0 ''
+== expressions as defaults in CREATE TABLE ... SELECT
+1: CREATE TABLE computed (a INT DEFAULT (1+1), b VARCHAR(20) DEFAULT (UPPER('x')), c INT DEFAULT 5, d JSON DEFAULT (JSON_ARRAY()))	OK 0 0 0 ''
+1: CREATE TABLE computed2 AS SELECT * FROM computed	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SHOW CREATE TABLE computed2	('computed2','CREATE TABLE `computed2` (\n  `a` int DEFAULT ((1 + 1)),\n  `b` varchar(20) DEFAULT (upper(_utf8mb4'x')),\n  `c` int DEFAULT '5',\n  `d` json DEFAULT (json_array())\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: INSERT INTO computed2 (c) VALUES (1)	OK 1 0 0 ''
+1: SELECT * FROM computed2	('2','X','1','[]')
+1: DROP TABLE computed, computed2	OK 0 0 0 ''
