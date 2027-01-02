@@ -212,17 +212,21 @@ impl log_files_t {
         sized.map(|()| f)
     }
 
+    /// `log_files_next_unused_id`: a number that no file has
+    fn next_unused_id(&self) -> u64 {
+        let newest = self.files.back().expect("the log has a file").id;
+        self.unused.iter().copied().fold(newest, u64::max) + 1
+    }
+
     /// Takes the room for the whole log, as far as the disk has it: a log that cannot go on ends the server.
     fn create_unused(&mut self) {
-        let newest = self.files.back().expect("the log has a file").id;
-        let mut id = self.unused.iter().copied().fold(newest, u64::max) + 1;
         while self.files.len() + self.unused.len() < LOG_N_FILES as usize {
+            let id = self.next_unused_id();
             let path = log_file_path_for_unused_file(&self.dir, id);
             if self.sized_file(&path, true).is_err() {
                 return;
             }
             self.unused.push(id);
-            id += 1;
         }
     }
 
@@ -297,9 +301,10 @@ impl log_files_t {
             let old = self.files.pop_front().unwrap();
             let path = log_file_path(&self.dir, old.id);
             if self.files.len() + self.unused.len() < LOG_N_FILES as usize && old.size == self.next_file_size {
-                let to = log_file_path_for_unused_file(&self.dir, old.id);
+                let id = self.next_unused_id();
+                let to = log_file_path_for_unused_file(&self.dir, id);
                 std::fs::rename(&path, &to).map_err(|e| os_file_error(&e))?;
-                self.unused.push(old.id);
+                self.unused.push(id);
             } else {
                 std::fs::remove_file(&path).map_err(|e| os_file_error(&e))?;
             }
@@ -648,5 +653,37 @@ impl Drop for log_checkpointer {
         {
             panic!("the log checkpointer died");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_file_that_waits_has_a_name_of_its_own() {
+        let root = std::env::temp_dir().join(format!("log0log-{}", std::process::id()));
+        log_files_create(&root, 8192, LOG_CAPACITY_MIN, 1).unwrap();
+        let dir = root.join(LOG_DIRECTORY_NAME);
+        let (files, unused) = log_files_find(&dir).unwrap();
+        let mut log = log_files_t {
+            current: open_log_file(&log_file_path(&dir, 0)).unwrap(),
+            files: files.into(),
+            unused,
+            next_file_size: log_file_size(LOG_CAPACITY_MIN),
+            next_checkpoint_first: false,
+            dir,
+        };
+        for _ in 0..2 * LOG_N_FILES {
+            log.create_unused();
+            log.create_next().unwrap();
+            let start = log.files.back().unwrap().start_lsn;
+            log.write_checkpoint(start + LOG_BLOCK_HDR_SIZE as u64).unwrap();
+        }
+        for _ in 1..LOG_N_FILES {
+            log.create_next().unwrap();
+        }
+        assert_eq!(log_files_find(&log.dir).unwrap().0.len() as u64, LOG_N_FILES);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
