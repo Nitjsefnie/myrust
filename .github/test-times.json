@@ -14,6 +14,9 @@
       "crates/blackhole/Cargo.toml": [
         0.29
       ],
+      "crates/client/Cargo.toml": [
+        0.11
+      ],
       "crates/csv/Cargo.toml": [
         0.44
       ],
@@ -92,7 +95,8 @@
         4.81,
         5.24,
         5.29,
-        3.41
+        3.41,
+        5.37
       ],
       "crates/perfschema/Cargo.toml": [
         0.06
@@ -108,6 +112,9 @@
         1.76,
         2.37,
         2.82
+      ],
+      "crates/replication/Cargo.toml": [
+        0.59
       ],
       "crates/session/Cargo.toml": [
         0.72,
