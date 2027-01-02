@@ -4,7 +4,7 @@
 //! Tables, columns and indexes in memory. What a table is made of never changes once it is built, so any thread reads
 //! it without a lock; a DDL statement builds a new [`dict_table_t`]. Fields of an index hold copies of their columns.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::RwLock;
@@ -177,6 +177,8 @@ pub struct dict_table_state {
     pub n_rows: AtomicI64,
     /// `stat_modified_counter`
     pub n_modified: AtomicU64,
+    /// `stats` are newer than what is stored of them.
+    pub stats_unsaved: AtomicBool,
 }
 
 impl Default for dict_table_state {
@@ -187,6 +189,7 @@ impl Default for dict_table_state {
             stats: RwLock::default(),
             n_rows: AtomicI64::new(0),
             n_modified: AtomicU64::new(0),
+            stats_unsaved: AtomicBool::new(false),
         }
     }
 }

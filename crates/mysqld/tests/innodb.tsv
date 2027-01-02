@@ -2083,3 +2083,10 @@
 1: SELECT * FROM seen	no rows
 1: DROP FUNCTION f	OK 0 0 0 ''
 1: DROP TABLE node, seen	OK 0 0 0 ''
+== statistics that are to be written yet survive ALTER TABLE
+1: CREATE TABLE y (id INT PRIMARY KEY AUTO_INCREMENT, a INT, c VARCHAR(20), KEY(a))	OK 0 0 0 ''
+1: INSERT INTO y (a, c) WITH RECURSIVE r AS (SELECT 1 n UNION ALL SELECT n+1 FROM r WHERE n < 900) SELECT n % 10, n FROM r	OK 900 1 0 'Records: 900  Duplicates: 0  Warnings: 0'
+1: ALTER TABLE y ADD COLUMN q INT, ALGORITHM=INSTANT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: DO SLEEP(1.5)	OK 0 0 0 ''
+1: EXPLAIN SELECT * FROM y WHERE a = 5	('-> Index lookup on y using a (a = 5)  (cost=12 rows=90)\n')
+1: DROP TABLE y	OK 0 0 0 ''

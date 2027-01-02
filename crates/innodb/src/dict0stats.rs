@@ -330,6 +330,7 @@ pub fn dict_stats_update_if_needed(table: &Arc<dict_table_t>) -> DbResult<()> {
     }
     recalc(table)?;
     if persistent && is_auto_recalc(table) {
+        s.stats_unsaved.store(true, Relaxed);
         dict_stats_recalc_pool_add(table.id);
     }
     Ok(())
@@ -355,6 +356,7 @@ fn dict_stats_save(table: &dict_table_t) -> DbResult<()> {
     let (Some(tables), Some(indexes)) = (dict_sys().get(TABLE_STATS_ID), dict_sys().get(INDEX_STATS_ID)) else {
         return Ok(());
     };
+    table.state.stats_unsaved.store(false, Relaxed);
     let stats = table.state.stats.read().clone();
     if stats.indexes.len() != table.indexes.len() {
         return Ok(());
@@ -468,9 +470,12 @@ fn dict_stats_fetch_from_ps(table: &dict_table_t) -> DbResult<bool> {
 pub fn dict_stats_update_before_ddl(table: &Arc<dict_table_t>) -> DbResult<()> {
     let s = &table.state;
     let old = s.n_modified.load(Relaxed) > s.n_rows() / 10;
-    match old && is_persistent(table) && is_auto_recalc(table) {
-        true => dict_stats_update(table),
-        false => Ok(()),
+    if old && is_persistent(table) && is_auto_recalc(table) {
+        dict_stats_update(table)
+    } else if s.stats_unsaved.load(Relaxed) {
+        dict_stats_save(table)
+    } else {
+        Ok(())
     }
 }
 
@@ -518,8 +523,8 @@ fn save_pool() {
     let tables = std::mem::take(&mut POOL.0.lock().tables);
     for table in tables.into_iter().filter_map(|id| dict_sys().get(id)) {
         let _no_ddl = dict_sys().operation_lock.read();
-        // A table that is gone, and a lock that is not to be had: the next time will do.
-        if dict_sys().get(table.id).is_some() {
+        // A table that is gone or that DDL has saved, and a lock that is not to be had: the next time will do.
+        if dict_sys().get(table.id).is_some() && table.state.stats_unsaved.load(Relaxed) {
             let _ = dict_stats_save(&table);
         }
     }
