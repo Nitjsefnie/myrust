@@ -152,8 +152,7 @@ fn new_func(class: FuncClass) -> Option<Box<dyn FuncImpl>> {
         FuncClass::ItemFuncCharset => Box::new(ItemFuncCharset { collation: false }),
         FuncClass::ItemFuncCollation => Box::new(ItemFuncCharset { collation: true }),
         FuncClass::ItemFuncDatabase => Box::new(ItemFuncDatabase),
-        FuncClass::ItemFuncUser => Box::new(ItemFuncUser { current: false }),
-        FuncClass::ItemFuncCurrentUser => Box::new(ItemFuncUser { current: true }),
+        FuncClass::ItemFuncUser => Box::<ItemFuncUser>::default(),
         FuncClass::ItemFuncFormat => Box::<ItemFuncFormat>::default(),
         FuncClass::ItemFuncRepeat => Box::new(ItemFuncRepeat),
         FuncClass::ItemFuncReplace => Box::new(ItemFuncReplace),
@@ -878,7 +877,7 @@ impl Resolver<'_> {
             let top = &self.lex[self.lex.top_table(view)];
             (top.db[..].into(), top.table_name[..].into())
         });
-        let function = item_func_sp::ItemFuncSp::new(db, name, is_explicit, view);
+        let function = item_func_sp::ItemFuncSp::new(db, name, is_explicit, view, self.lex.current_context().map(|c| c.0));
         Ok(self.items.add(Item::func(Box::new(function), args)))
     }
 
@@ -959,7 +958,15 @@ impl Resolver<'_> {
             }
             _ => {}
         }
-        let Some(imp) = new_func(class) else {
+        let imp = match class {
+            FuncClass::ItemFuncCurrentUser => Some(Box::new(ItemFuncUser {
+                current: true,
+                context: self.lex.current_context().map(|c| c.0),
+                definer: None,
+            }) as Box<dyn FuncImpl>),
+            _ => new_func(class),
+        };
+        let Some(imp) = imp else {
             return Err(self.not_supported(class.cpp_name()));
         };
         let mut args = self.itemize_args(pc, args, imp.func_name())?;

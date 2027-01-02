@@ -573,13 +573,7 @@ impl Resolver<'_> {
 
     /// Runs a check as the account that the view of the table runs as.
     fn with_security_ctx<T>(&mut self, table: TableId, f: impl FnOnce(&mut session::Thd) -> T) -> T {
-        let Some(ctx) = self.lex[table].security_ctx.clone() else {
-            return f(self.thd);
-        };
-        let own = std::mem::replace(&mut self.thd.security_ctx, (*ctx).clone());
-        let result = f(self.thd);
-        self.thd.security_ctx = own;
-        result
+        self.thd.with_security_ctx(self.lex[table].security_ctx.as_deref(), f)
     }
 
     /// `check_grant_all_columns`, for `SELECT *` and INSERT without a list: each column of a natural join is one of its own table.

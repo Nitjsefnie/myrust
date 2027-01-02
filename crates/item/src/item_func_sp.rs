@@ -6,7 +6,7 @@
 use crate::*;
 use errors::*;
 use handler::{Field, FieldType, Record, TableShare};
-use session::{InternalErrorHandler, Reported, Severity, SqlCondition, Thd};
+use session::{InternalErrorHandler, Reported, SecurityContext, Severity, SqlCondition, Thd};
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 use strings::my_charset_bin;
@@ -102,10 +102,19 @@ pub struct ItemFuncSp {
     is_deterministic: bool,
     /// `m_name_resolution_ctx->view_error_handler_arg`: the topmost view that it stands in.
     view: Option<(Box<[u8]>, Box<[u8]>)>,
+    context: Option<u32>,
+    /// `m_name_resolution_ctx->security_ctx`: as whom the view runs it
+    security_ctx: Option<Arc<SecurityContext>>,
 }
 
 impl ItemFuncSp {
-    pub fn new(db: &[u8], name: &[u8], is_explicit: bool, view: Option<(Box<[u8]>, Box<[u8]>)>) -> ItemFuncSp {
+    pub fn new(
+        db: &[u8],
+        name: &[u8],
+        is_explicit: bool,
+        view: Option<(Box<[u8]>, Box<[u8]>)>,
+        context: Option<u32>,
+    ) -> ItemFuncSp {
         ItemFuncSp {
             db: db.into(),
             name: name.into(),
@@ -114,6 +123,8 @@ impl ItemFuncSp {
             row: RefCell::default(),
             is_deterministic: false,
             view,
+            context,
+            security_ctx: None,
         }
     }
 
@@ -148,7 +159,12 @@ impl ItemFuncSp {
             let handler = ViewErrorHandler::of(cx.thd, db, name);
             cx.thd.push_internal_handler(handler);
         }
+        let security_ctx = self.security_ctx.as_deref().cloned();
+        let saved = security_ctx.map(|ctx| cx.thd.set_security_ctx(ctx));
         let done = stored_functions().execute(cx, &self.db, &self.name, args, (field, &self.row));
+        if let Some(saved) = saved {
+            cx.thd.restore_security_ctx(saved);
+        }
         if self.view.is_some() {
             cx.thd.pop_internal_handler();
         }
@@ -203,8 +219,11 @@ impl FuncImpl for ItemFuncSp {
         args: &mut [ItemId],
     ) -> Result<(), Reported> {
         let item_name = me.item_name.name.as_deref();
+        self.security_ctx = self.context.and_then(|context| cx.names.security_ctx(context));
         let definition = self.in_view(cx.thd, |thd| {
-            stored_functions().find(thd, &self.db, &self.name, item_name)
+            thd.with_security_ctx(self.security_ctx.as_deref(), |thd| {
+                stored_functions().find(thd, &self.db, &self.name, item_name)
+            })
         })?;
         if args.len() as u32 != definition.param_count {
             let count = args.len() as u32;

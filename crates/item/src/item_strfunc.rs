@@ -1178,10 +1178,14 @@ impl FuncImpl for ItemFuncDatabase {
     }
 }
 
-/// `USER()`, and `CURRENT_USER()`: the account that the privileges are those of.
-#[derive(Clone)]
+/// `USER()`, the account that logged in, and `CURRENT_USER()`, whose privileges count
+#[derive(Clone, Default)]
 pub struct ItemFuncUser {
     pub current: bool,
+    /// `m_name_resolution_ctx`
+    pub context: Option<u32>,
+    /// `m_definer_priv_user`, `m_definer_priv_host`: `CURRENT_USER()` in a view
+    pub definer: Option<Vec<u8>>,
 }
 
 impl FuncImpl for ItemFuncUser {
@@ -1201,24 +1205,26 @@ impl FuncImpl for ItemFuncUser {
     }
     fn resolve_type(
         &mut self,
-        _cx: &mut ResolveContext,
+        cx: &mut ResolveContext,
         me: &mut ItemBase,
         _args: &mut [ItemId],
     ) -> Result<(), Reported> {
         // `USERNAME_CHAR_LENGTH`, `HOSTNAME_LENGTH`
         me.set_data_type_string_32(32 + 255 + 1);
+        let definer = self.context.and_then(|context| cx.names.security_ctx(context));
+        self.definer = definer.map(|ctx| [&ctx.priv_user, &b"@"[..], &ctx.priv_host].concat());
         Ok(())
     }
     fn str_op(&self, cx: &mut EvalContext, _me: &ItemBase, _args: &[ItemId], out: &mut SqlString) -> Val<()> {
-        // shortcut: inside a view or stored program with a definer it is that one; to be asked of the name resolution context then.
-        let ctx = &cx.thd.security_ctx;
+        let (main, now) = (cx.thd.main_security_ctx(), &cx.thd.security_ctx);
         let (user, host) = match self.current {
-            true => (&ctx.priv_user, &ctx.priv_host),
-            false if ctx.host.is_empty() => (&ctx.user, &ctx.ip),
-            false => (&ctx.user, &ctx.host),
+            true => (&now.priv_user, &now.priv_host[..]),
+            false => (&main.user, main.host_or_ip()),
         };
-        let text = [user, &b"@"[..], host].concat();
-        out.copy_from(&text, system_charset_info);
+        match &self.definer {
+            Some(definer) => out.copy_from(definer, system_charset_info),
+            None => out.copy_from(&[user, &b"@"[..], host].concat(), system_charset_info),
+        }
         Ok(Some(()))
     }
 }

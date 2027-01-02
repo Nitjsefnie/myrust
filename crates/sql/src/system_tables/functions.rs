@@ -285,7 +285,7 @@ fn is_enabled_role(cx: &mut EvalContext, args: Args) -> Val<i64> {
     };
     Ok(Some(
         cx.thd
-            .security_ctx
+            .main_security_ctx()
             .active_roles
             .contains(&AuthId::new(user, host))
             .into(),
@@ -732,14 +732,14 @@ fn authid(quoted: &str) -> (String, String) {
 fn username(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
     match args.first() {
         Some(&arg) => Ok(text(cx, arg)?.map(|name| authid(&name).0.into_bytes())),
-        None => Ok(Some(cx.thd.security_ctx.priv_user.clone())),
+        None => Ok(Some(cx.thd.main_security_ctx().priv_user.clone())),
     }
 }
 
 fn hostname(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
     match args.first() {
         Some(&arg) => Ok(text(cx, arg)?.map(|name| authid(&name).1.into_bytes())),
-        None => Ok(Some(cx.thd.security_ctx.priv_host.clone())),
+        None => Ok(Some(cx.thd.main_security_ctx().priv_host.clone())),
     }
 }
 

@@ -30,15 +30,6 @@ use session::security_ctx::SecurityContext;
 use session::{Reported, Sqlcom, Thd};
 use std::sync::Arc;
 
-/// Runs a check as the account that a view runs as.
-fn with_ctx<T>(thd: &mut Thd, ctx: &Option<Arc<SecurityContext>>, f: impl FnOnce(&mut Thd) -> T) -> T {
-    let Some(ctx) = ctx else { return f(thd) };
-    let own = std::mem::replace(&mut thd.security_ctx, SecurityContext::clone(ctx));
-    let result = f(thd);
-    thd.security_ctx = own;
-    result
-}
-
 /// What the statement wants of a table that it names.
 fn want_of(r: &Resolver, t: TableId) -> u64 {
     let is_written = r.lex[t].lock_type >= ThrLockType::WriteAllowWrite;
@@ -193,6 +184,14 @@ pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
             None => return Err(access_denied_error(r.thd)),
         },
     };
+    for context in r
+        .lex
+        .contexts
+        .iter_mut()
+        .filter(|c| c.view_error_handler_arg == Some(view))
+    {
+        context.security_ctx.clone_from(&ctx);
+    }
     if r.lex.is_explain && !r.lex[view].db.eq_ignore_ascii_case(b"information_schema") {
         // EXPLAIN shows how the view is made and how many rows there are: as who runs it, not as the definer.
         let shown = below.iter().filter(|&&t| !r.lex[t].is_internal());
@@ -210,7 +209,7 @@ pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
             continue;
         }
         let (db, name) = (r.lex[t].db.clone(), r.lex[t].table_name.clone());
-        r.lex[t].grant = with_ctx(r.thd, &ctx, |thd| {
+        r.lex[t].grant = r.thd.with_security_ctx(ctx.as_deref(), |thd| {
             fill_effective_table_privileges(&thd.security_ctx, &db, &name)
         });
         if describes || !r.lex.query_tables.contains(&t) {
@@ -222,7 +221,9 @@ pub fn check_view(r: &mut Resolver, view: TableId) -> Result<(), Reported> {
         }
         let handler = view_error_handler(r.thd, r.lex, view);
         r.thd.push_internal_handler(handler);
-        let checked = with_ctx(r.thd, &ctx, |thd| check_table_access(thd, want, &db, &name, false));
+        let checked = r
+            .thd
+            .with_security_ctx(ctx.as_deref(), |thd| check_table_access(thd, want, &db, &name, false));
         r.thd.pop_internal_handler();
         checked?;
     }
@@ -241,7 +242,7 @@ fn check_lock_below(
         false => SELECT_ACL,
     };
     let may = |thd: &mut Thd| may_access_table(thd, want, &db, &name, false).is_some();
-    if with_ctx(r.thd, ctx, may) || may(r.thd) {
+    if r.thd.with_security_ctx(ctx.as_deref(), may) || may(r.thd) {
         return Ok(());
     }
     let view = r.lex[t].belong_to_view.unwrap_or(view);

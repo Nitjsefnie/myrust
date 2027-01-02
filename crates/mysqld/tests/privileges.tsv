@@ -360,3 +360,67 @@ a: SELECT * FROM innodb_s.mt	1142 'SELECT command denied to user 'm_u'@'localhos
 6: SELECT 1	gone
 1: DROP USER cu_a, cu_b, cu_l	OK 0 0 0 ''
 1: DROP TABLE cu	OK 0 0 0 ''
+== whose name USER() and CURRENT_USER() give in programs and views
+1: CREATE USER us_app, us_boss, us_poor	OK 0 0 0 ''
+1: GRANT ALL ON *.* TO us_app, us_boss	OK 0 0 0 ''
+1: GRANT SELECT ON innodb_s.* TO us_poor	OK 0 0 0 ''
+1: CREATE TABLE us_price (id INT PRIMARY KEY, p INT)	OK 0 0 0 ''
+1: INSERT INTO us_price VALUES (1, 10)	OK 1 0 0 ''
+1: CREATE TABLE us_audit (who VARCHAR(50), cu VARCHAR(50))	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss TRIGGER us_au AFTER UPDATE ON us_price FOR EACH ROW INSERT INTO us_audit VALUES (USER(), CURRENT_USER())	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss FUNCTION us_f() RETURNS VARCHAR(99) NO SQL RETURN CONCAT(USER(), ' ', CURRENT_USER())	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss FUNCTION us_i() RETURNS VARCHAR(99) NO SQL SQL SECURITY INVOKER RETURN CONCAT(SESSION_USER(), ' ', CURRENT_USER())	OK 0 0 0 ''
+1: CREATE DEFINER=us_app FUNCTION us_n() RETURNS VARCHAR(99) NO SQL RETURN CONCAT(SYSTEM_USER(), ' ', CURRENT_USER(), ' ', us_f(), ' ', us_i())	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss PROCEDURE us_p(OUT o VARCHAR(999)) BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET o = CONCAT(o, ' ', USER(), ' ', CURRENT_USER()); SET o = us_n(); SIGNAL SQLSTATE '45000'; END	OK 0 0 0 ''
+1: CREATE TABLE us_mine (owner VARCHAR(50), x INT)	OK 0 0 0 ''
+1: INSERT INTO us_mine VALUES ('us_boss@%', 1), ('us_app@%', 2)	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
+1: CREATE DEFINER=us_boss VIEW us_d AS SELECT us_mine.*, USER() u, CURRENT_USER() c FROM us_mine WHERE owner = CURRENT_USER()	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss SQL SECURITY INVOKER VIEW us_v AS SELECT us_mine.*, CURRENT_USER() c FROM us_mine WHERE owner = CURRENT_USER()	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss VIEW us_dv AS SELECT * FROM us_v	OK 0 0 0 ''
+1: CREATE DEFINER=us_app SQL SECURITY INVOKER VIEW us_vd AS SELECT us_d.*, CURRENT_USER() c2 FROM us_d	OK 0 0 0 ''
+1: CREATE ALGORITHM=TEMPTABLE DEFINER=us_boss VIEW us_t AS SELECT CURRENT_USER() c, (SELECT MAX(x) FROM us_mine WHERE owner = CURRENT_USER()) m	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss VIEW us_df AS SELECT x, us_i() f FROM us_mine	OK 0 0 0 ''
+1: CREATE DEFINER=us_boss SQL SECURITY INVOKER VIEW us_vf AS SELECT x, us_i() f FROM us_mine	OK 0 0 0 ''
+1: CREATE DEFINER=us_poor VIEW us_pf AS SELECT x, us_i() f FROM us_mine	OK 0 0 0 ''
+a@us_app	connected
+a: USE innodb_s	OK 0 0 0 ''
+a: UPDATE us_price SET p = 11	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+a: SELECT * FROM us_audit	('us_app@localhost','us_boss@%')
+a: SELECT us_f(), us_i(), us_n()	('us_app@localhost us_boss@%','us_app@localhost us_app@%','us_app@localhost us_app@% us_app@localhost us_boss@% us_app@localhost us_app@%')
+a: CALL us_p(@o)	OK 0 0 0 ''
+a: SELECT @o	('us_app@localhost us_app@% us_app@localhost us_boss@% us_app@localhost us_app@% us_app@localhost us_boss@%')
+a: SELECT USER(), CURRENT_USER()	('us_app@localhost','us_app@%')
+a: SELECT * FROM us_d	('us_boss@%','1','us_app@localhost','us_boss@%')
+a: SELECT * FROM us_v	('us_app@%','2','us_app@%')
+a: SELECT * FROM us_dv	('us_boss@%','1','us_boss@%')
+a: SELECT * FROM us_vd	('us_boss@%','1','us_app@localhost','us_boss@%','us_app@%')
+a: SELECT * FROM us_t	('us_boss@%','1')
+a: SELECT d.c, v.c FROM us_d d, us_v v WHERE d.c <> CURRENT_USER()	('us_boss@%','us_app@%')
+a: SELECT c, CURRENT_USER(), COUNT(*) FROM us_d GROUP BY c, CURRENT_USER()	('us_boss@%','us_app@%','1')
+a: SELECT * FROM us_df	('1','us_app@localhost us_boss@%')('2','us_app@localhost us_boss@%')
+a: SELECT * FROM us_vf	('1','us_app@localhost us_app@%')('2','us_app@localhost us_app@%')
+a: SELECT * FROM us_pf	1356 'View 'innodb_s.us_pf' references invalid table(s) or column(s) or function(s) or definer/invoker of view lack rights to use them'
+a: PREPARE p FROM 'SELECT * FROM us_d'	OK 0 0 0 'Statement prepared'
+a: EXECUTE p	('us_boss@%','1','us_app@localhost','us_boss@%')
+a: EXECUTE p	('us_boss@%','1','us_app@localhost','us_boss@%')
+a: UPDATE us_d SET x = 5	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+a: DELETE FROM us_v	OK 1 0 0 ''
+1: SELECT * FROM us_mine	('us_boss@%','5')
+p@us_poor	connected
+p: USE innodb_s	OK 0 0 0 ''
+p: SELECT x, f FROM us_df	('5','us_poor@localhost us_boss@%')
+p: SELECT x FROM us_df	('5')
+p: SELECT x, f FROM us_vf	1356 'View 'innodb_s.us_vf' references invalid table(s) or column(s) or function(s) or definer/invoker of view lack rights to use them'
+p: SELECT x FROM us_vf	1356 'View 'innodb_s.us_vf' references invalid table(s) or column(s) or function(s) or definer/invoker of view lack rights to use them'
+p: SHOW COLUMNS FROM us_df	('x','int','YES','',NULL,'')('f','varchar(99)','YES','',NULL,'')
+p: SHOW COLUMNS FROM us_vf	('x','int','YES','',NULL,'')('f','varchar(99)','YES','',NULL,'')
+p: SELECT us_i()	1370 'execute command denied to user 'us_poor'@'%' for routine 'innodb_s.us_i''
+1: SHOW COLUMNS FROM us_pf	('x','int','YES','',NULL,'')('f','varchar(99)','YES','',NULL,'')
+1: SHOW CREATE VIEW us_pf	('us_pf','CREATE ALGORITHM=UNDEFINED DEFINER=`us_poor`@`%` SQL SECURITY DEFINER VIEW `us_pf` AS select `us_mine`.`x` AS `x`,`us_i`() AS `f` from `us_mine`','utf8mb4','utf8mb4_0900_ai_ci')
+1: DROP VIEW us_d, us_v, us_dv, us_vd, us_t, us_df, us_vf, us_pf	OK 0 0 0 ''
+1: DROP FUNCTION us_f	OK 0 0 0 ''
+1: DROP FUNCTION us_i	OK 0 0 0 ''
+1: DROP FUNCTION us_n	OK 0 0 0 ''
+1: DROP PROCEDURE us_p	OK 0 0 0 ''
+1: DROP TABLE us_price, us_audit, us_mine	OK 0 0 0 ''
+1: DROP USER us_app, us_boss, us_poor	OK 0 0 0 ''

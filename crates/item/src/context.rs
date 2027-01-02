@@ -3,7 +3,8 @@
 
 use crate::{ItemField, ItemId, ItemSubselect, Items, Printer, QueryExpressionId, TableId, TableMap};
 use handler::{Record, Table};
-use session::{Reported, Thd};
+use session::{Reported, SecurityContext, Thd};
+use std::sync::Arc;
 
 /// The tables of a statement, by `TableId`.
 #[derive(Default)]
@@ -125,6 +126,10 @@ pub trait NameResolver {
         tables: &mut OpenTables,
         item: &mut ItemId,
     ) -> Result<(), Reported>;
+    /// `Name_resolution_context::security_ctx`
+    fn security_ctx(&self, _context: u32) -> Option<Arc<SecurityContext>> {
+        None
+    }
     /// For GROUPING(): gives the tables of the query.
     fn check_grouping(&self, thd: &mut Thd, args: usize) -> Result<TableMap, Reported>;
     /// WHERE is being resolved (`RESOLVE_CONDITION`) for the first time (`first_execution`).

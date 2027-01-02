@@ -9,7 +9,7 @@ use errors::*;
 use parking_lot::RwLock;
 use session::auth_acls::*;
 use session::security_ctx::{AuthId, SecurityContext, qualified_name};
-use session::{Reported, Severity, Thd};
+use session::{Reported, SavedSecurityContext, Severity, Thd};
 use std::collections::HashMap;
 use strings::my_charset_utf8mb3_general_ci as system_charset_info;
 
@@ -591,12 +591,12 @@ pub fn is_part_of(ids: &[AuthId], list: &[u8]) -> Option<AuthId> {
     auth_ids_of_list(list).into_iter().find(|id| ids.contains(id))
 }
 
-/// `change_security_context`: the session goes on as another account; gives back what it was. `None`: it is that account already.
+/// `change_security_context`: the session goes on as another account; gives what it was. `None`: it is that account already.
 pub fn change_security_context(
     thd: &mut Thd,
     definer: &AuthId,
     db: Option<&[u8]>,
-) -> Result<Option<SecurityContext>, Reported> {
+) -> Result<Option<SavedSecurityContext>, Reported> {
     if is_priv_user(&thd.security_ctx, definer) {
         return Ok(None);
     }
@@ -604,7 +604,7 @@ pub fn change_security_context(
         let args = [(&definer.user).into(), (&definer.host).into()];
         return Err(thd.my_error(ER_NO_SUCH_USER, &args));
     };
-    Ok(Some(std::mem::replace(&mut thd.security_ctx, ctx)))
+    Ok(Some(thd.set_security_ctx(ctx)))
 }
 
 /// `acl_check_proxy_grant_access`

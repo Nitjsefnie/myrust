@@ -17,7 +17,7 @@ use session::auth_acls::{EXECUTE_ACL, TRIGGER_ACL};
 use session::charset::CollationId;
 use session::query_options::OPTION_LOG_OFF;
 use session::security_ctx::AuthId;
-use session::{DiagnosticsArea, KilledState, Reported, SecurityContext, Thd};
+use session::{DiagnosticsArea, KilledState, Reported, SavedSecurityContext, SecurityContext, Thd};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -207,16 +207,18 @@ impl SpHead {
     }
 
     /// `set_security_ctx`: gives the caller's, if the program runs as its definer, who has to be allowed to run it, too.
-    fn set_security_ctx(&self, thd: &mut Thd) -> Result<Option<SecurityContext>, Reported> {
+    fn set_security_ctx(&self, thd: &mut Thd) -> Result<Option<SavedSecurityContext>, Reported> {
         if self.chistics.suid == Some(false) || self.definer.0.is_empty() {
             return Ok(None);
         }
         let definer = self.definer_id();
         if thd.security_ctx.skip_grants {
-            let saved = thd.security_ctx.clone();
-            thd.security_ctx.priv_user = definer.user;
-            thd.security_ctx.priv_host = definer.host;
-            return Ok(Some(saved));
+            let ctx = SecurityContext {
+                priv_user: definer.user,
+                priv_host: definer.host,
+                ..thd.security_ctx.clone()
+            };
+            return Ok(Some(thd.set_security_ctx(ctx)));
         }
         let db = self.db.as_bytes();
         let Some(saved) = change_security_context(thd, &definer, Some(db))? else {
@@ -232,19 +234,23 @@ impl SpHead {
             EnumSpType::Trigger | EnumSpType::Event | EnumSpType::Library => Ok(()),
         };
         if let Err(reported) = allowed {
-            thd.security_ctx = saved;
+            thd.restore_security_ctx(saved);
             return Err(reported);
         }
         Ok(Some(saved))
     }
 
     /// `execute_trigger`: the definer needs the privilege TRIGGER on the table.
-    fn set_security_ctx_of_trigger(&self, thd: &mut Thd, table: &str) -> Result<Option<SecurityContext>, Reported> {
+    fn set_security_ctx_of_trigger(
+        &self,
+        thd: &mut Thd,
+        table: &str,
+    ) -> Result<Option<SavedSecurityContext>, Reported> {
         let saved = self.set_security_ctx(thd)?;
         let (db, table) = (self.db.as_bytes(), table.as_bytes());
         if let Err(reported) = check_table_access(thd, TRIGGER_ACL, db, table, false) {
             if let Some(saved) = saved {
-                thd.security_ctx = saved;
+                thd.restore_security_ctx(saved);
             }
             return Err(reported);
         }
@@ -286,7 +292,7 @@ impl SpHead {
             result = self.store_out_params(thd, caller.as_deref(), args);
         }
         if let Some(saved) = security_ctx {
-            thd.security_ctx = saved;
+            thd.restore_security_ctx(saved);
         }
         thd.sp_runtime_ctx = saved;
         result
@@ -357,7 +363,7 @@ impl SpHead {
         let mut done = self.set_security_ctx(thd).and_then(|security_ctx| {
             let done = self.execute(thd, &mut protocol, &mut rctx, true);
             if let Some(saved) = security_ctx {
-                thd.security_ctx = saved;
+                thd.restore_security_ctx(saved);
             }
             done
         });
@@ -395,7 +401,7 @@ impl SpHead {
         let result = self.set_security_ctx_of_trigger(thd, &table).and_then(|security_ctx| {
             let result = self.execute(thd, &mut protocol, &mut rctx, false);
             if let Some(saved) = security_ctx {
-                thd.security_ctx = saved;
+                thd.restore_security_ctx(saved);
             }
             result
         });

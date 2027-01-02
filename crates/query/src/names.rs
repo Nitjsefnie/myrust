@@ -10,9 +10,14 @@ use crate::sql_base::*;
 use crate::sql_lex::*;
 use errors::*;
 use item::*;
-use session::{Reported, Severity, Thd};
+use session::{Reported, SecurityContext, Severity, Thd};
+use std::sync::Arc;
 
 impl NameResolver for Lex {
+    fn security_ctx(&self, context: u32) -> Option<Arc<SecurityContext>> {
+        self[ContextId(context)].security_ctx.clone()
+    }
+
     fn check_grouping(&self, thd: &mut Thd, args: usize) -> Result<TableMap, Reported> {
         if args > 64 {
             return Err(thd.my_error(

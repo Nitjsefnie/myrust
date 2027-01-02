@@ -193,7 +193,7 @@ fn execute(thd: &mut Thd, event: &dd::Event, definer: &str) -> Result<(), Report
         sp.execute_procedure(thd, &mut protocol, rctx, &[])
     });
     if let Some(scheduler) = scheduler {
-        thd.security_ctx = scheduler;
+        thd.restore_security_ctx(scheduler);
     }
     done
 }

@@ -32,6 +32,8 @@ pub struct NameResolutionContext {
     pub query_block: Option<QueryBlockId>,
     /// Errors in it are those of this view, whose columns must stay hidden.
     pub view_error_handler_arg: Option<TableId>,
+    /// Of its definer, if it runs as that one.
+    pub security_ctx: Option<Arc<SecurityContext>>,
     pub resolve_in_select_list: bool,
 }
 

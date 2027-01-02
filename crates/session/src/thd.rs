@@ -286,6 +286,10 @@ impl Hasher for TypeIdHasher {
 pub const CREATED_TEMP_TABLE: u8 = 1;
 pub const DROPPED_TEMP_TABLE: u8 = 2;
 
+/// The context before [`Thd::set_security_ctx`]; `None`: that of the login, which the session keeps
+#[must_use]
+pub struct SavedSecurityContext(Option<SecurityContext>);
+
 /// `THD`
 pub struct Thd {
     pub variables: SystemVariables,
@@ -298,6 +302,8 @@ pub struct Thd {
     /// `lc_messages`, as the short name of `errors::LANGUAGES`.
     pub message_language: &'static str,
     pub security_ctx: SecurityContext,
+    /// `m_main_security_ctx`, while `security_ctx` is that of a definer
+    main_security_ctx: Option<Box<SecurityContext>>,
     pub system_thread: ThreadType,
     /// The `SERVER_STATUS_…` bits of the next OK or EOF packet.
     pub server_status: u32,
@@ -489,6 +495,7 @@ impl Thd {
             handlers: Vec::new(),
             slots: HashMap::default(),
             security_ctx: SecurityContext::default(),
+            main_security_ctx: None,
             system_thread: ThreadType::NonSystem,
             server_status: SERVER_STATUS_AUTOCOMMIT,
             in_sub_stmt: 0,
@@ -853,6 +860,36 @@ impl Thd {
         // Of `Transaction_ctx`, for the statement.
         self.cannot_safely_rollback_stmt = false;
         self.temp_tables_stmt = 0;
+    }
+
+    /// `m_main_security_ctx`: the account that logged in, whoever a program or a view runs as.
+    pub fn main_security_ctx(&self) -> &SecurityContext {
+        self.main_security_ctx.as_deref().unwrap_or(&self.security_ctx)
+    }
+
+    /// `set_security_context`; gives what [`Thd::restore_security_ctx`] takes.
+    pub fn set_security_ctx(&mut self, ctx: SecurityContext) -> SavedSecurityContext {
+        let before = std::mem::replace(&mut self.security_ctx, ctx);
+        if self.main_security_ctx.is_some() {
+            return SavedSecurityContext(Some(before));
+        }
+        self.main_security_ctx = Some(Box::new(before));
+        SavedSecurityContext(None)
+    }
+
+    pub fn restore_security_ctx(&mut self, saved: SavedSecurityContext) {
+        let before = saved.0.or_else(|| self.main_security_ctx.take().map(|ctx| *ctx));
+        self.security_ctx = before.expect("another context was set");
+    }
+
+    /// Runs `f` as the account that a view runs as, if it has one of its own.
+    pub fn with_security_ctx<T>(&mut self, ctx: Option<&SecurityContext>, f: impl FnOnce(&mut Thd) -> T) -> T {
+        let saved = ctx.map(|ctx| self.set_security_ctx(ctx.clone()));
+        let result = f(self);
+        if let Some(saved) = saved {
+            self.restore_security_ctx(saved);
+        }
+        result
     }
 
     /// Lets the process list and KILL know who the session is, after `security_ctx` changed.
