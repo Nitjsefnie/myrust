@@ -17,6 +17,7 @@ mod sort;
 mod traverse;
 mod turns;
 
+use crate::interrupt::is_stopped;
 use crate::{Geometry, Mbr, Point, Ring};
 use segments::Ratio;
 use sort::sort;
@@ -561,8 +562,14 @@ pub(crate) fn overlay(a: &Shape, b: &Shape, overlay_type: OverlayType) -> Vec<Ve
             }
         }
     }
+    if is_stopped() {
+        return Vec::new();
+    }
     let clusters = enrich::enrich(&mut found, &views, [a, b], overlay_type);
     let (rings, mut info) = traverse::traverse(&mut found, &clusters, &views, overlay_type);
+    if is_stopped() {
+        return Vec::new();
+    }
     rings::get_ring_turn_info(&mut info, &found, &clusters, overlay_type);
     rings::assemble(a, b, &rings, &info, overlay_type)
 }

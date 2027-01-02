@@ -316,7 +316,7 @@ pub(super) fn gather_cluster_properties(
     overlay_type: OverlayType,
 ) {
     let target = overlay_type.target();
-    for cluster in clusters.values_mut() {
+    for cluster in clusters.values_mut().take_while(|_| !is_stopped()) {
         let Some(&first) = cluster.turns.first() else {
             continue;
         };
@@ -429,12 +429,16 @@ fn discard_self_turns(turns: &mut [Turn], clusters: &Clusters, shapes: [&Shape; 
         }
     };
     if overlay_type == OverlayType::Union {
-        for turn in turns.iter_mut().filter(|turn| turn.is_self()) {
+        let of_self = turns.iter_mut().filter(|turn| turn.is_self());
+        for turn in of_self.take_while(|_| !is_stopped()) {
             turn.discarded = turn.discarded || is_within(turn);
         }
         return;
     }
     for cluster in clusters.values() {
+        if is_stopped() {
+            return;
+        }
         let is_self = cluster.turns.iter().all(|&i| turns[i].is_self());
         if let Some(&first) = cluster.turns.first()
             && is_self
@@ -443,7 +447,8 @@ fn discard_self_turns(turns: &mut [Turn], clusters: &Clusters, shapes: [&Shape; 
             cluster.turns.iter().for_each(|&i| turns[i].discarded = true);
         }
     }
-    for turn in turns.iter_mut().filter(|turn| !turn.discarded && turn.is_self()) {
+    let left = turns.iter_mut().filter(|turn| !turn.discarded && turn.is_self());
+    for turn in left.take_while(|_| !is_stopped()) {
         if !is_within(turn) {
             turn.ops.iter_mut().for_each(|op| op.startable = false);
         }
@@ -541,6 +546,9 @@ pub(super) fn enrich(
     overlay_type: OverlayType,
 ) -> Clusters {
     let mut clusters = find_clusters(turns, overlay_type);
+    if is_stopped() {
+        return clusters;
+    }
     gather_cluster_properties(turns, &mut clusters, views, overlay_type);
     enrich_turns(turns, &mut clusters, views, Some(shapes), overlay_type);
     clusters
@@ -577,6 +585,9 @@ pub(super) fn enrich_turns(
     if let Some(shapes) = shapes {
         discard_self_turns(turns, clusters, shapes, overlay_type);
     }
+    if is_stopped() {
+        return;
+    }
     // `create_map`
     let mut on_rings: BTreeMap<RingId, Vec<(usize, usize)>> = BTreeMap::new();
     for (i, turn) in turns.iter().enumerate().filter(|(_, turn)| !turn.discarded) {
@@ -584,7 +595,7 @@ pub(super) fn enrich_turns(
             on_rings.entry(op.seg_id.ring).or_default().push((i, which));
         }
     }
-    for list in on_rings.values_mut() {
+    for list in on_rings.values_mut().take_while(|_| !is_stopped()) {
         sort(list, &mut |&a, &b| less_by_segment_ratio(turns, views, a, b));
     }
     // `cleanup_clusters`, `colocate_clusters`
