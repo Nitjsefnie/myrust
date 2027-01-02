@@ -164,10 +164,15 @@ fn contextualize(
             A::EnforceCheckConstraint { name, is_enforced } => {
                 let change = (DropType::CheckConstraint, utf8(&name), is_enforced);
                 info.alter_constraint_enforcement_list.push(change);
+                info.flags |= enforcement_flag(is_enforced);
             }
             A::EnforceConstraint { name, is_enforced } => {
                 let change = (DropType::AnyConstraint, utf8(&name), is_enforced);
                 info.alter_constraint_enforcement_list.push(change);
+                info.flags |= match is_enforced {
+                    true => ENFORCE_ANY_CONSTRAINT,
+                    false => SUSPEND_ANY_CONSTRAINT,
+                };
             }
             A::Rename(ident) => {
                 new_name = Some(table_name(thd, &ident)?);
@@ -461,12 +466,12 @@ impl Alter<'_> {
                         expr: self.items.print(thd, item),
                         stored: true,
                         base_columns: Bitmap::new(0),
+                        named_columns: Bitmap::new(0),
                     }));
                     field.auto_flags |= GENERATED_FROM_EXPRESSION;
                     self.alter_info
                         .generators
                         .push((name.clone(), item, Source::DefaultExpression));
-                        named_columns: Bitmap::new(0),
                 }
                 if field.gcol_info.is_some() {
                     let args = ["DEFAULT".into(), "generated column".into()];
@@ -731,7 +736,7 @@ impl Alter<'_> {
 
     /// `prepare_check_constraints_for_alter`: the checks that stay. One about dropped columns alone goes with them.
     fn checks(&mut self, thd: &mut Thd) -> Result<Vec<StoredCheck>, Reported> {
-        let mut kept = Vec::new();
+        let (mut kept, mut newly_enforced) = (Vec::new(), false);
         for check in &self.old.check_constraints {
             if self.take_drop(DropType::CheckConstraint, &check.name) {
                 continue;
@@ -752,7 +757,8 @@ impl Alter<'_> {
                 let args = [(&check.name).into(), (&field.field_name).into()];
                 return Err(thd.my_error(ER_DEPENDENT_BY_CHECK_CONSTRAINT, &args));
             }
-            let mut is_enforced = check.constraint_state == EnumConstraintState::Enforced;
+            let was_enforced = check.constraint_state == EnumConstraintState::Enforced;
+            let mut is_enforced = was_enforced;
             self.alter_info
                 .alter_constraint_enforcement_list
                 .retain(|(_, name, enforced)| {
@@ -762,6 +768,7 @@ impl Alter<'_> {
                     }
                     !is_it
                 });
+            newly_enforced |= is_enforced && !was_enforced;
             kept.push(StoredCheck {
                 name: check.name.clone(),
                 check_expr: check.check_clause.clone(),
@@ -770,6 +777,11 @@ impl Alter<'_> {
         }
         if let Some((_, name, _)) = self.alter_info.alter_constraint_enforcement_list.first() {
             return Err(thd.my_error(ER_CHECK_CONSTRAINT_NOT_FOUND, &[name.into()]));
+        }
+        newly_enforced |= self.alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced);
+        self.alter_info.flags &= !ENFORCE_CHECK_CONSTRAINT;
+        if newly_enforced {
+            self.alter_info.flags |= ENFORCE_CHECK_CONSTRAINT;
         }
         Ok(kept)
     }
@@ -784,6 +796,13 @@ impl Alter<'_> {
             _ => ER_CANT_DROP_FIELD_OR_KEY,
         };
         Err(thd.my_error(code, &[name.into()]))
+    }
+}
+
+fn enforcement_flag(is_enforced: bool) -> u64 {
+    match is_enforced {
+        true => ENFORCE_CHECK_CONSTRAINT,
+        false => SUSPEND_CHECK_CONSTRAINT,
     }
 }
 
@@ -818,13 +837,16 @@ fn resolve_constraint_types(
         *kind = is;
         alter_info.flags |= flag;
     }
-    for (kind, name, _) in &mut alter_info.alter_constraint_enforcement_list {
+    for (kind, name, is_enforced) in &mut alter_info.alter_constraint_enforcement_list {
         if *kind != DropType::AnyConstraint {
             continue;
         }
         let name = name.as_str();
         match (is_check(name), is_key(name) || is_foreign(name)) {
-            (true, false) => *kind = DropType::CheckConstraint,
+            (true, false) => {
+                *kind = DropType::CheckConstraint;
+                alter_info.flags |= enforcement_flag(*is_enforced);
+            }
             (true, true) => {
                 let args = [name.into(), "ALTER".into()];
                 return Err(thd.my_error(ER_MULTIPLE_CONSTRAINTS_WITH_SAME_NAME, &args));
@@ -1272,7 +1294,7 @@ fn alter_open_table(
         }
         // `is_inplace_alter_impossible`
         let impossible = alter_info.flags & (ALTER_ORDER | ALTER_KEYS_ONOFF) != 0
-            || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced);
+            || alter_info.flags & ENFORCE_CHECK_CONSTRAINT != 0;
         let how = alter_inplace(
             thd,
             &create_info,
@@ -1316,7 +1338,7 @@ fn alter_open_table(
         || flags.algo == Some(AlterTableAlgorithm::Copy)
         || alter_info.flags & (ALTER_RECREATE | ALTER_ORDER) != 0
         || create_info.uses(HA_CREATE_USED_ENGINE)
-        || alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced)
+        || alter_info.flags & ENFORCE_CHECK_CONSTRAINT != 0
         || !is_description_only(&old, &new);
     let copied = if copies {
         if !(of_partitions && flags.algo == Some(AlterTableAlgorithm::Inplace)) {

@@ -78,6 +78,18 @@ fn flags_of_statement(alter_info: &AlterInfo, flags: &AlterFlags) -> u64 {
         (crate::sql_alter::ALTER_RENAME, handler::alter_flags::ALTER_RENAME),
         (ALTER_RECREATE, RECREATE_TABLE),
         (
+            crate::sql_alter::ADD_CHECK_CONSTRAINT,
+            handler::alter_flags::ADD_CHECK_CONSTRAINT,
+        ),
+        (
+            crate::sql_alter::DROP_CHECK_CONSTRAINT,
+            handler::alter_flags::DROP_CHECK_CONSTRAINT,
+        ),
+        (
+            crate::sql_alter::SUSPEND_CHECK_CONSTRAINT,
+            handler::alter_flags::SUSPEND_CHECK_CONSTRAINT,
+        ),
+        (
             crate::sql_alter::ALTER_COLUMN_VISIBILITY,
             handler::alter_flags::ALTER_COLUMN_VISIBILITY,
         ),

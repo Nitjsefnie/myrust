@@ -2885,3 +2885,14 @@
 1: INSERT INTO computed2 (c) VALUES (1)	OK 1 0 0 ''
 1: SELECT * FROM computed2	('2','X','1','[]')
 1: DROP TABLE computed, computed2	OK 0 0 0 ''
+== ALTER CHECK alone
+1: CREATE TABLE priced (id INT PRIMARY KEY, price INT, CONSTRAINT pos CHECK (price >= 0) NOT ENFORCED)	OK 0 0 0 ''
+1: INSERT INTO priced VALUES (1, -5)	OK 1 0 0 ''
+1: ALTER TABLE priced ALTER CHECK pos ENFORCED	3819 'Check constraint 'pos' is violated.'
+1: UPDATE priced SET price = 0	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: ALTER TABLE priced ALTER CONSTRAINT pos ENFORCED	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: INSERT INTO priced VALUES (2, -1)	3819 'Check constraint 'pos' is violated.'
+1: ALTER TABLE priced ALTER CHECK nope ENFORCED	3821 'Check constraint 'nope' is not found in the table.'
+1: ALTER TABLE priced ALTER CHECK pos NOT ENFORCED, ALGORITHM=INPLACE	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: INSERT INTO priced VALUES (2, -1)	OK 1 0 0 ''
+1: DROP TABLE priced	OK 0 0 0 ''

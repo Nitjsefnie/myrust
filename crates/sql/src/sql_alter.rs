@@ -76,6 +76,8 @@ pub const DROP_CHECK_CONSTRAINT: u64 = 1 << 28;
 pub const ENFORCE_CHECK_CONSTRAINT: u64 = 1 << 29;
 pub const SUSPEND_CHECK_CONSTRAINT: u64 = 1 << 30;
 pub const DROP_ANY_CONSTRAINT: u64 = 1 << 31;
+pub const ENFORCE_ANY_CONSTRAINT: u64 = 1 << 35;
+pub const SUSPEND_ANY_CONSTRAINT: u64 = 1 << 36;
 pub const ALTER_COLUMN_VISIBILITY: u64 = 1 << 34;
 pub const ANY_ENGINE_ATTRIBUTE: u64 = 1 << 33;
 
@@ -595,9 +597,9 @@ impl AlterInfo {
                     expr: items.print(thd, item),
                     stored,
                     base_columns: Bitmap::new(0),
+                    named_columns: Bitmap::new(0),
                 })))
             }
-                    named_columns: Bitmap::new(0),
         };
         for (item, source) in [
             (generated.map(|g| g.0), Source::GeneratedColumn),
