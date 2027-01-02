@@ -39,7 +39,8 @@
       ],
       "crates/gis/Cargo.toml": [
         0.07,
-        2.85
+        2.85,
+        3.25
       ],
       "crates/ha_innodb/Cargo.toml": [
         0.83,
@@ -85,7 +86,6 @@
         1.11
       ],
       "crates/mysqld/Cargo.toml": [
-        56.2,
         57.02,
         74.61,
         66.96,
@@ -94,7 +94,8 @@
         70.81,
         78.61,
         99.59,
-        91.78
+        91.78,
+        97.0
       ],
       "crates/mysys/Cargo.toml": [
         0.09
