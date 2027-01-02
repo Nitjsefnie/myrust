@@ -986,9 +986,16 @@ impl HpShare {
         Ok(())
     }
 
+    /// `heap_position`: the address of the current record, 0 if there is none
+    pub fn position(&self, info: &HpInfo) -> u64 {
+        let current = info.current_ptr.filter(|_| info.update & HA_STATE_AKTIV != 0);
+        current.map_or(0, |rec| self.block.address(rec))
+    }
+
     /// `heap_rrnd`: the record at a position.
-    pub fn rrnd(&self, info: &mut HpInfo, record: &mut Record, rec: Option<u32>, record_no: u32) -> HaResult<()> {
+    pub fn rrnd(&self, info: &mut HpInfo, record: &mut Record, address: u64, record_no: u32) -> HaResult<()> {
         info.lastinx = None;
+        let rec = self.block.record_at(address);
         info.current_ptr = rec;
         let Some(pos) = rec.filter(|&pos| pos < self.records + self.deleted) else {
             info.update = 0;

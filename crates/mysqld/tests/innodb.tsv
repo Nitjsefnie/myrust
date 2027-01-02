@@ -4254,3 +4254,15 @@
 1: SET GLOBAL read_only = 0	OK 0 0 0 ''
 1: DROP USER ro_user	OK 0 0 0 ''
 1: DROP TABLE ro_t, ro_u	OK 0 0 0 ''
+== Two B-trees of a MEMORY table give each row once
+1: CREATE TABLE hm (a INT, c CHAR(200), b INT, KEY USING BTREE (a), KEY USING BTREE (b)) ENGINE=MEMORY	OK 0 0 0 ''
+1: INSERT INTO hm VALUES (0,'f',0),(1,'f',1),(2,'f',2),(3,'f',3),(4,'f',4),(5,'f',5),(6,'f',6),(7,'f',7),(8,'f',8),(9,'f',9),(4,'5',0),(5,'4',0),(4,'4',0),(4,'qq',5),(5,'qq',4),(4,'zz',4)	OK 16 0 0 'Records: 16  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM hm WHERE a=4 OR b=4 ORDER BY c, b	('4','4','0')('4','5','0')('4','f','4')('5','qq','4')('4','qq','5')('4','zz','4')
+1: DELETE FROM hm WHERE c='4'	OK 2 0 0 ''
+1: INSERT INTO hm VALUES (4,'new',4)	OK 1 0 0 ''
+1: SELECT * FROM hm WHERE a=4 OR b=4 ORDER BY c, b	('4','5','0')('4','f','4')('4','new','4')('5','qq','4')('4','qq','5')('4','zz','4')
+1: SELECT * FROM hm WHERE b=4 OR a=5 OR a=2 ORDER BY c, b	('2','f','2')('4','f','4')('5','f','5')('4','new','4')('5','qq','4')('4','zz','4')
+1: SELECT a,b FROM hm ORDER BY c	('4','0')('0','0')('1','1')('2','2')('3','3')('4','4')('5','5')('6','6')('7','7')('8','8')('9','9')('4','4')('4','5')('5','4')('4','4')
+1: UPDATE hm SET b=b+1 WHERE a=4 OR b=4	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
+1: SELECT * FROM hm	('0','f','0')('1','f','1')('2','f','2')('3','f','3')('4','f','5')('5','f','5')('6','f','6')('7','f','7')('8','f','8')('9','f','9')('4','5','1')('4','new','5')('4','qq','6')('5','qq','5')('4','zz','5')
+1: DROP TABLE hm	OK 0 0 0 ''

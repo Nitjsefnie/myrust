@@ -102,10 +102,21 @@ impl<T: Clone + Default> HpBlock<T> {
         self.last_allocated = 0;
     }
 
-    /// The bytes of the address of a record, in the order in which a B-tree of MySQL compares them: the lowest first. Blocks stand as if each
-    /// had been taken from the system, sixteen bytes behind the start of a page.
-    pub fn address_order(&self, pos: u32) -> u64 {
+    /// The address that a record has for MySQL, as far as it can be seen: blocks stand as if each had been taken from the system, sixteen
+    /// bytes behind the start of a page.
+    pub fn address(&self, pos: u32) -> u64 {
         let (block, at) = self.place(pos);
-        ((block as u64 + 1) << 32 | (16 + (at / self.stride) as u64 * self.recbuffer)).swap_bytes()
+        (block as u64 + 1) << 32 | (16 + (at / self.stride) as u64 * self.recbuffer)
+    }
+
+    /// The record at an address, none at 0
+    pub fn record_at(&self, address: u64) -> Option<u32> {
+        let block = (address >> 32).checked_sub(1)? * self.records_in_block as u64;
+        Some((block + (address as u32 as u64 - 16) / self.recbuffer) as u32)
+    }
+
+    /// The bytes of the address in the order in which MySQL compares them: the lowest first
+    pub fn address_order(&self, pos: u32) -> u64 {
+        self.address(pos).swap_bytes()
     }
 }

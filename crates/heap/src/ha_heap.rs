@@ -3,7 +3,7 @@
 
 //! The engine as the server sees it, and the tables that exist (`heap_share_list`).
 
-use crate::hp_table::{HA_STATE_AKTIV, HpCreateInfo, HpInfo, HpShare};
+use crate::hp_table::{HpCreateInfo, HpInfo, HpShare};
 use errors::HaError;
 use handler::*;
 use parking_lot::{Mutex, RwLock};
@@ -299,16 +299,15 @@ impl Handler for HaHeap {
     fn rnd_pos(&mut self, cx: &mut HaContext, buf: &mut Record, pos: &[u8]) -> HaResult<()> {
         cx.status().ha_read_rnd_count.add(1);
         let number = |at: usize| u64::from_le_bytes(pos[at..at + 8].try_into().expect("eight bytes"));
-        let (rec, record_no) = (number(0).checked_sub(1), number(8) as u32);
-        self.read(|share, info| share.rrnd(info, buf, rec.map(|rec| rec as u32), record_no))
+        let (address, record_no) = (number(0), number(8) as u32);
+        self.read(|share, info| share.rrnd(info, buf, address, record_no))
     }
 
-    /// `heap_position`: the number of the record from 1, or 0 for none, and its place in the scan.
+    /// The address of the record, by whose bytes references are compared, and its place in the scan
     fn position(&mut self, _: &TableShare, _: &Record, pos: &mut Vec<u8>) {
-        let info = &self.file().info;
-        let current = info.current_ptr.filter(|_| info.update & HA_STATE_AKTIV != 0);
+        let Open { table, info, .. } = self.file();
         pos.clear();
-        pos.extend(current.map_or(0, |rec| u64::from(rec) + 1).to_le_bytes());
+        pos.extend(table.share.read().position(info).to_le_bytes());
         pos.extend(u64::from(info.current_record).to_le_bytes());
     }
 
