@@ -7,7 +7,7 @@ use super::build_table_filename;
 use super::create::create_temporary_table;
 use super::drop::drop_temporary_table;
 use super::like::without_engine_data;
-use crate::handler::{cannot_drop, ha_create_table, ha_delete_table, note_atomicity, open_as, table_storage_engine};
+use crate::handler::{ha_create_table, ha_delete_table, note_atomicity, open_as, table_storage_engine};
 use crate::lock::lock_table_names;
 use crate::sql_alter::HA_LEX_CREATE_TMP_TABLE;
 use crate::sql_base::{TemporaryTables, find_temporary_table};
@@ -60,7 +60,9 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
     let result = if hton.flags() & HTON_CAN_RECREATE != 0 {
         // The table is made again; its number stays.
         let autoextend_size = get_implicit_tablespace_options(thd, &def)?;
-        let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, true);
+        // It may fail, so it comes before the first change.
+        let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
+        let deleted = ha_delete_table(thd, &hton, &path, &name.db, &name.table_name, &def, false);
         without_engine_data(&mut new);
         // It stays where it is, whatever `innodb_file_per_table` says by now.
         (new.id, new.tablespace_id) = (def.id, def.tablespace_id);
@@ -70,12 +72,12 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
                 to.tablespace_id = from.tablespace_id;
             }
         }
-        let share = dd::dd_table_share::open_table_def(thd, &def, &open_as(&name.db, &def.name, &path), hton.clone())?;
         let is_explicit = def.options.get_bool("explicit_tablespace").unwrap_or(false);
         let info = HaCreateInfo {
             db_type: Some(hton.clone()),
             tablespace: share
                 .tablespace
+                .clone()
                 .filter(|_| is_explicit)
                 .or(Some("innodb_file_per_table".into())),
             row_type: share.real_row_type,
@@ -83,7 +85,7 @@ pub fn truncate_table(thd: &mut Thd, ident: &TableIdent) -> Result<(), Reported>
             ..HaCreateInfo::default()
         };
         match deleted {
-            Err(e) => Err(cannot_drop(thd, e, &name.text())),
+            Err(e) => Err(handler::Table::new(Arc::new(share)).print_error(thd, e)),
             Ok(()) => ha_create_table(thd, &path, &name.db, &info, &hton, &mut new),
         }
     } else {

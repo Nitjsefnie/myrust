@@ -17,7 +17,7 @@ use crate::table::{TableName, table_name};
 use dd::utils::my_time_t_to_ull_datetime;
 use dd::{AbstractTable, DictionaryClient, EnumEncryptionType, Schema, Table, TableHidden, View};
 use errors::*;
-use handler::HTON_SUPPORTS_ATOMIC_DDL;
+use handler::{HTON_SUPPORTS_ATOMIC_DDL, Handlerton};
 use parser::TableIdent;
 use session::{GLOBAL, Reported, Severity, Thd};
 use std::sync::Arc;
@@ -205,11 +205,7 @@ pub(super) fn mysql_rename_table(
     let from_path = build_table_filename(&from.db, &from.table_name, "", flags);
     let to_path = build_table_filename(&to.db, &to.table_name, "", 0);
     note_atomicity(thd, &hton);
-    if let Err(e) = hton.rename_table(thd, &from_path, &to_path, def, &mut new) {
-        let why = e.text();
-        let args = [(&from_path).into(), (&to_path).into(), e.0.into(), (&why).into()];
-        return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
-    }
+    rename_in_engine(thd, &hton, &from_path, &to_path, def, &mut new)?;
     adjust_fk_children_after_parent_rename(thd, from, to, &new.engine)?;
     let new = Arc::new(new);
     DictionaryClient::update(thd, new.clone());
@@ -217,4 +213,19 @@ pub(super) fn mysql_rename_table(
         adjust_fk_children_after_parent_def_change(thd, to, &new, None)?;
     }
     Ok(hton.flags() & HTON_SUPPORTS_ATOMIC_DDL != 0)
+}
+
+/// The engine's part of `mysql_rename_table`
+pub(super) fn rename_in_engine(
+    thd: &mut Thd,
+    hton: &Arc<dyn Handlerton>,
+    from: &str,
+    to: &str,
+    def: &Table,
+    new: &mut Table,
+) -> Result<(), Reported> {
+    hton.rename_table(thd, from, to, def, new).map_err(|e| {
+        let why = e.text();
+        thd.my_error(ER_ERROR_ON_RENAME, &[from.into(), to.into(), e.0.into(), (&why).into()])
+    })
 }

@@ -759,3 +759,28 @@ fn a_replica_has_what_its_source_has() {
         assert_eq!(ours.run(&select), theirs.run(&select));
     }
 }
+
+/// The old table keeps its name and its rows if the new one of an ALTER by copy does not get its own.
+#[test]
+fn a_copy_without_its_name_leaves_the_table() {
+    let server = Server::start("copy");
+    let mut client = Client::connect(&server.base.join("s"), "root");
+    for sql in [
+        "CREATE TABLE mysql.t (i INT PRIMARY KEY)",
+        "INSERT INTO mysql.t VALUES (1), (2)",
+    ] {
+        assert!(client.run(sql).starts_with("OK"), "{sql}");
+    }
+    let file = server.base.join("data/mysql/u.ibd");
+    std::fs::write(&file, "").unwrap();
+    let refused = client.run("ALTER TABLE mysql.t ADD c INT, RENAME TO mysql.u, ALGORITHM = COPY");
+    assert!(
+        refused.starts_with("1025 ") && refused.contains("to './mysql/u' (errno: 184 - Tablespace already exists)"),
+        "{refused}"
+    );
+    assert_eq!(client.run("SELECT * FROM mysql.t"), "('1')('2')");
+    std::fs::remove_file(&file).unwrap();
+    let alter = "ALTER TABLE mysql.t ADD c INT, RENAME TO mysql.u, ALGORITHM = COPY";
+    assert!(client.run(alter).starts_with("OK 2 "));
+    assert_eq!(client.run("SELECT * FROM mysql.u"), "('1',NULL)('2',NULL)");
+}

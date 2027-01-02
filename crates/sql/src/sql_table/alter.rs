@@ -16,7 +16,7 @@ use super::foreign_key::{
 };
 use super::inplace::{Algorithm, alter_inplace, report_unsupported_error};
 use super::prepare::Prepare;
-use super::rename::mysql_rename_table;
+use super::rename::{mysql_rename_table, rename_in_engine};
 use super::{FN_IS_TMP, TMP_FILE_PREFIX, build_table_filename};
 use crate::dd_sql_view::{Change, update_referencing_views_metadata};
 use crate::handler::*;
@@ -1631,9 +1631,13 @@ fn copy_table(
     let old_hton = table_storage_engine(thd, old)?;
     let old_path = build_table_filename(&table.db, &table.table_name, "", 0);
     let path = build_table_filename(&target.db, &target.table_name, "", 0);
+    let backup_name = format!("{TMP_FILE_PREFIX}2-{:x}-{:x}", std::process::id(), thd.shared.thread_id);
+    let backup_path = build_table_filename(&table.db, &backup_name, "", FN_IS_TMP);
+    let mut backup = Table::clone(old);
+    (backup.name, backup.hidden) = (backup_name.clone(), TableHidden::HiddenDdl);
+    // The old table stays under a name of the server's until the new one has its name.
     let exchanged = copied.and_then(|copied| {
-        let deleted = ha_delete_table(thd, &old_hton, &old_path, &table.db, &table.table_name, old, true);
-        deleted.map_err(|e| cannot_drop(thd, e, &table.text()))?;
+        rename_in_engine(thd, &old_hton, &old_path, &backup_path, old, &mut backup)?;
         Ok(copied)
     });
     let copied = match exchanged {
@@ -1645,11 +1649,13 @@ fn copy_table(
     };
     let before = new.clone();
     (new.name, new.hidden) = (final_name, TableHidden::Visible);
-    if let Err(e) = hton.rename_table(thd, &tmp_path, &path, &before, new) {
-        let why = e.text();
-        let args = [(&tmp_path).into(), (&path).into(), e.0.into(), (&why).into()];
-        return Err(thd.my_error(ER_ERROR_ON_RENAME, &args));
+    if let Err(reported) = rename_in_engine(thd, &hton, &tmp_path, &path, &before, new) {
+        let _ = ha_delete_table(thd, &hton, &tmp_path, &target.db, &tmp_name, &whole, false);
+        let _ = old_hton.rename_table(thd, &backup_path, &old_path, &backup, &mut Table::clone(old));
+        return Err(reported);
     }
+    let deleted = ha_delete_table(thd, &old_hton, &backup_path, &table.db, &backup_name, &backup, true);
+    deleted.map_err(|e| cannot_drop(thd, e, &format!("{}.{backup_name}", table.db)))?;
     Ok(copied)
 }
 
