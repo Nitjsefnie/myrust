@@ -21,6 +21,7 @@ mod opt_costmodel;
 mod opt_explain;
 mod opt_explain_format;
 mod opt_explain_json;
+mod opt_hints;
 mod opt_sum;
 mod opt_trace;
 mod optimizer_switch;

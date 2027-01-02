@@ -111,6 +111,9 @@ impl Optimizer<'_, '_> {
         let strategies = OPTIMIZER_SWITCH_FIRSTMATCH | OPTIMIZER_SWITCH_MATERIALIZATION | OPTIMIZER_SWITCH_DUPSWEEDOUT;
         let strategies = self.r.thd.variables.optimizer_switch & strategies;
         for nest in self.r.lex[self.block].sj_nests.clone() {
+            // The query block is gone with its hints: one of its tables has them.
+            let last = self.r.lex[nest].nested_join.as_ref().and_then(|n| n.tables.last());
+            let strategies = last.map_or(strategies, |&t| self.r.sj_enabled_strategies(t, strategies));
             let join = join_of(&mut self.r.lex[nest]);
             (join.sj_enabled_strategies, join.sjm) = (strategies, Default::default());
             if strategies & OPTIMIZER_SWITCH_MATERIALIZATION == 0 || join.sj_corr_tables != 0 {

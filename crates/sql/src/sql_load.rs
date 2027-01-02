@@ -134,7 +134,7 @@ impl SqlCmdDml for SqlCmdLoadTable {
                 .push_warning(Severity::Warning, WARN_NON_ASCII_SEPARATOR_NOT_IMPLEMENTED, &[]);
         }
         let (block, table) = (r.lex.current(), self.table);
-        r.setup_tables_of(block, &[table])?;
+        r.setup_tables_of(block, &[table], false)?;
         r.lex[table].inserted = true;
         let share = r.tables[table].share.clone();
         if self.places.is_empty() {

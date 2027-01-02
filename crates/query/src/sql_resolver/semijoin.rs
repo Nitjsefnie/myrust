@@ -4,7 +4,6 @@
 
 //! IN and EXISTS in a condition become semijoins, NOT IN and NOT EXISTS antijoins: the tables of the subquery join those of the query around it.
 
-use crate::optimizer_switch::{OPTIMIZER_SWITCH_MATERIALIZATION, OPTIMIZER_SWITCH_SEMIJOIN, OptimizerSwitch};
 use crate::sql_lex::*;
 use crate::*;
 use item::*;
@@ -24,14 +23,14 @@ impl Resolver<'_> {
     /// `should_switch_to_multi_table_if_subqueries`: UPDATE or DELETE of one table whose condition may become a semijoin is done as one of several.
     pub fn should_switch_to_multi_table_if_subqueries(&self, block: QueryBlockId) -> bool {
         let b = &self.lex[block];
-        let wanted = OPTIMIZER_SWITCH_SEMIJOIN | OPTIMIZER_SWITCH_MATERIALIZATION;
-        if b.is_ordered() || b.has_limit() || self.thd.variables.optimizer_switch & wanted == 0 {
+        if b.is_ordered() || b.has_limit() {
             return false;
         }
         b.inner_query_expressions.iter().any(|&inner| {
-            let item = self.lex[inner].item.map(|i| &self.items[i].kind);
-            matches!(item, Some(ItemKind::Subselect(s))
+            let (item, first) = (self.lex[inner].item, self.lex[inner].query_blocks[0]);
+            matches!(item.map(|i| &self.items[i].kind), Some(ItemKind::Subselect(s))
                 if matches!(s.kind, SubselectKind::In { .. } | SubselectKind::Exists))
+                && (self.subquery_strategy(first) != SubqueryStrategy::Exists || self.semijoin_enabled(first))
         })
     }
 
@@ -164,7 +163,7 @@ impl Resolver<'_> {
         // `limit_offset_preserves_first_row`
         let keeps_first_row = (b.offset_limit.is_none() || value(b.offset_limit) == Some(0))
             && literal(b.select_limit).is_none_or(|l| l && value(b.select_limit) != Some(0));
-        let suits = self.thd.optimizer_switch(OPTIMIZER_SWITCH_SEMIJOIN)
+        let suits = self.semijoin_enabled(e.query_blocks[0])
             && self.lex.is_simple(s.query)
             && !b.is_table_value_constructor
             && !b.is_grouped()

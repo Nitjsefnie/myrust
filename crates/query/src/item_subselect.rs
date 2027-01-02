@@ -473,9 +473,12 @@ impl Resolver<'_> {
     }
 
     /// `Query_block::subquery_strategy`
-    fn subquery_strategy(&self, block: QueryBlockId) -> SubqueryStrategy {
+    pub(crate) fn subquery_strategy(&self, block: QueryBlockId) -> SubqueryStrategy {
         if !self.lex[block].windows.is_empty() {
             return SubqueryStrategy::Materialization;
+        }
+        if let Some(strategy) = self.hinted_subquery_strategy(block) {
+            return strategy;
         }
         let switched = |flag| self.thd.variables.optimizer_switch & flag != 0;
         match switched(OPTIMIZER_SWITCH_MATERIALIZATION) {

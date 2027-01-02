@@ -11,7 +11,7 @@ use crate::sql_lex::*;
 use crate::{Order, Resolver};
 use errors::*;
 use item::*;
-use parser::ViewCheck;
+use parser::{OptHints, ViewCheck};
 use session::query_options::*;
 use session::{Reported, Sqlcom};
 use std::sync::Arc;
@@ -364,7 +364,8 @@ impl Resolver<'_> {
         if self.lex[table].algorithm() == ViewAlgorithm::Undefined {
             let may = self.lex[table].is_view || self.lex[block].allow_merge_derived;
             let wanted = may && self.merge_heuristic(expression);
-            if !wanted || !self.thd.optimizer_switch(OPTIMIZER_SWITCH_DERIVED_MERGE) {
+            let switch = if wanted { OPTIMIZER_SWITCH_DERIVED_MERGE } else { 0 };
+            if !self.hint_table_state(table, OptHints::DerivedMerge, switch) {
                 return Ok(false);
             }
         }
@@ -780,7 +781,8 @@ impl Resolver<'_> {
         });
         let global = self.lex.global_parameters(expression);
         let has_limit = |&b: &QueryBlockId| self.lex[b].select_limit.is_some() || self.lex[b].offset_limit.is_some();
-        self.thd.optimizer_switch(OPTIMIZER_SWITCH_DERIVED_CONDITION_PUSHDOWN)
+        let switch = OPTIMIZER_SWITCH_DERIVED_CONDITION_PUSHDOWN;
+        self.hint_table_state(table, OptHints::DerivedConditionPushdown, switch)
             && !e.query_blocks.iter().chain([&global]).any(has_limit)
             && !self.lex.is_inner_table_of_outer_join(table)
             && !shared

@@ -72,7 +72,16 @@ impl Resolver<'_> {
         let saved_locks = std::mem::take(&mut self.lex.yacc_locks);
         let saved_system = std::mem::replace(&mut self.lex.parsing_system_view, view.is_system_view);
         let saved_view = self.lex.parsing_view.replace(table);
+        let saved_hints = self.lex.own_hints.take();
+        // It counts its query blocks by itself until it stands below the other query.
+        let saved_number = std::mem::take(&mut self.lex.select_number);
+        let hint_first_block = std::mem::replace(&mut self.lex.hint_first_block, first_block as u32);
         let result = self.contextualize_alone(select);
+        // Those of the view are shown with its text.
+        let shows_view = matches!(saved_command, Sqlcom::CreateView | Sqlcom::ShowCreate);
+        self.lex.own_hints = saved_hints.or(self.lex.own_hints.filter(|_| shows_view));
+        self.lex.select_number = saved_number;
+        self.lex.hint_first_block = hint_first_block;
         self.lex.parsing_system_view = saved_system;
         self.lex.parsing_view = saved_view;
         self.lex.yacc_locks = saved_locks;

@@ -84,9 +84,11 @@ pub fn prepare(command: Command, stmt: PtCreateTableStmt) -> Result<(), Reported
     };
     let answer = command.only_prepare.flatten();
     let done = contextualize(&mut r, query)
+        .map(|()| r.lex.update_hint_vars(r.thd))
         .and_then(|()| open_tables(&mut r))
         .and_then(|()| resolve(&mut r))
         .and_then(|()| sql_prepare::end_prepare(&mut r, protocol, answer));
+    r.lex.restore_hint_vars(r.thd);
     close_thread_tables(thd, &mut tables);
     done
 }
@@ -132,6 +134,7 @@ impl CreateSelect<'_> {
             r.lex.binlog_stmt_flags |= UNSAFE_CREATE_REPLACE_SELECT;
         }
         contextualize(&mut r, query)?;
+        r.lex.update_hint_vars(r.thd);
         let mut created = false;
         let ignore = r.lex.ignore;
         // Constants are converted while the query is resolved, and only warn.
@@ -153,6 +156,7 @@ impl CreateSelect<'_> {
             (r.thd.is_ignore, r.thd.strict_error_handler) = (false, false);
             done
         });
+        r.lex.restore_hint_vars(r.thd);
         close_thread_tables(r.thd, r.tables);
         // The rows were read beside sessions that use the parents; the new foreign keys are shown to nobody who does.
         let done = done.and_then(|()| match created {

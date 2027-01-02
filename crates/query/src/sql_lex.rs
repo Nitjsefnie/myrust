@@ -6,12 +6,13 @@
 //! vector of its own and is named by its index, so that the resolver and the optimizer can change the graph in place.
 
 use crate::iterators::Generation;
+use crate::opt_hints::{GlobalHints, QbHintsId};
 use crate::sql_base::MarkColumns;
 use crate::table_function::TableFunctionJson;
 use crate::{AccessPath, Join, MaterializeOperand, SemijoinMatOptimize, SubqueryEngine, ViewRef};
 use handler::{MdlType, ThrLockType, ThrLockedRowAction};
 use item::{CachedValue, ItemBase, ItemId, Items, QueryBlockId, QueryExpressionId, SlotId, TableId, TableMap};
-use parser::{IndexHint, PtHintList, PtIntoDestination, PtSubquery, SpNames};
+use parser::{IndexHint, PtIntoDestination, PtSubquery, SpNames};
 use session::Sqlcom;
 use session::security_ctx::SecurityContext;
 use std::collections::HashMap;
@@ -296,6 +297,9 @@ pub struct TableRef {
     pub grant: auth::GrantInfo,
     /// In a view: who reads the table
     pub security_ctx: Option<Arc<SecurityContext>>,
+    pub opt_hints_qb: Option<QbHintsId>,
+    /// `opt_hints_table`: the place in the hints of its query block.
+    pub opt_hints_table: Option<u32>,
 }
 
 /// Which list of tables a `Table_ref` is in.
@@ -635,8 +639,7 @@ pub struct QueryBlock {
     pub recursive_reference: Option<TableId>,
     pub n_stored_func_calls: usize,
     pub number_of_grouping_sets: u32,
-    /// The hints behind SELECT; few are applied yet.
-    pub opt_hints: Option<Box<PtHintList>>,
+    pub opt_hints_qb: Option<QbHintsId>,
     /// Once it is optimized.
     pub join: Option<Box<Join>>,
 }
@@ -756,6 +759,12 @@ pub struct Lex {
     pub is_explain_analyze: bool,
     /// Of its hint, in milliseconds
     pub max_execution_time: Option<u64>,
+    /// `opt_hints_global` of the statement and of each view in it
+    pub opt_hints: Vec<GlobalHints>,
+    /// That of the text being taken apart
+    pub own_hints: Option<u32>,
+    /// The first query block of this text
+    pub hint_first_block: u32,
     pub expressions_of_gc_items: HashMap<ItemId, ItemId>,
     /// What EXPLAIN prints for columns of constant tables.
     pub const_values: HashMap<(TableId, u16), Option<Vec<u8>>>,

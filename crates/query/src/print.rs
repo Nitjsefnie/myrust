@@ -9,9 +9,9 @@ use crate::{JoinType, SubqueryEngine};
 use handler::{MdlType, ThrLockType};
 use item::{
     BoolTest, EvalContext, ExprServices, Functype, ItemField, ItemId, ItemKind, ItemSubselect, NoServices, Printer,
-    QT_DERIVED_TABLE_ONLY_ALIAS, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB, QT_NORMALIZED_FORMAT,
-    QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId, QueryExpressionId, SubqueryStrategy,
-    SubselectKind, TableId,
+    QT_DERIVED_TABLE_ONLY_ALIAS, QT_IGNORE_QB_NAME, QT_NO_DATA_EXPANSION, QT_NO_DB, QT_NO_DEFAULT_DB,
+    QT_NORMALIZED_FORMAT, QT_ONLY_QB_NAME, QT_SHOW_SELECT_NUMBER, QT_SUBSELECT_AS_ONLY_SELECT_NUMBER, QueryBlockId,
+    QueryExpressionId, SubqueryStrategy, SubselectKind, TableId,
 };
 use parser::{
     INDEX_HINT_MASK_ALL, INDEX_HINT_MASK_GROUP, INDEX_HINT_MASK_JOIN, INDEX_HINT_MASK_ORDER, IndexHint, IndexHintType,
@@ -401,6 +401,7 @@ impl Lex {
     /// `Query_block::print_update`
     fn print_update(&self, p: &mut Printer, block: QueryBlockId, change: &DataChange) {
         p.text("update ");
+        self.print_hints(p, block);
         let low = self.lock_type(block) == ThrLockType::WriteLowPriority;
         p.text(if low { "low_priority " } else { "" });
         p.text(if self.ignore { "ignore " } else { "" });
@@ -414,6 +415,7 @@ impl Lex {
     fn print_delete(&self, p: &mut Printer, block: QueryBlockId) {
         let b = &self[block];
         p.text("delete ");
+        self.print_hints(p, block);
         let low = b
             .table_list
             .first()
@@ -445,6 +447,11 @@ impl Lex {
     /// `Query_block::print_insert`
     fn print_insert(&self, p: &mut Printer, block: QueryBlockId, change: &DataChange) {
         p.text(if self.replaces { "replace " } else { "insert " });
+        // That of the query block comes with its SELECT.
+        let query_type = p.query_type;
+        p.query_type |= QT_IGNORE_QB_NAME;
+        self.print_hints(p, block);
+        p.query_type = query_type;
         p.text(match self.insert_table.map(|t| self[t].lock_type) {
             Some(ThrLockType::WriteLowPriority) => "low_priority ",
             Some(ThrLockType::Write) => "high_priority ",
@@ -469,7 +476,9 @@ impl Lex {
                 p.text(")");
             }
         } else {
+            p.query_type |= QT_ONLY_QB_NAME;
             self.print_query_block(p, block);
+            p.query_type = query_type;
         }
         if !change.update_field_list.is_empty() {
             p.text(" on duplicate key update ");
@@ -501,7 +510,7 @@ impl Lex {
             p.text(&format!("/* select#{} */ ", b.select_number));
         }
         p.text("select ");
-        // shortcut: hints are not applied yet (`opt_hints`), so none are printed.
+        self.print_hints(p, block);
         print_select_options(p, b.active_options);
         self.print_item_list(p, block);
         if !b.table_nest.is_empty() {
@@ -598,6 +607,7 @@ impl Lex {
             });
             p.text(op);
             self.print_table(p, t);
+            self.print_hints_of_view(p, t);
             if let Some(cond) = table.join_cond {
                 p.text(" on(");
                 p.item(cond);

@@ -381,12 +381,18 @@ impl Resolver<'_> {
         let expression = self.lex[block].master.expect("it is part of a query");
         self.lex[block].allow_merge_derived = self.may_merge_derived(block, expression);
         let tables = self.lex[block].table_list.clone();
-        self.setup_tables_of(block, &tables)?;
+        self.setup_tables_of(block, &tables, false)?;
         self.resolve_placeholder_tables(block, apply_semijoin)
     }
 
-    /// `Query_block::setup_tables` of these tables, which for INSERT is the one that it writes alone.
-    pub fn setup_tables_of(&mut self, block: QueryBlockId, tables: &[TableId]) -> Result<(), Reported> {
+    /// `Query_block::setup_tables` of these tables, which for INSERT is the one that it writes alone. `select_insert`: those that it reads follow.
+    pub fn setup_tables_of(
+        &mut self,
+        block: QueryBlockId,
+        tables: &[TableId],
+        select_insert: bool,
+    ) -> Result<(), Reported> {
+        let hints = self.lex[block].opt_hints_qb;
         let mut leaves = Vec::new();
         self.make_leaf_tables(tables, &mut leaves);
         for (tableno, &t) in leaves.iter().enumerate() {
@@ -394,14 +400,20 @@ impl Resolver<'_> {
                 return Err(self.thd.my_error(ER_TOO_MANY_TABLES, &[MAX_TABLES.into()]));
             }
             self.lex[t].set_tableno(tableno as u32);
+            if let Some(hints) = hints.filter(|_| self.lex[t].opt_hints_table.is_none()) {
+                self.adjust_table_hints(hints, t);
+            }
             if let Some(percentage) = self.lex[t].sampling_percentage {
                 self.validate_tablesample(percentage)?;
             }
-            if self.has_table(t) {
+            if self.has_table(t) && !self.update_index_hint_maps(t) {
                 self.process_index_hints(t)?;
             }
         }
         self.lex[block].leaf_tables = leaves;
+        if let Some(hints) = hints.filter(|_| !select_insert) {
+            self.check_unresolved_hints(hints);
+        }
         Ok(())
     }
 

@@ -109,7 +109,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtDelete) -> Result<Box<dyn SqlCmdDml>, 
         r.lex[table].lock_type = lock_type;
         r.lex[table].mdl_type = mdl_type;
     }
-    r.contextualize_hints(block, tree.opt_hints.as_deref());
+    r.contextualize_hints(block, tree.opt_hints)?;
     Ok(Box::new(SqlCmdDelete { multitable }))
 }
 

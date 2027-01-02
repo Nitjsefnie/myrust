@@ -19,6 +19,7 @@ use errors::HaError;
 use handler::*;
 use item::item_cmpfunc::{ItemFuncIsnull, ItemFuncTrigCond, TrigType};
 use item::*;
+use parser::OptHints;
 use session::Reported;
 use session::query_options::*;
 
@@ -49,6 +50,9 @@ impl Optimizer<'_, '_> {
             self.update_sargable_from_const(&sargables);
         }
         self.estimate_rowcount()?;
+        if self.r.lex[self.block].active_options & SELECT_STRAIGHT_JOIN == 0 {
+            self.apply_join_order_hints();
+        }
         if !self.j.plan_is_const() {
             self.optimize_keyuse();
         }
@@ -159,8 +163,8 @@ impl Optimizer<'_, '_> {
         Ok(())
     }
 
-    /// `propagate_dependencies`
-    fn propagate_dependencies(&mut self) {
+    /// `propagate_dependencies`; `false`: a table depends on itself.
+    pub(crate) fn propagate_dependencies(&mut self) -> bool {
         for _ in 0..self.j.tabs.len() {
             for i in 0..self.j.tabs.len() {
                 let (map, dependent) = (self.map_of(i), self.j.tabs[i].dependent);
@@ -171,6 +175,7 @@ impl Optimizer<'_, '_> {
                 }
             }
         }
+        (0..self.j.tabs.len()).all(|i| self.j.tabs[i].dependent & self.map_of(i) == 0)
     }
 
     pub(crate) fn map_of(&self, tab: usize) -> TableMap {
@@ -1276,7 +1281,8 @@ impl Optimizer<'_, '_> {
         let t = &self.j.tabs[tab];
         // shortcut: batched key access is not used, since no engine here can read several ranges at once yet.
         let is_lateral_function = self.r.lex[t.table()].table_function.is_some() && t.dependent != 0;
-        let possible = self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
+        let bnl_on = self.r.hint_table_state(t.table(), OptHints::Bnl, OPTIMIZER_SWITCH_BNL);
+        let possible = bnl_on
             && !is_lateral_function
             && !t.lookup.has_guarded_conds()
             && i <= no_jbuf_after
@@ -1406,7 +1412,9 @@ impl Optimizer<'_, '_> {
             || changes_many
             || t.lookup.has_guarded_conds()
             || open.file.index_flags(share, key, 0, true) & HA_DO_INDEX_COND_PUSHDOWN == 0
-            || !self.r.thd.optimizer_switch(OPTIMIZER_SWITCH_INDEX_CONDITION_PUSHDOWN)
+            || !self
+                .r
+                .hint_key_state(table, key, OptHints::Icp, OPTIMIZER_SWITCH_INDEX_CONDITION_PUSHDOWN)
         {
             return None;
         }

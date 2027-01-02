@@ -11,6 +11,7 @@ use errors::{ER_CAPACITY_EXCEEDED, ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER};
 use handler::{FieldType, HA_PART_KEY_SEG, HA_REVERSE_SORT, ItemResult, KeyPart, TypeConversionStatus};
 use item::item_cmpfunc::{ItemFuncBetween, ItemFuncComparison, ItemFuncIn, ItemFuncLike, TrigType};
 use item::*;
+use parser::OptHints;
 use session::{Reported, Severity};
 use std::rc::Rc;
 
@@ -649,7 +650,9 @@ impl Resolver<'_> {
         let share = &self.tables[table].share;
         let usable = |i: &u32| {
             let key = &share.keys[*i as usize];
-            keys_to_use >> i & 1 != 0 && key.flags & (handler::HA_FULLTEXT | handler::HA_SPATIAL) == 0
+            keys_to_use >> i & 1 != 0
+                && !self.hint_key_state(table, *i, OptHints::NoRange, 0)
+                && key.flags & (handler::HA_FULLTEXT | handler::HA_SPATIAL) == 0
         };
         let keys: Vec<u32> = (0..share.keys.len() as u32).filter(usable).collect();
         if keys.is_empty() {

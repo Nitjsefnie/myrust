@@ -47,7 +47,7 @@ pub use sql_error::{DiagnosticsArea, DiagnosticsStatus, OkStatus, Reported, Seve
 pub use sql_mode::*;
 pub use sys_str::{Str, SysStr};
 pub use sys_vars::Value;
-pub use system_variables::{GLOBAL, SystemVariables};
+pub use system_variables::{GLOBAL, SystemVariables, find_sys_var};
 pub use thd::*;
 
 /// The names of the values of the enumerated variables, and of the bits of the sets.

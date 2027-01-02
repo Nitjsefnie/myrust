@@ -15,6 +15,7 @@ use crate::sql_opt_exec_shared::*;
 use crate::sql_optimizer::Optimizer;
 use handler::*;
 use item::{ItemKind, TableId, TableMap, Walk};
+use parser::OptHints;
 use session::Reported;
 use session::query_options::*;
 
@@ -739,7 +740,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
         let table = self.o.j.tabs[tab].table();
         let disable_jbuf = disable_jbuf
             || idx == self.o.j.const_tables
-            || !self.o.r.thd.optimizer_switch(OPTIMIZER_SWITCH_BNL)
+            || !self.o.r.hint_table_state(table, OptHints::Bnl, OPTIMIZER_SWITCH_BNL)
             || self.o.has_lateral();
         let mut found_condition = false;
         let no_index = self.o.r.tables[table].state.cached_table_flags & HA_NO_INDEX_ACCESS != 0;

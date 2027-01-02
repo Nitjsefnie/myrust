@@ -60,6 +60,7 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     resolver.new_top_level_query()?;
     let mut cmd = make_cmd(&mut resolver)?;
     subst_spvars(resolver.thd, resolver.lex)?;
+    resolver.lex.update_hint_vars(resolver.thd);
     let changes = cmd.is_data_change_stmt();
     let is_ignore = changes && resolver.lex.ignore;
     let thd = &mut *resolver.thd;
@@ -87,6 +88,7 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
         thd.previous_found_rows = thd.current_found_rows;
     }
     let result = crate::statement_log::write_change(thd, sql_command, result);
+    resolver.lex.restore_hint_vars(thd);
     let result = statement_ends(thd, result);
     close_thread_tables(thd, resolver.tables);
     result

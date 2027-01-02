@@ -166,7 +166,7 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         update_value_list = r.itemize_all(&mut pc, update.values)?;
         r.lex[block].parsing_place = ParsingContext::None;
     }
-    r.contextualize_hints(block, tree.opt_hints.as_deref());
+    r.contextualize_hints(block, tree.opt_hints)?;
     r.lex.insert_privilege = INSERT_ACL
         | match duplicates {
             Duplicates::Replace => DELETE_ACL,
@@ -564,7 +564,8 @@ impl SqlCmdDml for SqlCmdInsert {
         r.lex.in_update_value_clause = false;
         r.lex[table].next_name_resolution_table = None;
         r.lex.resolve_in_table_list_only(context, Some(table));
-        r.setup_tables_of(block, &[table])?;
+        let reads = matches!(r.lex.sql_command, Sqlcom::InsertSelect | Sqlcom::ReplaceSelect);
+        r.setup_tables_of(block, &[table], reads)?;
         let into_view = r.lex[table].is_view;
         if into_view {
             r.resolve_view_for_insert(block, table)?;
