@@ -1142,6 +1142,10 @@ pub fn init_replica() {
             known.insert(name, mi);
         }
     }
+    // Most servers are no replica: their start does not pay for the second table.
+    if known.is_empty() {
+        return;
+    }
     let applied = read_info(rpl_rli::TABLE).unwrap_or_default();
     for (name, mi) in known {
         let Some(channel) = rpl_msr::get(&name).or_else(|| rpl_msr::add(&name)) else {
