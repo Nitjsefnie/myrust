@@ -3,11 +3,12 @@
 // for which this is written anew, after its documentation: a backtracking matcher over code points.
 
 //! Regular expressions with the syntax and the limits of ICU.
-//! shortcut: of the properties of Unicode those of `char` and a few more are known, and case is folded letter by letter; a table of the
-//! properties is due once a query uses others.
+//! shortcut: of the properties of Unicode those of `char` and a few more are known; a table of them is due once a query uses others.
 
 use errors::*;
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 pub const UREGEX_UNIX_LINES: u32 = 1;
 pub const UREGEX_CASE_INSENSITIVE: u32 = 2;
@@ -172,14 +173,57 @@ struct Set {
     removed: Vec<Set>,
 }
 
+/// `u_foldCase`: a letter that folds to several stays as it is.
 fn fold(c: u32) -> u32 {
-    let Some(ch) = char::from_u32(c) else { return c };
-    let mut lower = ch.to_uppercase().next().unwrap_or(ch).to_lowercase();
-    match (lower.next(), lower.next()) {
-        (Some(l), None) => l as u32,
-        _ => c,
+    if c < 0x80 {
+        return u32::from((c as u8).to_ascii_lowercase());
+    }
+    let ch = match char::from_u32(c) {
+        None | Some('ı') => return c,
+        Some('\u{1fd3}') => '\u{390}',
+        Some('\u{1fe3}') => '\u{3b0}',
+        Some('ﬅ') => 'ﬆ',
+        Some(ch) => ch,
+    };
+    let single = |mut chars: &mut dyn Iterator<Item = char>| (&mut chars).next().filter(|_| chars.next().is_none());
+    let upper = single(&mut ch.to_uppercase()).unwrap_or(ch);
+    single(&mut upper.to_lowercase()).unwrap_or(ch).into()
+}
+
+/// `ucase_toFullFolding`: 'ß' folds to "ss".
+fn full_fold(c: u32, out: &mut Vec<u32>) {
+    match char::from_u32(c) {
+        Some('ẞ') => out.extend([0x73, 0x73]),
+        Some(ch) if c >= 0x80 && ch != 'ı' => {
+            out.extend(ch.to_uppercase().flat_map(char::to_lowercase).map(u32::from))
+        }
+        _ => out.push(fold(c)),
     }
 }
+
+/// How far the folded text goes that matches `folded`; `None` too where it would end within a letter that folds to several.
+fn match_folded(folded: &[u32], text: &[u32]) -> Option<usize> {
+    let (mut rest, mut length, mut letter) = (folded, 0, Vec::new());
+    while !rest.is_empty() {
+        letter.clear();
+        full_fold(*text.get(length)?, &mut letter);
+        rest = rest.strip_prefix(&letter[..])?;
+        length += 1;
+    }
+    Some(length)
+}
+
+/// The letters beyond ASCII that fold to another one, by what they fold to.
+static UNFOLDED: LazyLock<HashMap<u32, Vec<u32>>> = LazyLock::new(|| {
+    let mut all: HashMap<u32, Vec<u32>> = HashMap::new();
+    for c in 0x80..0x1f000 {
+        let folded = fold(c);
+        if folded != c {
+            all.entry(folded).or_default().push(c);
+        }
+    }
+    all
+});
 
 impl Set {
     fn has(&self, c: u32) -> bool {
@@ -196,11 +240,16 @@ impl Set {
         if !ignore_case {
             return self.has(c);
         }
+        // `closeOver(USET_CASE_INSENSITIVE)`
         let positive = |c: u32| self.has(c) != self.negated;
-        let upper = char::from_u32(c)
-            .and_then(|c| c.to_uppercase().next())
-            .map_or(c, u32::from);
-        (positive(c) || positive(fold(c)) || positive(upper)) != self.negated
+        let folded = fold(c);
+        let found = positive(c)
+            || positive(folded)
+            || folded < 0x80 && positive((folded as u8).to_ascii_uppercase().into())
+            // Of the letters of ASCII only these two have others.
+            || (folded >= 0x80 || matches!(folded, 0x6b | 0x73))
+                && UNFOLDED.get(&folded).is_some_and(|all| all.iter().any(|&c| positive(c)));
+        found != self.negated
     }
 }
 
@@ -214,6 +263,8 @@ enum Greed {
 #[derive(Clone, Debug)]
 enum Node {
     Char(u32, bool),
+    /// Letters without regard to case, folded, more than one
+    Folded(Vec<u32>),
     Any(u32),
     Set(Box<Set>, bool),
     /// `^`, `$`, `\A`, `\z`, `\Z`, `\G`, `\b`, `\B`, with the flags.
@@ -239,6 +290,7 @@ impl Node {
     fn width(&self) -> (u32, Option<u32>) {
         match self {
             Node::Char(..) | Node::Any(_) | Node::Set(..) => (1, Some(1)),
+            Node::Folded(folded) => (1, Some(folded.len() as u32)),
             Node::At(..) | Node::Look { .. } => (0, Some(0)),
             Node::Group(_, n) | Node::Atomic(n) => n.width(),
             Node::Concat(list) => list.iter().map(Node::width).fold((0, Some(0)), |a, b| {
@@ -262,6 +314,37 @@ impl Node {
             Node::Grapheme => (1, None),
         }
     }
+}
+
+/// `RegexCompile::fixLiterals`: letters that stand together are folded and matched together.
+fn fix_literals(list: Vec<Node>) -> Vec<Node> {
+    let mut out: Vec<Node> = Vec::new();
+    let mut folded = Vec::new();
+    let end = |folded: &mut Vec<u32>, out: &mut Vec<Node>| match folded[..] {
+        [] => {}
+        [one] => {
+            out.push(Node::Char(one, true));
+            folded.clear();
+        }
+        _ => out.push(Node::Folded(std::mem::take(folded))),
+    };
+    for node in list {
+        if let Node::Char(c, true) = node {
+            full_fold(c, &mut folded);
+            continue;
+        }
+        end(&mut folded, &mut out);
+        // A single letter that is repeated can fold to several, too.
+        out.push(match node {
+            Node::Repeat(inner, min, max, greed) if matches!(*inner, Node::Char(_, true)) => {
+                let inner = fix_literals(vec![*inner]).remove(0);
+                Node::Repeat(Box::new(inner), min, max, greed)
+            }
+            node => node,
+        });
+    }
+    end(&mut folded, &mut out);
+    out
 }
 
 struct Parser<'a> {
@@ -331,12 +414,26 @@ impl Parser<'_> {
                     continue;
                 }
             }
-            if let Some(node) = self.atom()? {
-                let node = self.quantifiers(node)?;
-                list.push(node);
+            if self.eat("\\Q") {
+                while !self.eat("\\E") {
+                    let Some(c) = self.next() else { break };
+                    list.push(Node::Char(c as u32, self.has(UREGEX_CASE_INSENSITIVE)));
+                }
+                // What is repeated is the last letter.
+                if let Some(last) = list.pop() {
+                    list.push(self.quantifiers(last)?);
+                }
+                continue;
+            }
+            let is_comment = self.text[self.at..].starts_with(&['(', '?', '#'].map(u32::from));
+            match self.atom()? {
+                Some(node) => list.push(self.quantifiers(node)?),
+                None if is_comment => {}
+                // The letters before new flags and those behind them are matched apart.
+                None => list.push(Node::Concat(Vec::new())),
             }
         }
-        Ok(Node::Concat(list))
+        Ok(Node::Concat(fix_literals(list)))
     }
 
     fn quantifiers(&mut self, node: Node) -> Parsed<Node> {
@@ -613,16 +710,6 @@ impl Parser<'_> {
             'A' | 'z' | 'Z' | 'G' | 'b' | 'B' => Node::At(c, self.flags),
             'R' => Node::Newline,
             'X' => Node::Grapheme,
-            'Q' => {
-                let mut list = Vec::new();
-                while !self.eat("\\E") {
-                    match self.next() {
-                        Some(c) => list.push(Node::Char(c as u32, ignore_case)),
-                        None => break,
-                    }
-                }
-                Node::Concat(list)
-            }
             'k' if self.eat("<") => {
                 let name = self.name()?;
                 match self.names.iter().find(|n| n.0 == name) {
@@ -1009,8 +1096,9 @@ impl Matcher<'_> {
         match node {
             Node::Char(wanted, ignore_case) => {
                 let c = c?;
-                next(c == *wanted || *ignore_case && fold(c) == fold(*wanted))
+                next(c == *wanted || *ignore_case && fold(c) == *wanted)
             }
+            Node::Folded(folded) => match_folded(folded, &self.text[at..]).map(|length| at + length),
             Node::Any(flags) => {
                 let c = c?;
                 if flags & UREGEX_DOTALL != 0 {
@@ -1024,9 +1112,12 @@ impl Matcher<'_> {
             Node::BackRef(number, ignore_case) => {
                 let (start, end) = (self.saved[number * 2]?, self.saved[number * 2 + 1]?);
                 let wanted = &self.text[start..end];
-                let given = self.text.get(at..at + wanted.len())?;
-                let same = |(a, b): (&u32, &u32)| a == b || *ignore_case && fold(*a) == fold(*b);
-                wanted.iter().zip(given).all(same).then_some(at + wanted.len())
+                if *ignore_case {
+                    let mut folded = Vec::new();
+                    wanted.iter().for_each(|&c| full_fold(c, &mut folded));
+                    return match_folded(&folded, &self.text[at..]).map(|length| at + length);
+                }
+                self.text[at..].starts_with(wanted).then_some(at + wanted.len())
             }
             Node::Newline => {
                 let is_pair = c? == 13 && self.text.get(at + 1) == Some(&10);
