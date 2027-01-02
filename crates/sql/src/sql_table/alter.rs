@@ -778,6 +778,10 @@ impl Alter<'_> {
         if let Some((_, name, _)) = self.alter_info.alter_constraint_enforcement_list.first() {
             return Err(thd.my_error(ER_CHECK_CONSTRAINT_NOT_FOUND, &[name.into()]));
         }
+        let mut added = self.alter_info.check_constraint_spec_list.iter().map(|c| &c.name);
+        if let Some(name) = added.find(|name| kept.iter().any(|old| same_ident(&old.name, name))) {
+            return Err(thd.my_error(ER_CHECK_CONSTRAINT_DUP_NAME, &[name.into()]));
+        }
         newly_enforced |= self.alter_info.check_constraint_spec_list.iter().any(|c| c.is_enforced);
         self.alter_info.flags &= !ENFORCE_CHECK_CONSTRAINT;
         if newly_enforced {
