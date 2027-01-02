@@ -76,7 +76,7 @@ fn table(roots: &[page_no_t; 3], mixed: bool) -> Arc<dict_table_t> {
 fn create() -> [page_no_t; 3] {
     create_space(SPACE, "./t/rtree_rows.ibd");
     let mut mtr = mtr_t::start();
-    let mut root = |typ, id| btr_create(&mut mtr, typ, SPACE, id, true).unwrap();
+    let mut root = |typ, id| btr_create(&mut mtr, typ, SPACE, id, true, None).unwrap();
     [
         root(DICT_CLUSTERED | DICT_UNIQUE, 701),
         root(DICT_SPATIAL, 702),

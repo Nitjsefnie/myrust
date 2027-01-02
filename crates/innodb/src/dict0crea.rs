@@ -11,7 +11,7 @@ use crate::db0err::*;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
 use crate::dict0persist::dict_persist_remove;
-use crate::dict0sdi::{DICT_SDI_INDEX_ID, DICT_SDI_TABLE_ID_BASE};
+use crate::dict0sdi::{DICT_SDI_INDEX_ID, DICT_SDI_TABLE_ID_BASE, dict_sdi_create_idx_in_mem};
 use crate::fil0fil::*;
 use crate::fsp0fsp::*;
 use crate::fsp0types::*;
@@ -53,7 +53,7 @@ pub fn dict_build_tablespace(
 ) -> DbResult<()> {
     let size = match autoextend_size {
         0 => FIL_IBD_FILE_INITIAL_SIZE,
-        size => (size / srv_page_size() as u64) as page_no_t,
+        size => (size / page_size_t::from_flags(flags).physical as u64) as page_no_t,
     };
     fil_create_tablespace(space, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
     let mut mtr = mtr_t::start();

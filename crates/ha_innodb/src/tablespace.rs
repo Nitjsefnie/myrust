@@ -168,14 +168,11 @@ fn create(thd: &mut Thd, info: &StAlterTablespace, new: &mut Tablespace) -> HaRe
         let _ = thd.my_error(ER_CANNOT_FIND_KEY_IN_KEYRING, &[]);
         return Err(HaError::UNSUPPORTED);
     }
-    if !matches!(info.file_block_size, 0) && info.file_block_size != srv_page_size() as u64 {
-        // shortcut: pages are not compressed, which ROW_FORMAT=COMPRESSED needs as well.
-        let what = "FILE_BLOCK_SIZE below innodb_page_size";
-        let _ = thd.my_error(ER_NOT_SUPPORTED_YET, &[what.into()]);
-        return Err(HaError::UNSUPPORTED);
+    let mut page_size = page_size_t::uncompressed(srv_page_size());
+    if !matches!(info.file_block_size as usize, 0) && info.file_block_size as usize != srv_page_size() {
+        (page_size.physical, page_size.is_compressed) = (info.file_block_size as usize, true);
     }
-    let page_size = page_size_t::uncompressed(srv_page_size());
-    let flags = fsp_flags_init(page_size, false, false, true, false, false) | FSP_FLAGS_MASK_SDI;
+    let flags = fsp_flags_init(page_size, page_size.is_compressed, false, true, false, false) | FSP_FLAGS_MASK_SDI;
     let extend = info.autoextend_size.unwrap_or(0);
     let path = file.replace('\\', "/");
     let made = new_space_id().and_then(|space| {

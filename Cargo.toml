@@ -54,7 +54,7 @@ tls = { path = "crates/tls" }
 strings = { path = "crates/strings" }
 x509 = { path = "crates/x509" }
 xxhash-rust = { version = "0.8", features = ["xxh3", "xxh64"] }
-miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9", default-features = false, features = ["block-boundary", "with-alloc"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

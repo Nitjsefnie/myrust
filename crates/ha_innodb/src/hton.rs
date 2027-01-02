@@ -412,7 +412,7 @@ impl InnobaseHton {
             } else {
                 options.prepare_create_table(name, t, share)?
             };
-            if made.is_compressed || t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) {
+            if made.page_compression || t.indexes.iter().any(|i| i.type_ == EnumIndexType::Fulltext) {
                 return Err(HaError::UNSUPPORTED);
             }
             flags = Some(made.row_format);
@@ -426,11 +426,7 @@ impl InnobaseHton {
         get_extra_columns_and_keys(t);
         t.row_format = row_format;
         let comp = t.row_format != EnumRowFormat::Redundant;
-        let table_flags = match t.row_format {
-            EnumRowFormat::Redundant => 0,
-            EnumRowFormat::Compact => DICT_TF_COMPACT,
-            _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
-        };
+        let table_flags = dict_tf_of(t);
         check_index_col_length(t, table_flags).map_err(|e| {
             let _ = convert_error_code_to_mysql(e, table_flags, thd);
             HaError(-1)
@@ -486,8 +482,10 @@ impl InnobaseHton {
         }
         // `dd_set_table_options`: what the table did not get is not kept.
         if !temporary {
-            t.options.set("key_block_size", 0);
-            t.indexes.iter_mut().for_each(|i| i.options.remove("block_size"));
+            if row_format != EnumRowFormat::Compressed {
+                t.options.set("key_block_size", 0);
+                t.indexes.iter_mut().for_each(|i| i.options.remove("block_size"));
+            }
             if t.options.exists("row_type") {
                 t.options.set("row_type", row_format as u32);
             }
@@ -561,20 +559,29 @@ impl InnobaseHton {
             SRV_TMP_SPACE_ID => 0,
             _ => ddl::new_trx_id()?,
         };
+        for ix in &mut t.indexes {
+            let p = &mut ix.se_private_data;
+            p.set("id", dict_hdr_get_new_index_id()?);
+            p.set("space_id", space);
+            p.set("table_id", table_id);
+            p.set("root", FIL_NULL);
+            p.set("trx_id", trx_id);
+        }
+        // An empty page of a compressed table tells already what fields its records have.
+        let def = match t.row_format {
+            EnumRowFormat::Compressed => Some(dd_fill_dict_table(t)?),
+            _ => None,
+        };
         for (n, ix) in t.indexes.iter_mut().enumerate() {
-            let id = dict_hdr_get_new_index_id()?;
+            let id = ix.se_private_data.get("id").ok_or(dberr_t::DB_CORRUPTION)?;
             let typ = match ix.type_ {
                 _ if n == 0 => DICT_CLUSTERED | DICT_UNIQUE,
                 EnumIndexType::Spatial => DICT_SPATIAL,
                 _ => 0,
             };
-            let root = dict_create_index_tree(space, typ, id, comp)?;
-            let p = &mut ix.se_private_data;
-            p.set("id", id);
-            p.set("space_id", space);
-            p.set("table_id", table_id);
-            p.set("root", root);
-            p.set("trx_id", trx_id);
+            let index = def.as_ref().and_then(|def| def.indexes.iter().find(|i| i.id == id));
+            let root = dict_create_index_tree_for(space, typ, id, comp, index.map(|i| &**i))?;
+            ix.se_private_data.set("root", root);
         }
         for c in &mut t.columns {
             c.se_private_data.set("table_id", table_id);
@@ -863,7 +870,7 @@ fn is_dd_table(thd: &Thd, info: &HaCreateInfo) -> bool {
 /// `fsp_is_inode_page`: every tree takes two entries there and one page for its root, so two pages of entries serve as many trees
 /// as one has entries, and stand in even distances.
 fn fsp_is_inode_page(page: page_no_t) -> bool {
-    let cycle = fsp_seg_inodes_per_page(srv_page_size()) as page_no_t + 2;
+    let cycle = fsp_seg_inodes_per_page(page_size_t::uncompressed(srv_page_size())) as page_no_t + 2;
     let step = (page - FSP_FIRST_INODE_PAGE_NO) % cycle;
     step == 0 || step == cycle.div_ceil(2)
 }

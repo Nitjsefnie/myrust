@@ -22,10 +22,12 @@ use crate::lob0lob::*;
 use crate::log0log::*;
 use crate::mtr0log::*;
 use crate::mtr0mtr::*;
+use crate::page0zip::page_zip_write_blob_ptr;
 use crate::rem0rec::*;
 use crate::row0upd::*;
 use crate::sync0rw::*;
 use crate::univ::*;
+use crate::zlob0first::*;
 
 /// Pages written before the mini-transaction begins anew
 pub(crate) const COMMIT_FREQ: usize = 4;
@@ -62,6 +64,55 @@ pub(crate) fn ref_update(mtr: &mut mtr_t, r: ptr_t, space: space_id_t, page_no: 
     mtr.write_4(r.at(BTR_EXTERN_OFFSET), version);
 }
 
+/// Changes a reference in a page with a compressed form, and there too (`zblob_write_blobref`). False if the page has none.
+fn ref_change(
+    page: &mut [u8],
+    rec: usize,
+    index: &dict_index_t,
+    offsets: &Offsets,
+    n: usize,
+    log: &mut mlog_t,
+    f: impl FnOnce(&mut ref_t),
+) -> bool {
+    let Some(zip) = log.zip.clone() else { return false };
+    let o = rec + btr_rec_get_field_ref_offs(index, offsets, n);
+    let field = &mut page[o..o + BTR_EXTERN_FIELD_REF_SIZE];
+    let mut r = ref_t::parse(field);
+    f(&mut r);
+    field.copy_from_slice(&r.write());
+    page_zip_write_blob_ptr(&mut zip.lock(), page, rec, index, offsets, n, log);
+    true
+}
+
+/// Sets or takes back a flag of the reference of field `n`: `set_ownership_of_extern_field`, `ref_t::set_being_modified`
+fn set_flag_of_extern_field(
+    mtr: &mut mtr_t,
+    b: block_t,
+    rec: usize,
+    index: &dict_index_t,
+    offsets: &Offsets,
+    n: usize,
+    (flag, on): (u8, bool),
+) {
+    let (page, log) = mtr.page_mut(b);
+    let change = |r: &mut ref_t| r.flags = if on { r.flags | flag } else { r.flags & !flag };
+    if !ref_change(page, rec, index, offsets, n, log, change) {
+        let r = ptr_t::new(b, rec + btr_rec_get_field_ref_offs(index, offsets, n));
+        ref_set_flag(mtr, r, flag, on);
+    }
+}
+
+/// The value of field `n` is gone.
+pub(crate) fn ref_clear(mtr: &mut mtr_t, b: block_t, rec: usize, index: &dict_index_t, offsets: &Offsets, n: usize) {
+    let (page, log) = mtr.page_mut(b);
+    let clear = |r: &mut ref_t| (r.page_no, r.length, r.flags) = (FIL_NULL, 0, 0);
+    if !ref_change(page, rec, index, offsets, n, log, clear) {
+        let p = ptr_t::new(b, rec + btr_rec_get_field_ref_offs(index, offsets, n));
+        ref_set_page_no(mtr, p, FIL_NULL);
+        ref_set_length(mtr, p, 0);
+    }
+}
+
 fn ref_set_flag(mtr: &mut mtr_t, r: ptr_t, flag: u8, on: bool) {
     let old = mtr.read_1(r.at(BTR_EXTERN_LEN)) as u8;
     let new = if on { old | flag } else { old & !flag };
@@ -80,6 +131,9 @@ pub fn btr_cur_unmark_extern_fields(
         return;
     }
     for i in (0..index.n_total_fields().min(offsets.n_fields())).filter(|&i| offsets.nth_extern(index, i)) {
+        if ref_change(page, rec, index, offsets, i, log, |r| r.flags &= !BTR_EXTERN_OWNER_FLAG) {
+            continue;
+        }
         let o = rec + btr_rec_get_field_ref_offs(index, offsets, i) + BTR_EXTERN_LEN;
         let flags = page[o] & !BTR_EXTERN_OWNER_FLAG;
         mlog_write_1(page, o, flags as usize, log);
@@ -98,8 +152,7 @@ pub fn btr_cur_disown_inherited_fields(
 ) {
     for i in 0..index.n_total_fields().min(offsets.n_fields()) {
         if offsets.nth_extern(index, i) && update.find(i).is_none() {
-            let r = ptr_t::new(b, rec + btr_rec_get_field_ref_offs(index, offsets, i));
-            ref_set_flag(mtr, r, BTR_EXTERN_OWNER_FLAG, true);
+            set_flag_of_extern_field(mtr, b, rec, index, offsets, i, (BTR_EXTERN_OWNER_FLAG, true));
         }
     }
 }
@@ -137,7 +190,7 @@ fn first_page_alloc(mtr: &mut mtr_t, index: &dict_index_t) -> DbResult<block_t> 
     Ok(b)
 }
 
-fn set_trx_id(mtr: &mut mtr_t, p: ptr_t, id: trx_id_t) {
+pub(crate) fn set_trx_id(mtr: &mut mtr_t, p: ptr_t, id: trx_id_t) {
     mtr.write_bytes(p, &id.to_be_bytes()[2..]);
 }
 
@@ -199,6 +252,19 @@ pub(crate) struct LobContext<'a> {
 impl LobContext<'_> {
     pub fn field_ref(&self, n: usize) -> ptr_t {
         field_ref(self.pcur, self.index, self.offsets, n)
+    }
+
+    /// Changes the reference of field `n` of the record, which is in a page with a compressed form.
+    pub fn ref_change(&mut self, n: usize, f: impl FnOnce(&mut ref_t)) {
+        let (page, log) = self.mtr.page_mut(self.pcur.block());
+        let changed = ref_change(page, self.pcur.rec(), self.index, self.offsets, n, log, f);
+        debug_assert!(changed, "only compressed tables have such values");
+    }
+
+    fn set_being_modified(&mut self, n: usize, on: bool) {
+        let (b, rec) = (self.pcur.block(), self.pcur.rec());
+        let flag = (BTR_EXTERN_BEING_MODIFIED_FLAG, on);
+        set_flag_of_extern_field(self.mtr, b, rec, self.index, self.offsets, n, flag);
     }
 
     /// `check_redolog`: commits and comes back to the record, which cannot have gone: the transaction has a lock on it.
@@ -294,12 +360,16 @@ pub fn btr_store_big_rec_extern_fields(
     };
     // Who reads without a transaction must not follow the references before they are complete.
     for f in &big_rec.fields {
-        let r = ctx.field_ref(f.field_no);
-        ref_set_flag(ctx.mtr, r, BTR_EXTERN_BEING_MODIFIED_FLAG, true);
+        ctx.set_being_modified(f.field_no, true);
     }
+    let is_zip = index.table.zip_ssize() != 0;
     let r = ctx.check_redolog().and_then(|()| {
         big_rec.fields.iter().try_for_each(|f| {
-            if index.typ & DICT_SDI != 0 {
+            if is_zip && (index.typ & DICT_SDI != 0 || f.data.len() <= Z_CHUNK_SIZE) {
+                z_insert_single_stream(&mut ctx, f)
+            } else if is_zip {
+                z_insert(&mut ctx, f, undo)
+            } else if index.typ & DICT_SDI != 0 {
                 insert_noindex(&mut ctx, f)
             } else {
                 insert(&mut ctx, f, undo)
@@ -308,8 +378,7 @@ pub fn btr_store_big_rec_extern_fields(
     });
     if r != Err(dberr_t::DB_CORRUPTION) {
         for f in &big_rec.fields {
-            let r = ctx.field_ref(f.field_no);
-            ref_set_flag(ctx.mtr, r, BTR_EXTERN_BEING_MODIFIED_FLAG, false);
+            ctx.set_being_modified(f.field_no, false);
         }
     }
     r

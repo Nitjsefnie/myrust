@@ -166,8 +166,8 @@ fn random_changes_and_a_crash() {
     let srv = dir.start();
     create_space(SPACE, "./t/rtree.ibd");
     let mut mtr = mtr_t::start();
-    let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, true).unwrap();
-    let roots = (root, btr_create(&mut mtr, DICT_SPATIAL, SPACE, 12, true).unwrap());
+    let root = btr_create(&mut mtr, DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, true, None).unwrap();
+    let roots = (root, btr_create(&mut mtr, DICT_SPATIAL, SPACE, 12, true, None).unwrap());
     drop(mtr);
     let t = table(roots);
     let mut models = vec![Model::new(); 3];

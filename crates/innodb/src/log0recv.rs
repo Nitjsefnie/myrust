@@ -128,10 +128,7 @@ fn mlog_skip_index<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
 fn has_index(typ: mlog_id_t) -> bool {
     matches!(
         typ,
-        MLOG_REC_INSERT
-            | MLOG_REC_CLUST_DELETE_MARK..=MLOG_LIST_START_DELETE
-            | MLOG_ZIP_PAGE_REORGANIZE
-            | MLOG_ZIP_PAGE_COMPRESS_NO_DATA
+        MLOG_REC_INSERT | MLOG_REC_CLUST_DELETE_MARK..=MLOG_LIST_START_DELETE
     )
 }
 

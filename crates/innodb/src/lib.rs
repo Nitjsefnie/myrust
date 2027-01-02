@@ -100,3 +100,4 @@ pub mod undo;
 pub mod univ;
 pub mod ut0crc32;
 pub mod ut0mem;
+pub mod zlob0first;

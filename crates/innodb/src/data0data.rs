@@ -6,6 +6,7 @@
 
 use crate::data0type::*;
 use crate::dict0mem::*;
+use crate::page0zip::page_zip_rec_needs_ext;
 use crate::rem0rec::*;
 use crate::univ::*;
 

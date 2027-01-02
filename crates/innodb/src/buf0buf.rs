@@ -545,23 +545,32 @@ impl buf_pool_t {
     }
 }
 
-/// `buf_zip_decompress`: reads a page of a compressed table and makes the page in memory from it.
+/// Reads a page of a compressed table and makes the page in memory from it.
 fn buf_read_zip(zip: &mut page_zip_des_t, frame: &mut [u8], id: page_id_t) -> DbResult<()> {
     let mut data = aligned_buf_t::new(zip.size());
     fil_io_read(id, &mut data)?;
-    if !page_zip_verify_checksum(&data) {
+    buf_zip_decompress(zip, &data, frame, id)
+}
+
+/// `buf_zip_decompress`: makes the page from what the file has of it, which `zip` gets.
+pub(crate) fn buf_zip_decompress(
+    zip: &mut page_zip_des_t,
+    data: &[u8],
+    frame: &mut [u8],
+    id: page_id_t,
+) -> DbResult<()> {
+    if srv_force_recovery() < SRV_FORCE_IGNORE_CORRUPT
+        && (!page_zip_verify_checksum(data) || page_get_page_id(data) != id && data.iter().any(|&b| b != 0))
+    {
         return Err(dberr_t::DB_CORRUPTION);
     }
-    if page_get_page_id(&data) != id && data.iter().any(|&b| b != 0) {
-        return Err(dberr_t::DB_CORRUPTION);
-    }
-    zip.data.copy_from_slice(&data);
-    if fil_page_index_page_check(&data) {
+    zip.data.copy_from_slice(data);
+    if fil_page_index_page_check(data) {
         if !page_zip_decompress(zip, frame, true) {
             return Err(dberr_t::DB_CORRUPTION);
         }
     } else {
-        frame[..data.len()].copy_from_slice(&data);
+        frame[..data.len()].copy_from_slice(data);
         frame[data.len()..].fill(0);
     }
     Ok(())
@@ -708,5 +717,9 @@ impl Drop for buf_page_guard {
 impl PageSource for &'static buf_pool_t {
     fn with_page<R>(&self, id: page_id_t, f: impl FnOnce(&[u8]) -> R) -> DbResult<R> {
         Ok(f(self.page_get(id, RW_S_LATCH)?.data()))
+    }
+
+    fn physical_page_size(&self, space: space_id_t) -> usize {
+        fil_space_get(space).map_or(srv_page_size(), |s| s.page_size().physical)
     }
 }

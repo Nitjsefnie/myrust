@@ -273,6 +273,7 @@ impl InnobaseHton {
         info.row_type = match row_format {
             dd::EnumRowFormat::Redundant => RowType::Redundant,
             dd::EnumRowFormat::Compact => RowType::Compact,
+            dd::EnumRowFormat::Compressed => RowType::Compressed,
             _ => RowType::Dynamic,
         };
         Self::create_leaves(thd, name, share, &info, new, create)

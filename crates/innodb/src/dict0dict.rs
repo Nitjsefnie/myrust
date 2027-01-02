@@ -3,7 +3,7 @@
 //! Building tables and indexes in memory from what the data dictionary says of them.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 
 use parking_lot::{Mutex, RwLock};
@@ -15,6 +15,7 @@ use crate::dict0mem::*;
 use crate::dict0sdi::*;
 use crate::mach0data::*;
 use crate::page0page::*;
+use crate::page0zip::page_zip_empty_size;
 use crate::rem0rec::*;
 use crate::univ::*;
 
@@ -338,9 +339,17 @@ pub fn dict_index_too_big_for_tree(index: &dict_index_t) -> bool {
         return false;
     }
     let comp = index.table.is_comp();
-    let most = match srv_page_size() {
-        UNIV_PAGE_SIZE_MAX => REC_MAX_DATA_SIZE - 1,
-        size => page_get_free_space_of_empty(size, comp) / 2,
+    // `get_permissible_max_size`
+    let (most, most_ptr) = match (srv_page_size(), index.table.zip_size()) {
+        (UNIV_PAGE_SIZE_MAX, _) => (REC_MAX_DATA_SIZE - 1, REC_MAX_DATA_SIZE - 1),
+        (page_size, 1..) if index.table.zip_size() < page_size => {
+            let most = page_zip_empty_size(index.n_fields, index.table.zip_size()).saturating_sub(1);
+            (most, most / 2)
+        }
+        (page_size, _) => {
+            let most = page_get_free_space_of_empty(page_size, comp) / 2;
+            (most, most)
+        }
     };
     let mut size = if comp {
         REC_N_NEW_EXTRA_BYTES + UT_BITS_IN_BYTES(index.n_nullable)
@@ -350,7 +359,7 @@ pub fn dict_index_too_big_for_tree(index: &dict_index_t) -> bool {
     size += usize::from(index.row_versions);
     (0..index.n_fields).any(|i| {
         size += legacy_get_field_max_size(index, i);
-        size >= most || i + 1 == index.n_unique_in_tree_nonleaf() && size + REC_NODE_PTR_SIZE >= most
+        size >= most || i + 1 == index.n_unique_in_tree_nonleaf() && size + REC_NODE_PTR_SIZE >= most_ptr
     })
 }
 

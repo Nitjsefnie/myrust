@@ -632,6 +632,11 @@ impl dict_index_t {
     pub fn get_sys_col_pos(&self, typ: u32) -> Option<usize> {
         self.get_col_pos(self.table.sys_col_no(typ), false, false)
     }
+
+    /// Place of `DB_TRX_ID`, and behind it `DB_ROLL_PTR`, in a clustered index
+    pub fn trx_id_pos(&self) -> usize {
+        self.get_sys_col_pos(DATA_TRX_ID).expect("a clustered index has it")
+    }
 }
 
 /// A table with its indexes, the clustered one first.

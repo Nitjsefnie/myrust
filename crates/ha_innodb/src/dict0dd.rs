@@ -14,6 +14,7 @@ use innodb::data0type::*;
 use innodb::db0err::*;
 use innodb::dict0dict::*;
 use innodb::dict0mem::*;
+use innodb::page0zip::PAGE_ZIP_SSIZE_MAX;
 use innodb::univ::*;
 use mysys::my_decimal::{DECIMAL_MAX_PRECISION, my_decimal_length_to_precision};
 use std::sync::Arc;
@@ -128,15 +129,30 @@ pub(crate) fn dd_space_id(t: &Table) -> Option<space_id_t> {
     t.indexes.first()?.se_private_data.get("space_id")
 }
 
+/// `dict_tf_set`, without the place of the table
+pub(crate) fn dict_tf_of(t: &Table) -> u32 {
+    let dynamic = DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS;
+    match t.row_format {
+        EnumRowFormat::Redundant => 0,
+        EnumRowFormat::Compact => DICT_TF_COMPACT,
+        EnumRowFormat::Compressed => {
+            // 1 is a page of 1 KiB. Without a valid KEY_BLOCK_SIZE it is half the greatest.
+            let most = (srv_page_size().ilog2() - 9).min(PAGE_ZIP_SSIZE_MAX as u32);
+            let kbs: u32 = t.options.get("key_block_size").unwrap_or(0);
+            let ssize = match kbs.is_power_of_two() {
+                true if kbs.ilog2() < most => kbs.ilog2() + 1,
+                _ => most - 1,
+            };
+            dynamic | ssize << DICT_TF_POS_ZIP_SSIZE
+        }
+        _ => dynamic,
+    }
+}
+
 /// `dd_fill_dict_table`: the table as InnoDB works with it, from the dictionary's object with InnoDB's private data
 pub fn dd_fill_dict_table(t: &Table) -> DbResult<dict_table_t> {
     let bad = dberr_t::DB_CORRUPTION;
-    let mut flags = match t.row_format {
-        EnumRowFormat::Redundant => 0,
-        EnumRowFormat::Compact => DICT_TF_COMPACT,
-        EnumRowFormat::Compressed => return Err(dberr_t::DB_UNSUPPORTED),
-        _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
-    };
+    let mut flags = dict_tf_of(t);
     let space = dd_space_id(t).ok_or(bad)?;
     // `dd_tablespace_is_implicit`: a table that shares its tablespace names it in the dictionary.
     if t.tablespace_id.0 != dd::INVALID_OBJECT_ID {

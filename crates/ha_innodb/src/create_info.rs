@@ -35,8 +35,8 @@ pub(crate) struct create_table_info_t<'a> {
 /// What `innobase_table_flags` decides
 pub(crate) struct TableFlags {
     pub row_format: EnumRowFormat,
-    /// Its pages are compressed, by ROW_FORMAT or by COMPRESSION.
-    pub is_compressed: bool,
+    /// Its pages are compressed by COMPRESSION.
+    pub page_compression: bool,
 }
 
 /// `is_shared_tablespace`
@@ -531,13 +531,11 @@ impl<'a> create_table_info_t<'a> {
                 "InnoDB: Cannot create a COMPRESSED table when innodb_page_size > 16k. Assuming ROW_FORMAT=DYNAMIC."
                     .into(),
             );
-            zip_allowed = false;
             row_format = EnumRowFormat::Dynamic;
         }
-        let compresses = may_compress && compression_check(&info.compress) == Some(true);
         Ok(TableFlags {
             row_format,
-            is_compressed: zip && zip_allowed || compresses,
+            page_compression: may_compress && compression_check(&info.compress) == Some(true),
         })
     }
 
@@ -546,11 +544,12 @@ impl<'a> create_table_info_t<'a> {
         let row_format = match share.real_row_type {
             RowType::Redundant => EnumRowFormat::Redundant,
             RowType::Compact => EnumRowFormat::Compact,
+            RowType::Compressed => EnumRowFormat::Compressed,
             _ => EnumRowFormat::Dynamic,
         };
         TableFlags {
             row_format,
-            is_compressed: false,
+            page_compression: false,
         }
     }
 

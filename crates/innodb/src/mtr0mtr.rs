@@ -16,6 +16,7 @@ use crate::db0err::*;
 use crate::dict0mem::*;
 use crate::fil0fil::*;
 use crate::fil0types::*;
+use crate::fsp0types::page_size_t;
 use crate::log0log::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
@@ -316,6 +317,15 @@ impl mtr_t {
     #[inline]
     pub fn zip(&self, b: block_t) -> Option<zip_ref> {
         self.guard(b).zip()
+    }
+
+    /// `dict_table_page_size` of the page's tablespace
+    pub fn page_size(&self, b: block_t) -> page_size_t {
+        let mut size = page_size_t::uncompressed(srv_page_size());
+        if let Some(zip) = self.zip(b) {
+            (size.physical, size.is_compressed) = (zip.lock().size(), true);
+        }
+        size
     }
 
     /// The page to be changed, and the log to say so to

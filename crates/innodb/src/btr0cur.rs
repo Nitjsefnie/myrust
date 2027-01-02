@@ -104,7 +104,7 @@ fn btr_rec_set_deleted_flag(page: &mut [u8], rec: usize, comp: bool, val: bool, 
 /// `DB_TRX_ID` and `DB_ROLL_PTR` of the page go into its compressed form.
 fn write_sys_fields_zip(page: &[u8], rec: usize, index: &dict_index_t, offsets: &Offsets, zip: Option<&zip_ref>) {
     if let Some(zip) = zip {
-        let at = offsets.nth(index, index.get_sys_col_pos(DATA_TRX_ID)).0;
+        let at = offsets.nth(index, index.trx_id_pos()).0;
         page_zip_write_trx_id_and_roll_ptr(&mut zip.lock(), page, rec, at);
     }
 }

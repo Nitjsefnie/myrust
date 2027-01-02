@@ -59,7 +59,7 @@ fn child(name: &str, dir: &TestDir) {
     if name == "make" {
         let srv = dir.start();
         create_space(SPACE, "./t/a.ibd");
-        let root = btr_create(&mut mtr_t::start(), DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, true);
+        let root = btr_create(&mut mtr_t::start(), DICT_CLUSTERED | DICT_UNIQUE, SPACE, 11, true, None);
         assert_eq!(root, Ok(ROOT));
         return srv.shutdown().unwrap();
     }

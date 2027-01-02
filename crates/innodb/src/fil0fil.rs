@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use parking_lot::{Mutex, RwLock};
 
+use crate::buf0buf::buf_zip_decompress;
 use crate::buf0checksum::*;
 use crate::db0err::*;
 use crate::fil0types::*;
@@ -27,6 +28,7 @@ use crate::mtr0log::*;
 use crate::mtr0mtr::*;
 use crate::mtr0types::*;
 use crate::os0file::*;
+use crate::page0zip::page_zip_des_t;
 use crate::srv0srv::*;
 use crate::sync0rw::*;
 use crate::sync0types::*;
@@ -36,6 +38,8 @@ use crate::ut0mem::*;
 /// Where pages come from: a file, or the buffer pool. Calls may be nested.
 pub trait PageSource {
     fn with_page<R>(&self, id: page_id_t, f: impl FnOnce(&[u8]) -> R) -> DbResult<R>;
+    /// Bytes that a page of the tablespace has in the file
+    fn physical_page_size(&self, space: space_id_t) -> usize;
 }
 
 /// A tablespace of one file, opened for reading without a buffer pool, as `innochecksum`, `ibd2sdi` and
@@ -95,11 +99,13 @@ impl PageSource for Datafile {
         if id.space != self.space_id {
             return Err(dberr_t::DB_TABLESPACE_NOT_FOUND);
         }
-        if self.page_size.is_compressed {
-            return Err(dberr_t::DB_UNSUPPORTED);
-        }
         let mut buf = vec![0; self.page_size.physical];
         self.read_raw(id.page_no, &mut buf).map_err(|_| dberr_t::DB_IO_ERROR)?;
+        if self.page_size.is_compressed {
+            let mut page = vec![0; self.page_size.logical];
+            buf_zip_decompress(&mut page_zip_des_t::new(buf.len()), &buf, &mut page, id)?;
+            return Ok(f(&page));
+        }
         if matches!(
             fil_page_get_type(&buf),
             FIL_PAGE_COMPRESSED | FIL_PAGE_ENCRYPTED | FIL_PAGE_COMPRESSED_AND_ENCRYPTED
@@ -110,6 +116,10 @@ impl PageSource for Datafile {
             return Err(dberr_t::DB_CORRUPTION);
         }
         Ok(f(&buf))
+    }
+
+    fn physical_page_size(&self, _: space_id_t) -> usize {
+        self.page_size.physical
     }
 }
 

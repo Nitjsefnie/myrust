@@ -6,6 +6,10 @@
 //! entry has older versions of its page where a part of the value was updated. Tables with SDI still have the older
 //! format, a plain chain of pages.
 
+use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::inflate_flags::*;
+use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
+
 use crate::data0data::BTR_EXTERN_FIELD_REF_SIZE;
 use crate::db0err::*;
 use crate::fil0fil::PageSource;
@@ -13,6 +17,7 @@ use crate::fil0types::*;
 use crate::fut0lst::*;
 use crate::mach0data::*;
 use crate::univ::*;
+use crate::zlob0first::*;
 
 pub const BTR_EXTERN_SPACE_ID: usize = 0;
 pub const BTR_EXTERN_PAGE_NO: usize = 4;
@@ -135,11 +140,23 @@ pub fn lob_read<S: PageSource>(src: &S, r: &ref_t, len: usize, out: &mut Vec<u8>
     }
     let end = out.len() + len.min(r.length as usize);
     let id = |page_no| page_id_t::new(r.space_id, page_no);
+    let mut is_zip = false;
     let mut node = src.with_page(id(r.page_no), |p| match fil_page_get_type(p) {
         FIL_PAGE_TYPE_LOB_FIRST => Ok(Some(flst_get_first(p, first_page::OFFSET_INDEX_LIST))),
+        FIL_PAGE_TYPE_ZLOB_FIRST => {
+            is_zip = true;
+            Ok(Some(flst_get_first(p, z_first_page::OFFSET_INDEX_LIST)))
+        }
+        FIL_PAGE_TYPE_ZBLOB | FIL_PAGE_SDI_ZBLOB => {
+            is_zip = true;
+            Ok(None)
+        }
         FIL_PAGE_TYPE_BLOB | FIL_PAGE_SDI_BLOB => Ok(None),
         _ => Err(dberr_t::DB_CORRUPTION),
     })??;
+    if node.is_none() && is_zip {
+        return z_read_single_stream(src, r, end, out);
+    }
     if node.is_none() {
         let (mut page_no, mut offset) = (r.page_no, r.version as usize);
         while page_no != FIL_NULL && out.len() < end {
@@ -155,33 +172,34 @@ pub fn lob_read<S: PageSource>(src: &S, r: &ref_t, len: usize, out: &mut Vec<u8>
         return Ok(());
     }
     while let Some(addr) = node.filter(|a| !a.is_null() && out.len() < end) {
+        let entry = |p: &[u8], e: usize| {
+            let version = match is_zip {
+                true => z_index_entry::OFFSET_LOB_VERSION,
+                false => index_entry::OFFSET_LOB_VERSION,
+            };
+            let page_no = mach_read_from_4(p, e + index_entry::OFFSET_PAGE_NO);
+            (flst_get_next_addr(p, e), page_no, mach_read_from_4(p, e + version))
+        };
         let (next, mut page_no, mut version, mut older) = src.with_page(id(addr.page), |p| {
-            use index_entry::*;
-            let e = addr.boffset;
-            (
-                flst_get_next_addr(p, e),
-                mach_read_from_4(p, e + OFFSET_PAGE_NO),
-                mach_read_from_4(p, e + OFFSET_LOB_VERSION),
-                flst_get_first(p, e + OFFSET_VERSIONS),
-            )
+            let (next, page_no, version) = entry(p, addr.boffset);
+            let older = flst_get_first(p, addr.boffset + index_entry::OFFSET_VERSIONS);
+            (next, page_no, version, older)
         })?;
         // Without a version old enough the newest entry counts, as in lob::read().
-        let newest = page_no;
+        let newest = (page_no, addr);
+        let mut at = addr;
         while version > r.version {
             if older.is_null() {
-                page_no = newest;
+                (page_no, at) = newest;
                 break;
             }
-            (older, page_no, version) = src.with_page(id(older.page), |p| {
-                use index_entry::*;
-                let e = older.boffset;
-                let page_no = mach_read_from_4(p, e + OFFSET_PAGE_NO);
-                (
-                    flst_get_next_addr(p, e),
-                    page_no,
-                    mach_read_from_4(p, e + OFFSET_LOB_VERSION),
-                )
-            })?;
+            at = older;
+            (older, page_no, version) = src.with_page(id(at.page), |p| entry(p, at.boffset))?;
+        }
+        if is_zip {
+            z_read_chunk(src, r.space_id, at, end, out)?;
+            node = Some(next);
+            continue;
         }
         if page_no != FIL_NULL {
             src.with_page(id(page_no), |p| {
@@ -198,6 +216,93 @@ pub fn lob_read<S: PageSource>(src: &S, r: &ref_t, len: usize, out: &mut Vec<u8>
         }
         node = Some(next);
     }
+    Ok(())
+}
+
+/// Inflates `data` behind `out` up to `end`. False if the stream goes on in the next piece of data.
+fn inflate(d: &mut DecompressorOxide, data: &[u8], end: usize, out: &mut Vec<u8>) -> DbResult<bool> {
+    let begin = out.len();
+    out.resize(end, 0);
+    let flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | TINFL_FLAG_HAS_MORE_INPUT;
+    let (status, _, n) = decompress(d, data, out, begin, flags);
+    out.truncate(begin + n);
+    match status {
+        TINFLStatus::Done | TINFLStatus::HasMoreOutput => Ok(true),
+        TINFLStatus::NeedsMoreInput => Ok(false),
+        _ => Err(dberr_t::DB_CORRUPTION),
+    }
+}
+
+/// `zReader::fetch`: a value that is one zlib stream over a chain of pages
+fn z_read_single_stream<S: PageSource>(src: &S, r: &ref_t, end: usize, out: &mut Vec<u8>) -> DbResult<()> {
+    let size = src.physical_page_size(r.space_id);
+    // The stream refers to what it has given before: it gets a buffer of its own, from the beginning of the value.
+    let (mut d, mut value) = (Box::<DecompressorOxide>::default(), Vec::new());
+    let end = end - out.len();
+    // The reference of an old value can name a place in the page where a number of the next page precedes the data.
+    let (mut page_no, mut offset) = (r.page_no, r.version as usize);
+    let mut done = false;
+    while page_no != FIL_NULL && !done {
+        page_no = src.with_page(page_id_t::new(r.space_id, page_no), |p| {
+            let begin = if offset == FIL_PAGE_NEXT {
+                FIL_PAGE_DATA
+            } else {
+                offset + 4
+            };
+            let data = p.get(begin..size).ok_or(dberr_t::DB_CORRUPTION)?;
+            done = inflate(&mut d, data, end, &mut value)?;
+            Ok(mach_read_from_4(p, FIL_PAGE_NEXT))
+        })??;
+        offset = FIL_PAGE_NEXT;
+    }
+    out.extend_from_slice(&value);
+    Ok(())
+}
+
+/// `z_read_chunk`, `z_read_strm`: the chunk of an index entry
+fn z_read_chunk<S: PageSource>(
+    src: &S,
+    space: space_id_t,
+    entry: fil_addr_t,
+    end: usize,
+    out: &mut Vec<u8>,
+) -> DbResult<()> {
+    let size = src.physical_page_size(space);
+    let (mut page_no, frag_id, data_len, zdata_len) = src.with_page(page_id_t::new(space, entry.page), |p| {
+        use z_index_entry::*;
+        let e = entry.boffset;
+        (
+            mach_read_from_4(p, e + OFFSET_PAGE_NO),
+            mach_read_from_2(p, e + OFFSET_Z_FRAG_ID),
+            mach_read_from_4(p, e + OFFSET_DATA_LEN) as usize,
+            mach_read_from_4(p, e + OFFSET_ZDATA_LEN) as usize,
+        )
+    })?;
+    if data_len == 0 {
+        return Ok(());
+    }
+    let mut stream = Vec::new();
+    while page_no != FIL_NULL && stream.len() < zdata_len {
+        page_no = src.with_page(page_id_t::new(space, page_no), |p| {
+            let part = |len: usize, data: usize| p.get(data..data + mach_read_from_4(p, len) as usize);
+            let part = match fil_page_get_type(p) {
+                FIL_PAGE_TYPE_ZLOB_FRAG => FragPage::data(p, size, frag_id),
+                FIL_PAGE_TYPE_ZLOB_FIRST => part(first_page::OFFSET_DATA_LEN, z_first_page::begin_data(size)),
+                FIL_PAGE_TYPE_ZLOB_DATA => part(data_page::OFFSET_DATA_LEN, data_page::LOB_PAGE_DATA),
+                _ => None,
+            };
+            let part = part.ok_or(dberr_t::DB_CORRUPTION)?;
+            stream.extend_from_slice(&part[..part.len().min(zdata_len - stream.len())]);
+            Ok(mach_read_from_4(p, FIL_PAGE_NEXT))
+        })??;
+    }
+    let mut chunk = Vec::new();
+    let want = data_len.min(end - out.len());
+    inflate(&mut Box::default(), &stream, want, &mut chunk)?;
+    if chunk.len() != want {
+        return Err(dberr_t::DB_CORRUPTION);
+    }
+    out.extend_from_slice(&chunk);
     Ok(())
 }
 

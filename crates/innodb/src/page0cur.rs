@@ -4,11 +4,9 @@
 //! Finding, inserting and deleting records in an index page. A place in a page is the offset of a record.
 
 use std::cmp::Ordering;
-use std::sync::atomic::Ordering::Relaxed;
 
 use crate::data0data::*;
 use crate::data0type::*;
-use crate::dict0dict::*;
 use crate::dict0mem::*;
 use crate::fil0types::*;
 use crate::mach0data::*;
@@ -390,7 +388,6 @@ fn page_cur_insert_rec_zip(
     let mut lock = shared.lock();
     let zip = &mut *lock;
     let (size, is_clust) = (offsets.size(), index.is_clustered());
-    let level = page_zip_level.load(Relaxed) as u32;
     let mut current_rec = current_rec;
     let mut use_heap = false;
     let reorg_before_insert = page_has_garbage(page)
@@ -450,7 +447,7 @@ fn page_cur_insert_rec_zip(
                 }
             } else if is_clust {
                 let len = DATA_TRX_ID_LEN + DATA_ROLL_PTR_LEN;
-                let at = foffsets.nth(index, index.get_sys_col_pos(DATA_TRX_ID)).0;
+                let at = foffsets.nth(index, index.trx_id_pos()).0;
                 if len + at + foffsets.extra_size() > size {
                     page[free_rec + at..free_rec + at + len].fill(0);
                 }

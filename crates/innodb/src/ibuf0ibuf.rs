@@ -4,12 +4,14 @@
 //! (`innodb_change_buffering=none`, MySQL's default), but another server may buffer changes on the word of the bitmap.
 
 use crate::db0err::*;
+use crate::fil0fil::fil_space_get;
 use crate::fil0types::*;
 use crate::fsp0types::*;
 use crate::mtr0log::*;
 use crate::mtr0mtr::*;
 use crate::mtr0types::*;
 use crate::page0page::*;
+use crate::page0zip::*;
 use crate::sync0rw::*;
 use crate::univ::*;
 

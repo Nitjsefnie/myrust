@@ -17,6 +17,7 @@ use crate::buf0dblwr::*;
 use crate::buf0lru::*;
 use crate::db0err::*;
 use crate::fil0fil::*;
+use crate::fil0types::fil_page_index_page_check;
 use crate::fsp0types::*;
 use crate::sync0debug::*;
 use crate::sync0rw::*;

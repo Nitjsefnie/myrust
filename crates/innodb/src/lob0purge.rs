@@ -22,6 +22,7 @@ use crate::row0upd::*;
 use crate::sync0rw::*;
 use crate::trx0undo::*;
 use crate::univ::*;
+use crate::zlob0first::*;
 
 /// Why a value may go
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,7 +61,8 @@ pub fn mark_not_partially_updatable(
         let mut lob_mtr = mtr_t::start();
         lob_mtr.log.mode = mtr.log.mode;
         let b = lob_mtr.page_get(page_id_t::new(r.space_id, r.page_no), RW_X_LATCH)?;
-        if fil_page_get_type(lob_mtr.page(b)) == FIL_PAGE_TYPE_LOB_FIRST {
+        let typ = fil_page_get_type(lob_mtr.page(b));
+        if matches!(typ, FIL_PAGE_TYPE_LOB_FIRST | FIL_PAGE_TYPE_ZLOB_FIRST) {
             let p = ptr_t::new(b, 0);
             let flags = lob_mtr.read_1(p.at(OFFSET_FLAGS)) | 1;
             lob_mtr.write_1(p.at(OFFSET_FLAGS), flags);
@@ -76,9 +78,19 @@ struct Lob<'a> {
     index: &'a dict_index_t,
     id: page_id_t,
     temporary: bool,
+    /// Of a compressed table, in pages `ZLOB`
+    is_zip: bool,
 }
 
 impl Lob<'_> {
+    /// Where the first page has the list of index entries, and that of free ones
+    fn lists(&self) -> (usize, usize) {
+        match self.is_zip {
+            true => (z_first_page::OFFSET_INDEX_LIST, z_first_page::OFFSET_FREE_LIST),
+            false => (first_page::OFFSET_INDEX_LIST, first_page::OFFSET_INDEX_FREE_NODES),
+        }
+    }
+
     fn start(&self) -> DbResult<(mtr_t, ptr_t)> {
         let mut mtr = mtr_t::start_for(self.temporary);
         let b = mtr.page_get(self.id, RW_X_LATCH)?;
@@ -91,6 +103,9 @@ impl Lob<'_> {
 
     /// `index_entry_t::free_data_page`
     fn free_data_page(&self, mtr: &mut mtr_t, e: ptr_t) -> DbResult<()> {
+        if self.is_zip {
+            return z_free_data_pages(mtr, self.index, e);
+        }
         let p = e.at(index_entry::OFFSET_PAGE_NO);
         let page_no = mtr.read_4(p);
         if page_no != self.id.page_no && page_no != FIL_NULL {
@@ -104,7 +119,7 @@ impl Lob<'_> {
     /// `first_page_t::make_empty`: frees all pages but the first.
     fn make_empty(&self) -> DbResult<()> {
         let (mut mtr, first) = self.start()?;
-        let mut addr = flst_get_first(mtr.page(first.b), first_page::OFFSET_INDEX_LIST);
+        let mut addr = flst_get_first(mtr.page(first.b), self.lists().0);
         while !addr.is_null() {
             let mut e = self.node(&mut mtr, addr)?;
             self.free_data_page(&mut mtr, e)?;
@@ -122,20 +137,32 @@ impl Lob<'_> {
         }
         drop(mtr);
         let (mut mtr, first) = self.start()?;
-        flst_init(&mut mtr, first.at(first_page::OFFSET_INDEX_LIST));
-        flst_init(&mut mtr, first.at(first_page::OFFSET_INDEX_FREE_NODES));
+        flst_init(&mut mtr, first.at(self.lists().0));
+        flst_init(&mut mtr, first.at(self.lists().1));
         drop(mtr);
-        loop {
+        if !self.is_zip {
             // `free_all_index_pages`
+            return self.free_linked_pages(FIL_PAGE_NEXT);
+        }
+        loop {
             let (mut mtr, first) = self.start()?;
-            let page_no = mtr.read_4(first.at(FIL_PAGE_NEXT));
-            if page_no == FIL_NULL {
+            if mtr.read_4(first.at(FIL_PAGE_PREV)) != 0 || !free_frag_page_old(&mut mtr, self.index, first)? {
+                break;
+            }
+        }
+        // `free_all_frag_pages_new`, `free_all_frag_node_pages`, `free_all_index_pages`
+        self.free_linked_pages(FIL_PAGE_PREV)?;
+        self.free_linked_pages(z_first_page::OFFSET_FRAG_NODES_PAGE_NO)?;
+        self.free_linked_pages(z_first_page::OFFSET_INDEX_PAGE_NO)
+    }
+
+    /// Frees the pages of the list that begins at `link` in the first page.
+    fn free_linked_pages(&self, link: usize) -> DbResult<()> {
+        loop {
+            let (mut mtr, first) = self.start()?;
+            if !free_linked_page(&mut mtr, self.index, first.at(link))? {
                 return Ok(());
             }
-            let b = mtr.page_get(page_id_t::new(self.id.space, page_no), RW_X_LATCH)?;
-            let next = mtr.read_4(ptr_t::new(b, FIL_PAGE_NEXT));
-            mtr.write_4(first.at(FIL_PAGE_NEXT), next);
-            btr_page_free_low(&mut mtr, self.index, b, 0)?;
         }
     }
 
@@ -144,6 +171,11 @@ impl Lob<'_> {
         use index_entry::*;
         let next = flst_get_next_addr(mtr.page(e.b), e.o);
         flst_remove(mtr, base, e)?;
+        if self.is_zip {
+            z_index_entry_purge(mtr, self.index, first, e)?;
+            flst_add_first(mtr, first.at(self.lists().1), e)?;
+            return Ok(next);
+        }
         self.free_data_page(mtr, e)?;
         for o in [OFFSET_PREV, OFFSET_NEXT] {
             flst_write_addr(mtr, e.at(o), FIL_ADDR_NULL);
@@ -154,7 +186,7 @@ impl Lob<'_> {
         mtr.write_bytes(e.at(OFFSET_TRXID_MODIFIER), &[0; 6]);
         mtr.write_4(e.at(OFFSET_TRX_UNDO_NO), 0);
         mtr.write_4(e.at(OFFSET_DATA_LEN), 0);
-        flst_add_first(mtr, first.at(first_page::OFFSET_INDEX_FREE_NODES), e)?;
+        flst_add_first(mtr, first.at(self.lists().1), e)?;
         Ok(next)
     }
 
@@ -162,7 +194,7 @@ impl Lob<'_> {
     fn rollback(&self, why: &lob_purge_t) -> DbResult<bool> {
         use index_entry::*;
         let (mut mtr, mut first) = self.start()?;
-        let mut addr = flst_get_first(mtr.page(first.b), first_page::OFFSET_INDEX_LIST);
+        let mut addr = flst_get_first(mtr.page(first.b), self.lists().0);
         while !addr.is_null() {
             let e = self.node(&mut mtr, addr)?;
             let page = mtr.page(e.b);
@@ -172,7 +204,7 @@ impl Lob<'_> {
                 addr = flst_get_next_addr(page, e.o);
             } else {
                 // `make_old_version_current`: the next older version comes back.
-                let (versions, base) = (e.at(OFFSET_VERSIONS), first.at(first_page::OFFSET_INDEX_LIST));
+                let (versions, base) = (e.at(OFFSET_VERSIONS), first.at(self.lists().0));
                 if mtr.read_4(versions) > 0 {
                     let old = flst_get_first(mtr.page(versions.b), versions.o);
                     let old = self.node(&mut mtr, old)?;
@@ -187,14 +219,14 @@ impl Lob<'_> {
             drop(mtr);
             (mtr, first) = self.start()?;
         }
-        Ok(mtr.read_4(first.at(first_page::OFFSET_INDEX_LIST)) == 0)
+        Ok(mtr.read_4(first.at(self.lists().0)) == 0)
     }
 
     /// Frees the versions of pages that the purged change left behind.
     fn purge_versions(&self, why: &lob_purge_t) -> DbResult<()> {
         use index_entry::*;
         let (mut mtr, mut first) = self.start()?;
-        let mut addr = flst_get_first(mtr.page(first.b), first_page::OFFSET_INDEX_LIST);
+        let mut addr = flst_get_first(mtr.page(first.b), self.lists().0);
         while !addr.is_null() {
             let e = self.node(&mut mtr, addr)?;
             let versions = e.at(OFFSET_VERSIONS);
@@ -235,18 +267,21 @@ pub fn lob_purge(
     let id = page_id_t::new(r.space_id, r.page_no);
     let b = mtr.page_get(id, RW_X_LATCH)?;
     let page_type = fil_page_get_type(mtr.page(b));
-    if matches!(page_type, FIL_PAGE_TYPE_BLOB | FIL_PAGE_SDI_BLOB) {
-        // `Deleter::destroy`: a plain chain. Only dictionary information has it, and is short.
+    let next_page_no = match page_type {
+        FIL_PAGE_TYPE_BLOB | FIL_PAGE_SDI_BLOB => Some(FIL_PAGE_DATA + LOB_HDR_NEXT_PAGE_NO),
+        FIL_PAGE_TYPE_ZBLOB | FIL_PAGE_TYPE_ZBLOB2 | FIL_PAGE_SDI_ZBLOB => Some(FIL_PAGE_NEXT),
+        FIL_PAGE_TYPE_LOB_FIRST | FIL_PAGE_TYPE_ZLOB_FIRST => None,
+        _ => return Err(dberr_t::DB_CORRUPTION),
+    };
+    if let Some(at) = next_page_no {
+        // `Deleter::destroy`: a plain chain, of dictionary information or of at most 128 KiB.
         let mut page_no = r.page_no;
         while page_no != FIL_NULL {
             let b = mtr.page_get(page_id_t::new(r.space_id, page_no), RW_X_LATCH)?;
-            page_no = mtr.read_4(ptr_t::new(b, FIL_PAGE_DATA + LOB_HDR_NEXT_PAGE_NO));
+            page_no = mtr.read_4(ptr_t::new(b, at));
             blocks.push(b);
         }
         return Ok(true);
-    }
-    if page_type != FIL_PAGE_TYPE_LOB_FIRST {
-        return Err(dberr_t::DB_UNSUPPORTED);
     }
     let page = mtr.page(b);
     let last = (
@@ -260,6 +295,7 @@ pub fn lob_purge(
         index,
         id,
         temporary: index.table.is_temporary(),
+        is_zip: page_type == FIL_PAGE_TYPE_ZLOB_FIRST,
     };
     let all = if why.rollback {
         lob.rollback(why)? || why.rec_type == TRX_UNDO_INSERT_REC
@@ -293,11 +329,29 @@ pub fn free_externally_stored_fields(
 ) -> DbResult<()> {
     let mut blocks = Vec::new();
     for i in (0..index.n_total_fields().min(offsets.n_fields())).filter(|&i| offsets.nth_extern(index, i)) {
-        purge_field(mtr, index, field_ref(pcur, index, offsets, i), why, &mut blocks)?;
+        purge_rec_field(mtr, index, pcur, offsets, i, why, &mut blocks)?;
     }
     free_lob_blocks(mtr, index, blocks)
 }
 
+/// The value of field `n` of the cursor's record
+fn purge_rec_field(
+    mtr: &mut mtr_t,
+    index: &dict_index_t,
+    pcur: &btr_pcur_t,
+    offsets: &Offsets,
+    n: usize,
+    why: &lob_purge_t,
+    blocks: &mut Vec<block_t>,
+) -> DbResult<()> {
+    let r = ref_get(mtr, field_ref(pcur, index, offsets, n));
+    if lob_purge(mtr, index, &r, why, blocks)? {
+        ref_clear(mtr, pcur.block(), pcur.rec(), index, offsets, n);
+    }
+    Ok(())
+}
+
+/// The value whose reference an undo record has at `p`
 pub(crate) fn purge_field(
     mtr: &mut mtr_t,
     index: &dict_index_t,
@@ -336,13 +390,7 @@ pub fn free_updated_extern_fields(
     for f in &update.fields {
         let kept = big_rec.is_some_and(|b| b.fields.iter().any(|x| x.field_no == f.field_no));
         if offsets.nth_extern(index, f.field_no) && !kept {
-            purge_field(
-                mtr,
-                index,
-                field_ref(pcur, index, offsets, f.field_no),
-                &why,
-                &mut blocks,
-            )?;
+            purge_rec_field(mtr, index, pcur, offsets, f.field_no, &why, &mut blocks)?;
         }
     }
     free_lob_blocks(mtr, index, blocks)

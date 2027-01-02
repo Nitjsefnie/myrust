@@ -122,7 +122,7 @@ fn innobase_support_instant(info: &AlterInplaceInfo, table: &dict_table_t) -> In
     let adds = flags & ADD_STORED_BASE_COLUMN != 0 && flags & DROP_VIRTUAL_COLUMN == 0;
     let drops = flags & DROP_STORED_COLUMN != 0 && check_v_col_in_order(info);
     // `support_instant_add_drop`
-    let may = !table.is_temporary() && table.space != DICT_SPACE_ID;
+    let may = table.zip_ssize() == 0 && !table.is_temporary() && table.space != DICT_SPACE_ID;
     if (adds || drops) && may {
         return InstantType::AddDropColumn;
     }
@@ -540,19 +540,30 @@ fn add_indexes(
     let failed = |e| (e, None);
     let trx_id = ddl::new_trx_id().map_err(failed)?;
     for &i in &added {
-        let id = dict_hdr_get_new_index_id().map_err(failed)?;
+        let p = &mut new.indexes[i].se_private_data;
+        p.set("id", dict_hdr_get_new_index_id().map_err(failed)?);
+        p.set("space_id", table.space);
+        p.set("table_id", table.id);
+        p.set("root", FIL_NULL);
+        p.set("trx_id", trx_id);
+    }
+    // See `InnobaseHton::create_trees`.
+    let def = match table.zip_ssize() {
+        0 => None,
+        _ => Some(dd_fill_dict_table(new).map_err(failed)?),
+    };
+    for &i in &added {
+        let id = new.indexes[i].se_private_data.get("id");
+        let id = id.ok_or(failed(dberr_t::DB_CORRUPTION))?;
         let typ = match new.indexes[i].type_ {
             EnumIndexType::Spatial => DICT_SPATIAL,
             _ => 0,
         };
-        let root = dict_create_index_tree(table.space, typ, id, table.is_comp()).map_err(failed)?;
+        let index = def.as_ref().and_then(|def| def.indexes.iter().find(|i| i.id == id));
+        let root = dict_create_index_tree_for(table.space, typ, id, table.is_comp(), index.map(|i| &**i));
+        let root = root.map_err(failed)?;
         ddl::write_free_tree_log(thd, table.space, root, id).map_err(failed)?;
-        let p = &mut new.indexes[i].se_private_data;
-        p.set("id", id);
-        p.set("space_id", table.space);
-        p.set("table_id", table.id);
-        p.set("root", root);
-        p.set("trx_id", trx_id);
+        new.indexes[i].se_private_data.set("root", root);
     }
     let def = dd_fill_dict_table(new).map_err(failed)?;
     let shared = thd.shared.clone();
@@ -598,7 +609,7 @@ pub fn prepare_inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, new: 
         }
         let made = options.innobase_table_flags(new, &info.new_share);
         let made = made.map_err(|_| HaError::GENERIC)?;
-        if info.rebuilds && made.is_compressed {
+        if info.rebuilds && made.page_compression {
             return Err(HaError::UNSUPPORTED);
         }
     }

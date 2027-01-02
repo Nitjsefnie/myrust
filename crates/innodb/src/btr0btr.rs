@@ -4,6 +4,7 @@
 //! The B-tree's shape: making it, splitting, joining and reorganizing its pages.
 
 use std::cmp::Ordering;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::btr0cur::*;
 use crate::data0data::*;

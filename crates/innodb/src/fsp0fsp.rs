@@ -96,8 +96,8 @@ pub const fn fseg_inode_size(page_size: usize) -> usize {
 }
 
 /// `FSP_SEG_INODES_PER_PAGE`
-pub const fn fsp_seg_inodes_per_page(page_size: usize) -> usize {
-    (page_size - FSEG_ARR_OFFSET - 10) / fseg_inode_size(page_size)
+pub const fn fsp_seg_inodes_per_page(page_size: page_size_t) -> usize {
+    (page_size.physical - FSEG_ARR_OFFSET - 10) / fseg_inode_size(page_size.logical)
 }
 
 pub const fn xdes_size(page_size: usize) -> usize {
@@ -215,6 +215,9 @@ pub fn fsp_init_file_page(page: &mut [u8], id: page_id_t, log: &mut mlog_t) {
     mach_write_to_4(page, FIL_PAGE_OFFSET, id.page_no);
     mach_write_to_4(page, FIL_PAGE_SPACE_ID, id.space);
     mach_write_to_8(page, FIL_PAGE_LSN, 0);
+    if let Some(zip) = &log.zip {
+        zip.lock().init(page);
+    }
     mlog_open(log, page, MLOG_INIT_FILE_PAGE2);
 }
 
@@ -403,9 +406,14 @@ fn adjust_undo_extend(space: &fil_space_t) {
     *last = Some(std::time::Instant::now());
 }
 
+/// `fsp_get_extent_size_in_pages`: as many as have the bytes of an extent of uncompressed pages
+fn fsp_get_extent_size_in_pages(page_size: page_size_t) -> page_no_t {
+    fsp_extent_size(page_size.logical) * (page_size.logical / page_size.physical) as page_no_t
+}
+
 /// `fsp_get_pages_to_extend_ibd`
 pub fn fsp_get_pages_to_extend_ibd(page_size: page_size_t, size: page_no_t) -> page_no_t {
-    let extent = fsp_extent_size(page_size.logical);
+    let extent = fsp_get_extent_size_in_pages(page_size);
     if size < (32 * extent).min(page_size.physical as page_no_t) {
         extent
     } else {
@@ -425,7 +433,7 @@ fn fsp_try_extend_data_file(mtr: &mut mtr_t, space: &fil_space_t, header: ptr_t)
         let mut n = if auto > 0 {
             auto - size % auto
         } else {
-            let extent = fsp_extent_size(page_size.logical);
+            let extent = fsp_get_extent_size_in_pages(page_size);
             if size < extent {
                 if !fsp_try_extend_data_file_with_pages(mtr, space, extent - 1, header) {
                     return false;
@@ -634,7 +642,7 @@ type fseg_inode_t = ptr_t;
 /// use, or is not
 fn fsp_seg_inode_page_find(mtr: &mtr_t, b: block_t, from: usize, used: bool) -> Option<fseg_inode_t> {
     let size = srv_page_size();
-    (from..fsp_seg_inodes_per_page(size))
+    (from..fsp_seg_inodes_per_page(mtr.page_size(b)))
         .map(|i| ptr_t::new(b, FSEG_ARR_OFFSET + fseg_inode_size(size) * i))
         .find(|i| (mtr.read_8(i.at(FSEG_ID)) != 0) == used)
 }
@@ -650,7 +658,7 @@ fn fsp_alloc_seg_inode(mtr: &mut mtr_t, space: &fil_space_t, header: ptr_t) -> D
         mtr.dbg_add_level(b, SYNC_FSP_PAGE);
         let page = ptr_t::new(b, 0);
         mtr.write_2(page.at(FIL_PAGE_TYPE), FIL_PAGE_INODE as usize);
-        for i in 0..fsp_seg_inodes_per_page(size) {
+        for i in 0..fsp_seg_inodes_per_page(space.page_size()) {
             mtr.write_8(page.at(FSEG_ARR_OFFSET + fseg_inode_size(size) * i + FSEG_ID), 0);
         }
         flst_add_last(mtr, header.at(FSP_SEG_INODES_FREE), page.at(FSEG_INODE_PAGE_NODE))?;
@@ -822,11 +830,9 @@ fn fseg_fill_free_list(mtr: &mut mtr_t, inode: fseg_inode_t, space: &fil_space_t
 
 /// Whether the extent has a descriptor page and is otherwise empty: a segment may have it.
 fn xdes_is_leasable(mtr: &mtr_t, descr: xdes_t) -> bool {
+    let per_page = mtr.page_size(descr.b).physical as page_no_t;
     let bit = |i| xdes_bit(mtr, descr, XDES_FREE_BIT, i);
-    xdes_get_offset(mtr, descr).is_multiple_of(srv_page_size() as page_no_t)
-        && !bit(0)
-        && !bit(1)
-        && (2..extent_size()).all(bit)
+    xdes_get_offset(mtr, descr).is_multiple_of(per_page) && !bit(0) && !bit(1) && (2..extent_size()).all(bit)
 }
 
 /// Lends the segment an extent for fragments of which only the descriptor page and the bitmap page are used.

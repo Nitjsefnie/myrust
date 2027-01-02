@@ -28,11 +28,9 @@ use crate::data0type::*;
 use crate::dict0dict::*;
 use crate::dict0mem::*;
 use crate::fil0types::*;
-use crate::lob0lob::*;
 use crate::mach0data::*;
 use crate::mtr0log::*;
 use crate::mtr0types::*;
-use crate::page0cur::*;
 use crate::page0page::*;
 use crate::rem0rec::*;
 use crate::univ::*;
@@ -111,6 +109,14 @@ impl page_zip_des_t {
         page_zip_des_t {
             data: vec![0; zip_size],
             ..Default::default()
+        }
+    }
+
+    /// Of `fsp_init_file_page_low`: a page without contents
+    pub fn init(&mut self, page: &[u8]) {
+        *self = Self::new(self.size());
+        for at in [FIL_PAGE_OFFSET, FIL_PAGE_SPACE_ID] {
+            self.data[at..at + 4].copy_from_slice(&page[at..at + 4]);
         }
     }
 
@@ -380,7 +386,7 @@ fn page_zip_compress_low(zip: &mut page_zip_des_t, page: &[u8], index: &dict_ind
     assert!(page_is_comp(page) && fil_page_index_page_check(page));
     let (size, is_leaf) = (zip.size(), page_is_leaf(page));
     let n_dense = page_dir_get_n_heap(page) - PAGE_HEAP_NO_USER_LOW;
-    let trx_id_col = (is_leaf && index.is_clustered()).then(|| index.get_sys_col_pos(DATA_TRX_ID));
+    let trx_id_col = (is_leaf && index.is_clustered()).then(|| index.trx_id_pos());
     let (n_fields, stored_size) = match (is_leaf, trx_id_col) {
         (false, _) => (index.n_unique_in_tree_nonleaf(), REC_NODE_PTR_SIZE),
         (true, Some(_)) => (index.n_fields, TRX_ROLL_LEN),
@@ -935,7 +941,7 @@ pub fn page_zip_write_rec(
         zip.data[to..to + REC_NODE_PTR_SIZE].copy_from_slice(&page[start..end]);
         start = end;
     } else if index.is_clustered() {
-        let trx_id_col = index.get_sys_col_pos(DATA_TRX_ID);
+        let trx_id_col = index.trx_id_pos();
         let mut externs = zip.dir_start() - zip.n_dense() * TRX_ROLL_LEN;
         if offsets.any_extern() {
             let n_ext = offsets.n_extern();
@@ -1132,7 +1138,7 @@ fn page_zip_clear_rec(zip: &mut page_zip_des_t, page: &mut [u8], rec: usize, ind
         let at = zip.stored_at(heap_no, REC_NODE_PTR_SIZE);
         zip.data[at..at + REC_NODE_PTR_SIZE].fill(0);
     } else if index.is_clustered() {
-        let at = rec + offsets.nth(index, index.get_sys_col_pos(DATA_TRX_ID)).0;
+        let at = rec + offsets.nth(index, index.trx_id_pos()).0;
         page[at..at + TRX_ROLL_LEN].fill(0);
         let at = zip.stored_at(heap_no, TRX_ROLL_LEN);
         zip.data[at..at + TRX_ROLL_LEN].fill(0);
