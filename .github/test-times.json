@@ -34,7 +34,8 @@
         2.15
       ],
       "crates/ha_innodb/Cargo.toml": [
-        0.83
+        0.83,
+        1.98
       ],
       "crates/handler/Cargo.toml": [
         0.05,
