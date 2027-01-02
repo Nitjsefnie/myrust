@@ -3366,3 +3366,13 @@
 1: EXPLAIN FORMAT=TREE SELECT note FROM lim_p WHERE qty > 5 ORDER BY qty DESC LIMIT 2	('-> Limit: 2 row(s)  (cost=101 rows=2)\n    -> Index range scan on lim_p using qty over (5 < qty) (reverse), with index condition: (lim_p.qty > 5)  (cost=101 rows=880)\n')
 1: SET optimizer_switch = 'default'	OK 0 0 0 ''
 1: DROP TABLE lim_p, lim_d	OK 0 0 0 ''
+== DISTINCT over an expression of an aggregate, which is a column of the second temporary table
+1: CREATE TABLE dis (a INT NOT NULL, b INT NOT NULL, t TIME)	OK 0 0 0 ''
+1: INSERT INTO dis VALUES (1,1,'00:06:15'),(1,2,'00:06:15'),(1,2,'00:30:15'),(1,3,'00:06:15'),(1,3,'00:30:15'),(2,3,'00:30:15')	OK 6 0 0 'Records: 6  Duplicates: 0  Warnings: 0'
+1: SELECT DISTINCT a, SEC_TO_TIME(SUM(TIME_TO_SEC(t))) FROM dis GROUP BY a, b	('1','00:06:15')('1','00:36:30')('2','00:30:15')
+1: SELECT DISTINCT SUM(b) + 1, a FROM dis GROUP BY a, b	('2','1')('5','1')('7','1')('4','2')
+1: PREPARE s FROM 'SELECT DISTINCT a, CONCAT(SUM(b)) c FROM dis GROUP BY a, b HAVING c > 1 ORDER BY 2 DESC'	OK 0 0 0 'Statement prepared'
+1: EXECUTE s	('1','6')('1','4')('2','3')
+1: EXECUTE s	('1','6')('1','4')('2','3')
+1: SELECT DISTINCT a, CONCAT(SUM(b)) FROM dis GROUP BY a, b WITH ROLLUP	('1','1')('1','4')('1','6')('1','11')('2','3')(NULL,'14')
+1: DROP TABLE dis	OK 0 0 0 ''

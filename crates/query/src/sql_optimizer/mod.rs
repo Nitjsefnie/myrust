@@ -416,7 +416,7 @@ impl Optimizer<'_, '_> {
             ..Default::default()
         };
         let fields = self.j.fields.clone();
-        self.count_field_types(&mut param, &fields, false);
+        self.count_field_types(&mut param, &fields, false, false);
         param.allow_group_via_temp_table &= !self.j.rollup;
         self.j.tmp_table_param = param;
         if !self.r.lex[self.block].windows.is_empty() {
@@ -482,7 +482,7 @@ impl Optimizer<'_, '_> {
             // There are more fields now.
             let fields = self.j.fields.clone();
             let mut param = std::mem::take(&mut self.j.tmp_table_param);
-            self.count_field_types(&mut param, &fields, false);
+            self.count_field_types(&mut param, &fields, false, false);
             self.j.tmp_table_param = param;
         }
         self.make_join_plan()?;

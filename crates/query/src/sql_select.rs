@@ -91,7 +91,13 @@ fn is_plain_sum(kind: &ItemKind) -> bool {
 
 impl Optimizer<'_, '_> {
     /// `count_field_types`
-    pub(crate) fn count_field_types(&self, param: &mut TempTableParam, fields: &[ItemId], save_sum_fields: bool) {
+    pub(crate) fn count_field_types(
+        &mut self,
+        param: &mut TempTableParam,
+        fields: &[ItemId],
+        reset_with_sum_func: bool,
+        save_sum_fields: bool,
+    ) {
         param.sum_func_count = 0;
         param.outer_sum_func_count = 0;
         param.hidden_field_count = 0;
@@ -111,6 +117,8 @@ impl Optimizer<'_, '_> {
                     }
                 }
                 ItemKind::Sum(_) => {}
+                // `reset_aggregation`: the aggregates are columns by now, so that their expression can be one too.
+                _ if reset_with_sum_func => self.r.items[field].base.accum_properties &= !PROP_AGGREGATION,
                 _ => param.outer_sum_func_count += usize::from(base.has(PROP_AGGREGATION)),
             }
         }
@@ -750,7 +758,8 @@ impl Optimizer<'_, '_> {
             if regroup || self.j.select_distinct && (outer_sums || self.j.rollup) {
                 self.calc_group_buffer();
                 let mut param = std::mem::take(&mut self.j.tmp_table_param);
-                self.count_field_types(&mut param, &curr_fields, false);
+                let distinct_only = self.j.select_distinct && self.j.group_list.is_empty();
+                self.count_field_types(&mut param, &curr_fields, distinct_only, false);
                 param.hidden_field_count = hidden(self, &curr_fields);
                 self.j.tmp_table_param = param;
                 self.j.streaming_aggregation = false;
@@ -800,7 +809,7 @@ impl Optimizer<'_, '_> {
             }
             self.calc_group_buffer();
             let mut param = std::mem::take(&mut self.j.tmp_table_param);
-            self.count_field_types(&mut param, &curr_fields, false);
+            self.count_field_types(&mut param, &curr_fields, false, false);
             self.j.tmp_table_param = param;
         }
         if (self.j.grouped || self.j.implicit_grouping) && !windowing_steps {
