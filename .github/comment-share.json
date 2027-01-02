@@ -139,6 +139,10 @@
     526,
     943
   ],
+  "crates/query/src/sql_lex.rs": [
+    8590,
+    28565
+  ],
   "crates/session/src/keycaches.rs": [
     429,
     1002
