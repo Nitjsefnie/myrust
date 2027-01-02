@@ -17,6 +17,9 @@
       "crates/client/Cargo.toml": [
         0.11
       ],
+      "crates/components/Cargo.toml": [
+        0.21
+      ],
       "crates/csv/Cargo.toml": [
         0.44
       ],
@@ -82,7 +85,6 @@
         1.11
       ],
       "crates/mysqld/Cargo.toml": [
-        54.02,
         56.03,
         56.2,
         57.02,
@@ -91,7 +93,8 @@
         71.53,
         84.36,
         70.81,
-        78.61
+        78.61,
+        99.59
       ],
       "crates/mysys/Cargo.toml": [
         0.09
