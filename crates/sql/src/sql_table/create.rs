@@ -21,6 +21,7 @@ use crate::sql_partition::store_partitioning;
 use crate::statement_log;
 use crate::table::{TableName, same_ident, table_name};
 use crate::table_generators::{open_generators, set_base_columns};
+use crate::transaction;
 use crate::value_generator::{Source, StatementItems};
 use dd::dd_table::{self, CreateTable, ForeignKeySpec, GENERATED_INVISIBLE_PK_NAME};
 use dd::utils::my_time_t_to_ull_datetime;
@@ -95,6 +96,18 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt, params:
         fix_parser_data(thd, &mut info)?;
         create_info.part_info = Some(Box::new(info));
     }
+    let refused = match () {
+        () if !create_info.transactional_ddl => None,
+        () if elements.opt_query_expression.is_some() => Some("with CREATE TABLE ... AS SELECT statement."),
+        () if create_info.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL == 0 => {
+            Some("with engine that does not support atomic DDL.")
+        }
+        () if create_info.is_temporary() => Some("to create temporary tables."),
+        () => None,
+    };
+    if let Some(what) = refused {
+        return Err(thd.my_error(ER_NOT_ALLOWED_WITH_START_TRANSACTION, &[what.into()]));
+    }
     if let Some(query) = elements.opt_query_expression {
         let create = CreateSelect {
             name: &name,
@@ -118,6 +131,16 @@ pub fn create_table(thd: &mut Thd, text: &[u8], stmt: PtCreateTableStmt, params:
         true => Ok(()),
         false => update_referencing_views_metadata(thd, &name, None, Change::Update),
     });
+    if create_info.transactional_ddl {
+        match &created {
+            Ok(()) => {
+                transaction::begin_transactional_ddl(thd, name);
+                thd.my_ok(0, 0, b"");
+            }
+            Err(_) => drop(transaction::trans_rollback(thd)),
+        }
+        return created;
+    }
     end_statement(thd, created)
 }
 
@@ -778,6 +801,7 @@ pub(super) fn create_temporary_table(
     let share = Arc::new(set_base_columns(thd, share)?);
     let mut open = handler::Table::open(thd, share.clone(), HA_OPEN_TMP_TABLE)?;
     open_generators(thd, &mut open)?;
+    thd.thread_specific_used = true;
     Ok(TemporaryTable {
         share,
         tmp_table_def: def,

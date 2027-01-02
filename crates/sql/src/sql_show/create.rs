@@ -582,7 +582,8 @@ pub fn store_create_info(thd: &mut Thd, table: &mut Table, for_log: Option<&Crea
         }
     }
     out.text("\n)");
-    if for_log.is_some_and(|i| i.select_field_count > 0 && i.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL != 0) {
+    let of_select = |i: &CreateInfo| i.select_field_count > 0 && i.hton().flags() & HTON_SUPPORTS_ATOMIC_DDL != 0;
+    if for_log.is_some_and(|i| of_select(i) || i.transactional_ddl) {
         out.text(" START TRANSACTION");
     }
     if thd.variables.sql_mode & MODE_ANSI == 0 {

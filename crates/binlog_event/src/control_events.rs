@@ -122,6 +122,7 @@ const LOGICAL_TIMESTAMP_TYPECODE: u8 = 2;
 /// `FLAG_MAY_HAVE_SBR`
 const FLAG_MAY_HAVE_SBR: u8 = 1;
 pub const UNDEFINED_SERVER_VERSION: u32 = 999_999;
+pub const UNDEFINED_COMMIT_TIMESTAMP: u64 = 1 << 55;
 
 /// `Gtid_event`: before every transaction. Without a GTID it is an anonymous one.
 #[derive(Clone, Debug, PartialEq, Eq)]

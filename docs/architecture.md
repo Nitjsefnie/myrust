@@ -175,6 +175,11 @@ Events are written in MySQL's format through one `Log_event` type for writing an
 commit from the first engine with transactions on, so that adding it does not reorder anything: engines commit through the
 same two phases as in `MYSQL_BIN_LOG::ordered_commit`.
 
+Replication stands in crate `replication`, above `sql`, which reaches it only through the trait `sql::rpl_replica::Replication`, because the applier runs
+statements itself. `client` is the connection to the source. One thread receives and one applies, in the order of the log, whatever
+`replica_parallel_workers` says; what the applier tells of itself it tells as worker 1. Its position commits with the transaction it applies. `BINLOG` takes the same way
+as the applier, in the session of the client.
+
 ## Dependencies
 
 A crate from outside needs a reason that a port or the standard library cannot meet: cryptography (`sha2`, `rsa`, `aes`, TLS through

@@ -290,6 +290,9 @@ impl Prepare<'_> {
     ) -> Result<Vec<ForeignKeySpec>, Reported> {
         let supported = self.create_info.hton().flags() & HTON_SUPPORTS_FOREIGN_KEYS != 0;
         let mut all = existing;
+        if self.create_info.transactional_ddl && self.alter_info.key_list.iter().any(KeySpec::is_foreign) {
+            return Err(thd.my_error(ER_FOREIGN_KEY_WITH_ATOMIC_CREATE_SELECT, &[]));
+        }
         if let Some(altered) = altered {
             for fk in &mut all {
                 self.prepare_preexisting_foreign_key(thd, fk, keys, altered)?;

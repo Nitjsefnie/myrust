@@ -62,7 +62,18 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
     match statement {
         Statement::Kill { only_kill_query, value } => kill(command, only_kill_query, value),
         Statement::Shutdown => shutdown(command.thd),
-        Statement::Flush { type_, tables, .. } => flush(command.thd, type_, &tables, None),
+        Statement::Flush {
+            type_,
+            tables,
+            opt_channel_name,
+            ..
+        } => {
+            if type_ & REFRESH_RELAY_LOG != 0 {
+                crate::rpl_replica::replication(command.thd)?
+                    .flush_relay_logs(command.thd, opt_channel_name.as_deref())?;
+            }
+            flush(command.thd, type_, &tables, None)
+        }
         Statement::ResetPersist { if_exists, name } => {
             let name = name.map(|n| String::from_utf8_lossy(&n).into_owned());
             session::persisted_variable::reset_persisted_variables(command.thd, name.as_deref(), if_exists)?;
@@ -73,7 +84,7 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
             type_,
             opt_channel_name,
             next_binlog_file_nr,
-            ..
+            replica_all,
         } => {
             // RESET BINARY LOGS AND GTIDS holds the global read lock, which is asked for like that of FLUSH TABLES.
             let locks = match type_ & REFRESH_SOURCE {
@@ -81,10 +92,12 @@ pub fn execute(command: Command, statement: Statement) -> Result<(), Reported> {
                 _ => REFRESH_TABLES | REFRESH_READ_LOCK,
             };
             crate::auth::precheck::check_reload(command.thd, type_ | locks)?;
-            // `reset_slave_cmd`: no channel but the one without a name is there, and it has no source yet.
-            if let Some(name) = opt_channel_name.filter(|name| !name.is_empty()) {
-                let args = [(&name[..]).into()];
-                return Err(command.thd.my_error(ER_REPLICA_CHANNEL_DOES_NOT_EXIST, &args));
+            if type_ & REFRESH_REPLICA != 0 {
+                crate::rpl_replica::replication(command.thd)?.reset_replica(
+                    command.thd,
+                    opt_channel_name.as_deref(),
+                    replica_all,
+                )?;
             }
             flush(command.thd, type_, &[], next_binlog_file_nr)
         }

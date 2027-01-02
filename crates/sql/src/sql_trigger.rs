@@ -444,6 +444,16 @@ fn number_triggers(list: &mut [Trigger]) {
     }
 }
 
+/// The database and the table of a trigger, if it is there
+pub(crate) fn table_of_trigger(thd: &mut Thd, name: &SpName) -> Result<Option<(String, String)>, Reported> {
+    let db = database_of(thd, name)?;
+    let Some(schema) = DictionaryClient::acquire_schema(thd, &db)? else {
+        return Ok(None);
+    };
+    let table = DictionaryClient::get_table_name_by_trigger_name(thd, schema.id, &text(&name.name))?;
+    Ok(table.map(|table| (db, table)))
+}
+
 /// `get_table_for_trigger`. `None`: there is no such trigger, which IF EXISTS allows.
 fn table_for_trigger(thd: &mut Thd, db: &str, name: &str, if_exists: bool) -> Result<Option<String>, Reported> {
     let (code, of) = match DictionaryClient::acquire_schema(thd, db)? {

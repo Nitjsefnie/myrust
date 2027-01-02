@@ -29,7 +29,7 @@ pub fn check_readonly(thd: &mut Thd) -> Result<(), Reported> {
 
 /// `check_schema_readonly`.
 pub fn check_schema_readonly(thd: &mut Thd, schema_name: &str) -> Result<(), Reported> {
-    if thd.is_bootstrap_system_thread() {
+    if thd.is_bootstrap_system_thread() || thd.skip_readonly_check {
         return Ok(());
     }
     match DictionaryClient::acquire_schema(thd, schema_name)? {

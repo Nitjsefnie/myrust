@@ -279,7 +279,10 @@ fn definer(thd: &Thd, given: Option<&LexUser>) -> (String, String) {
         Some(LexUser {
             user: Some(user), host, ..
         }) => (text(user), host.as_ref().map_or_else(|| "%".into(), |host| text(host))),
-        _ => (text(&thd.security_ctx.priv_user), text(&thd.security_ctx.priv_host)),
+        _ => {
+            let (user, host) = thd.default_definer();
+            (text(user), text(host))
+        }
     }
 }
 

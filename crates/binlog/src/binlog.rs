@@ -244,6 +244,12 @@ impl LogFile {
         self.append(&event);
     }
 
+    /// An event of another server, with its checksum, as it is
+    pub(crate) fn append_raw(&mut self, event: &[u8]) {
+        self.buf.extend_from_slice(event);
+        self.pos += event.len() as u64;
+    }
+
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         let written = (&*self.file).write_all(&self.buf);
         self.buf.clear();
@@ -852,6 +858,7 @@ struct EntryState {
     dependencies: Dependencies,
     sequence_number: i64,
     original_commit_timestamp: Option<u64>,
+    original_server_version: Option<u32>,
     /// What the client gets to hear; whether the engines commit all the same
     error: Option<(Fault, bool)>,
     turn: Option<u64>,
@@ -910,7 +917,7 @@ fn write_entry(log: &mut LogFile, state: &mut EntryState) -> Result<(), NotWritt
             original_commit_timestamp: state.original_commit_timestamp.unwrap_or(immediate),
             immediate_commit_timestamp: immediate,
             transaction_length: 0,
-            original_server_version: version,
+            original_server_version: state.original_server_version.unwrap_or(version),
             immediate_server_version: version,
             commit_group_ticket: None,
         };
@@ -1005,6 +1012,7 @@ pub fn ordered_commit(
     to_commit: ToCommit,
     commit: impl FnOnce(&mut Thd) -> Result<(), Reported>,
 ) -> ([CacheData; 2], WriteSet, Result<(), Reported>) {
+    let (original_commit_timestamp, original_server_version) = take_original(thd);
     let entry = Arc::new(Entry {
         state: Mutex::new(EntryState {
             done: false,
@@ -1016,7 +1024,8 @@ pub fn ordered_commit(
             when: (thd.start_time / 1_000_000) as u32,
             dependencies: to_commit.dependencies,
             sequence_number: 0,
-            original_commit_timestamp: take_original_commit_timestamp(thd),
+            original_commit_timestamp,
+            original_server_version,
             error: None,
             turn: None,
             prepared: false,
@@ -1072,11 +1081,17 @@ pub fn ordered_commit(
     (caches, write_set, result)
 }
 
-/// `original_commit_timestamp`, which the log of another server gives for one transaction
-fn take_original_commit_timestamp(thd: &mut Thd) -> Option<u64> {
-    const UNDEFINED_COMMIT_TIMESTAMP: u64 = 1 << 55;
-    let time = std::mem::replace(&mut thd.variables.original_commit_timestamp, UNDEFINED_COMMIT_TIMESTAMP);
-    (time != UNDEFINED_COMMIT_TIMESTAMP).then_some(time)
+/// `original_commit_timestamp` and `original_server_version`, which the log of another server gives for one transaction. They are 0 when a
+/// transaction of another server comes without them, and `None` for one of this server.
+fn take_original(thd: &mut Thd) -> (Option<u64>, Option<u32>) {
+    let unknown = thd.is_slave_thread() || thd.is_binlog_applier();
+    let variables = &mut thd.variables;
+    variables.immediate_server_version = UNDEFINED_SERVER_VERSION;
+    let time = std::mem::replace(&mut variables.original_commit_timestamp, UNDEFINED_COMMIT_TIMESTAMP);
+    let version = std::mem::replace(&mut variables.original_server_version, UNDEFINED_SERVER_VERSION);
+    let time = (time != UNDEFINED_COMMIT_TIMESTAMP).then_some(time);
+    let version = (version != UNDEFINED_SERVER_VERSION).then_some(version);
+    (time.or(unknown.then_some(0)), version.or(unknown.then_some(0)))
 }
 
 #[cfg(test)]

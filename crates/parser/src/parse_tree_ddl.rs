@@ -27,6 +27,17 @@ pub struct PtCreateTableStmt {
     pub definition: CreateTableDefinition,
 }
 
+impl PtCreateTableStmt {
+    /// `HA_CREATE_INFO::m_transactional_ddl`: the option START TRANSACTION
+    pub fn is_transactional(&self) -> bool {
+        let CreateTableDefinition::Elements(elements) = &self.definition else {
+            return false;
+        };
+        let mut options = elements.opt_create_table_options.iter();
+        options.any(|o| matches!(o, PtCreateTableOption::StartTransaction))
+    }
+}
+
 /// `TABLE_TYPE_NORMAL`, `TABLE_TYPE_TEMPORARY`, `TABLE_TYPE_EXTERNAL`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TableType {

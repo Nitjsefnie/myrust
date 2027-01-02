@@ -239,7 +239,7 @@ fn plain(text: &str, uuid: &str) -> String {
 /// The server on a data directory of its own, which goes with it
 struct Server {
     base: PathBuf,
-    options: &'static [&'static str],
+    options: Vec<String>,
     child: Option<Child>,
 }
 
@@ -251,7 +251,7 @@ impl Server {
         command.arg(format!("--socket={}/s", self.base.display()));
         command.arg(format!("--log-error={}/log", self.base.display()));
         command.arg(format!("--secure-file-priv={}", self.base.display()));
-        command.args(self.options);
+        command.args(&self.options);
         command
     }
 
@@ -259,13 +259,13 @@ impl Server {
         Server::start_with(name, &[])
     }
 
-    fn start_with(name: &str, options: &'static [&'static str]) -> Server {
+    fn start_with(name: &str, options: &[&str]) -> Server {
         let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir(&base).unwrap();
         let mut server = Server {
             base,
-            options,
+            options: options.iter().map(|o| o.to_string()).collect(),
             child: None,
         };
         assert!(
@@ -545,4 +545,145 @@ fn a_second_server_waits_for_the_first() {
     );
     client.run("SHUTDOWN");
     assert!(server.child.take().unwrap().wait().unwrap().success());
+}
+
+/// A server takes the changes of another one, goes on after it was killed, and takes what BINLOG brings of the log's file.
+#[test]
+fn a_replica_has_what_its_source_has() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let port = format!("--port={port}");
+    let source_options = [
+        "--skip-networking=0",
+        "--bind-address=127.0.0.1",
+        "--mysqlx=0",
+        &port,
+        "--server-id=1",
+    ];
+    let (source, mut replica) = std::thread::scope(|s| {
+        let source = s.spawn(|| Server::start_with("source", &source_options));
+        let replica = Server::start_with("replica", &["--server-id=2"]);
+        (source.join().unwrap(), replica)
+    });
+    let mut ours = Client::connect(&source.base.join("s"), "root");
+    let connect = |replica: &Server| Client::connect(&replica.base.join("s"), "root");
+    let mut theirs = connect(&replica);
+    let run = |client: &mut Client, sql: &str| {
+        let answer = client.run(sql);
+        assert!(answer.starts_with("OK"), "{sql}: {answer}");
+    };
+    let values = |answer: String| answer.trim_matches(['(', ')', '\'']).replace("'", "");
+    let log = values(ours.run("SHOW BINARY LOGS"))
+        .split(',')
+        .next()
+        .unwrap()
+        .to_string();
+    run(&mut ours, "CREATE USER repl@'%'");
+    run(&mut ours, "GRANT REPLICATION SLAVE ON *.* TO repl@'%'");
+    let port = &port["--port=".len()..];
+    let change = format!(
+        "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT={port}, SOURCE_USER='repl', SOURCE_LOG_FILE='{log}', SOURCE_LOG_POS=4"
+    );
+    run(&mut theirs, &change);
+    run(&mut theirs, "SET GLOBAL super_read_only = ON");
+    // TLS is asked for where nothing is said, and it does not go without.
+    run(&mut theirs, "START REPLICA");
+    let refused =
+        "SELECT LAST_ERROR_MESSAGE LIKE '%SOURCE_SSL = 1%' FROM performance_schema.replication_connection_status";
+    let told = (0..200).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        theirs.run(refused) == "('1')"
+    });
+    assert!(told, "{}", theirs.run("SHOW REPLICA STATUS"));
+    run(&mut theirs, "STOP REPLICA");
+    run(&mut theirs, "CHANGE REPLICATION SOURCE TO SOURCE_SSL=0");
+    run(&mut theirs, "START REPLICA");
+    let agree = |ours: &mut Client, theirs: &mut Client, tables: &[&str]| {
+        let status = values(ours.run("SHOW BINARY LOG STATUS"));
+        let mut status = status.split(',');
+        let wait = format!(
+            "SELECT SOURCE_POS_WAIT('{}', {}, 30)",
+            status.next().unwrap(),
+            status.next().unwrap()
+        );
+        let waited = theirs.run(&wait);
+        let state = "SELECT LAST_ERROR_MESSAGE FROM performance_schema.replication_applier_status_by_worker";
+        assert!(
+            !["(NULL)", "('-1')"].contains(&waited.as_str()),
+            "{waited} {}",
+            theirs.run(state)
+        );
+        for table in tables {
+            let select = format!("SELECT * FROM r.{table} ORDER BY 1, 2");
+            let (a, b) = (ours.run(&select), theirs.run(&select));
+            assert!(a.starts_with("('") && a == b, "{table}:\n{a}\n{b}");
+        }
+    };
+    for sql in [
+        "CREATE DATABASE r",
+        "CREATE TABLE r.t (id INT AUTO_INCREMENT PRIMARY KEY, a VARCHAR(20), j JSON, d DECIMAL(9,3), n INT INVISIBLE)",
+        "INSERT INTO r.t (a, j, d) VALUES ('one', '{\"a\": [1, null]}', -1.5), ('two', NULL, 7), (NULL, '3', NULL)",
+        "UPDATE r.t SET j = JSON_SET(j, '$.b', 2), a = CONCAT(a, '!') WHERE id = 1",
+        "DELETE FROM r.t WHERE id = 2",
+        "CREATE TABLE r.without_key (a INT, b INT)",
+        "INSERT INTO r.without_key VALUES (1, 1), (1, 1), (2, 2)",
+        "DELETE FROM r.without_key WHERE a = 1 LIMIT 1",
+        "CREATE TABLE r.copy SELECT * FROM r.t",
+        "BEGIN",
+        "INSERT INTO r.copy (id, a) VALUES (10, 'stays')",
+        "SAVEPOINT s",
+        "INSERT INTO r.copy (id, a) VALUES (11, 'goes')",
+        "ROLLBACK TO s",
+        "COMMIT",
+        "SET SESSION binlog_format = STATEMENT",
+        "SET @u = 'variable'",
+        "INSERT INTO r.copy (id, a) VALUES (12, @u)",
+        "SET SESSION binlog_format = ROW",
+        "CREATE EVENT r.e ON SCHEDULE EVERY 1 SECOND DO INSERT INTO r.without_key VALUES (7, 7)",
+        "ALTER EVENT r.e COMMENT 'still of the source'",
+    ] {
+        run(&mut ours, sql);
+    }
+    let all = ["t", "without_key", "copy"];
+    agree(&mut ours, &mut theirs, &all);
+    // An event runs at the source only.
+    let event = "SELECT status, event_comment FROM information_schema.events WHERE event_schema = 'r'";
+    assert_eq!(theirs.run(event), "('REPLICA_SIDE_DISABLED','still of the source')");
+    run(&mut ours, "DROP EVENT r.e");
+    // The replica is killed, and the source goes on without it.
+    let mut child = replica.child.take().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let _ = std::fs::remove_file(replica.base.join("s"));
+    run(&mut ours, "INSERT INTO r.t (a) VALUES ('in between')");
+    replica.child = Some(replica.command().spawn().unwrap());
+    let mut theirs = connect(&replica);
+    run(&mut ours, "INSERT INTO r.t (a) VALUES ('later')");
+    agree(&mut ours, &mut theirs, &all);
+    run(&mut theirs, "STOP REPLICA");
+    run(&mut theirs, "SET GLOBAL super_read_only = OFF");
+    // The rows of one more statement, as mysqlbinlog writes them
+    run(&mut ours, "FLUSH BINARY LOGS");
+    run(&mut ours, "INSERT INTO r.t (a) VALUES ('by hand')");
+    run(&mut ours, "UPDATE r.without_key SET b = 5");
+    let log = values(ours.run("SHOW BINARY LOG STATUS"));
+    let log = std::fs::read(source.base.join("data").join(log.split(',').next().unwrap())).unwrap();
+    let (mut at, mut events) = (4, Vec::new());
+    while at < log.len() {
+        let length = u32::from_le_bytes(log[at + 9..at + 13].try_into().unwrap()) as usize;
+        // FORMAT_DESCRIPTION, TABLE_MAP, WRITE_ROWS, UPDATE_ROWS
+        if [15, 19, 30, 31].contains(&log[at + 4]) {
+            events.extend_from_slice(&log[at..at + length]);
+        }
+        at += length;
+    }
+    let mut text = Vec::new();
+    mysys::base64::base64_encode(&events, &mut text);
+    run(&mut theirs, &format!("BINLOG '{}'", String::from_utf8(text).unwrap()));
+    for table in all {
+        let select = format!("SELECT * FROM r.{table} ORDER BY 1, 2");
+        assert_eq!(ours.run(&select), theirs.run(&select));
+    }
 }

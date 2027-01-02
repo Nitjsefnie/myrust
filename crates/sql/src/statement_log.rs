@@ -254,6 +254,7 @@ pub fn plan(thd: &mut Thd, statement: &Statement) -> Option<Plan> {
             }
             event.explicit_defaults_ts = names_timestamp(thd);
             event.require_primary_key = true;
+            event.begins = stmt.is_transactional();
         }
         // It writes what it has dropped.
         Statement::DropTable { .. } => return None,

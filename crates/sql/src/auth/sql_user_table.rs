@@ -794,5 +794,9 @@ pub fn put_db_access(thd: &mut Thd, table: &mut Table, rights: u64, revoke: bool
 /// `get_grantor`
 pub fn grantor(thd: &Thd) -> Vec<u8> {
     let ctx = &thd.security_ctx;
-    [&ctx.user[..], b"@", ctx.host_or_ip()].concat()
+    let (user, host) = match &thd.invoker {
+        Some([user, host]) if thd.is_slave_thread() => (&user[..], &host[..]),
+        _ => (&ctx.user[..], ctx.host_or_ip()),
+    };
+    [user, b"@", host].concat()
 }

@@ -264,6 +264,12 @@ pub trait InternalErrorHandler {
 /// A part of a session that belongs to a higher crate (open tables, transaction, prepared statements), found by its type.
 pub trait Slot: Any + Default {}
 
+/// `rli_fake`: BINLOG has described a log to the session.
+#[derive(Default)]
+pub struct ReplaysLog(pub bool);
+
+impl Slot for ReplaysLog {}
+
 /// A type's number is a hash already.
 #[derive(Default)]
 struct TypeIdHasher(u64);
@@ -328,6 +334,8 @@ pub struct Thd {
     pub is_fatal_error: bool,
     /// The client came in by the admin interface (`--admin-address`).
     pub is_admin_connection: bool,
+    /// `m_invoker_user`, `m_invoker_host`: who ran the statement at the source
+    pub invoker: Option<[Vec<u8>; 2]>,
     /// `ROW_COUNT()`
     pub row_count_func: i64,
     /// `current_found_rows`, and `previous_found_rows`, which FOUND_ROWS() shows: of the statement before.
@@ -510,6 +518,7 @@ impl Thd {
             query: None,
             is_fatal_error: false,
             is_admin_connection: false,
+            invoker: None,
             row_count_func: 0,
             current_found_rows: 0,
             previous_found_rows: 0,
@@ -928,6 +937,24 @@ impl Thd {
             .get_or_insert_with(|| Box::new(T::default()))
             .downcast_mut()
             .expect("a slot is stored under its type")
+    }
+
+    /// `slave_thread`
+    pub fn is_slave_thread(&self) -> bool {
+        use ThreadType::*;
+        matches!(self.system_thread, SlaveIo | SlaveSql | SlaveWorker)
+    }
+
+    /// `get_definer`: the user and host that what the statement makes belongs to
+    pub fn default_definer(&self) -> (&[u8], &[u8]) {
+        match &self.invoker {
+            Some([user, host]) if self.is_slave_thread() => (user, host),
+            _ => (&self.security_ctx.priv_user, &self.security_ctx.priv_host),
+        }
+    }
+
+    pub fn is_binlog_applier(&mut self) -> bool {
+        self.variables.pseudo_replica_mode && self.slot::<ReplaysLog>().0
     }
 
     /// Takes the part out, to use it beside `&mut Thd`; `put_slot` brings it back.

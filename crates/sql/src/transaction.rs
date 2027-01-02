@@ -9,6 +9,8 @@ use crate::decide_logging_format::KnownEngine;
 use crate::lock::check_readonly;
 use crate::lock_tables::unlock_locked_tables;
 use crate::mdl::{MdlContext, MdlDuration, MdlRequest, MdlType, Namespace};
+use crate::sql_base::tdc_remove_table;
+use crate::table::TableName;
 use crate::xa::{check_in_xa, note_rollback};
 use binlog::{rpl_gtid_state, session_log};
 use binlog_event::gtid::OwnedGtid;
@@ -45,6 +47,40 @@ struct UnsafeRollback(u8);
 const MODIFIED_NON_TRANS_TABLE: u8 = 4;
 
 impl Slot for UnsafeRollback {}
+
+/// `Transactional_ddl_context`: the table that CREATE TABLE ... START TRANSACTION has made in the transaction
+#[derive(Default)]
+struct TransactionalDdl(Option<TableName>);
+
+impl Slot for TransactionalDdl {}
+
+/// The table is made, and stays when the transaction does.
+pub(crate) fn begin_transactional_ddl(thd: &mut Thd, table: TableName) {
+    *thd.slot() = TransactionalDdl(Some(table));
+}
+
+/// Until such a transaction ends it takes only the rows of its table.
+pub(crate) fn check_transactional_ddl(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
+    let allowed = matches!(
+        statement,
+        Statement::Commit { .. } | Statement::Rollback { .. } | Statement::BinlogBase64Event { .. } | Statement::Empty
+    );
+    if allowed || thd.slot::<TransactionalDdl>().0.is_none() {
+        return Ok(());
+    }
+    let refused = thd.my_error(ER_STATEMENT_NOT_ALLOWED_AFTER_START_TRANSACTION, &[]);
+    let _ = session_log::gtid_end_transaction(thd);
+    Err(refused)
+}
+
+/// CREATE TABLE ... START TRANSACTION begins the transaction, unless the events that it stands among have done so.
+pub(crate) fn begin_of_create_table(thd: &mut Thd, statement: &Statement) -> Result<(), Reported> {
+    let begins = matches!(statement, Statement::CreateTable(create) if create.is_transactional());
+    if !begins || thd.is_slave_thread() || thd.is_binlog_applier() {
+        return Ok(());
+    }
+    trans_begin(thd, READ_WRITE)
+}
 
 /// `trans_check_state`
 pub(crate) fn trans_check_state(thd: &mut Thd) -> Result<(), Reported> {
@@ -219,6 +255,7 @@ fn end_modified_objects(thd: &mut Thd, result: Result<(), Reported>) -> Result<(
 /// `trans_commit`
 pub fn trans_commit(thd: &mut Thd) -> Result<(), Reported> {
     trans_check_state(thd)?;
+    *thd.slot() = TransactionalDdl(None);
     thd.server_status &= !(SERVER_STATUS_IN_TRANS | SERVER_STATUS_IN_TRANS_READONLY);
     let result = ha_commit_trans(thd, true);
     thd.server_status &= !SERVER_STATUS_IN_TRANS;
@@ -257,6 +294,9 @@ pub fn trans_rollback(thd: &mut Thd) -> Result<(), Reported> {
 
 /// `trans_rollback_implicit`: an engine has asked for it, or the session ends.
 pub fn trans_rollback_implicit(thd: &mut Thd) -> Result<(), Reported> {
+    if let Some(table) = thd.slot::<TransactionalDdl>().0.take() {
+        tdc_remove_table(&table.db, &table.table_name);
+    }
     thd.server_status &= !(SERVER_STATUS_IN_TRANS | SERVER_STATUS_IN_TRANS_READONLY);
     let result = ha_rollback_trans(thd, true);
     leave_transaction(thd);
@@ -396,7 +436,7 @@ pub fn commit_or_rollback(
 /// `stmt_causes_implicit_commit`, of the statements that there are: it commits what is open before it begins, and itself.
 pub fn stmt_causes_implicit_commit(statement: &Statement) -> bool {
     match statement {
-        Statement::CreateTable(stmt) => stmt.table_type != TableType::Temporary,
+        Statement::CreateTable(stmt) => stmt.table_type != TableType::Temporary && !stmt.is_transactional(),
         Statement::DropTable { drop_temporary, .. } => !drop_temporary,
         Statement::Flush { .. } | Statement::Reset { .. } | Statement::CheckTable { .. } => true,
         ddl => is_disallowed_in_ro_trans(ddl),
@@ -475,7 +515,7 @@ pub fn after_statement(
         MdlContext::release_transactional_locks(thd);
     } else if !thd.in_multi_stmt_transaction_mode() {
         MdlContext::release_transactional_locks(thd);
-    } else {
+    } else if thd.sql_command != Sqlcom::CreateTable || thd.slot::<TransactionalDdl>().0.is_none() {
         MdlContext::release_statement_locks(thd);
     }
     if result.is_ok() && !thd.gtid_next.is_automatic() && ends_gtid(thd, causes_implicit_commit) {

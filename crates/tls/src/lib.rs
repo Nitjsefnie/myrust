@@ -9,7 +9,7 @@ mod certificates;
 mod channel;
 mod init;
 
-pub use certificates::{About, RsaKeys};
+pub use certificates::{About, RsaKeys, encrypt_password};
 pub use channel::{Channel, Parameters};
 use channel::{cipher_name, version_name};
 pub use init::{caching_sha2_rsa_keys, channel_of, channel_status, init, main_channel, reload, sha256_rsa_keys};

@@ -126,6 +126,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "client"
+version = "0.0.0"
+dependencies = [
+ "errors",
+ "protocol",
+ "session",
+ "sha2",
+ "tls",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -480,6 +491,7 @@ dependencies = [
  "perfschema",
  "protocol",
  "psi",
+ "replication",
  "session",
  "sha2",
  "sql",
@@ -668,6 +680,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "replication"
+version = "0.0.0"
+dependencies = [
+ "auth",
+ "binlog",
+ "binlog_event",
+ "client",
+ "error_log",
+ "errors",
+ "handler",
+ "item",
+ "mysys",
+ "parking_lot",
+ "parser",
+ "perfschema",
+ "protocol",
+ "psi",
+ "session",
+ "sql",
+ "strings",
 ]
 
 [[package]]

@@ -56,6 +56,7 @@ pub fn mysql_rm_table(thd: &mut Thd, tables: &[TableIdent], how: DropTables) -> 
     if names.iter().filter_map(log_table).any(LogTable::is_enabled) {
         return Err(thd.my_error(ER_BAD_LOG_STATEMENT, &["DROP".into()]));
     }
+    thd.thread_specific_used |= how.drop_temporary;
     if !how.drop_temporary {
         let mut is_base = |t: &&TableName| find_temporary_table(thd, &t.db, &t.table_name).is_none();
         let base: Vec<TableName> = names.iter().filter(|t| is_base(t)).cloned().collect();

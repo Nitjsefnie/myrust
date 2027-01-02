@@ -313,6 +313,13 @@ pub fn append_to_log(out: &mut Vec<u8>, event: &[u8], log_pos: u64, alg: Checksu
     }
 }
 
+/// `calc_event_checksum`: the checksum at the end of an event that was changed
+pub fn set_checksum(event: &mut [u8]) {
+    let at = event.len() - BINLOG_CHECKSUM_LEN;
+    let crc = my_checksum(0, &event[..at]);
+    event[at..].copy_from_slice(&crc.to_le_bytes());
+}
+
 /// `event_checksum_test`: whether the checksum at the end of the event is right.
 pub fn event_checksum_test(event: &[u8], alg: ChecksumAlg) -> bool {
     if alg != ChecksumAlg::Crc32 {

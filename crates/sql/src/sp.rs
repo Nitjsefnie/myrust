@@ -450,8 +450,8 @@ pub fn definer_of(thd: &Thd, definer: Option<&LexUser>) -> (String, String) {
             user: Some(user), host, ..
         }) => (text(user), host.as_ref().map_or("%".to_owned(), |host| text(host))),
         _ => {
-            let ctx = &thd.security_ctx;
-            (text(&ctx.priv_user), text(&ctx.priv_host))
+            let (user, host) = thd.default_definer();
+            (text(user), text(host))
         }
     }
 }
@@ -528,35 +528,6 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         let language = chistics.language.as_deref().unwrap_or(b"SQL").to_vec();
         return Err(thd.my_error(ER_LIBRARIES_NOT_SUPPORTED, &[(&language[..]).into()]));
     }
-    if is_there_already(thd, type_, &db, &name, create.if_not_exists)? {
-        return Ok(());
-    }
-    if type_ == EnumSpType::Function {
-        let is_safe = chistics.detistic == Some(true)
-            || matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData));
-        if !is_safe && GLOBAL.log_bin.get() && !GLOBAL.log_bin_trust_function_creators.get() {
-            return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
-        }
-        check_trust_function_creators(thd)?;
-    }
-    if let Some(wrong) = invalid_part(&body_utf8) {
-        let csname = system_charset_info.csname;
-        let args = [
-            "stored routine".into(),
-            (&db).into(),
-            (&name).into(),
-            csname.into(),
-            (&wrong[..]).into(),
-        ];
-        return Err(thd.my_error(ER_DEFINITION_CONTAINS_INVALID_STRING, &args));
-    }
-    if let Some(comment) = &chistics.comment {
-        check_comment(thd, "stored routine", &sp.qname(), comment)?;
-    }
-    let Some(schema) = DictionaryClient::acquire_schema(thd, &db)? else {
-        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&db).into()]));
-    };
-    let database = dd::dd_schema::get_default_db_collation(thd, &schema)?;
     let now = dd::utils::my_time_t_to_ull_datetime(thd.start_time / 1_000_000);
     let root = sp.program.contexts.root();
     let mut names = Vec::new();
@@ -580,12 +551,11 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
     for (i, parameter) in parameters.iter_mut().enumerate() {
         parameter.ordinal_position = i as u32 + 1;
     }
-    let language = chistics.language.as_deref().unwrap_or(b"SQL").to_ascii_uppercase();
     let mut options = dd::Properties::default();
     if !imports.is_empty() {
         options.set("libraries", imported_libraries_to_json(thd, &imports)?);
     }
-    let routine = Routine {
+    let mut routine = Routine {
         name,
         schema_ref: db.clone(),
         routine_type: routine_type(type_).0,
@@ -601,17 +571,46 @@ pub fn create_routine(thd: &mut Thd, raw: &[u8], cpp: Arc<[u8]>, create: CreateR
         definer_user: definer.0,
         definer_host: definer.1,
         comment: chistics.comment.as_deref().map(text).unwrap_or_default(),
-        external_language: text(&language),
+        external_language: text(chistics.language.as_deref().unwrap_or(b"SQL")),
         options,
         parameters,
         client_collation_id: ctx.client.0.into(),
         connection_collation_id: ctx.connection.0.into(),
-        schema_collation_id: database.number.into(),
-        schema_id: schema.id,
         ..Routine::default()
     };
     let before_name = (create.if_not_exists, create.name.db.is_some());
-    store_routine(thd, type_, db, routine, before_name)
+    set_log_text(thd, type_, &routine, before_name);
+    if is_there_already(thd, type_, &db, &routine.name, create.if_not_exists)? {
+        return Ok(());
+    }
+    if type_ == EnumSpType::Function {
+        let is_safe = chistics.detistic == Some(true)
+            || matches!(chistics.daccess, Some(SpDataAccess::NoSql | SpDataAccess::ReadsSqlData));
+        if !is_safe && GLOBAL.log_bin.get() && !GLOBAL.log_bin_trust_function_creators.get() {
+            return Err(thd.my_error(ER_BINLOG_UNSAFE_ROUTINE, &[]));
+        }
+        check_trust_function_creators(thd)?;
+    }
+    if let Some(wrong) = invalid_part(&body_utf8) {
+        let csname = system_charset_info.csname;
+        let args = [
+            "stored routine".into(),
+            (&db).into(),
+            (&routine.name).into(),
+            csname.into(),
+            (&wrong[..]).into(),
+        ];
+        return Err(thd.my_error(ER_DEFINITION_CONTAINS_INVALID_STRING, &args));
+    }
+    if let Some(comment) = &chistics.comment {
+        check_comment(thd, "stored routine", &sp.qname(), comment)?;
+    }
+    let Some(schema) = DictionaryClient::acquire_schema(thd, &db)? else {
+        return Err(thd.my_error(ER_BAD_DB_ERROR, &[(&db).into()]));
+    };
+    routine.schema_id = schema.id;
+    routine.schema_collation_id = dd::dd_schema::get_default_db_collation(thd, &schema)?.number.into();
+    store_routine(thd, type_, db, routine)
 }
 
 /// `check_routine_already_exists`, under the lock that the statement keeps; then the answer has been given.
@@ -638,23 +637,28 @@ pub(crate) fn is_there_already(
     Ok(true)
 }
 
-/// The end of `CREATE`: into the dictionary, and its maker may use it. `before_name`: the statement says IF NOT EXISTS, and it names the database.
+/// `sp_binlog_create_routine_stmt`. `before_name`: the statement says IF NOT EXISTS, and it names the database.
+pub(crate) fn set_log_text(thd: &mut Thd, type_: EnumSpType, routine: &Routine, before_name: (bool, bool)) {
+    if !GLOBAL.log_bin.get() {
+        return;
+    }
+    let before_name = (before_name.0, before_name.1.then_some(&routine.schema_ref[..]));
+    let text = match type_ {
+        EnumSpType::Library => create_library_string(thd, routine, before_name),
+        _ => create_string(thd, type_, routine, &chistics_of(routine), before_name),
+    };
+    statement_log::set_text(thd, text);
+}
+
+/// The end of `CREATE`: into the dictionary, and its maker may use it.
 pub(crate) fn store_routine(
     thd: &mut Thd,
     type_: EnumSpType,
     db: String,
-    routine: Routine,
-    before_name: (bool, bool),
+    mut routine: Routine,
 ) -> Result<(), Reported> {
     let name = routine.name.clone();
-    if GLOBAL.log_bin.get() {
-        let before_name = (before_name.0, before_name.1.then_some(&db[..]));
-        let text = match type_ {
-            EnumSpType::Library => create_library_string(thd, &routine, before_name),
-            _ => create_string(thd, type_, &routine, &chistics_of(&routine), before_name),
-        };
-        statement_log::set_text(thd, text);
-    }
+    routine.external_language.make_ascii_uppercase();
     DictionaryClient::store(thd, Arc::new(routine))?;
     DictionaryClient::commit_modified_objects(thd)?;
     sp_cache_invalidate();

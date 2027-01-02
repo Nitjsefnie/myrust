@@ -221,7 +221,10 @@ fn prepare(thd: &mut Thd, xid: &XaXid) -> Result<(), Reported> {
         return Err(thd.my_error(ER_XAER_NOTA, &[]));
     }
     let prepared = ha_prepare_xa(thd, xid);
-    let prepared = prepared.and_then(|()| session_log::commit_xa(thd, log_xid(xid), false, |_| Ok(())));
+    let prepared = prepared.and_then(|()| {
+        session_log::commit_xa(thd, log_xid(xid), false, |_| Ok(()))?;
+        session_log::gtid_end_transaction(thd)
+    });
     if prepared.is_ok() {
         ha_detach_xa(thd, xid);
         if !ha_recover_xa().contains(xid) {

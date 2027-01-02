@@ -208,6 +208,10 @@ impl EventParseData {
                 }
             }
         }
+        // `check_originator_id`: the source runs it.
+        if thd.is_slave_thread() {
+            (data.status, data.status_changed) = (EventStatus::ReplicaSideDisabled, true);
+        }
         Ok(data)
     }
 

@@ -435,8 +435,8 @@ pub fn write_ddl(thd: &mut Thd, query: &[u8], ddl: &DdlEvent, error_code: u16) -
     status.ddl_xid = ends_itself.then_some(thd.query_id);
     thd.slot::<SessionLog>().context = StatementContext::default();
     if ddl.names_invoker {
-        let ctx = &thd.security_ctx;
-        status.invoker = Some([ctx.priv_user.to_vec(), ctx.priv_host.to_vec()]);
+        let (user, host) = thd.default_definer();
+        status.invoker = Some([user.to_vec(), host.to_vec()]);
     }
     let flags = if ddl.suppress_use { LOG_EVENT_SUPPRESS_USE_F } else { 0 };
     put_query(thd, ddl.atomic, &event, flags)?;
@@ -511,6 +511,13 @@ pub fn note_user_var(thd: &mut Thd, event: UserVarEvent) {
 pub fn set_write_tables(thd: &mut Thd, tables: Vec<(Arc<TableShare>, bool)>, changes_trans: Option<bool>) {
     let log = thd.slot::<SessionLog>();
     (log.write_tables, log.changes_trans) = (tables, changes_trans);
+}
+
+/// A statement that is rows already, as a replica gets it: they come into this server's log as rows.
+pub fn log_rows_of(thd: &mut Thd, tables: Vec<(Arc<TableShare>, bool)>) {
+    let log = thd.slot::<SessionLog>();
+    log.write_tables = tables;
+    (log.row_format, log.local_stmt_filter) = (true, false);
 }
 
 /// `binlog_log_row`: a row was written, changed or deleted. `before` and `after` are places in `table.record`.

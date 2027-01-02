@@ -90,6 +90,8 @@ pub struct CreateInfo {
     pub secondary_load: bool,
     /// The bits before the values of a row.
     pub null_bits: u32,
+    /// START TRANSACTION: the table stays when the client commits.
+    pub transactional_ddl: bool,
     /// How many of the last columns come from a SELECT.
     pub select_field_count: usize,
     /// `thd->work_part_info`
@@ -959,9 +961,7 @@ impl CreateInfo {
             O::Union(_) | O::InsertMethod(_) => {
                 return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["UNION and INSERT_METHOD of a table".into()]));
             }
-            O::StartTransaction => {
-                return Err(thd.my_error(ER_NOT_SUPPORTED_YET, &["CREATE TABLE ... START TRANSACTION".into()]));
-            }
+            O::StartTransaction => self.transactional_ddl = true,
             O::ExternalFileFormat(_)
             | O::ExternalFiles(_)
             | O::AllowMissingFiles(_)

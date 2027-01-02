@@ -246,6 +246,7 @@ fn are_dynamic_parameters_allowed(statement: &Statement) -> bool {
 /// Whether PREPARE takes the statement (`prepare_query`).
 fn is_preparable(statement: &Statement) -> bool {
     match statement {
+        Statement::CreateTable(create) => !create.is_transactional(),
         Statement::Show(show) => !matches!(
             **show,
             PtShow::Warnings { .. } | PtShow::Errors { .. } | PtShow::CountWarnings | PtShow::CountErrors

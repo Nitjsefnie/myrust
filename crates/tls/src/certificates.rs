@@ -8,10 +8,10 @@ use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, Logged, WARNING_LEVEL, log_err};
 use errors::*;
 use mysys::random_bytes;
 use rsa::pkcs1::DecodeRsaPrivateKey;
-use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use rsa::rand_core::{Infallible, TryCryptoRng, TryRng};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
-use rsa::{Oaep, Pkcs1v15Sign, PrivateKey};
+use rsa::{Oaep, Pkcs1v15Sign, PrivateKey, PublicKey};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, SubjectPublicKeyInfoDer};
 use session::{GLOBAL, SysStr};
@@ -388,6 +388,15 @@ impl RsaKeys {
         }
         Some(text)
     }
+}
+
+/// `encrypt_RSA_public_key` of a client: a password for the server whose public key this is, masked with its scramble; `None` when the key is none.
+pub fn encrypt_password(public_pem: &[u8], password: &[u8], scramble: &[u8]) -> Option<Vec<u8>> {
+    let key = SubjectPublicKeyInfoDer::from_pem_slice(public_pem).ok()?;
+    let key = PublicKey::from_public_key_der(&key).ok()?;
+    let text = password.iter().chain(&[0]).zip(scramble.iter().cycle());
+    let text: Vec<u8> = text.map(|(byte, mask)| byte ^ mask).collect();
+    key.encrypt(&mut SystemRandom, Oaep::<sha1::Sha1>::new(), &text).ok()
 }
 
 /// What is asked of a certificate

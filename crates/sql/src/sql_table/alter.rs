@@ -857,6 +857,10 @@ fn check_alter(
             return Err(thd.my_error(ER_WRONG_USAGE, &["PARTITION".into(), "log table".into()]));
         }
     }
+    if create_info.transactional_ddl {
+        let args = ["with ALTER TABLE command.".into()];
+        return Err(thd.my_error(ER_NOT_ALLOWED_WITH_START_TRANSACTION, &args));
+    }
     if flags.validation.is_some() && alter_info.flags & (ALTER_ADD_COLUMN | ALTER_CHANGE_COLUMN) == 0 {
         return Err(thd.my_error(ER_WRONG_USAGE, &["ALTER".into(), "WITH VALIDATION".into()]));
     }

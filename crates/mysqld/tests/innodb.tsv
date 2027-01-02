@@ -2538,3 +2538,95 @@
 1: ALTER TABLE lit3 MODIFY b VARCHAR(9) AS (CONCAT('x', _latin1 x'E9')) STORED	OK 2 0 0 'Records: 2  Duplicates: 0  Warnings: 0'
 1: SELECT a, HEX(b), c FROM lit3	('1','78C3A9',NULL)('2','78C3A9',NULL)
 1: SHOW CREATE TABLE lit3	('lit3','CREATE TABLE `lit3` (\n  `a` int DEFAULT NULL,\n  `b` varchar(9) GENERATED ALWAYS AS (concat(_utf8mb4'x',_utf8mb4'é')) STORED,\n  `c` int DEFAULT '7'\n) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+== CREATE TABLE ... START TRANSACTION takes only the rows of its table until it ends
+1: CREATE TABLE stx (a INT PRIMARY KEY, b INT) START TRANSACTION	OK 0 0 0 ''
+1: SELECT 1	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: INSERT INTO stx VALUES (1,1)	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: CREATE TABLE stx2 (a INT)	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: SAVEPOINT s	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: SET @a = 1	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: PREPARE p FROM 'SELECT 1'	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: COMMIT	OK 0 0 0 ''
+1: SELECT * FROM stx	no rows
+1: SHOW CREATE TABLE stx	('stx','CREATE TABLE `stx` (\n  `a` int NOT NULL,\n  `b` int DEFAULT NULL,\n  PRIMARY KEY (`a`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+1: INSERT INTO stx VALUES (2,2)	OK 1 0 0 ''
+1: DROP TABLE stx	OK 0 0 0 ''
+== CREATE TABLE ... START TRANSACTION goes with the rollback
+1: CREATE TABLE stx (a INT PRIMARY KEY, b INT) START TRANSACTION	OK 0 0 0 ''
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT * FROM stx	1146 'Table 'innodb_s.stx' doesn't exist'
+1: CREATE TABLE stx (a INT PRIMARY KEY, c INT)	OK 0 0 0 ''
+1: INSERT INTO stx (c, a) VALUES (1,1)	OK 1 0 0 ''
+1: SELECT * FROM stx	('1','1')
+1: DROP TABLE stx	OK 0 0 0 ''
+== CREATE TABLE ... START TRANSACTION goes with its session
+1: CREATE TABLE stx (a INT PRIMARY KEY, b INT) START TRANSACTION	OK 0 0 0 ''
+2> SELECT * FROM stx	waits
+1: KILL $1	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+3: KILL $1	OK 0 0 0 ''
+2<	1146 'Table 'innodb_s.stx' doesn't exist'
+== where START TRANSACTION may stand
+1: CREATE TABLE stx (a INT) ENGINE=MyISAM START TRANSACTION	3979 'START TRANSACTION clause cannot be used with engine that does not support atomic DDL.'
+1: CREATE TABLE stx (a INT) ENGINE=MEMORY START TRANSACTION	3979 'START TRANSACTION clause cannot be used with engine that does not support atomic DDL.'
+1: SELECT * FROM stx	1146 'Table 'innodb_s.stx' doesn't exist'
+1: CREATE TEMPORARY TABLE stx (a INT) START TRANSACTION	3979 'START TRANSACTION clause cannot be used to create temporary tables.'
+1: CREATE TABLE stx START TRANSACTION AS SELECT 1 AS a	3979 'START TRANSACTION clause cannot be used with CREATE TABLE ... AS SELECT statement.'
+1: CREATE TABLE stx (a INT) START TRANSACTION SELECT 1 AS a	3979 'START TRANSACTION clause cannot be used with CREATE TABLE ... AS SELECT statement.'
+1: CREATE TABLE stxp (a INT PRIMARY KEY)	OK 0 0 0 ''
+1: CREATE TABLE stx (a INT, FOREIGN KEY (a) REFERENCES stxp (a)) START TRANSACTION	3978 'Foreign key creation is not allowed with CREATE TABLE as SELECT and CREATE TABLE with START TRANSACTION statement.'
+1: PREPARE p FROM 'CREATE TABLE stx (a INT) START TRANSACTION'	1295 'This command is not supported in the prepared statement protocol yet'
+1: ALTER TABLE stxp START TRANSACTION	3979 'START TRANSACTION clause cannot be used with ALTER TABLE command.'
+1: CREATE TABLE IF NOT EXISTS stxp (a INT) START TRANSACTION	OK 0 0 1 ''
+1: SELECT 1	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: ROLLBACK	OK 0 0 0 ''
+1: CREATE TABLE stxp (a INT) START TRANSACTION	1050 'Table 'stxp' already exists'
+1: SELECT 1	('1')
+1: CREATE PROCEDURE stxq() CREATE TABLE stx (a INT) START TRANSACTION	OK 0 0 0 ''
+1: CALL stxq()	OK 0 0 0 ''
+1: SELECT 1	3977 'Only BINLOG INSERT, COMMIT and ROLLBACK statements are allowed after CREATE TABLE with START TRANSACTION statement.'
+1: COMMIT	OK 0 0 0 ''
+1: DROP PROCEDURE IF EXISTS stxq	OK 0 0 0 ''
+1: LOCK TABLES stxp WRITE	OK 0 0 0 ''
+1: CREATE TABLE stx (a INT) START TRANSACTION	1050 'Table 'stx' already exists'
+1: UNLOCK TABLES	OK 0 0 0 ''
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO stxp VALUES (5)	OK 1 0 0 ''
+1: CREATE TABLE stx (a INT) START TRANSACTION	1050 'Table 'stx' already exists'
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT * FROM stxp	('5')
+1: SHOW TABLES LIKE 'stx%'	('stx')('stxp')
+1: CREATE TABLE stx (a INT AUTO_INCREMENT PRIMARY KEY, b INT GENERATED ALWAYS AS (a + 1)) PARTITION BY HASH (a) PARTITIONS 2 START TRANSACTION	1064 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'START TRANSACTION' at line 1'
+1: CREATE TABLE stx (a INT AUTO_INCREMENT PRIMARY KEY) START TRANSACTION PARTITION BY HASH (a) PARTITIONS 2	1050 'Table 'stx' already exists'
+1: COMMIT	OK 0 0 0 ''
+1: DROP TABLE IF EXISTS stx, stxp	OK 0 0 0 ''
+== BINLOG
+1: BINLOG ''	1149 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use'
+1: BINLOG 'not base64!'	1575 'Decoding of base64 string failed'
+1: BINLOG 'AAAA'	1149 'You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use'
+1: SELECT @@pseudo_replica_mode	('0')
+1: SET pseudo_replica_mode = 1	OK 0 0 1 ''
+1: SET pseudo_replica_mode = 1	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1231',''pseudo_replica_mode' change was ineffective.')
+1: SET pseudo_replica_mode = 0	OK 0 0 0 ''
+1: SHOW WARNINGS	no rows
+1: SET pseudo_replica_mode = 0	OK 0 0 1 ''
+1: SHOW WARNINGS	('Warning','1231',''pseudo_replica_mode' change was ineffective.')
+== replicas without a source
+1: SHOW REPLICA STATUS	no rows
+1: SHOW REPLICAS	no rows
+1: START REPLICA	1200 'The server is not configured as replica; fix in config file or with CHANGE REPLICATION SOURCE TO'
+1: STOP REPLICA	OK 0 0 1 ''
+1: SHOW WARNINGS	('Note','3084','Replication thread(s) for channel '' are already stopped.')
+1: RESET REPLICA	OK 0 0 0 ''
+1: RESET REPLICA ALL	OK 0 0 0 ''
+1: START REPLICA FOR CHANNEL 'no'	3074 'Replica channel 'no' does not exist.'
+1: STOP REPLICA FOR CHANNEL 'no'	3074 'Replica channel 'no' does not exist.'
+1: RESET REPLICA FOR CHANNEL 'no'	3074 'Replica channel 'no' does not exist.'
+1: SHOW REPLICA STATUS FOR CHANNEL 'no'	3074 'Replica channel 'no' does not exist.'
+1: SHOW RELAYLOG EVENTS	no rows
+1: CHANGE REPLICATION SOURCE TO SOURCE_HOST=''	1210 'Incorrect arguments to SOURCE_HOST'
+1: CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_AUTO_POSITION=1, SOURCE_LOG_POS=4	1776 'Parameters SOURCE_LOG_FILE, SOURCE_LOG_POS, RELAY_LOG_FILE and RELAY_LOG_POS cannot be set when SOURCE_AUTO_POSITION is active.'
+1: CHANGE REPLICATION SOURCE TO SOURCE_HEARTBEAT_PERIOD=99999999	1624 'The requested value for the heartbeat period is either negative or exceeds the maximum allowed (4294967 seconds).'
+1: CHANGE REPLICATION FILTER REPLICATE_DO_DB=(a) FOR CHANNEL 'no'	1794 'Replica is not configured or failed to initialize properly. You must at least set --server-id to enable either a source or a replica. Additional error messages can be found in the MySQL error log.'
+1: SELECT SOURCE_POS_WAIT('binlog.000001', 4, 1)	(NULL)
+1: SELECT * FROM mysql.slave_master_info	no rows

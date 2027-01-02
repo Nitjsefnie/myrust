@@ -27,7 +27,7 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, RwLock};
 
-type Checked = Result<(), Refusal>;
+pub type Checked = Result<(), Refusal>;
 pub type CheckFn = fn(&mut Thd, &mut SetVar) -> Checked;
 pub type UpdateFn = fn(&mut Thd, &SetVar, VarType) -> Result<(), Reported>;
 pub type PreUpdateFn = fn(&mut Thd, &SetVar) -> Result<(), Reported>;
@@ -262,7 +262,7 @@ fn check_session_admin_no_super(thd: &mut Thd, set: &mut SetVar) -> Checked {
     need(thd, may, "SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN")
 }
 
-fn check_session_admin_or_replication_applier(thd: &mut Thd, set: &mut SetVar) -> Checked {
+pub fn check_session_admin_or_replication_applier(thd: &mut Thd, set: &mut SetVar) -> Checked {
     let may = session_admin(thd, set) || has(thd, "REPLICATION_APPLIER") || is_super(thd);
     need(
         thd,
@@ -275,7 +275,7 @@ fn not_settable(thd: &mut Thd, set: &SetVar, code: u32) -> Checked {
     Err(thd.my_error(code, &[set.var.name.into()]).into())
 }
 
-fn check_outside_trx(thd: &mut Thd, set: &mut SetVar) -> Checked {
+pub fn check_outside_trx(thd: &mut Thd, set: &mut SetVar) -> Checked {
     if thd.in_active_multi_stmt_transaction() {
         return not_settable(thd, set, ER_VARIABLE_NOT_SETTABLE_IN_TRANSACTION);
     }
@@ -318,7 +318,11 @@ fn check_explicit_defaults_for_timestamp(thd: &mut Thd, set: &mut SetVar) -> Che
     if thd.in_sub_stmt != 0 {
         return not_settable(thd, set, ER_VARIABLE_NOT_SETTABLE_IN_SF_OR_TRIGGER);
     }
-    check_outside_trx(thd, set)
+    // One that owns a GTID may set it: mysqlbinlog writes it between the GTID and the statement.
+    if thd.in_active_multi_stmt_transaction() {
+        return not_settable(thd, set, ER_VARIABLE_NOT_SETTABLE_IN_TRANSACTION);
+    }
+    Ok(())
 }
 
 fn prevent_global_rbr_exec_mode_idempotent(thd: &mut Thd, set: &mut SetVar) -> Checked {
@@ -926,8 +930,8 @@ fn event_scheduler_check(thd: &mut Thd, set: &mut SetVar) -> Checked {
     Ok(())
 }
 
-/// The part that ends a replaying session's state is the replication's to add.
-fn check_pseudo_replica_mode(thd: &mut Thd, set: &mut SetVar) -> Checked {
+/// Of a session that replays no log; the replication has the rest.
+pub fn check_pseudo_replica_mode(thd: &mut Thd, set: &mut SetVar) -> Checked {
     check_session_admin_or_replication_applier(thd, set)?;
     check_outside_trx(thd, set)?;
     let text = match (thd.variables.pseudo_replica_mode, set.save.as_u64() != 0) {
