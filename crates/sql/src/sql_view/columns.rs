@@ -7,9 +7,7 @@
 use super::visible_fields;
 use dd::Properties;
 use handler::*;
-use item::{ItemBase, ItemId, ItemKind, Items, Sumfunctype};
-use mysys::dtoa::DECIMAL_MAX_SCALE;
-use mysys::my_decimal::my_decimal_precision_to_length;
+use item::{Item, ItemBase, ItemId, ItemKind, Items, Sumfunctype};
 use query::Resolver;
 use session::Reported;
 
@@ -71,7 +69,7 @@ fn view_field(items: &Items, item: ItemId) -> Field {
             return field(base, FieldType::Longlong, base.max_char_length());
         }
         if result != ItemResult::String {
-            return func_field(base, result);
+            return func_field(it, result);
         }
         return match base.data_type {
             t if t.is_blob() && t != FieldType::Geometry && t != FieldType::Json => blob(base),
@@ -135,19 +133,9 @@ fn string_field(items: &Items, item: ItemId) -> Field {
 }
 
 /// `Field_new_decimal::create_from_item`
-fn decimal(base: &ItemBase) -> Field {
-    let mut dec = base.decimals;
-    let intg = base.decimal_precision() - u32::from(dec);
-    let mut len = base.max_char_length();
-    if dec > 0 {
-        dec = dec.min(DECIMAL_MAX_SCALE as u8);
-        let required = my_decimal_precision_to_length(intg + u32::from(dec), dec, base.unsigned_flag);
-        if required > len {
-            dec = dec.saturating_sub((required - len).min(255) as u8);
-        } else {
-            len = required;
-        }
-    }
+fn decimal(item: &Item) -> Field {
+    let (len, dec) = item.decimal_column_size();
+    let base = &item.base;
     make(base, FieldType::Newdecimal, len, dec.into(), base.unsigned_flag)
 }
 
@@ -156,7 +144,7 @@ fn field_from_type(items: &Items, item: ItemId, fixed_length: bool) -> Field {
     let base = &items[item].base;
     let fraction = |width: u32| width + u32::from(base.decimals) + u32::from(base.decimals > 0);
     match base.data_type {
-        FieldType::Decimal | FieldType::Newdecimal => decimal(base),
+        FieldType::Decimal | FieldType::Newdecimal => decimal(&items[item]),
         FieldType::Date | FieldType::Newdate => field(base, FieldType::Newdate, MAX_DATE_WIDTH),
         FieldType::Time | FieldType::Time2 => field(base, FieldType::Time2, fraction(MAX_TIME_WIDTH)),
         FieldType::Timestamp | FieldType::Timestamp2 => {
@@ -184,7 +172,8 @@ fn field_from_type(items: &Items, item: ItemId, fixed_length: bool) -> Field {
 }
 
 /// `Item_func::tmp_table_field`
-fn func_field(base: &ItemBase, result: ItemResult) -> Field {
+fn func_field(item: &Item, result: ItemResult) -> Field {
+    let base = &item.base;
     match result {
         ItemResult::Int if base.data_type == FieldType::Year => field(base, FieldType::Year, 4),
         ItemResult::Int if base.max_length > MY_INT32_NUM_DECIMAL_DIGITS => {
@@ -193,7 +182,7 @@ fn func_field(base: &ItemBase, result: ItemResult) -> Field {
         ItemResult::Int => field(base, FieldType::Long, base.max_length),
         ItemResult::Real if base.data_type == FieldType::Float => field(base, FieldType::Float, base.max_char_length()),
         ItemResult::Real => field(base, FieldType::Double, base.max_char_length()),
-        ItemResult::Decimal => decimal(base),
+        ItemResult::Decimal => decimal(item),
         ItemResult::String | ItemResult::Row => unreachable!("the caller knows"),
     }
 }
@@ -217,7 +206,7 @@ fn field_from_item(items: &Items, item: ItemId) -> Field {
             field_from_type(items, item, true)
         }
         ItemResult::String => string_field(items, item),
-        ItemResult::Decimal => decimal(base),
+        ItemResult::Decimal => decimal(&items[item]),
         ItemResult::Row => unreachable!("a column has one value"),
     }
 }
@@ -288,7 +277,7 @@ fn sum_field(items: &Items, item: ItemId, function: Sumfunctype, args: &[ItemId]
         ItemResult::Real => make(base, FieldType::Double, base.max_length, base.decimals.into(), false),
         ItemResult::Int => field(base, FieldType::Longlong, base.max_length),
         ItemResult::String => string_field(items, item),
-        ItemResult::Decimal => decimal(base),
+        ItemResult::Decimal => decimal(&items[item]),
         ItemResult::Row => unreachable!("an aggregate has one value"),
     }
 }

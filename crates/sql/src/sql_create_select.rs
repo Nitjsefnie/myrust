@@ -34,7 +34,6 @@ use std::sync::Arc;
 /// `CONVERT_IF_BIGGER_TO_BLOB`
 const CONVERT_IF_BIGGER_TO_BLOB: u32 = 512;
 const MY_INT32_NUM_DECIMAL_DIGITS: u32 = 11;
-const DECIMAL_MAX_SCALE: u8 = 30;
 const DECIMAL_MAX_PRECISION: u32 = 65;
 
 /// A CREATE TABLE with a query, taken apart but for that.
@@ -329,18 +328,7 @@ fn make_string_field(r: &Resolver, item: ItemId) -> CreateField {
 /// `Field_new_decimal::create_from_item`
 fn decimal_from_item(r: &Resolver, item: ItemId) -> CreateField {
     let base = &r.items[item].base;
-    let mut dec = base.decimals;
-    let intg = base.decimal_precision() - u32::from(dec);
-    let mut length = base.max_char_length();
-    if dec > 0 {
-        dec = dec.min(DECIMAL_MAX_SCALE);
-        let required = my_decimal_precision_to_length(intg + u32::from(dec), dec, base.unsigned_flag);
-        if required > length {
-            dec = dec.saturating_sub((required - length).min(255) as u8);
-        } else {
-            length = required;
-        }
-    }
+    let (length, dec) = r.items[item].decimal_column_size();
     let precision = my_decimal_length_to_precision(length, dec.into(), base.unsigned_flag).min(DECIMAL_MAX_PRECISION);
     let length = my_decimal_precision_to_length(precision, dec, base.unsigned_flag);
     tmp_column(r, item, FieldType::Newdecimal, length, dec)

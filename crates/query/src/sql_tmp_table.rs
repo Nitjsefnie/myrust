@@ -118,23 +118,10 @@ fn make_string_field(items: &Items, item: ItemId, name: &str) -> Field {
 
 /// `Field_new_decimal::create_from_item`
 fn decimal_field(items: &Items, item: ItemId, name: &str) -> Field {
-    let base = &items[item].base;
-    let mut dec = u32::from(base.decimals);
-    let intg = items[item].decimal_precision().saturating_sub(dec);
-    let mut length = base.max_char_length();
-    if dec > 0 {
-        dec = dec.min(DECIMAL_MAX_SCALE);
-        let required =
-            mysys::my_decimal::my_decimal_precision_to_length_no_truncation(intg + dec, dec as u8, base.unsigned_flag);
-        match required.saturating_sub(length) {
-            // Too long: digits behind the point are given up.
-            overflow if overflow > 0 => dec = dec.saturating_sub(overflow),
-            _ => length = required,
-        }
-    }
+    let (length, dec) = items[item].decimal_column_size();
     made(&FieldDefinition {
         field_length: length,
-        decimals: dec,
+        decimals: dec.into(),
         ..definition(items, item, FieldType::Newdecimal, name)
     })
 }

@@ -58,7 +58,34 @@ impl Item {
             let largest = u64::MAX.checked_shr(64 - 8 * self.base.max_length.min(8)).unwrap_or(0);
             return largest.checked_ilog10().map_or(1, |d| d + 1);
         }
+        if let ItemKind::Literal(l) = &self.kind
+            && let CachedValue::Decimal(value) = &l.value
+        {
+            return value.precision();
+        }
         self.base.decimal_precision()
+    }
+
+    /// `Field_new_decimal::create_from_item`: the length and the decimals of a column for its values.
+    pub fn decimal_column_size(&self) -> (u32, u8) {
+        let base = &self.base;
+        // MySQL counts the digits before the point in one byte: with many decimals it goes around.
+        let intg = (self.decimal_precision() as u8).wrapping_sub(base.decimals);
+        let length = base.max_char_length();
+        let dec = base.decimals.min(DECIMAL_MAX_SCALE as u8);
+        if dec == 0 {
+            return (length, 0);
+        }
+        let required = mysys::my_decimal::my_decimal_precision_to_length(
+            u32::from(intg) + u32::from(dec),
+            dec,
+            base.unsigned_flag,
+        );
+        match required.saturating_sub(length) {
+            0 => (required, dec),
+            // Too long: digits behind the point are given up.
+            overflow => (length, dec.saturating_sub(overflow.min(255) as u8)),
+        }
     }
 
     pub fn decimal_int_part(&self) -> i32 {
