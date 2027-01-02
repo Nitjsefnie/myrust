@@ -13,7 +13,7 @@ use innodb::db0err::*;
 use innodb::dict0dict::dict_sys;
 use innodb::dict0mem::dict_table_t;
 use innodb::fil0fil::fil_path_to_space_name;
-use innodb::univ::table_id_t;
+use innodb::univ::{TRX_SYS_SPACE, table_id_t};
 use parking_lot::Mutex;
 use session::Thd;
 use std::any::Any;
@@ -1075,10 +1075,19 @@ impl Handler for HaInnopart {
         }
         if flag & HA_STATUS_VARIABLE != 0 {
             let of_parts = || parts.iter().map(|&p| self.parts[p as usize].stats());
+            // The system tablespace counts once.
+            let in_system = |p: u32| self.parts[p as usize].table().is_ok_and(|t| t.space == TRX_SYS_SPACE);
+            let first_in_system = parts.iter().copied().find(|&p| in_system(p));
+            let counts = |p: &&u32| !in_system(**p) || Some(**p) == first_in_system;
+            let free = parts
+                .iter()
+                .filter(counts)
+                .map(|&p| self.parts[p as usize].stats().delete_length);
             let st = HaStatistics {
                 records: of_parts().map(|s| s.records).sum(),
                 data_file_length: of_parts().map(|s| s.data_file_length).sum(),
                 index_file_length: of_parts().map(|s| s.index_file_length).sum(),
+                delete_length: if flag & HA_STATUS_NO_LOCK == 0 { free.sum() } else { 0 },
                 update_time: of_parts().filter_map(|s| s.update_time).max(),
                 block_size: innodb::univ::srv_page_size() as u32,
                 rec_per_key: std::mem::take(&mut self.stats.rec_per_key),

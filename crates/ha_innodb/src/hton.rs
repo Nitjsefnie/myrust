@@ -15,10 +15,10 @@ use dd::{
     DictionaryClient, EnumIndexType, EnumRowFormat, EnumRule, Kind, Properties, Table as DdTable, Tablespace,
     TablespaceFile,
 };
-use error_log::{ERROR_LEVEL, log_err};
+use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, log_err, log_message};
 use errors::{
-    ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE, ER_LOG_PRINTF_MSG,
-    ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError,
+    ER_IB_MSG_INNODB_FLUSH_METHOD, ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE, ER_INNODB_INVALID_AUTOEXTEND_SIZE_VALUE,
+    ER_LOG_PRINTF_MSG, ER_TABLESPACE_MISSING, ER_WRONG_NAME_FOR_INDEX, ER_WRONG_TABLE_NAME, HaError,
 };
 use handler::*;
 use innodb::db0err::*;
@@ -30,9 +30,10 @@ use innodb::dict0persist::dict_persist_load;
 use innodb::dict0sdi::dict_sdi_set;
 use innodb::dict0stats::*;
 use innodb::fil0fil::*;
-use innodb::fsp0fsp::fsp_seg_inodes_per_page;
+use innodb::fsp0fsp::*;
 use innodb::fsp0types::*;
 use innodb::lock0lock::*;
+use innodb::os0file::{os_is_o_direct_supported, srv_unix_file_flush_method_set, srv_unix_flush_t};
 use innodb::row0mysql::row_rollback_on_timeout;
 use innodb::srv0start::*;
 use innodb::trx0purge::purge_sys;
@@ -41,8 +42,10 @@ use innodb::trx0undo::Xid;
 use innodb::univ::*;
 use parking_lot::Mutex;
 use session::sql_command::Sqlcom;
+use session::sys_var_names::INNODB_FLUSH_METHOD_NAMES;
 use session::sys_vars_hooks::register_update;
-use session::{GLOBAL, KilledState, Severity, Slot, Thd, ThdShared, ThreadType};
+use session::system_variables::{VariableSource, find_definition};
+use session::{GLOBAL, KilledState, Reported, Severity, Slot, Thd, ThdShared, ThreadType};
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,6 +67,24 @@ pub fn innodb_init_params() -> srv_config_t {
         Ok(())
     });
     cfg.rollback_segments = GLOBAL.innodb_rollback_segments.get() as usize;
+    sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
+    register_update("innodb_autoextend_increment", |_, _, _| {
+        sys_tablespace_auto_extend_increment.store(GLOBAL.innodb_autoextend_increment.get() as u32, Relaxed);
+        Ok(())
+    });
+    let var = find_definition("innodb_flush_method");
+    if var.is_some_and(|v| v.state().source == VariableSource::Compiled) && os_is_o_direct_supported(&cfg.datadir) {
+        GLOBAL.innodb_flush_method.set(srv_unix_flush_t::O_DIRECT as u64);
+    }
+    let method = GLOBAL.innodb_flush_method.get();
+    srv_unix_file_flush_method_set(method as u8);
+    let name = INNODB_FLUSH_METHOD_NAMES[method as usize];
+    log_message(
+        INFORMATION_LEVEL,
+        ER_IB_MSG_INNODB_FLUSH_METHOD,
+        "InnoDB",
+        &[name.into()],
+    );
     cfg
 }
 
@@ -153,6 +174,17 @@ pub(crate) fn statement_unlocks(thd: &mut Thd) -> DbResult<()> {
     Ok(())
 }
 
+/// Opens the file of a tablespace, which is at `path` if the start has not found it elsewhere.
+fn open_tablespace(id: space_id_t, path: &str, space: Option<&Tablespace>) -> DbResult<Arc<fil_space_t>> {
+    let found = fil_system().get_scanned_filename_by_space_id(id);
+    let path = found.as_deref().unwrap_or(path);
+    let opened = fil_ibd_open(id, &fil_path_to_space_name(path), path)?;
+    if let Some(space) = space {
+        fil_set_autoextend_size(id, space.options.get("autoextend_size").unwrap_or(0));
+    }
+    Ok(opened)
+}
+
 /// `dd_open_table`: the table as InnoDB works with it, and its file
 pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
     if let Some(d) = dict_sys().get(t.se_private_id) {
@@ -160,14 +192,13 @@ pub(crate) fn open_dict_table(t: &DdTable) -> DbResult<Arc<dict_table_t>> {
     }
     let d = Arc::new(dd_fill_dict_table(t)?);
     if d.space != TRX_SYS_SPACE && !fsp_is_system_temporary(d.space) {
-        let path = fil_system().get_scanned_filename_by_space_id(d.space);
-        let path = path.unwrap_or_else(|| format!("./{}.ibd", d.name));
-        fil_ibd_open(d.space, &fil_path_to_space_name(&path), &path)?;
         let id = t.indexes.first().map(|i| i.tablespace_id.0);
         let space = id.and_then(|id| dictionary().get(Kind::Tablespace, id).ok().flatten());
-        if let Some(Object::Tablespace(space)) = space {
-            fil_set_autoextend_size(d.space, space.options.get("autoextend_size").unwrap_or(0));
-        }
+        let space = match &space {
+            Some(Object::Tablespace(space)) => Some(&**space),
+            _ => None,
+        };
+        open_tablespace(d.space, &format!("./{}.ibd", d.name), space)?;
     }
     dict_sys().add(d);
     dict_sys().get(t.se_private_id).ok_or(dberr_t::DB_TABLE_NOT_FOUND)
@@ -599,6 +630,77 @@ pub fn predefined_tablespaces(cfg: &srv_config_t) -> (Vec<Tablespace>, Vec<Table
     (first, later.collect())
 }
 
+fn innobase_get_tablespace_statistics(
+    thd: &mut Thd,
+    name: &str,
+    file_name: &str,
+    se_private_data: Option<&Properties>,
+) -> Result<HaTablespaceStatistics, Reported> {
+    let missing = |thd: &mut Thd| thd.my_error(ER_TABLESPACE_MISSING, &[name.into()]);
+    let Some(id) = se_private_data.and_then(|p| p.get::<space_id_t>("id")) else {
+        return Err(missing(thd));
+    };
+    let dd = DictionaryClient::acquire_tablespace(thd, name)?;
+    let space = match fil_space_acquire(id) {
+        // MySQL has opened all files at the start.
+        Err(dberr_t::DB_TABLESPACE_NOT_FOUND) => open_tablespace(id, file_name, dd.as_deref()),
+        space => space,
+    };
+    let Ok(space) = space else { return Err(missing(thd)) };
+    let page_size = space.page_size();
+    let bytes = |pages: page_no_t| u64::from(pages) * page_size.physical as u64;
+    let extent = fsp_extent_size(page_size.logical);
+    // The dictionary may know those of the server without their directory.
+    let by_base_name = id == TRX_SYS_SPACE || fsp_is_system_temporary(id);
+    let normalized = |path: &str| -> String {
+        let start = if by_base_name {
+            path.rfind('/').map_or(0, |i| i + 1)
+        } else {
+            0
+        };
+        let path = &path[start..];
+        path.strip_prefix("./").unwrap_or(path).into()
+    };
+    let files = space.files();
+    let wanted = normalized(file_name);
+    let file = files.iter().find(|f| normalized(&f.name()) == wanted);
+    let Some(file) = file.or(files.first().filter(|_| files.len() == 1)) else {
+        return Err(missing(thd));
+    };
+    let is_undo = id != TRX_SYS_SPACE && fsp_is_undo_tablespace(id);
+    // Recovery opens files without the dictionary.
+    let autoextend_size = match space.autoextend_size_in_bytes.load(Relaxed) {
+        0 => dd.and_then(|d| d.options.get("autoextend_size")).unwrap_or(0),
+        size => size,
+    };
+    let extend_pages = match () {
+        () if by_base_name => get_autoextend_increment(),
+        () if is_undo => space.undo_extend.load(Relaxed),
+        () if autoextend_size > 0 => (autoextend_size / page_size.physical as u64) as page_no_t,
+        () => fsp_get_pages_to_extend_ibd(page_size, file.size()),
+    };
+    Ok(HaTablespaceStatistics {
+        id: id.into(),
+        type_: match space.purpose {
+            FIL_TYPE_TEMPORARY => "TEMPORARY",
+            FIL_TYPE_TABLESPACE if is_undo => "UNDO LOG",
+            _ => "TABLESPACE",
+        },
+        free_extents: space.free_len.load(Relaxed).into(),
+        total_extents: (space.size_in_header.load(Relaxed) / extent).into(),
+        extent_size: bytes(extent),
+        initial_size: bytes(file.init_size),
+        maximum_size: u64::MAX,
+        autoextend_size: bytes(extend_pages),
+        data_free: fsp_get_available_space_in_free_extents(&space) * 1024,
+        status: if space.purpose == FIL_TYPE_IMPORT {
+            "IMPORTING"
+        } else {
+            "NORMAL"
+        },
+    })
+}
+
 /// `dd_set_autoinc`: the number before the next one. The version tells an older one in `innodb_dynamic_metadata` from it.
 pub(crate) fn dd_set_autoinc(p: &mut Properties, autoinc: u64) {
     let version = if p.exists("autoinc") {
@@ -750,6 +852,16 @@ impl Handlerton for InnobaseHton {
 
     fn is_valid_tablespace_name(&self, thd: &mut Thd, name: &str) -> bool {
         validate_tablespace_name(thd, name)
+    }
+
+    fn get_tablespace_statistics(
+        &self,
+        thd: &mut Thd,
+        name: &str,
+        file_name: &str,
+        se_private_data: &dyn Any,
+    ) -> Result<Option<HaTablespaceStatistics>, Reported> {
+        innobase_get_tablespace_statistics(thd, name, file_name, se_private_data.downcast_ref()).map(Some)
     }
 
     fn create_handler(&self, partitioned: bool) -> Box<dyn Handler> {

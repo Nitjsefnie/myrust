@@ -1445,7 +1445,7 @@ sys_vars! {
             "Enables/disables the logging of entire compressed page images. InnoDB logs the compressed pages to \
             prevent corruption if the zlib compression algorithm changes. When turned OFF, InnoDB will assume that \
             the zlib compression algorithm doesn't change.";
-        innodb_autoextend_increment: Ulong(1, 1000, 1) = 64, P.plugin("InnoDB").cmd(ReqArg),
+        innodb_autoextend_increment: Ulong(1, 1000, 1) = 64, P.plugin("InnoDB").cmd(ReqArg).update("innodb_autoextend_increment"),
             "Data file autoextend increment in megabytes";
         innodb_dedicated_server: Bool() = false, P.plugin("InnoDB").read_only().non_persist().cmd(ReqArg),
             "Automatically scale innodb_buffer_pool_size and innodb_redo_log_capacity based on system memory.";

@@ -8,7 +8,7 @@
 //! of the tablespace until its mini-transaction commits.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering::*;
+use std::sync::atomic::{AtomicU32, Ordering::*};
 use std::time::Duration;
 
 use crate::db0err::*;
@@ -59,7 +59,12 @@ pub const FSEG_FREE_LIST_MAX_LEN: u32 = 4;
 /// `innodb_segment_reserve_factor`: free pages of a segment, for inserts at the hinted place
 pub const FSEG_RESERVE_PCT_DFLT: f64 = 12.50;
 /// `innodb_autoextend_increment`, for the system and the temporary tablespace
-pub const SRV_AUTO_EXTEND_INCREMENT_MIB: page_no_t = 64;
+pub static sys_tablespace_auto_extend_increment: AtomicU32 = AtomicU32::new(64);
+
+/// `get_autoextend_increment`, in pages
+pub fn get_autoextend_increment() -> page_no_t {
+    sys_tablespace_auto_extend_increment.load(Relaxed) * ((1 << 20) / srv_page_size() as u32)
+}
 
 pub const XDES_ID: usize = 0;
 pub const XDES_FLST_NODE: usize = 8;
@@ -414,7 +419,7 @@ fn fsp_try_extend_data_file(mtr: &mut mtr_t, space: &fil_space_t, header: ptr_t)
     let page_size = page_size_t::from_flags(mtr.read_4(header.at(FSP_SPACE_FLAGS)));
     let pages = |bytes: u64| (bytes / page_size.physical as u64) as page_no_t;
     let increase = if space.id == TRX_SYS_SPACE || fsp_is_system_temporary(space.id) {
-        pages((SRV_AUTO_EXTEND_INCREMENT_MIB as u64) << 20)
+        get_autoextend_increment()
     } else {
         let auto = pages(space.autoextend_size_in_bytes.load(Relaxed));
         let mut n = if auto > 0 {

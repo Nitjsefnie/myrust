@@ -28,6 +28,7 @@ use innodb::row0row::row_init;
 use innodb::univ::*;
 use session::{MODE_STRICT_ALL_TABLES, MODE_STRICT_TRANS_TABLES, Reported, Thd};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 const INNOBASE_ONLINE_CREATE: u64 = ADD_INDEX | ADD_UNIQUE_INDEX | ADD_SPATIAL_INDEX;
 const INNOBASE_ALTER_REBUILD: u64 = ADD_PK_INDEX
@@ -615,6 +616,8 @@ pub fn inplace_alter_table(thd: &mut Thd, info: &AlterInplaceInfo, old: &DdTable
     let pairs = index_pairs(old, new, info);
     if kind == InstantType::AddDropColumn {
         instant_add_drop(thd, &table, old, new, info).map_err(|e| convert_error_code_to_mysql(e, flags, thd))?;
+        // MySQL has another `dict_table_t` from here on, which nobody has changed yet.
+        table.state.update_time.store(0, Relaxed);
     }
     if let Err((e, entry)) = add_indexes(thd, &table, new, &pairs) {
         if let Some((entry, i)) = entry.filter(|_| e == dberr_t::DB_DUPLICATE_KEY) {

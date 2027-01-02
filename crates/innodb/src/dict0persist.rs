@@ -234,7 +234,7 @@ pub fn dict_persist_evict(id: table_id_t) {
             *known = (*known).max((table.version, next - 1));
         }
     }
-    dict_sys().remove(id);
+    dict_sys().evict(id);
 }
 
 pub(crate) fn dict_persist_close() {

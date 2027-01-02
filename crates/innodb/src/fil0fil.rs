@@ -135,6 +135,8 @@ pub struct fil_node_t {
     name: Mutex<String>,
     /// Pages
     size: AtomicU32,
+    /// Pages when the server made or opened the file; 0 for the file of a table that was there at the start
+    pub init_size: page_no_t,
     handle: Mutex<Option<Arc<File>>>,
     /// `space_belongs_in_LRU`: may be closed when too many files are open. The lock of the data directory is that of the
     /// system tablespace.
@@ -169,7 +171,21 @@ pub struct fil_space_t {
     pub stop_new_ops: AtomicBool,
 }
 
+impl fil_node_t {
+    pub fn name(&self) -> String {
+        self.name.lock().clone()
+    }
+
+    pub fn size(&self) -> page_no_t {
+        self.size.load(Relaxed)
+    }
+}
+
 impl fil_space_t {
+    pub fn files(&self) -> Vec<Arc<fil_node_t>> {
+        self.files.read().clone()
+    }
+
     pub fn name(&self) -> String {
         self.name.lock().clone()
     }
@@ -396,14 +412,21 @@ pub fn fil_space_create(name: &str, id: space_id_t, flags: u32, purpose: fil_typ
 
 /// `fil_node_create`
 pub fn fil_node_create(space: &fil_space_t, name: &str, size: page_no_t) {
-    fil_node_create_open(space, name, size, None);
+    fil_node_create_open(space, name, size, size, None);
 }
 
 /// `fil_node_create` with the file, if it is open already
-pub(crate) fn fil_node_create_open(space: &fil_space_t, name: &str, size: page_no_t, file: Option<File>) {
+pub(crate) fn fil_node_create_open(
+    space: &fil_space_t,
+    name: &str,
+    size: page_no_t,
+    init_size: page_no_t,
+    file: Option<File>,
+) {
     space.files.write().push(Arc::new(fil_node_t {
         name: Mutex::new(name.to_owned()),
         size: AtomicU32::new(size),
+        init_size,
         handle: Mutex::new(file.map(Arc::new)),
         belongs_in_lru: !fsp_is_undo_tablespace(space.id),
         modification_counter: AtomicU64::new(0),
@@ -571,7 +594,9 @@ pub fn fil_ibd_open(space_id: space_id_t, name: &str, path: &str) -> DbResult<Ar
     let Some(space) = fil_space_create(name, space_id, flags, FIL_TYPE_TABLESPACE) else {
         return fil_space_get(space_id).ok_or(dberr_t::DB_ERROR);
     };
-    fil_node_create(&space, path, size);
+    // As in MySQL, which measures only those of undo logs.
+    let init_size = if fsp_is_undo_tablespace(space_id) { size } else { 0 };
+    fil_node_create_open(&space, path, size, init_size, None);
     fil_space_read_header(&space)?;
     Ok(space)
 }

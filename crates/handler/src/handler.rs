@@ -71,6 +71,22 @@ pub struct HaStatistics {
     pub rec_per_key: Vec<Vec<f32>>,
 }
 
+/// `ha_tablespace_statistics`, without what only NDB has
+#[derive(Clone, Debug, Default)]
+pub struct HaTablespaceStatistics {
+    pub id: u64,
+    pub type_: &'static str,
+    pub free_extents: u64,
+    pub total_extents: u64,
+    pub extent_size: u64,
+    pub initial_size: u64,
+    /// `u64::MAX`: as far as it goes
+    pub maximum_size: u64,
+    pub autoextend_size: u64,
+    pub data_free: u64,
+    pub status: &'static str,
+}
+
 /// `HA_CREATE_INFO`: what `CREATE TABLE` says beside the columns and keys.
 #[derive(Clone, Debug, Default)]
 pub struct HaCreateInfo {
@@ -668,6 +684,17 @@ pub trait Handlerton: Send + Sync + std::fmt::Debug {
     /// `is_valid_tablespace_name`: whether a table can be put there; why not is told.
     fn is_valid_tablespace_name(&self, _thd: &mut Thd, _name: &str) -> bool {
         true
+    }
+    /// `get_tablespace_statistics`, by the tablespace's private data in the dictionary; `None`: the engine has no such thing. An error
+    /// has been reported.
+    fn get_tablespace_statistics(
+        &self,
+        _thd: &mut Thd,
+        _name: &str,
+        _file_name: &str,
+        _se_private_data: &dyn std::any::Any,
+    ) -> Result<Option<HaTablespaceStatistics>, Reported> {
+        Ok(None)
     }
     /// `create`: a handler that has not opened a table yet; `partitioned`: for a table with partitions.
     fn create_handler(&self, partitioned: bool) -> Box<dyn Handler>;

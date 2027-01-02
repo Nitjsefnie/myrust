@@ -179,6 +179,8 @@ pub struct dict_table_state {
     pub n_modified: AtomicU64,
     /// `stats` are newer than what is stored of them.
     pub stats_unsaved: AtomicBool,
+    /// When a transaction that changed rows last committed, in seconds; 0: not since the start.
+    pub update_time: AtomicI64,
 }
 
 impl Default for dict_table_state {
@@ -190,6 +192,7 @@ impl Default for dict_table_state {
             n_rows: AtomicI64::new(0),
             n_modified: AtomicU64::new(0),
             stats_unsaved: AtomicBool::new(false),
+            update_time: AtomicI64::new(0),
         }
     }
 }

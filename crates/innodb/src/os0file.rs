@@ -32,8 +32,9 @@ pub enum srv_unix_flush_t {
 
 static SRV_FLUSH_METHOD: AtomicU8 = AtomicU8::new(srv_unix_flush_t::O_DIRECT as u8);
 
-pub fn srv_unix_file_flush_method_set(m: srv_unix_flush_t) {
-    SRV_FLUSH_METHOD.store(m as u8, Relaxed);
+/// By the number of a [`srv_unix_flush_t`]
+pub fn srv_unix_file_flush_method_set(m: u8) {
+    SRV_FLUSH_METHOD.store(m, Relaxed);
 }
 
 pub fn srv_unix_file_flush_method() -> srv_unix_flush_t {
@@ -46,6 +47,19 @@ pub fn srv_unix_file_flush_method() -> srv_unix_flush_t {
         4 => O_DIRECT,
         _ => O_DIRECT_NO_FSYNC,
     }
+}
+
+/// `os_is_o_direct_supported`: whether the file system of the data directory has direct I/O
+pub fn os_is_o_direct_supported(datadir: &Path) -> bool {
+    let path = datadir.join("o_direct_test");
+    let mut o = OpenOptions::new();
+    o.write(true).create(true).truncate(true).mode(0o700);
+    let file = o.custom_flags(libc::O_DIRECT).open(&path);
+    // Without support the file is there all the same.
+    if file.is_ok() || file.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EINVAL)) {
+        let _ = std::fs::remove_file(&path);
+    }
+    file.is_ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

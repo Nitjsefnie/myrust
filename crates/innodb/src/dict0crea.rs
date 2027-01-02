@@ -58,6 +58,7 @@ pub fn dict_build_tablespace_for_table(
     fil_create_tablespace(space, name, path, flags, size, FIL_TYPE_TABLESPACE)?;
     let mut mtr = mtr_t::start();
     fsp_header_init(&mut mtr, space, size)?;
+    fil_set_autoextend_size(space, autoextend_size);
     drop(mtr);
     btr_sdi_create_index(space)
 }

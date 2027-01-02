@@ -235,7 +235,12 @@ fn trx_undo_report_modify(
 
 /// Writes the undo record of a change; returns the roll pointer to it.
 pub fn trx_undo_report_row_operation(trx: &mut trx_t, index: &dict_index_t, op: UndoOp<'_>) -> DbResult<roll_ptr_t> {
-    let which = if index.table.is_temporary() { M_NOREDO } else { M_REDO };
+    let which = if index.table.is_temporary() {
+        M_NOREDO
+    } else {
+        trx.modifies(&index.table);
+        M_REDO
+    };
     let mut rec = std::mem::take(&mut trx.undo_buf);
     rec.clear();
     let is_insert = matches!(op, UndoOp::Insert(_));

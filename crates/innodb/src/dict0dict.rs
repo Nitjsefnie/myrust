@@ -3,6 +3,7 @@
 //! Building tables and indexes in memory from what the data dictionary says of them.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, LazyLock};
 
 use parking_lot::{Mutex, RwLock};
@@ -486,7 +487,7 @@ pub type dict_table_loader = Box<dyn Fn(table_id_t) -> DbResult<Option<Arc<dict_
 pub struct dict_sys_t {
     tables: RwLock<HashMap<table_id_t, Arc<dict_table_t>>>,
     loader: RwLock<Option<dict_table_loader>>,
-    /// What is known of renamed tables, until they are opened under the new name
+    /// What is known of tables that were renamed or changed, until they are opened again
     renamed: Mutex<HashMap<table_id_t, Arc<dict_table_state>>>,
     /// `dict_operation_lock`: purge holds it shared while it works on a row, who drops or renames a table exclusively.
     pub operation_lock: RwLock<()>,
@@ -521,7 +522,20 @@ impl dict_sys_t {
         self.renamed.lock().insert(table.id, table.state.clone());
     }
 
-    /// For who makes a table: that of one renamed meanwhile, or a new one
+    /// Removes a table that will be made anew from the dictionary; the time of its last change is kept.
+    pub fn evict(&self, id: table_id_t) {
+        let open = self.get(id).map(|t| t.state.clone());
+        let state = open.or_else(|| self.renamed.lock().get(&id).cloned());
+        self.remove(id);
+        let time = state.map_or(0, |s| s.update_time.load(Relaxed));
+        if time != 0 {
+            let state = dict_table_state::default();
+            state.update_time.store(time, Relaxed);
+            self.renamed.lock().insert(id, Arc::new(state));
+        }
+    }
+
+    /// For who makes a table: that of one renamed or changed meanwhile, or a new one
     pub fn state_of(&self, id: table_id_t) -> Arc<dict_table_state> {
         self.renamed.lock().get(&id).cloned().unwrap_or_default()
     }

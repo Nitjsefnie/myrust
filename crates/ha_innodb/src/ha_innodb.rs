@@ -8,7 +8,7 @@ use crate::hton::*;
 use crate::intrinsic;
 use dd::Table as DdTable;
 use error_log::{ERROR_LEVEL, log_err};
-use errors::{ER_LOG_PRINTF_MSG, ER_NOT_KEYFILE, HaError};
+use errors::{ER_CANT_GET_STAT, ER_LOG_PRINTF_MSG, ER_NOT_KEYFILE, HaError};
 use handler::*;
 use innodb::btr0btr::btr_validate_index;
 use innodb::btr0cur::btr_estimate_n_rows_in_range;
@@ -18,6 +18,8 @@ use innodb::db0err::*;
 use innodb::dict0mem::*;
 use innodb::dict0persist::dict_table_autoinc_loaded;
 use innodb::dict0stats::*;
+use innodb::fil0fil::fil_space_acquire;
+use innodb::fsp0fsp::fsp_get_available_space_in_free_extents;
 use innodb::lob0lob::btr_copy_externally_stored_field;
 use innodb::lock0lock::*;
 use innodb::page0cur::*;
@@ -46,6 +48,21 @@ pub(crate) struct Column {
     clust_pos: Option<usize>,
     /// In the index that is read
     index_pos: Option<usize>,
+}
+
+/// `calculate_delete_length_stat`: the free space in the file of the table
+fn calculate_delete_length_stat(table: &dict_table_t, thd: &mut Thd) -> u64 {
+    if let Ok(space) = fil_space_acquire(table.space) {
+        return fsp_get_available_space_in_free_extents(&space) * 1024;
+    }
+    // `ut_get_name`
+    let name = format!("`{}`", table.name.replacen('/', "`.`", 1));
+    let text = format!(
+        "InnoDB: Trying to get the free space for table {name} but its tablespace has been discarded or the .ibd file is \
+         missing. Setting the free space to zero. (errno: 0 - Success)"
+    );
+    thd.push_warning_text(Severity::Warning, ER_CANT_GET_STAT, text.into_bytes());
+    0
 }
 
 pub struct HaInnobase {
@@ -382,7 +399,7 @@ pub(crate) fn store_entry_field(f: &Field, row: &mut Record, entry: &dtuple_t, n
 }
 
 impl HaInnobase {
-    fn table(&self) -> HaResult<&Arc<dict_table_t>> {
+    pub(crate) fn table(&self) -> HaResult<&Arc<dict_table_t>> {
         self.table.as_ref().ok_or(HaError::NO_SUCH_TABLE)
     }
 
@@ -1319,7 +1336,7 @@ impl Handler for HaInnobase {
             let mut sizes = (0..table.indexes.len()).map(size);
             st.data_file_length = sizes.next().unwrap_or(0);
             st.index_file_length = sizes.sum();
-            st.mean_rec_length = (st.data_file_length / st.records.max(1)) as u32;
+            st.mean_rec_length = st.data_file_length.checked_div(st.records).unwrap_or(0) as u32;
             let rows = table.state.n_rows() as f64;
             let per_key = |(key, &i): (&Key, &usize)| {
                 let n_diff = s.indexes.get(i).map(|i| &i.n_diff[..]).unwrap_or_default();
@@ -1332,6 +1349,12 @@ impl Handler for HaInnobase {
                     .collect()
             };
             st.rec_per_key = cx.share.keys.iter().zip(&self.key_map).map(per_key).collect();
+        }
+        if flag & HA_STATUS_TIME != 0 {
+            self.stats.update_time = Some(table.state.update_time.load(Relaxed));
+        }
+        if flag & HA_STATUS_VARIABLE != 0 && flag & HA_STATUS_VARIABLE_EXTRA != 0 && flag & HA_STATUS_NO_LOCK == 0 {
+            self.stats.delete_length = calculate_delete_length_stat(&table, cx.thd);
         }
         if flag & HA_STATUS_AUTO != 0 && cx.share.found_next_number_field.is_some() {
             self.stats.auto_increment_value = *table.state.autoinc.enter();

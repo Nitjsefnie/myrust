@@ -1,9 +1,10 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql/item_func.cc, sql/item_strfunc.cc, sql/item_timefunc.cc (the functions of SQL_FN_INTERNAL),
-// sql/dd/info_schema/table_stats.cc.
+// sql/dd/info_schema/table_stats.cc, sql/dd/info_schema/tablespace_stats.cc.
 
 //! The functions that only the views in `information_schema` may call.
 
+use crate::handler::ha_resolve_by_name_raw;
 use crate::mdl::MdlType;
 use crate::sql_base::{OpenedTable, close_table, open_base_table};
 use crate::sql_show::ha_row_type;
@@ -400,10 +401,12 @@ fn read_stat(thd: &mut Thd, db: &str, table_name: &str, partition: Option<&str>)
         let OpenedTable::Table(mut table) = opened else {
             return Ok(());
         };
-        let flags = HA_STATUS_VARIABLE | HA_STATUS_TIME | HA_STATUS_VARIABLE_EXTRA | HA_STATUS_AUTO | HA_STATUS_CONST;
+        let mut flags =
+            HA_STATUS_VARIABLE | HA_STATUS_TIME | HA_STATUS_VARIABLE_EXTRA | HA_STATUS_AUTO | HA_STATUS_CONST;
         // `get_dynamic_partition_info`
         if let (Some(part_info), Some(name)) = (&mut table.part_info, partition) {
             let _ = part_info.set_read_partitions(&[name.to_owned()]);
+            flags |= HA_STATUS_NO_LOCK;
         }
         let read = match table.info(thd, flags) {
             Ok(()) => Ok(()),
@@ -418,15 +421,105 @@ fn read_stat(thd: &mut Thd, db: &str, table_name: &str, partition: Option<&str>)
         read
     });
     if read.is_err() {
-        let condition = thd.da().error().map(|e| (e.mysql_errno, e.message_text.clone()));
-        thd.da().reset_status();
-        thd.da().conditions.truncate(conditions);
-        let (code, message) = condition.unwrap_or_default();
-        if !matches!(code, 0 | ER_NO_SUCH_TABLE | ER_WRONG_OBJECT) {
-            thd.raise(session::SqlCondition::new(code, Severity::Warning, message.clone()));
-        }
-        thd.slot::<TableStatistics>().error = message;
+        thd.slot::<TableStatistics>().error = error_to_warning(thd, conditions);
     }
+}
+
+/// An error of an engine, raised after the first `conditions`, ends no query on these views. Returns its text.
+fn error_to_warning(thd: &mut Thd, conditions: usize) -> Vec<u8> {
+    let condition = thd.da().error().map(|e| (e.mysql_errno, e.message_text.clone()));
+    thd.da().reset_status();
+    thd.da().conditions.truncate(conditions);
+    let (code, message) = condition.unwrap_or_default();
+    if !matches!(code, 0 | ER_NO_SUCH_TABLE | ER_WRONG_OBJECT) {
+        thd.raise(session::SqlCondition::new(code, Severity::Warning, message.clone()));
+    }
+    message
+}
+
+/// `Tablespace_statistics`: as `TableStatistics`, of a file of a tablespace; no `stats` after an error
+#[derive(Default)]
+struct TablespaceStatistics {
+    query_id: u64,
+    key: Option<(String, String)>,
+    stats: Option<HaTablespaceStatistics>,
+}
+
+impl Slot for TablespaceStatistics {}
+
+/// `retrieve_tablespace_statistics`
+fn tablespace_statistic<R>(cx: &mut EvalContext, args: Args, f: impl FnOnce(&HaTablespaceStatistics) -> R) -> Val<R> {
+    let Some([name, file, engine]) = names(cx, args)? else {
+        return Ok(None);
+    };
+    let private_data = properties(cx, args[3])?.unwrap_or_default();
+    let thd = &mut *cx.thd;
+    let query_id = thd.query_id;
+    let slot = thd.slot::<TablespaceStatistics>();
+    let is_this = |(n, f): &(String, String)| *n == name && *f == file;
+    if slot.query_id != query_id || !slot.key.as_ref().is_some_and(is_this) {
+        let conditions = thd.da().conditions.len();
+        let read = match ha_resolve_by_name_raw(&engine) {
+            None => Err(thd.my_error(ER_UNKNOWN_STORAGE_ENGINE, &[engine.as_str().into()])),
+            Some(hton) => match hton.get_tablespace_statistics(thd, &name, &file, &private_data) {
+                Ok(None) => {
+                    let args = [engine.as_str().into()];
+                    Err(thd.my_error(ER_NOT_IMPLEMENTED_GET_TABLESPACE_STATISTICS, &args))
+                }
+                read => read,
+            },
+        };
+        if read.is_err() {
+            error_to_warning(thd, conditions);
+        }
+        *thd.slot::<TablespaceStatistics>() = TablespaceStatistics {
+            query_id,
+            key: Some((name, file)),
+            stats: read.ok().flatten(),
+        };
+    }
+    Ok(thd.slot::<TablespaceStatistics>().stats.as_ref().map(f))
+}
+
+fn tablespace_id(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.id as i64)
+}
+
+fn tablespace_type(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
+    tablespace_statistic(cx, args, |s| s.type_.into())
+}
+
+fn tablespace_free_extents(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.free_extents as i64)
+}
+
+fn tablespace_total_extents(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.total_extents as i64)
+}
+
+fn tablespace_extent_size(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.extent_size as i64)
+}
+
+fn tablespace_initial_size(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.initial_size as i64)
+}
+
+fn tablespace_maximum_size(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    let size = tablespace_statistic(cx, args, |s| s.maximum_size)?;
+    Ok(size.filter(|&n| n != u64::MAX).map(|n| n as i64))
+}
+
+fn tablespace_autoextend_size(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.autoextend_size as i64)
+}
+
+fn tablespace_data_free(cx: &mut EvalContext, args: Args) -> Val<i64> {
+    tablespace_statistic(cx, args, |s| s.data_free as i64)
+}
+
+fn tablespace_status(cx: &mut EvalContext, args: Args) -> Val<Vec<u8>> {
+    tablespace_statistic(cx, args, |s| s.status.into())
 }
 
 /// `get_table_statistics`; `None`: the table is not to be seen.
@@ -898,7 +991,7 @@ const fn time(name: &'static str, f: fn(&mut EvalContext, Args) -> Val<u64>) -> 
 /// `MAX_BLOB_WIDTH` in characters
 const LONG: u32 = 16_777_216 / 3;
 
-/// Those of tablespaces are NULL: no engine tells of one yet (`get_tablespace_statistics`).
+/// Those of tablespaces that only NDB fills are NULL.
 static FUNCTIONS: &[Function] = &[
     int("can_access_column", true, can_access_column),
     int("can_access_database", true, can_access_database),
@@ -941,20 +1034,20 @@ static FUNCTIONS: &[Function] = &[
     int("internal_keys_disabled", false, keys_disabled),
     int("internal_max_data_length", true, max_data_length),
     int("internal_table_rows", true, table_rows),
-    int("internal_tablespace_autoextend_size", true, null),
-    int("internal_tablespace_data_free", true, null),
-    int("internal_tablespace_extent_size", true, null),
+    int("internal_tablespace_autoextend_size", true, tablespace_autoextend_size),
+    int("internal_tablespace_data_free", true, tablespace_data_free),
+    int("internal_tablespace_extent_size", true, tablespace_extent_size),
     string("internal_tablespace_extra", true, 256, null_text),
-    int("internal_tablespace_free_extents", true, null),
-    int("internal_tablespace_id", true, null),
-    int("internal_tablespace_initial_size", true, null),
+    int("internal_tablespace_free_extents", true, tablespace_free_extents),
+    int("internal_tablespace_id", true, tablespace_id),
+    int("internal_tablespace_initial_size", true, tablespace_initial_size),
     string("internal_tablespace_logfile_group_name", true, 256, null_text),
     int("internal_tablespace_logfile_group_number", true, null),
-    int("internal_tablespace_maximum_size", true, null),
+    int("internal_tablespace_maximum_size", true, tablespace_maximum_size),
     string("internal_tablespace_row_format", true, 256, null_text),
-    string("internal_tablespace_status", true, 256, null_text),
-    int("internal_tablespace_total_extents", true, null),
-    string("internal_tablespace_type", true, 256, null_text),
+    string("internal_tablespace_status", true, 256, tablespace_status),
+    int("internal_tablespace_total_extents", true, tablespace_total_extents),
+    string("internal_tablespace_type", true, 256, tablespace_type),
     int("internal_tablespace_version", true, null),
     time("internal_update_time", update_time),
     int("internal_use_terminology_previous", false, use_terminology_previous),

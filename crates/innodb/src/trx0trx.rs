@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering::*}
 use std::time::Duration;
 
 use crate::db0err::*;
+use crate::dict0mem::{dict_table_def, dict_table_state};
 use crate::fsp0types::*;
 use crate::lock0lock::*;
 use crate::log0log::*;
@@ -120,6 +121,8 @@ pub struct trx_t {
     /// `undo_no` when the statement began
     pub last_sql_stat_start: undo_no_t,
     pub trx_savepoints: Vec<trx_named_savept_t>,
+    /// The tables with changed rows, for `update_time`
+    mod_tables: Vec<Arc<dict_table_state>>,
     pub(crate) undo_buf: Vec<u8>,
     pub read_view: Option<Arc<ReadView>>,
     pub isolation_level: isolation_level_t,
@@ -164,6 +167,7 @@ impl trx_t {
             rsegs: Default::default(),
             last_sql_stat_start: 0,
             trx_savepoints: Vec::new(),
+            mod_tables: Vec::new(),
             undo_buf: Vec::new(),
             read_view: None,
             isolation_level: REPEATABLE_READ,
@@ -257,8 +261,26 @@ impl trx_t {
         id == self.id && id != 0 || view.changes_visible(id)
     }
 
+    /// `mod_tables.insert`
+    #[inline]
+    pub(crate) fn modifies(&mut self, table: &dict_table_def) {
+        let state = &table.state;
+        let is_last = self.mod_tables.last().is_some_and(|t| Arc::ptr_eq(t, state));
+        // `skip_alter_undo`: an ALTER TABLE that copies the rows does not count.
+        if !is_last && !self.mod_tables.iter().any(|t| Arc::ptr_eq(t, state)) && !table.name.contains("/#sql") {
+            self.mod_tables.push(state.clone());
+        }
+    }
+
     /// `trx_commit`: the changes stay. On the disk when it returns, if `srv_flush_log_at_trx_commit` is 1.
     pub fn commit(&mut self) -> DbResult<()> {
+        // `trx_update_mod_tables_timestamp`
+        if !self.mod_tables.is_empty() {
+            let now = unix_time();
+            for table in self.mod_tables.drain(..) {
+                table.update_time.store(now, Relaxed);
+            }
+        }
         self.commit_low()?;
         self.flush_log();
         self.ignore_durability = false;
@@ -303,6 +325,7 @@ impl trx_t {
         self.undo_no = 0;
         self.is_recovered = false;
         self.trx_savepoints.clear();
+        self.mod_tables.clear();
         self.shared.id.store(0, Release);
         self.shared.inherit_all.store(false, Relaxed);
         self.shared.state.store(TRX_STATE_NOT_STARTED, Release);

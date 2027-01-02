@@ -288,7 +288,8 @@ pub fn srv_start(cfg: &srv_config_t) -> DbResult<srv_t> {
             }
         };
         let pages = file.metadata().map_err(io)?.len() / srv_page_size() as u64;
-        fil_node_create_open(s, name, pages as page_no_t, Some(file));
+        let pages = pages as page_no_t;
+        fil_node_create_open(s, name, pages, pages, Some(file));
     }
     let copies = if cfg.doublewrite {
         Pages::load(&cfg.datadir)?

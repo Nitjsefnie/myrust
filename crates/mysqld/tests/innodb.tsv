@@ -3097,3 +3097,36 @@
 1: SELECT c, LENGTH(b), RIGHT(b, 2), d FROM fmt_a	('x','20000','yy','4')
 1: SELECT TABLE_NAME, ROW_FORMAT FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'innodb_s' AND TABLE_NAME LIKE 'fmt%' ORDER BY 1	('fmt_a','Dynamic')('fmt_p','Compact')
 1: DROP TABLE fmt_a, fmt_p	OK 0 0 0 ''
+== when a table was changed, and the free space of its file
+1: SET information_schema_stats_expiry = 0	OK 0 0 0 ''
+1: CREATE TABLE upd_f (id INT PRIMARY KEY, b VARCHAR(3000), v INT)	OK 0 0 0 ''
+1: SELECT UPDATE_TIME, AVG_ROW_LENGTH, DATA_FREE FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_f'	(NULL,'0','0')
+1: SELECT ENGINE, FILE_TYPE, TOTAL_EXTENTS, EXTENT_SIZE, INITIAL_SIZE, MAXIMUM_SIZE, AUTOEXTEND_SIZE, VERSION, DATA_FREE, STATUS, EXTRA FROM information_schema.FILES WHERE TABLESPACE_NAME = 'innodb_s/upd_f'	('InnoDB','TABLESPACE','0','1048576','114688',NULL,'1048576',NULL,'0','NORMAL',NULL)
+1: BEGIN	OK 0 0 0 ''
+1: INSERT INTO upd_f VALUES (1, 'a', 1)	OK 1 0 0 ''
+2: SET information_schema_stats_expiry = 0	OK 0 0 0 ''
+2: SELECT UPDATE_TIME FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_f'	(NULL)
+1: ROLLBACK	OK 0 0 0 ''
+1: SELECT UPDATE_TIME FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_f'	(NULL)
+1: INSERT INTO upd_f WITH RECURSIVE r (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 1000) SELECT i, REPEAT('x', 3000), i FROM r	OK 1000 0 0 'Records: 1000  Duplicates: 0  Warnings: 0'
+1: INSERT INTO upd_f SELECT id + 1000, b, v FROM upd_f	OK 1000 0 0 'Records: 1000  Duplicates: 0  Warnings: 0'
+1: SELECT UPDATE_TIME BETWEEN NOW() - INTERVAL 1 HOUR AND NOW() t FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_f'	('1')
+1: SELECT TOTAL_EXTENTS > 9 t, FREE_EXTENTS > 0 f, DATA_FREE > 0 d, AUTOEXTEND_SIZE, STATUS FROM information_schema.FILES WHERE TABLESPACE_NAME = 'innodb_s/upd_f'	('1','1','1','1048576','NORMAL')
+1: SELECT f.DATA_FREE = t.DATA_FREE e FROM information_schema.FILES f JOIN information_schema.TABLES t ON f.TABLESPACE_NAME = 'innodb_s/upd_f' AND t.TABLE_NAME = 'upd_f'	('1')
+1: ALTER TABLE upd_f ADD INDEX (v)	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: RENAME TABLE upd_f TO upd_g	OK 0 0 0 ''
+1: FLUSH TABLES	OK 0 0 0 ''
+1: SELECT UPDATE_TIME IS NULL n FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_g'	('0')
+1: ALTER TABLE upd_g ADD COLUMN w INT	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
+1: SELECT UPDATE_TIME FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_g'	(NULL)
+1: UPDATE upd_g SET w = 1 WHERE id = 7	OK 1 0 0 'Rows matched: 1  Changed: 1  Warnings: 0'
+1: SELECT UPDATE_TIME IS NULL n FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_g'	('0')
+1: TRUNCATE upd_g	OK 0 0 0 ''
+1: SELECT UPDATE_TIME, AVG_ROW_LENGTH, DATA_FREE FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_g'	(NULL,'0','0')
+1: CREATE TABLE upd_p (a INT, b VARCHAR(3000)) PARTITION BY HASH (a) PARTITIONS 2	OK 0 0 0 ''
+1: INSERT INTO upd_p WITH RECURSIVE r (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 1000) SELECT 1, REPEAT('x', 3000) FROM r	OK 1000 0 0 'Records: 1000  Duplicates: 0  Warnings: 0'
+1: SELECT DATA_FREE > 0 d, UPDATE_TIME IS NULL n FROM information_schema.TABLES WHERE TABLE_NAME = 'upd_p'	('1','0')
+1: SELECT PARTITION_NAME, DATA_FREE, UPDATE_TIME IS NULL n FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'upd_p'	('p0','0','1')('p1','0','0')
+1: SELECT FILE_NAME, FILE_TYPE, TABLESPACE_NAME, EXTENT_SIZE, MAXIMUM_SIZE, AUTOEXTEND_SIZE, STATUS FROM information_schema.FILES WHERE TABLESPACE_NAME IN ('mysql', 'innodb_system', 'innodb_temporary', 'innodb_undo_001') ORDER BY 1	('./ibdata1','TABLESPACE','innodb_system','1048576',NULL,'67108864','NORMAL')('./ibtmp1','TEMPORARY','innodb_temporary','1048576',NULL,'67108864','NORMAL')('./mysql.ibd','TABLESPACE','mysql','1048576',NULL,'1048576','NORMAL')('./undo_001','UNDO LOG','innodb_undo_001','1048576',NULL,'16777216','NORMAL')
+1: SELECT @@innodb_flush_method	('O_DIRECT')
+1: DROP TABLE upd_g, upd_p	OK 0 0 0 ''
