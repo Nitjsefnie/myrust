@@ -4266,3 +4266,17 @@
 1: UPDATE hm SET b=b+1 WHERE a=4 OR b=4	OK 6 0 0 'Rows matched: 6  Changed: 6  Warnings: 0'
 1: SELECT * FROM hm	('0','f','0')('1','f','1')('2','f','2')('3','f','3')('4','f','5')('5','f','5')('6','f','6')('7','f','7')('8','f','8')('9','f','9')('4','5','1')('4','new','5')('4','qq','6')('5','qq','5')('4','zz','5')
 1: DROP TABLE hm	OK 0 0 0 ''
+== Persistent statistics follow the rows, although nobody asks for them
+1: CREATE TABLE sb (a INT PRIMARY KEY, KEY b (a))	OK 0 0 0 ''
+1: CREATE PROCEDURE sb_wait(n INT) BEGIN DECLARE i INT DEFAULT 0; WHILE i < 300 AND (SELECT n_rows FROM mysql.innodb_table_stats WHERE database_name = DATABASE() AND table_name = 'sb') <> n DO DO SLEEP(0.1); SET i = i + 1; END WHILE; DO 0; END	OK 0 0 0 ''
+1: SELECT n_rows FROM mysql.innodb_table_stats WHERE database_name = DATABASE() AND table_name = 'sb'	('0')
+1: INSERT INTO sb VALUES (1), (2), (3), (4)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: CALL sb_wait(4)	OK 0 0 0 ''
+1: SELECT index_name, stat_name, stat_value FROM mysql.innodb_index_stats WHERE database_name = DATABASE() AND table_name = 'sb'	('PRIMARY','n_diff_pfx01','4')('PRIMARY','n_leaf_pages','1')('PRIMARY','size','1')('b','n_diff_pfx01','4')('b','n_leaf_pages','1')('b','size','1')
+1: DROP PROCEDURE sb_wait	OK 0 0 0 ''
+1: DROP TABLE sb	OK 0 0 0 ''
+1: CREATE TABLE sb (a INT PRIMARY KEY) STATS_AUTO_RECALC=0	OK 0 0 0 ''
+1: INSERT INTO sb VALUES (1), (2), (3), (4)	OK 4 0 0 'Records: 4  Duplicates: 0  Warnings: 0'
+1: DO SLEEP(1.5)	OK 0 0 0 ''
+1: SELECT n_rows FROM mysql.innodb_table_stats WHERE database_name = DATABASE() AND table_name = 'sb'	('0')
+1: DROP TABLE sb	OK 0 0 0 ''

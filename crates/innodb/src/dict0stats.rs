@@ -6,10 +6,10 @@
 //! Who opens a table after a tenth of its rows has changed works them out at once, where C++ leaves that to a thread; the thread here
 //! only writes them down.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -265,6 +265,10 @@ fn is_auto_recalc(table: &dict_table_t) -> bool {
     table.stats_auto_recalc.unwrap_or(srv_stats_auto_recalc.load(Relaxed))
 }
 
+fn is_old(table: &dict_table_t) -> bool {
+    table.state.n_modified.load(Relaxed) > table.state.n_rows() / 10
+}
+
 /// `dict_stats_update_persistent`, `dict_stats_update_transient`
 fn recalc(table: &dict_table_t) -> DbResult<()> {
     if srv_force_recovery() >= SRV_FORCE_NO_IBUF_MERGE {
@@ -342,12 +346,18 @@ pub fn dict_stats_empty_table(table: &dict_table_t) -> DbResult<()> {
     }
 }
 
-/// `row_update_statistics_if_needed`, after a change of `n` rows. Persistent statistics are made by who next asks for them.
+/// `row_update_statistics_if_needed`, after a change of `n` rows. Persistent statistics are made by the thread, or by who asks before.
 pub fn row_update_statistics_if_needed(table: &dict_table_t, n: i64) {
     let s = &table.state;
     s.changed(n);
-    if s.n_modified.load(Relaxed) > 17 + s.n_rows() / 16 && !is_persistent_enabled(table) && s.stats.read().initialized
-    {
+    if is_persistent_enabled(table) {
+        let is_wanted = is_old(table) && !s.stats_unsaved.load(Relaxed) && is_auto_recalc(table);
+        if is_wanted && s.stats.read().initialized && !s.stats_unsaved.swap(true, Relaxed) {
+            dict_stats_recalc_pool_add(table.id);
+        }
+        return;
+    }
+    if s.n_modified.load(Relaxed) > 17 + s.n_rows() / 16 && s.stats.read().initialized {
         // As in C++, a failure leaves the old ones.
         let _ = recalc(table);
     }
@@ -376,7 +386,7 @@ pub fn dict_stats_update_if_needed(table: &Arc<dict_table_t>) -> DbResult<()> {
     let s = &table.state;
     let initialized = s.stats.read().initialized;
     let persistent = is_persistent(table);
-    let is_old = persistent && s.n_modified.load(Relaxed) > s.n_rows() / 10 && is_auto_recalc(table);
+    let is_old = persistent && is_old(table) && is_auto_recalc(table);
     if initialized && !is_old {
         return Ok(());
     }
@@ -527,8 +537,7 @@ fn dict_stats_fetch_from_ps(table: &dict_table_t) -> DbResult<bool> {
 /// What MySQL leaves to its thread: who opens the table after DDL reads no statistics that are out of date.
 pub fn dict_stats_update_before_ddl(table: &Arc<dict_table_t>) -> DbResult<()> {
     let s = &table.state;
-    let old = s.n_modified.load(Relaxed) > s.n_rows() / 10;
-    if old && is_persistent(table) && is_auto_recalc(table) {
+    if is_old(table) && is_persistent(table) && is_auto_recalc(table) {
         dict_stats_update(table)
     } else if s.stats_unsaved.load(Relaxed) {
         dict_stats_save(table)
@@ -564,7 +573,7 @@ pub fn dict_stats_rename_table(from: &str, to: Option<&str>) -> DbResult<()> {
     Ok(())
 }
 
-/// `recalc_pool`: tables whose statistics are to be written, and whether the thread is to end
+/// `recalc_pool`: tables whose statistics are to be made or written, and whether the thread is to end
 #[derive(Default)]
 struct Pool {
     tables: HashSet<table_id_t>,
@@ -577,13 +586,29 @@ fn dict_stats_recalc_pool_add(id: table_id_t) {
     POOL.0.lock().tables.insert(id);
 }
 
-fn save_pool() {
+const MIN_RECALC_INTERVAL: Duration = Duration::from_secs(10);
+
+/// `dict_stats_process_entry_from_recalc_pool` for all tables. `last`: when statistics were made here.
+fn process_pool(last: &mut HashMap<table_id_t, Instant>, stop: bool) {
+    last.retain(|_, t| t.elapsed() < MIN_RECALC_INTERVAL);
     let tables = std::mem::take(&mut POOL.0.lock().tables);
     for table in tables.into_iter().filter_map(|id| dict_sys().get(id)) {
         let _no_ddl = dict_sys().operation_lock.read();
+        let s = &table.state;
         // A table that is gone or that DDL has saved, and a lock that is not to be had: the next time will do.
-        if dict_sys().get(table.id).is_some() && table.state.stats_unsaved.load(Relaxed) {
-            let _ = dict_stats_save(&table);
+        if dict_sys().get(table.id).is_none() || !s.stats_unsaved.load(Relaxed) {
+            continue;
+        }
+        let n_modified = is_old(&table).then(|| s.n_modified.load(Relaxed));
+        if n_modified.is_some() && last.contains_key(&table.id) && !stop {
+            dict_stats_recalc_pool_add(table.id);
+            continue;
+        }
+        let _ = dict_stats_update_before_ddl(&table);
+        if let Some(n) = n_modified {
+            last.insert(table.id, Instant::now());
+            // Who asks makes them anew all the same: what he gets does not depend on when this thread came by.
+            s.n_modified.fetch_add(n, Relaxed);
         }
     }
 }
@@ -595,6 +620,7 @@ impl dict_stats_thread {
     pub fn start() -> std::io::Result<Self> {
         POOL.0.lock().stop = false;
         let run = || {
+            let mut last = HashMap::new();
             loop {
                 let mut pool = POOL.0.lock();
                 if !pool.stop {
@@ -602,7 +628,7 @@ impl dict_stats_thread {
                 }
                 let stop = pool.stop;
                 drop(pool);
-                save_pool();
+                process_pool(&mut last, stop);
                 if stop {
                     return;
                 }
