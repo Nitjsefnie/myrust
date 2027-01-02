@@ -2041,3 +2041,18 @@
 1: SELECT * FROM d3	('2.2500',NULL,'4.24')('2.2500','1.5000','4.24')
 1: SHOW COLUMNS FROM d3	('v','double(9,4)','YES','',NULL,'')('x','double(9,4)','YES','',NULL,'')('z','double(19,2)','YES','',NULL,'')
 1: DROP TABLE d1, d2, d3	OK 0 0 0 ''
+== a parameter decides no type
+1: CREATE TABLE o (id INT PRIMARY KEY, price DECIMAL(10,2), s VARCHAR(20))	OK 0 0 0 ''
+1: INSERT INTO o VALUES (1,12.34,'abcdef')	OK 1 0 0 ''
+1: SET @one = 1, @z = 0, @d = '2020-01-02', @f = '%Y-%m-%d'	OK 0 0 0 ''
+1: PREPARE p FROM 'CREATE TABLE q AS SELECT ROUND(price, ?) a, TRUNCATE(price, ?) b, ROUND(12.345, ?) c, LEFT(s, ?) l, STR_TO_DATE(?, ?) d FROM o'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @one, @one, @z, @one, @d, @f	OK 1 0 0 'Records: 1  Duplicates: 0  Warnings: 0'
+1: SELECT * FROM q	('12.30','12.30','12.000','a','2020-01-02 00:00:00.000000')
+1: SHOW COLUMNS FROM q	('a','decimal(10,2)','YES','',NULL,'')('b','decimal(10,2)','YES','',NULL,'')('c','decimal(5,3)','YES','',NULL,'')('l','varchar(20)','YES','',NULL,'')('d','datetime(6)','YES','',NULL,'')
+1: PREPARE p FROM 'SELECT ROUND(AVG(price), ?) FROM o'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @one	('12.300000')
+1: PREPARE p FROM 'SELECT REGEXP_LIKE(s, ?, ?) FROM o'	3994 'Invalid use of parameters in '?''
+1: PREPARE p FROM 'SELECT REGEXP_INSTR(s, ?, ?, ?, ?) FROM o'	3994 'Invalid use of parameters in '?''
+1: PREPARE p FROM 'SELECT REGEXP_INSTR(s, ?, ?, ?) FROM o'	OK 0 0 0 'Statement prepared'
+1: EXECUTE p USING @f, @one, @one	('0')
+1: DROP TABLE o, q	OK 0 0 0 ''

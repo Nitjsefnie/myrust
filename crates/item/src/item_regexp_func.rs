@@ -243,10 +243,15 @@ impl FuncImpl for ItemFuncRegexp {
             }
         }
         let (position, retopt, parameter) = self.places();
-        let end = parameter.min(args.len());
-        let numbers = position.min(end)..end;
-        cx.param_type_is_default(&args[numbers], FieldType::Longlong)?;
-        cx.param_type_is_default(&args[end..], FieldType::Varchar)?;
+        // `param_type_is_rejected`: what resolving looks at
+        let known = retopt.unwrap_or(parameter).min(args.len());
+        cx.param_type_is_default(&args[position.min(known)..known], FieldType::Longlong)?;
+        if args[known..]
+            .iter()
+            .any(|&a| cx.base(a).data_type == FieldType::Invalid)
+        {
+            return Err(cx.thd.my_error(errors::ER_INVALID_PARAMETER_USE, &["?".into()]));
+        }
         match self.kind {
             RegexpKind::Replace => {
                 me.set_data_type_string(MAX_BLOB_WIDTH as u64);

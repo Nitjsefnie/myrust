@@ -21,6 +21,7 @@ impl Item {
     pub fn param(pos_in_query: u32) -> Item {
         let mut base = ItemBase {
             nullable: true,
+            used_tables: INNER_TABLE_BIT,
             ..Default::default()
         };
         base.item_name.set(b"?");
