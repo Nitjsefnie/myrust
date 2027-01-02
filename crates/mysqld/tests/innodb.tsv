@@ -2216,3 +2216,18 @@
 1: SELECT CHAR_LENGTH(t), CHAR_LENGTH(x) FROM conv	('200','40000')
 1: ALTER TABLE conv CONVERT TO CHARACTER SET utf8mb4	OK 0 0 0 'Records: 0  Duplicates: 0  Warnings: 0'
 1: SHOW CREATE TABLE conv	('conv','CREATE TABLE `conv` (\n  `i` int NOT NULL,\n  `t` text,\n  `x` mediumtext,\n  `m` longtext,\n  `e` text,\n  PRIMARY KEY (`i`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci')
+== a locking clause in programs, views and SET
+1: CREATE TABLE lq (id INT PRIMARY KEY, st INT)	OK 0 0 0 ''
+1: INSERT INTO lq VALUES (1, 5)	OK 1 0 0 ''
+1: CREATE PROCEDURE lp() SELECT id INTO @i FROM lq FOR UPDATE OF lq SKIP LOCKED	OK 0 0 0 ''
+1: CREATE FUNCTION lf() RETURNS INT DETERMINISTIC BEGIN DECLARE i INT; SELECT st INTO i FROM lq WHERE id = 1 FOR UPDATE; RETURN i; END	OK 0 0 0 ''
+1: CREATE VIEW lv AS SELECT id FROM lq FOR UPDATE	OK 0 0 0 ''
+1: SET @a = (SELECT MAX(st) FROM lq FOR UPDATE)	OK 0 0 0 ''
+1: CREATE PROCEDURE lp2() SELECT id FROM lq FOR UPDATE FOR SHARE	3569 'Table lq appears in multiple locking clauses.'
+1: BEGIN	OK 0 0 0 ''
+1: CALL lp()	OK 1 0 0 ''
+2: SET innodb_lock_wait_timeout = 1	OK 0 0 0 ''
+2: UPDATE lq SET st = 6	1205 'Lock wait timeout exceeded; try restarting transaction'
+1: SELECT lf(), @a, @i	('5','5','1')
+1: SELECT * FROM lv	('1')
+1: COMMIT	OK 0 0 0 ''

@@ -52,7 +52,6 @@ fn lex_of(text: Arc<[u8]>, params: Params, on_duplicate: OnDuplicate) -> Lex {
         text,
         param_positions: params.list,
         param_values: params.values,
-        yacc_lock_type: ThrLockType::ReadDefault,
         sql_command: Sqlcom::CreateTable,
         ignore: on_duplicate == OnDuplicate::IgnoreDup,
         ..Default::default()

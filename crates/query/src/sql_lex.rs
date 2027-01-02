@@ -675,6 +675,22 @@ impl QueryBlock {
     }
 }
 
+/// What tables in FROM are locked with: `Yacc_state::m_lock_type`, `m_mdl_type`
+#[derive(Clone, Copy, Debug)]
+pub struct YaccLocks {
+    pub lock_type: ThrLockType,
+    pub mdl_type: MdlType,
+}
+
+impl Default for YaccLocks {
+    fn default() -> Self {
+        YaccLocks {
+            lock_type: ThrLockType::ReadDefault,
+            mdl_type: MdlType::SharedRead,
+        }
+    }
+}
+
 /// `LEX`, as far as it describes queries. The items and the open tables lie beside it (`Statement`), so that an item can be resolved while
 /// the names are looked up here.
 #[derive(Debug, Default)]
@@ -756,9 +772,7 @@ pub struct Lex {
     pub keep_diagnostics: bool,
     /// The text `Pos::cpp` counts in.
     pub text: Arc<[u8]>,
-    /// What tables in FROM are locked with: `Yacc_state::m_lock_type`, `m_mdl_type`.
-    pub yacc_lock_type: ThrLockType,
-    pub yacc_mdl_type: MdlType,
+    pub yacc_locks: YaccLocks,
     /// The clause that no engine here computes
     pub only_in_secondary_engine: Option<&'static str>,
     /// UPDATE and DELETE: rows that are put aside keep the positions of the tables' rows (`tables_to_get_rowid_for`).

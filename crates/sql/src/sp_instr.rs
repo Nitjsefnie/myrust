@@ -320,7 +320,6 @@ impl SpHead {
         let (mut items, mut tables) = (Items::default(), OpenTables::default());
         let mut lex = Lex {
             text: self.text.clone(),
-            yacc_lock_type: ::handler::ThrLockType::ReadDefault,
             sql_command: Sqlcom::Select,
             ..Default::default()
         };

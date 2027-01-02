@@ -49,7 +49,6 @@ pub fn execute(command: Command, sql_command: Sqlcom, make_cmd: MakeCmd) -> Resu
     let mut lex = Lex {
         text: command.text,
         param_positions: command.param_list,
-        yacc_lock_type: handler::ThrLockType::ReadDefault,
         sql_command,
         param_values: command.params,
         ..Default::default()

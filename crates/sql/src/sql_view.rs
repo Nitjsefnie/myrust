@@ -121,7 +121,11 @@ fn mysql_create_view(r: &mut Resolver, view: &TableName, stmt: CreateView) -> Re
     // The view itself is the first table of the statement while the query is taken apart.
     let block = r.new_top_level_query()?;
     let own = item::TableId(r.lex.table_refs.len() as u32);
-    r.lex.table_refs.push(TableRef::default());
+    r.lex.table_refs.push(TableRef {
+        // A locking clause of the query passes over it, as over the others.
+        lock_type: r.lex.yacc_locks.lock_type,
+        ..TableRef::default()
+    });
     r.lex[block].table_list.push(own);
     let mut pc = ParseContext::new(block);
     r.contextualize_query(&mut pc, query)?;

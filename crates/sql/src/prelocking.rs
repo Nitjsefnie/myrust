@@ -182,7 +182,6 @@ fn merge_instr(thd: &mut Thd, sp: &SpHead, kind: &SpInstrKind, used: &mut UsedBy
     let mut lex = Lex {
         text: sp.text.clone(),
         sql_command,
-        yacc_lock_type: ThrLockType::ReadDefault,
         ..Lex::default()
     };
     if let Some(table) = temporary {

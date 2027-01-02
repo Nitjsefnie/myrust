@@ -628,8 +628,8 @@ impl Resolver<'_> {
         let select = pc.select;
         self.lex[select].parsing_place = ParsingContext::SelectList;
         if node.options & SELECT_HIGH_PRIORITY != 0 {
-            self.lex.yacc_lock_type = ThrLockType::ReadHighPriority;
-            self.lex.yacc_mdl_type = MdlType::SharedRead;
+            self.lex.yacc_locks.lock_type = ThrLockType::ReadHighPriority;
+            self.lex.yacc_locks.mdl_type = MdlType::SharedRead;
         }
         self.validate_base_options(select, node.options)?;
         self.lex[select].base_options = node.options;
@@ -1223,8 +1223,8 @@ impl Resolver<'_> {
             NewTable {
                 name: Some(node.table_ident),
                 alias: node.opt_table_alias.as_deref().map(Into::into),
-                lock_type: self.lex.yacc_lock_type,
-                mdl_type: self.lex.yacc_mdl_type,
+                lock_type: self.lex.yacc_locks.lock_type,
+                mdl_type: self.lex.yacc_locks.mdl_type,
                 find_cte: true,
                 ..Default::default()
             },

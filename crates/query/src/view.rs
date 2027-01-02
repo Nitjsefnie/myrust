@@ -8,7 +8,6 @@
 use crate::sql_lex::*;
 use crate::{ParseContext, Resolver, same_name};
 use errors::*;
-use handler::{MdlType, ThrLockType};
 use item::item_func_sp::ViewErrorHandler;
 use item::{QueryBlockId, QueryExpressionId, TableId};
 use parser::{PtSelectStmt, ViewCheck};
@@ -70,14 +69,13 @@ impl Resolver<'_> {
         let saved_text = std::mem::replace(&mut self.lex.text, text);
         let saved_params = std::mem::take(&mut self.lex.param_positions);
         let saved_command = std::mem::replace(&mut self.lex.sql_command, Sqlcom::Select);
-        let saved_locks = (self.lex.yacc_lock_type, self.lex.yacc_mdl_type);
-        (self.lex.yacc_lock_type, self.lex.yacc_mdl_type) = (ThrLockType::ReadDefault, MdlType::SharedRead);
+        let saved_locks = std::mem::take(&mut self.lex.yacc_locks);
         let saved_system = std::mem::replace(&mut self.lex.parsing_system_view, view.is_system_view);
         let saved_view = self.lex.parsing_view.replace(table);
         let result = self.contextualize_alone(select);
         self.lex.parsing_system_view = saved_system;
         self.lex.parsing_view = saved_view;
-        (self.lex.yacc_lock_type, self.lex.yacc_mdl_type) = saved_locks;
+        self.lex.yacc_locks = saved_locks;
         self.lex.sql_command = saved_command;
         self.lex.param_positions = saved_params;
         self.lex.text = saved_text;

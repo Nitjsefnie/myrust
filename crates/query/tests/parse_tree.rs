@@ -12,7 +12,6 @@ fn prepare(sql: &str) -> Result<String, String> {
     let mut lex = Lex {
         text: sql.as_bytes().into(),
         param_positions: parsed.param_list,
-        yacc_lock_type: handler::ThrLockType::ReadDefault,
         ..Default::default()
     };
     let mut resolver = Resolver {

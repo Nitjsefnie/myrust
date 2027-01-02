@@ -1213,7 +1213,6 @@ pub fn call(command: Command, name: &SpName, args: parser::Args) -> Result<(), R
             text,
             param_positions: param_list,
             param_values: params,
-            yacc_lock_type: ::handler::ThrLockType::ReadDefault,
             sql_command: Sqlcom::Call,
             ..Default::default()
         };

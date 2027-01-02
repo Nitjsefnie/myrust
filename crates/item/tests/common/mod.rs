@@ -79,7 +79,6 @@ pub fn parse(thd: &mut Thd, items: &mut Items, tables: &mut OpenTables, expressi
     };
     let mut lex = query::Lex {
         text: text.as_bytes().into(),
-        yacc_lock_type: handler::ThrLockType::ReadDefault,
         ..Default::default()
     };
     let mut resolver = query::Resolver {

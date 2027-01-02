@@ -112,8 +112,8 @@ pub fn make_cmd(r: &mut Resolver, tree: PtInsert) -> Result<Box<dyn SqlCmdDml>, 
         block,
         NewTable {
             name: Some(tree.table_ident),
-            lock_type: r.lex.yacc_lock_type,
-            mdl_type: r.lex.yacc_mdl_type,
+            lock_type: r.lex.yacc_locks.lock_type,
+            mdl_type: r.lex.yacc_locks.mdl_type,
             updating: true,
             ..Default::default()
         },

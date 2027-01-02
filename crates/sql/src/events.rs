@@ -13,7 +13,6 @@ use crate::sql_parse::Command;
 use crate::sql_show_program::{ShownColumn, show_row};
 use crate::statement_log;
 use crate::table::check_and_convert_db_name;
-use ::handler::ThrLockType;
 use auth::{CheckDb, check_access, check_valid_definer};
 use dd::{DictionaryClient, EnumEventStatus, EnumIntervalField, EnumOnCompletion, Event, Kind, Schema};
 use errors::*;
@@ -113,7 +112,6 @@ fn with_item<R>(
     let mut lex = Lex {
         text: text.clone(),
         sql_command: Sqlcom::CreateEvent,
-        yacc_lock_type: ThrLockType::ReadDefault,
         ..Lex::default()
     };
     let mut r = Resolver {

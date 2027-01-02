@@ -162,7 +162,6 @@ impl Database {
         let (mut items, mut tables) = (Items::default(), OpenTables::default());
         let mut lex = Lex {
             text: sql.as_bytes().into(),
-            yacc_lock_type: ThrLockType::ReadDefault,
             sql_command: session::Sqlcom::Select,
             ..Default::default()
         };
