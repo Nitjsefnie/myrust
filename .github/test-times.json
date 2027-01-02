@@ -149,6 +149,9 @@
       ],
       "crates/tls/Cargo.toml": [
         1.47
+      ],
+      "crates/x509/Cargo.toml": [
+        0.41
       ]
     }
   }
