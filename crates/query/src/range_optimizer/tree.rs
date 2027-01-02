@@ -5,7 +5,7 @@
 //!
 //! MySQL keeps the intervals of a part in a red-black tree, whose form no one sees; here they are a sorted list.
 
-use handler::Field;
+use handler::{Field, RkeyFunction};
 use session::SqlMode;
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -19,6 +19,8 @@ pub const NEAR_MAX: u32 = 8;
 pub const UNIQUE_RANGE: u32 = 16;
 pub const EQ_RANGE: u32 = 32;
 pub const NULL_RANGE: u32 = 64;
+/// The range is what lies to a rectangle as `rkey_func_flag` says.
+pub const GEOM_FLAG: u32 = 128;
 
 /// `SEL_ROOT::Type`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub struct SelArg {
     pub min_flag: u32,
     pub max_flag: u32,
     pub maybe_flag: bool,
+    /// With `GEOM_FLAG`
+    pub rkey_func_flag: Option<RkeyFunction>,
     pub next_key_part: Option<Rc<SelRoot>>,
 }
 
@@ -92,6 +96,16 @@ impl SelArg {
             max_value: value,
             ..Default::default()
         }
+    }
+
+    /// `set_gis_index_read_function`
+    pub fn set_gis_index_read_function(&mut self, f: RkeyFunction) {
+        (self.min_flag, self.max_flag) = (GEOM_FLAG, NO_MAX_RANGE);
+        self.rkey_func_flag = Some(f);
+    }
+
+    fn is_geometric(&self) -> bool {
+        self.min_flag & GEOM_FLAG != 0
     }
 
     fn start(&self) -> Place {
@@ -345,6 +359,10 @@ pub fn key_and(key1: Key, key2: Key, memory: &RangeMemory) -> Key {
             None => root,
         });
     }
+    // Rectangles have no order in which ranges could be cut: one of the two is taken.
+    if key1.args[0].is_geometric() || key2.args[0].is_geometric() {
+        return Some(key1);
+    }
     let field = &key1.field;
     let mut args = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -401,6 +419,9 @@ pub fn key_or(key1: Key, key2: Key, memory: &RangeMemory) -> Key {
     }
     if key2.kind == RootType::MaybeKey {
         return Some(key2);
+    }
+    if key1.args[0].is_geometric() || key2.args[0].is_geometric() {
+        return None;
     }
     let field = &key1.field;
     // Every place where an interval begins or ends, in order.

@@ -1,6 +1,6 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
-// Ported from MySQL 9.7.4, sql/range_optimizer/index_range_scan.cc, sql/range_optimizer/reverse_index_range_scan.cc, sql/handler.cc
-// (multi_range_read_next).
+// Ported from MySQL 9.7.4, sql/range_optimizer/index_range_scan.cc, sql/range_optimizer/reverse_index_range_scan.cc,
+// sql/range_optimizer/geometry_index_range_scan.cc, sql/handler.cc (multi_range_read_next).
 
 //! Reads the rows in ranges of an index.
 
@@ -12,7 +12,7 @@ use handler::{HaResult, IndexRead, Inited, KeyRange, RkeyFunction, key_cmp};
 use item::{EvalContext, TableId};
 use session::Reported;
 
-/// `IndexRangeScanIterator`, `ReverseIndexRangeScanIterator`
+/// `IndexRangeScanIterator`, `ReverseIndexRangeScanIterator`, `GeometryIndexRangeScanIterator`
 pub struct IndexRangeScanIterator {
     table: TableId,
     scan: IndexRangeScan,

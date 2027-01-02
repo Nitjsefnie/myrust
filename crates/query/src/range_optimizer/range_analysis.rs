@@ -2,13 +2,17 @@
 // Ported from MySQL 9.7.4, sql/range_optimizer/range_analysis.cc.
 
 //! From a condition to the intervals of keys that it allows.
-//! Not here: spatial operators, members of JSON arrays.
+//! Not here: members of JSON arrays.
 
 use super::tree::*;
 use crate::Resolver;
 use crate::sql_optimizer::Optimizer;
 use errors::{ER_CAPACITY_EXCEEDED, ER_CAPACITY_EXCEEDED_IN_RANGE_OPTIMIZER};
-use handler::{FieldType, HA_PART_KEY_SEG, HA_REVERSE_SORT, ItemResult, KeyPart, TypeConversionStatus};
+use gis::rtree_support::{MBR_LEN, get_mbr_from_store, write_mbr};
+use handler::{
+    FieldKind, FieldType, GeometryType, HA_PART_KEY_SEG, HA_REVERSE_SORT, ItemResult, KeyPart, RkeyFunction,
+    TypeConversionStatus,
+};
 use item::item_cmpfunc::{ItemFuncBetween, ItemFuncIn, ItemFuncLike, TrigType};
 use item::*;
 use parser::OptHints;
@@ -21,6 +25,8 @@ pub struct RangeOptParam {
     pub tab: usize,
     /// `real_keynr`
     pub keys: Vec<u32>,
+    /// Which of them are R-trees: a bit for each
+    pub spatial: u64,
     pub fields: Vec<Rc<handler::Field>>,
     pub key_parts: Vec<Vec<KeyPart>>,
     pub prev_tables: TableMap,
@@ -42,8 +48,44 @@ fn reversed(op: Functype) -> Option<Functype> {
         Functype::Gt => Functype::Lt,
         Functype::Le => Functype::Ge,
         Functype::Ge => Functype::Le,
+        Functype::SpContains => Functype::SpWithin,
+        Functype::SpWithin => Functype::SpContains,
+        Functype::SpCovers => Functype::SpCoveredby,
+        Functype::SpCoveredby => Functype::SpCovers,
+        Functype::SpEquals
+        | Functype::SpDisjoint
+        | Functype::SpIntersects
+        | Functype::SpTouches
+        | Functype::SpCrosses
+        | Functype::SpOverlaps => op,
         _ => return None,
     })
+}
+
+/// `is_spatial_operator`
+fn is_spatial_operator(op: Option<Functype>) -> bool {
+    op.is_some_and(|op| Functype::SpEquals as u32 <= op as u32 && op as u32 <= Functype::SpInteriorringn as u32)
+}
+
+/// How an R-tree is searched for a relation between its column and a value. The engines say WITHIN for what contains the value.
+/// `None`: for no search.
+fn mbr_function(op: Functype) -> Option<RkeyFunction> {
+    Some(match op {
+        Functype::SpEquals => RkeyFunction::MbrEqual,
+        Functype::SpDisjoint => RkeyFunction::MbrDisjoint,
+        Functype::SpIntersects | Functype::SpTouches | Functype::SpCrosses | Functype::SpOverlaps => {
+            RkeyFunction::MbrIntersect
+        }
+        Functype::SpWithin => RkeyFunction::MbrContain,
+        Functype::SpContains => RkeyFunction::MbrWithin,
+        _ => return None,
+    })
+}
+
+impl RangeOptParam {
+    fn is_spatial(&self, key: usize) -> bool {
+        self.spatial >> key & 1 != 0
+    }
 }
 
 impl Optimizer<'_, '_> {
@@ -387,7 +429,8 @@ impl Optimizer<'_, '_> {
         let mut tree: Tree = None;
         for (key, parts) in param.key_parts.iter().enumerate() {
             for (part, info) in parts.iter().enumerate() {
-                if info.field_index != index {
+                let is_spatial = param.is_spatial(key);
+                if info.field_index != index || is_spatial_operator(self.functype(cond)) && !is_spatial {
                     continue;
                 }
                 let tree = tree.get_or_insert_with(|| SelTree::new(param.keys.len()));
@@ -490,6 +533,11 @@ impl Optimizer<'_, '_> {
             self.warn_range_not_applicable(param, key, column);
             return Ok(None);
         }
+        let spatial = param.is_spatial(key);
+        let rkey_func_flag = spatial.then(|| mbr_function(op)).flatten();
+        if spatial && rkey_func_flag.is_none() {
+            return Ok(None);
+        }
         let table = &self.r.tables[param.table];
         let ranges = field.optimize_range(&*table.file, &table.share, param.keys[key], part as u32);
         if op == Functype::Like {
@@ -544,6 +592,22 @@ impl Optimizer<'_, '_> {
         if !self.r.items[value].base.const_for_execution() || !self.r.evaluate_during_optimization(value, self.block) {
             return Ok(None);
         }
+        // `ST_Contains(<polygon column>, <point>)`: the value may be of another type than the column.
+        let any_geometry;
+        let field = match (&field.kind, rkey_func_flag) {
+            (FieldKind::Geometry { srid, .. }, Some(_)) => {
+                *inexact = true;
+                any_geometry = Rc::new(handler::Field {
+                    kind: FieldKind::Geometry {
+                        geometry_type: GeometryType::Geometry,
+                        srid: *srid,
+                    },
+                    ..(**field).clone()
+                });
+                &any_geometry
+            }
+            _ => field,
+        };
         let mut row = self.r.tables[param.table].share.new_record();
         let saved = self.r.thd.variables.sql_mode;
         self.r.thd.variables.sql_mode |= session::MODE_INVALID_DATES;
@@ -596,10 +660,19 @@ impl Optimizer<'_, '_> {
         let mut image = vec![0; store_length];
         if is_null {
             image[0] = 1;
+        } else if spatial {
+            // `itMBR`
+            if let Some((_, mbr)) = get_mbr_from_store(None, field.string_data(&row)) {
+                image[null_bytes..null_bytes + MBR_LEN].copy_from_slice(&write_mbr(&mbr));
+            }
         } else {
             field.get_key_image(&row, &mut image[null_bytes..], info.length.into());
         }
         let mut arg = SelArg::value(image);
+        if let Some(f) = rkey_func_flag {
+            arg.set_gis_index_read_function(f);
+            return root(arg);
+        }
         let v = &self.r.items[value];
         let signed_value = !v.base.unsigned_flag && v.result_type() == ItemResult::Int;
         let unsigned_field = field.field_type() == FieldType::Bit || field.is_unsigned();
@@ -651,7 +724,7 @@ impl Resolver<'_> {
             let key = &share.keys[*i as usize];
             keys_to_use >> i & 1 != 0
                 && !self.hint_key_state(table, *i, OptHints::NoRange, 0)
-                && key.flags & (handler::HA_FULLTEXT | handler::HA_SPATIAL) == 0
+                && key.flags & handler::HA_FULLTEXT == 0
         };
         let keys: Vec<u32> = (0..share.keys.len() as u32).filter(usable).collect();
         if keys.is_empty() {
@@ -660,6 +733,9 @@ impl Resolver<'_> {
         Some(RangeOptParam {
             table,
             tab,
+            spatial: (keys.iter().enumerate())
+                .filter(|(_, k)| share.keys[**k as usize].flags & handler::HA_SPATIAL != 0)
+                .fold(0, |all, (i, _)| all | 1 << i),
             key_parts: keys.iter().map(|&k| share.keys[k as usize].key_part.clone()).collect(),
             keys,
             fields: share.fields.iter().cloned().map(Rc::new).collect(),

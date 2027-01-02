@@ -52,6 +52,7 @@ fn range_of(root: &SelRoot) -> QuickRange {
         min_keypart_map: 1,
         max_keypart_map: 1,
         flag,
+        rkey_func_flag: None,
     }
 }
 

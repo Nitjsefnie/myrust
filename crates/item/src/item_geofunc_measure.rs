@@ -520,6 +520,20 @@ impl FuncImpl for ItemFuncSpatialRelation {
     fn is_bool_func(&self) -> bool {
         true
     }
+    fn functype(&self) -> Functype {
+        match self {
+            Self::MbrContains | Self::Contains => Functype::SpContains,
+            Self::MbrCoveredby => Functype::SpCoveredby,
+            Self::MbrCovers => Functype::SpCovers,
+            Self::MbrDisjoint | Self::Disjoint => Functype::SpDisjoint,
+            Self::MbrEquals | Self::Equals => Functype::SpEquals,
+            Self::MbrIntersects | Self::Intersects => Functype::SpIntersects,
+            Self::MbrOverlaps | Self::Overlaps => Functype::SpOverlaps,
+            Self::MbrTouches | Self::Touches => Functype::SpTouches,
+            Self::MbrWithin | Self::Within => Functype::SpWithin,
+            Self::Crosses => Functype::SpCrosses,
+        }
+    }
     fn int_op(&self, cx: &mut EvalContext, _me: &ItemBase, args: &[ItemId]) -> Val<i64> {
         let func = self.func_name();
         let Some((srs, a, b)) = cx.two_geometries(args, func)? else {

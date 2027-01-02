@@ -311,7 +311,17 @@ impl Optimizer<'_, '_> {
             | Functype::Le
             | Functype::Gt
             | Functype::Ge
-            | Functype::Like => {
+            | Functype::Like
+            | Functype::SpEquals
+            | Functype::SpDisjoint
+            | Functype::SpIntersects
+            | Functype::SpTouches
+            | Functype::SpCrosses
+            | Functype::SpWithin
+            | Functype::SpContains
+            | Functype::SpCoveredby
+            | Functype::SpCovers
+            | Functype::SpOverlaps => {
                 let equal = matches!(func, Functype::Eq | Functype::Equal);
                 if let Some(column) = self.local_field(args[0]) {
                     self.add_key_equal_fields(fields, cond, column, equal, &args[1..2], usable);

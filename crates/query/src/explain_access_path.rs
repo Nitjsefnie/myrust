@@ -6,7 +6,7 @@
 
 use crate::cost_model::{MATERIALIZE_ONE_ROW_COST, is_cacheable};
 use crate::iterators::JoinKind;
-use crate::range_optimizer::{NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, QuickRange};
+use crate::range_optimizer::{GEOM_FLAG, NEAR_MAX, NEAR_MIN, NO_MAX_RANGE, NO_MIN_RANGE, QuickRange};
 use crate::sql_opt_exec_shared::{IndexLookup, JoinType};
 use crate::sql_optimizer::HA_POS_ERROR;
 use crate::*;
@@ -387,6 +387,11 @@ impl<'a> ExplainPaths<'a> {
         let share = self.tables[table].share.clone();
         let field = &share.fields[part.field_index as usize];
         let name = self.column(table, part);
+        if flag & GEOM_FLAG != 0 {
+            // How the rectangles lie to each other is not told.
+            out.extend(format!("{name} ").bytes());
+            return self.key_value(table, part, min, out);
+        }
         let length = usize::from(part.store_length);
         let is_equality = || field.is_nullable() && min[0] != 0 && max[0] != 0 || min[..length] == max[..length];
         if flag & (NO_MIN_RANGE | NO_MAX_RANGE | NEAR_MIN | NEAR_MAX) == 0 && is_equality() {

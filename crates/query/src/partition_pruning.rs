@@ -304,6 +304,7 @@ impl Optimizer<'_, '_> {
             table,
             tab: usize::MAX,
             keys: vec![0],
+            spatial: 0,
             fields: share.fields.iter().cloned().map(Rc::new).collect(),
             key_parts: vec![key.clone()],
             prev_tables: INNER_TABLE_BIT,

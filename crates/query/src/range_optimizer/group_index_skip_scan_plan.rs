@@ -92,6 +92,7 @@ fn add_range(arg: &SelArg, root: &SelRoot, ranges: &mut Vec<QuickRange>) {
         min_keypart_map: map,
         max_keypart_map: map,
         flag,
+        rkey_func_flag: None,
     });
 }
 

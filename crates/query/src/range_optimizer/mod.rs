@@ -31,13 +31,15 @@ pub struct QuickRange {
     pub max_keypart_map: KeyPartMap,
     /// `NO_MIN_RANGE`, `EQ_RANGE`, …
     pub flag: u32,
+    /// With `GEOM_FLAG`: how a rectangle is looked for.
+    pub rkey_func_flag: Option<RkeyFunction>,
 }
 
 impl QuickRange {
     /// `QUICK_RANGE::make_min_endpoint`: where reading begins.
     pub fn first_key(&self) -> Option<KeyRange<'_>> {
         let mut key = self.start_key()?;
-        if self.flag & (NEAR_MIN | EQ_RANGE) == 0 {
+        if self.flag & (NEAR_MIN | EQ_RANGE | GEOM_FLAG) == 0 {
             key.flag = RkeyFunction::ReadKeyOrNext;
         }
         Some(key)
@@ -47,9 +49,10 @@ impl QuickRange {
         (!self.min_key.is_empty()).then(|| KeyRange {
             key: &self.min_key,
             keypart_map: self.min_keypart_map,
-            flag: match self.flag & NEAR_MIN != 0 {
-                true => RkeyFunction::ReadAfterKey,
-                false => RkeyFunction::ReadKeyExact,
+            flag: match self.rkey_func_flag {
+                Some(f) => f,
+                None if self.flag & NEAR_MIN != 0 => RkeyFunction::ReadAfterKey,
+                None => RkeyFunction::ReadKeyExact,
             },
         })
     }
@@ -140,6 +143,17 @@ impl Sequence<'_> {
     /// `sel_arg_range_seq_next`, for all intervals of a part.
     fn walk(&mut self, root: &SelRoot, before: &Partial) {
         for arg in root.in_key_order() {
+            if let Some(rkey_func_flag) = arg.rkey_func_flag {
+                self.ranges.push(QuickRange {
+                    min_key: arg.min_value.to_vec(),
+                    max_key: Vec::new(),
+                    min_keypart_map: 1,
+                    max_keypart_map: 0,
+                    flag: arg.min_flag,
+                    rkey_func_flag: Some(rkey_func_flag),
+                });
+                continue;
+            }
             let (min, min_flag, max, max_flag) = get_ends(arg, root.is_ascending);
             let mut range = before.clone();
             range.push_min(min, min_flag);
@@ -208,6 +222,7 @@ impl Sequence<'_> {
             min_keypart_map: (1 << range.min_parts) - 1,
             max_keypart_map: (1 << range.max_parts) - 1,
             flag,
+            rkey_func_flag: None,
         });
     }
 }
