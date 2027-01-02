@@ -851,7 +851,7 @@ impl Optimizer<'_, '_> {
             };
             let (fields, constant) = self.multi_eq(multi_eq);
             let subst = constant.or(self.head_for(fields, id)).unwrap_or(id);
-            if constant.is_none() && self.field_of(subst) == self.field_of(id) {
+            if constant.is_none() && self.field_pos(subst).0 == self.field_pos(id).0 {
                 return Ok(id);
             }
             let (own, other) = (&self.r.items[id], &self.r.items[subst]);

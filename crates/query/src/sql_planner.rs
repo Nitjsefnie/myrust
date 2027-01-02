@@ -795,7 +795,7 @@ impl<'o, 'r, 'a> TableOrder<'o, 'r, 'a> {
                     let filter = self
                         .o
                         .calculate_condition_filter(tab, None, read_before, found as f64, false);
-                    filter_effect = (found as f64 * f64::from(filter) / rows).min(1.0) as f32;
+                    filter_effect = (f64::from(found as f32 * filter) / rows).min(1.0) as f32;
                 }
                 best = None;
                 uses_jbuf = !disable_jbuf;
@@ -874,6 +874,7 @@ impl Optimizer<'_, '_> {
         let matters = is_join_buffering
             || remaining != 0
             || expression.outer_query_block.is_some()
+            || !self.r.lex[self.block].sj_nests.is_empty()
             || ordered && expression.select_limit_cnt != HA_POS_ERROR
             || self.r.lex.is_explain
             || self.r.thd.variables.option_bits & OPTION_BIG_SELECTS == 0;

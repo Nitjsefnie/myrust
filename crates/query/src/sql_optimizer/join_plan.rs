@@ -800,31 +800,35 @@ impl Optimizer<'_, '_> {
 
     /// `make_join_query_block`: a table that is scanned may have a key that is of use once the tables before it are read, or for a small LIMIT;
     /// `false`: no row fulfils the condition.
-    fn recheck_range(&mut self, i: usize, cond: Option<ItemId>, used_tables: TableMap) -> Result<bool, Reported> {
+    fn recheck_range(&mut self, i: usize, where_cond: Option<ItemId>, used_tables: TableMap) -> Result<bool, Reported> {
         let tab = self.j.best_ref[i];
-        let t = &self.j.tabs[tab];
+        let t = &mut self.j.tabs[tab];
+        if t.needed_reg != 0 || t.join_type == JoinType::Const {
+            t.range_scan = None;
+        }
         let is_scan = matches!(t.join_type, JoinType::All | JoinType::Range | JoinType::IndexScan);
-        if !is_scan || t.use_quick == QuickType::Range || t.pos().sj_strategy == SjStrategy::LooseScan {
+        if !is_scan || t.use_quick == QuickType::Range {
             return Ok(true);
         }
+        let t = &self.j.tabs[tab];
         let is_subquery = self.r.lex[self.expression].item.is_some();
-        let depends = cond.is_some_and(|c| self.r.items[c].base.used_tables & OUTER_REF_TABLE_BIT != 0);
-        let not_first = cond.is_some() && t.keys != t.const_keys && (i > 0 || is_subquery && depends);
+        let depends = where_cond.is_some_and(|c| self.r.items[c].base.used_tables & OUTER_REF_TABLE_BIT != 0);
+        let not_first = where_cond.is_some() && t.keys != t.const_keys && (i > 0 || is_subquery && depends);
         let limit = self.r.lex[self.expression].select_limit_cnt;
         let wanted = t.pos().rows_fetched * f64::from(t.pos().filter_effect);
         let low_limit =
             t.const_keys != 0 && i == self.j.const_tables && (limit as f64) < wanted && !self.j.calc_found_rows;
-        let (mut keys_to_use, mut direction) = (t.keys | t.const_keys, OrderDirection::NotRelevant);
-        let mut recheck = not_first || low_limit;
-        if low_limit && !not_first {
+        let all_keys = t.keys | t.const_keys;
+        let (mut keys_to_use, mut direction) = (all_keys, OrderDirection::NotRelevant);
+        let mut recheck = (not_first || low_limit) && t.pos().sj_strategy != SjStrategy::LooseScan;
+        if recheck && !not_first {
             match self.keys_for_low_limit(tab, keys_to_use, limit) {
                 Some(found) => (keys_to_use, direction) = found,
                 None => recheck = false,
             }
         }
         if recheck {
-            let t = &self.j.tabs[tab];
-            let request = RangeRequest {
+            let mut request = RangeRequest {
                 tab,
                 keys_to_use,
                 prev_tables: used_tables & !self.map_of(tab),
@@ -833,14 +837,20 @@ impl Optimizer<'_, '_> {
                 force_quick_range: false,
                 direction,
             };
-            let had_range = t.range_scan.is_some();
-            match self.test_quick_select(request, cond)? {
-                RangeResult::Impossible => {
-                    return Ok(self.r.lex.is_inner_table_of_outer_join(self.j.tabs[tab].table()));
-                }
-                RangeResult::None => self.j.tabs[tab].range_scan = None,
-                RangeResult::Path(path) => self.j.tabs[tab].range_scan = Some(path),
+            let had_range = self.j.tabs[tab].range_scan.is_some();
+            let (own, join_cond) = (self.j.tabs[tab].condition, self.join_cond(tab));
+            let cond = self.and_conditions(own, join_cond);
+            let mut result = self.test_quick_select(request, cond)?;
+            if matches!(result, RangeResult::Impossible) && join_cond.is_some() {
+                // It may be the condition of the outer join only that no row fulfils.
+                (request.keys_to_use, request.direction) = (all_keys, OrderDirection::NotRelevant);
+                result = self.test_quick_select(request, own)?;
             }
+            self.j.tabs[tab].range_scan = match result {
+                RangeResult::Impossible => return Ok(false),
+                RangeResult::None => None,
+                RangeResult::Path(path) => Some(path),
+            };
             let t = &mut self.j.tabs[tab];
             if t.range_scan.is_some() {
                 t.join_type = JoinType::Range;
@@ -1083,14 +1093,17 @@ impl Optimizer<'_, '_> {
                 None => None,
             };
             tmp = self.and_conditions(tmp, own);
+            if tmp.is_none() && cond.is_some() && self.j.tabs[tab].range_scan.is_some() {
+                // The range came from the condition of an outer join. Something has to be there to look for it again.
+                tmp = Some(self.bool_item(true));
+            }
             if let Some(c) = tmp {
                 tmp = Some(self.add_found_match_trig_cond(first_inner, c, None));
             }
             self.j.tabs[tab].condition = tmp.filter(|_| cond.is_some());
-            let own = self.j.tabs[tab].condition;
-            if (own.is_some() || cond.is_none())
+            if (tmp.is_some() || cond.is_none() || first_inner.is_some())
                 && self.j.tabs[tab].position.is_some()
-                && !self.recheck_range(i, own, prefix)?
+                && !self.recheck_range(i, cond, prefix)?
             {
                 return Ok(false);
             }
@@ -1434,7 +1447,6 @@ impl Optimizer<'_, '_> {
             JoinCache::Bka => self.may_use_bka(tab),
             JoinCache::None => false,
         } && !is_lateral_function
-            && t.use_quick != QuickType::DynamicRange
             && !t.lookup.has_guarded_conds()
             && i <= no_jbuf_after
             && !self.is_first_materialized(i)

@@ -431,6 +431,7 @@ impl Optimizer<'_, '_> {
     /// `test_quick_select`
     pub fn test_quick_select(&mut self, request: RangeRequest, cond: Option<ItemId>) -> Result<RangeResult, Reported> {
         let table = self.j.tabs[request.tab].table();
+        self.j.tabs[request.tab].needed_reg = 0;
         // A table that is not filled yet cannot tell how many rows a range has.
         if !self.r.tables[table].created {
             return Ok(RangeResult::None);
