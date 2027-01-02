@@ -580,25 +580,17 @@ fn a_replica_has_what_its_source_has() {
         .next()
         .unwrap()
         .to_string();
-    run(&mut ours, "CREATE USER repl@'%'");
+    run(&mut ours, "CREATE USER repl@'%' IDENTIFIED BY 'of the source'");
     run(&mut ours, "GRANT REPLICATION SLAVE ON *.* TO repl@'%'");
     let port = &port["--port=".len()..];
+    // The password goes over in clear, which takes TLS, and nothing but the default asks for that.
     let change = format!(
-        "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT={port}, SOURCE_USER='repl', SOURCE_LOG_FILE='{log}', SOURCE_LOG_POS=4"
+        "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT={port}, SOURCE_USER='repl', SOURCE_PASSWORD='of the source', \
+         SOURCE_LOG_FILE='{log}', SOURCE_LOG_POS=4, SOURCE_SSL_CA='{}'",
+        source.base.join("data/ca.pem").display()
     );
     run(&mut theirs, &change);
     run(&mut theirs, "SET GLOBAL super_read_only = ON");
-    // TLS is asked for where nothing is said, and it does not go without.
-    run(&mut theirs, "START REPLICA");
-    let refused =
-        "SELECT LAST_ERROR_MESSAGE LIKE '%SOURCE_SSL = 1%' FROM performance_schema.replication_connection_status";
-    let told = (0..200).any(|_| {
-        std::thread::sleep(Duration::from_millis(50));
-        theirs.run(refused) == "('1')"
-    });
-    assert!(told, "{}", theirs.run("SHOW REPLICA STATUS"));
-    run(&mut theirs, "STOP REPLICA");
-    run(&mut theirs, "CHANGE REPLICATION SOURCE TO SOURCE_SSL=0");
     run(&mut theirs, "START REPLICA");
     let agree = |ours: &mut Client, theirs: &mut Client, tables: &[&str]| {
         let status = values(ours.run("SHOW BINARY LOG STATUS"));
@@ -661,6 +653,12 @@ fn a_replica_has_what_its_source_has() {
     replica.child = Some(replica.command().spawn().unwrap());
     let mut theirs = connect(&replica);
     run(&mut ours, "INSERT INTO r.t (a) VALUES ('later')");
+    agree(&mut ours, &mut theirs, &all);
+    // The source knows the password now, and a proof of it is enough without TLS.
+    run(&mut theirs, "STOP REPLICA");
+    run(&mut theirs, "CHANGE REPLICATION SOURCE TO SOURCE_SSL = 0");
+    run(&mut theirs, "START REPLICA");
+    run(&mut ours, "INSERT INTO r.t (a) VALUES ('in clear')");
     agree(&mut ours, &mut theirs, &all);
     run(&mut theirs, "STOP REPLICA");
     run(&mut theirs, "SET GLOBAL super_read_only = OFF");

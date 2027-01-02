@@ -12,7 +12,7 @@ use binlog_event::control_events::{FormatDescriptionEvent, RotateEvent};
 use binlog_event::gtid::Gtid;
 use binlog_event::log_event::{Body, LogEvent};
 use binlog_event::*;
-use client::{CR_NET_PACKET_TOO_LARGE, ClientError, Mysql, Options};
+use client::{CR_NET_PACKET_TOO_LARGE, ClientError, Mysql, Options, Ssl, SslParameters};
 use error_log::{ERROR_LEVEL, INFORMATION_LEVEL, SYSTEM_LEVEL, WARNING_LEVEL, log_err};
 use errors::*;
 use session::stages::*;
@@ -221,6 +221,24 @@ impl Receiver<'_> {
                 .then(|| std::fs::read(&mi.public_key_path).ok())
                 .flatten(),
             get_public_key: mi.get_public_key,
+            ssl: mi.ssl.then(|| {
+                let given = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+                Ssl {
+                    parameters: SslParameters {
+                        ca: given(&mi.ssl_ca),
+                        capath: given(&mi.ssl_capath),
+                        cert: given(&mi.ssl_cert),
+                        key: given(&mi.ssl_key),
+                        crl: given(&mi.ssl_crl),
+                        crlpath: given(&mi.ssl_crlpath),
+                        version: given(&mi.tls_version),
+                        cipher: given(&mi.ssl_cipher),
+                        ciphersuites: mi.tls_ciphersuites.clone(),
+                        ..SslParameters::default()
+                    },
+                    verify_identity: mi.ssl_verify_server_cert,
+                }
+            }),
             charset: self.thd.variables.collation_server.0.into(),
             compression_algorithms: algorithms,
             zstd_compression_level: mi.zstd_compression_level,
@@ -241,11 +259,6 @@ impl Receiver<'_> {
         }
         if mi.get_user().is_empty() {
             self.fatal("Invalid (empty) username when attempting to connect to the source server. Connection attempt terminated.");
-            return None;
-        }
-        // `SSL_MODE_REQUIRED`: it must not go over the wire in clear without anybody knowing.
-        if mi.ssl {
-            self.fatal("SOURCE_SSL = 1 asks for TLS, which there is not for replication yet. CHANGE REPLICATION SOURCE TO SOURCE_SSL = 0 replicates without it.");
             return None;
         }
         let for_channel = self.channel.for_channel_str();

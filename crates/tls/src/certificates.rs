@@ -74,6 +74,7 @@ const UTC_TIME: u8 = 23;
 const SEQUENCE: u8 = 0x30;
 const SET: u8 = 0x31;
 const COMMON_NAME: &[u8] = &[0x55, 4, 3];
+pub(crate) const SUBJECT_ALT_NAME: &[u8] = &[0x55, 29, 17];
 const BASIC_CONSTRAINTS: &[u8] = &[0x55, 29, 19];
 const SHA256_WITH_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 1, 11];
 
@@ -135,41 +136,52 @@ fn utc_time(seconds: u64) -> Vec<u8> {
     der(UTC_TIME, &[text.as_bytes()])
 }
 
-/// `create_x509_certificate`
-fn certificate(
+pub(crate) fn extension(oid: &[u8], value: &[u8]) -> Vec<u8> {
+    der(
+        SEQUENCE,
+        &[
+            &der(OID, &[oid]),
+            &der(BOOLEAN, &[&[0xFF]]),
+            &der(OCTET_STRING, &[value]),
+        ],
+    )
+}
+
+pub(crate) fn constraints(is_ca: bool) -> Vec<u8> {
+    let value: &[u8] = if is_ca { &[BOOLEAN, 1, 0xFF] } else { &[] };
+    extension(BASIC_CONSTRAINTS, &der(SEQUENCE, &[value]))
+}
+
+/// `create_x509_certificate`. Without extensions it is one of version 1.
+pub(crate) fn certificate(
     serial: u8,
     subject: &str,
     key: &PrivateKey,
     issuer: &str,
     issuer_key: &PrivateKey,
-    is_ca: bool,
+    extensions: &[u8],
 ) -> Option<Vec<u8>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let algorithm = der(SEQUENCE, &[&der(OID, &[SHA256_WITH_RSA]), &der(NULL, &[])]);
-    let constraints = match is_ca {
-        true => der(SEQUENCE, &[&der(BOOLEAN, &[&[0xFF]])]),
-        false => der(SEQUENCE, &[]),
+    let (version, extensions) = match extensions.is_empty() {
+        true => Default::default(),
+        false => (
+            der(0xA0, &[&der(INTEGER, &[&[2]])]),
+            der(0xA3, &[&der(SEQUENCE, &[extensions])]),
+        ),
     };
-    let extension = der(
-        SEQUENCE,
-        &[
-            &der(OID, &[BASIC_CONSTRAINTS]),
-            &der(BOOLEAN, &[&[0xFF]]),
-            &der(OCTET_STRING, &[&constraints]),
-        ],
-    );
     let public = key.to_public_key().to_public_key_der().ok()?;
     let body = der(
         SEQUENCE,
         &[
-            &der(0xA0, &[&der(INTEGER, &[&[2]])]),
+            &version,
             &der(INTEGER, &[&[serial]]),
             &algorithm,
             &name(issuer),
             &der(SEQUENCE, &[&utc_time(now), &utc_time(now + VALID_SECONDS)]),
             &name(subject),
             public.as_bytes(),
-            &der(0xA3, &[&der(SEQUENCE, &[&extension])]),
+            &extensions,
         ],
     );
     let digest = sha2::Sha256::digest(&body);
@@ -180,7 +192,7 @@ fn certificate(
     ))
 }
 
-fn pem(label: &str, der: &[u8]) -> Vec<u8> {
+pub(crate) fn pem(label: &str, der: &[u8]) -> Vec<u8> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = Vec::new();
     for three in der.chunks(3) {
@@ -208,7 +220,7 @@ fn write(path: &Path, text: &[u8], mode: u32) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn write_key(path: &Path, key: &PrivateKey) -> Option<()> {
+pub(crate) fn write_key(path: &Path, key: &PrivateKey) -> Option<()> {
     let der = key.to_pkcs8_der().ok()?;
     write(path, &pem("PRIVATE KEY", der.as_bytes()), 0o600).ok()
 }
@@ -223,7 +235,7 @@ fn greater_prime_first(key: PrivateKey) -> Option<PrivateKey> {
     PrivateKey::from_components(key.n().as_ref().clone(), key.e().clone(), key.d().clone(), primes).ok()
 }
 
-fn new_key() -> Option<PrivateKey> {
+pub(crate) fn new_key() -> Option<PrivateKey> {
     greater_prime_first(PrivateKey::new(&mut SystemRandom, KEY_BITS).ok()?)
 }
 
@@ -282,7 +294,10 @@ pub fn generate_certificates(dir: &Path) -> Result<(), Logged> {
         write_key(&dir.join(CA_KEY), &ca_key)?;
         write(
             &dir.join(CA_CERT),
-            &pem("CERTIFICATE", &certificate(1, &ca, &ca_key, &ca, &ca_key, true)?),
+            &pem(
+                "CERTIFICATE",
+                &certificate(1, &ca, &ca_key, &ca, &ca_key, &constraints(true))?,
+            ),
             0o644,
         )
         .ok()?;
@@ -292,7 +307,7 @@ pub fn generate_certificates(dir: &Path) -> Result<(), Logged> {
         ] {
             let key = new_key()?;
             write_key(&dir.join(key_file), &key)?;
-            let made = certificate(serial, subject, &key, &ca, &ca_key, false)?;
+            let made = certificate(serial, subject, &key, &ca, &ca_key, &constraints(false))?;
             write(&dir.join(cert), &pem("CERTIFICATE", &made), 0o644).ok()?;
         }
         Some(())
@@ -450,19 +465,108 @@ fn time(tag: u8, text: &[u8]) -> Option<String> {
     Some(format!("{month} {day:2} {hour:02}:{minute:02}:{second:02} {year} GMT"))
 }
 
-pub fn about(certificate: &[u8]) -> Option<About> {
-    let mut all = certificate;
-    let (_, mut whole) = element(&mut all)?;
+/// The parts of a certificate, as they stand in it
+struct Parts<'a> {
+    is_version_1: bool,
+    issuer: &'a [u8],
+    validity: &'a [u8],
+    subject: &'a [u8],
+    /// From the key on, which comes first
+    rest: &'a [u8],
+}
+
+fn parts(mut certificate: &[u8]) -> Option<Parts<'_>> {
+    let (_, mut whole) = element(&mut certificate)?;
     let (_, mut body) = element(&mut whole)?;
     // The version is left out in version 1; then come number and algorithm.
-    if body.first() == Some(&0xA0) {
+    let is_version_1 = body.first() != Some(&0xA0);
+    if !is_version_1 {
         element(&mut body)?;
     }
     element(&mut body)?;
     element(&mut body)?;
-    let (_, issuer) = element(&mut body)?;
-    let (_, mut validity) = element(&mut body)?;
-    let (_, subject) = element(&mut body)?;
+    Some(Parts {
+        is_version_1,
+        issuer: element(&mut body)?.1,
+        validity: element(&mut body)?.1,
+        subject: element(&mut body)?.1,
+        rest: body,
+    })
+}
+
+/// The key of a certificate of version 1, which `webpki` does not read: whole, the algorithm, and its bits. The commands of MySQL's manual
+/// have made such certificates with every OpenSSL before 3.
+pub(crate) fn public_key_of_version_1(certificate: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let parts = parts(certificate).filter(|parts| parts.is_version_1)?;
+    let mut behind = parts.rest;
+    let (_, mut key) = element(&mut behind)?;
+    let (_, algorithm) = element(&mut key)?;
+    let (_, bits) = element(&mut key)?;
+    let whole = &parts.rest[..parts.rest.len() - behind.len()];
+    Some((whole, algorithm, bits.strip_prefix(&[0])?))
+}
+
+/// Whether there are names of hosts in the extension `subjectAltName`
+fn has_alternative_names(mut rest: &[u8]) -> Option<bool> {
+    while let Some((tag, mut extensions)) = element(&mut rest) {
+        if tag != 0xA3 {
+            continue;
+        }
+        let (_, mut extensions) = element(&mut extensions)?;
+        while let Some((_, mut extension)) = element(&mut extensions) {
+            let (_, oid) = element(&mut extension)?;
+            if oid != SUBJECT_ALT_NAME {
+                continue;
+            }
+            // Whether it is critical may stand before the value.
+            let mut value = element(&mut extension)?;
+            while let Some(next) = element(&mut extension) {
+                value = next;
+            }
+            let (_, mut names) = element(&mut value.1)?;
+            while let Some((kind, _)) = element(&mut names) {
+                // dNSName
+                if kind == 0x82 {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
+}
+
+/// `X509_check_host` where the certificate has no names but its subject: the common name is the host's, or `*.` and all but the first part of it.
+pub(crate) fn has_name(certificate: &[u8], host: &str) -> bool {
+    let Some(parts) = parts(certificate) else { return false };
+    if host.parse::<std::net::IpAddr>().is_ok() || has_alternative_names(parts.rest) != Some(false) {
+        return false;
+    }
+    let fits = |name: &[u8]| match name.strip_prefix(b"*.") {
+        Some(domain) => {
+            let of_host = host.split_once('.').filter(|(first, _)| !first.is_empty());
+            domain.contains(&b'.') && of_host.is_some_and(|(_, rest)| rest.as_bytes().eq_ignore_ascii_case(domain))
+        }
+        None => name.eq_ignore_ascii_case(host.as_bytes()),
+    };
+    let mut subject = parts.subject;
+    while let Some((SET, mut set)) = element(&mut subject) {
+        while let Some((SEQUENCE, mut pair)) = element(&mut set) {
+            let oid = element(&mut pair).map(|(_, oid)| oid);
+            if oid == Some(COMMON_NAME) && element(&mut pair).is_some_and(|(_, name)| fits(name)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn about(certificate: &[u8]) -> Option<About> {
+    let Parts {
+        issuer,
+        mut validity,
+        subject,
+        ..
+    } = parts(certificate)?;
     let (before, after) = (element(&mut validity)?, element(&mut validity)?);
     Some(About {
         issuer: one_line(issuer)?,
@@ -482,7 +586,7 @@ fn a_certificate_is_read_as_it_was_written() {
     assert_eq!(civil(1_798_794_740), [2027, 1, 1, 9, 12, 20]);
     assert_eq!(civil(951_782_400), [2000, 2, 29, 0, 0, 0]);
     let key = PrivateKey::new(&mut SystemRandom, KEY_BITS).unwrap();
-    let made = certificate(2, "server", &key, "ca", &key, false).unwrap();
+    let made = certificate(2, "server", &key, "ca", &key, &constraints(false)).unwrap();
     let about = about(&made).unwrap();
     assert_eq!((&about.subject[..], &about.issuer[..]), ("/CN=server", "/CN=ca"));
     assert!(about.not_before.ends_with(" GMT"));

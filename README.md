@@ -19,7 +19,7 @@ What there is so far:
 - InnoDB tables live in MySQL's own files, with the dictionary in `mysql.ibd`. Transactions, savepoints and recovery after a crash work, and MySQL 9.7.4 starts on a data directory that myrust made. Run myrust only on a copy of a directory that matters: [some cases](https://github.com/Nitjsefnie/myrust/issues?q=is%3Aissue+is%3Aopen+label%3Abug) still lose or damage data. Foreign keys and partitions work; full-text and spatial keys are missing.
 - `SELECT` reads tables with joins, `GROUP BY`, `ORDER BY`, `DISTINCT`, `ROLLUP`, window functions, subqueries, derived tables, `UNION`, recursive `WITH` and `JSON_TABLE`, by plans that are chosen with MySQL's costs; `EXPLAIN` shows them, and those of `UPDATE` and `DELETE`, as a table, a tree or JSON, and `EXPLAIN ANALYZE` measures them. Views, `SHOW` and `information_schema` are there.
 - Stored procedures and functions, cursors, handlers, triggers and events.
-- The binary log, with GTIDs. Replication works from and to MySQL 9.7.4; as a replica myrust has no TLS yet and says so until `SOURCE_SSL = 0` is set; `mysqlbinlog` reads the log from the file or over a connection, and its output can be applied. Semisynchronous and group replication are missing.
+- The binary log, with GTIDs. Replication works from and to MySQL 9.7.4, with TLS and without; `mysqlbinlog` reads the log from the file or over a connection, and its output can be applied. Semisynchronous and group replication are missing.
 - Accounts, roles and passwords are kept and checked at the login. **Most statements do not check privileges yet: whoever can log in can read and change nearly everything.**
 - The type JSON with its functions.
 - More than 300 functions, user variables and `SET` of all system variables.

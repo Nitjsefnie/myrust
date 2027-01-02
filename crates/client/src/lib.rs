@@ -1,8 +1,8 @@
 // Copyright (c) 2000, 2026, Oracle and/or its affiliates.
 // Ported from MySQL 9.7.4, sql-common/client.cc, sql-common/client_authentication.cc.
 
-//! A connection to another server: what a replica needs of `libmysqlclient`. Of the plugins for authentication it has `caching_sha2_password`, and there is no TLS
-//! yet: a password goes over the wire as a proof of it, or under the server's public key.
+//! A connection to another server: what a replica needs of `libmysqlclient`. Of the plugins for authentication it has `caching_sha2_password`. A password
+//! goes over the wire as a proof of it, or inside TLS, or under the server's public key.
 
 mod errmsg;
 mod vio;
@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 use std::time::Duration;
+pub use tls::Parameters as SslParameters;
 
 const CACHING_SHA2: &[u8] = b"caching_sha2_password";
 
@@ -34,6 +35,8 @@ pub struct Options {
     /// `MYSQL_SERVER_PUBLIC_KEY`, the text of the file, and `MYSQL_OPT_GET_SERVER_PUBLIC_KEY`
     pub public_key: Option<Vec<u8>>,
     pub get_public_key: bool,
+    /// `MYSQL_OPT_SSL_MODE`; `None` is `SSL_MODE_DISABLED`.
+    pub ssl: Option<Ssl>,
     /// The number of the collation that the session begins with
     pub charset: u32,
     /// `MYSQL_OPT_COMPRESSION_ALGORITHMS`, in order, and the level of zstd
@@ -43,12 +46,21 @@ pub struct Options {
     pub attributes: Vec<(&'static str, Vec<u8>)>,
 }
 
+/// `SSL_MODE_REQUIRED`; the certificate of the server is checked if there are authorities (`SSL_MODE_VERIFY_CA`).
+#[derive(Clone, Debug, Default)]
+pub struct Ssl {
+    pub parameters: SslParameters,
+    /// `SSL_MODE_VERIFY_IDENTITY`
+    pub verify_identity: bool,
+}
+
 /// A row of an answer: each value as text, or NULL
 pub type Row = Vec<Option<Vec<u8>>>;
 
 /// `MYSQL`
 pub struct Mysql {
     net: Net,
+    shared: Arc<ThdShared>,
     pub server_version: String,
     capabilities: u32,
 }
@@ -57,6 +69,17 @@ type Answer<T> = Result<T, ClientError>;
 
 fn malformed() -> ClientError {
     ClientError::new(CR_MALFORMED_PACKET, &[])
+}
+
+/// Instead of `CR_SERVER_LOST`, where the connection has not come about yet
+fn lost_at(what: &'static str) -> impl Fn(ClientError) -> ClientError {
+    move |e| match e.errno {
+        CR_SERVER_LOST => ClientError {
+            errno: CR_SERVER_LOST,
+            ..ClientError::new(CR_SERVER_LOST_EXTENDED, &[what.into(), 0.into()])
+        },
+        _ => e,
+    }
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -154,17 +177,11 @@ impl Mysql {
         net.set_read_timeout(options.connect_timeout);
         let mut mysql = Mysql {
             net,
+            shared: shared.clone(),
             server_version: String::new(),
             capabilities: 0,
         };
-        let lost = |e: ClientError| match e.errno {
-            CR_SERVER_LOST => {
-                let args = ["reading initial communication packet".into(), 0.into()];
-                ClientError::new(CR_SERVER_LOST_EXTENDED, &args)
-            }
-            _ => e,
-        };
-        let packet = mysql.read().map_err(lost)?;
+        let packet = mysql.read().map_err(lost_at("reading initial communication packet"))?;
         let greeting = parse_greeting(&packet)?;
         mysql.server_version.clone_from(&greeting.version);
         let compress = mysql.login(options, &greeting)?;
@@ -195,6 +212,25 @@ impl Mysql {
         }
     }
 
+    /// `cli_establish_ssl`. `request`: what the answer to the greeting begins with
+    fn establish_ssl(&mut self, options: &Options, ssl: &Ssl, greeting: &Greeting, request: &[u8]) -> Answer<()> {
+        let error = |text: &str| ClientError::new(CR_SSL_CONNECTION_ERROR, &[text.into()]);
+        if greeting.capabilities & CLIENT_SSL == 0 {
+            return Err(error("SSL is required but the server doesn't support it"));
+        }
+        if ssl.verify_identity && ssl.parameters.ca.is_none() && ssl.parameters.capath.is_none() {
+            return Err(error(
+                "CA certificate is required if ssl-mode is VERIFY_CA or VERIFY_IDENTITY",
+            ));
+        }
+        self.write(request)?;
+        let vio = self.net.end().ok_or_else(|| ClientError::new(CR_SERVER_LOST, &[]))?;
+        let host = ssl.verify_identity.then_some(&options.host[..]);
+        let vio = tls::connect(vio, &ssl.parameters, host).map_err(|text| error(&text))?;
+        self.net.set_vio(Box::new(vio));
+        Ok(())
+    }
+
     /// `run_plugin_auth`
     fn login(&mut self, options: &Options, greeting: &Greeting) -> Answer<Option<CompressContext>> {
         let (flag, compress) = Self::compression(options, greeting.capabilities)?;
@@ -209,10 +245,16 @@ impl Mysql {
             | CLIENT_CONNECT_ATTRS
             | CLIENT_DEPRECATE_EOF;
         self.capabilities = CAPABILITIES & greeting.capabilities | CLIENT_PROTOCOL_41 | flag;
+        if options.ssl.is_some() {
+            self.capabilities |= CLIENT_SSL;
+        }
         let mut reply = self.capabilities.to_le_bytes().to_vec();
         reply.extend((options.max_allowed_packet as u32).to_le_bytes());
         reply.push(options.charset as u8);
         reply.extend([0; 23]);
+        if let Some(ssl) = &options.ssl {
+            self.establish_ssl(options, ssl, greeting, &reply)?;
+        }
         reply.extend(&options.user);
         reply.push(0);
         let mut scramble = greeting.scramble.clone();
@@ -240,15 +282,20 @@ impl Mysql {
             }
             net_store_data(&mut reply, &attributes);
         }
+        if flag == CLIENT_ZSTD_COMPRESSION_ALGORITHM {
+            reply.push(options.zstd_compression_level as u8);
+        }
         self.write(&reply)?;
+        let mut stage = "reading authorization packet";
         loop {
-            let packet = self.read()?;
+            let packet = self.read().map_err(lost_at(stage))?;
             match packet[..] {
                 // OK
                 [0, ..] => return Ok(compress),
                 // `caching_sha2_password`: it knows the password
                 [1, 3] => {}
                 // The password itself is asked for.
+                [1, 4] if options.ssl.is_some() => self.write(&[&options.password[..], b"\0"].concat())?,
                 [1, 4] => {
                     let key = match &options.public_key {
                         Some(key) => key.clone(),
@@ -272,6 +319,7 @@ impl Mysql {
                         let args = [(&plugin).into(), "not available in this server".into()];
                         return Err(ClientError::new(CR_AUTH_PLUGIN_CANNOT_LOAD, &args));
                     }
+                    stage = "reading final connect information";
                     scramble = r.left.strip_suffix(b"\0").unwrap_or(r.left).to_vec();
                     self.write(&proof(&scramble))?;
                 }
@@ -372,6 +420,10 @@ impl Drop for Mysql {
     fn drop(&mut self) {
         let _ = self.send_command(EnumServerCommand::Quit, &[]);
         self.net.end();
+        // The way to end the connection from elsewhere would keep it open.
+        if let Some(shutdown) = self.shared.data().active_vio.take() {
+            shutdown();
+        }
     }
 }
 

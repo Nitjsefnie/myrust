@@ -37,7 +37,7 @@ Lower ones know nothing of higher ones. A new crate is made where a border is, n
 | `handler` | `sql/field.cc`, `sql/table.h`, `sql/key.cc`, `sql/handler.h`, `sql/sql_tmp_table.cc` | `Field`, the record format, temporary tables without their items, `TableShare`, `Table`, the traits a storage engine implements |
 | `filesort` | `sql/filesort.cc`, `sql/uniques.cc` | sorting rows and collecting row positions, in memory and with files; who sorts gives the values |
 | `protocol` | `sql/protocol_classic.cc`, `sql-common/net_serv.cc` | packets, result sets, and the trait `Dispatcher`, through which the program hands a statement to the crates above |
-| `tls` | `sql/ssl_*.cc`, `vio/viossl*.cc`, `sql/auth/sql_authentication.cc` (certificates, RSA) | TLS on a connection of either protocol, and the keys and certificates that the server makes |
+| `tls` | `sql/ssl_*.cc`, `vio/viossl*.cc`, `sql/auth/sql_authentication.cc` (certificates, RSA) | TLS on a connection of either protocol and on the one from a replica to its source, and the keys and certificates that the server makes |
 | `item` | `sql/item*.cc` | `Item`, functions, aggregates |
 | `dd` | `sql/dd/` | the data dictionary: objects, cache, SDI, storage in `mysql.ibd` |
 | `query` | `sql/sql_resolver.cc`, `sql/sql_optimizer.cc`, `sql/range_optimizer/`, `sql/join_optimizer/`, `sql/iterators/`, `sql/opt_explain*.cc` | from parse tree to resolved query, plan and rows |

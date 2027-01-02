@@ -2,7 +2,7 @@
 
 //! A client of `rustls` against [`accept`], with the certificates that the server makes for itself.
 
-use super::*;
+use super::{connect as connect_to, *};
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -194,4 +194,104 @@ fn ciphers_have_the_names_of_openssl() {
 fn the_first_key_exchange_is_post_quantum() {
     let groups = rustls_graviola::default_provider().kx_groups;
     assert_eq!(groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+}
+
+/// `SSL_MODE_REQUIRED`, `SSL_MODE_VERIFY_CA` and `SSL_MODE_VERIFY_IDENTITY`. What is expected was recorded with the client of MySQL 9.7.4.
+#[test]
+fn a_server_is_checked_as_far_as_it_is_asked_for() {
+    use certificates::{SUBJECT_ALT_NAME, certificate, constraints, extension, new_key, pem, write_key};
+    let dir = std::env::temp_dir().join(format!("myrust-tls-to-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let (ca_key, key) = (new_key().unwrap(), new_key().unwrap());
+    write_key(&dir.join("ca.key"), &ca_key).unwrap();
+    write_key(&dir.join("server.key"), &key).unwrap();
+    // dNSName and iPAddress
+    let names = b"\x30\x10\x82\x08elsewher\x87\x04\x7f\0\0\x01";
+    let names = [constraints(false), extension(SUBJECT_ALT_NAME, names)].concat();
+    for (name, subject, key, issuer, extensions) in [
+        ("ca", "ca", &ca_key, "ca", &constraints(true)),
+        ("plain", "db.site.test", &key, "ca", &constraints(false)),
+        ("names", "db.site.test", &key, "ca", &names),
+        ("star", "*.site.test", &key, "ca", &constraints(false)),
+        ("short", "*.test", &key, "ca", &constraints(false)),
+        ("foreign", "db.site.test", &key, "another", &constraints(false)),
+        ("v1", "db.site.test", &key, "ca", &Vec::new()),
+    ] {
+        let made = certificate(2, subject, key, issuer, &ca_key, extensions).unwrap();
+        std::fs::write(file(name), pem("CERTIFICATE", &made)).unwrap();
+    }
+    const FAILED: &str = "error:0A000086:SSL routines::certificate verify failed";
+    let run = |server: &str, versions: &str, client: &Parameters, host: Option<&str>| {
+        let key = if server == "ca" { "ca.key" } else { "server.key" };
+        let parameters = Parameters {
+            cert: Some(file(server)),
+            key: Some(file(key)),
+            version: Some(versions.into()),
+            ..Parameters::default()
+        };
+        let (channel, error) = parameters.build("test");
+        assert_eq!(error, None);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut vio = accept(Box::new(Socket(ours)), &channel)?;
+            vio.write(b"hello")
+        });
+        let answer = connect_to(Box::new(Socket(theirs)), client, host).map(|mut vio| {
+            let mut text = [0; 5];
+            assert_eq!(vio.read(&mut text).unwrap(), 5);
+            vio.info().version.to_string()
+        });
+        let served = server.join().unwrap();
+        answer.unwrap_or_else(|e| {
+            // Who checks the certificate says so to the other side.
+            let told = served.unwrap_err().to_string();
+            assert!(e != FAILED || told.contains("alert"), "{told}");
+            e
+        })
+    };
+    const BOTH: &str = "TLSv1.2,TLSv1.3";
+    let none = Parameters::default();
+    let with_ca = Parameters {
+        ca: Some(file("ca")),
+        ..Parameters::default()
+    };
+    for (server, client, host, expected) in [
+        ("plain", &none, None, "TLSv1.3"),
+        ("foreign", &none, None, "TLSv1.3"),
+        ("v1", &none, None, "TLSv1.3"),
+        ("plain", &with_ca, None, "TLSv1.3"),
+        ("foreign", &with_ca, None, FAILED),
+        ("ca", &with_ca, None, "TLSv1.3"),
+        ("ca", &with_ca, Some("ca"), "TLSv1.3"),
+        ("ca", &with_ca, Some("db.site.test"), FAILED),
+        ("plain", &with_ca, Some("DB.site.test"), "TLSv1.3"),
+        ("plain", &with_ca, Some("site.test"), FAILED),
+        ("foreign", &with_ca, Some("db.site.test"), FAILED),
+        ("names", &with_ca, Some("db.site.test"), FAILED),
+        ("names", &with_ca, Some("elsewher"), "TLSv1.3"),
+        ("names", &with_ca, Some("127.0.0.1"), "TLSv1.3"),
+        ("names", &with_ca, Some("127.0.0.2"), FAILED),
+        ("star", &with_ca, Some("db.site.test"), "TLSv1.3"),
+        ("star", &with_ca, Some("a.db.site.test"), FAILED),
+        ("short", &with_ca, Some("site.test"), FAILED),
+    ] {
+        assert_eq!(run(server, BOTH, client, host), expected, "{server} {host:?}");
+        if server == "v1" || host.is_none() && expected == FAILED {
+            assert_eq!(run(server, "TLSv1.2", client, host), expected.replace("v1.3", "v1.2"));
+        }
+    }
+    let old = Parameters {
+        version: Some("TLSv1.2".into()),
+        ..Parameters::default()
+    };
+    let refused = "error:0A00042E:SSL routines::tlsv1 alert protocol version";
+    assert_eq!(run("plain", "TLSv1.3", &old, None), refused);
+    let nowhere = Parameters {
+        ca: Some(file("nowhere")),
+        ..Parameters::default()
+    };
+    let refused = "SSL_CTX_set_default_verify_paths failed";
+    assert_eq!(run("plain", BOTH, &nowhere, None), refused);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
