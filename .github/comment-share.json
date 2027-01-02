@@ -35,10 +35,6 @@
     381,
     1202
   ],
-  "crates/handler/src/lib.rs": [
-    405,
-    581
-  ],
   "crates/handler/src/lock_types.rs": [
     556,
     1403
