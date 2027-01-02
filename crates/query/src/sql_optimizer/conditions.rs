@@ -968,8 +968,10 @@ impl Optimizer<'_, '_> {
         let (first, last) = (idx, self.j.tabs[self.j.best_ref[idx]].last_inner.unwrap_or(idx));
         let inner = (first..=last).filter_map(|i| self.j.tabs[self.j.best_ref[i]].table);
         let tables = inner.clone().fold(0, |all, t| all | self.r.lex[t].map);
-        let names = inner.map(|t| String::from_utf8_lossy(&self.r.lex[t].alias).into_owned());
-        let names = names.collect::<Vec<_>>().join(", ");
+        let name = |t: TableId| String::from_utf8_lossy(&self.r.lex[t].alias).into_owned();
+        // `get_table_range`
+        let ends = inner.clone().take(1).chain(inner.skip(1).last());
+        let names = ends.map(name).collect::<Vec<_>>().join("..");
         let note = match trig_type {
             TrigType::IsNotNullCompl => format!("is_not_null_compl({names})"),
             TrigType::FoundMatch => format!("found_match({names})"),

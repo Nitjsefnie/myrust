@@ -1662,8 +1662,10 @@ impl Optimizer<'_, '_> {
         match self.kind(item) {
             ItemKind::Subselect(_) | ItemKind::Sum(_) => false,
             ItemKind::Func(f) => {
-                let functype = f.imp.functype();
-                !matches!(functype, Functype::TrigCond | Functype::DdInternal) && all(&f.args)
+                let trig = f.imp.as_any().downcast_ref::<ItemFuncTrigCond>();
+                trig.is_none_or(|t| t.trig_type == TrigType::IsNotNullCompl)
+                    && f.imp.functype() != Functype::DdInternal
+                    && all(&f.args)
             }
             ItemKind::Cond(ItemCond { list, .. }) | ItemKind::Row(list) => all(list),
             ItemKind::Field(f) if f.table == Some(table) => {
