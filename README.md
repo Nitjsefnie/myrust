@@ -7,7 +7,7 @@ except that it needs less time and memory.
 It is measured every day:
 
 <!-- score -->
-**2,176 of 6,976** tests pass (31.2%), of the suite `main` 427 of 1,263 (33.8%), on 2027-01-01.
+**2,614 of 6,976** tests pass (37.5%), of the suite `main` 525 of 1,263 (41.6%), on 2027-01-02.
 
 ![The score by day](score/chart.svg)
 <!-- /score -->

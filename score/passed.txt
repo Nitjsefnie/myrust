@@ -1,59 +1,268 @@
+auth_sec.access_credential_control
 auth_sec.acl_tables_locking_big_positive_rc
 auth_sec.acl_tables_locking_big_positive_rr
 auth_sec.acl_tables_locking_big_positive_ru
+auth_sec.admin_channel_tls
+auth_sec.admin_channel_tls_startup
 auth_sec.anonymous_grants
+auth_sec.atomic_alter_user_no_warning
+auth_sec.atomic_create_role
+auth_sec.atomic_drop_role
+auth_sec.atomic_global_db_proxy_grants
+auth_sec.atomic_grant_role
+auth_sec.atomic_revokes
+auth_sec.atomic_routine_grants
+auth_sec.atomic_table_column_grants
+auth_sec.cert_verify
 auth_sec.cert_verify_openssl
 auth_sec.ciphers_configuration_at_startup
 auth_sec.flush_privileges
+auth_sec.grant_as_ddl
 auth_sec.host_sort
+auth_sec.initialize_admin_channel
 auth_sec.key_rotation
 auth_sec.keyring_migration
 auth_sec.mandatory_roles
+auth_sec.mandatory_roles_bugs
+auth_sec.multiple_passwords
+auth_sec.mysql_protocol_types
+auth_sec.mysql_sha256_plugin
+auth_sec.mysql_sha256_plugin_deprecate
+auth_sec.mysql_ssl_connection
 auth_sec.noacl_imply_nonet
+auth_sec.openssl_cert_generation
+auth_sec.openssl_cert_generation_subject
+auth_sec.openssl_cert_validity
+auth_sec.openssl_skip_cert_generation
 auth_sec.openssl_without_fips
 auth_sec.partial_revokes_bug38921524	name_resolve
 auth_sec.partial_revokes_bug38921524	skip_name_resolve
+auth_sec.password_expired
+auth_sec.password_require_current
+auth_sec.plugin_auth_caching_sha2_password
+auth_sec.plugin_auth_caching_sha2_password_auto_generate
+auth_sec.plugin_auth_caching_sha2_password_default
+auth_sec.plugin_auth_caching_sha2_password_digest_rounds_20000
+auth_sec.plugin_auth_caching_sha2_password_digest_rounds_default
+auth_sec.plugin_auth_caching_sha2_password_digest_rounds_max
+auth_sec.plugin_auth_caching_sha2_password_digest_rounds_min
+auth_sec.require_secure_transport
 auth_sec.secure_file_priv_error
+auth_sec.secure_file_priv_null
 auth_sec.secure_file_priv_warnings
 auth_sec.secure_file_priv_warnings_not_win
+auth_sec.ssl_auto_detect
+auth_sec.ssl_auto_detect_openssl
+auth_sec.ssl_mode
 auth_sec.status_tls_library_version
+auth_sec.tls
+auth_sec.tls12_tls1
+auth_sec.tls13_tls1
+auth_sec.tlsv13
 auth_sec.tlsv1_v11_removal
 auth_sec.user_attributes_column
+auth_sec.variables_tlsv13
+binlog.binlog_bug36391	row
+binlog.binlog_checksum	mix
+binlog.binlog_checksum	row
+binlog.binlog_checksum	stmt
 binlog.binlog_collation_assert	row
+binlog.binlog_compression_size_higher
+binlog.binlog_create_drop_temporary_table	row
+binlog.binlog_create_drop_temporary_table_myisam	row
+binlog.binlog_delete_and_flush_index	mix
+binlog.binlog_delete_and_flush_index	row
+binlog.binlog_delete_and_flush_index	stmt
 binlog.binlog_dmls_on_tmp_tables_readonly	mix
 binlog.binlog_dmls_on_tmp_tables_readonly	row
 binlog.binlog_dmls_on_tmp_tables_readonly	stmt
+binlog.binlog_drop_if_exists	mix
+binlog.binlog_drop_if_exists	row
+binlog.binlog_drop_if_exists	stmt
+binlog.binlog_encryption_random_access	mix
+binlog.binlog_encryption_random_access	row
+binlog.binlog_encryption_random_access	stmt
+binlog.binlog_expire_logs_auto_purge	row
+binlog.binlog_expire_logs_persisted_options	row
 binlog.binlog_foreign_key_parent_table_deleted	row
+binlog.binlog_functional_index	row
+binlog.binlog_grant	mix
+binlog.binlog_grant	row
+binlog.binlog_grant	stmt
 binlog.binlog_group_commit_indefinite_wait	mix
 binlog.binlog_group_commit_indefinite_wait	row
 binlog.binlog_group_commit_indefinite_wait	stmt
+binlog.binlog_group_commit_sync_delay	row
 binlog.binlog_group_commit_sync_delay_error	row
+binlog.binlog_innodb_row	row
+binlog.binlog_innodb_row_myisam	row
+binlog.binlog_invisible_columns	row
+binlog.binlog_json_mysqlbinlog	row
+binlog.binlog_mix_drop_temp_table_on_disconnect	mix
+binlog.binlog_mix_drop_temp_table_on_disconnect_myisam	mix
+binlog.binlog_mix_insert_select_limit	mix
+binlog.binlog_mix_load_data	mix
+binlog.binlog_mysqlbinlog-cp932	mix
+binlog.binlog_mysqlbinlog-cp932	stmt
+binlog.binlog_mysqlbinlog_base64	row
 binlog.binlog_mysqlbinlog_big_event	stmt
+binlog.binlog_mysqlbinlog_intvar	stmt
+binlog.binlog_mysqlbinlog_raw	row
+binlog.binlog_mysqlbinlog_raw_rewrite_db	row
+binlog.binlog_mysqlbinlog_require_row_format_errors	stmt
+binlog.binlog_mysqlbinlog_require_row_format_output	row
+binlog.binlog_mysqlbinlog_signedness_metadata	row
 binlog.binlog_mysqlbinlog_source_gipk_info	row
 binlog.binlog_priv_checks_user_set_vars	row
+binlog.binlog_purge_binary_logs_to	row
+binlog.binlog_query_filter_rules	row
+binlog.binlog_rbr_only_savepoint	mix
+binlog.binlog_rewrite	mix
+binlog.binlog_rewrite	row
+binlog.binlog_rewrite	stmt
+binlog.binlog_rewrite_db_noleak	row
+binlog.binlog_rewrite_order	mix
+binlog.binlog_rewrite_suppress_use	row
+binlog.binlog_row_delete_all_rows	row
+binlog.binlog_row_delete_all_rows_myisam	row
+binlog.binlog_row_drop_tbl	row
+binlog.binlog_row_mix_drop_tmp_tbl	mix
+binlog.binlog_row_mix_drop_tmp_tbl	row
+binlog.binlog_row_mix_drop_tmp_tbl_myisam	mix
+binlog.binlog_row_mix_drop_tmp_tbl_myisam	row
+binlog.binlog_row_mix_tmp_table	mix
+binlog.binlog_row_mix_tmp_table	row
+binlog.binlog_row_mysqlbinlog_db_filter	row
+binlog.binlog_row_mysqlbinlog_verbose	row
+binlog.binlog_row_query_log_events	row
+binlog.binlog_set_require_primary_key_only_on_ddl	mix
+binlog.binlog_set_require_primary_key_only_on_ddl	row
+binlog.binlog_set_require_primary_key_only_on_ddl	stmt
+binlog.binlog_sql_mode	mix
+binlog.binlog_sql_mode	row
+binlog.binlog_sql_mode	stmt
+binlog.binlog_start_comment	mix
+binlog.binlog_start_comment	row
+binlog.binlog_start_comment	stmt
+binlog.binlog_stm_delete_all_rows	stmt
+binlog.binlog_stm_delete_all_rows_myisam	stmt
+binlog.binlog_stm_do_db	stmt
+binlog.binlog_stm_drop_tbl	mix
+binlog.binlog_stm_drop_tbl	stmt
+binlog.binlog_stm_drop_temp_table_on_disconnect	stmt
+binlog.binlog_stm_drop_temp_table_on_disconnect_myisam	stmt
+binlog.binlog_stm_drop_tmp_tbl_myisam	stmt
+binlog.binlog_stm_ps	stmt
+binlog.binlog_stm_user_variables	stmt
+binlog.binlog_switch_inside_trans	row
+binlog.binlog_temp_table_prevents_switch_session_binlog_format	mix
+binlog.binlog_temp_table_prevents_switch_session_binlog_format	row
+binlog.binlog_temp_table_prevents_switch_session_binlog_format	stmt
 binlog.binlog_temporary_tables_user_var_event	stmt
+binlog.binlog_transaction_length	row
 binlog.binlog_transaction_write_set_savepoint_basic	mix
 binlog.binlog_transaction_write_set_savepoint_basic	row
 binlog.binlog_transaction_write_set_savepoint_basic	stmt
+binlog.binlog_truncate_myisam	mix
+binlog.binlog_truncate_myisam	row
+binlog.binlog_truncate_myisam	stmt
+binlog.binlog_variables_log_bin	mix
+binlog.binlog_variables_log_bin	row
+binlog.binlog_variables_log_bin	stmt
+binlog.binlog_variables_log_bin_index	mix
+binlog.binlog_variables_log_bin_index	row
+binlog.binlog_variables_log_bin_index	stmt
+binlog.binlog_variables_log_statements_unsafe_for_binlog	stmt
+binlog.binlog_writeset_tracking_with_mixed	row
+binlog.binlog_xa_handling	mix
+binlog.binlog_xa_handling	row
+binlog.binlog_xa_handling	stmt
+binlog.binlog_xa_rollback_failure	row
+binlog.binlog_xa_trx_split_across_binlog	row
 binlog.binlog_xid_xa_nullbyte	row
+binlog.compression_extra	row
+binlog_gtid.binlog_gtid_automatic_using_rolled_back	row
+binlog_gtid.binlog_gtid_implicit_commit	mix
+binlog_gtid.binlog_gtid_implicit_commit	row
+binlog_gtid.binlog_gtid_implicit_commit	stmt
+binlog_gtid.binlog_gtid_innodb	mix
+binlog_gtid.binlog_gtid_innodb	row
+binlog_gtid.binlog_gtid_innodb	stmt
+binlog_gtid.binlog_gtid_myisam	mix
+binlog_gtid.binlog_gtid_myisam	row
+binlog_gtid.binlog_gtid_myisam	stmt
+binlog_gtid.binlog_gtid_mysqlbinlog_start_stop	mix
+binlog_gtid.binlog_gtid_mysqlbinlog_start_stop	stmt
 binlog_gtid.binlog_gtid_mysqldump	stmt
 binlog_gtid.binlog_gtid_next_begin_caused_trx	row
+binlog_gtid.binlog_gtid_next_partially_failed_grant	row
+binlog_gtid.binlog_gtid_next_partially_failed_stmts	row
+binlog_gtid.binlog_gtid_rbr_only_flag	mix
+binlog_gtid.binlog_gtid_row_ctype_ucs	row
+binlog_gtid.binlog_gtid_show_binlog_events	row
+binlog_gtid.binlog_gtid_stm_ctype_ucs	mix
+binlog_gtid.binlog_gtid_stm_ctype_ucs	stmt
+binlog_gtid.binlog_gtid_tagged_log_event_encoding	row
 binlog_gtid.binlog_gtid_utils	row
 binlog_gtid.binlog_gtid_xa_second_phase_action_lifetime	row
+binlog_gtid.binlog_mts_logical_clock_gtid	mix
+binlog_gtid.binlog_mts_logical_clock_gtid_myisam	mix
+binlog_gtid.binlog_mysqlbinlog_concat	row
+binlog_gtid.binlog_shutdown_hang	mix
+binlog_gtid.binlog_shutdown_hang	row
+binlog_gtid.binlog_shutdown_hang	stmt
+binlog_gtid.binlog_use_gtid_skip	mix
+binlog_gtid.binlog_use_gtid_skip	row
+binlog_gtid.binlog_use_gtid_skip	stmt
 binlog_gtid.binlog_wait_for_executed_gtid_set_interrupted	mix
 binlog_gtid.binlog_wait_for_executed_gtid_set_interrupted	row
 binlog_gtid.binlog_wait_for_executed_gtid_set_interrupted	stmt
 binlog_gtid.binlog_wait_for_executed_gtid_set_invalid_input	mix
 binlog_gtid.binlog_wait_for_executed_gtid_set_invalid_input	row
 binlog_gtid.binlog_wait_for_executed_gtid_set_invalid_input	stmt
+binlog_gtid.binlog_wait_for_executed_gtid_set_unsafe_statement	stmt
+binlog_gtid.binlog_xa_empty_rollback	row
+binlog_nogtid.binlog_bug23533	row
+binlog_nogtid.binlog_enforce_gtid_consistency_multiple_warnings	stmt
+binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback	mix
+binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback	row
+binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback	stmt
+binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback_myisam	mix
+binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback_myisam	row
+binlog_nogtid.binlog_gtid_next_single_stmt_trx_rollback_myisam	stmt
+binlog_nogtid.binlog_gtid_simple_recovery	row
+binlog_nogtid.binlog_implicit_commit	mix
+binlog_nogtid.binlog_implicit_commit	row
+binlog_nogtid.binlog_implicit_commit	stmt
+binlog_nogtid.binlog_innodb	mix
+binlog_nogtid.binlog_innodb	row
+binlog_nogtid.binlog_innodb	stmt
+binlog_nogtid.binlog_mixed_cache_stat	mix
+binlog_nogtid.binlog_myisam	mix
+binlog_nogtid.binlog_myisam	row
+binlog_nogtid.binlog_myisam	stmt
 binlog_nogtid.binlog_mysqlbinlog_row_trans	row
+binlog_nogtid.binlog_mysqlbinlog_row_trans_myisam	row
+binlog_nogtid.binlog_mysqlbinlog_start_stop	mix
+binlog_nogtid.binlog_mysqlbinlog_start_stop	stmt
+binlog_nogtid.binlog_nogtid_create_drop_temporary_table	mix
+binlog_nogtid.binlog_nogtid_create_drop_temporary_table	row
 binlog_nogtid.binlog_nogtid_stm_blackhole	stmt
+binlog_nogtid.binlog_old_versions	row
+binlog_nogtid.binlog_row_cache_stat	row
 binlog_nogtid.binlog_row_ctype_cp932	row
 binlog_nogtid.binlog_row_ctype_cp932_myisam	row
+binlog_nogtid.binlog_row_ctype_ucs	row
+binlog_nogtid.binlog_row_insert_select	row
+binlog_nogtid.binlog_stm_cache_stat	stmt
 binlog_nogtid.binlog_stm_ctype_cp932	mix
 binlog_nogtid.binlog_stm_ctype_cp932	stmt
 binlog_nogtid.binlog_stm_ctype_cp932_myisam	mix
 binlog_nogtid.binlog_stm_ctype_cp932_myisam	stmt
+binlog_nogtid.binlog_stm_ctype_ucs	mix
+binlog_nogtid.binlog_stm_ctype_ucs	stmt
+binlog_nogtid.binlog_stm_insert_select	mix
+binlog_nogtid.binlog_stm_insert_select	stmt
 binlog_nogtid.binlog_wait_for_executed_gtid_set_no_gtid	row
 collations.binary
 collations.bosnian
@@ -217,9 +426,21 @@ engines/funcs.jp_comment_column
 engines/funcs.jp_comment_index
 engines/funcs.jp_comment_older_compatibility1
 engines/funcs.jp_comment_table
+engines/funcs.ld_all_number_string_calendar_types
+engines/funcs.ld_bit
+engines/funcs.ld_enum_set
+engines/funcs.ld_less_columns
+engines/funcs.ld_more_columns_truncated
+engines/funcs.ld_null
+engines/funcs.ld_quote
+engines/funcs.ld_simple
+engines/funcs.ld_starting
 engines/funcs.ld_unique_error1
+engines/funcs.ld_unique_error1_local
 engines/funcs.ld_unique_error2
+engines/funcs.ld_unique_error2_local
 engines/funcs.ld_unique_error3
+engines/funcs.ld_unique_error3_local
 engines/funcs.ps_number_length
 engines/funcs.ps_number_null
 engines/funcs.ps_string_not_null
@@ -266,6 +487,7 @@ engines/funcs.sq_exists
 engines/funcs.sq_from
 engines/funcs.sq_in
 engines/funcs.sq_row
+engines/funcs.sq_scalar
 engines/funcs.sq_some
 engines/funcs.ta_2part_column_to_pk
 engines/funcs.ta_2part_diff_string_to_pk
@@ -393,27 +615,48 @@ funcs_1.innodb_trig_08
 funcs_1.innodb_trig_09
 funcs_1.innodb_trig_1011ext
 funcs_1.innodb_trig_frkey
+funcs_1.is_character_sets
 funcs_1.is_cml_innodb
 funcs_1.is_cml_memory
 funcs_1.is_cml_myisam
+funcs_1.is_coll_char_set_appl
+funcs_1.is_collations
+funcs_1.is_column_privileges
 funcs_1.is_column_privileges_is_mysql_test
+funcs_1.is_columns_cs
 funcs_1.is_columns_innodb
 funcs_1.is_columns_memory
 funcs_1.is_columns_myisam
 funcs_1.is_columns_mysql
+funcs_1.is_engines
 funcs_1.is_engines_blackhole
 funcs_1.is_engines_csv
 funcs_1.is_engines_innodb
 funcs_1.is_engines_memory
 funcs_1.is_engines_myisam
+funcs_1.is_events
+funcs_1.is_key_column_usage
+funcs_1.is_routines
+funcs_1.is_schema_privileges
 funcs_1.is_schema_privileges_is_mysql_test
+funcs_1.is_schemata
+funcs_1.is_schemata_extensions
 funcs_1.is_schemata_extensions_is_mysql_test
 funcs_1.is_schemata_is_mysql_test
+funcs_1.is_statistics_cs
 funcs_1.is_statistics_is
 funcs_1.is_statistics_mysql
+funcs_1.is_table_constraints
 funcs_1.is_table_constraints_is
 funcs_1.is_table_constraints_mysql
+funcs_1.is_table_privileges
+funcs_1.is_tables_innodb
+funcs_1.is_tables_memory
+funcs_1.is_tables_myisam
 funcs_1.is_tables_mysql
+funcs_1.is_triggers
+funcs_1.is_user_privileges
+funcs_1.is_views
 funcs_1.memory_bitdata
 funcs_1.memory_cursors
 funcs_1.memory_func_view
@@ -446,7 +689,12 @@ funcs_1.myisam_trig_0407
 funcs_1.myisam_trig_08
 funcs_1.myisam_trig_09
 funcs_1.myisam_trig_1011ext
+funcs_1.row_count_func
+funcs_2.innodb_charset
+funcs_2.memory_charset
+funcs_2.myisam_charset
 gcol.gcol_blackhole
+gcol.gcol_bugfixes_latin1
 gcol.gcol_handler_innodb
 gcol.gcol_handler_myisam
 gcol.gcol_ins_upd_myisam
@@ -457,6 +705,8 @@ gcol.gcol_rejected_innodb
 gcol.gcol_rejected_myisam
 gcol.gcol_trigger_sp_innodb
 gcol.gcol_trigger_sp_myisam
+gcol.gcol_view_innodb
+gcol.gcol_view_myisam
 information_schema.applicable_roles
 information_schema.role_column_grants
 information_schema.role_routine_grants
@@ -472,11 +722,14 @@ innodb.bug33788578_release
 innodb.check_sector_size
 innodb.checksum
 innodb.create-index
+innodb.create_drop_temp_table_perf_1
+innodb.create_table_similar_to_fts
 innodb.cross_ddl_partition_tables
 innodb.dml_operations_temp_table
 innodb.dropdb
 innodb.end_range_check
 innodb.fk_cascade_virtual_index_rollback
+innodb.gtid_shutdown
 innodb.help_verbose
 innodb.ibd2sdi
 innodb.index-online-norebuild
@@ -488,6 +741,7 @@ innodb.innodb-autoinc-optimize
 innodb.innodb-bug12552164
 innodb.innodb-bug14219515
 innodb.innodb-consistent
+innodb.innodb-index_ucs2
 innodb.innodb-large-prefix
 innodb.innodb-timeout
 innodb.innodb-ucs2
@@ -537,11 +791,13 @@ innodb.innodb_bug59641
 innodb.innodb_bug59733
 innodb.innodb_bug60229
 innodb.innodb_defaults
+innodb.innodb_multi_update
 innodb.innodb_mysql_rbk
 innodb.innodb_open_file_hang
 innodb.innodb_prefix_index_check
 innodb.innodb_prefix_index_restart_server
 innodb.innodb_stats
+innodb.innodb_stats_auto_recalc_ddl
 innodb.innodb_stats_auto_recalc_lots
 innodb.innodb_stats_create_table
 innodb.innodb_stats_del_mark
@@ -583,9 +839,12 @@ innodb.rec_offsets
 innodb.recover_xa_insert_only_trx
 innodb.rename_fk_1
 innodb.rename_fk_2
+innodb.stats_post_alter_copy
 innodb.stored_fk
 innodb.tablespace_truncate_stress
 innodb.timestamp
+innodb.tinytext-groupby
+innodb.trigger_function_lock_compare
 innodb.undo
 innodb.undo_log_temp_table
 innodb.update-ext
@@ -601,12 +860,22 @@ jp.jp_charlength_sjis
 jp.jp_charlength_ucs2
 jp.jp_charlength_ujis
 jp.jp_charlength_utf8
+jp.jp_charset_sjis
 jp.jp_charset_ucs2
+jp.jp_charset_ujis
+jp.jp_charset_utf8
+jp.jp_convert_sjis
 jp.jp_convert_ucs2
+jp.jp_convert_ujis
+jp.jp_convert_utf8
 jp.jp_create_db_sjis
 jp.jp_create_db_ucs2
 jp.jp_create_db_ujis
 jp.jp_create_db_utf8
+jp.jp_create_tbl_sjis
+jp.jp_create_tbl_ucs2
+jp.jp_create_tbl_ujis
+jp.jp_create_tbl_utf8
 jp.jp_enum_sjis
 jp.jp_enum_ucs2
 jp.jp_enum_ujis
@@ -631,7 +900,10 @@ jp.jp_length_sjis
 jp.jp_length_ucs2
 jp.jp_length_ujis
 jp.jp_length_utf8
+jp.jp_like_sjis
 jp.jp_like_ucs2
+jp.jp_like_ujis
+jp.jp_like_utf8
 jp.jp_locate_sjis
 jp.jp_locate_ucs2
 jp.jp_locate_ujis
@@ -666,7 +938,10 @@ jp.jp_rtrim_sjis
 jp.jp_rtrim_ucs2
 jp.jp_rtrim_ujis
 jp.jp_rtrim_utf8
+jp.jp_select_sjis
 jp.jp_select_ucs2
+jp.jp_select_ujis
+jp.jp_select_utf8
 jp.jp_subquery_sjis
 jp.jp_subquery_ucs2
 jp.jp_subquery_ujis
@@ -684,9 +959,13 @@ jp.jp_update_sjis
 jp.jp_update_ucs2
 jp.jp_update_ujis
 jp.jp_update_utf8
+jp.jp_where_sjis
 jp.jp_where_ucs2
+jp.jp_where_ujis
+jp.jp_where_utf8
 json.json_client_innodb
 json.json_ddl_innodb
+large_tests.innodb_innochecksum_3gb
 large_tests.lock_tables_big
 main.1st
 main.admin_interface
@@ -711,11 +990,15 @@ main.bug46760
 main.bug46760_myisam
 main.bug58669
 main.bulk_replace
+main.change_user
+main.change_user_deadlock
 main.character_set_server
 main.check_basedir
 main.check_constraints_myisam
 main.clear_diag_area
 main.client_command_line_aliases
+main.client_ssl_data_print
+main.client_xml
 main.comment_column
 main.comment_column2
 main.comment_index
@@ -723,11 +1006,13 @@ main.comment_table
 main.comments
 main.commit
 main.comp_err
+main.compress
 main.concurrent_innodb_safelog
 main.concurrent_innodb_unsafelog
 main.connection_compression_zstd
 main.consistent_snapshot
 main.count_distinct
+main.count_distinct3
 main.create_myisam
 main.create_not_windows
 main.create_select_tmp
@@ -741,15 +1026,21 @@ main.ctype_binary_myisam
 main.ctype_cp1250_ch
 main.ctype_cp1251_myisam
 main.ctype_cp932
+main.ctype_cp932_binlog_row
+main.ctype_cp932_binlog_stm
 main.ctype_create
 main.ctype_errors
 main.ctype_eucjpms
 main.ctype_euckr
 main.ctype_filename
+main.ctype_gb18030
+main.ctype_gb18030_binlog
 main.ctype_gb18030_conversion
+main.ctype_gb18030_encoding_utf8
 main.ctype_gb18030_ligatures
 main.ctype_gb2312
 main.ctype_gbk
+main.ctype_gbk_binlog
 main.ctype_hebrew
 main.ctype_latin1
 main.ctype_latin1_de
@@ -786,21 +1077,31 @@ main.datadir_permission
 main.dd_column_and_index_name_collation
 main.dd_is_compatibility_cs_myisam
 main.deadlock_innodb
+main.default
 main.delete_all_rows
 main.delete_all_rows_myisam
 main.delete_myisam
 main.deprecated_features
 main.derived_cs
+main.derived_limit
+main.disable_drop_rename_user
+main.disconnect_on_expired_password_default
+main.disconnect_on_expired_password_off
 main.distinct_innodb
 main.empty_table
 main.endspace
 main.error_logging_verbosity
+main.events_1
 main.events_and_binlog
 main.events_grant
+main.events_logs_tests
 main.events_microsec
 main.events_restart
+main.events_scheduling
 main.events_stress
+main.events_time_zone
 main.events_trans
+main.explain_for_schema
 main.file_contents
 main.filesort_json
 main.filesort_pack
@@ -808,7 +1109,10 @@ main.filter_single_col_idx_big
 main.filter_single_col_idx_small
 main.fk_datatypes
 main.fk_var_fixed_col_widths
+main.flush
+main.flush2
 main.flush_block_commit
+main.flush_block_commit_have_log_bin
 main.flush_privileges_sql_mode
 main.foreign_key_cascade
 main.foreign_key_fkc
@@ -824,6 +1128,7 @@ main.func_aes_kdf_hkdf
 main.func_aes_kdf_pbkdf2_hmac
 main.func_aes_misc
 main.func_aes_ofb
+main.func_at_time_zone
 main.func_between
 main.func_compress
 main.func_concat
@@ -831,14 +1136,16 @@ main.func_date_add_myisam
 main.func_default
 main.func_digest_small_buffer
 main.func_equal
+main.func_group
 main.func_group_innodb
-main.func_like
 main.func_op
 main.func_sapdb
 main.func_str_myisam
 main.func_str_no_ps
 main.func_system
 main.func_timestamp
+main.func_unixtime
+main.func_uuid
 main.func_weight_string
 main.get_diagnostics
 main.global_status_gr
@@ -851,6 +1158,8 @@ main.grant_dynamic_suid
 main.grant_explain_non_select
 main.grant_revoke_not_existing_privilege_routine
 main.group_by_type_bit
+main.handler_innodb
+main.handler_myisam
 main.handler_non_debug
 main.handler_read_last
 main.having_myisam
@@ -865,6 +1174,10 @@ main.implicit_char_to_num_conversion
 main.inconsistent_scan
 main.index_merge_bug29952775
 main.information_schema_inno
+main.information_schema_libraries
+main.information_schema_parameters
+main.information_schema_routine_libraries
+main.information_schema_routines
 main.information_schema_statistics_myisam
 main.init_file
 main.init_file_one_line_multiple_statements
@@ -872,6 +1185,8 @@ main.initialize-bug20504142
 main.initialize-bug35254025
 main.initialize-errors
 main.initialize-init-acls
+main.initialize-sha256
+main.innodb_deadlock
 main.insert_select_myisam
 main.insert_update_myisam
 main.invalid_text_sort
@@ -889,11 +1204,16 @@ main.lock_backup_ddl_myisam
 main.lock_multi_bug38499
 main.lock_multi_bug38691
 main.lock_tables_lost_commit
+main.locking_clause
 main.locking_clause_myisam
 main.locking_clause_privileges
 main.locking_part
 main.locking_with_out_key
+main.log_errchk
+main.log_slow
 main.log_state_bug33693
+main.log_tables-big
+main.log_tables_myisam
 main.log_timestamps
 main.long_tmpdir
 main.lowercase_fs_off
@@ -905,7 +1225,9 @@ main.lpad
 main.memory_skip_lock_nowait
 main.mix2_myisam_ucs2
 main.mtr_unit_tests
+main.multi_update2
 main.multi_update_innodb
+main.multi_update_myisam
 main.multi_update_tiny_hash
 main.multiaddress_bind
 main.my_defaults
@@ -917,10 +1239,12 @@ main.mysql
 main.mysql-bug41486
 main.mysql-bug45236
 main.mysql_batch_mode
+main.mysql_binary_mode
 main.mysql_commands
 main.mysql_comments
 main.mysql_config_editor
 main.mysql_cp932
+main.mysql_load_data_local_dir
 main.mysql_max_packet
 main.mysql_native_password_removed
 main.mysql_os_user
@@ -928,24 +1252,37 @@ main.mysql_os_user_unix
 main.mysql_pager
 main.mysql_protocols
 main.mysql_ssl
+main.mysql_ssl_default
 main.mysql_system_cmd_unix
 main.mysql_tzinfo_to_sql
 main.mysql_tzinfo_to_sql_errors
 main.mysql_wait
+main.mysqlbinlog_compressed_files
 main.mysqlbinlog_hexdump
+main.mysqlbinlog_raw_mode
+main.mysqlbinlog_row_big
+main.mysqlbinlog_start_stop_streaming_input
 main.mysqld--defaults-file
 main.mysqld_daemon
 main.mysqld_safe
 main.mysqld_version_with_update
 main.mysqldump-compat
 main.mysqldump-library
+main.mysqldump-long-query-time
 main.mysqldump-no-binlog
+main.mysqldump-sp-missing-import
 main.mysqldump_bug29998457
 main.mysqldump_bugs
+main.mysqldump_gtid
 main.mysqldump_restore
+main.mysqldump_secondary_engine
 main.mysqldump_single_trans_min_privs
+main.mysqldump_users
 main.mysqldump_users_all_dbs_restore
+main.mysqldumpslow
+main.mysqlimport
 main.mysqlslap
+main.mysqlslap_bugs
 main.mysqltest_error_message_interpolated_query
 main.mysqltest_escape
 main.mysqltest_json
@@ -957,6 +1294,7 @@ main.no_binlog_gtid_empty_transaction
 main.no_binlog_gtid_mode_on
 main.no_binlog_gtid_mode_on_explicit_prepared_stmts
 main.no_binlog_gtid_next_begin_caused_trx
+main.no_binlog_gtid_next_single_stmt_trx_rollback
 main.nth_explain
 main.null
 main.null_key_all_innodb
@@ -964,13 +1302,17 @@ main.null_key_icp_innodb
 main.null_key_none_innodb
 main.odbc
 main.offline_mode_privileges
+main.openssl_1
 main.opt_costmodel_pfs
 main.opt_costmodel_tables
 main.opt_costmodel_warnings
+main.opt_hint_resource_group
+main.opt_hints_lowercase
 main.opt_hints_pfs
 main.optimizer_bug12837084
 main.order_by_sortkey
 main.order_fill_sortbuf
+main.outfile
 main.overflow
 main.packet
 main.packet_big_test
@@ -980,11 +1322,14 @@ main.parser_57
 main.parser_bug21114_innodb
 main.parser_precedence
 main.parser_stack
+main.partition_binlog_stmt
 main.partition_bug18198
 main.partition_charset
 main.partition_check_myisam
 main.partition_column
 main.partition_column_prune
+main.partition_innodb_semi_consistent
+main.partition_innodb_stmt
 main.partition_list
 main.partition_locking_4
 main.partition_mgm
@@ -996,10 +1341,13 @@ main.partition_rename_longfilename
 main.perror
 main.persisted_variables_bugs_fast
 main.persisted_variables_replication
+main.plugin_auth_sha256_tls
 main.plugin_load_early
 main.ps_10nestset
 main.ps_ddl_myisam
+main.ps_event
 main.ps_grant
+main.ps_trace_thread_outfile_exists
 main.qualify
 main.range_types
 main.regexp_bug38311161
@@ -1008,11 +1356,14 @@ main.regular_expressions_utf-8_icu_58
 main.regular_expressions_utf-8_icu_59
 main.regular_expressions_utf-8_icu_67
 main.reject_utf8alias_options
+main.relay_log_index_variables
+main.relay_log_variables
 main.rename_roles
 main.renamedb
 main.replace
 main.replica_allow_higher_version_source_privileges
 main.restart_server_no_acl
+main.revoke_if_exists
 main.roles-sp
 main.roles-sp-case
 main.roles_bugs_wildcard
@@ -1020,15 +1371,19 @@ main.rollback
 main.rollback_myisam
 main.round
 main.rpad
+main.rpl_multi_source_mysqldump_slave
 main.schema_names
+main.select_for_update
 main.server_offline_6
 main.server_uuid
+main.session_tracker_trx_state_myisam
 main.show_processlist_state
 main.show_variables
 main.signal
 main.signal_demo1
 main.signal_demo2
 main.signal_sqlmode
+main.sigusr1
 main.skip_grants
 main.skip_log_bin
 main.sort_buffer_size_functionality
@@ -1042,18 +1397,30 @@ main.sp-library-count
 main.sp-lock
 main.sp-prelocking
 main.sp-prelocking_cs
+main.sp-security
 main.sp-threads
 main.sp-ucs2
 main.sp_stress_case
 main.sp_trans
+main.sp_trans_log
 main.sp_trans_myisam
+main.sp_validation
+main.ssl
+main.ssl-big
+main.ssl-sha512
+main.ssl_8k_key
+main.ssl_cipher
+main.ssl_compress
+main.ssl_connect
 main.ssl_crl_clients
+main.ssl_dynamic_binlog
 main.status_bug17954
 main.strict
 main.strict_autoinc_1myisam
 main.strict_autoinc_2innodb
 main.strict_autoinc_3heap
 main.sum_distinct
+main.sum_distinct-big
 main.synchronization
 main.sysdate_is_now
 main.system_mysql_db
@@ -1064,13 +1431,17 @@ main.temp_table_myisam
 main.temptable
 main.temptable_256_fields
 main.temptable_myisam
+main.time_zone2
 main.time_zone2_myisam
 main.time_zone4
 main.time_zone_dst
+main.time_zone_grant
+main.time_zone_with_dst
 main.timestamps_in_priv_tables
 main.trans_read_only
 main.trigger-single-table
 main.trigger-trans
+main.trigger_multiple
 main.truncate
 main.truth_value_transform
 main.type_binary
@@ -1085,6 +1456,7 @@ main.type_newdecimal_myisam
 main.type_ranges
 main.type_set
 main.type_set_myisam
+main.type_string
 main.type_timestamp
 main.type_timestamp_explicit
 main.type_timestamp_myisam
@@ -1097,10 +1469,13 @@ main.unsafe_binlog_innodb
 main.update_myisam
 main.upgrade
 main.use_database_fail
+main.user_account_password_lock
 main.user_comment
 main.user_host_name
 main.user_password_history
+main.user_var-binlog
 main.utf8_hugeid_ci
+main.utility_warnings
 main.varbinary
 main.variables-big
 main.variables_community
@@ -1110,11 +1485,21 @@ main.view_alias_bug32695103
 main.warnings
 main.window_functions_big
 main.window_functions_in2exists
-main.with_grant
+main.window_functions_myisam
+main.with_recursive_solver
+main.xa_applier_shutdown
 main.year-csv
 main.year-innodb
 main.year-memory
 main.year-myisam
+max_parts.partition_max_parts_inv_innodb
+max_parts.partition_max_parts_key_innodb
+max_parts.partition_max_parts_list_innodb
+max_parts.partition_max_parts_range_innodb
+max_parts.partition_max_sub_parts_key_list_innodb
+max_parts.partition_max_sub_parts_key_range_innodb
+max_parts.partition_max_sub_parts_list_innodb
+max_parts.partition_max_sub_parts_range_innodb
 parts.part_blocked_sql_func_innodb
 parts.part_ctype_utf32
 parts.part_supported_sql_func_innodb
@@ -1178,6 +1563,8 @@ parts.partition_value_error
 parts.partition_value_specific
 perfschema.all_tests
 perfschema.bad_option
+perfschema.binlog_edge_row
+perfschema.binlog_edge_row_myisam
 perfschema.checksum
 perfschema.cnf_option
 perfschema.concurrent_pfs_table_query
@@ -1451,6 +1838,7 @@ perfschema.persisted_variables
 perfschema.rewritten_queries
 perfschema.rpl_group_member_stats
 perfschema.rpl_group_members
+perfschema.setup_actors
 perfschema.setup_actors_enabled
 perfschema.setup_actors_history
 perfschema.setup_consumers_defaults
@@ -1478,6 +1866,7 @@ perfschema.start_server_no_socket_class
 perfschema.start_server_no_stage_class
 perfschema.start_server_no_statement_class
 perfschema.start_server_no_thread_inst
+perfschema.start_server_no_transactions_history
 perfschema.start_server_no_waits_history
 perfschema.statement_digest
 perfschema.statement_digest_charset
@@ -1490,11 +1879,36 @@ perfschema.thread_misc
 perfschema.threads_mysql_linux
 perfschema.unary_digest
 perfschema.variables_info_autocommit
+rpl.rpl_alter_nonexisting	mix
+rpl.rpl_alter_nonexisting	row
+rpl.rpl_alter_nonexisting	stmt
+rpl.rpl_filters_error_cases_on_startup	row
+rpl.rpl_ip_mix	mix
+rpl.rpl_ip_mix	row
+rpl.rpl_ip_mix	stmt
+rpl.rpl_ip_mix2	mix
+rpl.rpl_ip_mix2	row
+rpl.rpl_ip_mix2	stmt
+rpl.rpl_ipv4_as_ipv6	mix
+rpl.rpl_ipv4_as_ipv6	row
+rpl.rpl_ipv4_as_ipv6	stmt
+rpl.rpl_ipv6	mix
+rpl.rpl_ipv6	row
+rpl.rpl_ipv6	stmt
+rpl.rpl_multi_source_perfschema	row
 rpl.rpl_removed_status_vars	mix
 rpl.rpl_removed_status_vars	row
 rpl.rpl_removed_status_vars	stmt
 rpl.rpl_row_loaddata_concurrent_innodb	row
+rpl_gtid.rpl_apply_binlog_with_same_server_id	row
+rpl_gtid.rpl_gtid_parallel	mix
+rpl_gtid.rpl_gtid_parallel	row
+rpl_gtid.rpl_gtid_parallel	stmt
+rpl_gtid.rpl_mysqlbinlog_gtid_on	row
+rpl_gtid.rpl_perfschema_applier_status_by_worker_last_applied_transaction	row
 rpl_nogtid.rpl_loaddata_innodb	stmt
+rpl_nogtid.rpl_mixed_drop_create_temp_table	mix
+rpl_nogtid.rpl_row_drop_create_temp_table	row
 rpl_nogtid.rpl_stm_loaddata_concurrent_innodb	stmt
 secondary_engine.system_variables
 stress.ddl_csv
@@ -1565,6 +1979,7 @@ sys_vars.caching_sha2_password_public_key_path_basic
 sys_vars.character_set_client_basic
 sys_vars.character_set_client_func
 sys_vars.character_set_connection_basic
+sys_vars.character_set_connection_func
 sys_vars.character_set_database_func
 sys_vars.character_set_database_func_myisam
 sys_vars.character_set_filesystem_basic
@@ -1625,6 +2040,9 @@ sys_vars.ft_max_word_len_basic
 sys_vars.ft_min_word_len_basic
 sys_vars.ft_query_expansion_limit_basic
 sys_vars.general_log_basic
+sys_vars.general_log_file_basic
+sys_vars.general_log_file_func
+sys_vars.general_log_func
 sys_vars.global_connection_memory_limit_basic
 sys_vars.global_connection_memory_status_limit_basic
 sys_vars.global_connection_memory_tracking_basic
@@ -1806,9 +2224,12 @@ sys_vars.lc_time_names_basic
 sys_vars.lc_time_names_func
 sys_vars.license_basic
 sys_vars.local_infile_basic
+sys_vars.local_infile_func
 sys_vars.lock_wait_timeout_basic
 sys_vars.locked_in_memory_basic
+sys_vars.log_bin_basename_basic
 sys_vars.log_bin_basic
+sys_vars.log_bin_index_basic
 sys_vars.log_bin_trust_function_creators_basic
 sys_vars.log_bin_trust_function_creators_func
 sys_vars.log_error_basic
@@ -1818,9 +2239,11 @@ sys_vars.log_error_func3
 sys_vars.log_error_services_basic
 sys_vars.log_error_verbosity_basic
 sys_vars.log_output_basic
+sys_vars.log_output_func
 sys_vars.log_queries_not_using_indexes_basic
 sys_vars.log_raw_basic
 sys_vars.log_slow_admin_statements_basic
+sys_vars.log_slow_admin_statements_func
 sys_vars.log_slow_extra_basic
 sys_vars.log_statements_unsafe_for_binlog_basic
 sys_vars.log_throttle_qni_basic
@@ -1869,10 +2292,14 @@ sys_vars.myisam_use_mmap_basic
 sys_vars.mysqlx_bind_address_basic
 sys_vars.mysqlx_compression_algorithms_basic
 sys_vars.mysqlx_connect_timeout_basic
+sys_vars.mysqlx_deflate_default_compression_level_basic
+sys_vars.mysqlx_deflate_max_client_compression_level_basic
 sys_vars.mysqlx_document_id_unique_prefix_basic
 sys_vars.mysqlx_enable_hello_notice_basic
 sys_vars.mysqlx_idle_worker_thread_timeout_basic
 sys_vars.mysqlx_interactive_timeout_basic
+sys_vars.mysqlx_lz4_default_compression_level_basic
+sys_vars.mysqlx_lz4_max_client_compression_level_basic
 sys_vars.mysqlx_max_allowed_packet_basic
 sys_vars.mysqlx_max_connections_basic
 sys_vars.mysqlx_min_worker_threads_basic
@@ -1889,6 +2316,8 @@ sys_vars.mysqlx_ssl_crlpath_basic
 sys_vars.mysqlx_ssl_key_basic
 sys_vars.mysqlx_wait_timeout_basic
 sys_vars.mysqlx_write_timeout_basic
+sys_vars.mysqlx_zstd_default_compression_level_basic
+sys_vars.mysqlx_zstd_max_client_compression_level_basic
 sys_vars.net_buffer_length_basic
 sys_vars.net_read_timeout_basic
 sys_vars.net_retry_count_basic
@@ -1995,10 +2424,12 @@ sys_vars.report_port_basic
 sys_vars.report_user_basic
 sys_vars.require_row_format_basic
 sys_vars.require_secure_transport_basic
+sys_vars.rpl_max_binlog_size_func
 sys_vars.rpl_read_size_basic
 sys_vars.schema_definition_cache_basic
 sys_vars.secondary_engine_cost_threshold_basic
 sys_vars.secure_file_priv
+sys_vars.secure_file_priv2
 sys_vars.secure_file_priv_basic
 sys_vars.select_into_buffer_size
 sys_vars.select_into_disk_sync
@@ -2026,6 +2457,10 @@ sys_vars.skip_replica_start
 sys_vars.skip_show_database_basic
 sys_vars.slow_launch_time_basic
 sys_vars.slow_query_log_basic
+sys_vars.slow_query_log_file_basic
+sys_vars.slow_query_log_file_func
+sys_vars.slow_query_log_func
+sys_vars.slow_query_log_func_myisam
 sys_vars.socket_basic
 sys_vars.sort_buffer_size_basic
 sys_vars.source_verify_checksum_basic
@@ -2079,6 +2514,7 @@ sys_vars.thread_cache_size_basic
 sys_vars.thread_handling_basic
 sys_vars.thread_stack_basic
 sys_vars.time_zone_basic
+sys_vars.time_zone_func
 sys_vars.timestamp_basic
 sys_vars.timestamp_func
 sys_vars.timestamp_sysdate_is_now_func
@@ -2118,6 +2554,7 @@ sysschema.fn_ps_thread_account
 sysschema.fn_quote_identifier
 sysschema.fn_sys_get_config
 sysschema.pr_create_synonym_db
+sysschema.pr_diagnostics
 sysschema.pr_execute_prepared_stmt
 sysschema.pr_ps_setup_reset_to_default
 sysschema.pr_ps_setup_show_disabled_consumers
@@ -2125,6 +2562,7 @@ sysschema.pr_ps_setup_show_disabled_instruments
 sysschema.pr_ps_setup_show_enabled_consumers
 sysschema.pr_ps_setup_show_enabled_instruments
 sysschema.pr_ps_trace_statement_digest
+sysschema.pr_revoke_schema_privileges_from_all_accounts_except
 sysschema.pr_table_exists
 sysschema.t_sys_config
 sysschema.v_host_summary
