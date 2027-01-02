@@ -3,13 +3,17 @@
 
 //! How two geometries lie to each other in the plane: the matrix of interiors, boundaries and exteriors (DE-9IM) and the relations read off it.
 //!
-//! Every segment is cut where the other geometry meets it, which is found without rounding. A piece lies on the other's line or ring as a whole
-//! or not at all, so that only its middle has to be looked at. A collection counts as the union of its parts.
+//! Every segment is cut where the other geometry meets it, with the tolerance of Boost. A piece lies on the other's line or ring as a whole
+//! or not at all, so that only its middle has to be looked at.
 
-use crate::measure::{Parts, in_ring, intersects};
-use crate::side::{on_segment, side};
+use crate::measure::{Parts, intersects};
+use crate::overlay::linear::lines_are_equal;
+use crate::overlay::{self, in_ring, on_segment, same_point, side};
+use crate::set_operation::InvalidGeometry;
 use crate::{Geometry, Point};
 use std::ops::ControlFlow;
+
+pub use crate::relate_collection::relation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum At {
@@ -158,10 +162,10 @@ impl<'a> Shape<'a> {
         if lines.iter().any(|l| l.windows(2).any(|w| on_segment(p, w[0], w[1]))) {
             // The end of an odd number of lines is a boundary.
             let ends = lines.iter().flat_map(|l| [l.first(), l.last()]);
-            let is_end = ends.filter(|&end| end == Some(&p)).count() % 2 == 1;
+            let is_end = ends.flatten().filter(|&&end| same_point(end, p)).count() % 2 == 1;
             return if is_end { At::Boundary } else { At::Interior };
         }
-        if self.parts.points.contains(&p) {
+        if self.parts.points.iter().any(|&q| same_point(p, q)) {
             At::Interior
         } else {
             At::Exterior
@@ -243,84 +247,52 @@ pub enum Relation {
     Overlaps,
 }
 
-/// A collection has polygons that touch: their union is not made yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotUnited;
-
-impl Geometry {
-    fn is_collection(&self) -> bool {
-        matches!(self, Geometry::Collection(_))
-    }
-
-    fn has_touching_areas(&self) -> bool {
-        let parts = Parts::of(self).polygons;
-        let of = |rings: &[crate::Ring]| Geometry::Polygon(rings.to_vec());
-        let touch = |a, b| {
-            relate(&Shape::of(&of(a)), &Shape::of(&of(b)))
-                .get(At::Boundary, At::Boundary)
-                .is_some()
-        };
-        self.is_collection() && (1..parts.len()).any(|i| parts[..i].iter().any(|other| touch(other, parts[i])))
-    }
+/// `bg::relate` with the mask `T********`: the dimension of what the interiors share
+pub(crate) fn common_interior(a: &Geometry, b: &Geometry) -> Option<u8> {
+    relate(&Shape::of(a), &Shape::of(b)).get(At::Interior, At::Interior)
 }
 
-/// `geometry_collection_apply_overlaps`: parts of the same dimension.
-fn parts_overlap(a: &Shape, b: &Shape) -> bool {
-    let points = |s: &Shape| Geometry::Multipoint(s.parts.points.clone());
-    let lines = |s: &Shape| Geometry::Multilinestring(s.parts.lines.iter().map(|l| l.to_vec()).collect());
-    let areas = |s: &Shape| Geometry::Multipolygon(s.parts.polygons.iter().map(|p| p.to_vec()).collect());
-    let of_kind = [(points(a), points(b)), (lines(a), lines(b)), (areas(a), areas(b))];
-    let overlap = |(a, b): &(Geometry, Geometry)| relation(Relation::Overlaps, a, b) == Ok(Some(true));
-    of_kind
-        .iter()
-        .filter(|(a, b)| !a.is_empty() && !b.is_empty())
-        .any(overlap)
+/// `bg::covered_by`
+pub(crate) fn covered_by(a: &Geometry, b: &Geometry) -> bool {
+    let m = relate(&Shape::of(a), &Shape::of(b));
+    m.get(At::Interior, At::Exterior).is_none() && m.get(At::Boundary, At::Exterior).is_none()
 }
 
-/// Of two geometries that are not empty. `None`: the relation has no meaning for these dimensions, which is NULL.
-pub fn relation(which: Relation, a: &Geometry, b: &Geometry) -> Result<Option<bool>, NotUnited> {
+/// [`relation`] of two that are no collections
+pub(crate) fn relation_of_single(which: Relation, a: &Geometry, b: &Geometry) -> Option<bool> {
     use At::*;
-    if a.has_touching_areas() || b.has_touching_areas() {
-        return Err(NotUnited);
+    if which == Relation::Equals
+        && let (Some(a), Some(b)) = (overlay::Shape::of_lines(a), overlay::Shape::of_lines(b))
+    {
+        return Some(lines_are_equal(&a, &b));
     }
-    let of_collections = (a.is_collection(), b.is_collection());
     let (a_is_point, a, b) = (matches!(a, Geometry::Point(_)), Shape::of(a), Shape::of(b));
     let dimensions = (a.dimension(), b.dimension());
     match which {
-        Relation::Within | Relation::Equals => {}
-        Relation::Touches if dimensions == (0, 0) => return Ok(None),
-        // MySQL asks it of the points of a collection first.
-        Relation::Touches if of_collections == (false, true) && dimensions.0 == 0 && !b.parts.points.is_empty() => {
-            return Ok(None);
-        }
-        Relation::Touches if of_collections == (true, false) && dimensions.1 == 0 && !a.parts.points.is_empty() => {
-            return Ok(None);
-        }
-        Relation::Touches => {}
-        Relation::Overlaps if dimensions.0 != dimensions.1 => return Ok(None),
-        Relation::Overlaps if of_collections != (false, false) => return Ok(Some(parts_overlap(&a, &b))),
-        Relation::Overlaps => {}
-        Relation::Crosses if dimensions.0 == 2 || dimensions.1 == 0 => return Ok(None),
-        Relation::Crosses if a_is_point => return Ok(Some(false)),
-        Relation::Crosses => {}
+        Relation::Touches if dimensions == (0, 0) => return None,
+        Relation::Overlaps if dimensions.0 != dimensions.1 => return None,
+        Relation::Crosses if dimensions.0 == 2 || dimensions.1 == 0 => return None,
+        Relation::Crosses if a_is_point => return Some(false),
+        // Even where a line is but a point
+        Relation::Equals if dimensions.0 != dimensions.1 => return Some(false),
+        Relation::Within if dimensions.0 > dimensions.1 => return Some(false),
+        _ => {}
     }
     let m = relate(&a, &b);
     let has = |x, y| m.get(x, y).is_some();
     let common = m.get(Interior, Interior);
     let is_inside = !has(Interior, Exterior) && !has(Boundary, Exterior);
     let covers = !has(Exterior, Interior) && !has(Exterior, Boundary);
-    Ok(Some(match which {
+    Some(match which {
         Relation::Within => common.is_some() && is_inside,
         Relation::Equals => common.is_some() && is_inside && covers,
         Relation::Touches => {
             common.is_none() && (has(Interior, Boundary) || has(Boundary, Interior) || has(Boundary, Boundary))
         }
-        Relation::Crosses if dimensions == (1, 1) => {
-            common == Some(0) && (of_collections == (false, false) || has(Interior, Exterior))
-        }
+        Relation::Crosses if dimensions == (1, 1) => common == Some(0),
         Relation::Crosses => common.is_some() && has(Interior, Exterior),
-        Relation::Overlaps => (common == Some(dimensions.0)) && has(Interior, Exterior) && has(Exterior, Interior),
-    }))
+        Relation::Overlaps => common == Some(dimensions.0) && has(Interior, Exterior) && has(Exterior, Interior),
+    })
 }
 
 /// The segments of lines or rings, each with the number of its line and its place in there
@@ -371,7 +343,7 @@ fn lines_are_simple(lines: &[&[Point]]) -> bool {
 }
 
 /// `interiors_intersect`
-fn interiors_meet(a: &Geometry, b: &Geometry) -> Result<bool, NotUnited> {
+fn interiors_meet(a: &Geometry, b: &Geometry) -> Result<bool, InvalidGeometry> {
     if a.is_empty() || b.is_empty() || !intersects(a, b) {
         return Ok(false);
     }
@@ -431,7 +403,7 @@ fn polygon_is_valid(rings: &[crate::Ring]) -> bool {
 
 impl Geometry {
     /// `Is_simple`
-    pub fn is_simple(&self) -> Result<bool, NotUnited> {
+    pub fn is_simple(&self) -> Result<bool, InvalidGeometry> {
         let rings_are_simple = |rings: &Vec<crate::Ring>| !rings.iter().any(|r| has_duplicates(r));
         Ok(match self {
             Geometry::Point(_) => true,

@@ -1,11 +1,11 @@
 // Copyright (c) 2017, 2026, Oracle and/or its affiliates.
-// What MySQL 9.7.4 calls of Boost.Geometry: strategy/cartesian/side_robust.hpp, util/precise_math.hpp, strategies/cartesian/intersection.hpp.
+// What MySQL 9.7.4 calls of Boost.Geometry: strategy/cartesian/side_robust.hpp, util/precise_math.hpp.
 
 //! On which side of a line a point lies, without rounding.
 
 use crate::Point;
 
-/// The sum and what rounding has cut.
+/// Sum, and rounding error
 fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let sum = a + b;
     let of_b = sum - a;
@@ -49,21 +49,4 @@ pub fn side(a: Point, b: Point, p: Point) -> i32 {
         (a.y, p.x),
         (p.y, b.x),
     ])
-}
-
-/// The ends belong to it.
-pub fn on_segment(p: Point, a: Point, b: Point) -> bool {
-    let between = |v: f64, a: f64, b: f64| a.min(b) <= v && v <= a.max(b);
-    between(p.x, a.x, b.x) && between(p.y, a.y, b.y) && side(a, b, p) == 0
-}
-
-pub fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
-    if a.x.max(b.x) < c.x.min(d.x)
-        || c.x.max(d.x) < a.x.min(b.x)
-        || a.y.max(b.y) < c.y.min(d.y)
-        || c.y.max(d.y) < a.y.min(b.y)
-    {
-        return false;
-    }
-    side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0
 }

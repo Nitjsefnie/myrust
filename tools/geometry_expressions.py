@@ -21,6 +21,16 @@ GEOMETRY_TEXTS = (
 )
 
 
+SET_OPERATIONS = ("Union", "Intersection", "Difference", "SymDifference")
+
+OF_SET_OPERATIONS = tuple(f"ST_AsText(ST_{o}({arguments}))" for o in SET_OPERATIONS for arguments in (
+    "NULL, POINT(1, 1)", "POINT(1, 1), NULL", "NULL, 'abc'", "'abc', POINT(1, 1)", "POINT(1, 1), ''", "1, POINT(1, 1)",
+    "ST_GeomFromText('point(1 1)', 4326), POINT(1, 1)", "ST_GeomFromText('point(1 1)', 4326), ST_GeomFromText('point(1 2)', 4326)",
+    "ST_GeomFromText('linestring(-1e160 -1e160,1e160 1e160)'), ST_GeomFromText('linestring(1e160 0,-1e160 1)')",
+    "ST_GeomFromText('geometrycollection(geometrycollection())'), ST_GeomFromText('geometrycollection()')",
+))
+
+
 def geometries():
     """`item_geofunc.cc`"""
     shapes = [f"ST_GeomFromText('{shape}')" for shape in SHAPES]
@@ -40,10 +50,13 @@ def geometries():
         # MBRCrosses is none of MySQL's functions.
         of_rectangles = [f"MBR{r}" for r in (*relations, "Covers") if r != "Crosses"]
         out += ["CONCAT_WS(',', " + ", ".join(f"{r}({a}, {b})" for r in (*of_rectangles, "ST_Distance")) + ")" for b in pairs]
+    pairs = [*shapes, "ST_GeomFromText('linestring(1 1,1 1)')"]
+    for a in pairs:
+        out += ["CONCAT_WS('; ', " + ", ".join(f"ST_AsText(ST_{o}({a}, {b}))" for o in SET_OPERATIONS) + ")" for b in pairs]
     types = ("POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION")
     out += [f"ST_AsText(CAST({shape} AS {t}))" for shape in shapes for t in types]
     out += [f"ST_{name}Distance({a}, {b})" for name in ("Hausdorff", "Frechet") for a in shapes[3:7] for b in shapes[3:7]]
-    return out + list(GEOMETRY_OTHERS)
+    return out + list(GEOMETRY_OTHERS) + list(OF_SET_OPERATIONS)
 
 
 GEOMETRY_OTHERS = (

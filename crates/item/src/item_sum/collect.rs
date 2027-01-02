@@ -42,7 +42,8 @@ impl ItemSumCollect {
                     geometry.is_empty() && other.is_empty()
                 } else {
                     check_plane(cx.thd, "ST_Collect", srs, &[other, &geometry])?;
-                    relation(Relation::Equals, other, &geometry) == Ok(Some(true))
+                    let equals = relation(Relation::Equals, other, &geometry);
+                    equals.map_err(|_| invalid_data(cx.thd, "ST_Collect"))? == Some(true)
                 };
                 if is_equal {
                     continue 'next;

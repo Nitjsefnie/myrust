@@ -4,7 +4,7 @@
 //! Casts between the types of geometries, geometries as JSON, and whether they are as they should be.
 
 use crate::item_geofunc::*;
-use crate::item_geofunc_measure::{check_plane, not_implemented};
+use crate::item_geofunc_measure::check_plane;
 use crate::*;
 use errors::*;
 use gis::cast::CastError;
@@ -106,9 +106,7 @@ impl FuncImpl for ItemFuncIsvalid {
         check_plane(cx.thd, func, &srs, &[&geometry])?;
         let is_good = match self {
             Self::Valid => geometry.is_valid(),
-            Self::Simple => geometry
-                .is_simple()
-                .map_err(|_| not_implemented(cx.thd, func, &srs, &[&geometry]))?,
+            Self::Simple => geometry.is_simple().map_err(|_| invalid_data(cx.thd, func))?,
         };
         Ok(Some(is_good.into()))
     }

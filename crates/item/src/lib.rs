@@ -20,6 +20,7 @@ pub mod item_geofunc;
 pub mod item_geofunc_cast;
 mod item_geofunc_geojson;
 mod item_geofunc_measure;
+mod item_geofunc_setops;
 pub mod item_gtid_func;
 pub mod item_inetfunc;
 pub mod item_json_func;

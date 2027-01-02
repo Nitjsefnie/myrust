@@ -22,7 +22,7 @@ What there is so far:
 - The binary log, with GTIDs. Replication works from and to MySQL 9.7.4, with TLS and without; `mysqlbinlog` reads the log from the file or over a connection, and its output can be applied. Semisynchronous and group replication are missing.
 - Accounts, roles and passwords are kept and checked at the login. **Most statements do not check privileges yet: whoever can log in can read and change nearly everything.**
 - The type JSON with its functions.
-- The spatial types and functions, in the plane and partly on the globe (SRID 4326). `ST_Union` and its neighbours, `ST_Buffer`, `ST_Transform` and SPATIAL indexes are missing.
+- The spatial types and functions, in the plane and partly on the globe (SRID 4326). `ST_Buffer`, `ST_Transform` and SPATIAL indexes are missing.
 - More than 300 functions, user variables and `SET` of all system variables.
 - All of MySQL's grammar is in the parser, with the same 5,867 states; of the 236,229 statements of `mysql-test` it answers all but 7 as MySQL does.
 - All of MySQL's character sets are there, and its 286 collations compare, sort and hash as MySQL's library does; decimals, dates and times, time zones and the values of columns do too.

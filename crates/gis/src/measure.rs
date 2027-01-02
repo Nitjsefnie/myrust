@@ -4,7 +4,8 @@
 
 //! Areas, lengths, distances, centroids and hulls. The sums run in Boost's order, since the last digits are seen.
 
-use crate::side::{on_segment, segments_meet, side};
+use crate::overlay::{in_ring, on_segment, same_point, segments_meet};
+use crate::side::side;
 use crate::{Geometry, Point, Ring, SpatialReferenceSystem};
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -251,23 +252,6 @@ fn simplify_polygon(rings: &[Ring], max_distance: f64) -> Option<Vec<Ring>> {
     Some([outer].into_iter().chain(inner.filter(|r| r.len() >= 4)).collect())
 }
 
-/// `closed_ring`: 1 inside, 0 on the border, -1 outside.
-pub(crate) fn in_ring(p: Point, ring: &[Point]) -> i32 {
-    let mut winding = 0;
-    for w in ring.windows(2) {
-        if on_segment(p, w[0], w[1]) {
-            return 0;
-        }
-        if (w[0].y <= p.y) != (w[1].y <= p.y) {
-            let up = w[1].y > w[0].y;
-            if side(w[0], w[1], p) == if up { 1 } else { -1 } {
-                winding += if up { 1 } else { -1 };
-            }
-        }
-    }
-    if winding != 0 { 1 } else { -1 }
-}
-
 fn in_polygon(p: Point, rings: &[Ring]) -> bool {
     in_ring(p, &rings[0]) >= 0 && rings[1..].iter().all(|r| in_ring(p, r) <= 0)
 }
@@ -323,7 +307,7 @@ impl<'a> Parts<'a> {
 /// `bg::intersects` in the plane
 pub fn intersects(a: &Geometry, b: &Geometry) -> bool {
     let (a, b) = (Parts::of(a), Parts::of(b));
-    a.points.iter().any(|p| b.points.contains(p))
+    a.points.iter().any(|&p| b.points.iter().any(|&q| same_point(p, q)))
         || a.points.iter().any(|&p| b.segments().any(|(c, d)| on_segment(p, c, d)))
         || b.points.iter().any(|&p| a.segments().any(|(c, d)| on_segment(p, c, d)))
         || a.segments()

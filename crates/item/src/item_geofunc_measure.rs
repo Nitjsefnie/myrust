@@ -5,10 +5,12 @@
 
 use crate::item_geofunc::*;
 use crate::item_geofunc_cast::*;
+use crate::item_geofunc_setops::ItemFuncSetOperation;
 use crate::*;
 use errors::*;
 use gis::measure::{self, Metric};
 use gis::relate::{Relation, relation};
+use gis::set_operation::SetOperation;
 use gis::{Geometry, Mbr, Point};
 use session::{Reported, Thd};
 use strings::{SqlString, my_charset_utf8mb4_0900_ai_ci, my_charset_utf8mb4_bin};
@@ -69,7 +71,7 @@ fn out_of_range(thd: &mut Thd, what: &str, func: &str) -> Reported {
 }
 
 /// `not_implemented_exception`, for the kind of system that the geometries have.
-pub(crate) fn not_implemented(thd: &mut Thd, func: &str, srs: &Srs, geometries: &[&Geometry]) -> Reported {
+fn not_implemented(thd: &mut Thd, func: &str, srs: &Srs, geometries: &[&Geometry]) -> Reported {
     let names: Vec<&str> = geometries.iter().map(|g| g.geometry_type().name()).collect();
     let code = match geographic(srs) {
         Some(_) => ER_NOT_IMPLEMENTED_FOR_GEOGRAPHIC_SRS,
@@ -122,7 +124,7 @@ fn in_unit(cx: &mut EvalContext, unit: Option<&ItemId>, srs: &Srs, func: &str, l
 
 impl EvalContext<'_> {
     /// Two geometries of one reference system, with NULL looked for before either is read.
-    fn two_geometries(&mut self, args: &[ItemId], func: &str) -> Val<(Srs, Geometry, Geometry)> {
+    pub(crate) fn two_geometries(&mut self, args: &[ItemId], func: &str) -> Val<(Srs, Geometry, Geometry)> {
         let (mut first, mut second) = (Buf::new(), Buf::new());
         if self.geometry_bytes(args[0], &mut first)?.is_none() || self.geometry_bytes(args[1], &mut second)?.is_none() {
             return Ok(None);
@@ -538,7 +540,7 @@ impl FuncImpl for ItemFuncSpatialRelation {
             _ => None,
         };
         if let Some(found) = found {
-            let found = found.map_err(|_| not_implemented(cx.thd, func, &srs, &[&a, &b]))?;
+            let found = found.map_err(|_| invalid_data(cx.thd, func))?;
             return Ok(found.map(i64::from));
         }
         let (first, second) = (a.mbr(), b.mbr());
@@ -580,6 +582,10 @@ pub fn make(kind: &str) -> Option<Box<dyn FuncImpl>> {
         "touches" => Box::new(Touches),
         "crosses" => Box::new(Crosses),
         "overlaps" => Box::new(Overlaps),
+        "union" => Box::new(ItemFuncSetOperation(SetOperation::Union)),
+        "intersection" => Box::new(ItemFuncSetOperation(SetOperation::Intersection)),
+        "difference" => Box::new(ItemFuncSetOperation(SetOperation::Difference)),
+        "symdifference" => Box::new(ItemFuncSetOperation(SetOperation::SymDifference)),
         "isvalid" => Box::new(ItemFuncIsvalid::Valid),
         "issimple" => Box::new(ItemFuncIsvalid::Simple),
         "validate" => Box::new(ItemFuncValidate),

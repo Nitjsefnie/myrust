@@ -4,7 +4,10 @@
 pub mod cast;
 mod geometry;
 pub mod measure;
+mod overlay;
 pub mod relate;
+mod relate_collection;
+pub mod set_operation;
 mod side;
 pub mod srs;
 pub mod wkb;
