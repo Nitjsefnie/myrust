@@ -352,7 +352,7 @@ impl InnobaseHton {
             EnumRowFormat::Compact => DICT_TF_COMPACT,
             _ => DICT_TF_COMPACT | 1 << DICT_TF_POS_ATOMIC_BLOBS,
         };
-        let temporary = share.tmp_table != TmpTableType::NoTmpTable;
+        let temporary = info.is_temporary();
         // The tablespace of the dictionary holds the server's other tables, too.
         let shared = info.tablespace.as_deref() == Some(DICT_SPACE_NAME);
         let table_id = dict_hdr_get_new_table_id().map_err(convert_error)?;

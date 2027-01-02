@@ -519,7 +519,7 @@ fn print_foreign_key(thd: &Thd, out: &mut Vec<u8>, db: &str, def: &dd::Table, fk
 }
 
 /// `is_encrypted`
-fn is_encrypted(encrypt_type: &[u8]) -> bool {
+pub(crate) fn is_encrypted(encrypt_type: &[u8]) -> bool {
     !encrypt_type.is_empty() && !encrypt_type.eq_ignore_ascii_case(b"n")
 }
 

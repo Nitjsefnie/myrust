@@ -10,8 +10,9 @@ use crate::handler::table_storage_engine;
 use crate::lock::{lock_fk_tables, lock_new_table_name, table_lock};
 use crate::lock_tables::check_is_locked;
 use crate::mdl::{MdlContext, MdlDuration, MdlType};
-use crate::sql_alter::{CreateInfo, HA_CREATE_USED_ENGINE, HA_LEX_CREATE_IF_NOT_EXISTS};
+use crate::sql_alter::{CreateInfo, HA_CREATE_USED_ENGINE, HA_LEX_CREATE_IF_NOT_EXISTS, HA_LEX_CREATE_TMP_TABLE};
 use crate::sql_base::{TemporaryTables, find_temporary_table};
+use crate::sql_show::create::is_encrypted;
 use crate::statement_log;
 use crate::table::{TableName, table_name};
 use dd::dd_table::get_implicit_tablespace_options;
@@ -134,6 +135,12 @@ pub(super) fn create_like_table(
     for (check, number) in def.check_constraints.iter_mut().zip(1..) {
         check.name = format!("{}_chk_{number}", name.table_name);
     }
+    if is_temporary && let Some(encrypt_type) = def.options.get_str("encrypt_type") {
+        if is_encrypted(encrypt_type.as_bytes()) {
+            return Err(thd.my_error(ER_CANNOT_USE_ENCRYPTION_CLAUSE, &["temporary".into()]));
+        }
+        def.options.remove("encrypt_type");
+    }
     if def.options.exists("secondary_load") {
         def.options.set_bool("secondary_load", false);
     }
@@ -147,7 +154,8 @@ pub(super) fn create_like_table(
             used_fields: HA_CREATE_USED_ENGINE,
             autoextend_size,
             row_type,
-            options: if if_not_exists { HA_LEX_CREATE_IF_NOT_EXISTS } else { 0 },
+            options: if if_not_exists { HA_LEX_CREATE_IF_NOT_EXISTS } else { 0 }
+                | if is_temporary { HA_LEX_CREATE_TMP_TABLE } else { 0 },
             ..HaCreateInfo::default()
         },
         ..CreateInfo::default()

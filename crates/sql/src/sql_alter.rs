@@ -50,8 +50,8 @@ pub const HA_CREATE_USED_INDEXDIR: u64 = 1 << 11;
 pub const HA_CREATE_USED_DEFAULT_COLLATE: u64 = 1 << 28;
 pub const HA_CREATE_USED_AUTOEXTEND_SIZE: u64 = 1 << 35;
 
-/// `HA_LEX_CREATE_TMP_TABLE` in `HaCreateInfo::options`
-pub const HA_LEX_CREATE_TMP_TABLE: u32 = 1;
+/// In `HaCreateInfo::options`
+pub use handler::HA_LEX_CREATE_TMP_TABLE;
 pub const HA_LEX_CREATE_IF_NOT_EXISTS: u32 = 2;
 
 // `Alter_info::Alter_info_flag`
@@ -104,7 +104,7 @@ impl CreateInfo {
     }
 
     pub fn is_temporary(&self) -> bool {
-        self.info.options & HA_LEX_CREATE_TMP_TABLE != 0
+        self.info.is_temporary()
     }
 
     /// The engine, once it is chosen.

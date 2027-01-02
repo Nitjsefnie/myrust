@@ -4,7 +4,7 @@
 //! The SHOW statements.
 
 mod binlog_events;
-mod create;
+pub(crate) mod create;
 mod engine;
 mod info;
 pub(crate) mod replication;

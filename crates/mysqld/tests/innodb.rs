@@ -423,7 +423,8 @@ fn log_is_as_mysqls() {
     end_as_on_mysql(&mut Server::start("binlog"), include_str!("binlog.tsv"));
 }
 
-/// Three sessions insert until the server is killed: then the table has the rows that the log has, and no others.
+/// Three sessions insert until the server is killed: then the table has the rows that the log has, and no others. A
+/// temporary table does not keep the server from starting.
 #[test]
 fn rows_and_log_agree_after_a_kill() {
     let mut server = Server::start("crash");
@@ -436,7 +437,11 @@ fn rows_and_log_agree_after_a_kill() {
             std::thread::spawn(move || while client.run("INSERT INTO mysql.t (a) VALUES (1), (2)").starts_with("OK") {})
         };
         let sessions: Vec<_> = (0..3).map(inserts).collect();
-        std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(Duration::from_millis(600));
+        let mut own = Client::connect(&socket, "root");
+        assert_eq!(own.run("CREATE TEMPORARY TABLE mysql.q (a INT)"), "OK 0 0 0 ''");
+        assert_eq!(own.run("INSERT INTO mysql.q VALUES (1)"), "OK 1 0 0 ''");
+        std::thread::sleep(Duration::from_millis(100));
         let mut child = server.child.take().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();

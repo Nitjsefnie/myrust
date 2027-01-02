@@ -105,6 +105,15 @@ pub struct HaCreateInfo {
     pub options: u32,
 }
 
+/// In `HaCreateInfo::options`
+pub const HA_LEX_CREATE_TMP_TABLE: u32 = 1;
+
+impl HaCreateInfo {
+    pub fn is_temporary(&self) -> bool {
+        self.options & HA_LEX_CREATE_TMP_TABLE != 0
+    }
+}
+
 /// What an engine sees of the table and the session in a call: `handler::table`, `ha_thd()` and the members of `handler`.
 pub struct HaContext<'a> {
     pub thd: &'a mut Thd,

@@ -237,9 +237,6 @@ pub fn mi_report_error(thd: &mut Thd, error: HaError, file_name: &str) {
     thd.my_message(error.0 as u32, text);
 }
 
-/// `HA_CREATE_KEEP_FILES`, `HA_LEX_CREATE_TMP_TABLE`
-const HA_LEX_CREATE_TMP_TABLE: u32 = 1;
-
 impl Handlerton for MyisamHton {
     fn name(&self) -> &'static str {
         "MyISAM"
@@ -302,7 +299,7 @@ impl Handlerton for MyisamHton {
         }
         let options = share.db_options_in_use;
         for (on, flag) in [
-            (info.options & HA_LEX_CREATE_TMP_TABLE != 0, HA_CREATE_TMP_TABLE),
+            (info.is_temporary(), HA_CREATE_TMP_TABLE),
             (options & HA_OPTION_PACK_RECORD != 0, HA_PACK_RECORD),
             (options & HA_OPTION_CHECKSUM != 0, HA_CREATE_CHECKSUM),
             (options & HA_OPTION_DELAY_KEY_WRITE != 0, HA_CREATE_DELAY_KEY_WRITE),
